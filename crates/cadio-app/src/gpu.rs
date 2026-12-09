@@ -2096,6 +2096,14 @@ fn pick_targets(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Textur
 }
 const SAMPLES: u32 = 4;
 
+static SOFTWARE_ADAPTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the active wgpu device is a CPU software rasterizer (such as Mesa lavapipe).
+pub fn is_software_adapter() -> bool {
+    let _ = shared_device();
+    SOFTWARE_ADAPTER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// One device and queue for the process.
 ///
 /// A device costs tens of milliseconds to open, and a window, a test and a screenshot all want
@@ -2128,6 +2136,8 @@ fn shared_device() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
                         return None;
                     }
                 };
+            let is_cpu = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+            SOFTWARE_ADAPTER.store(is_cpu, std::sync::atomic::Ordering::Relaxed);
             let (device, queue) =
                 match pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                     label: Some("cadio"),
