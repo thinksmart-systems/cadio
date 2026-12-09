@@ -459,11 +459,11 @@ fn lift_document_round_trips_all_m5_commands_and_tokenizes_contiguously() {
     );
 
     // Every emitted record must have LiftedLineLink provenance
-    for idx in 0..doc.program.len() {
+    for (idx, record) in doc.program.iter().enumerate() {
         assert!(
             lifted.line_links.iter().any(|l| l.record_index == idx),
             "missing LiftedLineLink for record {idx} ({})",
-            doc.program[idx].command
+            record.command
         );
     }
 
