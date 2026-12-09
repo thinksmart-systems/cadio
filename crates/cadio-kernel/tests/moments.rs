@@ -1219,12 +1219,8 @@ fn a_hollow_sphere_with_reversed_inner_cavity_answers_exact_mass_and_mesh() {
     );
     let expected_i = 2.0 / 5.0 * expected_vol * (outer_r.powi(5) - inner_r.powi(5))
         / (outer_r.powi(3) - inner_r.powi(3));
-    for axis in 0..3 {
-        assert_relative(
-            moments.inertia[axis][axis],
-            expected_i,
-            "hollow sphere diagonal inertia",
-        );
+    for (axis, row) in moments.inertia.iter().enumerate() {
+        assert_relative(row[axis], expected_i, "hollow sphere diagonal inertia");
     }
 
     let mesh = tessellate(&hollow, Tolerance::default()).expect("hollow sphere mesh");

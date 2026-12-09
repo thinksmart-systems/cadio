@@ -65,14 +65,15 @@ def main() -> None:
         text=True,
     )
     socket = agent_dir / "agent.sock"
+    token = agent_dir / "agent.token"
     for _ in range(600):
-        if socket.exists():
+        if socket.exists() and token.exists():
             break
         if server.poll() is not None:
             die(f"the channel died: {server.stdout.read() if server.stdout else ''}")
         time.sleep(0.01)
-    if not socket.exists():
-        die(f"no socket at {socket}")
+    if not socket.exists() or not token.exists():
+        die(f"no socket/token at {agent_dir}")
 
     answers: list[dict] = []
     codes: list[int] = []
