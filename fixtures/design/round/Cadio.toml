@@ -1,0 +1,17 @@
+# Two plates with a round feature each: a boss by union, a through hole by removal.
+[project]
+name   = "round"
+units  = "mm"
+kernel = "cadio-kernel 0.4.1"
+
+[design]
+crate   = "."
+builder = "cargo run -q --offline --bin design --"
+entry   = ["cover", "bracket"]
+
+[check]
+tolerance = "1e-6"
+fail_on   = ["rule_fail", "unallowed_refusal", "fit_out_of_band", "interference"]
+
+[export]
+dir = "out"

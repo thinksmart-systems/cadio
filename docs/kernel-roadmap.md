@@ -1,0 +1,216 @@
+# Cadio Geometric Kernel Maturity Audit & Foundation Roadmap
+
+**Audit baseline:** `2026-11-20`
+**Scope:** `cadio-model`, `cadio-kernel`, and `cadio-exchange` (inspected directly against source at the recorded baseline).
+
+This document records a factual source-level audit of Cadio's geometric modeling kernel, calibrates where it stands relative to established open-source and industrial B-Rep kernels (**OCCT** and commercial solid modelers), and defines the dependency-ordered milestones (`M0`–`M5`) required to transition from narrow special-case closures to a general-purpose B-Rep kernel.
+
+---
+
+## Baseline Snapshot (`2026-11-20`)
+
+### Core Geometry Stack Scale & Static Hygiene
+Measured on `main` (pure safe Rust with workspace `unsafe_code = "deny"`, zero `todo!`/`unimplemented!` macros in the three core crates, and zero `#[ignore]` tests across the workspace):
+
+| Crate | `src/` LOC | `tests/` LOC | Static `#[test]` count |
+| --- | ---: | ---: | ---: |
+| `cadio-model` | 4,093 | 1,200 | 59 |
+| `cadio-kernel` | 17,419 | 13,246 | 324 |
+| `cadio-exchange` | 2,505 | 1,235 | 41 |
+| **Core total** | **24,017** | **15,681** | **424** |
+
+*(For comparison, `cadio-app` sits at 34,612 `src/` LOC, `cadio-design` at 3,714, and `cadio-viewer` at 1,856.)*
+
+### Provenance & Evidence Boundary
+Consistent with `docs/provenance.md`, Cadio builds and executes with zero proprietary vendor SDK dependencies. Analytic reference observations live under `fixtures/kernel/observations/`; capabilities carry explicit `Evidence` levels (`ReferenceMatched`, `ComparedAndDiffers`, `InvariantOnly`). Comparisons below use public architectural characteristics of established open-source and commercial B-Rep kernels.
+
+---
+
+## 1. Verified Strengths (What Already Holds)
+
+1. **K0 Determinism Contract (`crates/cadio-kernel/tests/determinism.rs`):** Fourteen distinct constructions (boxes, cylinders, slots, holed/tilted profiles, revolves, profile booleans, through-holes, rods, and four-edge fillets) are verified to produce byte-for-byte identical topology order, `EntityId` assignments, and mass properties across repeated builds via sequential `Builder` allocation and `Vec`/`BTreeMap` storage.
+2. **Explicit Capability Closure & Honest Refusals (`crates/cadio-kernel/src/capability.rs`):** The closed `Capability` enum and `matrix()` separate proven behavior from unimplemented cases. Out-of-closure inputs fail with explicit, user-facing typed refusal messages (`KernelError::Unsupported`) rather than silent geometric approximations.
+3. **Clean Topology-First Engineering Model (`crates/cadio-model/src/topology.rs`, `extrude.rs`, `revolve.rs`):** `Body -> Shell -> Face -> Loop -> Coedge -> Edge -> Vertex` avoids storing display meshes inside canonical B-Rep data. `Face::domain: Option<Domain>` carries parameter-space bounding boxes for faces, `extrude_on` supports multi-loop profiles of lines and arcs with holes, and `revolve` builds exact full-turn solids of planes, cylinders, and cones from straight-segment profiles.
+4. **Analytic SSI & Initial NURBS Evaluator/Marcher (`intersect.rs`, `nurbs.rs`, `nurbs_intersect.rs`):**
+   - `surface_intersection` solves analytic intersections for plane-plane, plane-cylinder/cone/sphere, sphere-sphere, centered sphere-cylinder, coaxial cone-cylinder/cone-cone, and parallel/perpendicular cylinder-cylinder pairs.
+   - `nurbs.rs` evaluates tensor-product rational B-spline surfaces in homogeneous coordinates with exact 1st partials and `8x8` coarse-seeded Newton inversion (`invert`).
+   - `nurbs_intersect::bounded_intersection` unifies `NurbsSurface` and bounded `Analytic` surfaces (plane, cylinder, cone, sphere) under the `Bounded` trait, marching to `1e-14`–`1e-16` point-on-surface residuals in closed-form validation cases (`bounded_intersect.rs`: paraboloid-plane `1.7e-14`, sphere-plane `8.9e-16`).
+5. **Spatially Indexed Mesh Queries (`interference.rs`, `compare.rs`):** Projected 2D `RayGrid` indexing and a median-split BVH accelerate 128³ volume-difference sampling from ~275 s to ~9.5–12.8 s while matching brute-force cell classification identically.
+
+---
+
+## 2. Verified Gaps, Discrepancies, and Technical Debt (Source-Level Findings)
+
+Direct inspection of `cadio-model`, `cadio-kernel`, and `cadio-exchange` surfaces five concrete structural limitations and discrepancies between claimed closure status and actual code behavior:
+
+### 2.1 Variable-Radius Blend Mathematical Discrepancy & Non-Solid Scope
+- **Files:** `crates/cadio-kernel/src/fillet_variable.rs`, `crates/cadio-kernel/tests/fillet_variable.rs`, `docs/roadmap.md`.
+- **Finding:** `variable_blend` constructs a degree-`(1, 2)` rational ruled patch by linearly scaling a spine-orthogonal quarter-circle arc by `r(s)` along a straight right-angled edge. Contrary to the claim in `docs/roadmap.md` and `the_blend_is_the_envelope_of_its_rolling_ball` that this surface *is* the swept-sphere envelope pointwise, the test only verifies distance and normal tangency on the two boundary contact lines (`across = 0.0` and `across = 1.0`), missing interior normal alignment.
+- **Mathematical gap:** A true rolling-ball canal surface satisfies $(X - c(s)) \cdot \partial X / \partial s = 0$ everywhere (its characteristic circles tilt out of the spine-normal plane in proportion to $r'(s)$). The current ruled patch instead satisfies:
+  $$\frac{\partial X}{\partial s} \cdot u(\theta) = r'(s)\bigl(1 - \cos\theta - \sin\theta\bigr)$$
+  which equals zero only at the two boundaries $\theta = 0, \pi/2$ and diverges in the interior (reaching $(1 - \sqrt{2})\,r'(s) \approx -0.414\,r'(s)$ at $\theta = \pi/4$). Furthermore, `VariableBlend` is an isolated surface patch struct — it neither trims adjacent faces nor returns a `Body`.
+
+### 2.2 Fragmented 4-Path Boolean Architecture & Unresolved Curved-Boolean Limits
+- **Files:** `profiles.rs`, `boolean.rs`, `solid_boolean.rs`, `assemble.rs`, `zone.rs`.
+- **Finding:** Booleans are split across four isolated, shape-constrained pipelines rather than one general B-Rep boolean engine:
+  1. **2D profile boolean (`profiles.rs`):** Line-only, single-loop, no-touching 2D outline combinations.
+  2. **Round-feature specialization (`boolean.rs`):** `cut` and `combine_cylinder` only handle a cylindrical tool against an axis-aligned planar plate without breaking side walls.
+  3. **Planar solid boolean (`solid_boolean.rs`):** Clips every polygon of `A` against *all* infinite planes of `B` without spatial broad-phase culling; classifies cells with 5 fixed-direction `f64` rays (no exact adaptive predicates or Simulation of Simplicity); welds vertices by integer grid quantization `(x / tolerance.linear).round() as i64` (vulnerable to bucket-boundary cracks); refuses coincident faces on removal/intersection and all tangent contacts; re-tessellates the entire `Body` on every pairwise merge step inside `merge_faces`; and drops `Body::sweep = None`, blocking downstream prism fillets.
+  4. **Experimental curved assembly (`assemble.rs`, `zone.rs`):**
+     - Supports no curved `Union`.
+     - Allocates hardcoded `EntityId::new(9_000 / 9_100 / 9_500 / 9_800 + ...)` instead of using `Builder`.
+     - Generates unshared edges per face and relies on post-hoc geometric welding (`weld`), which leaves seam mismatches (`docs/adr/0035-a-rim-is-one-edge-and-a-side-is-stored.md`).
+     - `circle_of` (`crates/cadio-kernel/src/assemble.rs:470-492`) computes only the arithmetic mean center and mean radius without validating coplanarity or constant radius, and yields an incorrect center for open arcs.
+     - The canonical **two-sphere lens intersection** fails on both representations: the NURBS-hemisphere path stalls at 12 open edges (`hemisphere_patch.rs`, where `two_hemispheres` also leaves `edges`, `vertices`, and `coedges` empty and cannot pass `validate()`), while the analytic `SurfaceDef::Sphere` path returns two untrimmed full hemispheres weighing `2.879769` against $5\pi/12 = 1.308997$ (`sphere_ball.rs`).
+
+### 2.3 Curve, Surface, and Numerical SSI Limitations
+- **Files:** `crates/cadio-model/src/curve.rs`, `crates/cadio-model/src/surface.rs`, `crates/cadio-kernel/src/nurbs.rs`, `crates/cadio-kernel/src/nurbs_intersect.rs`.
+- **Model gaps:** `CurveDef` contains only `Line`, `Circle`, `Ellipse`, and the special-purpose `CylinderSeam` — there is **no `NurbsCurve`** and **no analytical/spline `PCurve`** (`Coedge::uv` is a discrete `Vec<(f64, f64)>`). `SurfaceDef` lacks `Torus`, `Revolution`, `Offset`, and procedural blend/loft surfaces; the newly added `SurfaceDef::Extrusion` is refused by `intersect.rs` and all boolean paths.
+- **NURBS math gaps:** `nurbs.rs` provides homogeneous evaluation, 1st partials, and `8x8`-seeded Newton inversion, but lacks 2nd partials, curvature queries, knot insertion (Boehm), degree elevation, surface splitting, and curve/surface fitting.
+- **Marcher gaps:** `nurbs_intersect.rs` seeds intersections via brute-force $O(N^4)$ comparison of two `24x24` grids (`SEEDS = 24`), marches with a scale-blind fixed world step `reach = 0.02` (up to `MARCH_LIMIT = 8192`), marches only forward from a seed instead of bidirectionally, probes past tangencies with a hardcoded `[0.2, 0.5, 1.0, 2.0]` ladder, and closes open arcs in `close_on_circles` by fitting a plane and sorting by polar angle — an assumption that fails on general non-planar 3D space intersection curves.
+
+### 2.4 Narrow Special-Case Feature Operators
+- **Fillet (`fillet.rs`, `fillet_top.rs`, `fillet_four_body.rs`):** All solid fillets either invert a `Body::sweep` back to a 2D profile or instantiate a fixed 20-vertex / 36-edge / 18-face box template. There is no arbitrary B-Rep edge-chain fillet, concave fillet, tangent propagation, vertex setback / N-sided patch blend, face-to-face blend, or chamfer.
+- **Shell (`shell.rs`):** Handles only convex planar polyhedra (via $O(F^3)$ triple-plane half-space intersections) and hole-free XY-plane concave prisms (via 2D polygon inward offsetting, approximating reflex rounds as chord polylines). General 3D concave polyhedra and any curved-face offsetting/shelling are unsupported.
+- **Sweep (`sweep.rs`):** Handles only single-plane polylines with fixed profile orientation (via per-segment extrusions clipped by 4 bounding-box boolean cuts, excluding arc profiles). No 3D paths, curved spines, Bishop/Frenet frames, twist/scale laws, or multi-section lofts exist.
+
+### 2.5 Core Kernel Infrastructure, Queries, Healing, and Exchange Limits
+- **Single body-wide tolerance (`tolerance.rs`):** Lacks per-vertex, per-edge, and per-face tolerant modeling needed to stitch numerical intersection curves and real-world STEP geometry cleanly.
+- **Purely topological `validate.rs`:** Checks edge-use multiplicity/senses, dangling vertices, and Euler characteristic (skipped whenever a closed edge is present). It does **not** verify vertex-on-curve, curve-on-surface, loop geometric closure, PCurve-to-3D curve agreement, self-intersections, or positive volume.
+- **Indexing & topology kinds:** `Body::edge` and `Body::vertex` perform $O(N)$ linear scans with no adjacency tables; Wire, Sheet, Non-manifold, and Cellular bodies are absent; there is no `TopologyJournal` tracking entity split/merge/delete history across operators.
+- **Mass properties (`mass.rs`):** `centroid` and `inertia` refuse all curved bodies (`SurfaceDef::Cylinder`, `Cone`, `Sphere`, `Nurbs`, `Extrusion`); lines 288–326 contain a dead duplicate `SurfaceDef::Cylinder` match arm; whole-patch NURBS quadrature uses a single-domain 8×8 Gauss-Legendre rule without per-knot-span subdivision.
+- **Engineering queries (`wall.rs`, `gap.rs`):** `min_wall` casts a single ray per face from the centroid of its largest triangle; `bodies_gap` computes $O(T_1 \times T_2)$ brute-force triangle-to-triangle distance with no spatial index; exact B-Rep extrema and exact ray-surface intersection do not exist.
+- **STEP exchange (`step.rs`):** Covers 30 entity types in millimetres only, drops all `PCurve` data on import, cannot write rational NURBS surfaces or `CylinderSeam` edges, and explicitly states in `docs/architecture.md` that it is not intended for third-party industrial STEP interoperability.
+- **Unstarted capabilities (0%):** Healing/repair (`K6`), 2D/3D geometric constraint solver (current sketch dimensioning pulls single points directly without a solver), HLR drawing projection, direct modeling (move/offset/replace face), feature recognition/defeaturing, and multi-core assembly scaling.
+
+---
+
+## 3. Benchmark Against Open-Source and Industrial B-Rep Kernels
+
+### Overall Calibration
+- **System & Product Architecture:** Cadio's determinism contract, explicit capability matrix, text-based document program, typed Rust design front end, and agent/MCP command loop are unusually disciplined and coherent.
+- **Geometric Kernel Engine:** At the time of this M0–M5 baseline audit (`2026-11-20`), Cadio was an **early prototype parametric B-Rep kernel** (~17.4k lines of Rust vs. OCCT's >2M lines of C++ and multi-decade commercial B-Rep kernels).
+
+### Six-Dimension Comparison
+
+| Dimension | Cadio (`2026-11-20` baseline) | OCCT (Open CASCADE) | Tier-1 Commercial B-Rep Kernels |
+| --- | --- | --- | --- |
+| **1. Geometry representation** | 4 curve kinds (no `NurbsCurve`, no analytical `PCurve`); 6 surface kinds (no `Torus`, `Revolution`, `Offset`, procedural blend); NURBS 1st partials + coarse-seeded `invert` | Complete analytic curves/surfaces + full 2D/3D NURBS suite (knot insertion, elevation, fitting, higher derivatives) + offset/revolve/extrude + 3D curve & per-face `PCurve` dual representation | Complete analytic + NURBS + exact procedural surfaces (rolling-ball blends, offsets, sweeps) + first-class `PCurve` & G1/G2/G3 continuity |
+| **2. Topology & tolerance** | Simple manifold `Body->Shell->Face->Loop->Coedge->Edge->Vertex`; single body-wide tolerance; $O(N)$ linear lookups; topology-only `validate`; no evolution journal | `TopoDS` immutable shared `TShape` + `Location`; **per-entity tolerances** (Vertex/Edge/Face); Wire/Sheet/Solid/CompSolid/Compound; full geometric+topological `BRepCheck_Analyzer` | Tolerant Modeling + general cellular/non-manifold topology + evolution journals for persistent naming |
+| **3. SSI & general booleans** | 4 isolated special-case paths; planar BSP/cell clipping with grid-quantized welding; curved booleans limited to circular cuts & Steinmetz; **no curved Union**; 2-sphere lens unresolved; fixed-step planar-closing marcher | `IntPatch`/`IntWalk` analytic + adaptive numerical marching with singularity handling; **`BOPAlgo_GeneralFuse`** unified boolean pipeline supporting arbitrary curves/surfaces, coplanarity, tangency, and fuzzy tolerances | Unified exact + adaptive SSI, deep singularity/tangency/near-coincidence resolution, cellular face splitting, simplification/merge, and full journal emission |
+| **4. Feature operators** | Fillets limited to prism vertical/top edges & hardcoded 4-edge box; Shell limited to convex polyhedra & XY concave prisms; Sweep limited to planar constant-frame polylines; no Chamfer/Loft/Draft | `ChFi3d` (constant/variable rolling-ball fillets, chamfers, tangent propagation, corner patches); `BRepOffsetAPI` (3D shelling, thickening, pipes, lofts, drafts) | Variable/conic/G2 rolling-ball blends & complex N-sided vertex setbacks, arbitrary free-form shelling with self-intersection trimming, Class-A surfacing, direct face editing |
+| **5. Healing & exchange** | **Healing = 0%**; STEP 30-entity mm-only subset dropping PCurves and omitting rational NURBS; ASCII/binary STL | `ShapeFix`/`ShapeUpgrade`/`BRepBuilderAPI_Sewing` healing suite; mature STEP AP203/214/242 (assemblies, layers, colors, PMI), IGES, BREP, glTF | Tolerant geometric/topological healing & sewing; broad multi-CAD STEP/JT/PMI/Drawings translation |
+| **6. Queries, HLR, constraints & scale** | Centroid/inertia refuse all curved bodies; triangle-sampled ray wall thickness & $O(T_1 T_2)$ gap; no HLR; no 2D/3D constraint solver; single-threaded | Exact `GProp` mass/inertia across all surfaces; `BRepExtrema` exact B-Rep distance; `HLRBRep` hidden-line projection; TBB parallelism | Exact mass/extrema/interference, production HLR, integrated 2D/3D constraint solvers, multi-threaded 10k+ assembly scale |
+
+### Core Diagnosis: The Special-Case Ceiling
+The recent history of the two-sphere lens (`openspec/changes/face-carries-its-domain/tasks.md` and `docs/adr/0035`) demonstrates that Cadio has reached the ceiling of shape-specific closures. Because `Edge` was minted per face instead of shared across faces with analytical/spline `PCurve`s, and because `Loop` lacked explicit outer-vs-hole semantics, assembly-side snapping hit an irreducible floor of 12 open edges on NURBS patches and untrimmed full hemispheres on analytic spheres.
+
+Crossing from a "feature-demo kernel" to a **general-purpose B-Rep kernel** requires investing in shared B-Rep representation, scale-invariant numerical SSI, and one unified boolean pipeline before adding more surface-specific feature operators.
+
+---
+
+## 4. Phased Kernel Foundation Roadmap (`M0`–`M5`)
+
+| Milestone | Core Objective | Primary Crates / Modules | Unblocks |
+| --- | --- | --- | --- |
+| **M0** | Technical debt & honest-baseline cleanup | `cadio-model`, `cadio-kernel` (`fillet_variable`, `mass`, `assemble`) | Clean baseline with zero misleading claims |
+| **M1** | B-Rep bedrock: `NurbsCurve`, `PCurve`, shared edges, per-entity tolerance, geometric `validate`, `TopologyJournal` | `cadio-model`, `cadio-kernel/validate` | K1 closure & watertight curved topology |
+| **M2** | Complete NURBS math + scale-invariant numerical SSI + `Torus`/`Revolution`/`Offset` | `cadio-model/surface`, `cadio-kernel/nurbs*` | K2 arbitrary surface-surface intersection |
+| **M3** | Single unified General Fuse / Cellular boolean pipeline | `cadio-kernel` (replacing 4 boolean paths) | K3 general booleans & two-sphere lens closure |
+| **M4** | General B-Rep local operators (Fillet, Chamfer, 3D Shell/Offset, 3D Sweep/Loft) | `cadio-kernel/fillet*`, `shell`, `sweep` | K4/K5 arbitrary post-boolean modeling |
+| **M5** | Industrial STEP AP214/AP242, Healing (`K6`), exact B-Rep queries & adjacent tracks | `cadio-exchange`, `cadio-kernel` | K6 & external CAD interoperability |
+
+### M0 — Technical Debt & Honest-Baseline Cleanup
+- **Goal:** Eliminate known mathematical misstatements, dead code, hardcoded IDs, and implicit loop-ordering conventions before expanding the B-Rep model.
+- **Concrete work:**
+  1. Resolve `crates/cadio-kernel/src/fillet_variable.rs`: either explicitly scope and rename it as a *spine-orthogonal circular-section ruled blend* (updating `docs/roadmap.md` and tests honestly), or implement the true rolling-ball canal surface characteristic circles satisfying $(X - c(s)) \cdot c'(s) = -r(s)r'(s)$ and verify interior normal alignment across $0 < \text{across} < 1$.
+  2. Clean up `crates/cadio-kernel/src/mass.rs`: remove the duplicate `SurfaceDef::Cylinder` match arm (lines 288–326), switch multi-span NURBS integration to per-knot-span Gauss-Legendre quadrature, and support centroid/inertia computation on curved bodies (via exact analytic terms where closed-form and converged adaptive quadrature otherwise).
+  3. Fix or retire heuristic `circle_of` in `crates/cadio-kernel/src/assemble.rs`: reject non-coplanar or non-constant-radius point sets (or fit circles via three-point/least-squares circle fitting with residual checking), and replace hardcoded `EntityId::new(9_000+...)` allocations with deterministic `Builder` allocation.
+  4. Land `Loop::internal: bool` and `Face::outer_loop()` cleanly across all builders, readers, tessellators, and mass evaluators.
+- **Exit gate:** Zero known mathematical overclaims in docs/tests, zero dead arms in `mass.rs`, 100% deterministic `Builder` IDs in `assemble.rs`, and all existing plus regression tests green.
+
+### M1 — B-Rep Representation, Tolerant Modeling & Geometric Validation Bedrock
+- **Goal:** Give `cadio-model` and `cadio-kernel` the exact topological and tolerance primitives required by real B-Rep booleans and healing.
+- **Concrete work:**
+  1. **First-class 3D & 2D curves (`cadio-model/src/curve.rs`, `topology.rs`):** Add `CurveDef::Nurbs` (3D rational B-spline curve) and first-class `PCurve` definitions (2D line, circular arc, 2D NURBS) referenced by `Coedge` with explicit parameter intervals `[t0, t1]`, replacing discrete `Coedge::uv` point lists.
+  2. **Strict ADR 0035 shared-edge topology:** Enforce a single `Edge` with two stored `Vertex` endpoints shared by adjacent faces, so two faces never sample or terminate a shared rim independently.
+  3. **Entity-level tolerant modeling (`cadio-model/src/tolerance.rs`, `topology.rs`):** Store tolerances on `Vertex`, `Edge`, and `Face` enforcing the invariant $\text{tol}(V) \ge \text{tol}(E) \ge \text{tol}(F)$, initialized from body scale and updated during imprecise operations.
+  4. **Indexing, body kinds, and `TopologyJournal`:** Add $O(1)$ ID lookup and entity-adjacency indices on `Body` (eliminating $O(N)$ scans in `Body::edge` / `Body::vertex`), explicit body/shell kinds (`Solid`, `Sheet`, `Wire`), and a deterministic `TopologyJournal` recording created, split, merged, and deleted entities.
+  5. **Geometric + topological `validate.rs`:** Extend `validate` beyond graph topology to verify vertex-on-curve deviation $\le \text{tol}(V)$, 3D curve-on-surface deviation $\le \text{tol}(E)$, `PCurve`-vs-3D curve synchronization $\le \text{tol}(E)$, loop geometric head-to-tail continuity, non-degenerate edge lengths, and positive enclosed volume on closed solids.
+- **Exit gate:** Every construction and boolean output passes full geometric + topological `validate()`; NURBS hemisphere ball fixtures construct genuine shared-edge/vertex topology and pass `validate()`; entity lookups operate in $O(1)$.
+
+### M2 — Complete NURBS Math & Scale-Invariant Numerical SSI
+- **Goal:** Make free-form geometry and surface-surface intersection robust across arbitrary scales, curvatures, and non-planar space curves.
+- **Concrete work:**
+  1. **Complete NURBS toolkit (`nurbs.rs`, new `nurbs_curve.rs`):** Add 2nd partial derivatives, principal/Gaussian curvature, Boehm knot insertion, degree elevation, Bezier decomposition / recursive subdivision, curve/surface splitting, and tolerance-bounded 3D `NurbsCurve` and 2D `PCurve` fitting/approximation.
+  2. **Expanded `SurfaceDef` (`cadio-model/src/surface.rs`):** Add `Torus`, `Revolution`, and `Offset` surfaces, and define a unified evaluation/derivative/inversion trait shared by all analytic, swept, and NURBS surface kinds.
+  3. **Production numerical SSI (`nurbs_intersect.rs`):**
+     - Replace `24x24` $O(N^4)$ brute-force grid intersection with BVH-culled recursive patch subdivision seeding.
+     - Replace fixed `reach = 0.02` with scale- and curvature-adaptive predictor-corrector marching in both directions from interior seeds.
+     - Terminate open curves cleanly onto surface boundaries / existing edges via boundary-constrained Newton solving so endpoints land on shared vertices.
+     - Replace `close_on_circles` coplanar polar sorting with 3D graph-based branch/loop assembly and local Hessian/tangent singularity analysis, outputting fitted `NurbsCurve` + paired `PCurve`s within edge tolerance.
+- **Exit gate:** Scale invariance verified from $10^{-3}\text{ mm}$ to $10^{4}\text{ mm}$; non-planar 3D space intersections (unequal skew cylinders, cylinder-torus, intersecting sculpted free-form patches) produce fitted `NurbsCurve` and paired `PCurve`s within tolerance; boundary intersections terminate on shared vertices with zero gap.
+
+### M3 — Unified General Boolean Pipeline (General Fuse / Cellular Subdivision)
+- **Goal:** Consolidate `profiles.rs`, `boolean.rs`, `solid_boolean.rs`, and `assemble.rs` into a single staged B-Rep boolean engine covering Union, Removal, and Intersection across all supported surfaces.
+- **Concrete work:**
+  1. **Broad-phase & pairwise SSI:** AABB/BVH face-pair culling followed by analytic fast-path or M2 numerical SSI (plus adaptive exact orientation predicates for planar geometry, replacing integer-grid quantization welding).
+  2. **Edge imprinting & splitting:** Split intersected edges at intersection vertices once and share those vertices across both operands.
+  3. **Parameter-space face splitting:** Trim faces in UV space using paired `PCurve`s, handling both outer-boundary replacement (e.g., spherical cap cut) and internal-hole insertion (`Loop::internal = true`) uniformly.
+  4. **Classification, coincident/tangent handling & merging:** Classify split cells consistently across `Union`, `Removal`, and `Intersection` (including coincident same/opposite-sense faces, tangent contacts, and multi-shell results), perform topology-driven coplanar/same-surface merging *without* full-body re-tessellation per merge, and emit a `TopologyJournal`.
+  5. **Retire legacy special-case shortcuts:** Gradually route `boolean.rs` and `assemble.rs` through the unified pipeline while preserving K0 determinism and existing closed-form precision tests.
+- **Exit gate:** Both the analytic-sphere and NURBS-hemisphere **two-ball lenses** close with 0 open edges, pass geometric `validate()`, and match $5\pi/12$ to within $10^{-4}$; `Union`, `Removal`, and `Intersection` work uniformly across planar, cylindrical, conical, spherical, toroidal, and NURBS solids, including multi-step chained booleans and concave solids with holes.
+
+### M4 — General B-Rep Local Feature Operators (Fillet, Chamfer, Shell/Offset, Sweep/Loft)
+- **Goal:** Replace profile-reconstruction and hardcoded-template features with genuine B-Rep topological operators that work on arbitrary solids, including post-boolean and imported bodies.
+- **Concrete work:**
+  1. **General Fillet & Chamfer:** Rolling-ball and spine-law blend generation along arbitrary convex/concave edge chains (straight and curved edges), tangent propagation, true variable-radius canal surface blends, face-to-face blends, 3-edge and N-edge vertex setback/corner patches, and chamfers — operating directly on B-Rep faces/edges without requiring `Body::sweep`.
+  2. **General 3D Shell / Offset / Thickening:** Exact analytic offsets + B-spline `SurfaceDef::Offset` approximation, cylindrical/spherical/rolling-ball transitions at convex/reflex edges, and self-intersection trimming via M3 General Fuse (supporting curved bodies and arbitrary 3D concave polyhedra).
+  3. **General 3D Sweep & Loft:** Sweeping arc-containing and multi-loop profiles along arbitrary 3D curves (`Line`, `Arc`, `NurbsCurve`) with Rotation-Minimizing (Bishop) / Frenet / guide-curve frames, twist/scale laws, and multi-section Loft/Skinning.
+- **Exit gate:** Fillet an intersection rim created by a curved boolean (e.g., cylinder-plate or cylinder-cylinder edge); shell a filleted curved body; sweep a rounded profile along a 3D helical/spline spine — all passing geometric `validate()` and exact/converged mass checks.
+
+### M5 — Industrial Interoperability, Healing, Exact Queries & Adjacent Pillars
+- **Goal:** Achieve real third-party STEP exchange, self-healing for imperfect inputs (`K6`), exact engineering interrogation, and scoped expansion of adjacent CAD pillars.
+- **Concrete work:**
+  1. **STEP AP214/AP242 Interoperability (`cadio-exchange`):** Support rational B-spline curves and surfaces, `TOROIDAL_SURFACE`, `SURFACE_OF_REVOLUTION`, `PCURVE` round-tripping, standard complex `LENGTH_UNIT`/`NAMED_UNIT` chains, cross-unit conversion, and AP242 assembly/PMI metadata, verified against clean-provenance third-party STEP exports (e.g., FreeCAD/OCCT).
+  2. **Healing & Repair (`K6`):** Implement tolerance-driven edge sewing, micro-edge/sliver-face removal, PCurve/3D curve resynchronization, and shell orientation repair — always returning explicit diagnostic reports rather than silently distorting geometry.
+  3. **Exact Engineering Queries:** Implement B-Rep extrema (point/curve/surface/body minimum distance replacing $O(T_1 T_2)$ triangle scans), full curved-body centroid & inertia tensors, and BVH-accelerated multi-point minimum wall thickness.
+  4. **Scoped Adjacent Tracks (non-blocking for M0–M4):** 2D/3D geometric constraint solver for parametric sketching, HLR drawing projection, direct face modeling (push/pull/replace/delete face), and multi-threaded evaluation for large assemblies.
+- **Exit gate:** Round-trip complex filleted/curved STEP assemblies with external tools cleanly; heal small-gap imported shells into closed manifolds with reported tolerance inflation; pass exact B-Rep extrema and curved inertia benchmarks.
+
+---
+
+## 5. Engineering Guardrails
+
+1. **No new special-case shape silos:** Do not add another hardcoded geometry template or separate boolean mini-engine when the underlying gap belongs to M1–M3 infrastructure.
+2. **Preserve K0 determinism:** Every new structure (`TopologyJournal`, BVH, face splitting, edge sharing) must preserve sequential `Builder` allocation and deterministic ordering (`BTreeMap`/`Vec`, never randomized hash iteration).
+3. **Public-API TDD & geometric validation:** Every new capability lands with failing-then-passing public-API tests, full geometric + topological `validate()` assertions, and honest `Capability` / `Evidence` classification.
+4. **Strict crate boundaries:** `cadio-model` and `cadio-kernel` remain pure safe Rust (`unsafe_code = "deny"`) with zero dependencies on `cadio-exchange`, `cadio-viewer`, UI toolkits, cloud services, or vendor SDKs.
+
+---
+
+## 6. Post-S5 Progress Snapshot (`2026-12-03`, `main`)
+
+*(Historical Section 1–4 above records the original `2026-11-20` baseline audit verbatim. The table and bullets below reflect verified repository state after Stage S0–S5.)*
+
+| Crate | `src/` LOC (`2026-11-20`) | `src/` LOC (`2026-12-03`) | `tests/` LOC (`2026-12-03`) |
+| --- | ---: | ---: | ---: |
+| `cadio-model` | 4,093 | 10,789 | 5,571 |
+| `cadio-kernel` | 17,419 | 84,877 | 48,724 |
+| `cadio-exchange` | 2,505 | 17,817 | 8,302 |
+| `cadio-viewer` | 1,856 | 2,551 | 2,029 |
+| `cadio-design` | 3,714 | 25,589 | 9,771 |
+| `cadio-app` | 34,612 | 91,823 | 68,199 |
+| **Workspace total** | **64,199** | **233,446** | **142,596** |
+
+### Status Against `M0`–`M5`
+- **Landed / substantially delivered (`M0`–`M5` slices):**
+  - **Representation & Identity (`M1`):** `CurveDef::Nurbs`, first-class `PCurve`s, `SurfaceDef::{Torus, Revolution, Offset, Extrusion}`, shared edges, `Loop::internal`, per-entity `Tolerance` (`tol(V) ≥ tol(E) ≥ tol(F)`), `BodyKind::{Solid, Sheet, Wire, NonManifold}`, `TopologyJournal`, `CellTracker`, `BRepScope`, and `.cadio` persistent `! anchor` signature seeds.
+  - **NURBS & Numerical SSI (`M2`):** adaptive curvature-driven & boundary-conformed NURBS tessellation, Class-A surface tools (`nurbs_ops`), and marched `Bounded` / `nurbs_intersect` curves.
+  - **Booleans & Partition (`M3` partial):** `fuse::general_fuse` + `cellular_partition` (mixed-dimension splitting, `SelectiveKeepRule::AssembleNonManifold`, two-sphere lens support) — legacy `boolean.rs` / `solid_boolean.rs` / `assemble.rs` / `zone.rs` paths remain in-tree alongside `fuse` until full deprecation.
+  - **Local Operators (`M4` partial):** G1 & G2 constant/variable/chordal multi-edge blends (`blend.rs`), 4+ edge vertex setback, direct face modeling (`direct.rs`), multi-section loft, guide-curve sweep, and kinematic sweep clash analysis (`kinematics.rs`).
+  - **Exchange & Healing (`M5` partial):** modular Check → Clean `HealOptions::industrial()` pipeline (`heal.rs`), industrial-grade STEP AP214/AP242 import/export with rational NURBS, `TOROIDAL_SURFACE`, `SURFACE_OF_REVOLUTION`, `PCurve`s, STL/3MF/glTF/DXF/SVG/PDF codecs, and offline `step_corpus_bench`.
+- **Remaining focus (`R1`–`R3`):**
+  1. Expand industrial STEP secondary-edit closure (`bored-bspline-cap.step` holed-trim fillet loop & `single_solid.step` imported-body fillet closure) and broaden the offline STEP corpus.
+  2. Retire legacy `boolean.rs` / `solid_boolean.rs` / `assemble.rs` / `zone.rs` code paths into `fuse` / `cellular_partition` and generalize NURBS–NURBS boolean trimming & face-to-face blends.
+  3. Stand up the P6b DSL/program LSP, deepen 2D drawing & constraint UI workflows, and revisit assembly-scale GPU picking/parallelism.

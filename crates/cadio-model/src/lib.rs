@@ -1,0 +1,64 @@
+//! Shared engineering model contracts for Cadio.
+//!
+//! This crate owns neutral document, geometry, topology, Drawing, units, identity,
+//! provenance, and capability descriptions. It depends on no other Cadio crate.
+//! Model types are added with their first behavioural test. The persisted
+//! document is the first: it records a program of typed commands and the
+//! identities they resolved to, without storing any display geometry.
+
+pub mod commands;
+pub mod curve;
+pub mod diff;
+pub mod document;
+pub mod drawing;
+pub mod expression;
+pub mod geometry;
+pub mod mate;
+pub mod nurbs;
+pub mod occurrence;
+pub mod orientation;
+pub mod pcurve;
+pub mod plane;
+pub mod sketch;
+pub mod surface;
+pub mod tolerance;
+pub mod topology;
+pub mod transform;
+
+pub mod index;
+
+pub use curve::CurveDef;
+pub use diff::{DiffError, DocumentDiff, ParameterChange, diff};
+pub use document::{
+    AnchorCurveKind, AnchorKind, AnchorSurfaceKind, Digest, Document, DocumentError, DocumentId,
+    Record, SCHEMA, SignatureAnchor, SourceLocation, Unit,
+};
+pub use drawing::{
+    AnnotationGeometry, AssociativeTarget, DatumSymbol, DetailCrop, DrawingAnnotation,
+    DrawingError, DrawingSheet, DrawingViewSpec, FeatureId, LinetypeSemantic, Placement, SheetSize,
+    StandardView, ToleranceSpec,
+};
+pub use expression::{
+    ExpressionError, apply_binding, evaluate_expression, evaluate_parameters, is_valid_identifier,
+    parse_binding_target, referenced_identifiers,
+};
+pub use geometry::{Axis, Point2, Point3, Vector2, Vector3};
+pub use index::BodyIndex;
+pub use mate::{
+    AssemblyMate, MateDofKind, MateError, MateKind, SolvedMateInfo, SolvedMateTree, TopologyAnchor,
+    WorldFrame, anchor_world_frame, apply_mate_value, solve_mate_tree,
+};
+pub use nurbs::{NurbsCurve, NurbsError, NurbsSurface};
+pub use occurrence::{
+    DocumentLink, ExternalLink, Occurrence, OccurrenceError, OccurrencePlacement, SourceError,
+    SourceFileKind, SourcePath, SubassemblyRef, content_digest, external_cycle, is_content_digest,
+};
+pub use pcurve::{NurbsCurve2, PCurve};
+pub use plane::Plane;
+pub use sketch::{Profile, ProfileError, ProjectedEdgeLink, Segment, SketchSpline, Turn};
+pub use surface::SurfaceDef;
+pub use tolerance::Tolerance;
+pub use topology::{
+    Body, BodyKind, Builder, Coedge, CurveRef, Domain, Edge, EntityId, Face, Loop, Sense, Shell,
+    SurfaceRef, Sweep, TopologyChange, TopologyJournal, Vertex,
+};

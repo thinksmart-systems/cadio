@@ -1,0 +1,299 @@
+//! A sphere built of two rational hemisphere patches: what it weighs, and where its mesh is open.
+
+use cadio_kernel::{is_closed, mass, tessellate};
+use cadio_model::nurbs::NurbsSurface;
+use cadio_model::{
+    Body, Domain, EntityId, Face, Loop, Sense, Shell, SurfaceDef, SurfaceRef, Tolerance,
+};
+use std::f64::consts::SQRT_2;
+
+/// The sphere of radius `r` as the tensor product of two rational circles: the azimuth one in the
+/// plane and the meridian quarter one from the equator to the pole, with `z` sign `up`.
+///
+/// A product of two rational Bézier curves is that product's surface, and `(cos u cos v, sin u cos v,
+/// sin v)` is exactly the product of the unit circle and the quarter circle — so this net is the sphere,
+/// not an approximation of it.
+fn hemisphere(r: f64, up: bool) -> NurbsSurface {
+    hemisphere_at(r, up, cadio_model::Point3::new(0.0, 0.0, 0.0))
+}
+
+/// The same patch with its centre moved: the control net is built about the origin and shifted.
+fn hemisphere_at(r: f64, up: bool, centre: cadio_model::Point3) -> NurbsSurface {
+    // The unit circle as four quarter arcs: nine controls, weights 1, sqrt2/2 alternating.
+    let mut azimuth = Vec::new();
+    let mut azimuth_weights = Vec::new();
+    for quarter in 0..4 {
+        let turn = std::f64::consts::FRAC_PI_2 * quarter as f64;
+        for (step, (c, s)) in [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].into_iter().enumerate() {
+            if quarter > 0 && step == 0 {
+                continue;
+            }
+            let (c, s) = (
+                c * turn.cos() - s * turn.sin(),
+                c * turn.sin() + s * turn.cos(),
+            );
+            azimuth.push((c, s));
+            azimuth_weights.push(if step == 1 { SQRT_2 / 2.0 } else { 1.0 });
+        }
+    }
+    // The meridian quarter from the equator to the pole: three controls, middle weight sqrt2/2.
+    let meridian = [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+    let meridian_weights = [1.0, SQRT_2 / 2.0, 1.0];
+
+    let control: Vec<Vec<cadio_model::Point3>> = azimuth
+        .iter()
+        .map(|(c, s)| {
+            meridian
+                .iter()
+                .map(|(radial, height)| {
+                    cadio_model::Point3::new(
+                        centre.x + r * c * radial,
+                        centre.y + r * s * radial,
+                        centre.z + if up { r * height } else { -r * height },
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let weights: Vec<Vec<f64>> = azimuth_weights
+        .iter()
+        .map(|w| meridian_weights.iter().map(|m| w * m).collect())
+        .collect();
+    let knots_u = vec![
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
+    NurbsSurface::new(
+        2,
+        2,
+        control,
+        weights,
+        knots_u,
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+    )
+    .expect("a hemisphere patch")
+}
+
+/// The ball of radius `r` as two hemisphere patch faces, centred where asked.
+fn two_hemispheres(r: f64) -> Body {
+    two_hemispheres_at(r, cadio_model::Point3::new(0.0, 0.0, 0.0))
+}
+
+fn two_hemispheres_at(r: f64, centre: cadio_model::Point3) -> Body {
+    let face = |id, surface, sense| Face {
+        id: EntityId::new(id),
+        surface: SurfaceRef(surface),
+        sense,
+        loops: vec![Loop {
+            internal: false,
+            coedges: Vec::new(),
+            split: None,
+        }],
+        domain: Some(Domain::new(0.0, 1.0, 0.0, 1.0)),
+        tolerance: cadio_model::Tolerance::default(),
+    };
+    Body {
+        kind: cadio_model::BodyKind::Solid,
+        id: EntityId::new(1),
+        tolerance: Tolerance::default(),
+        sweep: None,
+        shells: vec![Shell {
+            faces: vec![face(2, 0, Sense::Forward), face(3, 1, Sense::Reversed)],
+        }],
+        edges: Vec::new(),
+        vertices: Vec::new(),
+        surfaces: vec![
+            SurfaceDef::Nurbs(Box::new(hemisphere_at(r, true, centre))),
+            SurfaceDef::Nurbs(Box::new(hemisphere_at(r, false, centre))),
+        ],
+        curves: Vec::new(),
+    }
+}
+
+#[test]
+fn a_sphere_of_two_hemisphere_patches_weighs_its_volume() {
+    let r = 2.0;
+    let face = |id, surface, sense| Face {
+        id: EntityId::new(id),
+        surface: SurfaceRef(surface),
+        sense,
+        loops: vec![Loop {
+            internal: false,
+            coedges: Vec::new(),
+            split: None,
+        }],
+        domain: Some(Domain::new(0.0, 1.0, 0.0, 1.0)),
+        tolerance: cadio_model::Tolerance::default(),
+    };
+    let body = Body {
+        kind: cadio_model::BodyKind::Solid,
+        id: EntityId::new(1),
+        tolerance: Tolerance::default(),
+        sweep: None,
+        shells: vec![Shell {
+            faces: vec![
+                face(2, 0, Sense::Forward),
+                // The down hemisphere is the same patch built with `z` negated, so its own winding
+                // runs against the sphere's outward normal: the sense is what says so.
+                face(3, 1, Sense::Reversed),
+            ],
+        }],
+        edges: Vec::new(),
+        vertices: Vec::new(),
+        surfaces: vec![
+            SurfaceDef::Nurbs(Box::new(hemisphere(r, true))),
+            SurfaceDef::Nurbs(Box::new(hemisphere(r, false))),
+        ],
+        curves: Vec::new(),
+    };
+    let exact = 4.0 / 3.0 * std::f64::consts::PI * r * r * r;
+    let weighed = mass::volume(&body);
+    eprintln!("volume {weighed:.4} against {exact:.4}");
+    assert!(
+        (weighed - exact).abs() <= 0.01 * exact,
+        "the sphere weighs 4/3 pi R^3: {weighed} against {exact}"
+    );
+
+    // A pole is where the azimuth's own partials vanish, not a fold: the patch is one point there.
+    assert!(
+        !cadio_kernel::nurbs::folds(&hemisphere(r, true)),
+        "a hemisphere is not a fold"
+    );
+
+    let triangles = tessellate::tessellate(&body, Tolerance::default()).expect("a mesh");
+    let closed = is_closed(&triangles);
+    assert!(
+        closed,
+        "a sphere of two patches closes: every edge is used twice"
+    );
+    eprintln!("{} triangles, closed {closed}", triangles.len());
+}
+
+/// The free-form boolean: a ball of two hemisphere patches cut by a box.
+///
+/// The box fills `z ≤ 1`, so what is left is the spherical cap above it — `π h² (3R − h) / 3` with
+/// `h = R − 1 = 1`, which is `5π/3 = 5.2359878`. The cap's own rim is the circle the two surfaces meet
+/// along, and the disc that closes the solid is the tool's top plane kept where the ball cuts it.
+#[test]
+fn a_patched_ball_cut_by_a_box_leaves_the_cap_the_solid_weighs() {
+    let ball = two_hemispheres(2.0);
+    let plate = cadio_kernel::extrude_on(
+        &cadio_model::Profile::rectangle(20.0, 20.0),
+        cadio_model::Plane::new(
+            cadio_model::Point3::new(0.0, 0.0, -8.0),
+            cadio_model::Vector3::new(0.0, 0.0, 1.0),
+            cadio_model::Vector3::new(1.0, 0.0, 0.0),
+        ),
+        cadio_kernel::Limit::offset(1.0),
+        cadio_kernel::Limit::offset(9.0),
+        Tolerance::default(),
+    )
+    .expect("a plate below the ball's middle");
+    let cap = cadio_kernel::solid_boolean::combine_bodies(
+        &ball,
+        &plate,
+        cadio_kernel::capability::BooleanOperation::Removal,
+        Tolerance::default(),
+    )
+    .expect("a ball less a plate below z = 1");
+    let expected = std::f64::consts::PI * 5.0 / 3.0;
+    let weighed = cadio_kernel::mass::volume(&cap);
+    let mesh = cadio_kernel::tessellate::tessellate(&cap, Tolerance::default()).expect("a mesh");
+    let closed = is_closed(&mesh);
+    eprintln!(
+        "the cap weighs {weighed:.5} against {expected:.5}, {} faces, {} triangles, closed {closed}",
+        cap.shells[0].faces.len(),
+        mesh.len()
+    );
+    assert!(
+        (weighed - expected).abs() <= 0.01 * expected,
+        "the cap weighs 5 pi / 3: {weighed} against {expected}"
+    );
+    assert_eq!(cap.shells[0].faces.len(), 2, "the cap and its disc");
+    assert!(closed, "the cut solid closes");
+}
+
+/// The same cap from the **other mode**: the intersection of the ball with a box that fills `z ≥ 1`.
+///
+/// A removal and an intersection are two functions in `assemble`, so a cut that closes in one is not
+/// evidence for the other.
+#[test]
+fn a_patched_ball_meets_a_box_in_the_same_cap() {
+    let ball = two_hemispheres(2.0);
+    let above = cadio_kernel::extrude_on(
+        &cadio_model::Profile::rectangle(20.0, 20.0),
+        // A box that fills `z ≥ 1`: its own bottom plane cuts the ball there, a millionth of a
+        // millimetre below, so the cap it leaves is the cap the closed form gives.
+        cadio_model::Plane::new(
+            cadio_model::Point3::new(0.0, 0.0, 1.0),
+            cadio_model::Vector3::new(0.0, 0.0, 1.0),
+            cadio_model::Vector3::new(1.0, 0.0, 0.0),
+        ),
+        cadio_kernel::Limit::offset(1e-6),
+        cadio_kernel::Limit::offset(9.0),
+        Tolerance::default(),
+    )
+    .expect("a box above z = 1");
+    // The same cap from the **other mode**: a removal and an intersection are two functions in `assemble`,
+    // so a cut that closes in one is not evidence for the other.
+    let cap = cadio_kernel::solid_boolean::combine_bodies(
+        &ball,
+        &above,
+        cadio_kernel::capability::BooleanOperation::Intersection,
+        Tolerance::default(),
+    )
+    .expect("a ball meets a box above z = 1");
+    let expected = std::f64::consts::PI * 5.0 / 3.0;
+    let weighed = cadio_kernel::mass::volume(&cap);
+    let mesh = cadio_kernel::tessellate::tessellate(&cap, Tolerance::default()).expect("a mesh");
+    eprintln!(
+        "the intersection cap weighs {weighed:.5} against {expected:.5}, {} faces, closed {}",
+        cap.shells[0].faces.len(),
+        is_closed(&mesh)
+    );
+    assert!(
+        (weighed - expected).abs() <= 0.01 * expected,
+        "the cap weighs 5 pi / 3: {weighed} against {expected}"
+    );
+    assert!(is_closed(&mesh), "the cut solid closes");
+}
+
+/// Two NURBS-hemisphere unit balls one apart intersect into the closed lens of volume `5π/12`.
+#[test]
+fn two_patched_balls_one_apart_intersect_into_the_lens() {
+    let one = two_hemispheres_at(1.0, cadio_model::Point3::new(0.0, 0.0, 0.0));
+    let two = two_hemispheres_at(1.0, cadio_model::Point3::new(1.0, 0.0, 0.0));
+    let up_one = hemisphere(1.0, true);
+    let up_two = hemisphere_at(1.0, true, cadio_model::Point3::new(1.0, 0.0, 0.0));
+    let upper =
+        cadio_kernel::free_form_intersection(&up_one, &up_two, 1e-6).expect("the arcs meet");
+    assert_eq!(upper.len(), 1, "one arc of the rim");
+    let low = upper[0].points.iter().map(|p| p.z).fold(f64::MAX, f64::min);
+    let high = upper[0].points.iter().map(|p| p.z).fold(f64::MIN, f64::max);
+    eprintln!(
+        "the upper arc: {} points, closed {}, z {low:.9}..{high:.9}",
+        upper[0].points.len(),
+        upper[0].closed
+    );
+    assert!(!upper[0].closed, "half of the rim, not a loop");
+    assert!(
+        low.abs() < 1e-6 && (high - 0.866_025_404).abs() < 2e-3,
+        "{low} {high}"
+    );
+
+    let lens = cadio_kernel::solid_boolean::combine_bodies(
+        &one,
+        &two,
+        cadio_kernel::capability::BooleanOperation::Intersection,
+        Tolerance::default(),
+    )
+    .expect("two NURBS hemisphere balls intersect via general_fuse");
+    cadio_kernel::validate::validate(&lens).expect("the NURBS lens validates");
+    let mesh = cadio_kernel::tessellate::tessellate(&lens, Tolerance::default()).expect("a mesh");
+    assert!(is_closed(&mesh), "the NURBS lens mesh closes");
+    let expected = 5.0 * std::f64::consts::PI / 12.0;
+    let weighed = cadio_kernel::mass::volume(&lens);
+    assert!(
+        (weighed - expected).abs() <= 1e-2,
+        "NURBS lens volume {weighed} != expected {expected}"
+    );
+}

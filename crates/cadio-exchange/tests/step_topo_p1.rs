@@ -1,0 +1,498 @@
+//! Synthetic tests for P1 STEP topology completion:
+//! - `BREP_WITH_VOIDS` + `ORIENTED_CLOSED_SHELL`
+//! - `OPEN_SHELL` + `SHELL_BASED_SURFACE_MODEL` + `MANIFOLD_SURFACE_SHAPE_REPRESENTATION`
+//! - `VERTEX_LOOP`
+//! - `GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION` + `GEOMETRIC_CURVE_SET`
+
+use std::path::PathBuf;
+
+use cadio_exchange::{read_assembly_with_report, read_step, read_step_with_report};
+use cadio_kernel::{mass, validate};
+use cadio_model::BodyKind;
+
+fn write_temp_step(name: &str, content: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("cadio-p1-topo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join(name);
+    std::fs::write(&path, content).expect("write step");
+    path
+}
+
+fn box_shell_entities(base: u64, min: [f64; 3], max: [f64; 3]) -> (u64, String) {
+    let [x0, y0, z0] = min;
+    let [x1, y1, z1] = max;
+    // 8 vertices: base+1 .. base+8
+    let pts = [
+        (x0, y0, z0),
+        (x1, y0, z0),
+        (x1, y1, z0),
+        (x0, y1, z0),
+        (x0, y0, z1),
+        (x1, y0, z1),
+        (x1, y1, z1),
+        (x0, y1, z1),
+    ];
+    let mut s = String::new();
+    for (i, (x, y, z)) in pts.iter().enumerate() {
+        let p = base + 1 + i as u64;
+        let v = base + 10 + i as u64;
+        s.push_str(&format!("#{p}=CARTESIAN_POINT('',({x},{y},{z}));\n"));
+        s.push_str(&format!("#{v}=VERTEX_POINT('',#{p});\n"));
+    }
+    // 12 edges: base+20 .. base+31
+    let edge_defs = [
+        (0, 1, (1., 0., 0.)),
+        (1, 2, (0., 1., 0.)),
+        (2, 3, (-1., 0., 0.)),
+        (3, 0, (0., -1., 0.)),
+        (4, 5, (1., 0., 0.)),
+        (5, 6, (0., 1., 0.)),
+        (6, 7, (-1., 0., 0.)),
+        (7, 4, (0., -1., 0.)),
+        (0, 4, (0., 0., 1.)),
+        (1, 5, (0., 0., 1.)),
+        (2, 6, (0., 0., 1.)),
+        (3, 7, (0., 0., 1.)),
+    ];
+    for (i, (a, b, (dx, dy, dz))) in edge_defs.iter().enumerate() {
+        let e = base + 20 + i as u64;
+        let lp = base + 40 + i as u64;
+        let ld = base + 60 + i as u64;
+        let lv = base + 80 + i as u64;
+        let lc = base + 100 + i as u64;
+        let (px, py, pz) = pts[*a];
+        s.push_str(&format!("#{lp}=CARTESIAN_POINT('',({px},{py},{pz}));\n"));
+        s.push_str(&format!("#{ld}=DIRECTION('',({dx},{dy},{dz}));\n"));
+        s.push_str(&format!("#{lv}=VECTOR('',#{ld},1.0);\n"));
+        s.push_str(&format!("#{lc}=LINE('',#{lp},#{lv});\n"));
+        s.push_str(&format!(
+            "#{e}=EDGE_CURVE('',#{},#{},#{lc},.T.);\n",
+            base + 10 + *a as u64,
+            base + 10 + *b as u64
+        ));
+    }
+    // 6 faces: base+120 .. base+125
+    type BoxFaceDef = ([(usize, bool); 4], (f64, f64, f64), (f64, f64, f64), usize);
+    let face_defs: [BoxFaceDef; 6] = [
+        // bottom z=z0, outward normal -Z
+        (
+            [(0, false), (3, false), (2, false), (1, false)],
+            (0., 0., -1.),
+            (1., 0., 0.),
+            0,
+        ),
+        // top z=z1, outward normal +Z
+        (
+            [(4, true), (5, true), (6, true), (7, true)],
+            (0., 0., 1.),
+            (1., 0., 0.),
+            4,
+        ),
+        // front y=y0, outward normal -Y
+        (
+            [(0, true), (9, true), (4, false), (8, false)],
+            (0., -1., 0.),
+            (1., 0., 0.),
+            0,
+        ),
+        // back y=y1, outward normal +Y
+        (
+            [(2, true), (11, true), (6, false), (10, false)],
+            (0., 1., 0.),
+            (-1., 0., 0.),
+            2,
+        ),
+        // left x=x0, outward normal -X
+        (
+            [(3, true), (8, true), (7, false), (11, false)],
+            (-1., 0., 0.),
+            (0., -1., 0.),
+            3,
+        ),
+        // right x=x1, outward normal +X
+        (
+            [(1, true), (10, true), (5, false), (9, false)],
+            (1., 0., 0.),
+            (0., 1., 0.),
+            1,
+        ),
+    ];
+    let mut face_refs = Vec::new();
+    for (fi, (oes, (nx, ny, nz), (rx, ry, rz), origin_idx)) in face_defs.iter().enumerate() {
+        let mut oe_refs = Vec::new();
+        for (oi, (edge_idx, sense)) in oes.iter().enumerate() {
+            let oe = base + 120 + fi as u64 * 10 + oi as u64;
+            let flag = if *sense { ".T." } else { ".F." };
+            s.push_str(&format!(
+                "#{oe}=ORIENTED_EDGE('',*,*,#{},{flag});\n",
+                base + 20 + *edge_idx as u64
+            ));
+            oe_refs.push(format!("#{oe}"));
+        }
+        let lp = base + 200 + fi as u64;
+        let bnd = base + 210 + fi as u64;
+        let sp = base + 220 + fi as u64;
+        let sd = base + 230 + fi as u64;
+        let sr = base + 240 + fi as u64;
+        let ax = base + 250 + fi as u64;
+        let pl = base + 260 + fi as u64;
+        let fc = base + 270 + fi as u64;
+        let (ox, oy, oz) = pts[*origin_idx];
+        s.push_str(&format!("#{lp}=EDGE_LOOP('',({}));\n", oe_refs.join(",")));
+        s.push_str(&format!("#{bnd}=FACE_OUTER_BOUND('',#{lp},.T.);\n"));
+        s.push_str(&format!("#{sp}=CARTESIAN_POINT('',({ox},{oy},{oz}));\n"));
+        s.push_str(&format!("#{sd}=DIRECTION('',({nx},{ny},{nz}));\n"));
+        s.push_str(&format!("#{sr}=DIRECTION('',({rx},{ry},{rz}));\n"));
+        s.push_str(&format!(
+            "#{ax}=AXIS2_PLACEMENT_3D('',#{sp},#{sd},#{sr});\n"
+        ));
+        s.push_str(&format!("#{pl}=PLANE('',#{ax});\n"));
+        s.push_str(&format!("#{fc}=ADVANCED_FACE('',(#{bnd}),#{pl},.T.);\n"));
+        face_refs.push(format!("#{fc}"));
+    }
+    let shell_id = base + 300;
+    s.push_str(&format!(
+        "#{shell_id}=CLOSED_SHELL('',({}));\n",
+        face_refs.join(",")
+    ));
+    (shell_id, s)
+}
+
+#[test]
+fn brep_with_voids_and_oriented_closed_shell_computes_outer_minus_void_volume() {
+    let (outer_shell, outer_txt) = box_shell_entities(100, [0., 0., 0.], [10., 10., 10.]);
+    let (void_shell, void_txt) = box_shell_entities(500, [4., 4., 4.], [6., 6., 6.]);
+    let step = format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+         #1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n\
+         {outer_txt}{void_txt}\
+         #900=ORIENTED_CLOSED_SHELL('',*,#{void_shell},.F.);\n\
+         #901=BREP_WITH_VOIDS('',#{outer_shell},(#900));\n\
+         ENDSEC;\nEND-ISO-10303-21;\n"
+    );
+    let path = write_temp_step("brep_with_voids.step", &step);
+
+    let (body, _unit) = read_step(&path).expect("BREP_WITH_VOIDS reads as valid solid");
+    assert_eq!(body.kind, BodyKind::Solid);
+    assert_eq!(body.shells.len(), 2);
+    validate::validate(&body).expect("multi-shell solid validates");
+    let vol = mass::volume(&body);
+    assert!(
+        (vol - 992.0).abs() < 1e-6,
+        "expected outer (1000) minus void (8) = 992, got {vol}"
+    );
+
+    let (rep_body, report) = read_step_with_report(&path).expect("with report");
+    assert_eq!(rep_body.kind, BodyKind::Solid);
+    assert!(report.diagnostic.closed, "cavity solid should be closed");
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn open_shell_surface_model_reads_as_sheet_with_report_and_refuses_strict_read_step() {
+    let step = "\
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=CARTESIAN_POINT('',(0.,0.,0.));
+#3=DIRECTION('',(0.,0.,1.));
+#4=DIRECTION('',(1.,0.,0.));
+#5=AXIS2_PLACEMENT_3D('',#2,#3,#4);
+#6=PLANE('',#5);
+#10=CARTESIAN_POINT('',(0.,0.,0.));
+#11=CARTESIAN_POINT('',(10.,0.,0.));
+#12=CARTESIAN_POINT('',(10.,10.,0.));
+#13=CARTESIAN_POINT('',(0.,10.,0.));
+#14=VERTEX_POINT('',#10);
+#15=VERTEX_POINT('',#11);
+#16=VERTEX_POINT('',#12);
+#17=VERTEX_POINT('',#13);
+#20=DIRECTION('',(1.,0.,0.));
+#21=DIRECTION('',(0.,1.,0.));
+#22=DIRECTION('',(-1.,0.,0.));
+#23=DIRECTION('',(0.,-1.,0.));
+#24=VECTOR('',#20,1.);
+#25=VECTOR('',#21,1.);
+#26=VECTOR('',#22,1.);
+#27=VECTOR('',#23,1.);
+#30=LINE('',#10,#24);
+#31=LINE('',#11,#25);
+#32=LINE('',#12,#26);
+#33=LINE('',#13,#27);
+#40=EDGE_CURVE('',#14,#15,#30,.T.);
+#41=EDGE_CURVE('',#15,#16,#31,.T.);
+#42=EDGE_CURVE('',#16,#17,#32,.T.);
+#43=EDGE_CURVE('',#17,#14,#33,.T.);
+#50=ORIENTED_EDGE('',*,*,#40,.T.);
+#51=ORIENTED_EDGE('',*,*,#41,.T.);
+#52=ORIENTED_EDGE('',*,*,#42,.T.);
+#53=ORIENTED_EDGE('',*,*,#43,.T.);
+#60=EDGE_LOOP('',(#50,#51,#52,#53));
+#61=FACE_OUTER_BOUND('',#60,.T.);
+#62=ADVANCED_FACE('',(#61),#6,.T.);
+#63=OPEN_SHELL('',(#62));
+#64=SHELL_BASED_SURFACE_MODEL('',(#63));
+#65=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#5,#64),#70);
+#70=GEOMETRIC_REPRESENTATION_CONTEXT(3);
+ENDSEC;
+END-ISO-10303-21;
+";
+    let path = write_temp_step("open_shell.step", step);
+
+    assert!(
+        read_step(&path).is_err(),
+        "strict read_step must refuse non-solid surface model"
+    );
+
+    let (body, report) = read_step_with_report(&path).expect("read_step_with_report");
+    assert_eq!(body.kind, BodyKind::Sheet);
+    assert_eq!(report.diagnostic.open_edges, 4);
+    assert!(!report.diagnostic.closed);
+    validate::validate(&body).expect("sheet validates");
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn vertex_loop_pole_is_handled_cleanly() {
+    // A sphere face with only a VERTEX_LOOP (a closed spherical topology some STEP exporters emit)
+    let step_sphere = "\
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=CARTESIAN_POINT('',(0.,0.,0.));
+#3=DIRECTION('',(0.,0.,1.));
+#4=DIRECTION('',(1.,0.,0.));
+#5=AXIS2_PLACEMENT_3D('',#2,#3,#4);
+#6=SPHERICAL_SURFACE('',#5,5.);
+#7=CARTESIAN_POINT('',(0.,0.,-5.));
+#8=VERTEX_POINT('',#7);
+#9=VERTEX_LOOP('',#8);
+#10=FACE_BOUND('',#9,.T.);
+#11=ADVANCED_FACE('',(#10),#6,.T.);
+#12=CLOSED_SHELL('',(#11));
+#13=MANIFOLD_SOLID_BREP('',#12);
+ENDSEC;
+END-ISO-10303-21;
+";
+    let path = write_temp_step("vertex_loop_sphere.step", step_sphere);
+    let (body, report) = read_step_with_report(&path).expect("read_step_with_report");
+    assert_eq!(body.shells.len(), 1);
+    assert_eq!(body.shells[0].faces.len(), 1);
+    assert!(
+        report
+            .diagnostic
+            .warnings
+            .iter()
+            .any(|w| w.contains("VERTEX_LOOP")),
+        "expected VERTEX_LOOP warning, got {:?}",
+        report.diagnostic.warnings
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn geometric_curve_set_reads_as_wire_with_report_and_refuses_strict_read_step() {
+    let step = "\
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=CARTESIAN_POINT('',(0.,0.,0.));
+#3=DIRECTION('',(0.,0.,1.));
+#4=DIRECTION('',(1.,0.,0.));
+#5=AXIS2_PLACEMENT_3D('',#2,#3,#4);
+#10=CARTESIAN_POINT('',(0.,0.,0.));
+#11=DIRECTION('',(1.,0.,0.));
+#12=VECTOR('',#11,1.);
+#13=LINE('',#10,#12);
+#14=CARTESIAN_POINT('',(10.,0.,0.));
+#15=TRIMMED_CURVE('',#13,(#10,PARAMETER_VALUE(0.)),(#14,PARAMETER_VALUE(10.)),.T.,.PARAMETER.);
+#20=CIRCLE('',#5,5.);
+#21=CARTESIAN_POINT('',(5.,0.,0.));
+#22=CARTESIAN_POINT('',(0.,5.,0.));
+#23=TRIMMED_CURVE('',#20,(#21,PARAMETER_VALUE(0.)),(#22,PARAMETER_VALUE(1.570796326795)),.T.,.PARAMETER.);
+#24=TRIMMED_CURVE('',#20,(#21,PARAMETER_VALUE(0.)),(#22,PARAMETER_VALUE(1.570796326795)),.F.,.PARAMETER.);
+#30=GEOMETRIC_CURVE_SET('',(#15,#23,#24));
+#31=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',(#5,#30),#40);
+#40=GEOMETRIC_REPRESENTATION_CONTEXT(3);
+ENDSEC;
+END-ISO-10303-21;
+";
+    let path = write_temp_step("wireframe.step", step);
+
+    assert!(
+        read_step(&path).is_err(),
+        "strict read_step must refuse wireframe"
+    );
+
+    let (body, _report) = read_step_with_report(&path).expect("read_step_with_report");
+    assert_eq!(body.kind, BodyKind::Wire);
+    assert_eq!(body.edges.len(), 3);
+    validate::validate(&body).expect("wire validates");
+    // Verify TRIMMED_CURVE Circle with sense == .F. keeps edge.vertices[0] at t=0 and [1] at t=1.
+    for edge in &body.edges {
+        let curve = body.curve(edge.curve).expect("curve");
+        let v0 = body.vertex(edge.vertices[0]).expect("v0");
+        let v1 = body.vertex(edge.vertices[1]).expect("v1");
+        assert!(curve.point_at(0.0).distance(v0.point) < 1e-6);
+        assert!(curve.point_at(1.0).distance(v1.point) < 1e-6);
+    }
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn assembly_supports_surface_model_and_wire_parts() {
+    let step = "\
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=APPLICATION_CONTEXT('core');
+#3=PRODUCT_CONTEXT('',#2,'mechanical');
+#4=PRODUCT('asm','asm','',(#3));
+#5=PRODUCT_DEFINITION_FORMATION('','',#4);
+#6=PRODUCT_DEFINITION_CONTEXT('part',#2,'design');
+#7=PRODUCT_DEFINITION('design','',#5,#6);
+#8=PRODUCT('sheet','sheet','',(#3));
+#9=PRODUCT_DEFINITION_FORMATION('','',#8);
+#10=PRODUCT_DEFINITION('design','',#9,#6);
+#11=PRODUCT_DEFINITION_SHAPE('','',#10);
+#12=SHAPE_DEFINITION_REPRESENTATION(#11,#13);
+#13=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#20,#30),#99);
+#20=AXIS2_PLACEMENT_3D('',#21,#22,#23);
+#21=CARTESIAN_POINT('',(0.,0.,0.));
+#22=DIRECTION('',(0.,0.,1.));
+#23=DIRECTION('',(1.,0.,0.));
+#24=PLANE('',#20);
+#25=CARTESIAN_POINT('',(0.,0.,0.));
+#26=CARTESIAN_POINT('',(10.,0.,0.));
+#27=CARTESIAN_POINT('',(10.,10.,0.));
+#28=CARTESIAN_POINT('',(0.,10.,0.));
+#40=VERTEX_POINT('',#25);
+#41=VERTEX_POINT('',#26);
+#42=VERTEX_POINT('',#27);
+#43=VERTEX_POINT('',#28);
+#44=DIRECTION('',(1.,0.,0.));
+#45=DIRECTION('',(0.,1.,0.));
+#46=DIRECTION('',(-1.,0.,0.));
+#47=DIRECTION('',(0.,-1.,0.));
+#48=VECTOR('',#44,1.);
+#49=VECTOR('',#45,1.);
+#50=VECTOR('',#46,1.);
+#51=VECTOR('',#47,1.);
+#52=LINE('',#25,#48);
+#53=LINE('',#26,#49);
+#54=LINE('',#27,#50);
+#55=LINE('',#28,#51);
+#56=EDGE_CURVE('',#40,#41,#52,.T.);
+#57=EDGE_CURVE('',#41,#42,#53,.T.);
+#58=EDGE_CURVE('',#42,#43,#54,.T.);
+#59=EDGE_CURVE('',#43,#40,#55,.T.);
+#60=ORIENTED_EDGE('',*,*,#56,.T.);
+#61=ORIENTED_EDGE('',*,*,#57,.T.);
+#62=ORIENTED_EDGE('',*,*,#58,.T.);
+#63=ORIENTED_EDGE('',*,*,#59,.T.);
+#64=EDGE_LOOP('',(#60,#61,#62,#63));
+#65=FACE_OUTER_BOUND('',#64,.T.);
+#66=ADVANCED_FACE('',(#65),#24,.T.);
+#67=OPEN_SHELL('',(#66));
+#30=SHELL_BASED_SURFACE_MODEL('',(#67));
+#70=NEXT_ASSEMBLY_USAGE_OCCURRENCE('NAUO1','','',#7,#10,$);
+#71=PRODUCT_DEFINITION_SHAPE('','',#70);
+#72=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#73,#71);
+#73=(REPRESENTATION_RELATIONSHIP('','',#13,#75)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#74)SHAPE_REPRESENTATION_RELATIONSHIP());
+#74=ITEM_DEFINED_TRANSFORMATION('','',#20,#20);
+#75=SHAPE_REPRESENTATION('',(#20),#99);
+#80=PRODUCT('wire','wire','',(#3));
+#81=PRODUCT_DEFINITION_FORMATION('','',#80);
+#82=PRODUCT_DEFINITION('design','',#81,#6);
+#83=PRODUCT_DEFINITION_SHAPE('','',#82);
+#84=SHAPE_DEFINITION_REPRESENTATION(#83,#85);
+#85=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',(#20,#88),#99);
+#86=CARTESIAN_POINT('',(0.,0.,5.));
+#87=TRIMMED_CURVE('',#52,(#25,PARAMETER_VALUE(0.)),(#26,PARAMETER_VALUE(10.)),.T.,.PARAMETER.);
+#88=GEOMETRIC_CURVE_SET('',(#87));
+#89=NEXT_ASSEMBLY_USAGE_OCCURRENCE('NAUO2','','',#7,#82,$);
+#90=PRODUCT_DEFINITION_SHAPE('','',#89);
+#91=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#92,#90);
+#92=(REPRESENTATION_RELATIONSHIP('','',#85,#75)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#93)SHAPE_REPRESENTATION_RELATIONSHIP());
+#93=ITEM_DEFINED_TRANSFORMATION('','',#20,#20);
+#99=GEOMETRIC_REPRESENTATION_CONTEXT(3);
+ENDSEC;
+END-ISO-10303-21;
+";
+    let path = write_temp_step("asm_sheet_wire.step", step);
+    let (asm, _report) = read_assembly_with_report(&path).expect("read_assembly_with_report");
+    assert_eq!(asm.instances.len(), 2);
+    assert_eq!(asm.instances[0].body.kind, BodyKind::Sheet);
+    assert_eq!(asm.instances[1].body.kind, BodyKind::Wire);
+    assert_eq!(asm.instances[1].body.edges.len(), 1);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn degree_unit_conical_surface_and_cone_with_vertex_loop_validate() {
+    // Closed cone: base planar disk + conical lateral face with EDGE_LOOP + VERTEX_LOOP pole,
+    // using CONVERSION_BASED_UNIT('DEGREE', ...) for the cone's 45-degree semi-angle.
+    let step = "\
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=(CONVERSION_BASED_UNIT('DEGREE',#3)NAMED_UNIT(#4)PLANE_ANGLE_UNIT());
+#3=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.017453292519943295),#5);
+#4=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);
+#5=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#10=CARTESIAN_POINT('',(0.,0.,0.));
+#11=DIRECTION('',(0.,0.,1.));
+#12=DIRECTION('',(1.,0.,0.));
+#13=AXIS2_PLACEMENT_3D('',#10,#11,#12);
+#14=PLANE('',#13);
+#15=CONICAL_SURFACE('',#13,5.,45.);
+#20=CARTESIAN_POINT('',(5.,0.,0.));
+#21=CARTESIAN_POINT('',(0.,0.,5.));
+#22=VERTEX_POINT('',#20);
+#23=VERTEX_POINT('',#21);
+#24=CIRCLE('',#13,5.);
+#25=EDGE_CURVE('',#22,#22,#24,.T.);
+#26=ORIENTED_EDGE('',*,*,#25,.T.);
+#27=ORIENTED_EDGE('',*,*,#25,.F.);
+#28=EDGE_LOOP('',(#26));
+#29=EDGE_LOOP('',(#27));
+#30=VERTEX_LOOP('',#23);
+#31=FACE_OUTER_BOUND('',#28,.T.);
+#32=FACE_OUTER_BOUND('',#29,.T.);
+#33=FACE_BOUND('',#30,.T.);
+#34=ADVANCED_FACE('',(#31),#14,.F.);
+#35=ADVANCED_FACE('',(#32,#33),#15,.T.);
+#36=CLOSED_SHELL('',(#34,#35));
+#37=MANIFOLD_SOLID_BREP('',#36);
+ENDSEC;
+END-ISO-10303-21;
+";
+    let path = write_temp_step("cone_degree_vertex_loop.step", step);
+    let (body, _unit) = read_step(&path).expect("cone with DEGREE unit and VERTEX_LOOP reads");
+    assert_eq!(body.kind, BodyKind::Solid);
+    validate::validate(&body).expect("closed cone validates");
+    let _ = std::fs::remove_file(&path);
+}

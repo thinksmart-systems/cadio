@@ -1,0 +1,99 @@
+//! Where a frame's time goes, when someone asks.
+//!
+//! Off unless `CADIO_TRACE_FRAMES` is set: measurement that always runs is measurement that changes
+//! the thing it measures. Each guarded call is timed and, every batch, the mean is printed — the mean
+//! is what a frame pays per call, and the batch is large enough to be worth reading.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::time::Instant;
+
+/// Whether timing is on. Read once: a frame asks this on every pass, and an environment lock per
+/// frame is a cost the measurement would then be measuring.
+pub fn enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("CADIO_TRACE_FRAMES").is_some())
+}
+
+/// A clock, when timing is on.
+pub fn start() -> Option<Instant> {
+    enabled().then(Instant::now)
+}
+
+/// How many calls one printed mean covers. A test rendering a handful of frames sets this to 1.
+fn batch() -> u64 {
+    static BATCH: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *BATCH.get_or_init(|| {
+        std::env::var("CADIO_TRACE_BATCH")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .filter(|batch| *batch > 0)
+            .unwrap_or(120)
+    })
+}
+
+fn totals() -> &'static Mutex<BTreeMap<&'static str, (f64, u64)>> {
+    static TOTALS: OnceLock<Mutex<BTreeMap<&'static str, (f64, u64)>>> = OnceLock::new();
+    TOTALS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Times one call from construction to drop.
+pub struct Guard {
+    started: Option<Instant>,
+    label: &'static str,
+}
+
+impl Guard {
+    pub fn new(started: Option<Instant>, label: &'static str) -> Self {
+        Self { started, label }
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let Some(started) = self.started else { return };
+        let micros = started.elapsed().as_secs_f64() * 1e6;
+        let mut totals = totals().lock().expect("the trace totals");
+        let entry = totals.entry(self.label).or_insert((0.0, 0));
+        entry.0 += micros;
+        entry.1 += 1;
+        if entry.1.is_multiple_of(batch()) {
+            eprintln!(
+                "TRACE {} mean {:.0} us over the last {} calls",
+                self.label,
+                entry.0 / batch() as f64,
+                batch()
+            );
+            entry.0 = 0.0;
+        }
+    }
+}
+
+/// The gap between one frame and the next, printed with the other phases.
+///
+/// The difference between this and `render` is what the frame spends after the element tree is built —
+/// layout, paint, and whatever the presentation path does. A frame capped by the compositor reads the
+/// cap here, so the useful reading is a frame the application itself drives.
+pub fn frame_gap() {
+    if !enabled() {
+        return;
+    }
+    static STATE: OnceLock<Mutex<(Option<Instant>, f64, u64)>> = OnceLock::new();
+    let state = STATE.get_or_init(|| Mutex::new((None, 0.0, 0)));
+    let mut state = state.lock().expect("the frame gap");
+    let now = Instant::now();
+    if let Some(previous) = state.0 {
+        state.1 += previous.elapsed().as_secs_f64() * 1000.0;
+        state.2 += 1;
+        if state.2.is_multiple_of(batch()) {
+            eprintln!(
+                "TRACE frame gap mean {:.1} ms over the last {} frames",
+                state.1 / batch() as f64,
+                batch()
+            );
+            state.1 = 0.0;
+        }
+    }
+    state.0 = Some(now);
+}

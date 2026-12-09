@@ -1,0 +1,11 @@
+[package]
+name = "refused-design"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+cadio-design = { path = "../../../crates/cadio-design" }
+cadio-model = { path = "../../../crates/cadio-model" }
+serde_json = "1"

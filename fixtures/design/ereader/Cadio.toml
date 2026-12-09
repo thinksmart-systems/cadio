@@ -1,0 +1,17 @@
+# The fixture project the tests open: a real crate whose builder is cargo.
+[project]
+name   = "ereader"
+units  = "mm"
+kernel = "cadio-kernel 0.4.1"
+
+[design]
+crate   = "."
+builder = "cargo run -q --offline --bin design --"
+entry   = ["frame"]
+
+[check]
+tolerance = "1e-6"
+fail_on   = ["rule_fail", "unallowed_refusal"]
+
+[export]
+dir = "out"

@@ -1,0 +1,33 @@
+{
+  "schema": "cadio.kernel.observation/1",
+  "capability": "fillet",
+  "input": {
+    "body": "cylinder r=5 h=10",
+    "edges": 1,
+    "radius": 2.0
+  },
+  "reference_kind": "fillet",
+  "reference": {
+    "source": {
+      "family": "analytic-closed-form",
+      "version": "1.0",
+      "operation": "Closed cylinder with top rim toroidal fillet (r=5, h=10, fillet r=2): analytic Pappus centroid volume and surface area",
+      "recorded": "2026-12-09"
+    },
+    "structure": {
+      "shells": 1,
+      "faces": 6,
+      "edges": 10,
+      "vertices": 6
+    },
+    "numbers": {
+      "volume": 760.839985709,
+      "area": 442.491930144
+    },
+    "tolerance": {
+      "absolute": 1e-09,
+      "relative": 1e-12,
+      "unit": "mm"
+    }
+  }
+}

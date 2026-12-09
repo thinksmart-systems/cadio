@@ -1,0 +1,490 @@
+//! Oriented topology over parametric geometry.
+//!
+//! A body is shells of faces bounded by ordered, oriented loops of coedges over
+//! shared edges and vertices. Display geometry is derived from this; it is never
+//! stored here. See `openspec/changes/deliver-precise-kernel/design.md`.
+
+use crate::curve::CurveDef;
+use crate::geometry::{Point2, Point3};
+use crate::pcurve::PCurve;
+use crate::plane::Plane;
+use crate::surface::SurfaceDef;
+use crate::tolerance::Tolerance;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// An opaque identity, never reused and never derived from storage position.
+#[derive(
+    Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
+pub struct EntityId(u64);
+
+impl EntityId {
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+}
+
+impl std::fmt::Display for EntityId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "e{}", self.0)
+    }
+}
+
+/// Which way a face or coedge runs relative to its underlying definition.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Sense {
+    #[default]
+    Forward,
+    Reversed,
+}
+
+impl Sense {
+    pub fn flipped(self) -> Self {
+        match self {
+            Sense::Forward => Sense::Reversed,
+            Sense::Reversed => Sense::Forward,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurfaceRef(pub usize);
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CurveRef(pub usize);
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Vertex {
+    pub id: EntityId,
+    pub point: Point3,
+    /// This entity's own tolerance: how far off its stated geometry it may stand and still be the same entity.
+    ///
+    /// The order is `tol(vertex) ≥ tol(edge) ≥ tol(face)`: a corner may stand further from its exact position than
+    /// the edge that ends in it, and an edge further than the patch it bounds, because each must be able to contain
+    /// the one it is built from. The body's own tolerance is the widest of the three.
+    #[serde(default)]
+    pub tolerance: Tolerance,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Edge {
+    pub id: EntityId,
+    pub curve: CurveRef,
+    pub vertices: [EntityId; 2],
+    /// This entity's own tolerance: how far off its stated geometry it may stand and still be the same entity.
+    ///
+    /// The order is `tol(vertex) ≥ tol(edge) ≥ tol(face)`: a corner may stand further from its exact position than
+    /// the edge that ends in it, and an edge further than the patch it bounds, because each must be able to contain
+    /// the one it is built from. The body's own tolerance is the widest of the three.
+    #[serde(default)]
+    pub tolerance: Tolerance,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Coedge {
+    pub edge: EntityId,
+    pub sense: Sense,
+    /// This rim's curve in the **face's own parameter plane**: the rim as geometry rather than as the
+    /// samples it used to be stored as.
+    ///
+    /// It always runs the same way as its edge — `t: 0 -> 1` matches `edge.curve.point_at(t)` — and
+    /// `sense` flips both, so a coedge never reads one curve forwards and the other backwards
+    /// (docs/adr/0037). `None` when the topology was built from 3D curves alone, which is what every
+    /// construction that cannot state the rim says.
+    #[serde(default)]
+    pub pcurve: Option<PCurve>,
+}
+
+impl Coedge {
+    /// The point at `t` on this coedge's rim, in the direction the coedge runs.
+    ///
+    /// A `Reversed` coedge runs its pcurve backwards, the same `1.0 - t` it applies to its edge: one
+    /// orientation for both curves, or a face would be trimmed in one plane and built in the other.
+    pub fn pcurve_at(&self, t: f64) -> Option<Point2> {
+        let pcurve = self.pcurve.as_ref()?;
+        Some(match self.sense {
+            Sense::Forward => pcurve.point_at(t),
+            Sense::Reversed => pcurve.point_at(1.0 - t),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Loop {
+    /// Ordered: the order is the loop's direction, not a hint.
+    pub coedges: Vec<Coedge>,
+    /// Where the loop turns: the coedge index at which it starts running back along the other rim of a
+    /// band. A lens face walks one rim and then the other, so the two are this loop's two halves; without
+    /// the index a mesher would have to guess the turn from the points, which is a guess about geometry
+    /// where the topology already knows the answer.
+    #[serde(default)]
+    pub split: Option<usize>,
+    /// Whether this loop is a **hole** in the face rather than its outer boundary.
+    ///
+    /// A face may be a region with holes (a plate's cap, a ball's disc) or a **band** whose two loops are both
+    /// its boundary (a bore's wall); which a given loop is belongs on the loop. That is the shape the decision
+    /// takes here: the datum lives where it applies, so a reader never infers it from the order the loops were
+    /// built in — a convention two modules can disagree about, and one that cannot express a band at all.
+    #[serde(default)]
+    pub internal: bool,
+}
+
+impl Face {
+    /// The loop that bounds the face, as opposed to the ones that are holes in it.
+    pub fn outer_loop(&self) -> Option<&Loop> {
+        self.loops
+            .iter()
+            .find(|loop_| !loop_.internal)
+            .or_else(|| self.loops.first())
+    }
+
+    /// Whether the face states its own holes. A face written before the flag existed states none, and its
+    /// readers keep the old convention — "the first loop bounds it, the rest are holes" — until a builder that
+    /// made it has been migrated.
+    pub fn states_holes(&self) -> bool {
+        self.loops.iter().any(|loop_| loop_.internal)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Face {
+    pub id: EntityId,
+    pub surface: SurfaceRef,
+    /// The material side relative to the surface normal.
+    pub sense: Sense,
+    pub loops: Vec<Loop>,
+    /// The bounded parameter box of the piece of the surface this face was built from, in the surface's
+    /// own parameters. A surface is unbounded geometry — the plane `z = 0` is every point with `z = 0` —
+    /// and a face is the piece a body was built from, so the box belongs to the face. `None` says the
+    /// construction did not state one, and an operation that needs a bounded patch refuses rather than
+    /// guessing (docs/adr/0034).
+    #[serde(default)]
+    pub domain: Option<Domain>,
+    /// This entity's own tolerance: how far off its stated geometry it may stand and still be the same entity.
+    ///
+    /// The order is `tol(vertex) ≥ tol(edge) ≥ tol(face)`: a corner may stand further from its exact position than
+    /// the edge that ends in it, and an edge further than the patch it bounds, because each must be able to contain
+    /// the one it is built from. The body's own tolerance is the widest of the three.
+    #[serde(default)]
+    pub tolerance: Tolerance,
+}
+
+/// A face's extent in its surface's parameters: `(θ, h)` for a cylinder, `(u, v)` for a patch or a plane.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Domain {
+    pub u0: f64,
+    pub u1: f64,
+    pub v0: f64,
+    pub v1: f64,
+}
+
+impl Domain {
+    pub fn new(u0: f64, u1: f64, v0: f64, v1: f64) -> Self {
+        Self { u0, u1, v0, v1 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Shell {
+    pub faces: Vec<Face>,
+}
+
+/// How a body was swept: the plane its profile was drawn on, and the two offsets
+/// along that plane's normal.
+///
+/// This is a fact about how the body was made, kept on the body so that a caller can
+/// ask instead of guessing which direction is its sweep. A body that was not produced
+/// by one sweep — a boolean closure that rebuilds topology — carries `None`, which is
+/// the honest answer and the reason a fillet refuses it by name.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Sweep {
+    pub plane: Plane,
+    /// How far the profile was swept against the normal.
+    pub below: f64,
+    /// How far it was swept along the normal.
+    pub above: f64,
+}
+
+/// What a body is: a closed solid, an open sheet, a wire, or a non-manifold complex.
+///
+/// The four are the same topology — shells of faces bounded by loops of coedges over shared edges —
+/// read under different rules, and the rules are what a consumer needs before it can judge a body. A
+/// sheet has free boundary edges and encloses nothing; a wire has no faces at all; a non-manifold
+/// complex permits T-junctions where three or more faces share an edge or internal partitions
+/// between adjacent cells. Stating the kind lets [`crate::Body`] be checked by the contract it was
+/// built for rather than by the strictest one.
+///
+/// A body written before this field existed states none, and reads as [`BodyKind::Solid`]: every body
+/// the kernel built until now was one, and JSON that omits the field keeps loading (docs/adr/0038).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum BodyKind {
+    /// Closed: every edge is used once each way, so the shells have no boundary.
+    #[default]
+    Solid,
+    /// Open: faces meet along interior edges, and the rims the body stops at are used once.
+    Sheet,
+    /// Edges with no faces: the body is its own skeleton.
+    Wire,
+    /// Non-manifold complex: edges may be shared by one or more faces (including T-junctions with
+    /// three or more incident faces) without enclosing a single manifold volume.
+    NonManifold,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Body {
+    pub id: EntityId,
+    /// What this body is, which decides the contract it is validated against.
+    #[serde(default)]
+    pub kind: BodyKind,
+    /// How this body was swept, or `None` if it was not.
+    pub sweep: Option<Sweep>,
+    pub shells: Vec<Shell>,
+    pub edges: Vec<Edge>,
+    pub vertices: Vec<Vertex>,
+    pub surfaces: Vec<SurfaceDef>,
+    pub curves: Vec<CurveDef>,
+    pub tolerance: Tolerance,
+}
+
+impl Body {
+    /// An edge by id.
+    ///
+    /// A body the kernel builds appends ids in creation order, so `edges` is sorted by id and a binary search
+    /// answers in `log n`. The hit is **verified** before it is believed: a list someone reordered returns the
+    /// wrong neighbour or none, and in that case the scan is the answer. On the measured plate (12 288 edges) this
+    /// is 1505 ns → tens of nanoseconds per lookup.
+    pub fn edge(&self, id: EntityId) -> Option<&Edge> {
+        if let Ok(at) = self
+            .edges
+            .binary_search_by_key(&id.value(), |edge| edge.id.value())
+            && let Some(edge) = self.edges.get(at)
+            && edge.id == id
+        {
+            return Some(edge);
+        }
+        self.edges.iter().find(|edge| edge.id == id)
+    }
+
+    /// A vertex by id, on the same terms as [`Body::edge`].
+    pub fn vertex(&self, id: EntityId) -> Option<&Vertex> {
+        if let Ok(at) = self
+            .vertices
+            .binary_search_by_key(&id.value(), |vertex| vertex.id.value())
+            && let Some(vertex) = self.vertices.get(at)
+            && vertex.id == id
+        {
+            return Some(vertex);
+        }
+        self.vertices.iter().find(|vertex| vertex.id == id)
+    }
+
+    /// This body's entities by id and their neighbours, built once so later questions are array reads.
+    pub fn index(&self) -> crate::BodyIndex {
+        crate::BodyIndex::new(self)
+    }
+
+    /// The tolerance one entity states for itself, falling back to the body's when it states none. Every kernel
+    /// construction initialises an entity from the body it belongs to.
+    pub fn tolerance_of(&self, id: EntityId) -> Tolerance {
+        if let Some(vertex) = self.vertex(id) {
+            return vertex.tolerance;
+        }
+        if let Some(edge) = self.edge(id) {
+            return edge.tolerance;
+        }
+        for face in self.shells.iter().flat_map(|shell| shell.faces.iter()) {
+            if face.id == id {
+                return face.tolerance;
+            }
+        }
+        self.tolerance
+    }
+
+    /// The faces that use an edge, in the body's own order — shells, then faces, then the order of each face's
+    /// loops. An edge used twice by one face appears once: the answer is a set, stated in a stable order.
+    pub fn faces_of_edge(&self, id: EntityId) -> Vec<EntityId> {
+        let mut faces = Vec::new();
+        for shell in &self.shells {
+            for face in &shell.faces {
+                let uses = face
+                    .loops
+                    .iter()
+                    .any(|loop_| loop_.coedges.iter().any(|coedge| coedge.edge == id));
+                if uses && !faces.contains(&face.id) {
+                    faces.push(face.id);
+                }
+            }
+        }
+        faces
+    }
+
+    /// The edges that touch a vertex, in the body's own edge order.
+    pub fn edges_of_vertex(&self, id: EntityId) -> Vec<EntityId> {
+        self.edges
+            .iter()
+            .filter(|edge| edge.vertices.contains(&id))
+            .map(|edge| edge.id)
+            .collect()
+    }
+
+    pub fn surface(&self, reference: SurfaceRef) -> Option<&SurfaceDef> {
+        self.surfaces.get(reference.0)
+    }
+
+    pub fn curve(&self, reference: CurveRef) -> Option<&CurveDef> {
+        self.curves.get(reference.0)
+    }
+
+    /// How many faces the body has, over all shells.
+    pub fn face_count(&self) -> usize {
+        self.shells.iter().map(|shell| shell.faces.len()).sum()
+    }
+
+    /// A size measure for tolerance and scale-relative comparisons.
+    pub fn extent(&self) -> f64 {
+        let points: Vec<Point3> = self.vertices.iter().map(|vertex| vertex.point).collect();
+        extent_of(&points)
+    }
+}
+
+fn extent_of(points: &[Point3]) -> f64 {
+    let mut low = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut high = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for point in points {
+        low = Point3::new(low.x.min(point.x), low.y.min(point.y), low.z.min(point.z));
+        high = Point3::new(
+            high.x.max(point.x),
+            high.y.max(point.y),
+            high.z.max(point.z),
+        );
+    }
+    if !low.x.is_finite() {
+        return 1.0;
+    }
+    let diagonal = high - low;
+    diagonal.length().max(1.0)
+}
+
+/// Build entities in order, so identities are creation history rather than
+/// storage position.
+#[derive(Clone, Debug)]
+pub struct Builder {
+    next: u64,
+    journal: Option<TopologyJournal>,
+}
+
+impl Default for Builder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Builder {
+    pub fn new() -> Self {
+        Self {
+            next: 1,
+            journal: None,
+        }
+    }
+
+    /// A builder that continues from an id already in use: a body being edited must not mint an id it already
+    /// holds, and identities are creation history rather than a range reserved somewhere else.
+    pub fn starting_at(next: u64) -> Self {
+        Self {
+            next: next.max(1),
+            journal: None,
+        }
+    }
+
+    /// The same builder, keeping a journal of what it hands out and what its operator does with it.
+    ///
+    /// The journal is **opt-in** because it is evidence, not overhead: a construction that is not being compared
+    /// against another does not pay for recording one.
+    pub fn journalled(mut self) -> Self {
+        self.journal = Some(TopologyJournal::default());
+        self
+    }
+
+    pub fn id(&mut self) -> EntityId {
+        let id = EntityId::new(self.next);
+        self.next += 1;
+        if let Some(journal) = &mut self.journal {
+            journal.created(id);
+        }
+        id
+    }
+
+    /// The journal, if this builder keeps one.
+    pub fn journal(&self) -> Option<&TopologyJournal> {
+        self.journal.as_ref()
+    }
+
+    /// The journal, taken out of the builder: what an operator returns beside the body it built.
+    pub fn take_journal(&mut self) -> Option<TopologyJournal> {
+        self.journal.take()
+    }
+}
+
+/// What an operator did to one identity, in the order it did it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TopologyChange {
+    /// The builder handed this id out.
+    Created { id: EntityId },
+    /// One entity became several: a face split by a seam, an edge cut at a crossing.
+    Split { from: EntityId, into: Vec<EntityId> },
+    /// Several became one: cells joined into one face, edges welded into a shared rim.
+    Merged { from: Vec<EntityId>, into: EntityId },
+    /// The entity is gone from the result.
+    Deleted { id: EntityId },
+}
+
+/// The history of a body's identities: what was created, split, merged and deleted, in order.
+///
+/// Determinism is a contract here (K0), and a journal is how a construction says *how* it got its identities rather
+/// than only that it got the same ones twice. It is a value: JSON, `PartialEq`, no interior mutability.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopologyJournal {
+    changes: Vec<TopologyChange>,
+}
+
+impl TopologyJournal {
+    /// The builder created `id`.
+    pub fn created(&mut self, id: EntityId) {
+        self.changes.push(TopologyChange::Created { id });
+    }
+
+    /// `from` became `into`.
+    pub fn split(&mut self, from: EntityId, into: Vec<EntityId>) {
+        self.changes.push(TopologyChange::Split { from, into });
+    }
+
+    /// `from` became `into`.
+    pub fn merged(&mut self, from: Vec<EntityId>, into: EntityId) {
+        self.changes.push(TopologyChange::Merged { from, into });
+    }
+
+    /// The entity left the result.
+    pub fn deleted(&mut self, id: EntityId) {
+        self.changes.push(TopologyChange::Deleted { id });
+    }
+
+    /// The changes, in the order they happened.
+    pub fn changes(&self) -> &[TopologyChange] {
+        &self.changes
+    }
+
+    /// How many entries the journal holds.
+    pub fn len(&self) -> usize {
+        self.changes.len()
+    }
+
+    /// Whether nothing has happened yet.
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+    }
+}

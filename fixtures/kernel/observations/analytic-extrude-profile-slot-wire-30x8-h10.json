@@ -1,0 +1,35 @@
+{
+  "schema": "cadio.kernel.observation/1",
+  "capability": "extrude-profile",
+  "input": {
+    "profile": "slot",
+    "length": 30.0,
+    "width": 8.0,
+    "below": 0.0,
+    "above": 10.0
+  },
+  "reference_kind": "wire-sheet",
+  "reference": {
+    "source": {
+      "family": "analytic-closed-form",
+      "version": "1.0",
+      "operation": "Open slot wall extrusion: A = (2*(L-w) + pi*w) * h (L=30, w=8, h=10), V = 0",
+      "recorded": "2026-12-09"
+    },
+    "structure": {
+      "shells": 1,
+      "faces": 4,
+      "edges": 13,
+      "vertices": 10
+    },
+    "numbers": {
+      "volume": 0,
+      "area": 691.327412287
+    },
+    "tolerance": {
+      "absolute": 1e-09,
+      "relative": 1e-12,
+      "unit": "mm"
+    }
+  }
+}

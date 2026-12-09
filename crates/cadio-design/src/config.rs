@@ -1,0 +1,420 @@
+//! Multi-SKU project configurations, batch evaluation, and rule-gated atomic export.
+//!
+//! A `Cadio.toml` file may declare `[configurations.<name>]` sections, each providing
+//! named scalar overrides for a product variant (SKU). Evaluation applies each SKU's
+//! overrides cleanly without mutating the Rust design source, measures per-SKU BOM,
+//! volume, and mass summaries alongside rule findings, and `export_configurations`
+//! refuses atomically—writing zero files anywhere in `out_dir`—if any SKU fails any
+//! blocking rule or produces an unclosed solid mesh.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use cadio_kernel::mass::{area, volume};
+use cadio_model::Body;
+
+use crate::assembly::Assembly;
+use crate::design::{Finding, Outcome};
+use crate::eval::{EvaluatedDesign, eval_rust_dsl_with_overrides};
+use crate::export::{Checked, ExportError};
+use crate::manifest::Manifest;
+use crate::part::Part;
+use crate::rules::{Context, Report, Rule, Status, check_with_assembly};
+
+/// One named product configuration (SKU) parsed from `[configurations.<name>]` in `Cadio.toml`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Configuration {
+    /// Configuration (SKU) identifier.
+    pub name: String,
+    /// Optional human-readable description for the SKU.
+    pub description: Option<String>,
+    /// Scalar parameter overrides applied when evaluating this SKU.
+    pub parameters: BTreeMap<String, f64>,
+}
+
+/// Why multi-SKU configuration evaluation failed before producing per-SKU findings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigurationError {
+    /// Name of the configuration that failed.
+    pub configuration: String,
+    /// Human-readable diagnostic describing the failure.
+    pub reason: String,
+}
+
+impl fmt::Display for ConfigurationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "configuration `{}`: {}", self.configuration, self.reason)
+    }
+}
+
+impl std::error::Error for ConfigurationError {}
+
+/// Measured geometric and mass metrics for a single part inside a configuration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartMetrics {
+    /// Part name.
+    pub part: String,
+    /// Enclosed body volume in `units^3` (0.0 if the part failed to build).
+    pub volume: f64,
+    /// Surface area in `units^2` (0.0 if the part failed to build).
+    pub area: f64,
+    /// Computed mass in grams when a `Rule::Mass` with density is declared.
+    pub mass_grams: Option<f64>,
+}
+
+/// One row in a configuration's bill of materials summary.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigurationBomRow {
+    /// Part definition name.
+    pub definition: String,
+    /// Total placed instance count across the design's assemblies (1 if no assembly).
+    pub quantity: u32,
+    /// Single-instance volume in `units^3`.
+    pub unit_volume: f64,
+    /// Total volume across all `quantity` instances in `units^3`.
+    pub total_volume: f64,
+    /// Single-instance surface area in `units^2`.
+    pub unit_area: f64,
+    /// Total surface area across all `quantity` instances in `units^2`.
+    pub total_area: f64,
+    /// Total mass across all `quantity` instances in grams when density is declared.
+    pub mass_grams: Option<f64>,
+}
+
+/// Full evaluation summary for one configured SKU.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigurationOutcome {
+    /// SKU identifier.
+    pub name: String,
+    /// Optional SKU description from `Cadio.toml`.
+    pub description: Option<String>,
+    /// Overrides applied for this SKU.
+    pub parameters: BTreeMap<String, f64>,
+    /// Evaluated design program, parts, assemblies, and AST ownership map.
+    pub design: EvaluatedDesign,
+    /// Built B-Rep bodies keyed by part name.
+    pub bodies: BTreeMap<String, Body>,
+    /// Deterministic BOM summary sorted by definition name.
+    pub bom: Vec<ConfigurationBomRow>,
+    /// Per-part geometric and mass metrics keyed by part name.
+    pub part_metrics: BTreeMap<String, PartMetrics>,
+    /// Total enclosed volume across BOM instances (or parts if no assemblies exist).
+    pub total_volume: f64,
+    /// Total mass in grams when every part with a body declares a density.
+    pub total_mass_grams: Option<f64>,
+    /// Full rule check report for this SKU.
+    pub report: Report,
+    /// Rule findings produced for this SKU.
+    pub findings: Vec<Finding>,
+    /// Whether this SKU passes under `manifest.fail_on`.
+    pub passed: bool,
+    /// Overall outcome (`Ok`, `Failed`, or `Refused`) under `manifest.fail_on`.
+    pub outcome: Outcome,
+}
+
+/// Exported output files and evaluation summary for one passing SKU.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigurationExport {
+    /// SKU identifier.
+    pub name: String,
+    /// Per-SKU output directory (`<out_dir>/<sku>`).
+    pub dir: PathBuf,
+    /// Paths written for this SKU across `manifest.exports.formats`.
+    pub files: Vec<PathBuf>,
+    /// Evaluation summary for this SKU.
+    pub outcome: ConfigurationOutcome,
+}
+
+/// Evaluate every `[configurations.<name>]` SKU declared in `manifest` against `source` and `rules`.
+///
+/// Results are returned sorted deterministically by configuration name.
+pub fn evaluate_configurations(
+    source: &str,
+    manifest: &Manifest,
+    rules: &[Rule],
+) -> Result<Vec<ConfigurationOutcome>, ConfigurationError> {
+    let context = Context::from_manifest(manifest);
+    let mut outcomes = Vec::with_capacity(manifest.configurations.len());
+
+    for (name, config) in &manifest.configurations {
+        let outcome = evaluate_single_configuration(source, manifest, config, rules, &context)
+            .map_err(|reason| ConfigurationError {
+                configuration: name.clone(),
+                reason,
+            })?;
+        outcomes.push(outcome);
+    }
+
+    Ok(outcomes)
+}
+
+/// Evaluate, rule-check, verify mesh closure, and atomically export every SKU declared in `manifest`.
+///
+/// Every SKU is evaluated and rule-checked first, and every output across `manifest.exports.formats`
+/// is tessellated, verified closed, and serialized in memory before any directory or file is
+/// created under `out_dir`. If any SKU fails a blocking rule (under `manifest.fail_on`) or fails
+/// mesh closure / serialization, zero files are written anywhere in `out_dir`.
+pub fn export_configurations(
+    source: &str,
+    manifest: &Manifest,
+    rules: &[Rule],
+    out_dir: &Path,
+) -> Result<Vec<ConfigurationExport>, ExportError> {
+    let outcomes = evaluate_configurations(source, manifest, rules).map_err(|err| ExportError {
+        part: err.configuration,
+        reason: err.reason,
+    })?;
+
+    if let Some(failing) = outcomes.iter().find(|outcome| !outcome.passed) {
+        let summary = failing
+            .findings
+            .iter()
+            .filter(|finding| finding.outcome != Outcome::Ok)
+            .map(|finding| format!("{} {}: {}", finding.subject, finding.entity, finding.value))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(ExportError {
+            part: failing.name.clone(),
+            reason: if summary.is_empty() {
+                format!("configuration `{}` failed rule gate", failing.name)
+            } else {
+                format!(
+                    "configuration `{}` failed rule gate: {summary}",
+                    failing.name
+                )
+            },
+        });
+    }
+
+    struct PreparedSku {
+        outcome: ConfigurationOutcome,
+        sku_dir: PathBuf,
+        files: Vec<(String, PathBuf, Vec<u8>)>,
+    }
+
+    let mut prepared_skus = Vec::with_capacity(outcomes.len());
+    for outcome in outcomes {
+        let parts_with_rules = attach_rules(&outcome.design.parts, rules);
+        let checked = Checked::new(
+            &parts_with_rules,
+            &outcome.bodies,
+            &outcome.report,
+            &manifest.fail_on,
+            manifest.units,
+        )
+        .map_err(|findings| {
+            let summary = findings
+                .iter()
+                .map(|finding| format!("{} {}: {}", finding.subject, finding.entity, finding.value))
+                .collect::<Vec<_>>()
+                .join("; ");
+            ExportError {
+                part: outcome.name.clone(),
+                reason: summary,
+            }
+        })?
+        .with_project(&manifest.name)
+        .with_configuration(&outcome.name);
+        let sku_dir = out_dir.join(&outcome.name);
+        let files = checked
+            .prepare_formats(&sku_dir, &manifest.exports.formats)
+            .map_err(|err| ExportError {
+                part: format!("{}/{}", outcome.name, err.part),
+                reason: err.reason,
+            })?;
+        prepared_skus.push(PreparedSku {
+            outcome,
+            sku_dir,
+            files,
+        });
+    }
+
+    let mut exports = Vec::with_capacity(prepared_skus.len());
+    for sku in prepared_skus {
+        std::fs::create_dir_all(&sku.sku_dir).map_err(|err| ExportError {
+            part: sku.outcome.name.clone(),
+            reason: format!("{}: {err}", sku.sku_dir.display()),
+        })?;
+        let mut written = Vec::with_capacity(sku.files.len());
+        for (part, path, bytes) in sku.files {
+            std::fs::write(&path, bytes).map_err(|err| ExportError {
+                part: format!("{}/{part}", sku.outcome.name),
+                reason: format!("{}: {err}", path.display()),
+            })?;
+            written.push(path);
+        }
+        exports.push(ConfigurationExport {
+            name: sku.outcome.name.clone(),
+            dir: sku.sku_dir,
+            files: written,
+            outcome: sku.outcome,
+        });
+    }
+
+    Ok(exports)
+}
+
+fn evaluate_single_configuration(
+    source: &str,
+    manifest: &Manifest,
+    config: &Configuration,
+    extra_rules: &[Rule],
+    context: &Context,
+) -> Result<ConfigurationOutcome, String> {
+    let design =
+        eval_rust_dsl_with_overrides(source, &config.parameters).map_err(|err| err.to_string())?;
+    let parts = attach_rules(&design.parts, extra_rules);
+
+    let mut bodies = BTreeMap::new();
+    let mut refusals = Vec::new();
+    for part in &parts {
+        match part.body() {
+            Ok(body) => {
+                bodies.insert(part.name().to_owned(), body);
+            }
+            Err(refusal) => refusals.push(refusal),
+        }
+    }
+
+    let report = check_with_assembly(&parts, &bodies, &refusals, context, &design.assemblies);
+    let status = report.status_with(&manifest.fail_on);
+    let passed = status == Status::Passed;
+    let outcome = overall_outcome(&report, &manifest.fail_on, passed);
+
+    let mut part_metrics = BTreeMap::new();
+    for part in &parts {
+        let density = part_density(part);
+        let (vol, surf_area) = match bodies.get(part.name()) {
+            Some(body) => (volume(body), area(body)),
+            None => (0.0, 0.0),
+        };
+        let mass_grams = density.map(|d| vol * d);
+        part_metrics.insert(
+            part.name().to_owned(),
+            PartMetrics {
+                part: part.name().to_owned(),
+                volume: vol,
+                area: surf_area,
+                mass_grams,
+            },
+        );
+    }
+
+    let bom = build_configuration_bom(&parts, &design.assemblies, &part_metrics);
+    let total_volume = bom.iter().map(|row| row.total_volume).sum();
+    let total_mass_grams = if bom.is_empty() {
+        Some(0.0)
+    } else if bom.iter().all(|row| row.mass_grams.is_some()) {
+        Some(bom.iter().filter_map(|row| row.mass_grams).sum())
+    } else {
+        None
+    };
+
+    let findings = report.findings.clone();
+    Ok(ConfigurationOutcome {
+        name: config.name.clone(),
+        description: config.description.clone(),
+        parameters: config.parameters.clone(),
+        design,
+        bodies,
+        bom,
+        part_metrics,
+        total_volume,
+        total_mass_grams,
+        report,
+        findings,
+        passed,
+        outcome,
+    })
+}
+
+fn attach_rules(parts: &[Part], extra_rules: &[Rule]) -> Vec<Part> {
+    parts
+        .iter()
+        .map(|part| {
+            let mut next = part.clone();
+            for &rule in extra_rules {
+                if !next.rules().contains(&rule) {
+                    next = next.rule(rule);
+                }
+            }
+            next
+        })
+        .collect()
+}
+
+fn part_density(part: &Part) -> Option<f64> {
+    part.rules().iter().find_map(|rule| match rule {
+        Rule::Mass { density, .. } => *density,
+        _ => None,
+    })
+}
+
+fn build_configuration_bom(
+    parts: &[Part],
+    assemblies: &[Assembly],
+    part_metrics: &BTreeMap<String, PartMetrics>,
+) -> Vec<ConfigurationBomRow> {
+    if assemblies.is_empty() {
+        return parts
+            .iter()
+            .map(|part| {
+                let metrics = part_metrics.get(part.name());
+                let unit_volume = metrics.map_or(0.0, |m| m.volume);
+                let unit_area = metrics.map_or(0.0, |m| m.area);
+                let mass_grams = metrics.and_then(|m| m.mass_grams);
+                ConfigurationBomRow {
+                    definition: part.name().to_owned(),
+                    quantity: 1,
+                    unit_volume,
+                    total_volume: unit_volume,
+                    unit_area,
+                    total_area: unit_area,
+                    mass_grams,
+                }
+            })
+            .collect();
+    }
+
+    Assembly::bom_all(assemblies)
+        .into_iter()
+        .map(|row| {
+            let metrics = part_metrics.get(&row.definition);
+            let unit_volume = metrics.map_or(0.0, |m| m.volume);
+            let unit_area = metrics.map_or(0.0, |m| m.area);
+            let qty = f64::from(row.quantity);
+            ConfigurationBomRow {
+                definition: row.definition,
+                quantity: row.quantity,
+                unit_volume,
+                total_volume: unit_volume * qty,
+                unit_area,
+                total_area: unit_area * qty,
+                mass_grams: metrics.and_then(|m| m.mass_grams).map(|m| m * qty),
+            }
+        })
+        .collect()
+}
+
+fn overall_outcome(report: &Report, policy: &[crate::manifest::FailOn], passed: bool) -> Outcome {
+    if passed {
+        return Outcome::Ok;
+    }
+    let blocks = |finding: &Finding| match finding.kind.as_str() {
+        "rule" | "stale" => policy.contains(&crate::manifest::FailOn::RuleFail),
+        "refuse" => policy.contains(&crate::manifest::FailOn::UnallowedRefusal),
+        "fit" => policy.contains(&crate::manifest::FailOn::FitOutOfBand),
+        "hit" => policy.contains(&crate::manifest::FailOn::Interference),
+        _ => true,
+    };
+    if report
+        .findings
+        .iter()
+        .any(|finding| blocks(finding) && finding.outcome == Outcome::Refused)
+    {
+        Outcome::Refused
+    } else {
+        Outcome::Failed
+    }
+}

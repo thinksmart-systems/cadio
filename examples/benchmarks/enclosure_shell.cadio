@@ -1,0 +1,19 @@
+# cadio-document 2
+! id document
+! name Electronics Enclosure Shell
+! units mm
++ h1 doc.create_profile {"above":15.0,"below":15.0,"name":"Enclosure Blank","plane":"xy","points":[[-48.0,-31.0],[49.0,-33.0],[51.0,32.0],[-49.0,33.5]]} -> {"created":["f1"],"target":["f1"]}
++ h2 doc.set_constraints {"constraints":[{"kind":"fixed","vertex":0,"x":-50.0,"y":-32.5},{"kind":"horizontal","segment":0},{"kind":"vertical","segment":1},{"kind":"horizontal","segment":2},{"kind":"vertical","segment":3},{"a":0,"b":1,"kind":"distance","value":100.0},{"a":1,"b":2,"kind":"distance","value":65.0}],"id":"f1"} -> {"target":["f1"]}
++ h3 doc.shell {"id":"f1","open":"top","wall":2.5} -> {"created":["f2"],"target":["f1"]}
++ h4 doc.create_profile {"above":1.5,"below":1.5,"name":"Enclosure Lid","plane":"xy","points":[[-48.0,-31.0],[49.0,-33.0],[51.0,32.0],[-49.0,33.5]]} -> {"created":["f3"],"target":["f3"]}
++ h5 doc.set_constraints {"constraints":[{"kind":"fixed","vertex":0,"x":-50.0,"y":-32.5},{"kind":"horizontal","segment":0},{"kind":"vertical","segment":1},{"kind":"horizontal","segment":2},{"kind":"vertical","segment":3},{"a":0,"b":1,"kind":"distance","value":100.0},{"a":1,"b":2,"kind":"distance","value":65.0}],"id":"f3"} -> {"target":["f3"]}
++ h6 doc.fillet {"id":"f3","radius":4.0} -> {"target":["f3"]}
++ h7 doc.set_hidden {"hidden":true,"id":"f3"} -> {"target":["f3"]}
++ h8 doc.occurrence {"definition":"f3","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":16.5} -> {"created":["f4"],"target":["f4"]}
++ h9 doc.create_body {"above":3.0,"below":3.0,"height":8.0,"name":"PCB Standoff M3","width":8.0} -> {"created":["f5"],"target":["f5"]}
++ h10 doc.cut_hole {"id":"f5","radius":1.6} -> {"target":["f5"]}
++ h11 doc.set_hidden {"hidden":true,"id":"f5"} -> {"target":["f5"]}
++ h12 doc.occurrence {"definition":"f5","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":40.0,"y":22.5,"z":-9.5} -> {"created":["f6"],"target":["f6"]}
++ h13 doc.occurrence {"definition":"f5","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":-40.0,"y":22.5,"z":-9.5} -> {"created":["f7"],"target":["f7"]}
++ h14 doc.occurrence {"definition":"f5","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":-40.0,"y":-22.5,"z":-9.5} -> {"created":["f8"],"target":["f8"]}
++ h15 doc.occurrence {"definition":"f5","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":40.0,"y":-22.5,"z":-9.5} -> {"created":["f9"],"target":["f9"]}

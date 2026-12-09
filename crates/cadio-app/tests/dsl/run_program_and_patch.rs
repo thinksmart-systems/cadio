@@ -1,0 +1,742 @@
+//! Public-interface TDD tests for `deliver-document-program` 6.2:
+//! running standalone `.cadio` document programs via `plan::run_program` / `cadio run <doc.cadio>`
+//! and running plans against a saved base document via `plan::run_against_document` /
+//! `cadio run <plan.json> --base <doc.cadio>` with identity-level `diff` and canonical `patch`.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use cadio_app::session::plan::{self, Plan, PlanReport};
+use cadio_app::session::{ParamCheck, Registry, Session, UiSnapshot, builtin, program};
+use cadio_model::Document;
+use serde_json::{Value, json};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "cadio-run-program-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run_cadio_cli(cwd: &Path, data_home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_cadio"))
+        .args(args)
+        .current_dir(cwd)
+        .env("CADIO_DATA_HOME", data_home)
+        .output()
+        .expect("execute cadio binary")
+}
+
+fn parse_stdout_json(output: &Output) -> Value {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    serde_json::from_str(&stdout).unwrap_or_else(|err| {
+        panic!(
+            "expected valid JSON on stdout ({err}); stdout={stdout:?}; stderr={:?}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+fn build_saved_box_document() -> String {
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+    registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 30.0, "below": 2.5, "above": 2.5 }),
+            &mut session,
+            &ui,
+        )
+        .expect("create base box");
+    program::save(&session).to_text()
+}
+
+fn build_saved_constrained_profile_document() -> String {
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+    let profile = registry
+        .call(
+            cadio_model::commands::CREATE_PROFILE,
+            json!({
+                "plane": "xy",
+                "points": [[0.0, 0.0], [35.0, 2.0], [37.0, 18.0], [-2.0, 16.0]],
+                "below": 5.0,
+                "above": 5.0,
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("create skewed profile");
+    let id = profile.result["id"].as_str().expect("id").to_owned();
+    let constraints = json!([
+        {"kind": "fixed", "vertex": 0, "x": 0.0, "y": 0.0},
+        {"kind": "horizontal", "segment": 0},
+        {"kind": "vertical", "segment": 1},
+        {"kind": "horizontal", "segment": 2},
+        {"kind": "vertical", "segment": 3},
+        {"kind": "distance", "a": 0, "b": 1, "value": 40.0},
+        {"kind": "distance", "a": 1, "b": 2, "value": 20.0},
+    ]);
+    registry
+        .call(
+            "doc.set_constraints",
+            json!({ "id": id, "constraints": constraints }),
+            &mut session,
+            &ui,
+        )
+        .expect("attach constraints");
+    program::save(&session).to_text()
+}
+
+#[test]
+fn run_program_refuses_unsupported_version_unknown_command_and_identity_mismatch() {
+    // 1. Unsupported format version (# cadio-document 999)
+    let unsupported = "# cadio-document 999\n! id bad\n! name Bad\n! units mm\n";
+    let version_report: PlanReport = plan::run_program(unsupported);
+    assert!(!version_report.ok);
+    assert_eq!(version_report.failed_at, Some(0));
+    assert!(!version_report.rolled_back);
+    assert!(version_report.diff.is_none());
+    assert!(version_report.patch.is_none());
+    let err = version_report.steps[0]
+        .error
+        .as_ref()
+        .expect("structured error");
+    assert_eq!(err["kind"], json!("unsupported_schema"));
+    assert!(
+        err["message"].as_str().unwrap_or_default().contains("999"),
+        "error should name declared version 999: {err}"
+    );
+
+    // 2. Unknown command
+    let unknown_cmd = concat!(
+        "# cadio-document 2\n",
+        "! id test\n",
+        "! name Test\n",
+        "! units mm\n",
+        "+ h1 doc.create_body {\"above\":2.5,\"below\":2.5,\"height\":10.0,\"width\":10.0} -> {\"created\":[\"f1\"]}\n",
+        "+ h2 doc.does_not_exist {}\n",
+    );
+    let unknown_report = plan::run_program(unknown_cmd);
+    assert!(!unknown_report.ok);
+    assert_eq!(unknown_report.failed_at, Some(1));
+    assert!(!unknown_report.rolled_back);
+    assert!(unknown_report.diff.is_none());
+    assert!(unknown_report.patch.is_none());
+    let failing = unknown_report
+        .steps
+        .iter()
+        .find(|step| step.index == 1)
+        .expect("step at index 1");
+    assert!(!failing.ok);
+    let err = failing.error.as_ref().expect("structured error");
+    assert_eq!(err["kind"], json!("unknown_command"));
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("doc.does_not_exist"),
+        "error should name unknown command: {err}"
+    );
+
+    // 3. Identity mismatch (`ProgramError::IdentityMismatch`)
+    let mismatch = concat!(
+        "# cadio-document 2\n",
+        "! id test\n",
+        "! name Test\n",
+        "! units mm\n",
+        "+ h1 doc.create_body {\"above\":2.5,\"below\":2.5,\"height\":10.0,\"width\":10.0} -> {\"created\":[\"wrong_id\"]}\n",
+    );
+    let mismatch_report = plan::run_program(mismatch);
+    assert!(!mismatch_report.ok);
+    assert_eq!(mismatch_report.failed_at, Some(0));
+    assert!(!mismatch_report.rolled_back);
+    assert!(mismatch_report.diff.is_none());
+    assert!(mismatch_report.patch.is_none());
+    let err = mismatch_report.steps[0]
+        .error
+        .as_ref()
+        .expect("structured error");
+    assert_eq!(err["kind"], json!("identity_mismatch"));
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("wrong_id"),
+        "error should name expected identity: {err}"
+    );
+}
+
+#[test]
+fn run_against_document_refuses_invalid_base_and_rolls_back_failing_step() {
+    let base_text = build_saved_box_document();
+
+    // 1. Invalid base document refuses cleanly with ok: false
+    let empty_plan = Plan::default();
+    let bad_base = plan::run_against_document(
+        "# cadio-document 999\n! id bad\n! name Bad\n! units mm\n",
+        &empty_plan,
+    );
+    assert!(!bad_base.ok);
+    assert_eq!(bad_base.failed_at, Some(0));
+    assert!(!bad_base.rolled_back);
+    assert!(bad_base.diff.is_none());
+    assert!(bad_base.patch.is_none());
+
+    // 2. Stale `if_revision` against loaded base refuses before running any step
+    let stale_plan: Plan = serde_json::from_value(json!({
+        "if_revision": 999,
+        "steps": [
+            { "id": "doc.set_params", "params": { "id": "f1", "params": { "width": 35.0 } } }
+        ]
+    }))
+    .expect("plan");
+    let stale_report = plan::run_against_document(&base_text, &stale_plan);
+    assert!(!stale_report.ok);
+    assert_eq!(stale_report.failed_at, Some(0));
+    assert!(!stale_report.rolled_back);
+    assert!(stale_report.diff.is_none());
+    assert!(stale_report.patch.is_none());
+    assert_eq!(
+        stale_report.steps[0].error.as_ref().unwrap()["kind"],
+        json!("stale_revision")
+    );
+
+    // 3. Failing step after a mutating step rolls back cleanly, leaves base document untouched,
+    //    and omits diff and patch from serialized JSON
+    let failing_plan: Plan = serde_json::from_value(json!({
+        "steps": [
+            { "id": "doc.set_params", "params": { "id": "f1", "params": { "width": 50.0 } } },
+            { "id": "doc.nope", "params": {} }
+        ]
+    }))
+    .expect("failing plan");
+    let report = plan::run_against_document(&base_text, &failing_plan);
+    assert!(!report.ok);
+    assert_eq!(report.failed_at, Some(1));
+    assert!(report.rolled_back, "mutating step 0 must roll back");
+    assert!(report.diff.is_none());
+    assert!(report.patch.is_none());
+
+    let serialized = serde_json::to_value(&report).expect("serialize");
+    assert!(serialized.get("diff").is_none());
+    assert!(serialized.get("patch").is_none());
+
+    // Base geometry volume (20 * 30 * 5 = 3000) must remain intact after rollback
+    let features = report.document["features"].as_array().expect("features");
+    assert_eq!(features.len(), 1);
+    let volume = features[0]["volume"].as_f64().expect("volume");
+    assert!(
+        (volume - 3000.0).abs() < 1e-6,
+        "base volume must be untouched after rollback, got {volume}"
+    );
+
+    // 4. Post-run comparison failure (e.g., an undoable `doc.load_text` changing document unit)
+    //    rolls back cleanly to the base document and omits diff/patch.
+    let cm_doc = "# cadio-document 2\n! id other\n! name Other\n! units cm\n";
+    let cross_unit_plan: Plan = serde_json::from_value(json!({
+        "steps": [
+            { "id": "doc.load_text", "params": { "text": cm_doc } }
+        ]
+    }))
+    .expect("cross unit plan");
+    let cross_unit = plan::run_against_document(&base_text, &cross_unit_plan);
+    assert!(!cross_unit.ok);
+    assert_eq!(cross_unit.failed_at, Some(1));
+    assert!(cross_unit.rolled_back, "cross-unit step must roll back");
+    assert!(cross_unit.diff.is_none());
+    assert!(cross_unit.patch.is_none());
+    assert_eq!(cross_unit.document["unit"], json!("mm"));
+    let restored_vol = cross_unit.document["features"][0]["volume"]
+        .as_f64()
+        .expect("restored volume");
+    assert!((restored_vol - 3000.0).abs() < 1e-6);
+}
+
+#[test]
+fn existing_plan_run_omits_diff_and_patch() {
+    let plan: Plan = serde_json::from_value(json!({
+        "steps": [
+            { "id": "doc.create_body", "params": { "width": 10.0, "height": 10.0, "below": 5.0, "above": 5.0 } }
+        ]
+    }))
+    .expect("plan");
+    let report = plan::run(&plan);
+    assert!(report.ok);
+    assert!(report.diff.is_none());
+    assert!(report.patch.is_none());
+    let serialized = serde_json::to_value(&report).expect("serialize");
+    assert!(serialized.get("diff").is_none());
+    assert!(serialized.get("patch").is_none());
+}
+
+#[test]
+fn cli_cadio_run_document_program_with_sketch_constraints_and_refusals() {
+    let dir = TempDir::new("cli-program");
+    let data_home = dir.path().join("data");
+    std::fs::create_dir_all(&data_home).expect("data dir");
+
+    // 1. Happy path via `.cadio` file containing Wave 13 `doc.set_constraints`
+    let constrained_text = build_saved_constrained_profile_document();
+    let part_path = dir.path().join("part.cadio");
+    std::fs::write(&part_path, &constrained_text).expect("write part.cadio");
+
+    let out = run_cadio_cli(
+        dir.path(),
+        &data_home,
+        &["run", part_path.to_str().unwrap()],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = parse_stdout_json(&out);
+    assert_eq!(report["ok"], json!(true));
+    assert_eq!(report["rolled_back"], json!(false));
+    assert!(report.get("patch").is_none(), "no patch on standalone run");
+    assert_eq!(report["diff"]["added"], json!(["f1"]));
+    assert_eq!(report["diff"]["removed"], json!([]));
+    assert_eq!(report["diff"]["changed"], json!([]));
+    assert_eq!(report["diff"]["unchanged"], json!(false));
+
+    let features = report["document"]["features"].as_array().expect("features");
+    assert_eq!(features.len(), 1);
+    let vol = features[0]["volume"].as_f64().expect("volume");
+    assert!(
+        (vol - 8000.0).abs() < 1e-3,
+        "expected constrained 40x20x10=8000.0, got {vol}"
+    );
+    assert_eq!(
+        features[0]["constraints"].as_array().map(Vec::len),
+        Some(7),
+        "Wave 13 constraints preserved in cadio run document output"
+    );
+
+    // 2. Content auto-detection even without `.cadio` extension
+    let header_path = dir.path().join("program_without_ext.txt");
+    std::fs::write(&header_path, &constrained_text).expect("write txt");
+    let auto_out = run_cadio_cli(
+        dir.path(),
+        &data_home,
+        &["run", header_path.to_str().unwrap()],
+    );
+    assert_eq!(auto_out.status.code(), Some(0));
+    let auto_report = parse_stdout_json(&auto_out);
+    assert_eq!(auto_report["ok"], json!(true));
+    assert_eq!(auto_report["diff"]["added"], json!(["f1"]));
+
+    // 3. Refusal via CLI exits 1 with structured error
+    let bad_path = dir.path().join("bad_version.cadio");
+    std::fs::write(
+        &bad_path,
+        "# cadio-document 999\n! id bad\n! name Bad\n! units mm\n",
+    )
+    .expect("write bad");
+    let bad_out = run_cadio_cli(dir.path(), &data_home, &["run", bad_path.to_str().unwrap()]);
+    assert_eq!(bad_out.status.code(), Some(1));
+    let bad_report = parse_stdout_json(&bad_out);
+    assert_eq!(bad_report["ok"], json!(false));
+    assert_eq!(bad_report["failed_at"], json!(0));
+    assert_eq!(bad_report["rolled_back"], json!(false));
+    assert_eq!(
+        bad_report["steps"][0]["error"]["kind"],
+        json!("unsupported_schema")
+    );
+
+    // 4. Invalid CLI usage prints usage and exits 2
+    for bad_args in [
+        vec!["run"],
+        vec!["run", part_path.to_str().unwrap(), "--base"],
+        vec!["run", "--base", part_path.to_str().unwrap()],
+        vec!["run", part_path.to_str().unwrap(), "--bogus"],
+    ] {
+        let usage_out = run_cadio_cli(dir.path(), &data_home, &bad_args);
+        assert_eq!(
+            usage_out.status.code(),
+            Some(2),
+            "expected exit 2 for {bad_args:?}"
+        );
+        let stderr = String::from_utf8_lossy(&usage_out.stderr);
+        assert!(
+            stderr.contains(
+                "usage: cadio run <plan.json | document.cadio> [--base <document.cadio>]"
+            ),
+            "expected usage message for {bad_args:?}, got {stderr:?}"
+        );
+    }
+}
+
+#[test]
+fn cli_cadio_run_plan_against_base_emits_diff_and_patch_that_applies_cleanly() {
+    let dir = TempDir::new("cli-base-patch");
+    let data_home = dir.path().join("data");
+    std::fs::create_dir_all(&data_home).expect("data dir");
+
+    let base_text = build_saved_box_document();
+    let expected_base_digest = Document::parse(&base_text)
+        .expect("parse base")
+        .digest()
+        .to_string();
+    let saved_path = dir.path().join("saved.cadio");
+    std::fs::write(&saved_path, &base_text).expect("write saved.cadio");
+
+    let edit_plan_path = dir.path().join("edit_plan.json");
+    std::fs::write(
+        &edit_plan_path,
+        serde_json::to_string_pretty(&json!({
+            "if_revision": 1,
+            "steps": [
+                { "id": "doc.set_params", "params": { "id": "f1", "params": { "width": 35.0 } } }
+            ]
+        }))
+        .unwrap(),
+    )
+    .expect("write edit_plan.json");
+
+    // 1. Happy path: `cadio run edit_plan.json --base saved.cadio`
+    let out = run_cadio_cli(
+        dir.path(),
+        &data_home,
+        &[
+            "run",
+            edit_plan_path.to_str().unwrap(),
+            "--base",
+            saved_path.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = parse_stdout_json(&out);
+    assert_eq!(report["ok"], json!(true));
+    assert_eq!(report["rolled_back"], json!(false));
+
+    // Exact single-parameter `diff`
+    let diff = &report["diff"];
+    assert_eq!(diff["unchanged"], json!(false), "{diff}");
+    assert_eq!(diff["added"], json!([]), "{diff}");
+    assert_eq!(diff["removed"], json!([]), "{diff}");
+    let changed = diff["changed"].as_array().expect("changed array");
+    assert_eq!(changed.len(), 1, "expected 1 changed parameter: {diff}");
+    assert_eq!(changed[0]["id"], json!("f1"));
+    assert_eq!(changed[0]["command"], json!("doc.create_body"));
+    assert_eq!(changed[0]["parameter"], json!("width"));
+    assert_eq!(changed[0]["before"], json!(20.0));
+    assert_eq!(changed[0]["after"], json!(35.0));
+
+    let expected_volume = 35.0 * 30.0 * 5.0; // 5250.0
+    let run_vol = report["document"]["features"][0]["volume"]
+        .as_f64()
+        .expect("run volume");
+    assert!((run_vol - expected_volume).abs() < 1e-6);
+
+    // Canonical `patch` matching `doc.patch` semantics + `valid: true`
+    let patch = &report["patch"];
+    assert_eq!(patch["base_digest"], json!(expected_base_digest), "{patch}");
+    assert_eq!(patch["valid"], json!(true), "{patch}");
+    assert_eq!(patch["drift"], json!([]), "{patch}");
+    assert!(
+        patch["changes"]
+            .as_array()
+            .is_some_and(|changes| !changes.is_empty()),
+        "patch must list record changes: {patch}"
+    );
+    let patch_text = patch["text"].as_str().expect("patch text");
+    assert_eq!(
+        Document::parse(patch_text)
+            .expect("canonical patch text parses")
+            .to_text(),
+        patch_text
+    );
+
+    // Applying the emitted patch onto `saved.cadio` via `doc.apply_patch` reproduces
+    // identical geometry & volume!
+    let patch_file = dir.path().join("emitted_patch.cadio");
+    std::fs::write(&patch_file, patch_text).expect("write patch_file");
+
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+    program::with_data_dir(&data_home, || {
+        registry
+            .call(
+                "doc.open",
+                json!({ "path": saved_path.to_str().unwrap() }),
+                &mut session,
+                &ui,
+            )
+            .expect("open saved.cadio");
+        let review = registry
+            .call(
+                "doc.patch",
+                json!({ "path": patch_file.to_str().unwrap() }),
+                &mut session,
+                &ui,
+            )
+            .expect("doc.patch on emitted patch")
+            .result;
+        assert_eq!(review["base_digest"], json!(expected_base_digest));
+        assert_eq!(review["drift"], json!([]));
+        assert_eq!(review["changes"], patch["changes"]);
+
+        registry
+            .call(
+                "doc.apply_patch",
+                json!({ "path": patch_file.to_str().unwrap(), "discard": true }),
+                &mut session,
+                &ui,
+            )
+            .expect("doc.apply_patch succeeds");
+    });
+
+    assert_eq!(session.features().len(), 1);
+    let applied_vol = session.features()[0].volume().expect("applied volume");
+    assert!(
+        (applied_vol - expected_volume).abs() < 1e-6,
+        "expected {expected_volume}, got {applied_vol}"
+    );
+    assert_eq!(
+        session.features()[0].face_count(),
+        Some(report["document"]["features"][0]["faces"].as_u64().unwrap() as usize)
+    );
+
+    // 2. Also accept `--base <document.cadio> <plan.json>` order
+    let swapped_out = run_cadio_cli(
+        dir.path(),
+        &data_home,
+        &[
+            "run",
+            "--base",
+            saved_path.to_str().unwrap(),
+            edit_plan_path.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(swapped_out.status.code(), Some(0));
+    let swapped_report = parse_stdout_json(&swapped_out);
+    assert_eq!(swapped_report["patch"]["text"], json!(patch_text));
+
+    // 3. Failing step against `--base` exits 1, rolls back, keeps base untouched, omits diff/patch
+    let fail_plan_path = dir.path().join("fail_plan.json");
+    std::fs::write(
+        &fail_plan_path,
+        serde_json::to_string_pretty(&json!({
+            "steps": [
+                { "id": "doc.set_params", "params": { "id": "f1", "params": { "width": 99.0 } } },
+                { "id": "doc.unknown_step", "params": {} }
+            ]
+        }))
+        .unwrap(),
+    )
+    .expect("write fail_plan.json");
+    let fail_out = run_cadio_cli(
+        dir.path(),
+        &data_home,
+        &[
+            "run",
+            fail_plan_path.to_str().unwrap(),
+            "--base",
+            saved_path.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(fail_out.status.code(), Some(1));
+    let fail_report = parse_stdout_json(&fail_out);
+    assert_eq!(fail_report["ok"], json!(false));
+    assert_eq!(fail_report["failed_at"], json!(1));
+    assert_eq!(fail_report["rolled_back"], json!(true));
+    assert!(fail_report.get("diff").is_none());
+    assert!(fail_report.get("patch").is_none());
+    let untouched_vol = fail_report["document"]["features"][0]["volume"]
+        .as_f64()
+        .expect("untouched base volume");
+    assert!((untouched_vol - 3000.0).abs() < 1e-6);
+
+    // 4. Absolute path inside cwd inherits `current_dir()` in `allow_paths`
+    let export_plan_path = dir.path().join("export_plan.json");
+    let stl_out = dir.path().join("out.stl");
+    std::fs::write(
+        &export_plan_path,
+        serde_json::to_string_pretty(&json!({
+            "steps": [
+                { "id": "doc.export_stl", "params": { "id": "f1", "path": stl_out.to_str().unwrap() } }
+            ]
+        }))
+        .unwrap(),
+    )
+    .expect("write export_plan.json");
+    let export_out = run_cadio_cli(
+        dir.path(),
+        &data_home,
+        &[
+            "run",
+            export_plan_path.to_str().unwrap(),
+            "--base",
+            saved_path.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        export_out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&export_out.stderr)
+    );
+    assert!(stl_out.is_file(), "STL file must be written under cwd");
+
+    // 5. Standalone `cadio run <plan.json>` preserves old behavior (diff/patch omitted)
+    let standalone_plan_path = dir.path().join("standalone.json");
+    std::fs::write(
+        &standalone_plan_path,
+        serde_json::to_string_pretty(&json!({
+            "steps": [
+                { "id": "doc.create_body", "params": { "width": 10.0, "height": 10.0, "below": 2.0, "above": 2.0 } }
+            ]
+        }))
+        .unwrap(),
+    )
+    .expect("write standalone.json");
+    let standalone_out = run_cadio_cli(
+        dir.path(),
+        &data_home,
+        &["run", standalone_plan_path.to_str().unwrap()],
+    );
+    assert_eq!(standalone_out.status.code(), Some(0));
+    let standalone_report = parse_stdout_json(&standalone_out);
+    assert_eq!(standalone_report["ok"], json!(true));
+    assert!(standalone_report.get("diff").is_none());
+    assert!(standalone_report.get("patch").is_none());
+}
+
+#[test]
+fn cli_cadio_run_plan_against_constrained_base_updates_constraints_and_applies_patch() {
+    let dir = TempDir::new("cli-constrained-patch");
+    let data_home = dir.path().join("data");
+    std::fs::create_dir_all(&data_home).expect("data dir");
+
+    let base_text = build_saved_constrained_profile_document();
+    let expected_base_digest = Document::parse(&base_text)
+        .expect("parse base")
+        .digest()
+        .to_string();
+    let saved_path = dir.path().join("constrained_saved.cadio");
+    std::fs::write(&saved_path, &base_text).expect("write constrained_saved.cadio");
+
+    // Update horizontal distance constraint from 40.0 to 50.0 (volume 8000 -> 10000)
+    let plan_path = dir.path().join("update_constraints.json");
+    std::fs::write(
+        &plan_path,
+        serde_json::to_string_pretty(&json!({
+            "steps": [
+                {
+                    "id": "doc.set_constraints",
+                    "params": {
+                        "id": "f1",
+                        "constraints": [
+                            {"kind": "fixed", "vertex": 0, "x": 0.0, "y": 0.0},
+                            {"kind": "horizontal", "segment": 0},
+                            {"kind": "vertical", "segment": 1},
+                            {"kind": "horizontal", "segment": 2},
+                            {"kind": "vertical", "segment": 3},
+                            {"kind": "distance", "a": 0, "b": 1, "value": 50.0},
+                            {"kind": "distance", "a": 1, "b": 2, "value": 20.0}
+                        ]
+                    }
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .expect("write update_constraints.json");
+
+    let out = run_cadio_cli(
+        dir.path(),
+        &data_home,
+        &[
+            "run",
+            plan_path.to_str().unwrap(),
+            "--base",
+            saved_path.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = parse_stdout_json(&out);
+    assert_eq!(report["ok"], json!(true));
+    assert_eq!(report["diff"]["unchanged"], json!(false));
+    assert!(
+        report["diff"]["changed"].as_array().is_some_and(|rows| rows
+            .iter()
+            .any(|row| { row["id"] == json!("f1") && row["parameter"] == json!("constraints") })),
+        "expected constraints change in diff: {}",
+        report["diff"]
+    );
+    let run_vol = report["document"]["features"][0]["volume"]
+        .as_f64()
+        .expect("run volume");
+    assert!((run_vol - 10000.0).abs() < 1e-3, "got {run_vol}");
+
+    let patch = &report["patch"];
+    assert_eq!(patch["base_digest"], json!(expected_base_digest));
+    assert_eq!(patch["valid"], json!(true));
+    assert_eq!(patch["drift"], json!([]));
+    let patch_text = patch["text"].as_str().expect("patch text");
+    let patch_file = dir.path().join("constrained_patch.cadio");
+    std::fs::write(&patch_file, patch_text).expect("write patch_file");
+
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+    program::with_data_dir(&data_home, || {
+        registry
+            .call(
+                "doc.open",
+                json!({ "path": saved_path.to_str().unwrap() }),
+                &mut session,
+                &ui,
+            )
+            .expect("open constrained_saved.cadio");
+        registry
+            .call(
+                "doc.apply_patch",
+                json!({ "path": patch_file.to_str().unwrap(), "discard": true }),
+                &mut session,
+                &ui,
+            )
+            .expect("doc.apply_patch");
+    });
+    let applied_vol = session.features()[0].volume().expect("applied volume");
+    assert!(
+        (applied_vol - 10000.0).abs() < 1e-3,
+        "expected 10000.0, got {applied_vol}"
+    );
+}

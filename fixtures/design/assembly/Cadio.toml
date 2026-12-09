@@ -1,0 +1,18 @@
+# Two parts, which the check must keep apart: the front end places nothing yet, so both are
+# built at the origin and the pairwise check reports the overlap it measures.
+[project]
+name   = "assembly"
+units  = "mm"
+kernel = "cadio-kernel 0.4.1"
+
+[design]
+crate   = "."
+builder = "cargo run -q --offline --bin design --"
+entry   = ["frame", "lid"]
+
+[check]
+tolerance = "1e-6"
+fail_on   = ["rule_fail", "interference"]
+
+[export]
+dir = "out"

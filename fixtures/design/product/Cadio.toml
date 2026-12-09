@@ -1,0 +1,17 @@
+# A plate, a lid placed twice above it, and the gap the lid must keep.
+[project]
+name   = "product"
+units  = "mm"
+kernel = "cadio-kernel 0.4.1"
+
+[design]
+crate   = "."
+builder = "cargo run -q --offline --bin design --"
+entry   = ["base", "lid"]
+
+[check]
+tolerance = "1e-6"
+fail_on   = ["rule_fail", "unallowed_refusal", "fit_out_of_band", "interference"]
+
+[export]
+dir = "out"

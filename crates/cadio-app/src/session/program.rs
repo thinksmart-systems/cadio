@@ -1,0 +1,848 @@
+//! Saving and replaying a session as a document.
+//!
+//! The saved form is the authored history, not the model: replaying it produces
+//! the same entities, which is what makes a review anchor survive a reload. See
+//! `openspec/changes/deliver-document-program/`.
+
+use cadio_model::{Document, DocumentId};
+
+use super::{Registry, Session, UiSnapshot};
+
+/// Why a document could not be replayed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgramError {
+    /// The document names a command this build does not have.
+    UnknownCommand { record: String, command: String },
+    /// A command refused. The document is not partially applied.
+    Refused { record: String, message: String },
+    /// Replay produced different entities than the document recorded. The
+    /// document was written by a different kernel or edited by hand.
+    IdentityMismatch {
+        record: String,
+        expected: Vec<String>,
+        actual: Vec<String>,
+    },
+}
+
+impl std::fmt::Display for ProgramError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProgramError::UnknownCommand { record, command } => {
+                write!(f, "record {record}: unknown command `{command}`")
+            }
+            ProgramError::Refused { record, message } => {
+                write!(f, "record {record}: {message}")
+            }
+            ProgramError::IdentityMismatch {
+                record,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "record {record}: expected created {expected:?}, got {actual:?}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ProgramError {}
+
+/// The document a session would save.
+pub fn save(session: &Session) -> Document {
+    let mut document = Document::new(
+        DocumentId::new("document").expect("a constant id is valid"),
+        session.name(),
+        session.unit(),
+    );
+    document.parameters = session.parameters().clone();
+    document.bindings = session.bindings().clone();
+    document.configurations = session.configurations().clone();
+    document.active_configuration = session.active_configuration().map(str::to_owned);
+    for record in session.program() {
+        document.push(record.clone());
+    }
+    document.layout = session
+        .layout()
+        .map(|(browser, properties)| cadio_model::document::Layout {
+            browser,
+            properties,
+        });
+    // Every linked component is an `! link` line: the definition it is named by, and the file
+    // its path points at relative to this document. A document with no links writes no line, so
+    // its bytes and its digest are the bytes and digest they were before links existed.
+    for feature in session.features() {
+        let Some(link) = super::links::link_of(feature) else {
+            continue;
+        };
+        let Some(definition) = feature
+            .recipe
+            .as_ref()
+            .and_then(|recipe| recipe.params.get("definition"))
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        if definition != feature.id {
+            continue;
+        }
+        if let Ok(entry) = cadio_model::DocumentLink::new(feature.id.clone(), link) {
+            document.links.push(entry);
+        }
+    }
+    let referenced = collect_referenced_entity_ids(&document.program);
+    if !referenced.is_empty() {
+        document.anchors = session.brep_scope().export_anchors(&referenced);
+    }
+    document
+}
+
+const ENTITY_ID_PARAM_KEYS: &[&str] = &[
+    "edge_id",
+    "edge_ids",
+    "keep_edge_ids",
+    "face",
+    "faces",
+    "face_ids",
+    "face_a",
+    "face_b",
+    "face_c_remove",
+    "vertex_id",
+    "vertex_ids",
+    "entity_id",
+    "entity_ids",
+];
+
+fn collect_referenced_entity_ids(
+    program: &[cadio_model::Record],
+) -> std::collections::BTreeSet<(String, u64)> {
+    let mut referenced = std::collections::BTreeSet::new();
+    for record in program {
+        let Some(feature_id) = record
+            .params
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| {
+                record
+                    .params
+                    .get("target")
+                    .and_then(serde_json::Value::as_str)
+            })
+            .or_else(|| {
+                record
+                    .resolved
+                    .get("target")
+                    .and_then(|ids| ids.first())
+                    .map(String::as_str)
+            })
+        else {
+            continue;
+        };
+
+        if let Some(obj) = record.params.as_object() {
+            for &key in ENTITY_ID_PARAM_KEYS {
+                // `doc.draft.faces` holds 0-based body face indices rather than persistent
+                // `EntityId`s (which `doc.draft` passes explicitly via `face_ids`).
+                if key == "faces" && record.command == cadio_model::commands::DRAFT {
+                    continue;
+                }
+                let Some(value) = obj.get(key) else {
+                    continue;
+                };
+                match value {
+                    serde_json::Value::Number(num) => {
+                        if let Some(eid) = num.as_u64() {
+                            referenced.insert((feature_id.to_owned(), eid));
+                        }
+                    }
+                    serde_json::Value::Array(items) => {
+                        for item in items {
+                            if let Some(eid) = item.as_u64() {
+                                referenced.insert((feature_id.to_owned(), eid));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // A mate names its two anchors by entity, and those entities are what a reload has to
+        // re-attach when the linked part behind one of them changes. The anchors live in the
+        // parameters rather than in entity-id fields, so they are read here by name.
+        if matches!(
+            record.command.as_str(),
+            cadio_model::commands::MATE
+                | cadio_model::commands::REMOVE_MATE
+                | cadio_model::commands::SET_MATE_VALUE
+        ) {
+            for key in ["parent", "child"] {
+                if let Some(entity) = record
+                    .params
+                    .get(key)
+                    .and_then(|anchor| anchor.get("entity"))
+                    .and_then(serde_json::Value::as_str)
+                {
+                    referenced.insert((entity.to_owned(), 0));
+                }
+            }
+        }
+
+        for (kind, ids) in &record.resolved {
+            if matches!(kind.as_str(), "created" | "deleted" | "target") {
+                continue;
+            }
+            for id_str in ids {
+                if let Ok(eid) = id_str.parse::<u64>() {
+                    referenced.insert((feature_id.to_owned(), eid));
+                }
+            }
+        }
+    }
+    referenced
+}
+
+/// Where a document that has never been saved is written.
+///
+/// Under the user's data directory rather than beside the working directory: a
+/// document is a user artifact, and a shell must be able to save one without
+/// asking for a path it has no picker for yet.
+pub fn default_path(session: &Session) -> String {
+    default_path_in(&data_dir(), session)
+}
+
+/// The same path inside a given data directory.
+///
+/// The document goes where `data_dir()` says, not where the environment says twice: a save used
+/// to compute its own base and so ignored `CADIO_DATA_HOME`, which meant a scripted run wrote
+/// into the directory a person was working in. A test can call this with its own directory
+/// without touching the environment.
+pub fn default_path_in(dir: &std::path::Path, session: &Session) -> String {
+    let base = dir.to_path_buf();
+    let name = session
+        .name()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+    base.join("documents")
+        .join(format!("{name}.cadio"))
+        .to_string_lossy()
+        .into_owned()
+}
+
+thread_local! {
+    /// The directory this thread was told to use, when it was told.
+    static DATA_DIR: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` with `dir` as this thread's data directory.
+///
+/// `CADIO_DATA_HOME` sets it for a whole run, and a run executes many tests at once: two of them open
+/// a document, remember it and end a session in the same directory, so one test's save deletes the
+/// other's unsaved work and a menu lists a store that changed under it. Setting the environment
+/// variable per test is neither safe nor possible — another thread may be reading it — and a data
+/// directory belongs to a session, which belongs to a thread.
+pub fn with_data_dir<T>(dir: impl AsRef<std::path::Path>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<std::path::PathBuf>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DATA_DIR.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let previous = DATA_DIR.with(|slot| slot.borrow_mut().replace(dir.as_ref().to_path_buf()));
+    let _restore = Restore(previous);
+    f()
+}
+
+/// The data directory Cadio keeps its own state in.
+///
+/// `CADIO_DATA_HOME` overrides it, so a test run cannot write recovery files or
+/// recent documents into the directory a person is working in; [`with_data_dir`] overrides that for
+/// one thread.
+pub fn data_dir() -> std::path::PathBuf {
+    if let Some(dir) = DATA_DIR.with(|slot| slot.borrow().clone()) {
+        return dir;
+    }
+    if let Some(dir) = std::env::var_os("CADIO_DATA_HOME") {
+        return std::path::PathBuf::from(dir);
+    }
+    std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/share"))
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("cadio")
+}
+
+/// Where unsaved work is kept so a crash cannot lose it.
+///
+/// One file for the installation, not one per document name: after a restart the
+/// session does not yet know what the unsaved document was called, so a name-keyed
+/// file would be written under one name and looked for under another. The name
+/// lives inside the file, where recovery can read it.
+pub fn autosave_path() -> String {
+    autosave_path_in(&data_dir())
+}
+
+/// The recovery file inside a given data directory.
+pub fn autosave_path_in(dir: &std::path::Path) -> String {
+    dir.join("autosave")
+        .join("recovery.cadio")
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Write the current document to the recovery file.
+///
+/// Called after every recorded change: a person should never lose work to a
+/// process that died, and the file is small because the document is a program.
+pub fn autosave(session: &Session) -> std::io::Result<String> {
+    autosave_at(&data_dir(), session)
+}
+
+/// Recovery writing, with the directory given: a test needs its own place.
+pub fn autosave_at(dir: &std::path::Path, session: &Session) -> std::io::Result<String> {
+    let path = autosave_path_in(dir);
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, save(session).to_text())?;
+    Ok(path)
+}
+
+/// One document a person opened, and when.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct Recent {
+    pub path: String,
+    /// Seconds since the Unix epoch, the last time this document was opened.
+    pub opened_at: u64,
+}
+
+/// Documents opened or saved recently, most recently opened first.
+pub fn recent() -> Vec<Recent> {
+    recent_at(&data_dir())
+}
+
+/// The recent list in a given directory.
+///
+/// The file is one `<seconds>\t<path>` line per document. A line without a
+/// timestamp is a file written before the list carried one; it keeps its place
+/// and sorts below everything with a time.
+pub fn recent_at(dir: &std::path::Path) -> Vec<Recent> {
+    let path = dir.join("recent.txt");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<Recent> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .filter_map(|line| match line.split_once('\t') {
+            // Only a line that starts with a time is a record. A torn line from a
+            // write that was interrupted is dropped rather than read as a path
+            // with a tab in it.
+            // A path cannot contain a tab; a line that does is the remains of two
+            // writes that were interrupted, and is dropped rather than read as a
+            // document nobody can open.
+            Some((seconds, path))
+                if seconds.parse::<u64>().is_ok()
+                    && !path.trim().is_empty()
+                    && !path.contains('\t') =>
+            {
+                Some(Recent {
+                    path: path.to_owned(),
+                    opened_at: seconds.parse().unwrap_or(0),
+                })
+            }
+            Some(_) => None,
+            // A list written before entries carried a time keeps its order.
+            None => Some(Recent {
+                path: line.to_owned(),
+                opened_at: 0,
+            }),
+        })
+        .collect();
+    // Most recent first, and a document appears once: sorting is stable, so the
+    // stored order is the tie-break for entries written before times existed.
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.opened_at));
+    let mut seen = std::collections::BTreeSet::new();
+    entries.retain(|entry| seen.insert(entry.path.clone()));
+    entries.truncate(32);
+    entries
+}
+
+/// The paths of the recent documents, most recent first.
+pub fn recent_paths() -> Vec<String> {
+    recent().into_iter().map(|entry| entry.path).collect()
+}
+
+/// Remember a document as opened now.
+pub fn remember(path: &str) {
+    remember_at(&data_dir(), path)
+}
+
+/// Remember a document in a given directory as opened now.
+pub fn remember_at(dir: &std::path::Path, path: &str) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_default();
+    remember_at_time(dir, path, now);
+}
+
+/// Remember a document as opened at `opened_at`, for a caller with its own clock.
+///
+/// The file is a log, not a table: an open appends one line and the reader keeps
+/// the newest line per document. Appending means two writes cannot lose each
+/// other, which a read-modify-write of the whole list would; the log is compacted
+/// when it grows past a screenful of opens.
+pub fn remember_at_time(dir: &std::path::Path, path: &str, opened_at: u64) {
+    use std::io::Write as _;
+    // One writer at a time: appends are atomic, but the compaction that follows
+    // reads the whole log and writes it back, and an append that landed in
+    // between would be lost.
+    static RECENT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _writing = RECENT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let file = dir.join("recent.txt");
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(mut log) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+    else {
+        return;
+    };
+    // One write, one line: formatting first keeps the append atomic, so two
+    // documents opened at once cannot interleave into one mangled record.
+    let line = format!("{opened_at}\t{path}\n");
+    let _ = log.write_all(line.as_bytes());
+    drop(log);
+    let lines = std::fs::read_to_string(&file)
+        .map(|text| text.lines().count())
+        .unwrap_or_default();
+    if lines > 256 {
+        let text = recent_at(dir)
+            .iter()
+            .map(|entry| format!("{}\t{}", entry.opened_at, entry.path))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let _ = std::fs::write(&file, text);
+    }
+}
+
+/// Check a document against this build's commands before replaying it.
+pub fn validate(registry: &Registry, document: &Document) -> Result<(), ProgramError> {
+    for record in &document.program {
+        if registry.get(&record.command).is_none() {
+            return Err(ProgramError::UnknownCommand {
+                record: record.id.clone(),
+                command: record.command.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// A document with evaluated parameter and binding values resolved into its program records.
+pub(super) struct ResolvedDocument {
+    pub document: Document,
+    pub parameters: std::collections::BTreeMap<String, f64>,
+    pub bindings: std::collections::BTreeMap<String, f64>,
+}
+
+/// Evaluate a document's parameters and resolve bindings into a cloned `Document`.
+pub(super) fn resolve_document(document: &Document) -> Result<ResolvedDocument, ProgramError> {
+    let mut resolved = document.clone();
+    let parameters = resolved
+        .evaluate_parameters()
+        .map_err(|error| ProgramError::Refused {
+            record: "parameters".to_owned(),
+            message: error.to_string(),
+        })?;
+    let bindings = resolved
+        .resolve_bindings()
+        .map_err(|error| ProgramError::Refused {
+            record: "bindings".to_owned(),
+            message: error.to_string(),
+        })?;
+    Ok(ResolvedDocument {
+        document: resolved,
+        parameters,
+        bindings,
+    })
+}
+
+/// Initialize a non-recording session carrying a document's name, units, layout, and parameters.
+pub(super) fn prepare_replay_session(document: &Document) -> Session {
+    let mut session = Session::new();
+    session.set_recording(false);
+    // The name travels with the document, so a reopened part is called what it
+    // was called rather than "Untitled document".
+    session.set_name(document.name.clone());
+    // The unit travels with the document too: a part written in centimetres reopens
+    // in centimetres, and its bare numbers mean what they meant when it was saved.
+    session.set_units(document.units);
+    if let Some(layout) = document.layout {
+        session.set_layout(layout.browser, layout.properties);
+    }
+    session.set_parameter_state(
+        document.parameters.clone(),
+        document.bindings.clone(),
+        std::collections::BTreeMap::new(),
+        std::collections::BTreeMap::new(),
+    );
+    session.set_configuration_state(
+        document.configurations.clone(),
+        document.active_configuration.clone(),
+    );
+    session
+}
+
+/// Execute a single document program record against `session` and verify its created identity.
+pub fn replay_record(
+    registry: &Registry,
+    session: &mut Session,
+    ui: &UiSnapshot,
+    record: &cadio_model::Record,
+) -> Result<(), ProgramError> {
+    // Export commands write external files as side effects; replaying a saved
+    // document must not overwrite or recreate files on disk.
+    if record.command.starts_with("doc.export_") {
+        return Ok(());
+    }
+    let known: Vec<String> = session
+        .features()
+        .iter()
+        .map(|feature| feature.id.clone())
+        .collect();
+    // The identity of what this record creates: the one the writing session reported, or
+    // — for a design source, which writes its own — the record's own id. The entity keeps
+    // it, so the program, a check result and a pick name the same thing.
+    // Three kinds of record: one that reports what it created is checked against that
+    // report; one written by a design source names its own identity, marked by the source
+    // location it carries, and that identity is honoured; an edit creates nothing, so
+    // there is nothing to name or compare.
+    let is_mate_record = matches!(
+        record.command.as_str(),
+        cadio_model::commands::MATE
+            | cadio_model::commands::REMOVE_MATE
+            | cadio_model::commands::SET_MATE_VALUE
+            | cadio_model::commands::DRAG_DOF
+    );
+    let expected: Vec<String> = match record.resolved.get("created") {
+        Some(created) if !created.is_empty() => {
+            session.expect_id(None);
+            created.clone()
+        }
+        // Mate records manage assembly mate state rather than pushing new `Feature` entries.
+        _ if is_mate_record => {
+            session.expect_id(None);
+            Vec::new()
+        }
+        // A source-authored record that names a target edits that entity and creates
+        // nothing; one that names none creates the entity its id states.
+        _ if record.at.is_some() && record.resolved.contains_key("target") => {
+            session.expect_id(None);
+            Vec::new()
+        }
+        _ if record.at.is_some() => {
+            session.expect_id(Some(record.id.clone()));
+            vec![record.id.clone()]
+        }
+        _ => {
+            session.expect_id(None);
+            Vec::new()
+        }
+    };
+    // A record that carries a source location is a design statement: its body states its
+    // own coordinates, and its boolean combines solids rather than outlines.
+    session.set_statement_record(record.at.is_some());
+    let outcome = registry.call(&record.command, record.params.clone(), session, ui);
+    session.expect_id(None);
+    session.set_statement_record(false);
+    outcome.map_err(|error| ProgramError::Refused {
+        record: record.id.clone(),
+        message: error.to_string(),
+    })?;
+    // What the call actually added, which is what the record recorded when it
+    // was written: a construction may report only the feature it returns.
+    let actual: Vec<String> = session
+        .features()
+        .iter()
+        .map(|feature| feature.id.clone())
+        .filter(|id| !known.contains(id))
+        .collect();
+    // A record that creates nothing (an edit, a suppression) has nothing to compare.
+    if !expected.is_empty() && expected != actual {
+        return Err(ProgramError::IdentityMismatch {
+            record: record.id.clone(),
+            expected,
+            actual,
+        });
+    }
+    if record.at.is_some()
+        && let Some(target_id) = record.resolved.get("target").and_then(|ids| ids.first())
+        && record.id != *target_id
+    {
+        if actual.len() == 1 {
+            session.register_feature_alias(&record.id, &actual[0]);
+        } else if actual.is_empty() && !session.features().iter().any(|f| f.id == record.id) {
+            session.register_feature_alias(&record.id, target_id);
+        }
+    }
+    Ok(())
+}
+
+/// Rebuild a session by re-running a document's programs in order.
+///
+/// Replay records nothing: the document already is the record, and a second copy
+/// would make "what was done" depend on how many times it was opened.
+pub fn replay(registry: &Registry, document: &Document) -> Result<Session, ProgramError> {
+    replay_with_prior_scope(registry, document, None)
+}
+
+/// Replay a document that was opened from a file, with its relative external links resolved
+/// against `parent` — the folder the file itself is in.
+///
+/// Without it a linked component would resolve against the data directory, because a document
+/// that has no path yet has no folder: the same `.cadio` would then mean two different models
+/// depending on where it was opened from.
+pub fn replay_at(
+    registry: &Registry,
+    document: &Document,
+    parent: Option<&std::path::Path>,
+) -> Result<Session, ProgramError> {
+    replay_inner(registry, document, None, parent, None)
+}
+
+/// Replay a document that is one file of a project rooted at `project`.
+///
+/// A sub-assembly beside its parts links `../parts/pin.cadio`, so the folder it lives in is where
+/// its own links start and the project is as far as they may reach.
+pub fn replay_in_project(
+    registry: &Registry,
+    document: &Document,
+    parent: Option<&std::path::Path>,
+    project: Option<&std::path::Path>,
+) -> Result<Session, ProgramError> {
+    replay_inner(registry, document, None, parent, project)
+}
+
+/// Replay a document into a fresh [`Session`] seeded with optional prior [`super::brep_scope::BRepScope`]
+/// signatures and rebind audit records so downstream entity references survive upstream edits.
+pub fn replay_with_prior_scope(
+    registry: &Registry,
+    document: &Document,
+    prior: Option<&super::brep_scope::BRepScope>,
+) -> Result<Session, ProgramError> {
+    replay_inner(registry, document, prior, None, None)
+}
+
+fn replay_inner(
+    registry: &Registry,
+    document: &Document,
+    prior: Option<&super::brep_scope::BRepScope>,
+    link_base: Option<&std::path::Path>,
+    project: Option<&std::path::Path>,
+) -> Result<Session, ProgramError> {
+    validate(registry, document)?;
+    let resolved = resolve_document(document)?;
+    let ui = UiSnapshot::default();
+    let mut session = prepare_replay_session(&resolved.document);
+    // Relative links resolve against the folder the document was opened from, which replay has
+    // to be told: the session has no path of its own until it is saved again.
+    session.set_link_base(link_base.map(std::path::Path::to_path_buf));
+    session.set_link_root(project.map(std::path::Path::to_path_buf));
+    if !resolved.document.anchors.is_empty() {
+        session.seed_signature_anchors(&resolved.document.anchors);
+    }
+    if let Some(prior_scope) = prior {
+        session.seed_prior_scope(prior_scope);
+    }
+    session.set_parameter_state(
+        resolved.document.parameters.clone(),
+        resolved.document.bindings.clone(),
+        resolved.parameters,
+        resolved.bindings,
+    );
+
+    for record in &resolved.document.program {
+        replay_record(registry, &mut session, &ui, record)?;
+    }
+    // A reader looks at faces, not cells: the join happens once, at the end of a replay.
+    session.merge_display_faces();
+    Ok(session)
+}
+
+#[cfg(test)]
+mod tests {
+
+    use super::super::builtin;
+    use super::*;
+    use cadio_model::Record;
+
+    fn registry() -> Registry {
+        Registry::new(builtin())
+    }
+
+    #[test]
+    fn an_unsaved_document_is_written_where_the_data_directory_says() {
+        // A save once computed its own base from the environment and so ignored
+        // `CADIO_DATA_HOME`: a scripted run wrote into the directory a person was working in,
+        // over their document. The path is the data directory's, and this test runs under the
+        // same override the suite does, so the old code fails it.
+        let session = Session::new();
+        let path = default_path(&session);
+        let data = data_dir();
+        assert!(
+            path.starts_with(data.to_string_lossy().as_ref()),
+            "the document is under the data directory: {path} outside {}",
+            data.display()
+        );
+        assert!(
+            path.ends_with("documents/untitled-document.cadio"),
+            "and it is named after the document: {path}"
+        );
+        let elsewhere = default_path_in(std::path::Path::new("/tmp/elsewhere"), &session);
+        assert_eq!(
+            elsewhere,
+            "/tmp/elsewhere/documents/untitled-document.cadio"
+        );
+    }
+
+    #[test]
+    fn a_saved_document_holds_the_authored_history_only() {
+        let registry = registry();
+        let mut session = Session::new();
+        let ui = UiSnapshot::default();
+        registry
+            .call("doc.create_body", serde_json::json!({}), &mut session, &ui)
+            .expect("adds a body");
+        registry
+            .call(
+                "view.orbit",
+                serde_json::json!({"yaw": 10.0, "pitch": 0.0}),
+                &mut session,
+                &ui,
+            )
+            .expect("orbits");
+
+        let document = save(&session);
+        assert_eq!(document.program.len(), 1, "orbiting is not history");
+        assert_eq!(document.program[0].command, "doc.create_body");
+    }
+
+    #[test]
+    fn replaying_a_document_reproduces_the_entities_it_created() {
+        let registry = registry();
+        let ui = UiSnapshot::default();
+        let mut session = Session::new();
+        registry
+            .call("doc.create_body", serde_json::json!({}), &mut session, &ui)
+            .expect("adds one");
+        registry
+            .call("doc.create_body", serde_json::json!({}), &mut session, &ui)
+            .expect("adds two");
+
+        let document = save(&session);
+        let replayed = replay(&registry, &document).expect("replays");
+        assert_eq!(
+            replayed.features(),
+            session.features(),
+            "the same records produce the same features"
+        );
+        assert_eq!(replayed.program(), &[], "replay does not record itself");
+    }
+
+    #[test]
+    fn a_document_with_an_unknown_command_is_refused_before_anything_runs() {
+        let registry = registry();
+        let mut document = Document::new(
+            DocumentId::new("d").expect("id"),
+            "test",
+            cadio_model::Unit::Millimetre,
+        );
+        document.push(Record::new(
+            "h1",
+            "doc.invent_something",
+            serde_json::json!({}),
+        ));
+        let error = replay(&registry, &document).err().expect("unknown command");
+        assert_eq!(
+            error,
+            ProgramError::UnknownCommand {
+                record: "h1".to_owned(),
+                command: "doc.invent_something".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn an_identity_that_does_not_match_is_refused() {
+        let registry = registry();
+        let ui = UiSnapshot::default();
+        let mut session = Session::new();
+        registry
+            .call("doc.create_body", serde_json::json!({}), &mut session, &ui)
+            .expect("adds one");
+
+        let mut document = save(&session);
+        document.program[0]
+            .resolved
+            .insert("created".to_owned(), vec!["not-this-one".to_owned()]);
+        let error = replay(&registry, &document).err().expect("wrong identity");
+        assert!(matches!(error, ProgramError::IdentityMismatch { .. }));
+    }
+
+    #[test]
+    fn replaying_a_document_skips_export_commands_without_writing_files() {
+        let registry = registry();
+        let ui = UiSnapshot::default();
+        let mut session = Session::new();
+        registry
+            .call("doc.create_body", serde_json::json!({}), &mut session, &ui)
+            .expect("adds body");
+
+        let exported = std::env::temp_dir().join(format!(
+            "cadio-program-replay-skip-{}.step",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&exported);
+        registry
+            .call(
+                "doc.export_step",
+                serde_json::json!({"path": exported.to_string_lossy()}),
+                &mut session,
+                &ui,
+            )
+            .expect("exports step");
+        assert!(exported.exists(), "export wrote the initial file");
+
+        let document = save(&session);
+        assert_eq!(document.program.len(), 2, "export record stays in history");
+        assert_eq!(document.program[1].command, "doc.export_step");
+
+        std::fs::remove_file(&exported).expect("deletes exported file");
+        assert!(!exported.exists());
+
+        let replayed = replay(&registry, &document).expect("replays without recreating export");
+        assert_eq!(replayed.features(), session.features());
+        assert!(
+            !exported.exists(),
+            "replay must not recreate a deleted doc.export_* file"
+        );
+    }
+}

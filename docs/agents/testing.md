@@ -1,0 +1,33 @@
+# Testing and Verification Guide
+
+Cadio relies on layered automated verification anchored in the typed `Session` / `Document` core, analytical geometric ground truth, and cross-channel equivalence. Preserve this structure whenever adding features or fixing bugs.
+
+## Consolidated `cadio-app` Integration Suites
+
+All `crates/cadio-app/tests/` integration tests live in **6 domain suites** (each with `main.rs` + domain submodules):
+
+- `crates/cadio-app/tests/ui_ux/` — GPUI shell layout invariants, real-click parity (`click_parity.rs`), E2E user journeys (`user_journeys.rs`), and interaction waves.
+- `crates/cadio-app/tests/gpu_display/` — Tessellation display fidelity, all `SurfaceDef` variants (`surface_display_matrix.rs`), culling, shading, and headless `view.capture`.
+- `crates/cadio-app/tests/agent/` — Full registry command contract matrix (`command_contract_matrix.rs`), 4-channel equivalence (`channel_equivalence.rs`), desktop co-edit safety (`agent_window_coedit.rs`), MCP, driver, and doc citations.
+- `crates/cadio-app/tests/dsl/` — Live Rust DSL evaluation, bidirectional UI <-> DSL round-trip & diagnostics (`dsl_roundtrip_and_diagnostics.rs`), and end-to-end engineering golden parts (`dsl_golden_corpus.rs`).
+- `crates/cadio-app/tests/modeling/` — Core session modeling commands, document replay, assemblies, configurations, and exports.
+- `crates/cadio-app/tests/benchmarks/` — Benchmark corpus digest and regression gates.
+
+Do **not** create loose top-level `crates/cadio-app/tests/*.rs` binaries; add modules inside the owning domain suite and register `mod <name>;` in its `main.rs`. `just test-layout` enforces this rule mechanically.
+
+## Change-to-Verification Mapping
+
+| What you changed | Required tests to add / update | Required `just` / verification commands |
+| --- | --- | --- |
+| UI chrome, controls, overlays, hit-testing, or layout (`crates/cadio-app/src/shell/**`) | Add/update real mouse click checks (`click_parity.rs`) alongside `system.press`, plus E2E journeys and `1280x720` / `2560x1440` Dark/Light invariants (`user_journeys.rs`). Ensure `.on_click` + propagation guards prevent overlay bleed-through. | `just ui-tokens && just ui-type && just ui-layering && just test-ui` |
+| Surface display, edge sampling, viewport, or display tessellation (`session/display.rs`, `cadio-viewer`, `cadio-kernel/src/tessellate.rs`) | Add coverage to `tests/gpu_display/surface_display_matrix.rs` verifying mesh closure/orientation, curved edge sampling, and headless `view.capture` output. | `just test-ui` |
+| Session commands, schemas, undo, or Agent/MCP/window channels | Add explicit entries to `tests/agent/command_contract_matrix.rs` (schema, valid call, undo/N-A class, invalid/refusal zero-partial-mutation); update `channel_equivalence.rs` / `agent_window_coedit.rs` if channel semantics changed; sync tool counts in `docs/agent-workflow.md`, `docs/roadmap.md`, and `skills/cadio/SKILL.md`. | `just test-agent && just agent-demo` and `CADIO_BIN="$CARGO_TARGET_DIR/debug/cadio" python3 scripts/agent-e2e-audit.py` |
+| Rust DSL builders, units/intervals, compile-time guards, or UI <-> DSL editing (`cadio-design`, `cadio-app` DSL) | Cover new primitives/ops in `crates/cadio-design/tests/dsl_feature_matrix.rs` (analytical mass/bounds + closure + pcurves), negative type rules in `crates/cadio-design/tests/compile_fail.rs` + `tests/ui/`, round-trip/diagnostics in `dsl_roundtrip_and_diagnostics.rs`, and major workflows in `dsl_golden_corpus.rs`. | `just test-dsl` |
+| Core geometry, B-Rep, exchange, or canonical document serialization (`cadio-model`, `cadio-kernel`, `cadio-exchange`) | Add analytical ground-truth, tolerance/boundary, and external round-trip tests in the owning crate (`Document::to_text()` must stay byte-canonical regardless of `serde_json` features). | Owning crate tests + `just check` |
+
+## Oracle & Hygiene Rules
+
+1. **Never weaken or delete assertions to silence failures.** Fix root causes in the owning crate or update explicitly stale specifications/citations when contracts intentionally evolve.
+2. **Avoid circular oracles.** Verify behavior against independent mathematical ground truth, real pointer click vs command equivalence, cross-channel parity, compile-time type rejection (`trybuild`), or multi-format pipeline closure (DSL -> B-Rep -> STEP/3MF -> HLR/PDF -> `view.capture`).
+3. **Isolate runtime state.** Pass `CADIO_DATA_HOME=$(mktemp -d)` when exercising recovery snapshots, recent files, or agent sockets; run `cadio-app` integration targets single-threaded (`--test-threads=1`) per `justfile`.
+4. **Check in layers.** Iterate quickly with `just test-fast`, validate affected domains with `just test-ui` / `just test-agent` / `just test-dsl`, and finish cross-crate or contract work with `just check` and `just agent-demo`.
