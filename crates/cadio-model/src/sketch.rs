@@ -481,10 +481,8 @@ impl Profile {
             if !inside_loop(point, &self.loops[0]) {
                 return Err(ProfileError::HoleOutside);
             }
-            for inner in (index + 1)..self.loops.len() {
-                if inside_loop(point, &self.loops[inner])
-                    || inside_loop(self.loops[inner][0].start(), hole)
-                {
+            for other in &self.loops[(index + 1)..] {
+                if inside_loop(point, other) || inside_loop(other[0].start(), hole) {
                     return Err(ProfileError::HoleInsideHole);
                 }
             }

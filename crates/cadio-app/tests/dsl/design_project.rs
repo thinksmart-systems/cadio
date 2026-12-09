@@ -182,7 +182,7 @@ fn the_fixture_project_opens_and_names_the_line_of_a_finding() {
     use cadio_app::session::{Registry, Session, UiSnapshot, builtin};
     use serde_json::json;
 
-    let dir = repo_root().join("fixtures/design/ereader");
+    let dir = buildable_copy("ereader-open", "ereader");
     let mut session = Session::new();
     let ui = UiSnapshot::default();
     let registry = Registry::new(builtin());
@@ -307,6 +307,10 @@ fn editing_the_fixture_project_flips_its_finding() {
             &repo_root().join("crates/cadio-model").display().to_string(),
         );
     std::fs::write(dir.join("Cargo.toml"), manifest).expect("a crate");
+    let workspace_lock = repo_root().join("Cargo.lock");
+    if workspace_lock.is_file() {
+        let _ = std::fs::copy(&workspace_lock, dir.join("Cargo.lock"));
+    }
     std::fs::copy(fixture.join("Cadio.toml"), dir.join("Cadio.toml")).expect("a project file");
     std::fs::copy(fixture.join("src/lib.rs"), dir.join("src/lib.rs")).expect("a source");
     let builder = std::fs::read_to_string(fixture.join("src/bin/design.rs"))
@@ -436,6 +440,10 @@ fn buildable_copy(tag: &str, fixture: &str) -> std::path::PathBuf {
             &repo.join("crates/cadio-model").display().to_string(),
         );
     std::fs::write(dir.join("Cargo.toml"), manifest).expect("a crate");
+    let workspace_lock = repo.join("Cargo.lock");
+    if workspace_lock.is_file() {
+        let _ = std::fs::copy(&workspace_lock, dir.join("Cargo.lock"));
+    }
     std::fs::copy(source.join("Cadio.toml"), dir.join("Cadio.toml")).expect("a project file");
     std::fs::copy(source.join("src/lib.rs"), dir.join("src/lib.rs")).expect("a source");
     let builder = std::fs::read_to_string(source.join("src/bin/design.rs"))

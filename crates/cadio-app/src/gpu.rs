@@ -2114,6 +2114,13 @@ fn shared_device() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
                     compatible_surface: None,
                     force_fallback_adapter: false,
                 }))
+                .or_else(|_| {
+                    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                        power_preference: wgpu::PowerPreference::LowPower,
+                        compatible_surface: None,
+                        force_fallback_adapter: true,
+                    }))
+                })
                 .ok()?;
             let (device, queue) =
                 pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
