@@ -54,7 +54,7 @@ fn the_blend_touches_both_faces_where_the_ball_rolls() {
             let u = step as f64 / 8.0;
             let radius = corner.radius(u);
             let centre = Vector3::from(corner.spine(u));
-            for face in 0..2 {
+            for (face, face_normal) in corner.faces.iter().enumerate() {
                 let (point, _, _) = evaluate(&blend.surface, u, face as f64);
                 let offset = Vector3::from(point) - centre;
                 assert!(
@@ -64,14 +64,14 @@ fn the_blend_touches_both_faces_where_the_ball_rolls() {
                 );
                 // On the face's own plane, as far inside it as the law says.
                 assert!(
-                    (offset.normalized().expect("a radius") - corner.faces[face]).length() <= 1e-9,
+                    (offset.normalized().expect("a radius") - *face_normal).length() <= 1e-9,
                     "the ball touches face {face} along its own normal: {offset:?}"
                 );
                 // And the patch is tangent there: its normal runs along that face's normal.
                 let (_, du, dv) = evaluate(&blend.surface, u, face as f64);
                 let normal = (du.cross(dv)).normalized().expect("a patch normal");
                 assert!(
-                    normal.dot(corner.faces[face]).abs() >= 1.0 - 1e-9,
+                    normal.dot(*face_normal).abs() >= 1.0 - 1e-9,
                     "the patch is tangent to face {face}: {normal:?}"
                 );
             }
