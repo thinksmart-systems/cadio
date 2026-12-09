@@ -201,6 +201,10 @@ fn lifted_nema17_project_compiles_via_cargo_check() {
     lifted
         .write_project(&scratch, &crates_root)
         .expect("write_project");
+    let workspace_lock = crates_root.join("Cargo.lock");
+    if workspace_lock.is_file() {
+        let _ = std::fs::copy(&workspace_lock, scratch.join("Cargo.lock"));
+    }
 
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)

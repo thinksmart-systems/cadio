@@ -26,7 +26,7 @@ registered command callable headlessly via the registry, CLI, and command palett
 2. **Stage P1 — Token-Driven Multi-Tone `SvgRenderer` Cache Pipeline & 34+ Core `64×64` Icons**:
    Replace single-color `16×16` icons for core modeling, datum, sketch, and document
    commands with independent `64 × 64` multi-tone SVG masters authored to
-   [`docs/design/icon-style-guide.md`](../../../docs/design/icon-style-guide.md),
+   [`docs/design/icon-style-guide.md`](../../../../docs/design/icon-style-guide.md),
    using semantic placeholders resolved solely by `theme::Tokens` and cached as
    `RenderImage` entries via `gpui_kit::SvgRenderer`.
 3. **Stage P2 — Rich CAD Tooltips, App Bar Search Capsule, Remaining View/Inspect Icons & Contact-Sheet QA**:

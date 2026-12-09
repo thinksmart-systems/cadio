@@ -5,7 +5,7 @@
 //! does the call do" cannot be confused.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,17 +35,44 @@ impl Channel {
 
     /// Open in a stated directory, which is what a test uses.
     pub fn open_in(dir: &Path) -> std::io::Result<Self> {
-        if let Ok(meta) = std::fs::symlink_metadata(dir)
+        if let Ok(meta) = std::fs::symlink_metadata(dir) {
+            if meta.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "agent directory must not be a symbolic link",
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "agent directory path must be a directory",
+                ));
+            }
+        }
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        let dir_meta = std::fs::symlink_metadata(dir)?;
+        if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "agent directory must be a private directory",
+            ));
+        }
+        if dir_meta.mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "agent directory must not be accessible to group or others",
+            ));
+        }
+        let socket = dir.join("agent.sock");
+        if let Ok(meta) = std::fs::symlink_metadata(&socket)
             && meta.file_type().is_symlink()
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                "agent directory must not be a symbolic link",
+                "agent socket path must not be a symbolic link",
             ));
         }
-        std::fs::create_dir_all(dir)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        let socket = dir.join("agent.sock");
         // A socket left by a launch that died refuses to bind; it is ours to replace.
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket)?;
@@ -53,6 +80,14 @@ impl Channel {
 
         let token = fresh_token()?;
         let token_path = dir.join("agent.token");
+        if let Ok(meta) = std::fs::symlink_metadata(&token_path)
+            && meta.file_type().is_symlink()
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "agent token path must not be a symbolic link",
+            ));
+        }
         // Create the token file with mode 0600 before writing any bytes, then atomically
         // replace any prior file so there is no world-readable window or symlink following.
         let tmp_name = format!("agent.token.{}.tmp", std::process::id());
@@ -64,6 +99,15 @@ impl Channel {
                 .create_new(true)
                 .mode(0o600)
                 .open(&tmp_path)?;
+            // Verify the directory owner matches the newly created file's owner (current euid).
+            if file.metadata()?.uid() != dir_meta.uid() {
+                drop(file);
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "agent directory must be owned by the current user",
+                ));
+            }
             file.write_all(token.as_bytes())?;
             file.sync_all()?;
         }

@@ -36,7 +36,16 @@ fn main() {
                 .to_owned()
         });
         let project = std::path::PathBuf::from(&name);
-        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let crates = std::env::var_os("CADIO_SDK_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+        if !crates.join("crates/cadio-design/Cargo.toml").is_file() {
+            eprintln!(
+                "cannot find cadio-design SDK under {} (set CADIO_SDK_DIR to a Cadio source checkout)",
+                crates.display()
+            );
+            std::process::exit(2);
+        }
         if let Some(from_path) = from_arg {
             let source_text = std::fs::read_to_string(&from_path).unwrap_or_else(|error| {
                 eprintln!("cannot read {from_path}: {error}");
@@ -54,6 +63,10 @@ fn main() {
                 }
                 eprintln!("cannot write {}: {error}", project.display());
                 std::process::exit(2);
+            }
+            let workspace_lock = crates.join("Cargo.lock");
+            if workspace_lock.is_file() {
+                let _ = std::fs::copy(&workspace_lock, project.join("Cargo.lock"));
             }
             if !lifted.is_complete() {
                 let skipped: Vec<String> = lifted
@@ -135,6 +148,10 @@ fn main() {
                 eprintln!("cannot write {}: {error}", path.display());
                 std::process::exit(2);
             }
+        }
+        let workspace_lock = crates.join("Cargo.lock");
+        if workspace_lock.is_file() {
+            let _ = std::fs::copy(&workspace_lock, project.join("Cargo.lock"));
         }
         println!(
             "{}: Cadio.toml, Cargo.toml, src/lib.rs and src/bin/design.rs",
