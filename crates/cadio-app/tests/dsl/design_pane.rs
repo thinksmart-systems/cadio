@@ -63,6 +63,10 @@ fn fixture_copy_of(tag: &str, fixture: &str) -> std::path::PathBuf {
             &repo.join("crates/cadio-model").display().to_string(),
         );
     std::fs::write(dir.join("Cargo.toml"), manifest).expect("a crate");
+    let workspace_lock = repo.join("Cargo.lock");
+    if workspace_lock.is_file() {
+        let _ = std::fs::copy(&workspace_lock, dir.join("Cargo.lock"));
+    }
     // Every fixture names its builder `design`, and a shared build directory holds one
     // `target/debug/design`: two copies of two fixtures therefore hand each other their binaries — a
     // test here saw `rounded`'s part missing from a program that was `two`'s. A copy builds its own

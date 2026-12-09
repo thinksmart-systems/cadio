@@ -373,8 +373,45 @@ fn cli_init_from_scaffolds_project_and_picker_opens_cadio_toml_dir(app_cx: &mut 
     assert!(project_dir.join("src/bin/design.rs").is_file());
     assert!(String::from_utf8_lossy(&out.stderr).is_empty());
 
-    // Open ui.picker with query set to fixture project dir, and click the DESIGN PROJECT entry.
-    let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/design/ereader");
+    // Open ui.picker with query set to a copy of the fixture project dir (with workspace
+    // Cargo.lock for offline builds), click the DESIGN PROJECT entry, and confirm trusting it.
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("repo root");
+    let src_fixture = repo_root.join("fixtures/design/ereader");
+    let fixture_dir = scratch.join("ereader_picker");
+    std::fs::create_dir_all(fixture_dir.join("src/bin")).expect("fixture copy dir");
+    let manifest = std::fs::read_to_string(src_fixture.join("Cargo.toml"))
+        .expect("fixture Cargo.toml")
+        .replace(
+            "../../../crates/cadio-design",
+            &repo_root.join("crates/cadio-design").display().to_string(),
+        )
+        .replace(
+            "../../../crates/cadio-model",
+            &repo_root.join("crates/cadio-model").display().to_string(),
+        );
+    std::fs::write(fixture_dir.join("Cargo.toml"), manifest).expect("write Cargo.toml");
+    let workspace_lock = repo_root.join("Cargo.lock");
+    if workspace_lock.is_file() {
+        let _ = std::fs::copy(&workspace_lock, fixture_dir.join("Cargo.lock"));
+    }
+    std::fs::copy(
+        src_fixture.join("Cadio.toml"),
+        fixture_dir.join("Cadio.toml"),
+    )
+    .expect("copy Cadio.toml");
+    std::fs::copy(
+        src_fixture.join("src/lib.rs"),
+        fixture_dir.join("src/lib.rs"),
+    )
+    .expect("copy lib.rs");
+    std::fs::copy(
+        src_fixture.join("src/bin/design.rs"),
+        fixture_dir.join("src/bin/design.rs"),
+    )
+    .expect("copy design.rs");
     call(
         &mut visual,
         &handle,
@@ -387,6 +424,11 @@ fn cli_init_from_scaffolds_project_and_picker_opens_cadio_toml_dir(app_cx: &mut 
     let entry_pt = centre(&entry);
     visual.simulate_mouse_down(entry_pt, MouseButton::Left, Modifiers::default());
     visual.simulate_mouse_up(entry_pt, MouseButton::Left, Modifiers::default());
+    frame(&mut visual);
+    let confirm = find_handle(&mut visual, "confirm:trust_design");
+    let confirm_pt = centre(&confirm);
+    visual.simulate_mouse_down(confirm_pt, MouseButton::Left, Modifiers::default());
+    visual.simulate_mouse_up(confirm_pt, MouseButton::Left, Modifiers::default());
     frame(&mut visual);
     let observed = call(&mut visual, &handle, "observe.rust_dsl", json!({})).expect("observe");
     assert_eq!(observed["project_backed"], json!(true));

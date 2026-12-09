@@ -2106,10 +2106,11 @@ fn shared_device() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
         std::sync::OnceLock::new();
     DEVICE
         .get_or_init(|| {
-            let instance =
-                wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+            let instance = wgpu::Instance::new(
+                wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+            );
             let adapter =
-                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                     power_preference: wgpu::PowerPreference::HighPerformance,
                     compatible_surface: None,
                     force_fallback_adapter: false,
@@ -2120,18 +2121,31 @@ fn shared_device() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
                         compatible_surface: None,
                         force_fallback_adapter: true,
                     }))
-                })
-                .ok()?;
+                }) {
+                    Ok(adapter) => adapter,
+                    Err(error) => {
+                        eprintln!("cadio-gpu: no adapter available: {error}");
+                        return None;
+                    }
+                };
             let (device, queue) =
-                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                match pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                     label: Some("cadio"),
                     required_features: wgpu::Features::empty(),
                     required_limits: wgpu::Limits::downlevel_defaults(),
                     memory_hints: wgpu::MemoryHints::Performance,
                     trace: wgpu::Trace::Off,
                     experimental_features: wgpu::ExperimentalFeatures::disabled(),
-                }))
-                .ok()?;
+                })) {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        eprintln!(
+                            "cadio-gpu: device request failed on {:?}: {error}",
+                            adapter.get_info()
+                        );
+                        return None;
+                    }
+                };
             // A validation error is a bug, not a warning: say so rather than drawing nothing.
             device.on_uncaptured_error(std::sync::Arc::new(|error| {
                 eprintln!("cadio-gpu: {error}");
