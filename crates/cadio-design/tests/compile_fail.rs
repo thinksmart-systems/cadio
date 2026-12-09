@@ -22,6 +22,10 @@ fn check(crate_root: &Path, target: &Path, name: &str, source: &str) -> String {
     )
     .expect("a manifest");
     std::fs::write(dir.join("src/main.rs"), source).expect("a source");
+    let workspace_lock = crate_root.join("../../Cargo.lock");
+    if workspace_lock.is_file() {
+        let _ = std::fs::copy(&workspace_lock, dir.join("Cargo.lock"));
+    }
 
     let output = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()))
         .arg("check")

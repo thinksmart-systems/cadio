@@ -687,6 +687,24 @@ fn channel_open_in_creates_0600_token_and_refuses_symlink_dir() {
         .expect("symlink dir refused");
     assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
 
+    // A regular file path must be refused.
+    let not_a_dir = base.join("plain-file");
+    std::fs::write(&not_a_dir, b"not a dir").expect("plain file");
+    let err = agent::channel::Channel::open_in(&not_a_dir)
+        .err()
+        .expect("plain file refused");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+
+    // A pre-planted symlink at agent.token must be refused.
+    let planted_dir = base.join("planted");
+    std::fs::create_dir_all(&planted_dir).expect("planted dir");
+    std::os::unix::fs::symlink(&not_a_dir, planted_dir.join("agent.token"))
+        .expect("planted token symlink");
+    let err = agent::channel::Channel::open_in(&planted_dir)
+        .err()
+        .expect("symlink token refused");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
     // A normal directory gets 0700 and its token file gets 0600.
     let ch = agent::channel::Channel::open_in(&real_dir).expect("channel opens");
     let dir_mode = std::fs::metadata(&real_dir)

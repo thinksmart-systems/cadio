@@ -15,9 +15,9 @@ All Wave 26 changes live strictly inside `crates/cadio-app/src/theme.rs`,
   `Shell::call`, CLI, MCP/agent channel, document replay, and `ui.palette`.
 - **Original Authorship & Provenance (`docs/provenance.md`)**: All `64 × 64` multi-tone semantic
   CAD icons (`IconStyle::Semantic`) in `shell/icons.rs` are authored from scratch on
-  Cadio's `64 × 64` grid per [`docs/design/icon-style-guide.md`](../../../docs/design/icon-style-guide.md);
+  Cadio's `64 × 64` grid per [`docs/design/icon-style-guide.md`](../../../../docs/design/icon-style-guide.md);
   the `16 × 16` monochrome chrome outlines (`IconStyle::Monochrome`) use MIT-licensed
-  IconMCP glyphs documented in [`THIRD-PARTY-NOTICES.md`](../../../THIRD-PARTY-NOTICES.md).
+  IconMCP glyphs documented in [`THIRD-PARTY-NOTICES.md`](../../../../THIRD-PARTY-NOTICES.md).
 
 ## 2. Stage P0 — App Bar, Slimmed Ribbon, Popovers & Contextual Tabs
 
@@ -122,7 +122,7 @@ Update ribbon & tile constants in `theme.rs` while leaving bottom chrome unchang
 
 - Extend `Tokens` with an `IconPalette` (or explicit fields in `theme.rs`) defining
   dark and light values for the 9 semantic roles documented in
-  [`docs/design/icon-style-guide.md`](../../../docs/design/icon-style-guide.md):
+  [`docs/design/icon-style-guide.md`](../../../../docs/design/icon-style-guide.md):
   `icon_stroke`, `icon_base`, `icon_base_shade`, `icon_surface`, `icon_accent`,
   `icon_accent_soft`, `icon_sketch`, `icon_constraint`, `icon_guide`.
 - Provide `Tokens::resolve_icon_svg(&self, svg_template: &str) -> String` in `theme.rs`
