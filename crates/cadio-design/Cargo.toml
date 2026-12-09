@@ -1,0 +1,20 @@
+[package]
+name = "cadio-design"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Typed design front end: a Rust source that lowers to the document program"
+
+[lints]
+workspace = true
+
+[dependencies]
+cadio-model.workspace = true
+cadio-exchange.workspace = true
+cadio-kernel.workspace = true
+serde_json.workspace = true
+syn = { version = "2.0.119", features = ["full", "parsing", "printing", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }

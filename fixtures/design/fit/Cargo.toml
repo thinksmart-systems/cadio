@@ -1,0 +1,12 @@
+[package]
+name = "fit-design"
+version = "0.0.0"
+edition = "2024"
+
+# A design project is its own package; this keeps it out of the workspace above it.
+[workspace]
+
+[dependencies]
+cadio-design = { path = "../../../crates/cadio-design" }
+cadio-model = { path = "../../../crates/cadio-model" }
+serde_json = "1"

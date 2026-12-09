@@ -1,0 +1,10 @@
+mod agent_channel;
+mod agent_mcp;
+mod agent_presence;
+mod agent_window;
+mod agent_window_coedit;
+mod capability_report;
+mod channel_equivalence;
+mod command_contract_matrix;
+mod docs_cites;
+mod driver;

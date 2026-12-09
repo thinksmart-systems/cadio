@@ -1,0 +1,374 @@
+//! Saving and replaying a session as a document, through the public surface.
+
+use cadio_app::session::program::{replay, save};
+use cadio_app::session::{ProgramError, Registry, Session, UiSnapshot, builtin};
+use cadio_model::Document;
+use serde_json::{Value, json};
+
+fn registry() -> Registry {
+    Registry::new(builtin())
+}
+
+fn add(session: &mut Session, registry: &Registry, ui: &UiSnapshot) -> String {
+    let outcome = registry
+        .call("doc.fixture_add_body", Value::Null, session, ui)
+        .expect("adds a body");
+    outcome.result["created"][0]
+        .as_str()
+        .expect("a created identity")
+        .to_owned()
+}
+
+#[test]
+fn a_document_can_be_saved_and_replayed_to_the_same_entities() {
+    let registry = registry();
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+    let first = add(&mut session, &registry, &ui);
+    let second = add(&mut session, &registry, &ui);
+    registry
+        .call(
+            "doc.set_suppressed",
+            serde_json::json!({"id": second, "suppressed": true}),
+            &mut session,
+            &ui,
+        )
+        .expect("suppresses");
+
+    let document = save(&session);
+    let text = document.to_text();
+    let reread = Document::parse(&text).expect("the saved text parses");
+    let replayed = replay(&registry, &reread).expect("replays");
+
+    assert_eq!(replayed.features(), session.features());
+    assert!(
+        replayed.features()[1].suppressed,
+        "a suppressed feature comes back suppressed"
+    );
+    assert_ne!(first, second, "identities are distinct");
+}
+
+#[test]
+fn a_document_past_a_parameter_change_still_replays() {
+    let registry = registry();
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+    let id = add(&mut session, &registry, &ui);
+    registry
+        .call(
+            "doc.set_feature",
+            serde_json::json!({"id": id, "size": 2.5}),
+            &mut session,
+            &ui,
+        )
+        .expect("edits");
+
+    let document = save(&session);
+    let replayed = replay(
+        &registry,
+        &Document::parse(&document.to_text()).expect("parses"),
+    )
+    .expect("replays");
+    assert_eq!(replayed.features()[0].size, 2.5);
+}
+
+#[test]
+fn deleting_a_feature_replays_as_deleted() {
+    let registry = registry();
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+    let first = add(&mut session, &registry, &ui);
+    add(&mut session, &registry, &ui);
+    registry
+        .call(
+            "doc.delete_feature",
+            serde_json::json!({"id": first}),
+            &mut session,
+            &ui,
+        )
+        .expect("deletes");
+
+    let document = save(&session);
+    let replayed = replay(
+        &registry,
+        &Document::parse(&document.to_text()).expect("parses"),
+    )
+    .expect("replays");
+    assert_eq!(replayed.features().len(), 1);
+    assert_eq!(replayed.features(), session.features());
+}
+
+#[test]
+fn a_document_naming_a_command_this_build_lacks_is_refused() {
+    let registry = registry();
+    let text = concat!(
+        "# cadio-document 2\n! id d\n! name test\n! units mm\n",
+        "+ h1 doc.invent_something {}\n",
+    );
+    let document = Document::parse(text).expect("parses");
+    let error = replay(&registry, &document).err().expect("refused");
+    assert_eq!(
+        error,
+        ProgramError::UnknownCommand {
+            record: "h1".to_owned(),
+            command: "doc.invent_something".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn replay_is_not_recorded_so_opening_a_document_twice_changes_nothing() {
+    let registry = registry();
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+    let _ = add(&mut session, &registry, &ui);
+    let document = save(&session);
+
+    let first = replay(&registry, &document).expect("replays");
+    let second = replay(&registry, &document).expect("replays again");
+    assert_eq!(first.features(), second.features());
+    assert_eq!(first.program(), &[]);
+    assert_eq!(second.program(), &[]);
+}
+
+#[test]
+fn the_document_is_observable_as_text_through_the_command_surface() {
+    let registry = registry();
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+    let id = add(&mut session, &registry, &ui);
+
+    let outcome = registry
+        .call("observe.program", Value::Null, &mut session, &ui)
+        .expect("observes");
+    let text = outcome.result["text"].as_str().expect("text");
+    assert!(text.starts_with("# cadio-document 2\n"), "{text}");
+    assert!(text.contains("doc.fixture_add_body"), "{text}");
+    assert!(
+        text.contains(&id),
+        "the created identity is in the text: {text}"
+    );
+    assert_eq!(outcome.result["records"], json!(1));
+    assert_eq!(
+        outcome.result["digest"].as_str().expect("digest").len(),
+        64,
+        "a SHA-256 digest"
+    );
+}
+
+/// Four clicks arrive as one patch: the review lists the identity-level changes, applying it
+/// leaves exactly those, and applying the same patch again changes nothing.
+#[test]
+fn four_clicks_arrive_as_one_patch_and_apply_exactly_those_changes() {
+    let registry = registry();
+    let ui = UiSnapshot::default();
+    let dir = std::env::temp_dir().join(format!("cadio-patch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a scratch dir");
+
+    // A body with a recipe, so its numbers can be changed later.
+    let body = |session: &mut Session| -> String {
+        let outcome = registry
+            .call(
+                "doc.create_body",
+                json!({ "width": 20.0, "height": 30.0, "below": 2.5, "above": 2.5 }),
+                session,
+                &ui,
+            )
+            .expect("a body");
+        outcome.result["id"]
+            .as_str()
+            .expect("the body's identity")
+            .to_owned()
+    };
+
+    // The document a person starts from: one body, saved.
+    let mut base = Session::new();
+    let first = body(&mut base);
+    let before = save(&base);
+    let base_path = dir.join("base.cadio");
+    std::fs::write(&base_path, before.to_text()).expect("the base document");
+
+    // Four clicks on top of it: a second body, a slot, a width change and a suppression.
+    body(&mut base);
+    registry
+        .call(
+            "doc.create_slot",
+            json!({ "length": 20.0, "width": 8.0, "height": 2.0 }),
+            &mut base,
+            &ui,
+        )
+        .expect("a slot");
+    registry
+        .call(
+            "doc.set_params",
+            json!({ "id": first, "params": { "width": 30.0 } }),
+            &mut base,
+            &ui,
+        )
+        .expect("a width");
+    registry
+        .call(
+            "doc.set_suppressed",
+            json!({ "id": first, "suppressed": true }),
+            &mut base,
+            &ui,
+        )
+        .expect("a suppression");
+    let after = save(&base);
+    let patched_path = dir.join("patch.cadio");
+    std::fs::write(&patched_path, after.to_text()).expect("the patched document");
+
+    // A session holding only the base, as a reviewer would have it.
+    let mut session = Session::new();
+    registry
+        .call(
+            "doc.apply_patch",
+            json!({ "path": base_path.to_string_lossy(), "discard": true }),
+            &mut session,
+            &ui,
+        )
+        .expect("the base document opens as a patch");
+    assert_eq!(save(&session).program.len(), before.program.len());
+
+    // The review is the model's own identity-level diff: additions, removals and changed values.
+    let review = registry
+        .call(
+            "doc.patch",
+            json!({ "path": patched_path.to_string_lossy() }),
+            &mut session,
+            &ui,
+        )
+        .expect("a review")
+        .result;
+    let expected = cadio_model::diff::diff(&before, &after).expect("a diff");
+    let changes = review["changes"].as_array().expect("changes");
+    assert_eq!(
+        changes.len(),
+        expected.added.len() + expected.removed.len() + expected.changed.len(),
+        "{review}"
+    );
+    assert!(
+        changes
+            .iter()
+            .all(|change| change["kind"] == json!("added")),
+        "four clicks are four records: {review}"
+    );
+    assert!(review["drift"].as_array().is_some_and(Vec::is_empty));
+
+    // A hand-edited patch changes a value in place, and the review names the parameter: the
+    // vocabulary has a class for that, not only for records appearing.
+    let edited_path = dir.join("edited.cadio");
+    std::fs::write(
+        &edited_path,
+        after.to_text().replace(
+            "\"height\":30.0,\"width\":20.0",
+            "\"height\":30.0,\"width\":25.0",
+        ),
+    )
+    .expect("a hand-edited patch");
+    let edited = registry
+        .call(
+            "doc.patch",
+            json!({ "path": edited_path.to_string_lossy() }),
+            &mut session,
+            &ui,
+        )
+        .expect("a review of the edit")
+        .result;
+    let change = edited["changes"]
+        .as_array()
+        .and_then(|changes| {
+            changes
+                .iter()
+                .find(|change| change["parameter"] == json!("width"))
+        })
+        .cloned()
+        .unwrap_or_else(|| panic!("the width change is named: {edited}"));
+    assert_eq!(change["kind"], json!("changed"), "{edited}");
+    assert_eq!(change["before"], json!(20.0), "{edited}");
+    assert_eq!(change["after"], json!(25.0), "{edited}");
+
+    // Applying leaves exactly the patched document, and applying again changes nothing.
+    registry
+        .call(
+            "doc.apply_patch",
+            json!({ "path": patched_path.to_string_lossy(), "discard": true }),
+            &mut session,
+            &ui,
+        )
+        .expect("the patch applies");
+    assert_eq!(save(&session).to_text(), after.to_text());
+    let again = registry
+        .call(
+            "doc.patch",
+            json!({ "path": patched_path.to_string_lossy() }),
+            &mut session,
+            &ui,
+        )
+        .expect("a second review")
+        .result;
+    assert!(
+        again["changes"].as_array().is_some_and(Vec::is_empty),
+        "the same patch asks for nothing the second time: {again}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A patch written where an id was a different kind of statement is drift: the review says so, and
+/// applying it refuses and leaves the open document untouched.
+#[test]
+fn a_patch_written_against_a_moved_document_is_refused_and_applies_nothing() {
+    let registry = registry();
+    let ui = UiSnapshot::default();
+    let dir = std::env::temp_dir().join(format!("cadio-drift-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a scratch dir");
+
+    // The open document: its first record is a body.
+    let mut session = Session::new();
+    let _ = add(&mut session, &registry, &ui);
+
+    // A patch written where that identity was a slot.
+    let mut other = Session::new();
+    registry
+        .call(
+            "doc.create_slot",
+            json!({ "length": 20.0, "width": 8.0, "height": 2.0 }),
+            &mut other,
+            &ui,
+        )
+        .expect("a slot");
+    let patch = dir.join("elsewhere.cadio");
+    std::fs::write(&patch, save(&other).to_text()).expect("the patch");
+
+    let review = registry
+        .call(
+            "doc.patch",
+            json!({ "path": patch.to_string_lossy() }),
+            &mut session,
+            &ui,
+        )
+        .expect("a review")
+        .result;
+    let drift = review["drift"].as_array().expect("drift");
+    assert!(
+        drift.iter().any(|entry| entry
+            .as_str()
+            .is_some_and(|entry| entry.contains("doc.create_slot"))),
+        "the review names the divergence: {review}"
+    );
+
+    let before = save(&session).to_text();
+    let refused = registry
+        .call(
+            "doc.apply_patch",
+            json!({ "path": patch.to_string_lossy(), "discard": true }),
+            &mut session,
+            &ui,
+        )
+        .expect_err("a patch against a moved document is refused");
+    assert!(refused.to_string().contains("moved on"), "{refused}");
+    assert_eq!(save(&session).to_text(), before, "nothing was applied");
+    let _ = std::fs::remove_dir_all(&dir);
+}

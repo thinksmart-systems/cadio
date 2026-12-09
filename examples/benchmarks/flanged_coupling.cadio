@@ -1,0 +1,17 @@
+# cadio-document 2
+! id document
+! name Flanged Shaft Coupling
+! units mm
++ h1 doc.revolve {"angle":360.0,"axis":"z","height":10.0,"inner":10.0,"name":"Coupling Flange","outer":32.0,"top":28.0} -> {"created":["f1"],"target":["f1"]}
++ h2 doc.revolve {"angle":360.0,"axis":"z","height":20.0,"inner":10.0,"name":"Hub Collar","outer":18.0,"top":18.0} -> {"created":["f2"],"target":["f2"]}
++ h3 doc.place {"id":"f2","roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":10.0} -> {"target":["f2"]}
++ h4 doc.create_cylinder {"height":50.0,"name":"Drive Shaft Ø19.9","radius":9.95} -> {"created":["f3"],"target":["f3"]}
++ h5 doc.set_hidden {"hidden":true,"id":"f3"} -> {"target":["f3"]}
++ h6 doc.occurrence {"definition":"f3","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":15.0} -> {"created":["f4"],"target":["f4"]}
++ h7 doc.create_cylinder {"height":16.0,"name":"M6x16 Flange Bolt","radius":3.0} -> {"created":["f5"],"target":["f5"]}
++ h8 doc.set_hidden {"hidden":true,"id":"f5"} -> {"target":["f5"]}
++ h9 doc.occurrence {"definition":"f5","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":24.0,"y":0.0,"z":5.0} -> {"created":["f6"],"target":["f6"]}
++ h10 doc.occurrence {"definition":"f5","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":24.0,"z":5.0} -> {"created":["f7"],"target":["f7"]}
++ h11 doc.occurrence {"definition":"f5","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":-24.0,"y":0.0,"z":5.0} -> {"created":["f8"],"target":["f8"]}
++ h12 doc.occurrence {"definition":"f5","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":-24.0,"z":5.0} -> {"created":["f9"],"target":["f9"]}
++ h13 doc.fit {"a":"f1","b":"f4","declared":0.05,"tolerance":0.01} -> {"created":["f10"],"target":["f10"]}

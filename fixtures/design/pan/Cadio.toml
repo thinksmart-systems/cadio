@@ -1,0 +1,17 @@
+# An open pan: a box hollowed to a 2 mm wall with its top left open.
+[project]
+name   = "pan"
+units  = "mm"
+kernel = "cadio-kernel 0.4.1"
+
+[design]
+crate   = "."
+builder = "cargo run -q --offline --bin design --"
+entry   = ["pan"]
+
+[check]
+tolerance = "1e-6"
+fail_on   = ["rule_fail", "unallowed_refusal", "fit_out_of_band", "interference"]
+
+[export]
+dir = "out"

@@ -1,0 +1,13 @@
+# cadio-document 2
+! id document
+! name Hinge Assembly
+! units mm
++ h1 doc.create_body {"above":3.0,"below":3.0,"height":40.0,"name":"Hinge Leaf","width":28.0} -> {"created":["f1"],"target":["f1"]}
++ h2 doc.cut_hole {"id":"f1","radius":3.2} -> {"target":["f1"]}
++ h3 doc.set_hidden {"hidden":true,"id":"f1"} -> {"target":["f1"]}
++ h4 doc.create_cylinder {"height":44.0,"name":"Hinge Pin","radius":4.0} -> {"created":["f2"],"target":["f2"]}
++ h5 doc.set_hidden {"hidden":true,"id":"f2"} -> {"target":["f2"]}
++ h6 doc.occurrence {"definition":"f1","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":-18.0,"y":0.0,"z":0.0} -> {"created":["f3"],"target":["f3"]}
++ h7 doc.occurrence {"definition":"f1","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":18.0,"y":0.0,"z":0.0} -> {"created":["f4"],"target":["f4"]}
++ h8 doc.occurrence {"definition":"f2","quantity":1,"roll":90.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":0.0} -> {"created":["f5"],"target":["f5"]}
++ h9 doc.mate {"child":{"entity":"f4","label":"inner","normal":[-1.0,0.0,0.0],"origin":[-14.0,0.0,0.0],"ref_axis":[0.0,1.0,0.0]},"id":"m_hinge","kind":{"kind":"distance","value":8.0},"parent":{"entity":"f3","label":"inner","normal":[1.0,0.0,0.0],"origin":[14.0,0.0,0.0],"ref_axis":[0.0,1.0,0.0]}} -> {"target":["f4"]}

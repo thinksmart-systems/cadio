@@ -1,0 +1,25 @@
+# cadio-document 2
+! id document
+! name NEMA-17 Motor Mount
+! units mm
+! param faceplate = 42.3
+! param pilot_r = 11
+! param thickness = 5
+! bind h1.above = thickness / 2
+! bind h1.below = thickness / 2
+! bind h1.height = faceplate
+! bind h1.width = faceplate
+! bind h2.radius = pilot_r
+! config heavy_duty faceplate=46 thickness=8
+! config standard faceplate=42.3 thickness=5
+! active_config standard
++ h1 doc.create_body {"above":2.5,"below":2.5,"height":42.3,"name":"NEMA-17 Faceplate","width":42.3} -> {"created":["f1"],"target":["f1"]}
++ h2 doc.cut_hole {"id":"f1","radius":11.0} -> {"target":["f1"]}
++ h3 doc.create_body {"above":3.0,"below":3.0,"height":42.3,"name":"Base Flange","width":42.3} -> {"created":["f2"],"target":["f2"]}
++ h4 doc.place {"id":"f2","roll":90.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":-24.15,"z":-18.65} -> {"target":["f2"]}
++ h5 doc.create_cylinder {"height":10.0,"name":"M3x10 Mounting Bolt","radius":1.5} -> {"created":["f3"],"target":["f3"]}
++ h6 doc.set_hidden {"hidden":true,"id":"f3"} -> {"target":["f3"]}
++ h7 doc.occurrence {"definition":"f3","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":15.5,"y":15.5,"z":0.0} -> {"created":["f4"],"target":["f4"]}
++ h8 doc.occurrence {"definition":"f3","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":-15.5,"y":15.5,"z":0.0} -> {"created":["f5"],"target":["f5"]}
++ h9 doc.occurrence {"definition":"f3","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":-15.5,"y":-15.5,"z":0.0} -> {"created":["f6"],"target":["f6"]}
++ h10 doc.occurrence {"definition":"f3","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":15.5,"y":-15.5,"z":0.0} -> {"created":["f7"],"target":["f7"]}

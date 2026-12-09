@@ -1,0 +1,753 @@
+//! Multi-ribbon variable-radius and chordal-width fillet integration tests.
+
+use cadio_kernel::blend::{RadiusLaw, fillet_edges, fillet_edges_chordal, fillet_edges_variable};
+use cadio_kernel::capability::Limit;
+use cadio_kernel::{extrude, mass, tessellate, validate};
+use cadio_model::{Body, BodyKind, CurveDef, EntityId, Point2, Point3, Profile, Tolerance};
+
+fn box_body(lx: f64, ly: f64, lz: f64) -> Body {
+    let pts = [
+        Point2::new(-0.5 * lx, -0.5 * ly),
+        Point2::new(0.5 * lx, -0.5 * ly),
+        Point2::new(0.5 * lx, 0.5 * ly),
+        Point2::new(-0.5 * lx, 0.5 * ly),
+    ];
+    let mut body = extrude(
+        &Profile::polyline(&pts).expect("box profile"),
+        Limit::offset(0.5 * lz),
+        Limit::offset(0.5 * lz),
+        Tolerance::default(),
+    )
+    .expect("box");
+    body.sweep = None;
+    body
+}
+
+fn split_box() -> Body {
+    let corners = [
+        (-10.0, -5.0),
+        (0.0, -5.0),
+        (10.0, -5.0),
+        (10.0, 5.0),
+        (-10.0, 5.0),
+    ]
+    .map(|(x, y)| Point2::new(x, y));
+    let mut body = extrude(
+        &Profile::polyline(&corners).expect("split-sided box"),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        Tolerance::default(),
+    )
+    .expect("split box");
+    body.sweep = None;
+    body
+}
+
+fn corner(body: &Body, x: f64, y: f64, z: f64) -> EntityId {
+    let target = Point3::new(x, y, z);
+    body.vertices
+        .iter()
+        .min_by(|a, b| {
+            a.point
+                .distance(target)
+                .total_cmp(&b.point.distance(target))
+        })
+        .map(|v| v.id)
+        .expect("corner vertex")
+}
+
+fn edge_between(body: &Body, a: EntityId, b: EntityId) -> EntityId {
+    body.edges
+        .iter()
+        .find(|e| e.vertices == [a, b] || e.vertices == [b, a])
+        .map(|e| e.id)
+        .expect("edge between corners")
+}
+
+#[test]
+fn disjoint_multi_edge_variable_fillets_on_box_and_cylinder_rims() {
+    // 1. Disjoint opposite vertical edges on a box (Linear & Smooth)
+    let box_b = box_body(10.0, 10.0, 10.0);
+    let e_pp = edge_between(
+        &box_b,
+        corner(&box_b, 5.0, 5.0, -5.0),
+        corner(&box_b, 5.0, 5.0, 5.0),
+    );
+    let e_mm = edge_between(
+        &box_b,
+        corner(&box_b, -5.0, -5.0, -5.0),
+        corner(&box_b, -5.0, -5.0, 5.0),
+    );
+    let res_lin = fillet_edges_variable(
+        &box_b,
+        &[e_pp, e_mm],
+        RadiusLaw::Linear {
+            start: 1.0,
+            end: 2.0,
+        },
+        Tolerance::default(),
+    )
+    .expect("disjoint linear box fillet");
+    validate::validate(&res_lin.body).expect("valid disjoint linear box");
+    let mesh_lin = tessellate::tessellate(&res_lin.body, res_lin.body.tolerance).expect("mesh");
+    assert!(
+        tessellate::is_closed(&mesh_lin),
+        "disjoint linear mesh closed"
+    );
+    assert!(!res_lin.journal.changes().is_empty(), "journal recorded");
+    let vol_lin = mass::volume(&res_lin.body);
+    let c1 = mass::volume(
+        &fillet_edges(&box_b, &[e_pp, e_mm], 1.0, Tolerance::default())
+            .unwrap()
+            .body,
+    );
+    let c2 = mass::volume(
+        &fillet_edges(&box_b, &[e_pp, e_mm], 2.0, Tolerance::default())
+            .unwrap()
+            .body,
+    );
+    assert!(
+        vol_lin < c1 && vol_lin > c2,
+        "disjoint linear volume {vol_lin} between ({c2}, {c1})"
+    );
+
+    let res_sm = fillet_edges_variable(
+        &box_b,
+        &[e_pp, e_mm],
+        RadiusLaw::Smooth {
+            start: 1.0,
+            end: 2.0,
+        },
+        Tolerance::default(),
+    )
+    .expect("disjoint smooth box fillet");
+    validate::validate(&res_sm.body).expect("valid disjoint smooth box");
+    let mesh_sm = tessellate::tessellate(&res_sm.body, res_sm.body.tolerance).expect("mesh");
+    assert!(
+        tessellate::is_closed(&mesh_sm),
+        "disjoint smooth mesh closed"
+    );
+
+    // 2. Two circular rims (top & bottom) on a cylinder with variable RadiusLaw
+    let mut cyl = extrude(
+        &Profile::circle(10.0),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        Tolerance::default(),
+    )
+    .expect("cylinder");
+    cyl.sweep = None;
+    let rims: Vec<EntityId> = cyl
+        .edges
+        .iter()
+        .filter(|e| matches!(cyl.curve(e.curve), Some(CurveDef::Circle { .. })))
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(rims.len(), 2);
+    let cyl_var = fillet_edges_variable(
+        &cyl,
+        &rims,
+        RadiusLaw::Table(vec![(0.0, 0.8), (0.5, 1.4), (1.0, 0.8)]),
+        Tolerance::default(),
+    )
+    .expect("dual rim variable fillet");
+    validate::validate(&cyl_var.body).expect("valid dual rim variable cylinder");
+    let mesh_cyl = tessellate::tessellate(&cyl_var.body, cyl_var.body.tolerance).expect("mesh");
+    assert!(tessellate::is_closed(&mesh_cyl), "dual rim mesh closed");
+}
+
+#[test]
+fn connected_two_edge_chain_variable_fillets_validate_and_close() {
+    // 1. Tangent/collinear 2-edge chain on split_box
+    let sb = split_box();
+    let e_left = edge_between(
+        &sb,
+        corner(&sb, -10.0, -5.0, -5.0),
+        corner(&sb, 0.0, -5.0, -5.0),
+    );
+    let e_right = edge_between(
+        &sb,
+        corner(&sb, 0.0, -5.0, -5.0),
+        corner(&sb, 10.0, -5.0, -5.0),
+    );
+    let v_r1 = mass::volume(
+        &fillet_edges(&sb, &[e_left, e_right], 1.0, Tolerance::default())
+            .unwrap()
+            .body,
+    );
+    let v_r2 = mass::volume(
+        &fillet_edges(&sb, &[e_left, e_right], 2.0, Tolerance::default())
+            .unwrap()
+            .body,
+    );
+
+    for law in [
+        RadiusLaw::Linear {
+            start: 1.0,
+            end: 2.0,
+        },
+        RadiusLaw::Smooth {
+            start: 1.0,
+            end: 2.0,
+        },
+        RadiusLaw::Table(vec![(0.0, 1.0), (0.5, 1.8), (1.0, 1.2)]),
+    ] {
+        let res = fillet_edges_variable(&sb, &[e_left, e_right], law, Tolerance::default())
+            .expect("tangent chain variable fillet");
+        validate::validate(&res.body).expect("valid tangent chain");
+        let mesh = tessellate::tessellate(&res.body, res.body.tolerance).expect("mesh");
+        assert!(tessellate::is_closed(&mesh), "tangent chain mesh closed");
+        let vol = mass::volume(&res.body);
+        assert!(
+            vol < v_r1 && vol > v_r2,
+            "chain variable volume {vol} must lie strictly between r=2 ({v_r2}) and r=1 ({v_r1})"
+        );
+    }
+
+    // 2. Sharp 90-degree 2-edge chain meeting at a box corner
+    let box_b = box_body(10.0, 10.0, 10.0);
+    let vc = corner(&box_b, 5.0, 5.0, 5.0);
+    let e_z = edge_between(&box_b, corner(&box_b, 5.0, 5.0, -5.0), vc);
+    let e_x = edge_between(&box_b, vc, corner(&box_b, -5.0, 5.0, 5.0));
+    let res_miter = fillet_edges_variable(
+        &box_b,
+        &[e_z, e_x],
+        RadiusLaw::Linear {
+            start: 1.0,
+            end: 2.0,
+        },
+        Tolerance::default(),
+    )
+    .expect("sharp 2-edge miter variable fillet");
+    validate::validate(&res_miter.body).expect("valid miter chain");
+    let mesh_miter =
+        tessellate::tessellate(&res_miter.body, res_miter.body.tolerance).expect("mesh");
+    assert!(
+        tessellate::is_closed(&mesh_miter),
+        "miter chain mesh closed"
+    );
+}
+
+#[test]
+fn multi_edge_chordal_width_fillets_across_disjoint_chain_corner_and_rims() {
+    let w = 2.0 * std::f64::consts::SQRT_2; // corresponds to r = 2.0 on 90-degree edges
+
+    // 1. Disjoint box edges
+    let box_b = box_body(10.0, 10.0, 10.0);
+    let vc = corner(&box_b, 5.0, 5.0, 5.0);
+    let e_z = edge_between(&box_b, corner(&box_b, 5.0, 5.0, -5.0), vc);
+    let e_opp = edge_between(
+        &box_b,
+        corner(&box_b, -5.0, -5.0, -5.0),
+        corner(&box_b, -5.0, -5.0, 5.0),
+    );
+    let c_disj = fillet_edges_chordal(&box_b, &[e_z, e_opp], w, Tolerance::default())
+        .expect("disjoint chordal box fillet");
+    validate::validate(&c_disj.body).expect("valid disjoint chordal");
+    let m_disj = tessellate::tessellate(&c_disj.body, c_disj.body.tolerance).expect("mesh");
+    assert!(tessellate::is_closed(&m_disj));
+    let ref_disj = fillet_edges(&box_b, &[e_z, e_opp], 2.0, Tolerance::default())
+        .unwrap()
+        .body;
+    assert!((mass::volume(&c_disj.body) - mass::volume(&ref_disj)).abs() < 1e-4);
+
+    // 2. 2-edge tangent chain on split_box
+    let sb = split_box();
+    let sb_l = edge_between(
+        &sb,
+        corner(&sb, -10.0, -5.0, -5.0),
+        corner(&sb, 0.0, -5.0, -5.0),
+    );
+    let sb_r = edge_between(
+        &sb,
+        corner(&sb, 0.0, -5.0, -5.0),
+        corner(&sb, 10.0, -5.0, -5.0),
+    );
+    let c_chain = fillet_edges_chordal(&sb, &[sb_l, sb_r], w, Tolerance::default())
+        .expect("chain chordal fillet");
+    validate::validate(&c_chain.body).expect("valid chain chordal");
+    assert!(tessellate::is_closed(
+        &tessellate::tessellate(&c_chain.body, c_chain.body.tolerance).unwrap()
+    ));
+
+    // 3. 3-edge corner on a box
+    let e_x = edge_between(&box_b, vc, corner(&box_b, -5.0, 5.0, 5.0));
+    let e_y = edge_between(&box_b, corner(&box_b, 5.0, -5.0, 5.0), vc);
+    let c_corner = fillet_edges_chordal(&box_b, &[e_z, e_x, e_y], w, Tolerance::default())
+        .expect("3-edge corner chordal fillet");
+    validate::validate(&c_corner.body).expect("valid 3-edge corner chordal");
+    assert!(tessellate::is_closed(
+        &tessellate::tessellate(&c_corner.body, c_corner.body.tolerance).unwrap()
+    ));
+
+    // 4. Two cylinder rims
+    let mut cyl = extrude(
+        &Profile::circle(10.0),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        Tolerance::default(),
+    )
+    .expect("cylinder");
+    cyl.sweep = None;
+    let rims: Vec<EntityId> = cyl
+        .edges
+        .iter()
+        .filter(|e| matches!(cyl.curve(e.curve), Some(CurveDef::Circle { .. })))
+        .map(|e| e.id)
+        .collect();
+    let c_rims = fillet_edges_chordal(
+        &cyl,
+        &rims,
+        1.5 * std::f64::consts::SQRT_2,
+        Tolerance::default(),
+    )
+    .expect("dual rim chordal fillet");
+    validate::validate(&c_rims.body).expect("valid dual rim chordal");
+    assert!(tessellate::is_closed(
+        &tessellate::tessellate(&c_rims.body, c_rims.body.tolerance).unwrap()
+    ));
+}
+
+#[test]
+fn three_edge_corner_variable_radius_converging_closes() {
+    let box_b = box_body(10.0, 10.0, 10.0);
+    let vc = corner(&box_b, 5.0, 5.0, 5.0);
+    let e0 = edge_between(&box_b, corner(&box_b, 5.0, 5.0, -5.0), vc);
+    let e1 = edge_between(&box_b, vc, corner(&box_b, -5.0, 5.0, 5.0));
+    let e2 = edge_between(&box_b, corner(&box_b, 5.0, -5.0, 5.0), vc);
+
+    // Symmetric table gives r = 1.5 at both endpoints (including shared corner `vc`) and
+    // varies smoothly to 1.0 along the edge interior -> tests shared-corner agreement & morph.
+    let res = fillet_edges_variable(
+        &box_b,
+        &[e0, e1, e2],
+        RadiusLaw::Table(vec![(0.0, 1.5), (0.5, 1.2), (1.0, 1.5)]),
+        Tolerance::default(),
+    )
+    .expect("3-edge corner with common corner radius");
+    validate::validate(&res.body).expect("valid 3-edge corner variable fillet");
+    let mesh = tessellate::tessellate(&res.body, res.body.tolerance).expect("mesh");
+    assert!(tessellate::is_closed(&mesh), "3-edge corner mesh closed");
+}
+
+#[test]
+fn multi_ribbon_determinism_and_refusals() {
+    let box_b = box_body(10.0, 10.0, 10.0);
+    let e1 = edge_between(
+        &box_b,
+        corner(&box_b, 5.0, 5.0, -5.0),
+        corner(&box_b, 5.0, 5.0, 5.0),
+    );
+    let e2 = edge_between(
+        &box_b,
+        corner(&box_b, -5.0, -5.0, -5.0),
+        corner(&box_b, -5.0, -5.0, 5.0),
+    );
+    let a = fillet_edges_variable(
+        &box_b,
+        &[e1, e2],
+        RadiusLaw::Linear {
+            start: 1.0,
+            end: 2.0,
+        },
+        Tolerance::default(),
+    )
+    .expect("first run");
+    let b = fillet_edges_variable(
+        &box_b,
+        &[e1, e2],
+        RadiusLaw::Linear {
+            start: 1.0,
+            end: 2.0,
+        },
+        Tolerance::default(),
+    )
+    .expect("second run");
+    assert_eq!(a.body, b.body);
+    assert_eq!(a.journal, b.journal);
+
+    // Refusals
+    assert!(
+        fillet_edges_variable(&box_b, &[], RadiusLaw::Constant(1.0), Tolerance::default()).is_err()
+    );
+    assert!(fillet_edges_chordal(&box_b, &[e1, e2], -1.0, Tolerance::default()).is_err());
+    let mut non_solid = box_b.clone();
+    non_solid.kind = BodyKind::Sheet;
+    assert!(
+        fillet_edges_variable(
+            &non_solid,
+            &[e1, e2],
+            RadiusLaw::Constant(1.0),
+            Tolerance::default()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn mixed_analytic_and_nurbs_g1_tangent_chain_propagates_and_fillets() {
+    use cadio_kernel::blend::propagate_tangent_chain;
+    use cadio_model::{
+        Coedge, CurveRef, Domain, Edge, Face, Loop, NurbsCurve, NurbsSurface, Sense, Shell,
+        SurfaceDef, SurfaceRef, Vector3, Vertex,
+    };
+
+    let tol = Tolerance::default();
+    let z0 = -5.0;
+    let z1 = 5.0;
+    let p_fl = |z| Point3::new(-6.0, -5.0, z);
+    let p_fr = |z| Point3::new(6.0, -5.0, z);
+    let p_br = |z| Point3::new(6.0, 5.0, z);
+    let p_bl = |z| Point3::new(-6.0, 5.0, z);
+
+    // Vertices: 1..4 at z0, 5..8 at z1
+    let vertices = vec![
+        Vertex {
+            id: EntityId::new(1),
+            point: p_fl(z0),
+            tolerance: tol,
+        },
+        Vertex {
+            id: EntityId::new(2),
+            point: p_fr(z0),
+            tolerance: tol,
+        },
+        Vertex {
+            id: EntityId::new(3),
+            point: p_br(z0),
+            tolerance: tol,
+        },
+        Vertex {
+            id: EntityId::new(4),
+            point: p_bl(z0),
+            tolerance: tol,
+        },
+        Vertex {
+            id: EntityId::new(5),
+            point: p_fl(z1),
+            tolerance: tol,
+        },
+        Vertex {
+            id: EntityId::new(6),
+            point: p_fr(z1),
+            tolerance: tol,
+        },
+        Vertex {
+            id: EntityId::new(7),
+            point: p_br(z1),
+            tolerance: tol,
+        },
+        Vertex {
+            id: EntityId::new(8),
+            point: p_bl(z1),
+            tolerance: tol,
+        },
+    ];
+
+    let nurbs_curve_at = |z: f64| {
+        NurbsCurve::new(
+            3,
+            vec![
+                Point3::new(-6.0, 5.0, z),
+                Point3::new(-11.0, 5.0, z),
+                Point3::new(-11.0, -5.0, z),
+                Point3::new(-6.0, -5.0, z),
+            ],
+            vec![1.0; 4],
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        )
+        .expect("cubic nurbs cap")
+    };
+    let z_axis = Vector3::new(0.0, 0.0, 1.0);
+    let curves = vec![
+        // Bottom loop (0..3)
+        CurveDef::line(p_fl(z0), p_fr(z0)),
+        CurveDef::arc_between(
+            Point3::new(6.0, 0.0, z0),
+            z_axis,
+            5.0,
+            p_fr(z0),
+            p_br(z0),
+            true,
+        ),
+        CurveDef::line(p_br(z0), p_bl(z0)),
+        CurveDef::Nurbs(nurbs_curve_at(z0)),
+        // Top loop (4..7)
+        CurveDef::line(p_fl(z1), p_fr(z1)),
+        CurveDef::arc_between(
+            Point3::new(6.0, 0.0, z1),
+            z_axis,
+            5.0,
+            p_fr(z1),
+            p_br(z1),
+            true,
+        ),
+        CurveDef::line(p_br(z1), p_bl(z1)),
+        CurveDef::Nurbs(nurbs_curve_at(z1)),
+        // Verticals (8..11)
+        CurveDef::line(p_fl(z0), p_fl(z1)),
+        CurveDef::line(p_fr(z0), p_fr(z1)),
+        CurveDef::line(p_br(z0), p_br(z1)),
+        CurveDef::line(p_bl(z0), p_bl(z1)),
+    ];
+    let edges = vec![
+        // Bottom 10..13
+        Edge {
+            id: EntityId::new(10),
+            curve: CurveRef(0),
+            vertices: [EntityId::new(1), EntityId::new(2)],
+            tolerance: tol,
+        },
+        Edge {
+            id: EntityId::new(11),
+            curve: CurveRef(1),
+            vertices: [EntityId::new(2), EntityId::new(3)],
+            tolerance: tol,
+        },
+        Edge {
+            id: EntityId::new(12),
+            curve: CurveRef(2),
+            vertices: [EntityId::new(3), EntityId::new(4)],
+            tolerance: tol,
+        },
+        Edge {
+            id: EntityId::new(13),
+            curve: CurveRef(3),
+            vertices: [EntityId::new(4), EntityId::new(1)],
+            tolerance: tol,
+        },
+        // Top 14..17
+        Edge {
+            id: EntityId::new(14),
+            curve: CurveRef(4),
+            vertices: [EntityId::new(5), EntityId::new(6)],
+            tolerance: tol,
+        },
+        Edge {
+            id: EntityId::new(15),
+            curve: CurveRef(5),
+            vertices: [EntityId::new(6), EntityId::new(7)],
+            tolerance: tol,
+        },
+        Edge {
+            id: EntityId::new(16),
+            curve: CurveRef(6),
+            vertices: [EntityId::new(7), EntityId::new(8)],
+            tolerance: tol,
+        },
+        Edge {
+            id: EntityId::new(17),
+            curve: CurveRef(7),
+            vertices: [EntityId::new(8), EntityId::new(5)],
+            tolerance: tol,
+        },
+        // Vertical 18..21
+        Edge {
+            id: EntityId::new(18),
+            curve: CurveRef(8),
+            vertices: [EntityId::new(1), EntityId::new(5)],
+            tolerance: tol,
+        },
+        Edge {
+            id: EntityId::new(19),
+            curve: CurveRef(9),
+            vertices: [EntityId::new(2), EntityId::new(6)],
+            tolerance: tol,
+        },
+        Edge {
+            id: EntityId::new(20),
+            curve: CurveRef(10),
+            vertices: [EntityId::new(3), EntityId::new(7)],
+            tolerance: tol,
+        },
+        Edge {
+            id: EntityId::new(21),
+            curve: CurveRef(11),
+            vertices: [EntityId::new(4), EntityId::new(8)],
+            tolerance: tol,
+        },
+    ];
+    let nurbs_wall = NurbsSurface::new(
+        3,
+        1,
+        vec![
+            vec![Point3::new(-6.0, 5.0, z0), Point3::new(-6.0, 5.0, z1)],
+            vec![Point3::new(-11.0, 5.0, z0), Point3::new(-11.0, 5.0, z1)],
+            vec![Point3::new(-11.0, -5.0, z0), Point3::new(-11.0, -5.0, z1)],
+            vec![Point3::new(-6.0, -5.0, z0), Point3::new(-6.0, -5.0, z1)],
+        ],
+        vec![vec![1.0, 1.0]; 4],
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        vec![0.0, 0.0, 1.0, 1.0],
+    )
+    .expect("nurbs wall");
+    let surfaces = vec![
+        SurfaceDef::Plane {
+            origin: Point3::new(0.0, 0.0, z0),
+            normal: Vector3::new(0.0, 0.0, -1.0),
+        },
+        SurfaceDef::Plane {
+            origin: Point3::new(0.0, 0.0, z1),
+            normal: Vector3::new(0.0, 0.0, 1.0),
+        },
+        SurfaceDef::Plane {
+            origin: Point3::new(0.0, -5.0, 0.0),
+            normal: Vector3::new(0.0, -1.0, 0.0),
+        },
+        SurfaceDef::cylinder(Point3::new(6.0, 0.0, 0.0), z_axis, 5.0),
+        SurfaceDef::Plane {
+            origin: Point3::new(0.0, 5.0, 0.0),
+            normal: Vector3::new(0.0, 1.0, 0.0),
+        },
+        SurfaceDef::Nurbs(Box::new(nurbs_wall)),
+    ];
+    let co = |e: u64, s: Sense| Coedge {
+        edge: EntityId::new(e),
+        sense: s,
+        pcurve: None,
+    };
+    let faces = vec![
+        Face {
+            id: EntityId::new(30),
+            surface: SurfaceRef(0),
+            sense: Sense::Forward,
+            loops: vec![Loop {
+                coedges: vec![
+                    co(10, Sense::Reversed),
+                    co(13, Sense::Reversed),
+                    co(12, Sense::Reversed),
+                    co(11, Sense::Reversed),
+                ],
+                split: None,
+                internal: false,
+            }],
+            domain: None,
+            tolerance: tol,
+        },
+        Face {
+            id: EntityId::new(31),
+            surface: SurfaceRef(1),
+            sense: Sense::Forward,
+            loops: vec![Loop {
+                coedges: vec![
+                    co(14, Sense::Forward),
+                    co(15, Sense::Forward),
+                    co(16, Sense::Forward),
+                    co(17, Sense::Forward),
+                ],
+                split: None,
+                internal: false,
+            }],
+            domain: None,
+            tolerance: tol,
+        },
+        Face {
+            id: EntityId::new(32),
+            surface: SurfaceRef(2),
+            sense: Sense::Forward,
+            loops: vec![Loop {
+                coedges: vec![
+                    co(10, Sense::Forward),
+                    co(19, Sense::Forward),
+                    co(14, Sense::Reversed),
+                    co(18, Sense::Reversed),
+                ],
+                split: None,
+                internal: false,
+            }],
+            domain: None,
+            tolerance: tol,
+        },
+        Face {
+            id: EntityId::new(33),
+            surface: SurfaceRef(3),
+            sense: Sense::Forward,
+            loops: vec![Loop {
+                coedges: vec![
+                    co(11, Sense::Forward),
+                    co(20, Sense::Forward),
+                    co(15, Sense::Reversed),
+                    co(19, Sense::Reversed),
+                ],
+                split: None,
+                internal: false,
+            }],
+            domain: None,
+            tolerance: tol,
+        },
+        Face {
+            id: EntityId::new(34),
+            surface: SurfaceRef(4),
+            sense: Sense::Forward,
+            loops: vec![Loop {
+                coedges: vec![
+                    co(12, Sense::Forward),
+                    co(21, Sense::Forward),
+                    co(16, Sense::Reversed),
+                    co(20, Sense::Reversed),
+                ],
+                split: None,
+                internal: false,
+            }],
+            domain: None,
+            tolerance: tol,
+        },
+        Face {
+            id: EntityId::new(35),
+            surface: SurfaceRef(5),
+            sense: Sense::Forward,
+            loops: vec![Loop {
+                coedges: vec![
+                    co(13, Sense::Forward),
+                    co(18, Sense::Forward),
+                    co(17, Sense::Reversed),
+                    co(21, Sense::Reversed),
+                ],
+                split: None,
+                internal: false,
+            }],
+            domain: Some(Domain::new(0.0, 1.0, 0.0, 1.0)),
+            tolerance: tol,
+        },
+    ];
+    let mut body = Body {
+        id: EntityId::new(40),
+        kind: BodyKind::Solid,
+        sweep: None,
+        shells: vec![Shell { faces }],
+        edges,
+        vertices,
+        surfaces,
+        curves,
+        tolerance: tol,
+    };
+    cadio_kernel::pcurve::fill_pcurves(&mut body);
+    validate::validate(&body).expect("valid mixed analytic + nurbs body");
+
+    // Propagate G1 tangent chain from the top straight line edge across Line + Circle + Nurbs
+    let top_chain = propagate_tangent_chain(&body, EntityId::new(14), 1e-6);
+    assert_eq!(
+        top_chain,
+        vec![
+            EntityId::new(14),
+            EntityId::new(15),
+            EntityId::new(16),
+            EntityId::new(17)
+        ],
+        "G1 propagation must cross mixed Line, Circle, and Nurbs edges"
+    );
+
+    // Sharp vertical G0 junction must stop at the single seeded edge
+    let sharp_chain = propagate_tangent_chain(&body, EntityId::new(18), 1e-6);
+    assert_eq!(sharp_chain, vec![EntityId::new(18)]);
+
+    // Fillet the entire propagated mixed analytic + NURBS chain cleanly
+    let blended = fillet_edges(&body, &top_chain, 0.6, tol)
+        .expect("fillet mixed analytic + NURBS G1 tangent chain");
+    validate::validate(&blended.body).expect("valid mixed tangent-chain blend");
+    let mesh = tessellate::tessellate(&blended.body, blended.body.tolerance).expect("mesh");
+    assert!(
+        tessellate::is_closed(&mesh),
+        "mixed analytic + NURBS tangent-chain fillet mesh must be closed"
+    );
+}

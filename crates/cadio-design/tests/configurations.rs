@@ -1,0 +1,538 @@
+//! Multi-SKU `[configurations.<name>]` manifest parsing, override evaluation, and all-or-nothing export.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use cadio_design::{
+    ExportFormat, Manifest, Outcome, Rule, eval_rust_dsl_with_overrides, evaluate_configurations,
+    export_configurations, mm,
+};
+
+fn scratch_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("cadio-configs-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+const MULTI_SKU_SOURCE: &str = r#"
+use cadio_design::{Assembly, Part, Placement, Rule, mm};
+
+const BASE_DEPTH: f64 = 10.0;
+
+pub fn bracket() -> Part {
+    let width = 30.0;
+    let wall = 2.0;
+    Part::new("bracket")
+        .param("flange_h", "20.0")
+        .box_("body", width, BASE_DEPTH, wall * 0.5, wall * 0.5)
+        .bind("body.height", "flange_h")
+        .rule(Rule::Mass {
+            max_grams: 10.0,
+            density: Some(0.0027),
+        })
+}
+
+pub fn product() -> Result<Assembly, String> {
+    let mut assembly = Assembly::new("product");
+    assembly = assembly.pattern_linear(
+        "bracket",
+        Placement::origin(),
+        [1.0, 0.0, 0.0],
+        3,
+        40.0,
+        2,
+    )?;
+    Ok(assembly)
+}
+"#;
+
+#[test]
+fn parses_configurations_and_preserves_backwards_compatibility() {
+    let legacy = "[project]\nname = \"legacy\"\nunits = \"mm\"\n";
+    let legacy_manifest = Manifest::parse(legacy).expect("legacy manifest parses");
+    assert!(legacy_manifest.configurations.is_empty());
+
+    let toml = r#"
+[project]
+name = "multi"
+units = "mm"
+
+[check]
+tolerance = "1e-6"
+fail_on = ["rule_fail", "unallowed_refusal"]
+
+[export]
+dir = "out"
+formats = ["stl", "step"]
+
+[configurations.small]
+description = "Compact SKU"
+width = 20.0
+wall = 2.0
+
+[configurations.large-rev1]
+description = "Heavy duty SKU"
+width = "50.0"
+wall = 4.0
+flange_h = 30.0
+"#;
+    let manifest = Manifest::parse(toml).expect("multi-SKU manifest parses");
+    assert_eq!(manifest.configurations.len(), 2);
+
+    let small = &manifest.configurations["small"];
+    assert_eq!(small.name, "small");
+    assert_eq!(small.description.as_deref(), Some("Compact SKU"));
+    assert_eq!(small.parameters["width"], 20.0);
+    assert_eq!(small.parameters["wall"], 2.0);
+
+    let large = &manifest.configurations["large-rev1"];
+    assert_eq!(large.name, "large-rev1");
+    assert_eq!(large.description.as_deref(), Some("Heavy duty SKU"));
+    assert_eq!(large.parameters["width"], 50.0);
+    assert_eq!(large.parameters["wall"], 4.0);
+    assert_eq!(large.parameters["flange_h"], 30.0);
+}
+
+#[test]
+fn refuses_invalid_configuration_names_identifiers_duplicates_and_non_finite() {
+    let base = "[project]\nunits = \"mm\"\n";
+
+    let bare_section = format!("{base}[configurations]\n");
+    let err = Manifest::parse(&bare_section).expect_err("bare [configurations] rejected");
+    assert_eq!(err.line, 3);
+
+    let bad_name = format!("{base}[configurations.bad.sku]\n");
+    let err = Manifest::parse(&bad_name).expect_err("dotted SKU name rejected");
+    assert_eq!(err.line, 3);
+
+    let dup_config =
+        format!("{base}[configurations.sku1]\nw = 10\n[configurations.sku1]\nw = 20\n");
+    let err = Manifest::parse(&dup_config).expect_err("duplicate config rejected");
+    assert_eq!(err.line, 5);
+    assert!(err.reason.contains("duplicate configuration"), "{err}");
+
+    let bad_param = format!("{base}[configurations.sku1]\nbad-param = 10\n");
+    let err = Manifest::parse(&bad_param).expect_err("invalid identifier rejected");
+    assert_eq!(err.line, 4);
+
+    let dup_param = format!("{base}[configurations.sku1]\nwidth = 10\nwidth = 20\n");
+    let err = Manifest::parse(&dup_param).expect_err("duplicate parameter rejected");
+    assert_eq!(err.line, 5);
+
+    let non_finite = format!("{base}[configurations.sku1]\nwidth = inf\n");
+    let err = Manifest::parse(&non_finite).expect_err("infinite value rejected");
+    assert_eq!(err.line, 4);
+
+    let nan_val = format!("{base}[configurations.sku1]\nwidth = NaN\n");
+    let err = Manifest::parse(&nan_val).expect_err("NaN value rejected");
+    assert_eq!(err.line, 4);
+}
+
+#[test]
+fn eval_rust_dsl_with_overrides_applies_const_let_and_part_params_and_refuses_bad_overrides() {
+    let mut overrides = BTreeMap::new();
+    overrides.insert("BASE_DEPTH".to_owned(), 12.0);
+    overrides.insert("width".to_owned(), 45.0);
+    overrides.insert("wall".to_owned(), 4.0);
+    overrides.insert("flange_h".to_owned(), 25.0);
+
+    let evaluated = eval_rust_dsl_with_overrides(MULTI_SKU_SOURCE, &overrides)
+        .expect("overrides evaluate cleanly");
+    let rec = &evaluated.document.program[0];
+    assert_eq!(rec.params["width"], 45.0);
+    assert_eq!(rec.params["height"], 25.0);
+    assert_eq!(rec.params["below"], 2.0);
+    assert_eq!(rec.params["above"], 2.0);
+
+    let mut nan_overrides = BTreeMap::new();
+    nan_overrides.insert("width".to_owned(), f64::NAN);
+    let err = eval_rust_dsl_with_overrides(MULTI_SKU_SOURCE, &nan_overrides)
+        .expect_err("NaN override must refuse");
+    assert!(err.message.contains("finite"), "{err}");
+
+    let mut inf_overrides = BTreeMap::new();
+    inf_overrides.insert("width".to_owned(), f64::INFINITY);
+    assert!(eval_rust_dsl_with_overrides(MULTI_SKU_SOURCE, &inf_overrides).is_err());
+
+    let mut unknown_overrides = BTreeMap::new();
+    unknown_overrides.insert("nonexistent_param".to_owned(), 10.0);
+    let err = eval_rust_dsl_with_overrides(MULTI_SKU_SOURCE, &unknown_overrides)
+        .expect_err("unknown override key must refuse");
+    assert!(err.message.contains("nonexistent_param"), "{err}");
+}
+
+#[test]
+fn evaluate_configurations_returns_sorted_bom_volume_mass_and_rule_findings() {
+    let toml = r#"
+[project]
+name = "multi"
+units = "mm"
+
+[check]
+tolerance = "1e-6"
+fail_on = ["rule_fail", "unallowed_refusal"]
+
+[configurations.zeta_thin]
+width = 20.0
+wall = 0.8
+flange_h = 10.0
+
+[configurations.alpha_ok]
+width = 20.0
+wall = 2.5
+flange_h = 10.0
+"#;
+    let manifest = Manifest::parse(toml).expect("manifest parses");
+    let outcomes = evaluate_configurations(MULTI_SKU_SOURCE, &manifest, &[Rule::MinWall(mm(1.5))])
+        .expect("configurations evaluate");
+
+    assert_eq!(outcomes.len(), 2);
+    // Deterministic alphabetical order by configuration name.
+    assert_eq!(outcomes[0].name, "alpha_ok");
+    assert_eq!(outcomes[1].name, "zeta_thin");
+
+    let ok_sku = &outcomes[0];
+    assert!(ok_sku.passed);
+    assert_eq!(ok_sku.outcome, Outcome::Ok);
+    assert_eq!(ok_sku.bom.len(), 1);
+    assert_eq!(ok_sku.bom[0].definition, "bracket");
+    assert_eq!(ok_sku.bom[0].quantity, 6); // 3 instances * quantity_each 2
+    // Single bracket volume = 20 * 10 * 2.5 = 500 mm^3; 6 instances = 3000 mm^3.
+    assert!((ok_sku.part_metrics["bracket"].volume - 500.0).abs() < 1e-4);
+    assert!((ok_sku.total_volume - 3000.0).abs() < 1e-3);
+    // Density = 0.0027 g/mm^3 -> unit mass 1.35g, total mass 8.10g.
+    assert!((ok_sku.part_metrics["bracket"].mass_grams.unwrap() - 1.35).abs() < 1e-4);
+    assert!((ok_sku.total_mass_grams.unwrap() - 8.10).abs() < 1e-3);
+
+    let fail_sku = &outcomes[1];
+    assert!(!fail_sku.passed);
+    assert_eq!(fail_sku.outcome, Outcome::Failed);
+    assert!(
+        fail_sku
+            .findings
+            .iter()
+            .any(|f| f.outcome == Outcome::Failed && f.subject.contains("min_wall"))
+    );
+}
+
+#[test]
+fn export_configurations_writes_zero_files_when_any_sku_fails_a_rule() {
+    let toml = r#"
+[project]
+name = "multi"
+units = "mm"
+
+[check]
+tolerance = "1e-6"
+fail_on = ["rule_fail", "unallowed_refusal"]
+
+[export]
+dir = "out"
+formats = ["stl", "step", "3mf"]
+
+[configurations.a_passing]
+width = 20.0
+wall = 2.5
+flange_h = 10.0
+
+[configurations.b_failing]
+width = 20.0
+wall = 0.9
+flange_h = 10.0
+"#;
+    let manifest = Manifest::parse(toml).expect("manifest parses");
+    let out_dir = scratch_dir("atomic-fail");
+    assert!(!out_dir.exists());
+
+    let err = export_configurations(
+        MULTI_SKU_SOURCE,
+        &manifest,
+        &[Rule::MinWall(mm(1.5))],
+        &out_dir,
+    )
+    .expect_err("failing SKU must abort all-or-nothing export");
+
+    assert_eq!(err.part, "b_failing");
+    assert!(
+        !out_dir.exists(),
+        "zero files or directories may be written when any SKU fails"
+    );
+
+    // Even if out_dir already exists as an empty directory, nothing is written inside it.
+    std::fs::create_dir_all(&out_dir).expect("create empty out_dir");
+    let _ = export_configurations(
+        MULTI_SKU_SOURCE,
+        &manifest,
+        &[Rule::MinWall(mm(1.5))],
+        &out_dir,
+    )
+    .expect_err("still fails");
+    let entries: Vec<_> = std::fs::read_dir(&out_dir).unwrap().collect();
+    assert!(
+        entries.is_empty(),
+        "expected zero entries in out_dir, found {entries:?}"
+    );
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+fn export_configurations_writes_all_skus_and_formats_when_all_pass() {
+    let toml = r#"
+[project]
+name = "multi"
+units = "mm"
+
+[check]
+tolerance = "1e-6"
+fail_on = ["rule_fail", "unallowed_refusal"]
+
+[export]
+dir = "out"
+formats = ["stl", "step", "3mf"]
+
+[configurations.compact]
+width = 20.0
+wall = 2.0
+flange_h = 10.0
+
+[configurations.wide]
+width = 40.0
+wall = 3.0
+flange_h = 15.0
+"#;
+    let manifest = Manifest::parse(toml).expect("manifest parses");
+    assert_eq!(
+        manifest.exports.formats,
+        vec![ExportFormat::Stl, ExportFormat::Step, ExportFormat::ThreeMf]
+    );
+
+    let out_dir = scratch_dir("atomic-pass");
+    let exports = export_configurations(
+        MULTI_SKU_SOURCE,
+        &manifest,
+        &[Rule::MinWall(mm(1.5))],
+        &out_dir,
+    )
+    .expect("all passing SKUs export cleanly");
+
+    assert_eq!(exports.len(), 2);
+    assert_eq!(exports[0].name, "compact");
+    assert_eq!(exports[1].name, "wide");
+    for sku_export in &exports {
+        assert_eq!(sku_export.files.len(), 3);
+        for path in &sku_export.files {
+            assert!(path.exists(), "missing exported file {}", path.display());
+            assert!(
+                std::fs::metadata(path).unwrap().len() > 0,
+                "empty exported file {}",
+                path.display()
+            );
+        }
+    }
+    assert!(out_dir.join("compact/bracket.stl").exists());
+    assert!(out_dir.join("compact/bracket.step").exists());
+    assert!(out_dir.join("compact/bracket.3mf").exists());
+    assert!(out_dir.join("wide/bracket.stl").exists());
+    assert!(out_dir.join("wide/bracket.step").exists());
+    assert!(out_dir.join("wide/bracket.3mf").exists());
+
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+fn export_configurations_writes_glb_and_gltf_per_sku_and_blocks_atomically_on_rule_fail() {
+    let pass_toml = r#"
+[project]
+name = "multi"
+units = "mm"
+
+[check]
+tolerance = "1e-6"
+fail_on = ["rule_fail", "unallowed_refusal"]
+
+[export]
+dir = "out"
+formats = ["glb", "gltf"]
+
+[configurations.compact]
+width = 20.0
+wall = 2.0
+flange_h = 10.0
+
+[configurations.wide]
+width = 40.0
+wall = 3.0
+flange_h = 15.0
+"#;
+    let pass_manifest = Manifest::parse(pass_toml).expect("manifest parses");
+    assert_eq!(
+        pass_manifest.exports.formats,
+        vec![ExportFormat::Glb, ExportFormat::Gltf]
+    );
+
+    let out_dir = scratch_dir("gltf-pass");
+    let exports = export_configurations(
+        MULTI_SKU_SOURCE,
+        &pass_manifest,
+        &[Rule::MinWall(mm(1.5))],
+        &out_dir,
+    )
+    .expect("all passing SKUs export glb and gltf");
+    assert_eq!(exports.len(), 2);
+
+    let compact_glb = cadio_exchange::read_glb_summary(&out_dir.join("compact/bracket.glb"))
+        .expect("compact glb");
+    let wide_glb =
+        cadio_exchange::read_glb_summary(&out_dir.join("wide/bracket.glb")).expect("wide glb");
+    // Compact width = 20 mm -> [-0.01, 0.01] m; wide width = 40 mm -> [-0.02, 0.02] m.
+    assert!((compact_glb.bounds_max[0] - compact_glb.bounds_min[0] - 0.02).abs() < 1e-5);
+    assert!((wide_glb.bounds_max[0] - wide_glb.bounds_min[0] - 0.04).abs() < 1e-5);
+    assert_eq!(compact_glb.material_count, 1);
+
+    let wide_gltf =
+        std::fs::read_to_string(out_dir.join("wide/bracket.gltf")).expect("wide gltf json");
+    assert!(wide_gltf.contains("\"version\":\"2.0\""), "{wide_gltf}");
+    assert!(
+        wide_gltf.contains("\"pbrMetallicRoughness\""),
+        "{wide_gltf}"
+    );
+    assert!(
+        wide_gltf.contains("data:application/octet-stream;base64,"),
+        "{wide_gltf}"
+    );
+    let _ = std::fs::remove_dir_all(&out_dir);
+
+    // Failing rule in second SKU leaves zero glb/gltf files across all SKUs.
+    let fail_toml = r#"
+[project]
+name = "multi"
+units = "mm"
+
+[check]
+tolerance = "1e-6"
+fail_on = ["rule_fail", "unallowed_refusal"]
+
+[export]
+dir = "out"
+formats = ["glb", "gltf"]
+
+[configurations.a_passing]
+width = 20.0
+wall = 2.0
+flange_h = 10.0
+
+[configurations.b_failing]
+width = 20.0
+wall = 0.8
+flange_h = 10.0
+"#;
+    let fail_manifest = Manifest::parse(fail_toml).expect("fail manifest parses");
+    let fail_dir = scratch_dir("gltf-fail");
+    let err = export_configurations(
+        MULTI_SKU_SOURCE,
+        &fail_manifest,
+        &[Rule::MinWall(mm(1.5))],
+        &fail_dir,
+    )
+    .expect_err("failing SKU must block glb/gltf export");
+    assert_eq!(err.part, "b_failing");
+    assert!(
+        !fail_dir.exists(),
+        "zero GLB/glTF files or directories written on SKU rule failure"
+    );
+}
+
+#[test]
+fn export_configurations_writes_pdf_per_sku_and_blocks_atomically_on_rule_fail() {
+    let pass_toml = r#"
+[project]
+name = "multi"
+units = "mm"
+
+[check]
+tolerance = "1e-6"
+fail_on = ["rule_fail", "unallowed_refusal"]
+
+[export]
+dir = "out"
+formats = ["pdf"]
+
+[configurations.compact]
+width = 20.0
+wall = 2.0
+flange_h = 10.0
+
+[configurations.wide]
+width = 40.0
+wall = 3.0
+flange_h = 15.0
+"#;
+    let pass_manifest = Manifest::parse(pass_toml).expect("manifest parses");
+    assert_eq!(pass_manifest.exports.formats, vec![ExportFormat::Pdf]);
+
+    let out_dir = scratch_dir("pdf-pass");
+    let exports = export_configurations(
+        MULTI_SKU_SOURCE,
+        &pass_manifest,
+        &[Rule::MinWall(mm(1.5))],
+        &out_dir,
+    )
+    .expect("all passing SKUs export pdf");
+    assert_eq!(exports.len(), 2);
+
+    let compact_pdf = std::fs::read(out_dir.join("compact/bracket.pdf")).expect("compact pdf");
+    assert!(compact_pdf.starts_with(b"%PDF-1.4\n"));
+    assert!(compact_pdf.ends_with(b"%%EOF\n"));
+    let compact_text = String::from_utf8_lossy(&compact_pdf);
+    assert!(compact_text.contains("(multi \\(compact\\) - bracket) Tj"));
+    assert!(compact_text.contains("(bracket-compact) Tj"));
+    assert!(compact_text.contains("(20.00) Tj"));
+
+    let wide_pdf = std::fs::read(out_dir.join("wide/bracket.pdf")).expect("wide pdf");
+    assert!(wide_pdf.starts_with(b"%PDF-1.4\n"));
+    assert!(wide_pdf.ends_with(b"%%EOF\n"));
+    let wide_text = String::from_utf8_lossy(&wide_pdf);
+    assert!(wide_text.contains("(multi \\(wide\\) - bracket) Tj"));
+    assert!(wide_text.contains("(bracket-wide) Tj"));
+    assert!(wide_text.contains("(40.00) Tj"));
+    let _ = std::fs::remove_dir_all(&out_dir);
+
+    // Failing rule in second SKU leaves zero PDF or sibling files across all SKUs.
+    let fail_toml = r#"
+[project]
+name = "multi"
+units = "mm"
+
+[check]
+tolerance = "1e-6"
+fail_on = ["rule_fail", "unallowed_refusal"]
+
+[export]
+dir = "out"
+formats = ["pdf", "step"]
+
+[configurations.a_passing]
+width = 20.0
+wall = 2.0
+flange_h = 10.0
+
+[configurations.b_failing]
+width = 20.0
+wall = 0.8
+flange_h = 10.0
+"#;
+    let fail_manifest = Manifest::parse(fail_toml).expect("fail manifest parses");
+    let fail_dir = scratch_dir("pdf-fail");
+    let err = export_configurations(
+        MULTI_SKU_SOURCE,
+        &fail_manifest,
+        &[Rule::MinWall(mm(1.5))],
+        &fail_dir,
+    )
+    .expect_err("failing SKU must block pdf export");
+    assert_eq!(err.part, "b_failing");
+    assert!(
+        !fail_dir.exists(),
+        "zero PDF or sibling files or directories written on SKU rule failure"
+    );
+}

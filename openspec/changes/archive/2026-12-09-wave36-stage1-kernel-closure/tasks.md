@@ -1,0 +1,7 @@
+# Tasks: Wave 36 Stage 1 Kernel Closure
+
+- [x] 1.1 Eliminate the `solid_boolean` planarity fast-path `unreachable!` panic, retire legacy `assemble` fallbacks in `combine_curved_bodies`, and harden coplanar/tangent classification, multi-hole NURBS splits, and chained `TopologyJournal` propagation in `crates/cadio-kernel/src/{solid_boolean.rs, fuse.rs, boolean.rs, classify.rs, face_split.rs}`.
+- [x] 2.1 Support G1 tangent-edge-chain propagation (`seed_edge`, `tangent_chain`, `angle_tolerance`), post-boolean cylinder/sphere intersection-edge fillets, and independent `fillet_face_to_face` closures in `crates/cadio-kernel/src/blend.rs` and `crates/cadio-app/src/session/m4.rs`.
+- [x] 3.1 Generalize `crates/cadio-kernel/src/shell.rs` for curved analytic/NURBS/filleted solids, multi-shell Euler preservation, plates with holes, polyline sweeps, `SurfaceDef::Offset` + `extend_nurbs_surface_tangent` boundary extensions, adaptive `fit_offset_nurbs_curve`, and `fuse::general_fuse` trimming fallback, with tests in `crates/cadio-kernel/tests/shell.rs`.
+- [x] 3.2 Add `revolve_angle` supporting partial turns (`0 < |angle| < 2π`) with exact planar start/end caps, full turns (`±2π`), and angle/self-intersection refusals in `crates/cadio-kernel/src/revolve.rs`, verified against Pappus fraction volume/area, `validate()`, and `is_closed()` in `crates/cadio-kernel/tests/revolve.rs`.
+- [x] 4.1 Author `wave36-stage1-kernel-closure` OpenSpec artifacts and validate all static, formatting, clippy, kernel/exchange/app test, and `just spec-check` gates.

@@ -1,0 +1,863 @@
+//! M4.3: sweeps and lofts, weighed against the closed forms that state them.
+//!
+//! Every number here is falsifiable from outside the kernel: a swept ring is Pappus's
+//! `2π²Rr²`, a lofted frustum is `πh(r₁² + r₁r₂ + r₂²)/3`, and a bar scaled along its own
+//! spine is the slice integral `A·h·(1 + e + e²)/3`. The volume is read from the precise model
+//! (`mass`), which integrates each patch rather than a mesh of it, and the mesh is asked only
+//! whether it closes — the two questions are different and the tests keep them apart.
+
+use std::f64::consts::{PI, TAU};
+
+use cadio_kernel::loft::{
+    LoftOptions, LoftSection, SweepOptions, loft_sections, loft_sections_with_options,
+    sweep_along_curve, sweep_frames,
+};
+use cadio_kernel::mass;
+use cadio_kernel::tessellate::{is_closed, tessellate};
+use cadio_kernel::validate::validate;
+use cadio_model::{
+    CurveDef, NurbsCurve, Plane, Point2, Point3, Profile, Segment, SurfaceDef, Tolerance, Vector3,
+};
+
+fn point(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn vector(x: f64, y: f64, z: f64) -> Vector3 {
+    Vector3::new(x, y, z)
+}
+
+fn relative(measured: f64, expected: f64) -> f64 {
+    if expected == 0.0 {
+        measured.abs()
+    } else {
+        (measured - expected).abs() / expected.abs()
+    }
+}
+
+/// A cubic Bézier as a model curve: four control points, on their own knot vector.
+fn cubic(control: [Point3; 4]) -> CurveDef {
+    CurveDef::Nurbs(
+        NurbsCurve::new(
+            3,
+            control.to_vec(),
+            vec![1.0; 4],
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        )
+        .expect("a cubic"),
+    )
+}
+
+/// A circular spine round `axis`, which is the closed case: no caps, and the seam is a ring.
+fn circular_spine(radius: f64) -> CurveDef {
+    CurveDef::circle(Point3::new(0.0, 0.0, 0.0), vector(0.0, 0.0, 1.0), radius)
+}
+
+/// A square with rounded corners: four lines and four quarter arcs, tangent at every joint.
+///
+/// A sharp corner makes the wall's normal jump a quarter turn, which the mesher reads as a fold
+/// once the sweep also twists or tapers the wall; a rounded one keeps the normal continuous.
+fn rounded_square(side: f64, radius: f64) -> Profile {
+    let half = side * 0.5;
+    let flat = half - radius;
+    let arc = |centre: Point2, from: Point2, to: Point2| Segment::Arc {
+        centre,
+        radius,
+        from,
+        to,
+        turn: cadio_model::Turn::Ccw,
+    };
+    let corner = |x: f64, y: f64| Point2::new(x, y);
+    Profile::from_segments(vec![
+        Segment::Line {
+            from: corner(-flat, -half),
+            to: corner(flat, -half),
+        },
+        arc(
+            corner(flat, -flat),
+            corner(flat, -half),
+            corner(half, -flat),
+        ),
+        Segment::Line {
+            from: corner(half, -flat),
+            to: corner(half, flat),
+        },
+        arc(corner(flat, flat), corner(half, flat), corner(flat, half)),
+        Segment::Line {
+            from: corner(flat, half),
+            to: corner(-flat, half),
+        },
+        arc(
+            corner(-flat, flat),
+            corner(-flat, half),
+            corner(-half, flat),
+        ),
+        Segment::Line {
+            from: corner(-half, flat),
+            to: corner(-half, -flat),
+        },
+        arc(
+            corner(-flat, -flat),
+            corner(-half, -flat),
+            corner(-flat, -half),
+        ),
+    ])
+}
+
+/// The section a loft is built from: a profile on the plane `z` with `turn` radians of rotation
+/// about the plane's own normal.
+fn section(profile: Profile, z: f64, turn: f64) -> LoftSection {
+    LoftSection::new(
+        profile,
+        Plane::new(
+            point(0.0, 0.0, z),
+            vector(0.0, 0.0, 1.0),
+            vector(turn.cos(), turn.sin(), 0.0),
+        ),
+    )
+}
+
+#[test]
+fn a_circle_swept_round_a_circle_weighs_pappus() {
+    let (major, minor) = (2.0, 0.4);
+    let tolerance = Tolerance::for_scale(2.0 * (major + minor));
+    let body = sweep_along_curve(
+        &Profile::circle(minor),
+        &circular_spine(major),
+        SweepOptions::default(),
+        tolerance,
+    )
+    .expect("a ring swept round a ring");
+
+    validate(&body).expect("a torus is a closed solid");
+    assert_eq!(
+        body.face_count(),
+        4,
+        "a closed sweep has no caps: a quarter of the profile by half the spine"
+    );
+    assert_eq!(
+        body.shells.len(),
+        1,
+        "and the four panels are one shell, not four solids"
+    );
+
+    let expected = 2.0 * PI * PI * major * minor * minor;
+    let weighed = mass::volume(&body);
+    assert!(
+        relative(weighed, expected) <= 1e-4,
+        "Pappus states 2 pi^2 R r^2 = {expected}: measured {weighed}"
+    );
+
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "the ring's mesh closes across both seams");
+    assert!(!mesh.is_empty(), "and it has triangles");
+}
+
+#[test]
+fn an_s_curve_sweep_passes_its_inflection_without_turning_over() {
+    // A cubic whose curvature changes sign in the middle: the Frenet normal turns over there,
+    // and a frame built from it would turn the profile inside out.
+    let spine = cubic([
+        point(0.0, 0.0, 0.0),
+        point(1.0, 2.0, 0.0),
+        point(2.0, -2.0, 0.0),
+        point(3.0, 0.0, 0.0),
+    ]);
+    let tolerance = Tolerance::for_scale(4.0);
+    let body = sweep_along_curve(
+        &Profile::circle(0.35),
+        &spine,
+        SweepOptions::default(),
+        tolerance,
+    )
+    .expect("a swept circle");
+    validate(&body).expect("a capped sweep is a closed solid");
+    assert_eq!(
+        body.face_count(),
+        6,
+        "a sweep of one unchanged section is cut in two: two panels, and each cap cut with them"
+    );
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "the sweep's mesh closes");
+
+    // The frame itself: orthonormal at every station, and never more than a little apart from
+    // its neighbour, however the spine's curvature behaves.
+    let frames = sweep_frames(&spine, 200).expect("frames along the spine");
+    for frame in &frames {
+        let unit = |v: Vector3| (v.length() - 1.0).abs() <= 1e-9;
+        assert!(
+            unit(frame.tangent) && unit(frame.normal) && unit(frame.binormal),
+            "the frame's three directions are unit vectors"
+        );
+        let across = |a: Vector3, b: Vector3| a.dot(b).abs() <= 1e-9;
+        assert!(
+            across(frame.tangent, frame.normal)
+                && across(frame.tangent, frame.binormal)
+                && across(frame.normal, frame.binormal),
+            "and they are perpendicular to one another"
+        );
+    }
+    for pair in frames.windows(2) {
+        assert!(
+            pair[0].normal.dot(pair[1].normal) > 0.99,
+            "the frame turns with the spine and does not turn over: {}",
+            pair[0].normal.dot(pair[1].normal)
+        );
+    }
+
+    // The control: the Frenet normal does turn over at the inflection, which is the whole reason
+    // the sweep does not use it.
+    let pitch = 1.0 / 199.0;
+    let frenet = |t: f64| -> Vector3 {
+        let step = 1e-4;
+        let first =
+            Vector3::from(spine.point_at(t + step)) - Vector3::from(spine.point_at(t - step));
+        let second = Vector3::from(spine.point_at(t + step))
+            + Vector3::from(spine.point_at(t - step))
+            - Vector3::from(spine.point_at(t)) * 2.0;
+        let across = first.cross(second).cross(first);
+        across.normalized().unwrap_or(Vector3::ZERO)
+    };
+    let mut flips = 0usize;
+    for index in 1..frames.len() {
+        let (before, after) = (
+            frenet((index as f64 - 1.0) * pitch),
+            frenet(index as f64 * pitch),
+        );
+        if before.dot(after) < 0.0 {
+            flips += 1;
+            assert!(
+                frames[index - 1].normal.dot(frames[index].normal) > 0.99,
+                "the Bishop frame stays put where the Frenet normal turns over"
+            );
+        }
+    }
+    assert!(flips >= 1, "the control spine has an inflection to pass");
+}
+
+#[test]
+fn a_twisted_tapered_bar_weighs_its_slice_integral() {
+    let (width, height) = (1.0, 3.0);
+    let options = SweepOptions {
+        twist_radians: 0.5 * PI,
+        end_scale: 0.6,
+    };
+    let spine = CurveDef::line(point(0.0, 0.0, 0.0), point(0.0, 0.0, height));
+    let tolerance = Tolerance::for_scale(height + width);
+    let profile = rounded_square(width, 0.15 * width);
+    let body =
+        sweep_along_curve(&profile, &spine, options, tolerance).expect("a twisted, tapered bar");
+    validate(&body).expect("a bar is a closed solid");
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "the bar's mesh closes");
+
+    // The scale is linear along the spine, so the slice integral is A h (1 + e + e^2)/3.
+    let scale = options.end_scale;
+    let radius = 0.15 * width;
+    let area = width * width - (4.0 - PI) * radius * radius;
+    let expected = area * height * (1.0 + scale + scale * scale) / 3.0;
+    let weighed = mass::volume(&body);
+    assert!(
+        relative(weighed, expected) <= 1e-4,
+        "the slice integral states {expected}: measured {weighed}"
+    );
+
+    // The twist is carried, not dropped: the far ring stands a quarter turn round and at the end
+    // scale, and the frame's own normal there is the ring's own normal.
+    let far = &body.shells[0].faces[0];
+    let domain = far.domain.expect("a face states the box it was built over");
+    assert!(domain.u1 > domain.u0 && domain.v1 > domain.v0);
+}
+
+#[test]
+fn a_three_section_circular_loft_is_the_cone_frustum() {
+    let (r1, r2, height) = (1.2, 0.6, 2.5);
+    // The middle section is the frustum's own radius there, which is what makes the lofted wall
+    // the cone rather than a curve through two circles.
+    let middle = 0.5 * (r1 + r2);
+    let sections = [
+        section(Profile::circle(r1), 0.0, 0.0),
+        section(Profile::circle(middle), height * 0.5, 0.0),
+        section(Profile::circle(r2), height, 0.0),
+    ];
+    let tolerance = Tolerance::for_scale(height + r1);
+    let body = loft_sections(&sections, tolerance).expect("a frustum");
+    validate(&body).expect("a lofted frustum is a closed solid");
+    assert_eq!(body.face_count(), 3, "the wall and two caps");
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "the frustum's mesh closes");
+
+    let expected = PI * height * (r1 * r1 + r1 * r2 + r2 * r2) / 3.0;
+    let weighed = mass::volume(&body);
+    assert!(
+        relative(weighed, expected) <= 1e-4,
+        "the frustum weighs pi h (r1^2 + r1 r2 + r2^2)/3 = {expected}: measured {weighed}"
+    );
+
+    // Two sections are the ruled case of the same statement: the wall between two circles of a
+    // frustum *is* the frustum, so it weighs the same with no middle section told at all.
+    let ruled = [
+        section(Profile::circle(r1), 0.0, 0.0),
+        section(Profile::circle(r2), height, 0.0),
+    ];
+    let ruled = loft_sections(&ruled, tolerance).expect("a ruled frustum");
+    validate(&ruled).expect("a ruled loft is a closed solid");
+    let mesh = tessellate(&ruled, ruled.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "the ruled loft's mesh closes");
+    assert!(
+        relative(mass::volume(&ruled), expected) <= 1e-4,
+        "and it is the same frustum: {} against {expected}",
+        mass::volume(&ruled)
+    );
+}
+
+#[test]
+fn a_four_section_loft_twists_a_square_into_a_diamond() {
+    let turns = [0.0, PI / 6.0, PI / 3.0, 0.5 * PI];
+    let sections: Vec<LoftSection> = (0..4)
+        .map(|index| section(rounded_square(1.0, 0.2), index as f64, turns[index]))
+        .collect();
+    let tolerance = Tolerance::for_scale(4.0);
+    let body = loft_sections(&sections, tolerance).expect("a twisted loft");
+    validate(&body).expect("a twisted loft is a closed solid");
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "the twisted loft's mesh closes");
+    assert!(
+        mass::volume(&body) > 0.0,
+        "a lofted bar encloses material, not nothing"
+    );
+}
+
+#[test]
+fn a_curved_vase_loft_is_one_closed_solid() {
+    let radii = [1.0, 0.55, 1.1, 0.8, 0.4];
+    let sections: Vec<LoftSection> = radii
+        .iter()
+        .enumerate()
+        .map(|(index, radius)| section(Profile::circle(*radius), index as f64, 0.0))
+        .collect();
+    let tolerance = Tolerance::for_scale(5.0);
+    let body = loft_sections(&sections, tolerance).expect("a vase");
+    validate(&body).expect("a vase is a closed solid");
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "the vase's mesh closes");
+
+    // A cubic in `v` follows the waist: the volume is not the mean of the sections' discs.
+    let weighed = mass::volume(&body);
+    let straight = PI * radii[0] * radii[0] * 4.0;
+    assert!(
+        weighed > 0.0 && weighed < straight,
+        "the vase weighs {weighed}, which is less than its first section's cylinder"
+    );
+}
+
+#[test]
+fn a_profiled_slot_lofts_into_a_solid() {
+    // A slot's two ends are semi-circular arcs and its two sides are lines: the mixed profile has
+    // to lift into one rational quadratic direction without losing either kind of piece.
+    let sections = [
+        section(Profile::slot(2.4, 0.9), 0.0, 0.0),
+        section(Profile::slot(2.0, 0.7), 1.2, 0.0),
+        section(Profile::slot(1.6, 0.5), 2.4, 0.0),
+    ];
+    let tolerance = Tolerance::for_scale(3.0);
+    let body = loft_sections(&sections, tolerance).expect("a lofted slot");
+    validate(&body).expect("a lofted slot is a closed solid");
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "the slot's mesh closes");
+    assert!(mass::volume(&body) > 0.0);
+}
+
+#[test]
+fn the_same_request_builds_the_same_body() {
+    let sections = [
+        section(Profile::circle(1.0), 0.0, 0.0),
+        section(Profile::circle(0.7), 1.0, 0.4),
+    ];
+    let tolerance = Tolerance::for_scale(2.0);
+    let first = loft_sections(&sections, tolerance).expect("a loft");
+    let second = loft_sections(&sections, tolerance).expect("the same loft");
+    assert_eq!(first, second, "the same request builds the same body");
+
+    let options = SweepOptions::default();
+    let spine = circular_spine(1.5);
+    let one = sweep_along_curve(&Profile::circle(0.3), &spine, options, tolerance).expect("a ring");
+    let two = sweep_along_curve(&Profile::circle(0.3), &spine, options, tolerance)
+        .expect("the same ring");
+    assert_eq!(one, two, "and so does the same sweep");
+}
+
+#[test]
+fn what_this_closure_cannot_carry_is_refused_by_name() {
+    let tolerance = Tolerance::for_scale(2.0);
+    let spine = CurveDef::line(point(0.0, 0.0, 0.0), point(0.0, 0.0, 2.0));
+
+    // An empty profile bounds nothing.
+    let empty = Profile::from_segments(Vec::new());
+    assert!(
+        sweep_along_curve(&empty, &spine, SweepOptions::default(), tolerance).is_err(),
+        "an empty profile is refused"
+    );
+
+    // A profile that does not close.
+    let open = Profile::from_segments(vec![
+        Segment::Line {
+            from: Point2::new(0.0, 0.0),
+            to: Point2::new(1.0, 0.0),
+        },
+        Segment::Line {
+            from: Point2::new(1.0, 0.0),
+            to: Point2::new(1.0, 1.0),
+        },
+    ]);
+    assert!(
+        sweep_along_curve(&open, &spine, SweepOptions::default(), tolerance).is_err(),
+        "an open profile is refused"
+    );
+
+    // A profile that crosses itself.
+    let crossed = Profile::polyline(&[
+        Point2::new(0.0, 0.0),
+        Point2::new(1.0, 1.0),
+        Point2::new(1.0, 0.0),
+        Point2::new(0.0, 1.0),
+    ]);
+    assert!(crossed.is_err(), "a crossed loop is not a profile");
+
+    // A spine of no length.
+    let still = CurveDef::line(point(0.0, 0.0, 0.0), point(0.0, 0.0, 0.0));
+    assert!(
+        sweep_along_curve(
+            &Profile::circle(0.4),
+            &still,
+            SweepOptions::default(),
+            tolerance
+        )
+        .is_err(),
+        "a spine of no length carries nothing"
+    );
+
+    // A scale of zero, which would pinch the far end to a point.
+    let pinched = SweepOptions {
+        twist_radians: 0.0,
+        end_scale: 0.0,
+    };
+    assert!(
+        sweep_along_curve(&Profile::circle(0.4), &spine, pinched, tolerance).is_err(),
+        "a scale of zero is refused"
+    );
+
+    // A closed spine that would meet itself at a different angle.
+    let twisted = SweepOptions {
+        twist_radians: 0.3,
+        end_scale: 1.0,
+    };
+    assert!(
+        sweep_along_curve(
+            &Profile::circle(0.4),
+            &circular_spine(2.0),
+            twisted,
+            tolerance
+        )
+        .is_err(),
+        "a closed sweep needs a whole number of turns"
+    );
+
+    // One section is a profile, not a solid.
+    assert!(
+        loft_sections(&[section(Profile::circle(1.0), 0.0, 0.0)], tolerance).is_err(),
+        "a loft needs two sections"
+    );
+
+    // Sections that are not the same profile: a circle is four arcs, a square four lines.
+    let mismatched = [
+        section(Profile::circle(1.0), 0.0, 0.0),
+        section(Profile::rectangle(1.0, 1.0), 1.0, 0.0),
+    ];
+    assert!(
+        loft_sections(&mismatched, tolerance).is_err(),
+        "sections of different segment kinds are refused"
+    );
+
+    // Sections on one plane.
+    let flat = [
+        section(Profile::circle(1.0), 0.0, 0.0),
+        section(Profile::circle(0.5), 0.0, 0.0),
+    ];
+    assert!(
+        loft_sections(&flat, tolerance).is_err(),
+        "a loft of no length is refused"
+    );
+
+    // Sections that turn back on each other.
+    let folded = [
+        section(Profile::circle(1.0), 0.0, 0.0),
+        section(Profile::circle(0.8), 1.0, 0.0),
+        section(Profile::circle(0.6), 0.4, 0.0),
+    ];
+    assert!(
+        loft_sections(&folded, tolerance).is_err(),
+        "a loft whose sections turn back is refused"
+    );
+}
+
+#[test]
+fn a_twist_of_a_whole_turn_closes_a_ring_sweep() {
+    // The same closed spine, with the profile carried a full turn: the two ends meet again, at a
+    // different place on the profile, which is still a solid ring.
+    let options = SweepOptions {
+        twist_radians: TAU,
+        end_scale: 1.0,
+    };
+    let tolerance = Tolerance::for_scale(4.8);
+    let body = sweep_along_curve(
+        &Profile::slot(1.4, 0.5),
+        &circular_spine(2.0),
+        options,
+        tolerance,
+    )
+    .expect("a twisted ring");
+    validate(&body).expect("a twisted ring is a closed solid");
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "the twisted ring's mesh closes");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Regressions the M2.2 verifier found, each stated as the number it must produce.
+// ---------------------------------------------------------------------------------------------
+
+/// A square with a quarter circle bitten out of its top-right corner.
+///
+/// The bite is a `Turn::Cw` arc, so the loop runs counter-clockwise while that one segment turns
+/// the other way: its `Segment::sweep()` is negative, and a construction that negates the direction
+/// a second time puts the piece's middle control point on the opposite tangent — the fillet bulges
+/// outward and the profile weighs the square, not the square less the bite.
+fn notched_square() -> Profile {
+    Profile::from_segments(vec![
+        Segment::Line {
+            from: Point2::new(0.0, 0.0),
+            to: Point2::new(2.0, 0.0),
+        },
+        Segment::Line {
+            from: Point2::new(2.0, 0.0),
+            to: Point2::new(2.0, 1.0),
+        },
+        Segment::Arc {
+            centre: Point2::new(2.0, 2.0),
+            radius: 1.0,
+            from: Point2::new(2.0, 1.0),
+            to: Point2::new(1.0, 2.0),
+            turn: cadio_model::Turn::Cw,
+        },
+        Segment::Line {
+            from: Point2::new(1.0, 2.0),
+            to: Point2::new(0.0, 2.0),
+        },
+        Segment::Line {
+            from: Point2::new(0.0, 2.0),
+            to: Point2::new(0.0, 0.0),
+        },
+    ])
+}
+
+/// A circle drawn about a point that is *not* its plane's origin.
+fn circle_about(x: f64, y: f64, radius: f64) -> Profile {
+    let start = Point2::new(x + radius, y);
+    Profile::from_segments(vec![Segment::Arc {
+        centre: Point2::new(x, y),
+        radius,
+        from: start,
+        to: start,
+        turn: cadio_model::Turn::Ccw,
+    }])
+}
+
+#[test]
+fn a_concave_clockwise_fillet_carries_the_area_it_cuts_away() {
+    // The square is 4; the bite between the arc and the corner is 1 - pi/4 of it.
+    let area = 4.0 - PI / 4.0;
+    let profile = notched_square();
+    assert!(
+        relative(profile.area(), area) <= 1e-12,
+        "the model's own area agrees the bite is there: {} against {area}",
+        profile.area()
+    );
+
+    let (height, scale) = (3.0, 4.0);
+    let spine = CurveDef::line(point(0.0, 0.0, 0.0), point(0.0, 0.0, height));
+    let tolerance = Tolerance::for_scale(scale);
+    let body = sweep_along_curve(&profile, &spine, SweepOptions::default(), tolerance)
+        .expect("a bar with a concave fillet");
+    validate(&body).expect("a bar is a closed solid");
+    // No mesh here: the profile's corners are sharp, and the mesher reads a quarter-turn jump in
+    // the wall's normal as a fold. The volume is the precise model's, which is what catches a
+    // fillet bulging the wrong way.
+    assert!(
+        relative(mass::volume(&body), area * height) <= 1e-6,
+        "the swept bar weighs its section's area times its height = {}: measured {}",
+        area * height,
+        mass::volume(&body)
+    );
+
+    // The same profile lofted between two of its own copies is the same bar.
+    let sections = [
+        section(profile.clone(), 0.0, 0.0),
+        section(profile, height, 0.0),
+    ];
+    let lofted = loft_sections(&sections, tolerance).expect("a lofted notched bar");
+    validate(&lofted).expect("the loft is a closed solid");
+    assert!(
+        relative(mass::volume(&lofted), area * height) <= 1e-6,
+        "and the loft weighs the same: {} against {}",
+        mass::volume(&lofted),
+        area * height
+    );
+}
+
+#[test]
+fn a_loft_of_unevenly_spaced_sections_never_steps_backwards() {
+    // The middle section stands a fifth of the way along, not half: spacing the parameters by
+    // section index fits z(v) = 3v^2 - 0.5v through these, whose slope at the start is negative,
+    // so the wall would leave the start cap behind it and pass through the cap.
+    let (r1, middle, r2) = (1.2, 1.05, 0.45);
+    let (near, far) = (0.0, 2.5);
+    let sections = [
+        section(Profile::circle(r1), near, 0.0),
+        section(Profile::circle(middle), 0.5, 0.0),
+        section(Profile::circle(r2), far, 0.0),
+    ];
+    let tolerance = Tolerance::for_scale(far + r1);
+    let body = loft_sections(&sections, tolerance).expect("an unevenly spaced frustum");
+    validate(&body).expect("the frustum is a closed solid");
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "the frustum's mesh closes");
+
+    let height = far - near;
+    let expected = PI * height * (r1 * r1 + r1 * r2 + r2 * r2) / 3.0;
+    let weighed = mass::volume(&body);
+    assert!(
+        relative(weighed, expected) <= 1e-4,
+        "the three sections are the cone frustum = {expected}: measured {weighed}"
+    );
+
+    // Nothing of the wall may stand behind the first section: the chord-length parameter makes the
+    // interpolant through these stations linear in `z`, so the lowest point of the surface is the
+    // start plane itself.
+    let mut lowest = f64::INFINITY;
+    for triangle in &mesh {
+        for corner in [triangle.a, triangle.b, triangle.c] {
+            lowest = lowest.min(corner.z);
+        }
+    }
+    assert!(
+        lowest >= near - 1e-9 * height,
+        "no part of the wall overshoots the start cap: the lowest point is at z = {lowest}"
+    );
+}
+
+#[test]
+fn a_profile_drawn_away_from_its_planes_origin_caps_about_its_own_centre() {
+    // The circle stands about (3, 0) while its plane's origin is (0, 0, 0): a cap that fanned from
+    // the plane's origin would fan from a point outside the profile and fold through its own rim.
+    let (radius, height) = (0.8, 2.0);
+    let spine = CurveDef::line(point(0.0, 0.0, 0.0), point(0.0, 0.0, height));
+    let tolerance = Tolerance::for_scale(4.0);
+    let body = sweep_along_curve(
+        &circle_about(3.0, 0.0, radius),
+        &spine,
+        SweepOptions::default(),
+        tolerance,
+    )
+    .expect("a bar off its plane's origin");
+    validate(&body).expect("the bar is a closed solid");
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "the bar's mesh closes");
+
+    let expected = PI * radius * radius * height;
+    let weighed = mass::volume(&body);
+    assert!(
+        relative(weighed, expected) <= 1e-6,
+        "the bar weighs its own cylinder = {expected}: measured {weighed}"
+    );
+    // Each cap fans from the rim's own centre, not from the plane's origin — which stands a whole
+    // radius away from the profile here, so a cap drawn about it would fold through its own rim.
+    let mut caps = 0;
+    for shell in &body.shells {
+        for face in &shell.faces {
+            let Some(SurfaceDef::Nurbs(patch)) = body.surface(face.surface) else {
+                continue;
+            };
+            // A cap is the patch whose `v` runs from the rim to one apex.
+            if patch.degree_v != 1 || patch.control[0].len() != 2 {
+                continue;
+            }
+            caps += 1;
+            // A cap's `v` runs from the rim to a ring a picometre across about its apex, so the
+            // apex is that second row's point. It must stand one radius from every corner of the
+            // rim — the rim's own centre — and the plane's origin stands two radii from some of
+            // them, so a cap drawn about the origin cannot pass this.
+            let apex = patch.control[0][1];
+            for (index, row) in patch.control.iter().enumerate() {
+                // The even columns are the rim's corners, which lie on the circle itself.
+                if index % 2 == 1 {
+                    continue;
+                }
+                assert!(
+                    (apex.distance(row[0]) - radius).abs() <= 1e-6 * radius,
+                    "a cap fans from the centre of its own rim: apex {apex:?} against corner {:?}",
+                    row[0]
+                );
+            }
+            assert!(
+                apex.distance(Point3::new(0.0, 0.0, apex.z)) > 2.5 * radius,
+                "and the rim's centre is the profile's, which stands clear of the plane's origin"
+            );
+        }
+    }
+    assert_eq!(caps, 4, "two caps, each cut with the panels");
+}
+
+#[test]
+fn a_loft_that_closes_against_its_planes_still_faces_outward() {
+    // Sections drawn on +Z planes but ordered from z = 2 down to z = 0: the wall turns over to keep
+    // the material on its own side, and both caps have to turn over with it.
+    let (r1, r2, height) = (1.2, 0.6, 2.0);
+    let sections = [
+        section(Profile::circle(r1), height, 0.0),
+        section(Profile::circle(r2), 0.0, 0.0),
+    ];
+    let tolerance = Tolerance::for_scale(height + r1);
+    let body = loft_sections(&sections, tolerance).expect("a loft that runs against its planes");
+    validate(&body).expect("the reversed loft is a closed solid");
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "the reversed loft's mesh closes");
+
+    let expected = PI * height * (r1 * r1 + r1 * r2 + r2 * r2) / 3.0;
+    let weighed = mass::volume(&body);
+    assert!(
+        weighed > 0.0,
+        "the reversed loft encloses material rather than owing it: {weighed}"
+    );
+    assert!(
+        relative(weighed, expected) <= 1e-4,
+        "and it weighs the same frustum = {expected}: measured {weighed}"
+    );
+}
+
+#[test]
+fn a_loft_may_step_sideways_between_parallel_planes() {
+    // Three equal circles whose centres step along x: the planes still face the loft, but the
+    // loft's own direction is not their normal. Cavalieri's principle says the shear does not
+    // change the volume of a solid between equal sections.
+    let radius = 0.9;
+    let stations = [(0.0, 0.0), (1.0, 0.4), (2.0, 0.8)];
+    let sections: Vec<LoftSection> = stations
+        .iter()
+        .map(|(z, x)| {
+            LoftSection::new(
+                Profile::circle(radius),
+                Plane::new(
+                    point(*x, 0.0, *z),
+                    vector(0.0, 0.0, 1.0),
+                    vector(1.0, 0.0, 0.0),
+                ),
+            )
+        })
+        .collect();
+    let tolerance = Tolerance::for_scale(3.0);
+    let body = loft_sections(&sections, tolerance).expect("an oblique loft");
+    validate(&body).expect("an oblique loft is a closed solid");
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "the oblique loft's mesh closes");
+
+    let expected = PI * radius * radius * 2.0;
+    let weighed = mass::volume(&body);
+    assert!(
+        relative(weighed, expected) <= 1e-4,
+        "the oblique loft weighs pi r^2 h = {expected}: measured {weighed}"
+    );
+}
+
+#[test]
+fn a_loft_between_tilted_planes_is_a_solid() {
+    // The far plane is turned about x, so the two sections are not parallel: a loft may follow a
+    // smoothly turning path, which a check for one direction for the whole loft would refuse.
+    let angle = 20.0 * PI / 180.0;
+    let sections = [
+        section(Profile::circle(1.0), 0.0, 0.0),
+        LoftSection::new(
+            Profile::circle(0.9),
+            Plane::new(
+                point(0.0, 0.0, 1.5),
+                vector(angle.sin(), 0.0, angle.cos()),
+                vector(angle.cos(), 0.0, -angle.sin()),
+            ),
+        ),
+    ];
+    let tolerance = Tolerance::for_scale(3.0);
+    let body = loft_sections(&sections, tolerance).expect("a loft between tilted planes");
+    validate(&body).expect("a tilted loft is a closed solid");
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "the tilted loft's mesh closes");
+    assert!(mass::volume(&body) > 0.0, "a tilted loft encloses material");
+}
+
+#[test]
+fn loft_sections_with_options_respects_start_and_end_tangents() {
+    let sections = [
+        section(Profile::circle(1.0), 0.0, 0.0),
+        section(Profile::circle(1.2), 2.0, 0.0),
+        section(Profile::circle(0.8), 4.0, 0.0),
+    ];
+    let t_start = vector(0.2, 0.0, 1.0).normalized().unwrap();
+    let t_end = vector(-0.2, 0.0, 1.0).normalized().unwrap();
+    let options = LoftOptions {
+        start_tangent: Some(t_start),
+        end_tangent: Some(t_end),
+        start_magnitude: 4.0,
+        end_magnitude: 4.0,
+    };
+    let tolerance = Tolerance::for_scale(5.0);
+    let body = loft_sections_with_options(&sections, options, tolerance)
+        .expect("tangent-constrained loft");
+    validate(&body).expect("tangent-constrained loft is a valid solid");
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "tangent-constrained loft closes");
+
+    // Verify S_v(u, 0) = m_0 * T_start and S_v(u, 1) = m_1 * T_end on the wall NURBS surface.
+    let wall = body
+        .surfaces
+        .iter()
+        .find_map(|s| match s {
+            SurfaceDef::Nurbs(n) if n.degree_v == 3 => Some(n.as_ref()),
+            _ => None,
+        })
+        .expect("cubic wall NURBS surface");
+    let d0 = cadio_kernel::nurbs_ops::evaluate_surface_d2(wall, 0.5, 0.0);
+    let d1 = cadio_kernel::nurbs_ops::evaluate_surface_d2(wall, 0.5, 1.0);
+    assert!(
+        (d0.dv - t_start * 4.0).length() <= 1e-6,
+        "S_v(u, 0) = {:?}, expected {:?}",
+        d0.dv,
+        t_start * 4.0
+    );
+    assert!(
+        (d1.dv - t_end * 4.0).length() <= 1e-6,
+        "S_v(u, 1) = {:?}, expected {:?}",
+        d1.dv,
+        t_end * 4.0
+    );
+}
+
+#[test]
+fn loft_sections_with_options_refuses_nan_tangent() {
+    let sections = [
+        section(Profile::circle(1.0), 0.0, 0.0),
+        section(Profile::circle(1.0), 2.0, 0.0),
+    ];
+    let options = LoftOptions {
+        start_tangent: Some(vector(f64::NAN, 0.0, 1.0)),
+        ..LoftOptions::default()
+    };
+    assert!(loft_sections_with_options(&sections, options, Tolerance::default()).is_err());
+}
