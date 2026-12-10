@@ -15,6 +15,12 @@ A successful single-part STEP export SHALL associate the product definition with
 - **WHEN** a STEP assembly places two modules, each containing a plate and a rotated pair of pins
 - **THEN** an independent STEP reader transfers one root with six validly placed solids and all six centers of mass match their composed world positions
 
+#### Scenario: Separate part definitions share a display name
+
+- **WHEN** different sub-assemblies each define a part with the same display name
+- **THEN** their exported product definitions have distinct stable identifiers and read back with the same display name
+- **AND** repeated placements of one part share its definition identifier
+
 ### Requirement: Quantity and rigid placement across linked assemblies
 
 An occurrence in a linked assembly SHALL contribute its quantity once per level to the bill of materials. The reported placement SHALL transform local coordinates through each enclosing placement in order. Reopening or reloading a link SHALL preserve this relationship.

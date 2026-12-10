@@ -6961,17 +6961,14 @@ pub fn step_nested_assembly_with_pmi(
     );
 
     let root_name = assembly.name.replace('\'', "''");
-    let root_product = entities.add(
-        "PRODUCT",
-        format!("'{root_name}','{root_name}','',(#{prod_ctx})"),
-    );
-    let root_formation = entities.add(
-        "PRODUCT_DEFINITION_FORMATION",
-        format!("'','',#{root_product}"),
-    );
-    let root_pd = entities.add(
-        "PRODUCT_DEFINITION",
-        format!("'assembly','',#{root_formation},#{pd_ctx}"),
+    let root_id = "assembly";
+    let root_pd = product::definition(
+        &mut entities,
+        root_id,
+        &root_name,
+        "assembly",
+        prod_ctx,
+        pd_ctx,
     );
     let mut total_occurrences = 0usize;
     let mut tol = Tolerance::default();
@@ -6985,7 +6982,8 @@ pub fn step_nested_assembly_with_pmi(
         total_occurrences: &mut total_occurrences,
         tol: &mut tol,
     };
-    let (_, root_pds) = emit_assembly_children(&mut ctx, root_pd, &root_name, &assembly.children)?;
+    let (_, root_pds) =
+        emit_assembly_children(&mut ctx, root_pd, root_id, &root_name, &assembly.children)?;
 
     if total_occurrences == 0 {
         return Err(StepError::Unsupported(
@@ -7031,6 +7029,7 @@ struct AssemblyEmitCtx<'a> {
 fn emit_assembly_children(
     ctx: &mut AssemblyEmitCtx<'_>,
     parent_pd: u64,
+    parent_id: &str,
     name: &str,
     children: &[StepAssemblyChild],
 ) -> Result<(u64, u64), StepError> {
@@ -7052,6 +7051,9 @@ fn emit_assembly_children(
     let shape = product::bind(ctx.entities, parent_pd, parent_rep);
     let mut placements = frames[1..].iter().copied();
     for (child_idx, child) in children.iter().enumerate() {
+        // The definition path is stable across geometry and placement edits and does not use
+        // the display name or the Part 21 record number. All placements share this definition.
+        let child_id = format!("{parent_id}.{}", child_idx + 1);
         let (child_name, child_pd, child_rep) = match &child.node {
             StepAssemblyNode::Part {
                 name,
@@ -7106,16 +7108,13 @@ fn emit_assembly_children(
                 }
 
                 let pname = name.replace('\'', "''");
-                let product = ctx.entities.add(
-                    "PRODUCT",
-                    format!("'{pname}','{pname}','',(#{})", ctx.prod_ctx),
-                );
-                let formation = ctx
-                    .entities
-                    .add("PRODUCT_DEFINITION_FORMATION", format!("'','',#{product}"));
-                let part_pd = ctx.entities.add(
-                    "PRODUCT_DEFINITION",
-                    format!("'design','',#{formation},#{}", ctx.pd_ctx),
+                let part_pd = product::definition(
+                    ctx.entities,
+                    &child_id,
+                    &pname,
+                    "design",
+                    ctx.prod_ctx,
+                    ctx.pd_ctx,
                 );
                 let part_rep = ctx.entities.add(
                     "SHAPE_REPRESENTATION",
@@ -7142,18 +7141,16 @@ fn emit_assembly_children(
                     )));
                 }
                 let sname = name.replace('\'', "''");
-                let product = ctx.entities.add(
-                    "PRODUCT",
-                    format!("'{sname}','{sname}','',(#{})", ctx.prod_ctx),
+                let sub_pd = product::definition(
+                    ctx.entities,
+                    &child_id,
+                    &sname,
+                    "assembly",
+                    ctx.prod_ctx,
+                    ctx.pd_ctx,
                 );
-                let formation = ctx
-                    .entities
-                    .add("PRODUCT_DEFINITION_FORMATION", format!("'','',#{product}"));
-                let sub_pd = ctx.entities.add(
-                    "PRODUCT_DEFINITION",
-                    format!("'assembly','',#{formation},#{}", ctx.pd_ctx),
-                );
-                let (sub_rep, _) = emit_assembly_children(ctx, sub_pd, &sname, sub_children)?;
+                let (sub_rep, _) =
+                    emit_assembly_children(ctx, sub_pd, &child_id, &sname, sub_children)?;
                 (sname, sub_pd, sub_rep)
             }
         };

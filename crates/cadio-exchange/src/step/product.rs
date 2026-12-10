@@ -17,11 +17,13 @@ pub(super) fn part_shape(
         "PRODUCT_DEFINITION_CONTEXT",
         format!("'part definition',#{application},'design'"),
     );
-    let product = entities.add("PRODUCT", format!("'part','part','',(#{product_context})"));
-    let formation = entities.add("PRODUCT_DEFINITION_FORMATION", format!("'','',#{product}"));
-    let definition = entities.add(
-        "PRODUCT_DEFINITION",
-        format!("'design','',#{formation},#{definition_context}"),
+    let definition = definition(
+        entities,
+        "part",
+        "part",
+        "design",
+        product_context,
+        definition_context,
     );
 
     let context = representation_context(entities, length_unit);
@@ -30,6 +32,26 @@ pub(super) fn part_shape(
         format!("'part',{},#{context}", references(solids)),
     );
     bind(entities, definition, representation)
+}
+
+/// Emit the definition chain. The identifier is not the human-readable, STEP-escaped name.
+pub(super) fn definition(
+    entities: &mut Entities,
+    id: &str,
+    escaped_name: &str,
+    definition_id: &str,
+    product_context: u64,
+    definition_context: u64,
+) -> u64 {
+    let product = entities.add(
+        "PRODUCT",
+        format!("'{id}','{escaped_name}','',(#{product_context})"),
+    );
+    let formation = entities.add("PRODUCT_DEFINITION_FORMATION", format!("'','',#{product}"));
+    entities.add(
+        "PRODUCT_DEFINITION",
+        format!("'{definition_id}','',#{formation},#{definition_context}"),
+    )
 }
 
 pub(super) fn representation_context(entities: &mut Entities, length_unit: u64) -> u64 {

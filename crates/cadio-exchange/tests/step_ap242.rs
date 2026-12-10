@@ -191,6 +191,71 @@ fn three_level_nested_assembly_round_trips_with_composed_world_transforms() {
 }
 
 #[test]
+fn nested_products_with_the_same_display_name_keep_distinct_definition_ids() {
+    let module = |radius, x| StepAssemblyChild {
+        node: StepAssemblyNode::SubAssembly {
+            name: "module".to_owned(),
+            children: vec![StepAssemblyChild {
+                node: StepAssemblyNode::Part {
+                    name: "pin".to_owned(),
+                    body: Box::new(cyl_body(radius, 4.0)),
+                    color_rgb: None,
+                },
+                placements: vec![
+                    OccurrencePlacement::at_origin(),
+                    OccurrencePlacement {
+                        y: 10.0,
+                        ..OccurrencePlacement::at_origin()
+                    },
+                ],
+            }],
+        },
+        placements: vec![OccurrencePlacement {
+            x,
+            ..OccurrencePlacement::at_origin()
+        }],
+    };
+    let mut assembly = StepNestedAssembly {
+        name: "assembly".to_owned(),
+        unit: Unit::Millimetre,
+        children: vec![module(1.0, 0.0), module(2.0, 25.0)],
+    };
+    let path = scratch("nested_same_display_names.step");
+    let read = |assembly: &StepNestedAssembly| {
+        write_step_nested_assembly(&path, assembly).expect("write same-name nested products");
+        read_assembly(&path)
+            .expect("read own export with independent same-name definitions")
+            .instances
+    };
+
+    let instances = read(&assembly);
+    assert_eq!(instances.len(), 4);
+    assert!(instances.iter().all(|instance| instance.name == "pin"));
+    assert_eq!(instances[0].product_id, instances[1].product_id);
+    assert_eq!(instances[2].product_id, instances[3].product_id);
+    assert_ne!(instances[0].product_id, instances[2].product_id);
+    assert_eq!(instances[2].placement.x, 25.0);
+    assert!((mass::volume(&instances[0].body) - 4.0 * std::f64::consts::PI).abs() < 1e-6);
+    assert!((mass::volume(&instances[2].body) - 16.0 * std::f64::consts::PI).abs() < 1e-6);
+
+    // Changing emitted topology and record numbers must not renumber product identities.
+    let StepAssemblyNode::SubAssembly { children, .. } = &mut assembly.children[0].node else {
+        unreachable!()
+    };
+    let StepAssemblyNode::Part { body, .. } = &mut children[0].node else {
+        unreachable!()
+    };
+    *body = Box::new(box_body(2.0, 2.0, 4.0));
+    assert!(
+        read(&assembly)
+            .iter()
+            .map(|instance| &instance.product_id)
+            .eq(instances.iter().map(|instance| &instance.product_id))
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn cyclic_multi_node_assembly_is_refused() {
     let plate = box_body(10.0, 10.0, 5.0);
     let flat = StepAssemblyNode::Part {

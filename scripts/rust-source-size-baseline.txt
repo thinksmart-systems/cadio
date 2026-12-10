@@ -33,7 +33,7 @@ crates/cadio-design/tests/dsl_feature_matrix.rs 1705
 crates/cadio-exchange/examples/step_corpus_bench.rs 3110
 crates/cadio-exchange/src/dxf.rs 2472
 crates/cadio-exchange/src/pdf.rs 2017
-crates/cadio-exchange/src/step.rs 8460
+crates/cadio-exchange/src/step.rs 8457
 crates/cadio-exchange/src/svg.rs 2737
 crates/cadio-exchange/tests/step_interop_corpus.rs 2647
 crates/cadio-kernel/src/blend.rs 18556
