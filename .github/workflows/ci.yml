@@ -97,7 +97,10 @@ jobs:
             export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           fi
           mkdir -p "$HOME/.cache/cadiotmp"
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --test ui_ux --offline --locked -- --test-threads=1
+          # Split into two process invocations so Mesa lavapipe releases offscreen
+          # software-Vulkan memory pools between batches on 7 GB CI runners.
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --test ui_ux --offline --locked -- --test-threads=1 --skip wave
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --test ui_ux --offline --locked -- --test-threads=1 wave
 
   agent-and-demo:
     name: Agent, MCP & Worked Demo (just test-agent + just agent-demo)
@@ -177,9 +180,12 @@ jobs:
         env:
           CARGO_NET_OFFLINE: "false"
         run: cargo fetch --locked
-      - name: Run full workspace check (naming, layout, fmt, clippy, test, doc, spec)
+      - name: Run full workspace check (naming, layout, fmt, clippy, core+modeling+benchmarks tests, doc, spec)
         run: |
           if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
             export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           fi
-          xvfb-run -a just check
+          mkdir -p "$HOME/.cache/cadiotmp"
+          just deterministic-collections naming test-layout fmt-check clippy doc-check spec-check
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked -- --test-threads=1
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --lib --test modeling --test benchmarks --offline --locked -- --test-threads=1
