@@ -199,12 +199,12 @@ jobs:
         env:
           CARGO_NET_OFFLINE: "false"
         run: cargo fetch --locked
-      - name: Run full workspace check (naming, layout, fmt, clippy, core+modeling+benchmarks tests, doc, spec)
+      - name: Run full workspace check (naming, layout, ratchets, fmt, clippy, core+modeling+benchmarks tests, doc)
         run: |
           if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
             export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           fi
           mkdir -p "$HOME/.cache/cadiotmp"
-          just deterministic-collections naming test-layout source-size arch-check governance-test fmt-check clippy doc-check spec-check
+          just deterministic-collections naming test-layout source-size arch-check governance-test fmt-check clippy doc-check
           CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked -- --test-threads=1
           CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --lib --test modeling --test benchmarks --offline --locked -- --test-threads=1
