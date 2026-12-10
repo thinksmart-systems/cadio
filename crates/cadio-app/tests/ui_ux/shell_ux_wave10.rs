@@ -95,9 +95,13 @@ fn click_at(
 
 fn double_click_handle(cx: &mut gpui_kit::VisualTestContext, name: &str) {
     let h = find_handle(cx, name);
-    click_at(cx, centre(&h), gpui_kit::Modifiers::default());
-    let h2 = find_handle(cx, name);
-    click_at(cx, centre(&h2), gpui_kit::Modifiers::default());
+    let at = centre(&h);
+    let modifiers = gpui_kit::Modifiers::default();
+    cx.simulate_mouse_down(at, MouseButton::Left, modifiers);
+    cx.simulate_mouse_up(at, MouseButton::Left, modifiers);
+    cx.simulate_mouse_down(at, MouseButton::Left, modifiers);
+    cx.simulate_mouse_up(at, MouseButton::Left, modifiers);
+    cx.update(|window, cx| window.render_frame(cx));
 }
 
 fn right_click_at(cx: &mut gpui_kit::VisualTestContext, at: gpui_kit::Point<gpui_kit::Pixels>) {

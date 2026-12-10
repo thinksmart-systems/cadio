@@ -135,7 +135,13 @@ pub fn sweep_along(
             )?,
         });
     }
-    body.ok_or_else(|| refuse("the path carried no segment".to_owned()))
+    let result = body.ok_or_else(|| refuse("the path carried no segment".to_owned()))?;
+    debug_assert!(
+        crate::validate::validate(&result).is_ok(),
+        "sweep_along postcondition failed: {:?}",
+        crate::validate::validate(&result),
+    );
+    Ok(result)
 }
 
 /// Cut `body` with the plane through `at`, removing the side `far` points to.

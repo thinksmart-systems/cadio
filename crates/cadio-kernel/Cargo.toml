@@ -12,9 +12,11 @@ description = "Precise geometry, topology algorithms, and modeling for Cadio"
 cadio-model.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 serde_json.workspace = true

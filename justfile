@@ -157,3 +157,12 @@ unused-deps:
 hooks-install:
     git config core.hooksPath .githooks
     chmod +x .githooks/pre-commit
+
+# Typecheck and simulate the Quint formal specification (requires `quint`).
+formal-check:
+    @if command -v quint >/dev/null 2>&1; then \
+        quint typecheck formal/plan_coedit.qnt && \
+        quint run --invariant=invAll --max-samples=200 --max-steps=20 formal/plan_coedit.qnt; \
+    else \
+        echo "formal-check: quint is not installed; install with: npm install -g @informalsystems/quint"; \
+    fi
