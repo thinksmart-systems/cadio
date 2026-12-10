@@ -110,6 +110,10 @@ fn fixture_copy(tag: &str) -> std::path::PathBuf {
             &repo.join("crates/cadio-model").display().to_string(),
         );
     std::fs::write(dir.join("Cargo.toml"), manifest).expect("write Cargo.toml");
+    let workspace_lock = repo.join("Cargo.lock");
+    if workspace_lock.is_file() {
+        let _ = std::fs::copy(&workspace_lock, dir.join("Cargo.lock"));
+    }
     let bin = format!("design-wave2-{}", tag.replace('_', "-"));
     let project = std::fs::read_to_string(source.join("Cadio.toml"))
         .expect("Cadio.toml")
