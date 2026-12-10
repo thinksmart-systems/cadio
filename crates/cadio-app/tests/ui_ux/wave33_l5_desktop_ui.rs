@@ -630,6 +630,7 @@ fn layout_1280x720_and_3840x2160_dark_and_light_zero_overflow(cx: &mut TestAppCo
             call(cx, &view, "ui.task", json!({ "command": "doc.fillet" })).expect("open fillet");
             assert_no_horizontal_overflow(&snapshot(cx), w, &format!("{label} fillet task"));
             call(cx, &view, "ui.task_cancel", json!({})).expect("cancel task");
+            cx.update(|window, _| window.remove_window());
         }
     }
 }
