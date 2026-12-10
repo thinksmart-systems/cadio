@@ -7,6 +7,7 @@ ROOT="${CADIO_QUALITY_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 BASELINE="$ROOT/scripts/rust-dependency-baseline.txt"
 BASELINE_REL="scripts/rust-dependency-baseline.txt"
 failed=0
+mkdir -p "${TMPDIR:-/tmp}"
 base_baseline="$(mktemp)"
 trap 'rm -f "$base_baseline"' EXIT
 

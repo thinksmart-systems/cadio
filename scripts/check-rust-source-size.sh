@@ -7,6 +7,7 @@ ROOT="${CADIO_QUALITY_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 BASELINE="$ROOT/scripts/rust-source-size-baseline.txt"
 BASELINE_REL="scripts/rust-source-size-baseline.txt"
 MAX_LINES=1500
+mkdir -p "${TMPDIR:-/tmp}"
 inventory="$(mktemp)"
 base_baseline="$(mktemp)"
 trap 'rm -f "$inventory" "$base_baseline"' EXIT
