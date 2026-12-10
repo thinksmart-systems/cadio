@@ -4819,7 +4819,7 @@ impl Session {
         self.document
             .base_placements
             .insert(resolved_id, normalised.to_occurrence_placement());
-        self.document.features[index].placement = normalised;
+        links::apply_local_placement(&mut self.document.features[index], normalised);
         self.refresh_occurrences();
         self.invalidate_scene_cache();
         Ok(self.document.features[index].clone())

@@ -813,6 +813,62 @@ fn a_link_places_source_occurrences_in_its_frame_and_counts_each_factor_once() {
 }
 
 #[test]
+fn reloading_geometry_preserves_an_explicit_local_occurrence_placement() {
+    let tmp = TempDirGuard::new("link-override");
+    let registry = strict_registry();
+    let path = tmp.path("pins.cadio");
+    let write_source = |width| {
+        let mut source = Session::new();
+        let body = dispatch(
+            &registry,
+            &mut source,
+            "doc.create_body",
+            json!({"name": "Pin", "width": width, "height": 2.0, "below": 1.0, "above": 1.0}),
+        );
+        dispatch(
+            &registry,
+            &mut source,
+            "doc.occurrence",
+            json!({"definition": body["id"], "x": 5.0}),
+        );
+        save_before_linking(&registry, &mut source, &path);
+    };
+    write_source(4.0);
+    let root = tmp.path("root.cadio");
+    let mut session = Session::new();
+    save_before_linking(&registry, &mut session, &root);
+    let link = dispatch(
+        &registry,
+        &mut session,
+        "doc.link_component",
+        json!({"path": "pins.cadio", "definition": "tray", "place": true, "x": 100.0}),
+    );
+    let instance = &link["occurrences"][0];
+    let expected = [117., 3., 0., 0., 30., 0.];
+    dispatch(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({"id": instance, "x": 117.0, "y": 3.0, "tilt": 30.0}),
+    );
+    assert_placed_pin(&registry, &mut session, instance, 1, expected);
+
+    write_source(7.0);
+    let reload = dispatch(&registry, &mut session, "doc.reload_links", json!({}));
+    assert_eq!(reload["reloaded"].as_array().unwrap().len(), 1);
+    assert_placed_pin(&registry, &mut session, instance, 1, expected);
+    assert!(
+        (cadio_kernel::mass::volume(&body_of(&session, instance.as_str().unwrap())) - 28.0).abs()
+            < 1e-8
+    );
+
+    save_before_linking(&registry, &mut session, &root);
+    let mut reopened = Session::new();
+    dispatch(&registry, &mut reopened, "doc.open", json!({"path": root}));
+    assert_placed_pin(&registry, &mut reopened, instance, 1, expected);
+}
+
+#[test]
 fn stacked_links_compose_noncommuting_rotations_and_only_count_placed_parts() {
     let tmp = TempDirGuard::new("rotated-links");
     let registry = strict_registry();

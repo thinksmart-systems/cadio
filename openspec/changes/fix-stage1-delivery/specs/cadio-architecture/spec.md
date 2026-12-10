@@ -40,6 +40,12 @@ An occurrence in a linked assembly SHALL contribute its quantity once per level 
 - **WHEN** a leaf's quantity or placement changes on disk and the intermediate assembly file stays byte-for-byte unchanged
 - **THEN** reloading the root link and reopening the root document produce the same updated bill and world placement
 
+#### Scenario: A local placement override survives source geometry refresh
+
+- **WHEN** `doc.place` moves a linked occurrence and reloading its source changes the definition geometry
+- **THEN** the existing occurrence takes the refreshed geometry without losing the authored local placement
+- **AND** saving and reopening the assembly preserves that placement
+
 #### Scenario: A linked STEP product has instances at different angles
 
 - **WHEN** two occurrences reference the same STEP product and only one occurrence's tilt changes

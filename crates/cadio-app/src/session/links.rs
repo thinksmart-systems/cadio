@@ -756,6 +756,16 @@ fn replace_body(session: &mut Session, index: usize, body: Option<Arc<Body>>) {
     session.document.features[index].body = body;
 }
 
+/// Only an explicit move owns the local placement; a mate solve can also cache a base pose.
+pub(super) fn apply_local_placement(feature: &mut Feature, placement: Placement) {
+    feature.placement = placement;
+    if let Some(recipe) = &mut feature.recipe
+        && recipe.params.get("source_member").is_some()
+    {
+        recipe.params["placement_overridden"] = serde_json::Value::Bool(true);
+    }
+}
+
 /// The placement a file gives a part, carried onto the occurrence that shows it.
 fn place(
     session: &mut Session,
@@ -772,7 +782,7 @@ fn place(
             .document_feature(&part.definition)
             .expect("the linked definition was just installed");
         let (body, name) = (definition.body.clone(), definition.name.clone());
-        let recipe = Recipe::new(
+        let mut recipe = Recipe::new(
             cadio_model::commands::OCCURRENCE,
             serde_json::json!({
                 "definition": part.definition, "source_member": part.member, "x": at.x, "y": at.y, "z": at.z, "spin": at.spin,
@@ -780,10 +790,28 @@ fn place(
             }),
         );
         if let Some(feature) = session.document.features.iter_mut().find(|f| f.id == id) {
+            let overridden = feature.recipe.as_ref().is_some_and(|old| {
+                old.params
+                    .get("placement_overridden")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+            });
+            let base = session.document.base_placements.get_mut(&id);
+            if overridden {
+                recipe.params["placement_overridden"] = serde_json::Value::Bool(true);
+                if let Some(at) = base {
+                    feature.placement =
+                        Placement::from_degrees(at.x, at.y, at.z, at.spin, at.tilt, at.roll);
+                }
+            } else {
+                feature.placement = placement;
+                if let Some(base) = base {
+                    *base = placement.to_occurrence_placement();
+                }
+            }
             feature.body = body;
             feature.name = name;
             feature.recipe = Some(recipe);
-            feature.placement = placement;
         } else {
             push_feature(session, id.clone(), name, body, recipe, false);
             session
