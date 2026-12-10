@@ -12,6 +12,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_NET_OFFLINE: "true"
   CADIO_JOBS: "4"
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
 
 jobs:
   fast-gate:
@@ -22,6 +23,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       - uses: extractions/setup-just@v2
       - uses: actions/setup-node@v4
         with:
@@ -41,8 +43,26 @@ jobs:
         run: cargo fetch --locked
       - name: Format check
         run: just fmt-check
-      - name: Run fast gate (tokens, type, layering, layout, specs, --lib)
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@cargo-deny
+      - name: Dependency license, ban, and source check
+        run: just deny
+      - name: Run fast gate (tokens, type, layering, layout, ratchets, specs, --lib)
         run: just test-fast
+
+  macos-check:
+    name: macOS Workspace Check (cargo check --workspace)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Prefetch Cargo dependencies
+        env:
+          CARGO_NET_OFFLINE: "false"
+        run: cargo fetch --locked
+      - name: Check workspace on macOS
+        run: cargo check --workspace --locked
 
   gpu-display:
     name: GPU Display (gpu_display)
@@ -51,6 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - uses: extractions/setup-just@v2
       - name: Install headless Linux Vulkan (lavapipe) & Xvfb dependencies
         # GPUI / wgpu tests run headlessly on Linux via Xvfb + Mesa lavapipe software Vulkan.
@@ -108,6 +129,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - uses: extractions/setup-just@v2
       - name: Install headless Linux Vulkan (lavapipe) & Xvfb dependencies
         run: |
@@ -139,6 +161,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - uses: extractions/setup-just@v2
       - name: Install Linux build dependencies
         run: |
@@ -155,7 +178,7 @@ jobs:
         run: just test-dsl
 
   workspace-check:
-    name: Full Workspace Check (just check)
+    name: Workspace Clippy, Docs & Core/Modeling Suites
     needs: [fast-gate]
     runs-on: ubuntu-latest
     steps:
@@ -163,12 +186,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       - uses: extractions/setup-just@v2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Install OpenSpec CLI (if not preinstalled)
-        run: command -v openspec >/dev/null || npm install -g @fission-ai/openspec
       - name: Install headless Linux Vulkan (lavapipe) & Xvfb dependencies
         run: |
           sudo apt-get update
@@ -180,12 +199,12 @@ jobs:
         env:
           CARGO_NET_OFFLINE: "false"
         run: cargo fetch --locked
-      - name: Run full workspace check (layout, fmt, clippy, core+modeling+benchmarks tests, doc, spec)
+      - name: Run full workspace check (layout, ratchets, fmt, clippy, core+modeling+benchmarks tests, doc)
         run: |
           if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
             export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           fi
           mkdir -p "$HOME/.cache/cadiotmp"
-          just deterministic-collections test-layout fmt-check clippy doc-check spec-check
+          just deterministic-collections test-layout source-size arch-check governance-test fmt-check clippy doc-check
           CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked -- --test-threads=1
           CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --lib --test modeling --test benchmarks --offline --locked -- --test-threads=1

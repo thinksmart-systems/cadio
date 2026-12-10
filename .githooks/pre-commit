@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 1. Block direct commits to `main` unless explicitly overridden.
+branch="$(git symbolic-ref --quiet --short HEAD || true)"
+if [ "$branch" = "main" ] && [ "${ALLOW_MAIN_COMMIT:-0}" != "1" ]; then
+    echo "pre-commit: direct commits to 'main' are blocked (set ALLOW_MAIN_COMMIT=1 to override)." >&2
+    exit 1
+fi
+
+# 2. Fast formatting check on staged Rust files.
+staged_rs=()
+while IFS= read -r -d '' file; do
+    staged_rs+=("$file")
+done < <(git diff --cached --name-only -z --diff-filter=ACMR -- '*.rs')
+
+if [ "${#staged_rs[@]}" -gt 0 ]; then
+    rustfmt --edition 2024 --check "${staged_rs[@]}"
+fi
+
+# 3. Fast static architectural and hygiene checks.
+if command -v just >/dev/null 2>&1; then
+    just deterministic-collections naming ui-tokens ui-type ui-layering test-layout source-size arch-check
+else
+    echo "pre-commit: 'just' is not installed; install just to run static checks." >&2
+    exit 1
+fi

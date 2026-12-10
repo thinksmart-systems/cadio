@@ -1,13 +1,21 @@
-# cargo-deny configuration for Cadio (Apache-2.0 workspace).
-# Run `cargo deny check licenses bans sources` before cutting a release binary.
+# Cadio dependency license, source, and security policy (see docs/provenance.md).
+# Only Apache-2.0-compatible licenses are permitted; strong copyleft licenses
+# (GPL, AGPL, LGPL, etc.) are denied by omission from `licenses.allow`.
+# Run `just deny` (`cargo deny --offline check licenses bans sources`) before release.
 
 [graph]
 targets = [
     "x86_64-unknown-linux-gnu",
     "aarch64-apple-darwin",
 ]
+all-features = false
+no-default-features = false
+
+[advisories]
+ignore = []
 
 [licenses]
+version = 2
 confidence-threshold = 0.8
 allow = [
     "0BSD",
@@ -34,3 +42,4 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
