@@ -851,7 +851,6 @@ fn close_on_circles(
     b: &dyn Bounded,
     tolerance: f64,
 ) -> Vec<IntersectionCurve> {
-    let trace = std::env::var("CADIO_CIRCLE_TRACE").is_ok();
     let planes: Vec<Option<(Vector3, f64)>> = curves.iter().map(plane_of).collect();
     let mut used = vec![false; curves.len()];
     let mut out = Vec::new();
@@ -935,13 +934,13 @@ fn close_on_circles(
             .map(|pair| distance(&pair[0], &pair[1]))
             .sum::<f64>()
             / (points.len().saturating_sub(1)).max(1) as f64;
-        if trace {
-            eprintln!(
-                "group of {} arcs, {} points: largest angular gap {largest}, closing {closing}",
-                group.len(),
-                points.len()
-            );
-        }
+        tracing::trace!(
+            arcs = group.len(),
+            points = points.len(),
+            largest,
+            closing,
+            "close_on_circles",
+        );
         if largest > 0.6 || closing > typical * 40.0 {
             out.push(curves[index].clone());
             continue;

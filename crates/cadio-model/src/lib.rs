@@ -27,6 +27,9 @@ pub mod transform;
 
 pub mod index;
 
+#[cfg(kani)]
+mod kani_proofs;
+
 pub use curve::CurveDef;
 pub use diff::{DiffError, DocumentDiff, ParameterChange, diff};
 pub use document::{

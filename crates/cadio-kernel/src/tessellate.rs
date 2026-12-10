@@ -4978,13 +4978,19 @@ fn sphere_zone_rings(
         }
     }
     let high = &high;
-    if std::env::var("CADIO_ZONE_TRACE").is_ok() {
+    if tracing::enabled!(tracing::Level::TRACE) {
         for index in [0usize, 128, 256, 384] {
             let one = low[index % low.len()];
             let two = high[index % high.len()];
-            eprintln!(
-                "  pair {index}: ({:.2},{:.2},{:.2}) -> ({:.2},{:.2},{:.2})",
-                one.x, one.y, one.z, two.x, two.y, two.z
+            tracing::trace!(
+                index,
+                one_x = one.x,
+                one_y = one.y,
+                one_z = one.z,
+                two_x = two.x,
+                two_y = two.y,
+                two_z = two.z,
+                "zone_pair",
             );
         }
     }
@@ -5665,17 +5671,18 @@ fn cylinder_domain_strip(
         }
         rims.push(walked);
     }
-    if std::env::var("CADIO_STRIP_TRACE").is_ok() {
-        eprintln!(
-            "domain: {} loops, {} coedges, walked {:?}, uv lens {:?}",
-            face.loops.len(),
-            face.loops
-                .iter()
-                .map(|loop_| loop_.coedges.len())
-                .sum::<usize>(),
-            rims.iter().map(Vec::len).collect::<Vec<usize>>(),
-            rims.first()
-                .map(|rim| rim.iter().map(|(_, uv)| uv.0).take(3).collect::<Vec<f64>>())
+    if tracing::enabled!(tracing::Level::TRACE) {
+        let coedges: usize = face.loops.iter().map(|loop_| loop_.coedges.len()).sum();
+        let walked: Vec<usize> = rims.iter().map(Vec::len).collect();
+        let uv_head = rims
+            .first()
+            .map(|rim| rim.iter().map(|(_, uv)| uv.0).take(3).collect::<Vec<f64>>());
+        tracing::trace!(
+            loops = face.loops.len(),
+            coedges,
+            ?walked,
+            ?uv_head,
+            "strip_domain"
         );
     }
     // A face states its two rims as two loops, or as one loop whose `split` says where the second rim
@@ -5776,21 +5783,21 @@ fn cylinder_domain_strip(
             points[row][index] = place(*angle, height);
         }
     }
-    if std::env::var("CADIO_STRIP_TRACE").is_ok() {
+    if tracing::enabled!(tracing::Level::TRACE) {
         let h = |read: &[(f64, f64)]| {
             (
                 read.iter().map(|p| p.1).fold(f64::INFINITY, f64::min),
                 read.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max),
             )
         };
-        eprintln!(
-            "domain grid {} angles {:.2}..{:.2}, one h {:?}, two h {:?}, walked {}",
-            grid.len(),
-            grid[0],
-            grid[grid.len() - 1],
-            h(&one),
-            h(&two),
-            walked
+        tracing::trace!(
+            angles = grid.len(),
+            start = grid[0],
+            end = grid[grid.len() - 1],
+            one_h = ?h(&one),
+            two_h = ?h(&two),
+            walked,
+            "strip_domain_grid",
         );
     }
     let mut triangles = Vec::with_capacity(grid.len() * ROWS * 2);
@@ -5984,7 +5991,7 @@ fn cylinder_strip(
             ab.cross(ac).dot(outward(triangle.a))
         })
         .sum();
-    if std::env::var("CADIO_ASSEMBLE_TRACE").is_ok() {
+    if tracing::enabled!(tracing::Level::TRACE) {
         let area: f64 = triangles
             .iter()
             .map(|triangle| {
@@ -5993,30 +6000,17 @@ fn cylinder_strip(
                 0.5 * ab.cross(ac).length()
             })
             .sum();
-        eprintln!(
-            "  rims mid ({:.3},{:.3},{:.3}) / ({:.3},{:.3},{:.3}), quarter ({:.3},{:.3},{:.3}) / ({:.3},{:.3},{:.3})",
-            low[low.len() / 2].x,
-            low[low.len() / 2].y,
-            low[low.len() / 2].z,
-            high[high.len() / 2].x,
-            high[high.len() / 2].y,
-            high[high.len() / 2].z,
-            low[low.len() / 4].x,
-            low[low.len() / 4].y,
-            low[low.len() / 4].z,
-            high[high.len() / 4].x,
-            high[high.len() / 4].y,
-            high[high.len() / 4].z,
-        );
-        eprintln!(
-            "  strip area {area:.3} at radius {radius} about ({:.2},{:.2},{:.2}) axis ({:.2},{:.2},{:.2}), {} triangles",
-            origin.x,
-            origin.y,
-            origin.z,
-            axis.x,
-            axis.y,
-            axis.z,
-            triangles.len()
+        tracing::trace!(
+            low_mid = ?low[low.len() / 2],
+            high_mid = ?high[high.len() / 2],
+            low_quarter = ?low[low.len() / 4],
+            high_quarter = ?high[high.len() / 4],
+            area,
+            radius,
+            ?origin,
+            ?axis,
+            triangles = triangles.len(),
+            "assemble_strip",
         );
     }
     if (agreement > 0.0) != (sense == Sense::Forward) {

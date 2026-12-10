@@ -1,0 +1,63 @@
+name: Weekly Mutation Testing
+
+on:
+  schedule:
+    # Run every Monday at 04:00 UTC.
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      mutate_file:
+        description: "Optional single Rust source file path to mutate (defaults to validate.rs + orientation.rs)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CADIO_JOBS: "4"
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  mutation-test:
+    name: Cargo Mutants (validate.rs & orientation.rs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@cargo-mutants
+      - name: Prefetch Cargo dependencies
+        run: cargo fetch --locked
+      - name: Run cargo mutants
+        env:
+          MUTATE_FILE: ${{ inputs.mutate_file }}
+        run: |
+          if [ -n "$MUTATE_FILE" ]; then
+            cargo mutants \
+              -p cadio-kernel \
+              -p cadio-model \
+              --file "$MUTATE_FILE" \
+              --timeout 120 \
+              -- --locked
+          else
+            cargo mutants \
+              -p cadio-kernel \
+              -p cadio-model \
+              --file crates/cadio-kernel/src/validate.rs \
+              --file crates/cadio-model/src/orientation.rs \
+              --timeout 120 \
+              -- --locked
+          fi
+      - name: Upload mutants.out artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-out
+          path: mutants.out
+          retention-days: 14
+          if-no-files-found: warn
