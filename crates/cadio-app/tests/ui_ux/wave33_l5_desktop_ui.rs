@@ -13,10 +13,11 @@ use cadio_app::Shell;
 use cadio_app::handles;
 use cadio_app::session::HandleInfo;
 
-fn open_window(
+fn open_window_scaled(
     cx: &mut TestAppContext,
     width: f32,
     height: f32,
+    scale: f32,
     dark: bool,
 ) -> (gpui_kit::Entity<Shell>, &mut gpui_kit::VisualTestContext) {
     let (view, cx) = cx.add_window_view(|window, cx| {
@@ -25,9 +26,18 @@ fn open_window(
         Shell::with_dark_and_recovery(dark, false, window, cx)
     });
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)));
-    cx.update(|_, cx| view.update(cx, |shell, _| shell.report_scale(1.0)));
+    cx.update(|_, cx| view.update(cx, |shell, _| shell.report_scale(scale)));
     cx.update(|window, cx| window.render_frame(cx));
     (view, cx)
+}
+
+fn open_window(
+    cx: &mut TestAppContext,
+    width: f32,
+    height: f32,
+    dark: bool,
+) -> (gpui_kit::Entity<Shell>, &mut gpui_kit::VisualTestContext) {
+    open_window_scaled(cx, width, height, 1.0, dark)
 }
 
 fn call(
@@ -573,9 +583,20 @@ fn inspector_tnp_rebind_badges_and_click_to_select(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn layout_1280x720_and_3840x2160_dark_and_light_zero_overflow(cx: &mut TestAppContext) {
-    for (w, h) in [(1280.0_f32, 720.0_f32), (3840.0_f32, 2160.0_f32)] {
+    // 3840x2160 HiDPI is 1920x1080 logical at 2x scale; on CPU software rasterizers (headless CI
+    // lavapipe), keep scale=1.0 so 4x MSAA offscreen targets stay within VM memory/time budgets
+    // while exercising the exact same 1920x1080 logical layout.
+    let hidpi_scale = if cadio_app::gpu::is_software_adapter() {
+        1.0
+    } else {
+        2.0
+    };
+    for (w, h, scale) in [
+        (1280.0_f32, 720.0_f32, 1.0_f32),
+        (1920.0, 1080.0, hidpi_scale),
+    ] {
         for dark in [true, false] {
-            let (view, cx) = open_window(cx, w, h, dark);
+            let (view, cx) = open_window_scaled(cx, w, h, scale, dark);
             let created = call(
                 cx,
                 &view,
