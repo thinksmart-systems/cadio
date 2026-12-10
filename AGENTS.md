@@ -75,3 +75,19 @@ discovery rules and how these documents relate to OpenSpec.
 
 Use the 6 domain suites under `crates/cadio-app/tests/` and layered `just` recipes;
 see `docs/agents/testing.md` for change-to-test mapping and oracle rules.
+
+## Change Impact Gate
+
+Before finishing a change or opening a PR, run the mechanical gates that match what changed:
+
+- **Always**: `just fmt-check`, `just source-size`, `just arch-check`, `just deterministic-collections`, `just naming`, `just ui-tokens`, `just ui-type`, `just ui-layering`, `just test-layout`.
+- **Dependencies / Cargo.toml**: `just deny` (`cargo deny --offline check licenses bans sources`) and `just unused-deps`.
+- **Governance scripts**: `just governance-test`.
+- **Core / model / kernel / exchange / viewer / design**: `just test-fast` and `just clippy`.
+- **UI / GPU / agent / DSL**: `just test-ui`, `just test-agent`, `just test-dsl`, and `just agent-demo` as applicable.
+
+New or untouched Rust files must stay `<= 1,500` lines (`scripts/rust-source-size-baseline.txt`); baselined files may only shrink. Workspace crate dependencies must stay within `scripts/rust-dependency-baseline.txt` and `docs/architecture.md` (no windowing or GPU crate outside `cadio-app`).
+
+## Operated runtime
+
+Every PR description and verification summary must declare an explicit `Operated runtime:` line naming the host environment and verification surface actually exercised (for example: `Operated runtime: macOS arm64 (local Cargo + offline ratchets/unit tests) + GitHub Actions ubuntu-latest (Xvfb + Mesa lavapipe) / macos-latest`). Do not claim UI, GPU, or cross-platform verification that was not actually run.
