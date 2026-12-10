@@ -43,10 +43,10 @@ jobs:
         run: cargo fetch --locked
       - name: Format check
         run: just fmt-check
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@cargo-deny
       - name: Dependency license, ban, and source check
-        uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check licenses bans sources
+        run: just deny
       - name: Run fast gate (tokens, type, layering, naming, layout, ratchets, specs, --lib)
         run: just test-fast
 
