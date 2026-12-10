@@ -822,8 +822,10 @@ name = "cadio-kernel"
 version = "0.1.0"
 dependencies = [
  "cadio-model",
+ "proptest",
  "serde",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]

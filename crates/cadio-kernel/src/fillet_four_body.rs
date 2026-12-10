@@ -577,5 +577,10 @@ pub fn body(width: f64, depth: f64, height: f64, radius: f64) -> Option<Body> {
         tolerance: build.tolerance,
     };
     crate::pcurve::fill_pcurves(&mut body);
+    debug_assert!(
+        crate::validate::validate(&body).is_ok(),
+        "fillet_four_body postcondition failed: {:?}",
+        crate::validate::validate(&body),
+    );
     Some(body)
 }

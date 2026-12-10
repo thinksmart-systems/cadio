@@ -1,0 +1,30 @@
+[package]
+name = "cadio-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+cadio-design = { path = "../crates/cadio-design" }
+cadio-exchange = { path = "../crates/cadio-exchange" }
+
+[[bin]]
+name = "step_parser"
+path = "fuzz_targets/step_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dsl_eval"
+path = "fuzz_targets/dsl_eval.rs"
+test = false
+doc = false
+bench = false

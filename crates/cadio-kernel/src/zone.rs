@@ -531,13 +531,12 @@ pub fn weld(body: &mut Body) {
     let keep: std::collections::BTreeSet<EntityId> = canonical.values().copied().collect();
     let before = body.vertices.len();
     body.vertices.retain(|vertex| keep.contains(&vertex.id));
-    if std::env::var("CADIO_WELD_TRACE").is_ok() {
-        eprintln!(
-            "weld: vertices {before} -> {}, edges {}",
-            body.vertices.len(),
-            body.edges.len()
-        );
-    }
+    tracing::trace!(
+        before,
+        vertices = body.vertices.len(),
+        edges = body.edges.len(),
+        "weld",
+    );
 
     type Key = (i64, i64, i64);
     type Edge = (Key, Key);
