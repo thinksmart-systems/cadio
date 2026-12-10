@@ -14,8 +14,8 @@ const { renderPage, hydrationScript } = await import(
 
 const ZH_HEAD = {
   title: 'CADIO — 可计算的工程几何',
-  description: '确定性纯 Rust B-Rep 几何内核、实时双向 Rust DSL 与 264 条强类型 MCP 命令，100% 本地运行。',
-  ogDescription: '纯 Rust B-Rep 内核 · 实时 Rust DSL · 264 条强类型 MCP 命令。',
+  description: '用 Rust 写成的开源 CAD 内核：在代码里建模，在 Git 里评审，Agent 可以通过 MCP 调用同样的命令',
+  ogDescription: '开源的 Rust B-Rep CAD，带实时 Rust DSL 和 264 条强类型命令，完全本地运行',
 }
 
 function replaceRequired(source, pattern, replacement, label) {
