@@ -1,0 +1,14 @@
+# Cadio workspace crate-DAG ratchet baseline.
+# Format: <package>|<space-separated sorted direct cadio-* normal dependencies>
+# Enforces docs/architecture.md:
+# - cadio-model has zero workspace dependencies
+# - cadio-kernel depends only on cadio-model
+# - cadio-exchange and cadio-viewer are mutually independent
+# - cadio-design composes model, kernel, and exchange; no core crate depends on it
+# - cadio-app composes all five core crates and confines windowing/GPU dependencies
+cadio-app|cadio-design cadio-exchange cadio-kernel cadio-model cadio-viewer
+cadio-design|cadio-exchange cadio-kernel cadio-model
+cadio-exchange|cadio-kernel cadio-model
+cadio-kernel|cadio-model
+cadio-model|
+cadio-viewer|cadio-kernel cadio-model

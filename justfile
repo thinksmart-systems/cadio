@@ -6,13 +6,13 @@ export TMPDIR := env("TMPDIR", home_directory() / ".cache" / "cadiotmp")
 # Default to modest build concurrency and low scheduling priority so background gates
 # keep the desktop responsive; override with CADIO_JOBS=<n>.
 export CARGO_BUILD_JOBS := env("CADIO_JOBS", "2")
-cargo := "nice -n 10 ionice -c 3 cargo"
+cargo := if os() == "linux" { "nice -n 10 ionice -c 3 cargo" } else { "nice -n 10 cargo" }
 
 default:
     @just --list
 
 # Check repository structure and code without network access.
-check: deterministic-collections naming test-layout fmt-check clippy test doc-check spec-check
+check: deterministic-collections naming test-layout source-size arch-check governance-test fmt-check clippy deny test doc-check spec-check
 
 fmt:
     {{cargo}} fmt --all
@@ -25,7 +25,13 @@ clippy:
 
 test:
     @mkdir -p "$TMPDIR"
-    CADIO_DATA_HOME=$(mktemp -d) {{cargo}} test --workspace --offline --locked -- --test-threads=1
+    if command -v cargo-nextest >/dev/null 2>&1; then \
+        {{cargo}} nextest run -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked; \
+        {{cargo}} test --doc -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked; \
+    else \
+        {{cargo}} test -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked; \
+    fi
+    CADIO_DATA_HOME=$(mktemp -d) {{cargo}} test -p cadio-app --offline --locked -- --test-threads=1
 
 doc-check:
     RUSTDOCFLAGS="-D warnings" {{cargo}} doc --workspace --no-deps --offline --locked
@@ -65,8 +71,13 @@ ui-check: ui-tokens ui-type ui-layering
     CADIO_DATA_HOME=$(mktemp -d) {{cargo}} test -p cadio-app --offline --locked -- --test-threads=1
 
 # Fast gate: static checks plus workspace library unit tests.
-test-fast: deterministic-collections ui-tokens ui-type ui-layering naming test-layout spec-check
-    {{cargo}} test --workspace --lib --offline --locked -- --test-threads=1
+test-fast: deterministic-collections ui-tokens ui-type ui-layering naming test-layout source-size arch-check governance-test spec-check
+    if command -v cargo-nextest >/dev/null 2>&1; then \
+        {{cargo}} nextest run -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --lib --offline --locked; \
+    else \
+        {{cargo}} test -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --lib --offline --locked; \
+    fi
+    {{cargo}} test -p cadio-app --lib --offline --locked -- --test-threads=1
 
 # Keep cadio-app integration tests consolidated in the 6 domain suites (no stray top-level *.rs).
 test-layout:
@@ -126,3 +137,28 @@ ui-layering:
     @! grep -rln '\bwgpu' crates --include='*.rs' --include='Cargo.toml' \
         | grep -vE '^crates/cadio-app/' \
         || (echo "ui-layering: wgpu is named outside cadio-app" && exit 1)
+
+# Enforce Rust source-size ratchet (1,500-line cap for new/untouched files; baselined files may only shrink).
+source-size:
+    @bash scripts/check-rust-source-size.sh
+
+# Enforce workspace crate-DAG ratchet and docs/architecture.md boundaries.
+arch-check:
+    @bash scripts/check-rust-architecture.sh
+
+# Self-test governance ratchet scripts (clean pass + synthetic violation failures).
+governance-test:
+    @bash scripts/test-governance-scripts.sh
+
+# Audit dependency licenses, bans, and sources offline via cargo-deny.
+deny:
+    cargo deny --offline check licenses bans sources
+
+# Detect unused dependencies across the workspace via cargo-machete.
+unused-deps:
+    cargo machete
+
+# Install repository git hooks from .githooks/.
+hooks-install:
+    git config core.hooksPath .githooks
+    chmod +x .githooks/pre-commit
