@@ -9978,9 +9978,9 @@ pub fn builtin() -> Vec<Command> {
                     .map_err(CommandError::Refused)?;
                 // The instances are what the file placed; the definition is the part they refer to,
                 // counted once by the bill rather than per instance.
-                let placed = made.iter().skip(1);
+                let placed = made.iter().filter(|f| f.occurrence().is_some());
                 Ok(AssemblyInfo {
-                    instances: made.len().saturating_sub(1),
+                    instances: placed.clone().count(),
                     created: made.iter().map(|feature| feature.id.clone()).collect(),
                     volume: placed.filter_map(|feature| feature.volume()).sum(),
                     revision: ctx.session.revision(),

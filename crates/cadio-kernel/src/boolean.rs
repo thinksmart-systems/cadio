@@ -520,7 +520,7 @@ fn cut_planar_plate(target: &Body, tool: &Body, tolerance: Tolerance) -> Result<
             "the tool must be a cylinder: one cylindrical wall and two planar ends",
         ));
     };
-    let mut body = build_through(bounds, bottom, top, cylinder.axis, cylinder.lateral);
+    let mut body = build_through(bounds, bottom, top, cylinder.lateral);
     crate::pcurve::fill_pcurves(&mut body);
     crate::validate::validate(&body).map_err(|error| KernelError::InvalidTopology {
         check: error.check(),
@@ -1950,7 +1950,6 @@ fn build_through(
     (x0, x1, y0, y1, z0, z1): (f64, f64, f64, f64, f64, f64),
     bottom: &CapSection,
     top: &CapSection,
-    _axis: Vector3,
     wall: SurfaceDef,
 ) -> Body {
     let mut builder = Builder::new();
@@ -2149,96 +2148,24 @@ fn box_sides(builder: &mut Builder, body: &mut Body, frame: &BoxFrame) -> Vec<Fa
 
 /// The box with a through hole: four walls, two caps each with an inner loop, and
 /// the hole's own wall.
-fn build((x0, x1, y0, y1, z0, z1): (f64, f64, f64, f64, f64, f64), hole: Hole) -> Body {
-    let mut builder = Builder::new();
-    let mut body = Body {
-        kind: cadio_model::BodyKind::Solid,
-        id: EntityId::new(0),
-        // A boolean rebuilds faces and loops rather than sweeping a profile, so it has no
-        // sweep to record; that is what makes a fillet refuse it by name.
-        sweep: None,
-        shells: Vec::new(),
-        edges: Vec::new(),
-        vertices: Vec::new(),
-        surfaces: Vec::new(),
-        curves: Vec::new(),
-        tolerance: Tolerance::for_scale(2.0 * ((x1 - x0).max(y1 - y0).max(z1 - z0)).max(1.0)),
+fn build(bounds: (f64, f64, f64, f64, f64, f64), hole: Hole) -> Body {
+    let (_, _, _, _, z0, z1) = bounds;
+    let axis = Vector3::new(0.0, 0.0, 1.0);
+    // Both rim curves follow the cylinder axis. Their coedges give the two caps
+    // opposite winding, just as they do for the general through cut.
+    let section = |z| {
+        let centre = Point3::new(hole.centre_x, hole.centre_y, z);
+        let start = Point3::new(hole.centre_x + hole.radius, hole.centre_y, z);
+        let angle = CurveDef::angle_of(centre, axis, start);
+        CapSection {
+            centre,
+            start,
+            rim: CurveDef::arc(centre, axis, hole.radius, angle, std::f64::consts::TAU),
+        }
     };
-    body.id = builder.id();
-    let frame = box_frame(&mut builder, &mut body, (x0, x1, y0, y1, z0, z1));
-
-    // The hole's seam gives each circle a vertex, and gives the wall a boundary.
-    let seam_bottom = Point3::new(hole.centre_x + hole.radius, hole.centre_y, z0);
-    let seam_top = Point3::new(hole.centre_x + hole.radius, hole.centre_y, z1);
-    let v_bottom = vertex(&mut builder, &mut body, seam_bottom);
-    let v_top = vertex(&mut builder, &mut body, seam_top);
-    let circle_bottom = circle(
-        &mut builder,
-        &mut body,
-        Point3::new(hole.centre_x, hole.centre_y, z0),
-        Vector3::new(0.0, 0.0, -1.0),
-        hole.radius,
-        v_bottom,
-    );
-    let circle_top = circle(
-        &mut builder,
-        &mut body,
-        Point3::new(hole.centre_x, hole.centre_y, z1),
-        Vector3::new(0.0, 0.0, 1.0),
-        hole.radius,
-        v_top,
-    );
-    let seam = line(&mut builder, &mut body, seam_bottom, seam_top);
-
-    // Bottom cap: outer rectangle reversed, inner circle the other way.
-    let bottom_face = face_with_loops(
-        &mut builder,
-        &mut body,
-        SurfaceDef::plane(Point3::new(0.0, 0.0, z0), Vector3::new(0.0, 0.0, -1.0)),
-        Sense::Forward,
-        vec![
-            frame
-                .bottom
-                .iter()
-                .rev()
-                .map(|id| (*id, Sense::Reversed))
-                .collect(),
-            vec![(circle_bottom, Sense::Forward)],
-        ],
-    );
-    let top_face = face_with_loops(
-        &mut builder,
-        &mut body,
-        SurfaceDef::plane(Point3::new(0.0, 0.0, z1), Vector3::new(0.0, 0.0, 1.0)),
-        Sense::Forward,
-        vec![
-            frame.top.iter().map(|id| (*id, Sense::Forward)).collect(),
-            vec![(circle_top, Sense::Reversed)],
-        ],
-    );
-    let wall = face_with_loops(
-        &mut builder,
-        &mut body,
-        SurfaceDef::cylinder(
-            Point3::new(hole.centre_x, hole.centre_y, z0),
-            Vector3::new(0.0, 0.0, 1.0),
-            hole.radius,
-        ),
-        // The material is outside the hole, so the wall's outward normal points at
-        // the axis: the face runs against its surface.
-        Sense::Reversed,
-        vec![vec![
-            (seam, Sense::Forward),
-            (circle_top, Sense::Forward),
-            (seam, Sense::Reversed),
-            (circle_bottom, Sense::Reversed),
-        ]],
-    );
-
-    let mut faces = vec![bottom_face, top_face, wall];
-    faces.extend(box_sides(&mut builder, &mut body, &frame));
-    body.shells.push(Shell { faces });
-    body
+    let bottom = section(z0);
+    let wall = SurfaceDef::cylinder(bottom.centre, axis, hole.radius);
+    build_through(bounds, &bottom, &section(z1), wall)
 }
 
 /// The box with a rod through it: the same walls and punctured caps, the tool's

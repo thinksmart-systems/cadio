@@ -24,6 +24,37 @@ fn with_entity(tag: &str, entity: &str) -> PathBuf {
 }
 
 #[test]
+fn a_tipped_occurrence_keeps_the_same_definition_body() {
+    let text = std::fs::read_to_string(fixture("assembly-two-plates.step")).unwrap();
+    let tipped = text.replace(
+        "#311=AXIS2_PLACEMENT_3D('',#302,#304,#306);",
+        "#311=AXIS2_PLACEMENT_3D('',#302,#350,#305);\n#350=DIRECTION('',(0.0,1.0,0.0));",
+    );
+    let path = std::env::temp_dir().join(format!("cadio-tipped-{}.step", std::process::id()));
+    std::fs::write(&path, tipped).unwrap();
+    let assembly = read_assembly(&path).expect("tipped assembly");
+    std::fs::remove_file(path).unwrap();
+    let [a, b] = &assembly.instances[..] else {
+        panic!("expected two instances")
+    };
+    assert!(
+        a.body == b.body,
+        "placement must not change the product's definition body"
+    );
+    assert_eq!(a.product_id, b.product_id);
+    assert_eq!(a.usage_path[0], b.usage_path[0]);
+    assert_eq!(a.usage_path[1..], ["1"]);
+    assert_eq!(b.usage_path[1..], ["2"]);
+    let transform = cadio_exchange::placement_to_transform(b.placement);
+    assert!(
+        transform
+            .iter()
+            .zip([1., 0., 0., 0., 0., -1., 0., 1., 0., 0., 40., 0.])
+            .all(|(actual, expected)| (actual - expected).abs() < 1e-10)
+    );
+}
+
+#[test]
 fn an_assembly_reads_its_instances_and_their_placements() {
     let assembly = read_assembly(&fixture("assembly-two-plates.step")).expect("an assembly");
     assert_eq!(assembly.instances.len(), 2, "two instances");
@@ -43,13 +74,22 @@ fn an_assembly_reads_its_instances_and_their_placements() {
             "the plate is 20 x 10 x 10, and the instance weighs {volume}"
         );
     }
-    assert_eq!(first.at, [30.0, 0.0, 0.0]);
-    assert!(first.spin.abs() < 1e-9, "the first instance is not turned");
-    assert_eq!(second.at, [0.0, 40.0, 0.0]);
+    assert_eq!(
+        [first.placement.x, first.placement.y, first.placement.z],
+        [30.0, 0.0, 0.0]
+    );
     assert!(
-        (second.spin - 30.0).abs() < 1e-6,
+        first.placement.spin.abs() < 1e-9,
+        "the first instance is not turned"
+    );
+    assert_eq!(
+        [second.placement.x, second.placement.y, second.placement.z],
+        [0.0, 40.0, 0.0]
+    );
+    assert!(
+        (second.placement.spin - 30.0).abs() < 1e-6,
         "the second instance is turned 30 degrees, and the file says {}",
-        second.spin
+        second.placement.spin
     );
 
     // The boundary entities are in reverse order in the fixture, so a reader that depended on our
@@ -87,21 +127,60 @@ fn a_product_that_places_itself_is_refused_as_cyclic() {
 
 #[test]
 fn a_file_that_states_no_instance_is_not_an_assembly() {
-    // What our own writer produces: geometry, no product chain.
-    let path = std::env::temp_dir().join(format!("cadio-plain-{}.step", std::process::id()));
-    let text = std::fs::read_to_string(fixture("assembly-two-plates.step")).expect("the fixture");
-    let lines: Vec<&str> = text
-        .lines()
-        .filter(|line| !line.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE"))
-        .collect();
-    std::fs::write(&path, lines.join("\n")).expect("a copy");
-    match read_assembly(&path) {
-        Err(StepError::Unsupported(what)) => {
-            assert!(what.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE"), "{what}");
-        }
-        other => panic!("a plain body is not an assembly: {other:?}"),
+    assert!(matches!(
+        read_assembly(&fixture("trimmed-bspline-cap.step")),
+        Err(StepError::NoAssembly)
+    ));
+}
+
+#[test]
+fn missing_usage_or_geometry_binding_is_not_a_single_part() {
+    for (tag, missing) in [("usage-removed", "#331="), ("binding-removed", "#348=")] {
+        let text = std::fs::read_to_string(fixture("assembly-two-plates.step")).unwrap();
+        let path = std::env::temp_dir().join(format!("cadio-{tag}-{}.step", std::process::id()));
+        let remaining: Vec<_> = text
+            .lines()
+            .filter(|line| !line.starts_with(missing))
+            .collect();
+        std::fs::write(&path, remaining.join("\n")).unwrap();
+        assert!(matches!(
+            read_assembly(&path),
+            Err(StepError::Unsupported(_))
+        ));
+        std::fs::remove_file(path).unwrap();
     }
-    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn product_identity_comes_from_identifiers_and_survives_record_renumbering() {
+    let text = std::fs::read_to_string(fixture("assembly-two-plates.step")).unwrap();
+    let first = read_assembly(&fixture("assembly-two-plates.step"))
+        .unwrap()
+        .instances
+        .remove(0);
+    let path = std::env::temp_dir().join(format!("cadio-identity-{}.step", std::process::id()));
+    // Change the part's display name and renumber the PD and both usages, reversing their order.
+    std::fs::write(
+        &path,
+        text.replace("'plate','plate'", "'plate','new label'")
+            .replace("#323", "#1323")
+            .replace("#330", "#2330")
+            .replace("#331", "#1331"),
+    )
+    .unwrap();
+    let renamed = read_assembly(&path).unwrap().instances.remove(0);
+    assert_eq!(renamed.name, "new label");
+    assert_eq!(renamed.product_id, first.product_id);
+    assert_eq!(renamed.usage_path, first.usage_path);
+    // Another source product has the same display name and shares the same geometry representation.
+    let split = text.replace("'plate two','',#327,#323","'plate two','',#327,#403")
+        .replace("ENDSEC;\nEND-ISO", "#401=PRODUCT('other part','plate','',(#321));\n#402=PRODUCT_DEFINITION_FORMATION('','',#401);\n#403=PRODUCT_DEFINITION('design','',#402,#324);\n#404=PRODUCT_DEFINITION_SHAPE('','',#403);\n#405=SHAPE_DEFINITION_REPRESENTATION(#404,#347);\nENDSEC;\nEND-ISO");
+    std::fs::write(&path, split).unwrap();
+    let pair = read_assembly(&path).unwrap().instances;
+    assert!(pair[0].body == pair[1].body);
+    assert_eq!(pair[0].name, pair[1].name);
+    assert_ne!(pair[0].product_id, pair[1].product_id);
+    std::fs::remove_file(path).unwrap();
 }
 
 /// A solid with one face carried by a trimmed B-spline surface reads, and weighs what the same box

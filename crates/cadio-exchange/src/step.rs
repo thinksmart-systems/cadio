@@ -40,6 +40,9 @@
 //! records the bound the body claims and the reader restores it, falling back to a bound
 //! derived from the extent only when a file states none.
 
+mod assembly_reader;
+mod product;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -64,6 +67,8 @@ pub enum StepError {
     Malformed { line: usize, what: String },
     /// An entity name this subset does not know, named so a refusal says which.
     Unknown { entity: String },
+    /// A parsed file has no assembly usage. Other errors indicate a failed import.
+    NoAssembly,
     /// A body or a file outside the subset, with the reason and the name it refuses.
     Unsupported(String),
 }
@@ -78,6 +83,9 @@ impl std::fmt::Display for StepError {
                     formatter,
                     "the entity `{entity}` is not one this subset reads"
                 )
+            }
+            StepError::NoAssembly => {
+                formatter.write_str("the file states no NEXT_ASSEMBLY_USAGE_OCCURRENCE")
             }
             StepError::Unsupported(what) => formatter.write_str(what),
         }
@@ -461,10 +469,7 @@ pub fn step_text_with_pmi(
     }
 
     let application = entities.add("APPLICATION_CONTEXT", "'automotive design'".to_owned());
-    let mech_ctx = entities.add(
-        "MECHANICAL_CONTEXT",
-        format!("'',#{application},'mechanical'"),
-    );
+    let prod_ctx = entities.add("PRODUCT_CONTEXT", format!("'',#{application},'mechanical'"));
     let unit_ref = emit_unit_entities(&mut entities, file_unit);
 
     // Vertices first, in the body's order: the file states them once and the reader takes
@@ -508,6 +513,7 @@ pub fn step_text_with_pmi(
         scale,
     )?;
 
+    let mut solids = Vec::with_capacity(body.shells.len());
     for shell in &body.shells {
         if shell.faces.is_empty() {
             return Err(StepError::Unsupported(format!(
@@ -581,24 +587,12 @@ pub fn step_text_with_pmi(
             ));
         }
         let shell_ref = entities.add("CLOSED_SHELL", format!("'',{}", references(&face_refs)));
-        entities.add("MANIFOLD_SOLID_BREP", format!("'',#{shell_ref}"));
+        solids.push(entities.add("MANIFOLD_SOLID_BREP", format!("'',#{shell_ref}")));
     }
 
+    let shape = product::part_shape(&mut entities, application, prod_ctx, unit_ref, &solids);
     if !pmi.is_empty() {
-        let prod_ctx = entities.add("PRODUCT_CONTEXT", format!("'',#{application},'mechanical'"));
-        let pd_ctx = entities.add(
-            "PRODUCT_DEFINITION_CONTEXT",
-            format!("'part definition',#{application},'design'"),
-        );
-        let product = entities.add("PRODUCT", format!("'part','part','',(#{prod_ctx})"));
-        let formation = entities.add("PRODUCT_DEFINITION_FORMATION", format!("'','',#{product}"));
-        let pd = entities.add(
-            "PRODUCT_DEFINITION",
-            format!("'design','',#{formation},#{pd_ctx}"),
-        );
-        let pds = entities.add("PRODUCT_DEFINITION_SHAPE", format!("'','',#{pd}"));
-        let _ = mech_ctx;
-        emit_pmi_entities(&mut entities, pds, unit_ref, scale, pmi)?;
+        emit_pmi_entities(&mut entities, shape, unit_ref, scale, pmi)?;
     }
 
     let mut text = String::with_capacity(entities.lines.len() * 96);
@@ -6718,11 +6712,13 @@ mod tests {
 pub struct Instance {
     /// The product's name, as the file spells it.
     pub name: String,
-    /// Where it sits, in millimetres: a translation and a turn about z in degrees, which is what a
-    /// document occurrence states.
-    pub at: [f64; 3],
-    pub spin: f64,
-    /// The part. One assembly names one solid, and every instance is that part placed.
+    /// Source product, formation and definition identifiers, independent of Part 21 record numbers.
+    pub product_id: String,
+    /// Root product identity followed by the source usage identifiers down to this leaf.
+    pub usage_path: Vec<String>,
+    /// Full rigid transform from the definition to the assembly in the requested length unit.
+    pub placement: OccurrencePlacement,
+    /// The definition geometry in its own coordinate system.
     pub body: Body,
 }
 
@@ -6947,11 +6943,8 @@ pub fn step_nested_assembly_with_pmi(
     let mut entities = Entities::new();
 
     let application = entities.add("APPLICATION_CONTEXT", "'automotive design'".to_owned());
-    let mech_ctx = entities.add(
-        "MECHANICAL_CONTEXT",
-        format!("'',#{application},'mechanical'"),
-    );
     let unit_ref = emit_unit_entities(&mut entities, file_unit);
+    let rep_context = product::representation_context(&mut entities, unit_ref);
     let prod_ctx = entities.add("PRODUCT_CONTEXT", format!("'',#{application},'mechanical'"));
     let pd_ctx = entities.add(
         "PRODUCT_DEFINITION_CONTEXT",
@@ -6980,17 +6973,11 @@ pub fn step_nested_assembly_with_pmi(
         "PRODUCT_DEFINITION",
         format!("'assembly','',#{root_formation},#{pd_ctx}"),
     );
-    let root_pds = entities.add("PRODUCT_DEFINITION_SHAPE", format!("'','',#{root_pd}"));
-    let root_rep = entities.add(
-        "SHAPE_REPRESENTATION",
-        format!("'{root_name}',(#{origin_frame}),#{mech_ctx}"),
-    );
-
     let mut total_occurrences = 0usize;
     let mut tol = Tolerance::default();
     let mut ctx = AssemblyEmitCtx {
         entities: &mut entities,
-        mech_ctx,
+        rep_context,
         prod_ctx,
         pd_ctx,
         origin_frame,
@@ -6998,7 +6985,7 @@ pub fn step_nested_assembly_with_pmi(
         total_occurrences: &mut total_occurrences,
         tol: &mut tol,
     };
-    emit_assembly_children(&mut ctx, root_pd, root_rep, &assembly.children)?;
+    let (_, root_pds) = emit_assembly_children(&mut ctx, root_pd, &root_name, &assembly.children)?;
 
     if total_occurrences == 0 {
         return Err(StepError::Unsupported(
@@ -7032,7 +7019,7 @@ pub fn step_nested_assembly_with_pmi(
 
 struct AssemblyEmitCtx<'a> {
     entities: &'a mut Entities,
-    mech_ctx: u64,
+    rep_context: u64,
     prod_ctx: u64,
     pd_ctx: u64,
     origin_frame: u64,
@@ -7044,9 +7031,26 @@ struct AssemblyEmitCtx<'a> {
 fn emit_assembly_children(
     ctx: &mut AssemblyEmitCtx<'_>,
     parent_pd: u64,
-    parent_rep: u64,
+    name: &str,
     children: &[StepAssemblyChild],
-) -> Result<(), StepError> {
+) -> Result<(u64, u64), StepError> {
+    let mut frames = vec![ctx.origin_frame];
+    for child in children {
+        for placement in &child.placements {
+            if !placement.is_finite() {
+                return Err(StepError::Unsupported(format!(
+                    "assembly `{name}` has a non-finite placement"
+                )));
+            }
+            frames.push(emit_placement_frame(ctx.entities, *placement, ctx.scale)?);
+        }
+    }
+    let parent_rep = ctx.entities.add(
+        "SHAPE_REPRESENTATION",
+        format!("'{name}',{},#{}", references(&frames), ctx.rep_context),
+    );
+    let shape = product::bind(ctx.entities, parent_pd, parent_rep);
+    let mut placements = frames[1..].iter().copied();
     for (child_idx, child) in children.iter().enumerate() {
         let (child_name, child_pd, child_rep) = match &child.node {
             StepAssemblyNode::Part {
@@ -7113,20 +7117,14 @@ fn emit_assembly_children(
                     "PRODUCT_DEFINITION",
                     format!("'design','',#{formation},#{}", ctx.pd_ctx),
                 );
-                let part_pds = ctx
-                    .entities
-                    .add("PRODUCT_DEFINITION_SHAPE", format!("'','',#{part_pd}"));
                 let part_rep = ctx.entities.add(
                     "SHAPE_REPRESENTATION",
                     format!(
                         "'{pname}',(#{solid_ref},#{}),#{}",
-                        ctx.origin_frame, ctx.mech_ctx
+                        ctx.origin_frame, ctx.rep_context
                     ),
                 );
-                ctx.entities.add(
-                    "SHAPE_DEFINITION_REPRESENTATION",
-                    format!("#{part_pds},#{part_rep}"),
-                );
+                product::bind(ctx.entities, part_pd, part_rep);
                 (pname, part_pd, part_rep)
             }
             StepAssemblyNode::SubAssembly {
@@ -7155,21 +7153,12 @@ fn emit_assembly_children(
                     "PRODUCT_DEFINITION",
                     format!("'assembly','',#{formation},#{}", ctx.pd_ctx),
                 );
-                let sub_rep = ctx.entities.add(
-                    "SHAPE_REPRESENTATION",
-                    format!("'{sname}',(#{}),#{}", ctx.origin_frame, ctx.mech_ctx),
-                );
-                emit_assembly_children(ctx, sub_pd, sub_rep, sub_children)?;
+                let (sub_rep, _) = emit_assembly_children(ctx, sub_pd, &sname, sub_children)?;
                 (sname, sub_pd, sub_rep)
             }
         };
 
-        for (occ_idx, placement) in child.placements.iter().enumerate() {
-            if !placement.is_finite() {
-                return Err(StepError::Unsupported(format!(
-                    "node `{child_name}` occurrence {occ_idx} has non-finite placement"
-                )));
-            }
+        for (occ_idx, occ_frame) in placements.by_ref().take(child.placements.len()).enumerate() {
             *ctx.total_occurrences += 1;
             let occ_id = *ctx.total_occurrences;
             let nauo = ctx.entities.add(
@@ -7179,22 +7168,20 @@ fn emit_assembly_children(
             let occ_pds = ctx
                 .entities
                 .add("PRODUCT_DEFINITION_SHAPE", format!("'','',#{nauo}"));
-            let occ_frame = emit_placement_frame(ctx.entities, *placement, ctx.scale)?;
             let idt = ctx.entities.add(
                 "ITEM_DEFINED_TRANSFORMATION",
                 format!("'','',#{occ_frame},#{}", ctx.origin_frame),
             );
-            let rrwt = ctx.entities.add(
-                "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION",
-                format!("'{occ_id}','',#{parent_rep},#{child_rep},#{idt}"),
-            );
+            let rrwt = ctx.entities.add_complex(&format!(
+                "(REPRESENTATION_RELATIONSHIP('{occ_id}','',#{parent_rep},#{child_rep})REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{idt})SHAPE_REPRESENTATION_RELATIONSHIP())"
+            ));
             ctx.entities.add(
                 "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION",
                 format!("#{rrwt},#{occ_pds}"),
             );
         }
     }
-    Ok(())
+    Ok((parent_rep, shape))
 }
 
 fn decompose_euler_zyx(
@@ -7209,18 +7196,7 @@ fn decompose_euler_zyx(
             "ITEM_DEFINED_TRANSFORMATION #{transform_id} is not a proper rigid rotation (det={det:.3})"
         )));
     }
-    // Decompose R = Ry(roll) * Rx(tilt) * Rz(spin) matching `emit_placement_frame`.
-    let sb = (-rot[1][2]).clamp(-1.0, 1.0);
-    let tilt = sb.asin();
-    let cb = tilt.cos();
-    let (spin, roll) = if cb.abs() > 1e-9 {
-        (rot[1][0].atan2(rot[1][1]), rot[0][2].atan2(rot[2][2]))
-    } else if sb > 0.0 {
-        (rot[2][0].atan2(rot[0][0]), 0.0)
-    } else {
-        ((-rot[2][0]).atan2(rot[0][0]), 0.0)
-    };
-    Ok((spin.to_degrees(), tilt.to_degrees(), roll.to_degrees()))
+    Ok(OccurrencePlacement::angles_from_rotation_matrix(rot))
 }
 
 fn emit_placement_frame(
@@ -7470,257 +7446,6 @@ impl Part21 {
         Ok(assembly)
     }
 
-    fn assembly_with_diagnostic(
-        &self,
-        unit: Unit,
-    ) -> Result<(Assembly, StepSewingDiagnostic), StepError> {
-        let unsupported = |what: String| StepError::Unsupported(what);
-        let mut children_by_parent: BTreeMap<u64, Vec<(u64, u64, String)>> = BTreeMap::new();
-        let mut child_nodes: BTreeSet<u64> = BTreeSet::new();
-        let mut usage_count = 0usize;
-        for (number, (name, arguments)) in &self.records {
-            if name != "NEXT_ASSEMBLY_USAGE_OCCURRENCE" {
-                continue;
-            }
-            let items = named(arguments, 4).map_err(|what| {
-                unsupported(format!("NEXT_ASSEMBLY_USAGE_OCCURRENCE #{number}: {what}"))
-            })?;
-            let label = unquoted(items[0]);
-            let parent = reference_of(items[2]).map_err(|what| {
-                unsupported(format!("NEXT_ASSEMBLY_USAGE_OCCURRENCE #{number}: {what}"))
-            })?;
-            let child = reference_of(items[3]).map_err(|what| {
-                unsupported(format!("NEXT_ASSEMBLY_USAGE_OCCURRENCE #{number}: {what}"))
-            })?;
-            children_by_parent
-                .entry(parent)
-                .or_default()
-                .push((*number, child, label));
-            child_nodes.insert(child);
-            usage_count += 1;
-        }
-        if usage_count == 0 {
-            return Err(unsupported(
-                "the file holds no NEXT_ASSEMBLY_USAGE_OCCURRENCE, so it states no assembly"
-                    .to_owned(),
-            ));
-        }
-
-        // Detect any cycle in the assembly product graph before traversing.
-        let mut visiting: BTreeSet<u64> = BTreeSet::new();
-        let mut visited: BTreeSet<u64> = BTreeSet::new();
-        for &parent in children_by_parent.keys() {
-            detect_assembly_cycle(parent, &children_by_parent, &mut visiting, &mut visited)?;
-        }
-
-        let roots: Vec<u64> = children_by_parent
-            .keys()
-            .copied()
-            .filter(|parent| !child_nodes.contains(parent))
-            .collect();
-        if roots.is_empty() {
-            return Err(unsupported(
-                "cyclic assembly reference: no root product definition exists".to_owned(),
-            ));
-        }
-
-        // A placement's point is a file number too, so it crosses the same unit boundary as every
-        // other coordinate: the model's numbers per file number.
-        let per_file = 1.0 / (millimetres_per(unit) / self.length_unit()?);
-        let mut shared_body: Option<Body> = None;
-        let mut part_cache: BTreeMap<u64, (Body, StepSewingDiagnostic)> = BTreeMap::new();
-        let mut total_edges = 0usize;
-        let mut paired_edges = 0usize;
-        let mut open_edges = 0usize;
-        let mut all_closed = true;
-        let mut warnings = Vec::new();
-        let mut seen_parts = BTreeSet::new();
-        let mut instances = Vec::new();
-
-        let identity_rot = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-        let identity_pos = [0.0, 0.0, 0.0];
-
-        struct WalkCtx<'a> {
-            part: &'a Part21,
-            unit: Unit,
-            per_file: f64,
-            children_by_parent: &'a BTreeMap<u64, Vec<(u64, u64, String)>>,
-            shared_body: &'a mut Option<Body>,
-            part_cache: &'a mut BTreeMap<u64, (Body, StepSewingDiagnostic)>,
-            total_edges: &'a mut usize,
-            paired_edges: &'a mut usize,
-            open_edges: &'a mut usize,
-            all_closed: &'a mut bool,
-            warnings: &'a mut Vec<String>,
-            seen_parts: &'a mut BTreeSet<u64>,
-            instances: &'a mut Vec<Instance>,
-        }
-
-        fn walk(
-            ctx: &mut WalkCtx<'_>,
-            node_pd: u64,
-            parent_rot: [[f64; 3]; 3],
-            parent_pos: [f64; 3],
-        ) -> Result<(), StepError> {
-            let Some(edges) = ctx.children_by_parent.get(&node_pd) else {
-                return Ok(());
-            };
-            for (usage, child, label) in edges {
-                let (local_pos, local_rot, transform_id) =
-                    ctx.part.transform_of(*usage, ctx.per_file)?;
-                let world_rot = multiply(parent_rot, local_rot);
-                let world_pos = [
-                    parent_pos[0]
-                        + parent_rot[0][0] * local_pos[0]
-                        + parent_rot[0][1] * local_pos[1]
-                        + parent_rot[0][2] * local_pos[2],
-                    parent_pos[1]
-                        + parent_rot[1][0] * local_pos[0]
-                        + parent_rot[1][1] * local_pos[1]
-                        + parent_rot[1][2] * local_pos[2],
-                    parent_pos[2]
-                        + parent_rot[2][0] * local_pos[0]
-                        + parent_rot[2][1] * local_pos[1]
-                        + parent_rot[2][2] * local_pos[2],
-                ];
-                if ctx.children_by_parent.contains_key(child) {
-                    walk(ctx, *child, world_rot, world_pos)?;
-                } else {
-                    let off_z_axis = world_rot[0][2].abs() > 1e-9
-                        || world_rot[1][2].abs() > 1e-9
-                        || world_rot[2][2] < 0.0;
-                    let spin = if off_z_axis {
-                        0.0
-                    } else {
-                        world_rot[1][0].atan2(world_rot[0][0]).to_degrees()
-                    };
-                    let name = ctx
-                        .part
-                        .product_name(*child)
-                        .unwrap_or_else(|| label.clone());
-                    let mut body = if let Some(shape) = ctx.part.definition_shape(*child) {
-                        let cache_key = match &shape {
-                            DefinitionShape::Shells(key, _, _) => *key,
-                            DefinitionShape::Wire(key, _) => *key,
-                        };
-                        if let Some((cached, _)) = ctx.part_cache.get(&cache_key) {
-                            cached.clone()
-                        } else {
-                            let (built_body, diag) = match shape {
-                                DefinitionShape::Shells(_, shell_refs, false) => {
-                                    match ctx.part.build_solid_shells(ctx.unit, &shell_refs) {
-                                        Ok(valid_body) => {
-                                            let d = diagnose_body(&valid_body);
-                                            (valid_body, d)
-                                        }
-                                        Err(_) => {
-                                            let mut raw = ctx
-                                                .part
-                                                .build_shells_unchecked(ctx.unit, &shell_refs)?;
-                                            prune_unused_entities(&mut raw);
-                                            let mut d = diagnose_body(&raw);
-                                            if d.open_edges > 0 {
-                                                raw.kind = BodyKind::Sheet;
-                                            }
-                                            d.closed = false;
-                                            (raw, d)
-                                        }
-                                    }
-                                }
-                                DefinitionShape::Shells(_, shell_refs, true) => {
-                                    let mut raw =
-                                        ctx.part.build_shells_unchecked(ctx.unit, &shell_refs)?;
-                                    prune_unused_entities(&mut raw);
-                                    raw.kind = BodyKind::Sheet;
-                                    let mut d = diagnose_body(&raw);
-                                    d.closed = false;
-                                    (raw, d)
-                                }
-                                DefinitionShape::Wire(_, item_refs) => {
-                                    let (raw, import_warnings) = ctx
-                                        .part
-                                        .build_wire_unchecked_with_warnings(ctx.unit, &item_refs)?;
-                                    let mut d = diagnose_body(&raw);
-                                    d.warnings.extend(import_warnings);
-                                    (raw, d)
-                                }
-                            };
-                            if ctx.seen_parts.insert(cache_key) {
-                                *ctx.total_edges += diag.total_edges;
-                                *ctx.paired_edges += diag.paired_edges;
-                                *ctx.open_edges += diag.open_edges;
-                                *ctx.all_closed &= diag.closed;
-                                ctx.warnings.extend(diag.warnings.clone());
-                            }
-                            ctx.part_cache.insert(cache_key, (built_body.clone(), diag));
-                            built_body
-                        }
-                    } else {
-                        if ctx.shared_body.is_none() {
-                            let (b, d) = ctx.part.build_with_diagnostic(ctx.unit)?;
-                            *ctx.total_edges += d.total_edges;
-                            *ctx.paired_edges += d.paired_edges;
-                            *ctx.open_edges += d.open_edges;
-                            *ctx.all_closed &= d.closed;
-                            ctx.warnings.extend(d.warnings.clone());
-                            *ctx.shared_body = Some(b);
-                        }
-                        ctx.shared_body.as_ref().expect("populated").clone()
-                    };
-                    if off_z_axis {
-                        let (spin_deg, tilt_deg, roll_deg) =
-                            decompose_euler_zyx(world_rot, transform_id)?;
-                        if spin_deg.abs() > 1e-12 {
-                            body = body.rotated_about(cadio_model::Axis::Z, spin_deg);
-                        }
-                        if tilt_deg.abs() > 1e-12 {
-                            body = body.rotated_about(cadio_model::Axis::X, tilt_deg);
-                        }
-                        if roll_deg.abs() > 1e-12 {
-                            body = body.rotated_about(cadio_model::Axis::Y, roll_deg);
-                        }
-                    }
-                    ctx.instances.push(Instance {
-                        name,
-                        at: world_pos,
-                        spin,
-                        body,
-                    });
-                }
-            }
-            Ok(())
-        }
-
-        let mut walk_ctx = WalkCtx {
-            part: self,
-            unit,
-            per_file,
-            children_by_parent: &children_by_parent,
-            shared_body: &mut shared_body,
-            part_cache: &mut part_cache,
-            total_edges: &mut total_edges,
-            paired_edges: &mut paired_edges,
-            open_edges: &mut open_edges,
-            all_closed: &mut all_closed,
-            warnings: &mut warnings,
-            seen_parts: &mut seen_parts,
-            instances: &mut instances,
-        };
-
-        for root in roots {
-            walk(&mut walk_ctx, root, identity_rot, identity_pos)?;
-        }
-
-        let diagnostic = StepSewingDiagnostic {
-            total_edges,
-            paired_edges,
-            open_edges,
-            closed: all_closed && open_edges == 0 && total_edges > 0,
-            warnings,
-        };
-        Ok((Assembly { instances, unit }, diagnostic))
-    }
-
     fn definition_shape(&self, definition: u64) -> Option<DefinitionShape> {
         let pds = self.records.iter().find_map(|(num, (name, args))| {
             if name != "PRODUCT_DEFINITION_SHAPE" {
@@ -7806,27 +7531,6 @@ impl Part21 {
             }
         }
         None
-    }
-
-    /// The product a definition describes, by the name `PRODUCT` spells.
-    fn product_name(&self, definition: u64) -> Option<String> {
-        let (name, arguments) = self.records.get(&definition)?;
-        if name != "PRODUCT_DEFINITION" {
-            return None;
-        }
-        let formation = reference_of(named(arguments, 3).ok()?[1]).ok()?;
-        let (name, arguments) = self.records.get(&formation)?;
-        if name != "PRODUCT_DEFINITION_FORMATION"
-            && name != "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE"
-        {
-            return None;
-        }
-        let product = reference_of(named(arguments, 2).ok()?[1]).ok()?;
-        let (name, arguments) = self.records.get(&product)?;
-        if name != "PRODUCT" {
-            return None;
-        }
-        Some(unquoted(named(arguments, 1).ok()?[0]))
     }
 
     /// Where one usage places its part: rigid translation in `scale` units, 3x3 rotation, and transform id.
@@ -8139,9 +7843,13 @@ fn named_item(arguments: &str) -> &str {
 
 fn emit_unit_entities(entities: &mut Entities, file_unit: Unit) -> u64 {
     match file_unit {
-        Unit::Millimetre => entities.add("SI_UNIT", ".MILLI.,.METRE.".to_owned()),
-        Unit::Centimetre => entities.add("SI_UNIT", ".CENTI.,.METRE.".to_owned()),
-        Unit::Metre => entities.add("SI_UNIT", "$,.METRE.".to_owned()),
+        Unit::Millimetre => {
+            entities.add_complex("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))")
+        }
+        Unit::Centimetre => {
+            entities.add_complex("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.))")
+        }
+        Unit::Metre => entities.add_complex("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.))"),
         Unit::Inch => {
             let base = entities.add_complex("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
             let exp = entities.add(

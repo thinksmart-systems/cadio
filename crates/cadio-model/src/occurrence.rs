@@ -38,6 +38,25 @@ impl OccurrencePlacement {
         }
     }
 
+    /// Extract (spin, tilt, roll) in degrees from a proper row-major rotation
+    /// `Ry(roll) * Rx(tilt) * Rz(spin)`. At either gimbal limit the roll is zero.
+    pub fn angles_from_rotation_matrix(r: [[f64; 3]; 3]) -> (f64, f64, f64) {
+        let cos_tilt = r[1][0].hypot(r[1][1]);
+        let tilt = (-r[1][2]).atan2(cos_tilt);
+        if cos_tilt <= 4.0 * f64::EPSILON {
+            return (
+                (-r[0][1]).atan2(r[0][0]).to_degrees(),
+                tilt.to_degrees(),
+                0.0,
+            );
+        }
+        let spin = r[1][0].atan2(r[1][1]);
+        // Undo spin so roll uses unit-scale entries even near gimbal lock.
+        let (s, c) = spin.sin_cos();
+        let roll = (s * r[2][1] - c * r[2][0]).atan2(c * r[0][0] - s * r[0][1]);
+        (spin.to_degrees(), tilt.to_degrees(), roll.to_degrees())
+    }
+
     pub fn is_finite(self) -> bool {
         [self.x, self.y, self.z, self.spin, self.tilt, self.roll]
             .iter()

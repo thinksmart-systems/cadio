@@ -132,6 +132,19 @@ fn three_level_nested_assembly_round_trips_with_composed_world_transforms() {
 
     let path = scratch("nested_3level.step");
     write_step_nested_assembly(&path, &root).expect("write nested");
+    if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
+        let status = std::process::Command::new(reader)
+            .arg(&path)
+            .arg("24")
+            .arg((1600.0 + 128.0 * std::f64::consts::PI).to_string())
+            .args([
+                "100", "0", "0", "110", "5", "2", "110", "-5", "2", "0", "50", "10", "-5", "60",
+                "12", "5", "60", "12",
+            ])
+            .status()
+            .expect("run independent STEP reader");
+        assert!(status.success(), "external STEP assembly transfer failed");
+    }
     let back = read_assembly(&path).expect("read nested");
 
     // 2 bracket_module instances * (1 plate + 2 pins) = 6 leaf instances.
@@ -140,35 +153,35 @@ fn three_level_nested_assembly_round_trips_with_composed_world_transforms() {
 
     // Instance 0: plate from first bracket_module at (100, 0, 0), spin 0.
     assert_eq!(back.instances[0].name, "plate");
-    assert!((back.instances[0].at[0] - 100.0).abs() < 1e-9);
-    assert!((back.instances[0].at[1] - 0.0).abs() < 1e-9);
-    assert!((back.instances[0].spin - 0.0).abs() < 1e-6);
+    assert!((back.instances[0].placement.x - 100.0).abs() < 1e-9);
+    assert!((back.instances[0].placement.y - 0.0).abs() < 1e-9);
+    assert!((back.instances[0].placement.spin - 0.0).abs() < 1e-6);
 
     // Instance 1: pin #1 from first bracket_module:
     // bracket_module at (100, 0, 0) spin 0 -> cluster at (10, 0, 0) spin 90 -> pin at (5, 0, 2) spin 15
     // world pos = (100, 0, 0) + Rz(0)*[(10, 0, 0) + Rz(90)*(5, 0, 2)] = (110, 5, 2), spin = 105 deg.
     assert_eq!(back.instances[1].name, "pin");
-    assert!((back.instances[1].at[0] - 110.0).abs() < 1e-9);
-    assert!((back.instances[1].at[1] - 5.0).abs() < 1e-9);
-    assert!((back.instances[1].at[2] - 2.0).abs() < 1e-9);
-    assert!((back.instances[1].spin - 105.0).abs() < 1e-6);
+    assert!((back.instances[1].placement.x - 110.0).abs() < 1e-9);
+    assert!((back.instances[1].placement.y - 5.0).abs() < 1e-9);
+    assert!((back.instances[1].placement.z - 2.0).abs() < 1e-9);
+    assert!((back.instances[1].placement.spin - 105.0).abs() < 1e-6);
 
     // Instance 3: plate from second bracket_module at (0, 50, 10), spin 90.
     assert_eq!(back.instances[3].name, "plate");
-    assert!((back.instances[3].at[0] - 0.0).abs() < 1e-9);
-    assert!((back.instances[3].at[1] - 50.0).abs() < 1e-9);
-    assert!((back.instances[3].at[2] - 10.0).abs() < 1e-9);
-    assert!((back.instances[3].spin - 90.0).abs() < 1e-6);
+    assert!((back.instances[3].placement.x - 0.0).abs() < 1e-9);
+    assert!((back.instances[3].placement.y - 50.0).abs() < 1e-9);
+    assert!((back.instances[3].placement.z - 10.0).abs() < 1e-9);
+    assert!((back.instances[3].placement.spin - 90.0).abs() < 1e-6);
 
     // Instance 4: pin #1 from second bracket_module:
     // bracket_module at (0, 50, 10) spin 90 -> cluster at (10, 0, 0) spin 90 -> pin at (5, 0, 2) spin 15
     // In bracket_module local: (10, 5, 2), spin 105.
     // Rotated by 90 around Z + (0, 50, 10): (-5, 10 + 50, 12) = (-5, 60, 12), spin = -165 (195 deg).
     assert_eq!(back.instances[4].name, "pin");
-    assert!((back.instances[4].at[0] - (-5.0)).abs() < 1e-9);
-    assert!((back.instances[4].at[1] - 60.0).abs() < 1e-9);
-    assert!((back.instances[4].at[2] - 12.0).abs() < 1e-9);
-    assert!((back.instances[4].spin - (-165.0)).abs() < 1e-6);
+    assert!((back.instances[4].placement.x - (-5.0)).abs() < 1e-9);
+    assert!((back.instances[4].placement.y - 60.0).abs() < 1e-9);
+    assert!((back.instances[4].placement.z - 12.0).abs() < 1e-9);
+    assert!((back.instances[4].placement.spin - (-165.0)).abs() < 1e-6);
 
     // Volumes preserved.
     assert!((mass::volume(&back.instances[0].body) - mass::volume(&plate)).abs() < 1e-6);
@@ -288,6 +301,22 @@ fn semantic_pmi_round_trips_datums_and_geometric_tolerances() {
     let text2 = step_text_with_pmi(&body, Unit::Millimetre, Unit::Millimetre, &pmi)
         .expect("deterministic pmi");
     assert_eq!(text1, text2);
+    // The same product owns the solid geometry and its annotations.
+    let shapes: Vec<_> = text1
+        .lines()
+        .filter_map(|line| {
+            line.split_once("=PRODUCT_DEFINITION_SHAPE(")
+                .map(|(id, _)| id)
+        })
+        .collect();
+    assert_eq!(shapes.len(), 1);
+    assert!(text1.contains(&format!("=SHAPE_DEFINITION_REPRESENTATION({},", shapes[0])));
+    assert!(
+        text1
+            .lines()
+            .filter(|line| line.contains("=DATUM_FEATURE("))
+            .all(|line| line.contains(&format!(",{},", shapes[0])))
+    );
 
     for token in [
         "DATUM_FEATURE(",
@@ -442,15 +471,15 @@ fn cross_unit_nested_assembly_with_pmi_round_trips() {
     let (back_mm, report, back_pmi_mm) = read_assembly_with_pmi(&path).expect("read mm");
     assert!(report.diagnostic.closed);
     assert_eq!(back_mm.instances.len(), 1);
-    assert!((back_mm.instances[0].at[0] - 25.4).abs() < 1e-9);
-    assert!((back_mm.instances[0].at[1] - 50.8).abs() < 1e-9);
-    assert!((back_mm.instances[0].spin - 90.0).abs() < 1e-6);
+    assert!((back_mm.instances[0].placement.x - 25.4).abs() < 1e-9);
+    assert!((back_mm.instances[0].placement.y - 50.8).abs() < 1e-9);
+    assert!((back_mm.instances[0].placement.spin - 90.0).abs() < 1e-6);
     assert!((back_pmi_mm.tolerances[0].value - 0.254).abs() < 1e-9);
 
     let (back_in, _, back_pmi_in) =
         read_assembly_with_pmi_as(&path, Unit::Inch).expect("read inch");
-    assert!((back_in.instances[0].at[0] - 1.0).abs() < 1e-9);
-    assert!((back_in.instances[0].at[1] - 2.0).abs() < 1e-9);
+    assert!((back_in.instances[0].placement.x - 1.0).abs() < 1e-9);
+    assert!((back_in.instances[0].placement.y - 2.0).abs() < 1e-9);
     assert!((back_pmi_in.tolerances[0].value - 0.01).abs() < 1e-9);
 
     // Also verify write_step_nested_assembly_in_unit & step_assembly_text_in_unit & read_assembly_as
@@ -476,7 +505,7 @@ fn cross_unit_nested_assembly_with_pmi_round_trips() {
     let path2 = scratch("nested_cm.step");
     write_step_nested_assembly_in_unit(&path2, &asm, Unit::Centimetre).expect("write cm");
     let cm_asm = read_assembly_as(&path2, Unit::Centimetre).expect("read as cm");
-    assert!((cm_asm.instances[0].at[0] - 2.54).abs() < 1e-9);
+    assert!((cm_asm.instances[0].placement.x - 2.54).abs() < 1e-9);
 
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(&path2);

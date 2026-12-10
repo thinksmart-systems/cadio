@@ -291,28 +291,28 @@ END-ISO-10303-21;\n"
 
     assert_eq!(asm.instances.len(), 4);
     assert_eq!(asm.instances[0].name, "carrier_block");
-    assert!((asm.instances[0].at[0] - 100.0).abs() < 1e-9);
-    assert!((asm.instances[0].at[1] - 20.0).abs() < 1e-9);
-    assert!((asm.instances[0].spin - 90.0).abs() < 1e-6);
+    assert!((asm.instances[0].placement.x - 100.0).abs() < 1e-9);
+    assert!((asm.instances[0].placement.y - 20.0).abs() < 1e-9);
+    assert!((asm.instances[0].placement.spin - 90.0).abs() < 1e-6);
 
     // guide_pin #1: parent at (100,20,0) spin 90 -> local (5,0,2) becomes (100, 25, 2)
     assert_eq!(asm.instances[1].name, "guide_pin");
-    assert!((asm.instances[1].at[0] - 100.0).abs() < 1e-9);
-    assert!((asm.instances[1].at[1] - 25.0).abs() < 1e-9);
-    assert!((asm.instances[1].at[2] - 2.0).abs() < 1e-9);
-    assert!((asm.instances[1].spin - 90.0).abs() < 1e-6);
+    assert!((asm.instances[1].placement.x - 100.0).abs() < 1e-9);
+    assert!((asm.instances[1].placement.y - 25.0).abs() < 1e-9);
+    assert!((asm.instances[1].placement.z - 2.0).abs() < 1e-9);
+    assert!((asm.instances[1].placement.spin - 90.0).abs() < 1e-6);
 
     // guide_pin #2: local (-5,0,2) -> (100, 15, 2)
     assert_eq!(asm.instances[2].name, "guide_pin");
-    assert!((asm.instances[2].at[0] - 100.0).abs() < 1e-9);
-    assert!((asm.instances[2].at[1] - 15.0).abs() < 1e-9);
+    assert!((asm.instances[2].placement.x - 100.0).abs() < 1e-9);
+    assert!((asm.instances[2].placement.y - 15.0).abs() < 1e-9);
 
     // cover_plate at (0, 50, 5) spin 30
     assert_eq!(asm.instances[3].name, "cover_plate");
-    assert!((asm.instances[3].at[0] - 0.0).abs() < 1e-9);
-    assert!((asm.instances[3].at[1] - 50.0).abs() < 1e-9);
-    assert!((asm.instances[3].at[2] - 5.0).abs() < 1e-9);
-    assert!((asm.instances[3].spin - 30.0).abs() < 1e-6);
+    assert!((asm.instances[3].placement.x - 0.0).abs() < 1e-9);
+    assert!((asm.instances[3].placement.y - 50.0).abs() < 1e-9);
+    assert!((asm.instances[3].placement.z - 5.0).abs() < 1e-9);
+    assert!((asm.instances[3].placement.spin - 30.0).abs() < 1e-6);
 
     assert!((mass::volume(&asm.instances[0].body) - mass::volume(&block)).abs() < 1e-6);
     assert!((mass::volume(&asm.instances[1].body) - mass::volume(&pin)).abs() < 1e-6);
@@ -2577,18 +2577,18 @@ END-ISO-10303-21;\n"
             .expect("tessellate");
         assert!(cadio_kernel::tessellate::is_closed(&tris));
     }
-    let pin_tris = cadio_kernel::tessellate::tessellate(
-        &asm.instances[1].body,
-        asm.instances[1].body.tolerance,
-    )
-    .expect("tessellate rotated pin");
+    let pin = &asm.instances[1];
+    let pose = cadio_exchange::placement_to_transform(pin.placement);
+    let pin_tris = cadio_kernel::tessellate::tessellate(&pin.body, pin.body.tolerance).unwrap();
     let (mut min_x, mut max_x, mut min_z, mut max_z) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
     for tri in &pin_tris {
         for p in [tri.a, tri.b, tri.c] {
-            min_x = min_x.min(p.x);
-            max_x = max_x.max(p.x);
-            min_z = min_z.min(p.z);
-            max_z = max_z.max(p.z);
+            let x = p.x * pose[0] + p.y * pose[3] + p.z * pose[6] + pose[9];
+            let z = p.x * pose[2] + p.y * pose[5] + p.z * pose[8] + pose[11];
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_z = min_z.min(z);
+            max_z = max_z.max(z);
         }
     }
     assert!((max_x - min_x - 10.0).abs() < 1e-6, "pin rotated to X");

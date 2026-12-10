@@ -3631,11 +3631,13 @@ impl Session {
                 }
                 id
             }
-            None => {
+            None => loop {
                 let id = format!("f{}", self.document.next_feature);
                 self.document.next_feature += 1;
-                id
-            }
+                if self.document_feature(&id).is_none() {
+                    return id;
+                }
+            },
         }
     }
 
@@ -4533,7 +4535,33 @@ impl Session {
         Ok(ids)
     }
 
-    /// Read an assembly: one **definition** and one **occurrence** per instance.
+    fn imported_definition(
+        &mut self,
+        command: &'static str,
+        path: &str,
+        source_id: &str,
+        name: String,
+        body: cadio_model::Body,
+    ) -> String {
+        let id = self.push_feature(
+            Recipe::new(
+                command,
+                serde_json::json!({"path": path, "source_id": source_id}),
+            ),
+            body,
+            Some(name),
+        );
+        let feature = self
+            .document
+            .features
+            .last_mut()
+            .expect("pushed definition");
+        feature.placement = Placement::default();
+        feature.hidden = true;
+        id
+    }
+
+    /// Read one definition per STEP product and one occurrence per placed instance.
     ///
     /// The product chain states a part and where each copy of it sits, so that is what the document
     /// gets: the part once, hidden, and an occurrence of it at each placed position. Copying the body
@@ -4550,58 +4578,41 @@ impl Session {
                 self.unit().as_str()
             ));
         }
-        let Some(first) = assembly.instances.first() else {
+        if assembly.instances.is_empty() {
             return Err(format!(
                 "{path} states no instance, so there is no part to place"
             ));
-        };
-        self.checkpoint();
-        // The part itself, read from the file's own first instance and hidden: the file states where
-        // its copies sit, not where the part lives, so drawing the definition too would draw a body
-        // nobody placed.
-        let definition = self.push_feature(
-            Recipe::new(
-                "doc.import_assembly",
-                serde_json::json!({ "path": path, "instance": 0 }),
-            ),
-            first.body.clone(),
-            Some(first.name.clone()),
-        );
-        if let Some(feature) = self
-            .document
-            .features
-            .iter_mut()
-            .find(|feature| feature.id == definition)
-        {
-            feature.placement = Placement::default();
-            feature.hidden = true;
         }
-        let mut made = Vec::with_capacity(assembly.instances.len() + 1);
-        made.extend(
-            self.document
-                .features
-                .iter()
-                .find(|feature| feature.id == definition)
-                .cloned(),
-        );
-        for instance in &assembly.instances {
-            let placed = self
-                .occurrence_inner(
-                    &definition,
-                    Placement {
-                        x: instance.at[0],
-                        y: instance.at[1],
-                        z: instance.at[2],
-                        spin: instance.spin,
-                        tilt: 0.0,
-                        roll: 0.0,
-                    },
-                    1,
-                    None,
-                    false,
-                )?
-                .clone();
-            made.push(placed);
+        self.checkpoint();
+        let mut made = Vec::new();
+        let mut definitions = std::collections::BTreeMap::new();
+        for instance in assembly.instances {
+            let def = definitions
+                .entry(instance.product_id.clone())
+                .or_insert_with(|| {
+                    let id = self.imported_definition(
+                        "doc.import_assembly",
+                        path,
+                        &instance.product_id,
+                        instance.name,
+                        instance.body,
+                    );
+                    made.push(
+                        self.document_feature(&id)
+                            .expect("pushed definition")
+                            .clone(),
+                    );
+                    id
+                });
+            let at = instance.placement;
+            let placed = self.occurrence_inner(
+                def,
+                Placement::from_degrees(at.x, at.y, at.z, at.spin, at.tilt, at.roll),
+                1,
+                None,
+                false,
+            )?;
+            made.push(placed.clone());
         }
         Ok(made)
     }
@@ -5916,88 +5927,51 @@ impl Session {
             .filter(|name| !name.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| links::stem_of(&declared));
+        if self.document_feature(&link_id).is_some() {
+            return Err(format!(
+                "`{link_id}` already names a feature; choose an unused link definition"
+            ));
+        }
         let source = cadio_model::ExternalLink::new(declared.clone())
-            .with_configuration(params.configuration.as_deref());
-        let digest = links::file_digest(&absolute);
+            .with_configuration(params.configuration.as_deref())
+            .with_digest(links::file_digest(&absolute).as_deref());
         let loaded = links::read_file(
             registry,
-            &declared,
+            &link_id,
+            &source,
             &absolute,
-            source.configuration.as_deref(),
             self.unit(),
             &project,
         )?;
+        let mount = links::LinkPlacement::from_params(params);
+        let placed = loaded.placed_parts(mount)?;
+        if let Some(occupied) = loaded
+            .definitions
+            .iter()
+            .map(|d| d.id.clone())
+            .chain((0..placed.len()).map(|i| format!("{link_id}#{i}")))
+            .find(|id| self.document_feature(id).is_some())
+        {
+            return Err(format!(
+                "linking `{link_id}` would replace the existing feature `{occupied}`"
+            ));
+        }
         self.checkpoint();
-        let mut created = links::apply_loaded(
-            self,
-            &link_id,
-            &declared,
-            source.configuration.as_deref(),
-            digest.as_deref(),
-            &loaded,
-        );
-        let parts = self
-            .document
-            .features
-            .iter()
-            .find(|feature| feature.id == link_id)
-            .and_then(links::parts_of)
-            .unwrap_or_default();
-        let placed = links::place(self, &link_id, &parts, params.quantity);
-        // The parts a linked file states are the link's own occurrences, so they are what it
-        // reports and what a record names; a linked file that is one part is placed once below.
-        created.extend(placed.iter().cloned());
-        // A linked document that holds parts is a grouping: placing it places the parts, which is
-        // what makes two sub-assemblies of three plates six plates on one row. A linked file that
-        // is one part is placed as that part.
-        let is_grouping = self
-            .document
-            .features
-            .iter()
-            .find(|feature| feature.id == link_id)
-            .is_some_and(|feature| feature.body.is_none());
-        let occurrences = if params.place && !is_grouping {
-            let occurrence = self
-                .occurrence_inner(
-                    &link_id,
-                    Placement::from_degrees(
-                        params.x,
-                        params.y,
-                        params.z,
-                        params.spin,
-                        params.tilt,
-                        params.roll,
-                    ),
-                    params.quantity,
-                    None,
-                    false,
-                )
-                .map_err(|error| error.to_string())?
-                .id
-                .clone();
-            created.push(occurrence.clone());
-            vec![occurrence]
-        } else if params.place {
-            placed
-        } else {
-            Vec::new()
-        };
+        let (created, occurrences) =
+            links::apply_loaded(self, &link_id, &source, &loaded, mount, &placed);
         let definitions: Vec<String> = loaded
             .definitions
             .iter()
             .map(|definition| definition.id.clone())
             .collect();
-        let mut declared_source = source.clone();
-        declared_source.path = declared.clone();
-        declared_source.digest = digest.clone();
         self.invalidate_caches();
         Ok(LinkComponentOutput {
             definition: link_id,
             definitions,
             occurrences,
             created,
-            source: declared_source,
-            parts: parts.len(),
+            source,
+            parts: loaded.parts.len(),
         })
     }
 
@@ -6047,12 +6021,6 @@ impl Session {
             let Some(link) = links::link_of(feature) else {
                 continue;
             };
-            let stored = feature
-                .recipe
-                .as_ref()
-                .and_then(|recipe| recipe.params.get("digest"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned);
             let absolute = match links::resolve(&root, &project, &link.path) {
                 Ok(absolute) => absolute,
                 Err(error) => {
@@ -6065,30 +6033,35 @@ impl Session {
                 }
             };
             let digest = links::file_digest(&absolute);
-            if let (Some(stored), Some(current)) = (stored.as_deref(), digest.as_deref())
-                && stored == current
-            {
+            let same_bytes = link.digest.is_some() && link.digest == digest;
+            // Only a STEP file is self-contained. A saved sub-assembly may have
+            // different leaf placements or geometry even when its own bytes have not changed.
+            if same_bytes && matches!(link.file_kind(), Ok(cadio_model::SourceFileKind::Step)) {
                 unchanged.push(link_id.clone());
                 continue;
             }
-            let loaded = match links::read_file(
-                registry,
-                &link.path,
-                &absolute,
-                link.configuration.as_deref(),
-                self.unit(),
-                &project,
-            ) {
-                Ok(loaded) => loaded,
-                Err(reason) => {
-                    failures.push(LinkReloadFailure {
-                        definition: link_id.clone(),
-                        path: link.path.as_str().to_owned(),
-                        reason,
-                    });
-                    continue;
-                }
-            };
+            let mount = links::placement_of(feature);
+            let (loaded, placed) =
+                match links::read_file(registry, link_id, &link, &absolute, self.unit(), &project)
+                    .and_then(|loaded| {
+                        loaded.check_members(self, feature)?;
+                        let placed = loaded.placed_parts(mount)?;
+                        Ok((loaded, placed))
+                    }) {
+                    Ok(result) => result,
+                    Err(reason) => {
+                        failures.push(LinkReloadFailure {
+                            definition: link_id.clone(),
+                            path: link.path.as_str().to_owned(),
+                            reason,
+                        });
+                        continue;
+                    }
+                };
+            if same_bytes && loaded.unchanged(self, feature) {
+                unchanged.push(link_id.clone());
+                continue;
+            }
             // The faces this file's definitions are addressed by before it changes, in body order:
             // a mate names a face by index and the anchor records its geometry, so both are what
             // find the face again on the body the reload built. The first refresh opens the undo
@@ -6100,10 +6073,10 @@ impl Session {
             links::apply_loaded(
                 self,
                 link_id,
-                &link.path,
-                link.configuration.as_deref(),
-                digest.as_deref(),
+                &link.clone().with_digest(digest.as_deref()),
                 &loaded,
+                mount,
+                &placed,
             );
             links::rebind_mates(self, &definitions_before);
             reloaded.push(LinkReloaded {
@@ -6156,10 +6129,13 @@ impl Session {
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
 
-        let (parts, default_name): (
-            Vec<(String, cadio_model::Body, cadio_model::OccurrencePlacement)>,
-            String,
-        ) = match ext.as_str() {
+        struct Part {
+            id: String,
+            name: String,
+            body: cadio_model::Body,
+            placement: cadio_model::OccurrencePlacement,
+        }
+        let (parts, default_name) = match ext.as_str() {
             "cadio" => {
                 let text = std::fs::read_to_string(path_obj)
                     .map_err(|error| format!("{}: {error}", params.path))?;
@@ -6176,16 +6152,19 @@ impl Session {
                 }
                 let sub_session = program::replay(registry, &doc)
                     .map_err(|error| format!("{}: {error}", params.path))?;
-                let extracted: Vec<(String, cadio_model::Body, cadio_model::OccurrencePlacement)> =
-                    sub_session
-                        .computed_features()
-                        .iter()
-                        .filter(|f| f.geometry && !f.suppressed && !f.hidden)
-                        .filter_map(|f| {
-                            let body = f.body.as_ref()?.as_ref().clone();
-                            Some((f.name.clone(), body, f.placement.to_occurrence_placement()))
+                let extracted: Vec<_> = sub_session
+                    .computed_features()
+                    .iter()
+                    .filter(|f| f.geometry && !f.suppressed && !f.hidden)
+                    .filter_map(|f| {
+                        Some(Part {
+                            id: f.id.clone(),
+                            name: f.name.clone(),
+                            body: f.body.as_deref()?.clone(),
+                            placement: f.placement.to_occurrence_placement(),
                         })
-                        .collect();
+                    })
+                    .collect();
                 if extracted.is_empty() {
                     return Err(format!(
                         "{} contains no visible solid bodies to import as a sub-assembly",
@@ -6230,29 +6209,21 @@ impl Session {
                         params.path
                     ));
                 }
-                let extracted = assembly
-                    .instances
-                    .iter()
-                    .map(|inst| {
-                        (
-                            inst.name.clone(),
-                            inst.body.clone(),
-                            cadio_model::OccurrencePlacement {
-                                x: inst.at[0],
-                                y: inst.at[1],
-                                z: inst.at[2],
-                                spin: inst.spin,
-                                tilt: 0.0,
-                                roll: 0.0,
-                            },
-                        )
-                    })
-                    .collect();
                 let default_name = report
                     .part_name
                     .filter(|s| !s.trim().is_empty())
                     .or_else(|| assembly.instances.first().map(|i| i.name.clone()))
                     .unwrap_or_else(|| "subassembly".to_owned());
+                let extracted = assembly
+                    .instances
+                    .into_iter()
+                    .map(|i| Part {
+                        id: i.product_id,
+                        name: i.name,
+                        body: i.body,
+                        placement: i.placement,
+                    })
+                    .collect();
                 (extracted, default_name)
             }
             other => {
@@ -6272,93 +6243,41 @@ impl Session {
             .unwrap_or(default_name);
         let parent_place = params.placement();
 
-        // Reuse existing hidden definition(s) when this exact sub-assembly path was already
-        // imported into the document and its definitions are still active.
-        let existing_defs: Vec<(String, cadio_model::OccurrencePlacement)> = self
+        let mut definitions: std::collections::BTreeMap<_, _> = self
             .document
             .features
             .iter()
-            .filter(|f| {
-                f.hidden
-                    && f.recipe.as_ref().is_some_and(|r| {
-                        r.command == cadio_model::commands::IMPORT_SUBASSEMBLY
-                            && r.params.get("path").and_then(serde_json::Value::as_str)
-                                == Some(params.path.as_str())
-                    })
-            })
-            .map(|f| {
-                let local = f
-                    .recipe
-                    .as_ref()
-                    .and_then(|r| r.params.get("local_placement"))
-                    .and_then(|v| serde_json::from_value::<LocalPlacementPayload>(v.clone()).ok())
-                    .map(|p| p.into_occ())
-                    .unwrap_or_else(cadio_model::OccurrencePlacement::at_origin);
-                (f.id.clone(), local)
+            .filter_map(|f| {
+                let recipe = f.recipe.as_ref()?;
+                if !f.hidden
+                    || recipe.command != cadio_model::commands::IMPORT_SUBASSEMBLY
+                    || recipe.params.get("path")?.as_str()? != params.path
+                {
+                    return None;
+                }
+                Some((
+                    recipe.params.get("source_id")?.as_str()?.to_owned(),
+                    f.id.clone(),
+                ))
             })
             .collect();
-
-        let reuse = ext != "cadio" && existing_defs.len() == 1
-            || (ext == "cadio" && existing_defs.len() == parts.len() && !existing_defs.is_empty());
-
         self.checkpoint();
         let mut created = Vec::new();
-        let mut def_entries: Vec<(String, cadio_model::OccurrencePlacement)> = Vec::new();
-
-        if reuse {
-            if ext == "cadio" {
-                def_entries = existing_defs;
-            } else {
-                let def_id = existing_defs[0].0.clone();
-                for (_, _, local) in &parts {
-                    def_entries.push((def_id.clone(), *local));
-                }
-            }
-        } else if ext == "cadio" {
-            for (idx, (part_name, body, local)) in parts.iter().enumerate() {
-                let def_id = self.push_feature(
-                    Recipe::new(
-                        cadio_model::commands::IMPORT_SUBASSEMBLY,
-                        serde_json::json!({
-                            "path": params.path,
-                            "part_index": idx,
-                            "local_placement": LocalPlacementPayload::from_occ(*local),
-                        }),
-                    ),
-                    body.clone(),
-                    Some(part_name.clone()),
-                );
-                if let Some(f) = self.document.features.iter_mut().find(|f| f.id == def_id) {
-                    f.placement = Placement::default();
-                    f.hidden = true;
-                }
-                created.push(def_id.clone());
-                def_entries.push((def_id, *local));
-            }
-        } else {
-            // STEP assembly: one shared hidden definition from the first instance, placed per instance.
-            let first = &parts[0];
-            let def_id = self.push_feature(
-                Recipe::new(
+        let mut def_entries = Vec::new();
+        for part in parts {
+            let id = definitions.entry(part.id.clone()).or_insert_with(|| {
+                let id = self.imported_definition(
                     cadio_model::commands::IMPORT_SUBASSEMBLY,
-                    serde_json::json!({
-                        "path": params.path,
-                        "part_index": 0,
-                    }),
-                ),
-                first.1.clone(),
-                Some(sub_name.clone()),
-            );
-            if let Some(f) = self.document.features.iter_mut().find(|f| f.id == def_id) {
-                f.placement = Placement::default();
-                f.hidden = true;
-            }
-            created.push(def_id.clone());
-            for (_, _, local) in &parts {
-                def_entries.push((def_id.clone(), *local));
-            }
+                    &params.path,
+                    &part.id,
+                    part.name,
+                    part.body,
+                );
+                created.push(id.clone());
+                id
+            });
+            def_entries.push((id.clone(), part.placement));
         }
-
         let primary_def_id = def_entries[0].0.clone();
         let mut occurrences = Vec::with_capacity(def_entries.len());
         let mut total_volume = 0.0_f64;
@@ -6802,72 +6721,40 @@ impl Session {
             .map_err(|error| error.to_string());
         }
 
-        // One instance of an imported assembly: the file is re-read and the instance taken, so an
-        // edited or missing file is reported rather than keeping the geometry it had.
-        if recipe.command == "doc.import_assembly" {
-            let path = recipe
-                .params
-                .get("path")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| "an assembly import needs the path it came from".to_owned())?;
-            let index = recipe
-                .params
-                .get("instance")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0);
-            let assembly = cadio_exchange::read_assembly(std::path::Path::new(path))
-                .map_err(|error| format!("{path}: {error}"))?;
-            let instance = assembly.instances.get(index as usize).ok_or_else(|| {
-                format!(
-                    "{path} states {} instances, and this record names instance {index}",
-                    assembly.instances.len()
-                )
-            })?;
-            return Ok(instance.body.clone());
-        }
-
-        if recipe.command == cadio_model::commands::IMPORT_SUBASSEMBLY {
-            let path = recipe
-                .params
-                .get("path")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| "a sub-assembly import needs the path it came from".to_owned())?;
-            let part_index = recipe
-                .params
-                .get("part_index")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0) as usize;
+        if matches!(
+            recipe.command.as_str(),
+            "doc.import_assembly" | cadio_model::commands::IMPORT_SUBASSEMBLY
+        ) {
+            let path = recipe.params["path"]
+                .as_str()
+                .ok_or("an assembly import needs a source path")?;
+            let id = recipe.params["source_id"]
+                .as_str()
+                .ok_or("an assembly import needs a source definition")?;
             let path_obj = std::path::Path::new(path);
-            let ext = path_obj
+            if path_obj
                 .extension()
                 .and_then(|e| e.to_str())
-                .map(|e| e.to_ascii_lowercase())
-                .unwrap_or_default();
-            if ext == "cadio" {
-                let text = std::fs::read_to_string(path_obj)
-                    .map_err(|error| format!("{path}: {error}"))?;
-                let doc = cadio_model::Document::parse(&text)
-                    .map_err(|error| format!("{path}: {error}"))?;
-                let sub_session = program::replay(&Registry::new(builtin()), &doc)
-                    .map_err(|error| format!("{path}: {error}"))?;
-                let body = sub_session
-                    .computed_features()
-                    .iter()
-                    .filter(|f| f.geometry && !f.suppressed && !f.hidden)
-                    .filter_map(|f| f.body.as_ref().map(|b| b.as_ref().clone()))
-                    .nth(part_index)
-                    .ok_or_else(|| format!("{path}: missing sub-assembly part {part_index}"))?;
-                return Ok(body);
+                .is_some_and(|e| e.eq_ignore_ascii_case("cadio"))
+            {
+                let text = std::fs::read_to_string(path_obj).map_err(|e| format!("{path}: {e}"))?;
+                let doc =
+                    cadio_model::Document::parse(&text).map_err(|e| format!("{path}: {e}"))?;
+                let source = program::replay(&Registry::new(builtin()), &doc)
+                    .map_err(|e| format!("{path}: {e}"))?;
+                return source
+                    .document_feature(id)
+                    .and_then(|f| f.body.as_deref())
+                    .cloned()
+                    .ok_or_else(|| format!("{path}: missing sub-assembly definition {id}"));
             }
-            let (assembly, _) = cadio_exchange::read_assembly_with_report(path_obj)
-                .map_err(|error| format!("{path}: {error}"))?;
-            let instance = assembly.instances.get(part_index).ok_or_else(|| {
-                format!(
-                    "{path} states {} instances, and this record names part {part_index}",
-                    assembly.instances.len()
-                )
-            })?;
-            return Ok(instance.body.clone());
+            return cadio_exchange::read_assembly(path_obj)
+                .map_err(|e| format!("{path}: {e}"))?
+                .instances
+                .into_iter()
+                .find(|i| i.product_id == id)
+                .map(|i| i.body)
+                .ok_or_else(|| format!("{path}: missing STEP product {id}"));
         }
 
         // A body boolean carries the two recipes it was made from, so it rebuilds without a
@@ -8716,40 +8603,6 @@ impl LinkReloadReport {
     /// Whether every link asked of this reload was refreshed or already current.
     pub fn is_clean(&self) -> bool {
         self.failures.is_empty()
-    }
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-struct LocalPlacementPayload {
-    x: f64,
-    y: f64,
-    z: f64,
-    spin: f64,
-    tilt: f64,
-    roll: f64,
-}
-
-impl LocalPlacementPayload {
-    fn from_occ(occ: cadio_model::OccurrencePlacement) -> Self {
-        Self {
-            x: occ.x,
-            y: occ.y,
-            z: occ.z,
-            spin: occ.spin,
-            tilt: occ.tilt,
-            roll: occ.roll,
-        }
-    }
-
-    fn into_occ(self) -> cadio_model::OccurrencePlacement {
-        cadio_model::OccurrencePlacement {
-            x: self.x,
-            y: self.y,
-            z: self.z,
-            spin: self.spin,
-            tilt: self.tilt,
-            roll: self.roll,
-        }
     }
 }
 

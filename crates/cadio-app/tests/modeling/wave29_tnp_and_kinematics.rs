@@ -238,3 +238,37 @@ fn hybrid_cellular_partition_selective_keep_roundtrip() {
     assert!((mass::volume(&inter) - 500.0).abs() < 1e-2);
     let _ = EntityId::new(1);
 }
+
+#[test]
+fn occurrence_rotations_round_trip_at_and_near_both_gimbal_limits() {
+    use cadio_app::session::mate_solver::{
+        euler_to_rotation_matrix, placement_to_rigid_body, rigid_body_to_placement,
+        rotation_matrix_to_euler,
+    };
+    use cadio_model::OccurrencePlacement;
+
+    for tilt in [89.999, -89.999, 89.999_999_9, -89.999_999_9, 90.0, -90.0] {
+        let (spin, roll) = (31.0, 73.0);
+        let from = euler_to_rotation_matrix(spin, tilt, roll);
+        let source = OccurrencePlacement {
+            spin,
+            tilt,
+            roll,
+            ..OccurrencePlacement::at_origin()
+        };
+        let solved = rigid_body_to_placement(placement_to_rigid_body(source));
+        for (spin, tilt, roll) in [
+            rotation_matrix_to_euler(from),
+            (solved.spin, solved.tilt, solved.roll),
+        ] {
+            let to = euler_to_rotation_matrix(spin, tilt, roll);
+            for (actual, expected) in to.iter().flatten().zip(from.iter().flatten()) {
+                assert!(
+                    (actual - expected).abs() < 1e-12,
+                    "tilt {}°: matrix entry {actual} vs {expected}",
+                    source.tilt
+                );
+            }
+        }
+    }
+}

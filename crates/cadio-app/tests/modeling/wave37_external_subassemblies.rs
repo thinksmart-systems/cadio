@@ -230,6 +230,22 @@ fn a_three_level_cross_file_assembly_links_saves_and_replays_the_same_model() {
             .any(|id| id == &json!("clamp/pin")),
         "the nested STEP part is a definition too: {linked}"
     );
+    let mut centers: Vec<_> = root
+        .scene()
+        .iter()
+        .filter(|e| e.visible)
+        .map(|entity| entity.bounds().unwrap().center().x.round() as i32)
+        .collect();
+    centers.sort();
+    assert_eq!(centers, [0, 30], "both leaf placements are in the viewport");
+    let bill = dispatch(&registry, &mut root, "observe.bom", json!({}));
+    assert_eq!(bill.as_array().unwrap().len(), 2);
+    assert!(
+        bill.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["quantity"] == 2)
+    );
     dispatch(
         &registry,
         &mut root,
@@ -333,7 +349,7 @@ fn the_bill_multiplies_quantities_through_nested_external_sub_assemblies() {
             &registry,
             &mut session,
             cadio_model::commands::LINK_COMPONENT,
-            json!({ "path": "parts/bracket.cadio", "definition": "bracket", "quantity": 1 }),
+            json!({ "path": "parts/bracket.cadio", "definition": "bracket", "place": true, "quantity": 1 }),
         );
         dispatch(
             &registry,
@@ -690,4 +706,454 @@ fn a_link_cycle_and_an_escaping_path_are_refused_by_name() {
         Document::parse(broken),
         Err(DocumentError::InvalidValue { .. })
     ));
+}
+
+fn write_placed_pin(registry: &Registry, path: &std::path::Path, x: f64, quantity: i64, tilt: f64) {
+    let mut source = Session::new();
+    let body = dispatch(
+        registry,
+        &mut source,
+        "doc.create_body",
+        json!({
+            "name": "Pin", "width": 4.0, "height": 2.0, "below": 1.0, "above": 1.0
+        }),
+    );
+    dispatch(
+        registry,
+        &mut source,
+        "doc.occurrence",
+        json!({
+            "definition": body["id"], "x": x, "tilt": tilt, "quantity": quantity
+        }),
+    );
+    save_before_linking(registry, &mut source, path);
+}
+
+fn assert_placed_pin(
+    registry: &Registry,
+    session: &mut Session,
+    instance: &Value,
+    quantity: i64,
+    expected: [f64; 6],
+) {
+    let bill = dispatch(registry, session, "observe.bom", json!({}));
+    assert_eq!(bill.as_array().unwrap().len(), 1, "{bill}");
+    assert_eq!(bill[0]["quantity"], json!(quantity), "{bill}");
+    let doc = dispatch(registry, session, "observe.document", json!({}));
+    let features = doc["features"].as_array().unwrap();
+    let feature = features
+        .iter()
+        .find(|f| &f["id"] == instance)
+        .expect("placed leaf");
+    assert_eq!(feature["hidden"], false, "a placed leaf must be visible");
+    let scene = session.scene();
+    let shown: Vec<_> = scene.iter().filter(|entity| entity.visible).collect();
+    assert_eq!(shown.len(), 1, "one placed body in the viewport");
+    let center = shown[0].bounds().unwrap().center();
+    for (actual, want) in [center.x, center.y, center.z].into_iter().zip(expected) {
+        assert!(
+            (f64::from(actual) - want).abs() < 1e-4,
+            "viewport centre {center:?} vs {expected:?}"
+        );
+    }
+    for (axis, value) in ["x", "y", "z", "spin", "tilt", "roll"]
+        .into_iter()
+        .zip(expected)
+    {
+        let actual = feature["placement"][axis].as_f64().unwrap();
+        assert!((actual - value).abs() < 1e-8, "{axis}: {actual} vs {value}");
+    }
+}
+
+#[test]
+fn a_link_places_source_occurrences_in_its_frame_and_counts_each_factor_once() {
+    let tmp = TempDirGuard::new("link-frame");
+    let registry = strict_registry();
+    let source = tmp.path("pins.cadio");
+    write_placed_pin(&registry, &source, 5.0, 3, 0.0);
+    let root = tmp.path("root.cadio");
+    let mut session = Session::new();
+    save_before_linking(&registry, &mut session, &root);
+    let linked = dispatch(
+        &registry,
+        &mut session,
+        "doc.link_component",
+        json!({
+            "path": "pins.cadio", "definition": "tray", "place": true, "x": 100.0, "quantity": 2
+        }),
+    );
+    let instance = &linked["occurrences"][0];
+    assert_placed_pin(
+        &registry,
+        &mut session,
+        instance,
+        6,
+        [105., 0., 0., 0., 0., 0.],
+    );
+    save_before_linking(&registry, &mut session, &root);
+    let mut reopened = Session::new();
+    dispatch(&registry, &mut reopened, "doc.open", json!({"path": root}));
+    assert_placed_pin(
+        &registry,
+        &mut reopened,
+        instance,
+        6,
+        [105., 0., 0., 0., 0., 0.],
+    );
+    write_placed_pin(&registry, &source, 8.0, 4, 0.0);
+    let reloaded = dispatch(&registry, &mut reopened, "doc.reload_links", json!({}));
+    assert_eq!(reloaded["reloaded"].as_array().unwrap().len(), 1);
+    assert_placed_pin(
+        &registry,
+        &mut reopened,
+        instance,
+        8,
+        [108., 0., 0., 0., 0., 0.],
+    );
+}
+
+#[test]
+fn stacked_links_compose_noncommuting_rotations_and_only_count_placed_parts() {
+    let tmp = TempDirGuard::new("rotated-links");
+    let registry = strict_registry();
+    write_placed_pin(&registry, &tmp.path("pins.cadio"), 5., 3, 90.);
+    let tray_path = tmp.path("tray.cadio");
+    let mut tray = Session::new();
+    save_before_linking(&registry, &mut tray, &tray_path);
+    let unplaced = dispatch(
+        &registry,
+        &mut tray,
+        "doc.link_component",
+        json!({"path":"pins.cadio","definition":"spare","place":false,"quantity":8}),
+    );
+    assert_eq!(unplaced["occurrences"], json!([]));
+    assert_eq!(
+        dispatch(&registry, &mut tray, "observe.bom", json!({})),
+        json!([])
+    );
+    let placed = dispatch(
+        &registry,
+        &mut tray,
+        "doc.link_component",
+        json!({"path":"pins.cadio","definition":"pins","place":true,"quantity":2,"x":100.,"spin":90.}),
+    );
+    // Rz(90) applied after Rx(90) maps local X to Y, Y to Z, and Z to X.
+    assert_placed_pin(
+        &registry,
+        &mut tray,
+        &placed["occurrences"][0],
+        6,
+        [100., 5., 0., 90., 0., 90.],
+    );
+    let bounds = tray.scene_bounds().unwrap();
+    assert_eq!(
+        [
+            bounds.max.x - bounds.min.x,
+            bounds.max.y - bounds.min.y,
+            bounds.max.z - bounds.min.z
+        ],
+        [2., 4., 2.],
+        "the long local X edge is along world Y"
+    );
+    save_before_linking(&registry, &mut tray, &tray_path);
+    let mut root = Session::new();
+    save_before_linking(&registry, &mut root, &tmp.path("root.cadio"));
+    let placed = dispatch(
+        &registry,
+        &mut root,
+        "doc.link_component",
+        json!({"path":"tray.cadio","definition":"rack","place":true,"quantity":3,"x":7.,"z":2.}),
+    );
+    assert_eq!(placed["occurrences"].as_array().unwrap().len(), 1);
+    assert_placed_pin(
+        &registry,
+        &mut root,
+        &placed["occurrences"][0],
+        18,
+        [107., 5., 2., 90., 0., 90.],
+    );
+    let root_path = tmp.path("root.cadio");
+    save_before_linking(&registry, &mut root, &root_path);
+    let original_tray = std::fs::read(&tray_path).unwrap();
+    write_placed_pin(&registry, &tmp.path("pins.cadio"), 8., 4, 90.);
+    assert_eq!(std::fs::read(&tray_path).unwrap(), original_tray);
+    let refreshed = dispatch(&registry, &mut root, "doc.reload_links", json!({}));
+    assert_eq!(refreshed["reloaded"].as_array().unwrap().len(), 1);
+    let expected = [107., 8., 2., 90., 0., 90.];
+    assert_placed_pin(
+        &registry,
+        &mut root,
+        &placed["occurrences"][0],
+        24,
+        expected,
+    );
+    let mut reopened = Session::new();
+    dispatch(
+        &registry,
+        &mut reopened,
+        "doc.open",
+        json!({"path":root_path}),
+    );
+    assert_placed_pin(
+        &registry,
+        &mut reopened,
+        &placed["occurrences"][0],
+        24,
+        expected,
+    );
+    assert_eq!(
+        dispatch(&registry, &mut root, "doc.reload_links", json!({}))["unchanged"],
+        json!(["rack"])
+    );
+}
+
+#[test]
+fn a_single_step_assembly_instance_keeps_its_placement_in_the_link() {
+    let tmp = TempDirGuard::new("step-link");
+    let registry = strict_registry();
+    let mut source = Session::new();
+    let body = dispatch(
+        &registry,
+        &mut source,
+        "doc.create_body",
+        json!({
+            "name":"Pin","width":5.,"height":2.,"below":1.,"above":1.
+        }),
+    );
+    let body = body_of(&source, body["id"].as_str().unwrap());
+    let assembly = cadio_exchange::StepExportAssembly {
+        name: "Pins".into(),
+        unit: cadio_model::Unit::Millimetre,
+        parts: vec![cadio_exchange::StepPartSpec {
+            name: "Pin".into(),
+            body,
+            color_rgb: None,
+            placements: vec![cadio_model::OccurrencePlacement {
+                x: 5.,
+                spin: 30.,
+                ..Default::default()
+            }],
+        }],
+    };
+    cadio_exchange::write_step_assembly(&tmp.path("part.step"), &assembly).unwrap();
+    let mut root = Session::new();
+    save_before_linking(&registry, &mut root, &tmp.path("root.cadio"));
+    let made = dispatch(
+        &registry,
+        &mut root,
+        "doc.link_component",
+        json!({"path":"part.step","place":true,"quantity":2,"x":100.,"spin":90.}),
+    );
+    assert_eq!(made["occurrences"].as_array().unwrap().len(), 1);
+    assert_placed_pin(
+        &registry,
+        &mut root,
+        &made["occurrences"][0],
+        2,
+        [100., 5., 0., 120., 0., 0.],
+    );
+}
+
+#[test]
+fn reloading_refuses_to_substitute_a_different_occurrence_of_the_same_definition() {
+    let tmp = TempDirGuard::new("link-identity");
+    let registry = strict_registry();
+    let path = tmp.path("pins.cadio");
+    write_placed_pin(&registry, &path, 5., 3, 0.);
+    let mut root = Session::new();
+    save_before_linking(&registry, &mut root, &tmp.path("root.cadio"));
+    let made = dispatch(
+        &registry,
+        &mut root,
+        "doc.link_component",
+        json!({"path":"pins.cadio","place":true,"x":100.,"quantity":2}),
+    );
+    let mut editor = Session::new();
+    dispatch(&registry, &mut editor, "doc.open", json!({"path":path}));
+    dispatch(
+        &registry,
+        &mut editor,
+        "doc.set_suppressed",
+        json!({"id":"f2","suppressed":true}),
+    );
+    dispatch(
+        &registry,
+        &mut editor,
+        "doc.occurrence",
+        json!({"definition":"f1","x":50.,"quantity":7}),
+    );
+    save_before_linking(&registry, &mut editor, &path);
+    assert!(refuse(&registry, &mut root, "doc.reload_links", json!({})).contains("members"));
+    assert_placed_pin(
+        &registry,
+        &mut root,
+        &made["occurrences"][0],
+        6,
+        [105., 0., 0., 0., 0., 0.],
+    );
+}
+
+#[test]
+fn linking_requires_a_free_definition_identity_and_preserves_existing_instances() {
+    let tmp = TempDirGuard::new("unique-links");
+    let registry = strict_registry();
+    let source = tmp.path("pins.cadio");
+    write_placed_pin(&registry, &source, 5., 3, 0.);
+    let mut root = Session::new();
+    save_before_linking(&registry, &mut root, &tmp.path("root.cadio"));
+    let params = |definition: &str, x: f64| {
+        json!({
+            "path":"pins.cadio", "definition":definition, "place":true, "quantity":2, "x":x,
+        })
+    };
+    let local = dispatch(
+        &registry,
+        &mut root,
+        "doc.create_body",
+        json!({
+            "name":"Base", "width":1., "height":1., "below":1., "above":1.
+        }),
+    );
+    dispatch(
+        &registry,
+        &mut root,
+        "doc.link_component",
+        params("left", 0.),
+    );
+    let original = dispatch(&registry, &mut root, "observe.document", json!({}));
+    let bill = dispatch(&registry, &mut root, "observe.bom", json!({}));
+    let (undo, revision) = (root.undo_depth(), root.revision());
+    for occupied in ["left", local["id"].as_str().unwrap()] {
+        let why = refuse(
+            &registry,
+            &mut root,
+            "doc.link_component",
+            params(occupied, 100.),
+        );
+        assert!(why.contains(occupied), "{why}");
+        assert_eq!(
+            dispatch(&registry, &mut root, "observe.document", json!({})),
+            original
+        );
+        assert_eq!(
+            dispatch(&registry, &mut root, "observe.bom", json!({})),
+            bill
+        );
+        assert_eq!((root.undo_depth(), root.revision()), (undo, revision));
+    }
+    dispatch(
+        &registry,
+        &mut root,
+        "doc.link_component",
+        params("f2", 100.),
+    );
+    let rows = dispatch(&registry, &mut root, "observe.bom", json!({}));
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert!(rows.as_array().unwrap().iter().all(|r| r["quantity"] == 6));
+    let mut centers: Vec<_> = root
+        .scene()
+        .iter()
+        .filter(|e| e.visible)
+        .map(|entity| entity.bounds().unwrap().center().x.round() as i32)
+        .collect();
+    centers.sort();
+    assert_eq!(centers, [0, 5, 105]);
+    let next = dispatch(
+        &registry,
+        &mut root,
+        "doc.create_body",
+        json!({
+            "width":1., "height":1., "below":1., "above":1.
+        }),
+    );
+    assert_eq!(next["id"], "f3", "the allocator must skip the link's f2");
+    assert_eq!(root.features().iter().filter(|f| f.id == "f2").count(), 1);
+}
+
+#[test]
+fn step_imports_share_repeated_products_and_preserve_other_products_and_frames() {
+    let tmp = TempDirGuard::new("import-products");
+    let registry = strict_registry();
+    let mut source = Session::new();
+    let mut parts = Vec::new();
+    for (name, width, angles) in [("Pin", 2., vec![0., 90.]), ("Plate", 10., vec![0.])] {
+        let id = dispatch(
+            &registry,
+            &mut source,
+            "doc.create_body",
+            json!({
+                "name":name, "width":width, "height":2., "below":1., "above":1.
+            }),
+        );
+        parts.push(cadio_exchange::StepPartSpec {
+            name: name.into(),
+            body: body_of(&source, id["id"].as_str().unwrap()),
+            color_rgb: None,
+            placements: angles
+                .into_iter()
+                .map(|roll| cadio_model::OccurrencePlacement {
+                    roll,
+                    ..Default::default()
+                })
+                .collect(),
+        });
+    }
+    let path = tmp.path("mixed.step");
+    cadio_exchange::write_step_assembly(
+        &path,
+        &cadio_exchange::StepExportAssembly {
+            name: "Mixed".into(),
+            unit: cadio_model::Unit::Millimetre,
+            parts,
+        },
+    )
+    .unwrap();
+    for command in ["doc.import_assembly", "doc.import_subassembly"] {
+        let mut session = Session::new();
+        let imported = dispatch(&registry, &mut session, command, json!({"path":path}));
+        let volumes = |session: &Session| {
+            let mut rows: Vec<_> = session
+                .features()
+                .iter()
+                .filter_map(|f| {
+                    f.occurrence().map(|_| {
+                        (
+                            f.volume().unwrap().round() as i64,
+                            f.placement.tilt.round() as i64,
+                            f.placement.roll.round() as i64,
+                        )
+                    })
+                })
+                .collect();
+            rows.sort();
+            rows
+        };
+        assert_eq!(
+            volumes(&session),
+            vec![(8, 0, 0), (8, 0, 90), (40, 0, 0)],
+            "{command} {imported}"
+        );
+        let bill = dispatch(&registry, &mut session, "observe.bom", json!({}));
+        let mut qty: Vec<_> = bill
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["quantity"].as_i64().unwrap())
+            .collect();
+        qty.sort();
+        assert_eq!(qty, [1, 2], "{bill}");
+        if command == "doc.import_assembly" {
+            assert_eq!(imported["instances"], 3);
+            assert!((imported["volume"].as_f64().unwrap() - 56.).abs() < 1e-6);
+        }
+        let parent = tmp.path(&format!("{command}.cadio"));
+        save_before_linking(&registry, &mut session, &parent);
+        let mut reopened = Session::new();
+        dispatch(&registry, &mut reopened, "doc.open", json!({"path":parent}));
+        assert_eq!(volumes(&reopened), volumes(&session));
+        assert_eq!(
+            dispatch(&registry, &mut reopened, "observe.bom", json!({})),
+            bill
+        );
+    }
 }
