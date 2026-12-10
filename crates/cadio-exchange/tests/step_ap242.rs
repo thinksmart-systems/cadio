@@ -245,7 +245,7 @@ fn nested_products_with_the_same_display_name_keep_distinct_definition_ids() {
     let StepAssemblyNode::Part { body, .. } = &mut children[0].node else {
         unreachable!()
     };
-    *body = Box::new(box_body(2.0, 2.0, 4.0));
+    **body = box_body(2.0, 2.0, 4.0);
     assert!(
         read(&assembly)
             .iter()
