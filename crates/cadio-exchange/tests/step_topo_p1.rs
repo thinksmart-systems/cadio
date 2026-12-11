@@ -159,6 +159,66 @@ fn box_shell_entities(base: u64, min: [f64; 3], max: [f64; 3]) -> (u64, String) 
 }
 
 #[test]
+fn two_solids_in_one_product_survive_standalone_and_assembly_transfer() {
+    use cadio_exchange::step::{StepExportAssembly, StepPartSpec, write_step_assembly};
+    use cadio_model::{OccurrencePlacement, Unit};
+    let (a, first) = box_shell_entities(1000, [0., 0., 0.], [2., 3., 4.]);
+    let (b, second) = box_shell_entities(2000, [10., 0., 0.], [11., 2., 3.]);
+    let geometry = format!(
+        "{first}{second}#3000=MANIFOLD_SOLID_BREP('',#{a});\n#3001=MANIFOLD_SOLID_BREP('',#{b});\n"
+    );
+    let standalone = format!(
+        "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n{geometry}ENDSEC;\nEND-ISO-10303-21;\n"
+    );
+    let (body, _) = read_step(&write_temp_step("two_solids.step", &standalone)).unwrap();
+    let check = |body: &cadio_model::Body| {
+        assert_eq!(body.shells.len(), 2);
+        assert_eq!(body.face_count(), 12);
+        assert!((mass::volume(body) - 30.).abs() < 1e-8);
+    };
+    check(&body);
+    let original = include_str!("../../../fixtures/exchange/assembly-two-plates.step");
+    let source = original
+        .replace("#153,#312", "#3000,#3001,#312")
+        .replace("ENDSEC;\nEND-ISO", &format!("{geometry}ENDSEC;\nEND-ISO"));
+    let asm = read_assembly_with_report(&write_temp_step("two_solids_per_instance.step", &source))
+        .unwrap()
+        .0;
+    for instance in asm.instances {
+        check(&instance.body);
+    }
+    let path = write_temp_step("generated_two_solid_assembly.step", "");
+    write_step_assembly(
+        &path,
+        &StepExportAssembly {
+            name: "kit".into(),
+            unit: Unit::Millimetre,
+            parts: vec![StepPartSpec {
+                name: "pair".into(),
+                body,
+                color_rgb: Some([1., 0., 0.]),
+                placements: vec![OccurrencePlacement::at_origin()],
+            }],
+        },
+    )
+    .unwrap();
+    if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
+        let verified = std::process::Command::new(reader)
+            .arg(&path)
+            .args(["12", "30", "1", "1.5", "2", "10.5", "1", "1.5"])
+            .status()
+            .expect("run independent STEP reader for both solids");
+        assert!(
+            verified.success(),
+            "the assembly product must transfer both solids at their stated centers"
+        );
+    }
+    let output = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(output.matches("STYLED_ITEM(").count(), 2);
+    check(&read_assembly_with_report(&path).unwrap().0.instances[0].body);
+}
+
+#[test]
 fn brep_with_voids_and_oriented_closed_shell_computes_outer_minus_void_volume() {
     let (outer_shell, outer_txt) = box_shell_entities(100, [0., 0., 0.], [10., 10., 10.]);
     let (void_shell, void_txt) = box_shell_entities(500, [4., 4., 4.], [6., 6., 6.]);
@@ -185,6 +245,41 @@ fn brep_with_voids_and_oriented_closed_shell_computes_outer_minus_void_volume() 
     let (rep_body, report) = read_step_with_report(&path).expect("with report");
     assert_eq!(rep_body.kind, BodyKind::Solid);
     assert!(report.diagnostic.closed, "cavity solid should be closed");
+    // Turning the inner boundary into another positive solid would deliver 1000 + 8.
+    // Refuse both writers before creating or replacing the destination.
+    use cadio_exchange::{
+        StepError, StepExportAssembly, StepPartSpec, write_step, write_step_assembly,
+    };
+    use cadio_model::{OccurrencePlacement, Unit};
+    let output = path.with_file_name("void-output.step");
+    let _ = std::fs::remove_file(&output);
+    let refused = write_step(&output, &body, Unit::Millimetre);
+    assert!(
+        matches!(refused, Err(StepError::Unsupported(e)) if e.contains("BREP_WITH_VOIDS")),
+        "standalone cavity must refuse"
+    );
+    assert!(!output.exists());
+    std::fs::write(&output, "keep existing file").unwrap();
+    let assembly = StepExportAssembly {
+        name: "kit".into(),
+        unit: Unit::Millimetre,
+        parts: vec![StepPartSpec {
+            name: "hollow box".into(),
+            body,
+            color_rgb: None,
+            placements: vec![OccurrencePlacement::at_origin()],
+        }],
+    };
+    let refused = write_step_assembly(&output, &assembly);
+    assert!(
+        matches!(refused, Err(StepError::Unsupported(e)) if e.contains("BREP_WITH_VOIDS")),
+        "assembly cavity must refuse"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&output).unwrap(),
+        "keep existing file"
+    );
+    std::fs::remove_file(output).unwrap();
 
     let _ = std::fs::remove_file(&path);
 }
@@ -420,6 +515,8 @@ DATA;
 #73=(REPRESENTATION_RELATIONSHIP('','',#13,#75)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#74)SHAPE_REPRESENTATION_RELATIONSHIP());
 #74=ITEM_DEFINED_TRANSFORMATION('','',#20,#20);
 #75=SHAPE_REPRESENTATION('',(#20),#99);
+#76=PRODUCT_DEFINITION_SHAPE('','',#7);
+#77=SHAPE_DEFINITION_REPRESENTATION(#76,#75);
 #80=PRODUCT('wire','wire','',(#3));
 #81=PRODUCT_DEFINITION_FORMATION('','',#80);
 #82=PRODUCT_DEFINITION('design','',#81,#6);

@@ -1,7 +1,51 @@
 //! Read definition geometry and compose assembly usage placements in the source graph.
 use super::*;
 
+pub(super) type RepresentationOwners = BTreeMap<u64, BTreeSet<u64>>;
+
 impl Part21 {
+    /// Resolve the product definitions whose shape is given by each representation.
+    /// An untransformed relationship can connect a product's shape to its detailed B-Rep.
+    fn representation_owners(&self) -> RepresentationOwners {
+        let mut neighbors: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        let mut pending = Vec::new();
+        for (kind, args) in self.records.values() {
+            match kind.as_str() {
+                "SHAPE_DEFINITION_REPRESENTATION" => {
+                    let items = arguments_of(inside(args));
+                    if let [shape, representation] = items[..]
+                        && let (Ok(shape), Ok(rep)) =
+                            (reference_of(shape), reference_of(representation))
+                        && let Some((kind, args)) = self.records.get(&shape)
+                        && kind == "PRODUCT_DEFINITION_SHAPE"
+                        && let Ok(items) = named(args, 2)
+                        && let Ok(pd) = reference_of(items[1])
+                    {
+                        pending.push((rep, pd));
+                    }
+                }
+                "REPRESENTATION_RELATIONSHIP" | "SHAPE_REPRESENTATION_RELATIONSHIP" => {
+                    if let Ok(items) = named(args, 3)
+                        && let (Ok(a), Ok(b)) = (reference_of(items[1]), reference_of(items[2]))
+                    {
+                        neighbors.entry(a).or_default().push(b);
+                        neighbors.entry(b).or_default().push(a);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut owners = RepresentationOwners::new();
+        while let Some((rep, pd)) = pending.pop() {
+            if owners.entry(rep).or_default().insert(pd)
+                && let Some(next) = neighbors.get(&rep)
+            {
+                pending.extend(next.iter().map(|id| (*id, pd)));
+            }
+        }
+        owners
+    }
+
     pub(super) fn assembly_with_diagnostic(
         &self,
         unit: Unit,
@@ -107,6 +151,7 @@ impl Part21 {
             unit: Unit,
             per_file: f64,
             children_by_parent: &'a BTreeMap<u64, Vec<(u64, u64, String)>>,
+            owners: &'a RepresentationOwners,
             products: &'a BTreeMap<u64, (String, String)>,
             part_cache: &'a mut BTreeMap<u64, (Body, StepSewingDiagnostic)>,
             total_edges: &'a mut usize,
@@ -131,7 +176,8 @@ impl Part21 {
             for (usage, child, usage_id) in edges {
                 usage_path.push(usage_id.clone());
                 let (local_pos, local_rot, transform_id) =
-                    ctx.part.transform_of(*usage, ctx.per_file)?;
+                    ctx.part
+                        .transform_of(*usage, node_pd, *child, ctx.owners, ctx.per_file)?;
                 let world_rot = multiply(parent_rot, local_rot);
                 let world_pos = [
                     parent_pos[0]
@@ -239,6 +285,7 @@ impl Part21 {
             unit,
             per_file,
             children_by_parent: &children_by_parent,
+            owners: &self.representation_owners(),
             products: &products,
             part_cache: &mut part_cache,
             total_edges: &mut total_edges,

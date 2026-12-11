@@ -218,8 +218,8 @@ pub(super) struct Part21 {
     /// typed parsers having to know about it.
     pub(super) records: BTreeMap<u64, (String, String)>,
     pub(super) omitted: Vec<String>,
-    /// Complex `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION` id -> `ITEM_DEFINED_TRANSFORMATION` id.
-    pub(super) complex_transforms: BTreeMap<u64, u64>,
+    /// Complex relationship id -> ordered representation endpoints and item-defined transformation.
+    pub(super) complex_transforms: BTreeMap<u64, ([u64; 2], u64)>,
     /// AP242 `COORDINATES_LIST` id -> 3D point list (1-based indexed in faces).
     pub(super) coordinates_lists: BTreeMap<u64, Vec<Point3>>,
     /// AP242 triangulated face id -> face triangle mesh.
@@ -1074,7 +1074,23 @@ impl Part21 {
                         items.first().copied().unwrap_or("")
                     };
                     let transform = reference_of(transform_item).map_err(malformed)?;
-                    self.complex_transforms.insert(number, transform);
+                    let (_, relationship) = parts
+                        .iter()
+                        .find(|(name, _)| name == "REPRESENTATION_RELATIONSHIP")
+                        .ok_or_else(|| {
+                            malformed("missing REPRESENTATION_RELATIONSHIP endpoints".into())
+                        })?;
+                    let endpoints = named(relationship, 3).map_err(malformed)?;
+                    self.complex_transforms.insert(
+                        number,
+                        (
+                            [
+                                reference_of(endpoints[1]).map_err(malformed)?,
+                                reference_of(endpoints[2]).map_err(malformed)?,
+                            ],
+                            transform,
+                        ),
+                    );
                 }
                 "REPRESENTATION_RELATIONSHIP" | "SHAPE_REPRESENTATION_RELATIONSHIP" => {}
                 other if is_metadata(other) => {}

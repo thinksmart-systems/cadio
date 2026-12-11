@@ -94,6 +94,8 @@ pub enum StepError {
     Unknown { entity: String },
     /// A parsed file has no assembly usage. Other errors indicate a failed import.
     NoAssembly,
+    /// A part-only reader was asked to flatten a file with assembly usages.
+    IsAssembly,
     /// A body or a file outside the subset, with the reason and the name it refuses.
     Unsupported(String),
 }
@@ -112,6 +114,7 @@ impl std::fmt::Display for StepError {
             StepError::NoAssembly => {
                 formatter.write_str("the file states no NEXT_ASSEMBLY_USAGE_OCCURRENCE")
             }
+            StepError::IsAssembly => formatter.write_str("the file declares an assembly; use the assembly reader to preserve its placed occurrences"),
             StepError::Unsupported(what) => formatter.write_str(what),
         }
     }
@@ -501,124 +504,7 @@ pub fn step_text_with_pmi(
     let prod_ctx = entities.add("PRODUCT_CONTEXT", format!("'',#{application},'mechanical'"));
     let unit_ref = emit_unit_entities(&mut entities, file_unit);
 
-    // Vertices first, in the body's order: the file states them once and the reader takes
-    // them in the order it meets them.
-    let mut vertex_refs = BTreeMap::new();
-    for vertex in &body.vertices {
-        let point = entities.point(vertex.point, scale);
-        let reference = entities.add("VERTEX_POINT", format!("'',#{point}"));
-        vertex_refs.insert(vertex.id, reference);
-    }
-
-    let mut curve_refs = Vec::with_capacity(body.curves.len());
-    for curve in &body.curves {
-        curve_refs.push(curve_reference(
-            &mut entities,
-            curve,
-            scale,
-            body.tolerance.linear,
-        )?);
-    }
-
-    let mut surface_refs = Vec::with_capacity(body.surfaces.len());
-    for surface in &body.surfaces {
-        surface_refs.push(surface_reference(
-            &mut entities,
-            surface,
-            scale,
-            body.tolerance.linear,
-        )?);
-    }
-
-    // Emit `EDGE_CURVE` oriented along `edge.vertices[0] -> edge.vertices[1]`. When an edge's
-    // stored curve runs backwards (`edge.vertices[0]` is closer to the curve end than its start),
-    // emit a reversed curve definition so STEP readers and round-trips see `.T.` alignment.
-    let edge_refs = emit_edge_curves(
-        &mut entities,
-        body,
-        &vertex_refs,
-        &curve_refs,
-        &surface_refs,
-        scale,
-    )?;
-
-    let mut solids = Vec::with_capacity(body.shells.len());
-    for shell in &body.shells {
-        if shell.faces.is_empty() {
-            return Err(StepError::Unsupported(format!(
-                "CLOSED_SHELL: a shell of body {} has no face, so it bounds nothing",
-                body.id
-            )));
-        }
-        let mut face_refs = Vec::with_capacity(shell.faces.len());
-        for face in &shell.faces {
-            if face.loops.is_empty() {
-                return Err(StepError::Unsupported(format!(
-                    "ADVANCED_FACE: face {} has no loop, so it has no boundary",
-                    face.id
-                )));
-            }
-            let surface = *surface_refs.get(face.surface.0).ok_or_else(|| {
-                StepError::Unsupported(format!(
-                    "ADVANCED_FACE: face {} lies on surface {}, and the body has no such surface",
-                    face.id, face.surface.0
-                ))
-            })?;
-            let mut bounds = Vec::with_capacity(face.loops.len());
-            for (index, loop_of_coedges) in face.loops.iter().enumerate() {
-                let mut oriented = Vec::with_capacity(loop_of_coedges.coedges.len());
-                for coedge in &loop_of_coedges.coedges {
-                    let edge = *edge_refs.get(&coedge.edge).ok_or_else(|| {
-                        StepError::Unsupported(format!(
-                            "EDGE_LOOP: face {} uses edge {}, and the body has no such edge",
-                            face.id, coedge.edge
-                        ))
-                    })?;
-                    oriented.push(entities.add(
-                        "ORIENTED_EDGE",
-                        format!(
-                            "'',*,*,#{edge},{}",
-                            flag(matches!(coedge.sense, Sense::Forward))
-                        ),
-                    ));
-                }
-                let edge_loop = entities.add("EDGE_LOOP", format!("'',{}", references(&oriented)));
-                // A face that states its own holes says which loop is which; one written before the flag
-                // existed keeps the old order — the first loop bounds it and the rest are holes in it.
-                //
-                // A **band** is neither: its rims are all boundary, so writing one as the outer bound and the
-                // next as a hole tells a reader that a cylindrical wall is a plate with a bore in it.
-                let band = !face.states_holes()
-                    && face.loops.len() > 1
-                    && !matches!(body.surface(face.surface), Some(SurfaceDef::Plane { .. }));
-                let bound = if face.states_holes() {
-                    if loop_of_coedges.internal {
-                        "FACE_BOUND"
-                    } else {
-                        "FACE_OUTER_BOUND"
-                    }
-                } else if band {
-                    "FACE_BOUND"
-                } else if index == 0 {
-                    "FACE_OUTER_BOUND"
-                } else {
-                    "FACE_BOUND"
-                };
-                bounds.push(entities.add(bound, format!("'',#{edge_loop},.T.")));
-            }
-            face_refs.push(entities.add(
-                "ADVANCED_FACE",
-                format!(
-                    "'',{},#{surface},{}",
-                    references(&bounds),
-                    flag(matches!(face.sense, Sense::Forward))
-                ),
-            ));
-        }
-        let shell_ref = entities.add("CLOSED_SHELL", format!("'',{}", references(&face_refs)));
-        solids.push(entities.add("MANIFOLD_SOLID_BREP", format!("'',#{shell_ref}")));
-    }
-
+    let solids = emit_body_brep(&mut entities, body, scale)?;
     let shape = product::part_shape(&mut entities, application, prod_ctx, unit_ref, &solids);
     if !pmi.is_empty() {
         emit_pmi_entities(&mut entities, shape, unit_ref, scale, pmi)?;

@@ -54,7 +54,8 @@ meant to see. Two captures from one camera are byte-identical, so they are usabl
 ## 5. Export
 
 `doc.export_stl {id, path}` and `doc.export_step {id, path}` write beside the document. The path must be
-**absolute** and inside the folders the call allows.
+**absolute** and inside the folders the call allows. In an assembly, omit `id` from `doc.export_step` to write
+all placed instances. Use `doc.import_assembly` to read their definitions and placements.
 
 **Done when** the file exists and its volume is the one `observe.report` answered. A file written
 somewhere else is not the part you measured.
