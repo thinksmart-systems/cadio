@@ -43,7 +43,8 @@ jobs:
           pkg-config --atleast-version=4.14 gtk4
       - name: Verify the native production dependency graph
         run: |
-          cargo fetch --locked
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          cargo fetch --locked --offline --target "$host" || cargo fetch --locked --target "$host"
           cargo tree --locked --offline -p cadio-app --no-default-features --features nsh --edges normal --prefix none --format '{p}' > graph.txt
           cargo tree --locked --offline -p cadio-app --edges normal --prefix none --format '{p}' > default-graph.txt
           cmp graph.txt default-graph.txt

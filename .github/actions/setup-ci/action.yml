@@ -42,4 +42,4 @@ runs:
       shell: bash
       env:
         CARGO_NET_OFFLINE: "false"
-      run: cargo fetch --locked
+      run: cargo fetch --locked --offline || cargo fetch --locked
