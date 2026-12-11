@@ -3,6 +3,9 @@ use super::*;
 use crate::session::params::{TaskFieldKind, task_fields};
 use crate::typed_tasks::preview_tone;
 use cadio_viewer::SceneEntity;
+
+pub(super) const VARIABLE_FILLET_EDGE_FIELDS: [&str; 4] = ["edge", "edge_id", "edges", "edge_ids"];
+
 impl Workbench {
     pub(in crate::shell_nsh) fn task_owns_pending(&self) -> bool {
         self.task.as_ref().is_some_and(|task| task.live_preview)
@@ -75,7 +78,20 @@ impl Workbench {
         let list = task_fields(&self.registry, &task.command, &task.params)
             .iter()
             .any(|f| f.key == slot && matches!(f.kind, TaskFieldKind::EntityList));
+        let fillet_edges = (task.command == cadio_model::commands::FILLET_VARIABLE && slot == "id")
+            .then(|| self.session().selected_body_edges(id));
         let task = self.task.as_mut().unwrap();
+        if let Some(edges) = fillet_edges
+            && (!edges.is_empty() || task.params["id"].as_str() != Some(id))
+        {
+            let params = task.params.as_object_mut().unwrap();
+            for field in VARIABLE_FILLET_EDGE_FIELDS {
+                params.remove(field);
+            }
+            if !edges.is_empty() {
+                params.insert("edges".into(), json!(edges));
+            }
+        }
         task.params[&slot] = if list { json!(selected) } else { json!(id) };
         task.active_slot = Some(keys[(pos + 1) % keys.len()].clone());
         self.refresh_task_scene();

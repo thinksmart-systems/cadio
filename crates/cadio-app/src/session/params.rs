@@ -750,6 +750,12 @@ fn default_task_value(
                 }
             ));
         }
+        "r0" if command_id == cadio_model::commands::FILLET_VARIABLE => {
+            return Some(serde_json::json!(1.0));
+        }
+        "r1" if command_id == cadio_model::commands::FILLET_VARIABLE => {
+            return Some(serde_json::json!(2.0));
+        }
         "declared" => return Some(serde_json::json!(0.0)),
         "tolerance" => return Some(serde_json::json!(0.05)),
         "quantity" => return Some(serde_json::json!(1)),
@@ -842,7 +848,12 @@ pub fn seed_task_params(
             map.insert(key.clone(), serde_json::json!(selected_ids));
             continue;
         }
-        if command.id == cadio_model::commands::FILLET && key == "edges" {
+        if key == "edges"
+            && matches!(
+                command.id,
+                cadio_model::commands::FILLET | cadio_model::commands::FILLET_VARIABLE
+            )
+        {
             if let Some(ref edges) = selected_edges {
                 map.insert(key.clone(), serde_json::json!(edges));
             }

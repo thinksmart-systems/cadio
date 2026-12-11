@@ -929,18 +929,32 @@ impl Workbench {
                     return Err(refusal(why));
                 }
                 let selected = self.session().selected_feature_ids();
+                let selected_edges = selected.first().and_then(|id| {
+                    if target.id == cadio_model::commands::FILLET_VARIABLE {
+                        let edges = self.session().selected_body_edges(id);
+                        (!edges.is_empty()).then_some(edges)
+                    } else {
+                        self.session().selected_vertical_edges(id)
+                    }
+                });
                 let mut values = crate::session::params::seed_task_params(
                     target,
                     self.session().features(),
                     &selected,
-                    selected
-                        .first()
-                        .and_then(|id| self.session().selected_vertical_edges(id)),
+                    selected_edges,
                 );
                 if let Some(overrides) = params {
                     let obj = overrides.0.as_object().ok_or_else(|| {
                         CommandError::InvalidParams("params must be an object".into())
                     })?;
+                    if target.id == cadio_model::commands::FILLET_VARIABLE
+                        && (obj.contains_key("id") && obj.get("id") != values.get("id")
+                            || task::VARIABLE_FILLET_EDGE_FIELDS
+                                .iter()
+                                .any(|key| obj.contains_key(*key)))
+                    {
+                        values.as_object_mut().unwrap().remove("edges");
+                    }
                     for (k, v) in obj {
                         values[k] = v.clone();
                     }

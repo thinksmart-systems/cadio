@@ -431,6 +431,103 @@ fn a_slot_task_previews_without_editing_and_can_be_hidden_or_cancelled() {
 }
 
 #[test]
+fn variable_fillet_opens_with_the_selected_body_edge_and_default_radii() {
+    use cadio_viewer::{EntityId, Pick, PickKind};
+
+    for overrides in [json!({}), json!({"edge":0})] {
+        let mut bench = Workbench::new();
+        bench
+            .call(
+                "doc.create_body",
+                json!({"width":24.,"height":18.,"above":4.,"below":4.}),
+            )
+            .unwrap();
+        bench.session_mut().view_mut().selection_mut().apply_box(
+            vec![Pick {
+                entity: EntityId::new("f1"),
+                kind: PickKind::Edge,
+                index: 0,
+                depth: 0.,
+            }],
+            false,
+        );
+        assert_eq!(bench.session().selected_body_edges("f1"), vec![0]);
+        assert!(bench.session().selected_vertical_edges("f1").is_none());
+        let undo = bench.session().undo_depth();
+
+        bench
+            .call(
+                "ui.task",
+                json!({"command":"doc.fillet_variable","params":overrides}),
+            )
+            .unwrap();
+        assert!(bench.task_preview_scene().is_some());
+        bench.call("ui.task_commit", json!({})).unwrap();
+
+        let outcome = bench.session().program().last().unwrap();
+        assert_eq!(outcome.command, "doc.fillet_variable");
+        if overrides.get("edge").is_some() {
+            assert_eq!(outcome.params["edge"], 0);
+            assert!(outcome.params["edges"].is_null());
+        } else {
+            assert_eq!(outcome.params["edges"], json!([0]));
+        }
+        assert_eq!(outcome.params["r0"], 1.);
+        assert_eq!(outcome.params["r1"], 2.);
+        assert_eq!(bench.session().undo_depth(), undo + 1);
+    }
+}
+
+#[test]
+fn variable_fillet_can_pick_a_body_edge_after_opening_the_task() {
+    use cadio_viewer::SceneCurve;
+    let mut bench = Workbench::new();
+    bench
+        .call(
+            "doc.create_body",
+            json!({"width":24.,"height":18.,"above":4.,"below":4.}),
+        )
+        .unwrap();
+    bench.session_mut().view_mut().set_viewport(800., 600.);
+    bench.call("view.fit", json!({})).unwrap();
+    bench.call("select.entity", json!({"entity":"f1"})).unwrap();
+    bench
+        .call("ui.task", json!({"command":"doc.fillet_variable"}))
+        .unwrap();
+    bench
+        .call("select.filter", json!({"filter":"edges"}))
+        .unwrap();
+    let session = bench.session();
+    let view = session.view();
+    let (point, index) = session.scene()[0]
+        .edges
+        .iter()
+        .find_map(|edge| {
+            let SceneCurve::Line { from, to } = *edge else {
+                return None;
+            };
+            let point = view
+                .camera()
+                .project((from + to) * 0.5, view.viewport())?
+                .screen;
+            let picked = session.pick_at(point.x, point.y)?;
+            Some((point, picked.index))
+        })
+        .expect("visible box edge");
+
+    bench
+        .call(
+            "select.at",
+            json!({"x":point.x,"y":point.y,"additive":false}),
+        )
+        .unwrap();
+    assert!(bench.task_preview_scene().is_some());
+    bench.call("ui.task_commit", json!({})).unwrap();
+    let outcome = bench.session().program().last().unwrap();
+    assert_eq!(outcome.params["edges"], json!([index]));
+}
+
+#[test]
 fn the_selected_plane_and_offset_are_real_edits_with_reversible_sketch_steps() {
     let mut w = Workbench::new();
     w.call("sketch.begin", json!({})).unwrap();
