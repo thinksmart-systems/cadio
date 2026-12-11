@@ -35,6 +35,19 @@ pub(in crate::shell_nsh) struct SourceWorkbench {
     affected: Vec<String>,
 }
 
+impl SourceWorkbench {
+    pub(super) fn cancel_scrub(&mut self) -> bool {
+        if self.scrub.take().is_none() {
+            return false;
+        }
+        self.preview = None;
+        self.affected.clear();
+        self.refusal = None;
+        self.generation = self.generation.wrapping_add(1);
+        true
+    }
+}
+
 impl Workbench {
     pub(in crate::shell_nsh) fn source(&self) -> &SourceWorkbench {
         &self.tabs[self.active].source
@@ -100,15 +113,7 @@ impl Workbench {
     }
 
     pub(super) fn cancel_source_scrub(&mut self) -> bool {
-        let s = &mut self.tabs[self.active].source;
-        if s.scrub.take().is_none() {
-            return false;
-        }
-        s.preview = None;
-        s.affected.clear();
-        s.refusal = None;
-        s.generation = s.generation.wrapping_add(1);
-        true
+        self.tabs[self.active].source.cancel_scrub()
     }
 
     pub(super) fn escape_source(&mut self) -> Option<&'static str> {
@@ -394,6 +399,33 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edit_drops_the_source_preview_from_the_displayed_scene() {
+        let mut wb = Workbench::new();
+        wb.call("doc.create_body", json!({"above":10.})).unwrap();
+        let line = wb
+            .source_text()
+            .lines()
+            .position(|s| s.contains("doc.create_body"))
+            .unwrap()
+            + 1;
+        wb.call("ui.source_mode", json!({"mode":"program"}))
+            .unwrap();
+        wb.call("ui.source_scrub", json!({"line":line,"nth":0,"value":30.}))
+            .unwrap();
+        wb.call("view.orbit", json!({"yaw":0.1,"pitch":0.}))
+            .unwrap();
+        assert!(wb.source_preview_scene().is_some());
+
+        wb.call("doc.create_cylinder", json!({})).unwrap();
+        let scene = crate::shell_nsh::viewport::displayed_scene(&wb);
+        assert_eq!(scene.len(), 2);
+        assert!(!wb.source_scrubbing());
+        assert!(wb.call("ui.source_scrub", json!({"commit":true})).is_err());
+        assert_eq!(wb.session().undo_depth(), 2);
+    }
+
     #[test]
     fn preview_scene_and_refusal_tints_use_the_same_body_without_mutating_it() {
         let mut b = Workbench::new();

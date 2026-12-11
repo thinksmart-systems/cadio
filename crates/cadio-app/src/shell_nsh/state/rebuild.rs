@@ -71,6 +71,7 @@ impl Workbench {
                 match result.outcome {
                     Ok(evaluated) => {
                         tab.session.apply_evaluated(evaluated);
+                        tab.source.cancel_scrub();
                         tab.panels.source_draft = None;
                         tab.fit_pending = true;
                         completed.push(index);

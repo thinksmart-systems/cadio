@@ -534,6 +534,7 @@ impl Workbench {
         }
         if edited_tab {
             self.cancel_gizmo();
+            self.cancel_source_scrub();
         }
 
         if let Ok(out) = &result

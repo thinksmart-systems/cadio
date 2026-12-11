@@ -28,7 +28,16 @@ fn cancel_or_edit_during_rebuild_keeps_the_live_document() {
 #[test]
 fn background_completion_belongs_to_the_submitting_tab() {
     let mut w = Workbench::new();
-    w.call("doc.create_body", json!({})).unwrap();
+    w.call("doc.create_body", json!({"above":10.})).unwrap();
+    let line = cadio_app::session::program::save(w.session())
+        .to_text()
+        .lines()
+        .position(|s| s.contains("doc.create_body"))
+        .unwrap()
+        + 1;
+    w.call("ui.source_mode", json!({"mode":"program"})).unwrap();
+    w.call("ui.source_scrub", json!({"line":line,"nth":0,"value":30.}))
+        .unwrap();
     w.call("ui.rebuild_async", json!({"delay_ms":20})).unwrap();
     w.call("ui.new_tab", json!({})).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -43,4 +52,8 @@ fn background_completion_belongs_to_the_submitting_tab() {
         w.pump_rebuilds();
     }
     assert_eq!(w.session().features().len(), 1);
+    assert_eq!(
+        w.call("ui.source_scrub_cancel", json!({})).unwrap().result["cancelled"],
+        false
+    );
 }
