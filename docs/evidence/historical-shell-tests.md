@@ -1,6 +1,6 @@
 # Historical desktop test citations
 
-Two OpenSpec ledgers cite tests that ran against the former desktop shell. The ledgers below are unchanged from the last commit before the switch to nsh. Each test link opens its Rust definition at that commit. For qualification of the current desktop, see the [native desktop results](native-desktop.md).
+Two OpenSpec ledgers record checks from the former desktop shell. The links below point to the historical ledgers and each Rust test definition. For qualification of the current desktop, see the [native desktop results](native-desktop.md).
 
 - [2026-11-24-deliver-gpui-cad-shell](https://github.com/thinksmart-systems/cadio/blob/ec7b1be6acc4ef533c7f7209ff4cf40b7c407e9e/openspec/changes/archive/2026-11-24-deliver-gpui-cad-shell/tasks.md)
 - [2026-12-09-wave28-appbar-multitab](https://github.com/thinksmart-systems/cadio/blob/ec7b1be6acc4ef533c7f7209ff4cf40b7c407e9e/openspec/changes/archive/2026-12-09-wave28-appbar-multitab/tasks.md)
