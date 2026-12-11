@@ -2,10 +2,6 @@ name: Native desktop
 
 on:
   workflow_call:
-    inputs:
-      workspace-check:
-        type: boolean
-        default: false
   workflow_dispatch:
 
 permissions:
@@ -70,9 +66,6 @@ jobs:
               python3 scripts/tests/test_installer.py
             fi
           fi
-      - name: Check the macOS workspace
-        if: inputs.workspace-check && matrix.suite == 'gpu_display'
-        run: cargo check --workspace --locked --offline
       - name: Build the production app for the Linux window probes
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         run: cargo build --offline --locked --no-default-features --features nsh -p cadio-app --bin cadio

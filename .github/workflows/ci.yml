@@ -26,8 +26,6 @@ jobs:
     name: PR native desktop
     if: github.event_name == 'pull_request'
     uses: ./.github/workflows/native-desktop.yml
-    with:
-      workspace-check: true
 
   fast-gate:
     name: Fast Gate (just test-fast + fmt)
@@ -52,7 +50,6 @@ jobs:
 
   macos-check:
     name: macOS Workspace Check (cargo check --workspace)
-    if: github.event_name == 'push'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -207,11 +204,6 @@ jobs:
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            skipped=macos-check
-          else
-            skipped=native-desktop
-          fi
-          jq -e --arg skipped "$skipped" \
-            'all(to_entries[]; .value.result == (if .key == $skipped then "skipped" else "success" end))' \
+          jq -e --arg event "$GITHUB_EVENT_NAME" \
+            'all(to_entries[]; .value.result == (if .key == "native-desktop" and $event == "push" then "skipped" else "success" end))' \
             <<< "$JOB_RESULTS"
