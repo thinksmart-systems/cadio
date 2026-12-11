@@ -8,7 +8,8 @@ fn field(w: Window, row: ParamRow) -> View {
     let t = w.colors();
     let drag = signal(None::<(f32, f32)>);
     let focus = element_ref();
-    let current = move || {
+    let current = computed(move || {
+        w.changed.get();
         w.read(|s| {
             r.with(|r| {
                 pending_rows(&s.registry, s.session().pending())
@@ -16,11 +17,10 @@ fn field(w: Window, row: ParamRow) -> View {
                     .find(|f| f.key == r.key)
             })
         })
-    };
+    });
     let change = move |value: f32| {
-        r.with(|r| {
-            let _ = w.run(r.command, r.parameters(value));
-        });
+        let (command, params) = r.with(|r| (r.command, r.parameters(value)));
+        let _ = w.run(command, params);
     };
     let label = r.with(|r| r.label.clone());
     let slider = view()
@@ -30,8 +30,8 @@ fn field(w: Window, row: ParamRow) -> View {
         .h(px(t.control_height))
         .child(
             text(move || {
-                w.changed.get();
-                current()
+                current
+                    .get()
                     .map(|r| format!("{label}   {:.2}", r.value))
                     .unwrap_or_default()
             })
@@ -39,13 +39,13 @@ fn field(w: Window, row: ParamRow) -> View {
         )
         .on_press_down(move |e: &PressEvent| {
             focus.focus();
-            if let Some(r) = current() {
+            if let Some(r) = current.get() {
                 drag.set(Some((e.position.x.0, r.fraction())))
             }
         })
         .on_mouse_move(move |e: &MouseEvent| {
             if e.pressed_button == Some(MouseButton::Left) {
-                if let (Some((x, f)), Some(r)) = (drag.get_untracked(), current()) {
+                if let (Some((x, f)), Some(r)) = (drag.get_untracked(), current.get()) {
                     change(r.value_at(f + (e.position.x.0 - x) / 160.));
                 }
             } else {
@@ -59,7 +59,7 @@ fn field(w: Window, row: ParamRow) -> View {
                 "ArrowRight" | "Right" => 0.01,
                 _ => return,
             };
-            if let Some(r) = current() {
+            if let Some(r) = current.get() {
                 change(r.value_at(r.fraction() + step));
             }
         });
@@ -67,7 +67,12 @@ fn field(w: Window, row: ParamRow) -> View {
         .test_id(&format!("{name}:input"))
         .flex_1()
         .h(px(t.control_height))
-        .default_value(r.with(|r| r.value.to_string()))
+        .value(move || {
+            current.with(|row| {
+                row.as_ref()
+                    .map_or_else(String::new, |row| row.value.to_string())
+            })
+        })
         .text_color(color!(t, ink))
         .on_submit(move |v: &str| match v.trim().parse::<f32>() {
             Ok(v) if v.is_finite() => change(v),

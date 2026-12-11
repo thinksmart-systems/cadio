@@ -32,6 +32,7 @@ pub(crate) struct Mounted {
     live_nodes: std::collections::BTreeSet<NodeId>,
     pub(crate) last_focus: Option<NodeId>,
     texts: BTreeMap<NodeId, String>,
+    input_values: BTreeMap<NodeId, String>,
 
     pub(crate) clipboard: std::sync::Arc<nsh_core::clipboard::MemoryClipboard>,
     ids: BTreeMap<String, NodeId>,
@@ -74,6 +75,7 @@ impl Mounted {
             live_nodes: Default::default(),
             last_focus: None,
             texts: Default::default(),
+            input_values: Default::default(),
             clipboard,
             state,
             ids: Default::default(),
@@ -131,10 +133,14 @@ impl Mounted {
                         MountItem::Text { id, text, .. } => {
                             self.texts.insert(*id, text.text.clone());
                         }
+                        MountItem::InputValue { id, text, .. } => {
+                            self.input_values.insert(*id, text.clone());
+                        }
                         MountItem::Keymap(keys) => self.keys = keys.clone(),
                         MountItem::Delete { id } => {
                             self.live_nodes.remove(id);
                             self.texts.remove(id);
+                            self.input_values.remove(id);
                             if let Some(old) = self.names.remove(id)
                                 && self.ids.get(&old) == Some(id)
                             {
@@ -174,6 +180,9 @@ impl Mounted {
     }
     pub(crate) fn text_count(&self, fragment: &str) -> usize {
         self.texts.values().filter(|t| t.contains(fragment)).count()
+    }
+    pub(crate) fn input_value(&self, name: &str) -> &str {
+        &self.input_values[&self.node(name)]
     }
     pub(crate) fn resize(&mut self, width: f32, height: f32) {
         self.environment.window = size(px(width), px(height));

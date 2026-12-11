@@ -179,6 +179,57 @@ fn a_refusal_can_open_the_prefilled_task_without_selecting_the_body() {
 }
 
 #[test]
+fn mounted_typed_task_inputs_show_the_current_picks_and_submit_in_place() {
+    use super::native_gestures::Mounted;
+
+    let mut app = Mounted::new(Workbench::new());
+    for width in [20., 30.] {
+        app.call("doc.create_body", json!({"width":width})).unwrap();
+    }
+    app.call("select.face", json!({"entity":"f1","index":2}))
+        .unwrap();
+    app.call("ui.begin_push_pull", json!({})).unwrap();
+    let target = "task:push_pull:id:input";
+    let faces = "task:push_pull:faces:input";
+    let distance = "task:push_pull:distance:input";
+    let target_node = app.node(target);
+    let distance_node = app.node(distance);
+    assert_eq!(app.input_value(target), "f1");
+    assert_eq!(app.input_value(faces), "[2]");
+
+    app.call("select.face", json!({"entity":"f2","index":3}))
+        .unwrap();
+    assert_eq!(app.node(target), target_node);
+    assert_eq!(app.node(distance), distance_node);
+    assert_eq!(app.input_value(target), "f2");
+    assert_eq!(app.input_value(faces), "[3]");
+    app.submit(distance, "2.5");
+    assert_eq!(app.input_value(distance), "2.5");
+
+    let result = app.press("task:push_pull:confirm").unwrap();
+    assert_eq!(result["result"]["id"], "f2");
+    assert_eq!(result["result"]["faces"], json!([3]));
+    assert_eq!(result["result"]["distance"], 2.5);
+}
+
+#[test]
+fn a_pending_body_input_shows_parameter_updates_without_remounting() {
+    use super::native_gestures::Mounted;
+
+    let mut app = Mounted::new(Workbench::new());
+    app.call("doc.begin_body", json!({})).unwrap();
+    let width = "param:width:input";
+    let node = app.node(width);
+    app.call("doc.set_pending_param", json!({"key":"width","value":27.}))
+        .unwrap();
+    assert_eq!(app.node(width), node);
+    assert_eq!(app.input_value(width), "27");
+    app.submit(width, "29");
+    assert_eq!(app.input_value(width), "29");
+    app.press("panel:commit").unwrap();
+}
+
+#[test]
 fn inspector_edits_the_feature_and_history_returns_to_its_tip() {
     use nsh_core::prelude::*;
     use nsh_ui_nsh::{AgentCoreHarness, AgentStep};

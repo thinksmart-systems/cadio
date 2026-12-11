@@ -3,20 +3,17 @@ use super::*;
 pub(super) fn panel(w: Window) -> impl IntoElement {
     let active = computed(move || {
         w.changed.get();
-        w.read(|s| s.typed.active().map(|(id, _)| id))
+        w.read(|s| s.typed.active())
     });
+    let command_id = computed(move || active.with(|task| task.as_ref().map(|(id, _)| *id)));
     col().child(mate_preview_buttons(w)).child(dynamic(move || {
-        let Some(id) = active.get() else {
+        let Some(id) = command_id.get() else {
             return view();
         };
         let t = w.colors();
-        let (label, info, schema) = w.read(|s| {
+        let (label, schema) = w.read(|s| {
             let command = s.registry.get(id).unwrap();
-            (
-                command.label,
-                s.typed.active().unwrap().1,
-                command.params_schema(),
-            )
+            (command.label, command.params_schema())
         });
         let short = id.trim_start_matches("ui.begin_");
         let mut rows = col()
@@ -28,13 +25,21 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     continue;
                 }
                 let key = key.clone();
-                let old = info.get(&key).cloned().unwrap_or(Value::Null);
-                let current = old
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| (!old.is_null()).then(|| old.to_string()))
-                    .unwrap_or_default();
-                let expects_string = old.is_string() || spec["type"] == "string";
+                let field = key.clone();
+                let value = computed(move || {
+                    active.with(|task| {
+                        task.as_ref()
+                            .filter(|(command, _)| *command == id)
+                            .and_then(|(_, info)| info.get(&field))
+                            .cloned()
+                            .unwrap_or_default()
+                    })
+                });
+                let kind = &spec["type"];
+                let expects_string = kind == "string"
+                    || kind
+                        .as_array()
+                        .is_some_and(|kinds| kinds.iter().any(|kind| kind == "string"));
                 let title = spec["title"].as_str().unwrap_or(&key).to_string();
                 rows = rows.child(pane(
                     w,
@@ -42,12 +47,18 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     col().child(text(title).text_color(color!(t, dim))).child(
                         input()
                             .test_id(&format!("task:{short}:{key}:input"))
-                            .default_value(current)
+                            .value(move || {
+                                value.with(|value| match value {
+                                    Value::Null => String::new(),
+                                    Value::String(text) => text.clone(),
+                                    value => value.to_string(),
+                                })
+                            })
                             .h(px(t.control_height))
                             .text_color(color!(t, ink))
                             .bg(color!(t, chip))
                             .on_submit(move |v: &str| {
-                                let value = if expects_string {
+                                let value = if expects_string || value.with(Value::is_string) {
                                     Value::String(v.into())
                                 } else {
                                     serde_json::from_str(v)
@@ -172,7 +183,7 @@ fn mate_preview_buttons(w: Window) -> View {
                     .child(text(id.clone()).text_color(color!(t, ink)))
                     .child(
                         input()
-                            .default_value(value.to_string())
+                            .value(value.to_string())
                             .h(px(t.control_height))
                             .text_color(color!(t, ink))
                             .on_submit(move |v: &str| {
