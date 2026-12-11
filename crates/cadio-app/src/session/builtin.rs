@@ -1281,6 +1281,9 @@ pub struct SetParams {
     pub id: String,
     /// Parameters to merge, in the command's own vocabulary.
     pub params: AnyJson,
+    /// Optional complete constraint replacement for an edited profile.
+    #[serde(default)]
+    pub constraints: Option<Vec<super::sketch_constraints::SketchConstraint>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -9563,7 +9566,7 @@ pub fn builtin() -> Vec<Command> {
             |ctx, params| {
                 let feature = ctx
                     .session
-                    .set_feature_params(&params.id, params.params.0)
+                    .set_feature_params_with_constraints(&params.id, params.params.0, params.constraints)
                     .map_err(CommandError::Refused)?;
                 Ok(FeatureInfo::of(&feature))
             },

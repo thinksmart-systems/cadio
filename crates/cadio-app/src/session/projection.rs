@@ -460,13 +460,8 @@ impl Session {
         update: impl FnOnce(&mut Feature),
     ) -> Result<Feature, String> {
         let body = Arc::new(body);
-        let dependents = self.projected_dependents(
-            index,
-            Some(body.clone()),
-            self.document.features[index].placement,
-            journal,
-            None,
-        )?;
+        let dependents =
+            self.projected_dependents(index, Some(body.clone()), None, journal, None)?;
         self.checkpoint();
         self.replace_feature_body(index, body, journal);
         update(&mut self.document.features[index]);
@@ -479,35 +474,59 @@ impl Session {
         &self,
         source: usize,
         body: Option<Arc<Body>>,
-        placement: Placement,
+        placement: Option<Placement>,
         journal: Option<&TopologyJournal>,
         recipe: Option<&Recipe>,
     ) -> Result<ProjectedRebuild, String> {
-        let profiles: Vec<_> = self
-            .features()
-            .iter()
-            .enumerate()
-            .filter(|(_, feature)| feature.recipe.as_ref().is_some_and(has_projections))
-            .map(|(index, _)| index)
-            .collect();
-        if profiles.is_empty() {
+        if !self.has_projected_profiles() {
             return Ok(ProjectedRebuild::default());
         }
-
         let mut staged = self.clone_document();
-        // The rollback bar only limits what the user sees. Future authored features
-        // still need current bodies when the bar is restored.
-        staged.rollback = staged.features().len();
         if let Some(body) = body {
             staged.replace_feature_body(source, body, journal);
         } else {
             staged.document.features[source].body = None;
         }
         let feature = &mut staged.document.features[source];
-        feature.placement = placement;
         if let Some(recipe) = recipe {
             feature.recipe = Some(recipe.clone());
         }
+        if let Some(placement) = placement {
+            feature.placement = placement;
+            staged
+                .document
+                .base_placements
+                .insert(feature.id.clone(), placement.to_occurrence_placement());
+            staged.resolve_mates();
+        }
+        self.evaluate_projected_changes(staged, placement.is_none().then_some(source))
+    }
+
+    pub(super) fn projected_dependents_after_mates(
+        &self,
+        solved: &cadio_model::mate::SolvedMateTree,
+    ) -> Result<ProjectedRebuild, String> {
+        if !self.has_projected_profiles() {
+            return Ok(ProjectedRebuild::default());
+        }
+        let mut staged = self.clone_document();
+        staged.apply_solved_placements(solved);
+        self.evaluate_projected_changes(staged, None)
+    }
+
+    fn has_projected_profiles(&self) -> bool {
+        self.features()
+            .iter()
+            .any(|feature| feature.recipe.as_ref().is_some_and(has_projections))
+    }
+
+    fn evaluate_projected_changes(
+        &self,
+        mut staged: Session,
+        edited: Option<usize>,
+    ) -> Result<ProjectedRebuild, String> {
+        // The rollback bar limits display. Later profiles still need valid rebuilt bodies.
+        staged.rollback = staged.features().len();
         let mut rebuild = ProjectionEvaluation {
             indices: staged
                 .features()
@@ -515,13 +534,24 @@ impl Session {
                 .enumerate()
                 .map(|(i, f)| (f.id.clone(), i))
                 .collect(),
-            edited: source,
+            edited,
+            moved: self
+                .features()
+                .iter()
+                .zip(staged.features())
+                .enumerate()
+                .filter_map(|(i, (before, after))| {
+                    (before.placement != after.placement).then_some(i)
+                })
+                .collect(),
             changed: BTreeMap::new(),
             visiting: BTreeSet::new(),
             updates: ProjectedRebuild::default(),
         };
-        for index in profiles {
-            rebuild.evaluate(&mut staged, index)?;
+        for (index, feature) in self.features().iter().enumerate() {
+            if feature.recipe.as_ref().is_some_and(has_projections) {
+                rebuild.evaluate(&mut staged, index)?;
+            }
         }
         Ok(rebuild.updates)
     }
@@ -570,7 +600,8 @@ pub(super) struct ProjectedRebuild {
 
 struct ProjectionEvaluation {
     indices: BTreeMap<String, usize>,
-    edited: usize,
+    edited: Option<usize>,
+    moved: BTreeSet<usize>,
     changed: BTreeMap<usize, bool>,
     visiting: BTreeSet<usize>,
     updates: ProjectedRebuild,
@@ -582,18 +613,19 @@ impl ProjectionEvaluation {
             return Ok(*changed);
         }
         let feature = staged.document.features[index].clone();
-        let edited = index == self.edited;
+        let edited = self.edited == Some(index);
+        let mut changed = self.moved.contains(&index);
         let Some(recipe) = feature.recipe.clone() else {
-            return Ok(edited);
+            return Ok(changed || edited);
         };
         if !self.visiting.insert(index) {
             return Err(format!("cyclic projection dependency at `{}`", feature.id));
         }
-        let mut changed = false;
         if let Some(source) = source_definition(&feature, &recipe) {
             let source = self.source_index(&source)?;
-            changed = self.evaluate(staged, source)?;
-            if changed && !edited {
+            let source_changed = self.evaluate(staged, source)?;
+            changed |= source_changed;
+            if source_changed && !edited {
                 let body = if feature.occurrence().is_some() {
                     staged.document.features[source]
                         .body

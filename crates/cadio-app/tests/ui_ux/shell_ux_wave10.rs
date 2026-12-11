@@ -680,6 +680,54 @@ fn sketch_constraints_keep_projected_endpoints_when_editing(cx: &mut TestAppCont
             .clone()
     });
     assert_eq!(saved[0]["vertices"], json!([0, 1]));
+
+    let tip = cx.update(|_, cx| {
+        view.read(cx)
+            .session()
+            .sketch_edit_data("f2")
+            .unwrap()
+            .points[2]
+    });
+    call(
+        cx,
+        &view,
+        "doc.set_constraints",
+        json!({
+            "id":"f2","constraints":[{"kind":"fixed","vertex":2,"x":tip[0],"y":tip[1]}]
+        }),
+    )
+    .unwrap();
+    call(cx, &view, "sketch.edit", json!({"id":"f2"})).unwrap();
+    call(
+        cx,
+        &view,
+        "sketch.chamfer",
+        json!({"segment":1,"other_segment":2,"distance1":0.5}),
+    )
+    .unwrap();
+    let expected: Vec<_> = (0..4)
+        .map(|index| {
+            let vertex = point(cx, index);
+            [vertex.x, vertex.y]
+        })
+        .collect();
+    call(cx, &view, "sketch.close", json!({})).unwrap();
+    let expect_outline = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|_, cx| {
+            let session = view.read(cx).session();
+            assert!(session.sketch_constraints("f2").is_empty());
+            let points = session.sketch_edit_data("f2").unwrap().points;
+            assert_eq!(points.len(), expected.len());
+            for ([x, y], [u, v]) in points.into_iter().zip(&expected) {
+                assert!((x - u).hypot(y - v) < 1e-8);
+            }
+        });
+    };
+    expect_outline(cx);
+    let text =
+        cx.update(|_, cx| cadio_app::session::program::save(view.read(cx).session()).to_text());
+    call(cx, &view, "doc.load_text", json!({"text":text})).unwrap();
+    expect_outline(cx);
 }
 
 #[gpui_kit::test]

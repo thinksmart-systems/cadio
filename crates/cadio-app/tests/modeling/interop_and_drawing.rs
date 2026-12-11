@@ -1035,6 +1035,69 @@ fn projected_triangle_on(
 }
 
 #[test]
+fn a_projected_outline_follows_a_mated_child_when_its_parent_moves() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({"width":20.0,"height":10.0,"below":1.0,"above":1.0}),
+    )
+    .unwrap();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.occurrence",
+        json!({"definition":"f1","x":15.0}),
+    )
+    .unwrap();
+    projected_triangle(&registry, &mut session, "f2");
+    let expect_link = |session: &Session| {
+        let outline = session.sketch_edit_data("f3").unwrap();
+        let child_min = session.features()[1].placement.x - 10.0;
+        assert!(
+            (outline.points[0][0].min(outline.points[1][0]) - child_min).abs() < 1e-8,
+            "outline endpoints {:?}, mated child x = {}",
+            &outline.points[..2],
+            child_min + 10.0
+        );
+    };
+    expect_link(&session);
+    call_session(
+        &registry,
+        &mut session,
+        "doc.mate",
+        json!({
+            "id":"fastener",
+            "parent":{"entity":"f1","origin":[0.0,0.0,0.0],"normal":[0.0,0.0,1.0],"ref_axis":[1.0,0.0,0.0]},
+            "child":{"entity":"f2","origin":[0.0,0.0,0.0],"normal":[0.0,0.0,1.0],"ref_axis":[1.0,0.0,0.0]},
+            "kind":{"kind":"fastened","offset":[20.0,0.0,0.0]}
+        }),
+    )
+    .unwrap();
+    expect_link(&session);
+    call_session(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({"id":"f1","x":12.0}),
+    )
+    .unwrap();
+    assert!((session.features()[1].placement.x - 32.0).abs() < 1e-8);
+    expect_link(&session);
+
+    call_session(
+        &registry,
+        &mut session,
+        "doc.remove_mate",
+        json!({"id":"fastener"}),
+    )
+    .unwrap();
+    expect_link(&session);
+}
+
+#[test]
 fn a_projected_outline_follows_an_occurrence_rebind() {
     let registry = strict_registry();
     let mut session = Session::new();

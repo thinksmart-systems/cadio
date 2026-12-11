@@ -4677,8 +4677,7 @@ impl Session {
         })
     }
 
-    /// Move a feature's body. One undo step, and no rebuild: moving a body is not
-    /// re-modelling it.
+    /// Move a feature and refresh the projected profiles affected by its placement.
     pub fn place_feature(&mut self, id: &str, placement: Placement) -> Result<Feature, String> {
         let resolved_id = self.resolve_feature_alias(id).to_owned();
         let index = self
@@ -4688,30 +4687,17 @@ impl Session {
             .position(|feature| feature.id == resolved_id)
             .ok_or_else(|| format!("no feature `{id}`"))?;
         let normalised = placement.normalised();
-        let feature = &self.document.features[index];
-        let rebuilt = feature
-            .recipe
-            .as_ref()
-            .filter(|recipe| projection::has_projections(recipe))
-            .map(|recipe| self.rebuild_projected_profile(index, recipe.clone(), normalised))
-            .transpose()?;
-        let body = rebuilt
-            .as_ref()
-            .map(|(_, body)| body)
-            .or(feature.body.as_ref());
-        let dependents = match body {
-            Some(body) => {
-                self.projected_dependents(index, Some(body.clone()), normalised, None, None)?
-            }
-            None => projection::ProjectedRebuild::default(),
-        };
+        let dependents = self.projected_dependents(
+            index,
+            self.document.features[index].body.clone(),
+            Some(normalised),
+            None,
+            None,
+        )?;
         self.checkpoint();
         self.document
             .base_placements
             .insert(resolved_id, normalised.to_occurrence_placement());
-        if let Some((recipe, body)) = rebuilt {
-            self.replace_profile_body(index, recipe, body);
-        }
         links::apply_local_placement(&mut self.document.features[index], normalised);
         self.apply_projected_dependents(dependents);
         self.invalidate_scene_cache();
@@ -5581,6 +5567,7 @@ impl Session {
             .mate(&mate.id)
             .cloned()
             .ok_or_else(|| format!("solved mate `{}` missing from mate tree", mate.id))?;
+        let dependents = self.projected_dependents_after_mates(&solved)?;
         self.checkpoint();
         for (id, placement) in base {
             self.document.base_placements.entry(id).or_insert(placement);
@@ -5588,6 +5575,7 @@ impl Session {
         self.document.mates = candidate;
         self.apply_solved_placements(&solved);
         self.document.solved_mates = Some(solved);
+        self.apply_projected_dependents(dependents);
         self.invalidate_scene_cache();
         Ok(info)
     }
@@ -5613,6 +5601,7 @@ impl Session {
         let outcome = mate_solver::solve_assembly_mates(&base, &remaining)
             .map_err(|error| error.to_string())?;
         let solved = outcome.to_solved_mate_tree();
+        let dependents = self.projected_dependents_after_mates(&solved)?;
         self.checkpoint();
         for (occ_id, placement) in base {
             self.document
@@ -5627,6 +5616,7 @@ impl Session {
         } else {
             Some(solved)
         };
+        self.apply_projected_dependents(dependents);
         self.invalidate_scene_cache();
         Ok(())
     }
@@ -5652,6 +5642,7 @@ impl Session {
             .mate(id)
             .cloned()
             .ok_or_else(|| format!("solved mate `{id}` missing from mate tree"))?;
+        let dependents = self.projected_dependents_after_mates(&solved)?;
         self.checkpoint();
         for (occ_id, placement) in base {
             self.document
@@ -5662,6 +5653,7 @@ impl Session {
         self.document.mates = candidate;
         self.apply_solved_placements(&solved);
         self.document.solved_mates = Some(solved);
+        self.apply_projected_dependents(dependents);
         self.invalidate_scene_cache();
         Ok(info)
     }
@@ -6892,6 +6884,15 @@ impl Session {
         id: &str,
         params: serde_json::Value,
     ) -> Result<Feature, String> {
+        self.set_feature_params_with_constraints(id, params, None)
+    }
+
+    pub(super) fn set_feature_params_with_constraints(
+        &mut self,
+        id: &str,
+        params: serde_json::Value,
+        constraints: Option<Vec<sketch_constraints::SketchConstraint>>,
+    ) -> Result<Feature, String> {
         let index = self
             .document
             .features
@@ -6902,6 +6903,9 @@ impl Session {
             .recipe
             .clone()
             .ok_or_else(|| format!("`{id}` is fixture geometry and has nothing to rebuild"))?;
+        if constraints.is_some() && recipe.command != cadio_model::commands::CREATE_PROFILE {
+            return Err(format!("`{id}` has no sketch constraints to replace"));
+        }
         // An occurrence is not the part: it has no shape to rebuild. Two of its numbers are
         // its own — which definition it shows, and how many — and those are editable here so
         // a rebinding is one command; everything else belongs to the part or to `doc.place`.
@@ -6943,12 +6947,11 @@ impl Session {
             index,
             self.document.features[index].placement,
         )?;
-        if projection::has_projections(&next_recipe) {
-            next_recipe = Self::solve_profile_constraints(
-                id,
-                next_recipe,
-                &self.document.features[index].sketch_constraints,
-            )?;
+        if projection::has_projections(&next_recipe) || constraints.is_some() {
+            let active = constraints
+                .as_deref()
+                .unwrap_or(&self.document.features[index].sketch_constraints);
+            next_recipe = Self::solve_profile_constraints(id, next_recipe, active)?;
         }
 
         // A parameter edit keeps the fillet: it is part of the feature, not a one-off.
@@ -6963,6 +6966,9 @@ impl Session {
 
         let updated = self.commit_body_edit(index, body, None, |feature| {
             feature.recipe = Some(next_recipe);
+            if let Some(constraints) = constraints {
+                feature.sketch_constraints = constraints;
+            }
             if let Some(size) = params.get("above").and_then(serde_json::Value::as_f64) {
                 feature.size = size as f32;
             }
@@ -7751,13 +7757,8 @@ impl Session {
                 source
             }
         };
-        let dependents = self.projected_dependents(
-            index,
-            body.clone(),
-            self.document.features[index].placement,
-            None,
-            Some(&recipe),
-        )?;
+        let dependents =
+            self.projected_dependents(index, body.clone(), None, None, Some(&recipe))?;
         self.checkpoint();
         let size = body
             .as_deref()

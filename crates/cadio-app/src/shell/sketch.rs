@@ -5102,7 +5102,6 @@ impl Shell {
             &sketch.projected_edge_links,
         );
         if let Some(target) = &sketch.edit_target {
-            let had_constraints = !self.session.sketch_constraints(&target.id).is_empty();
             let (natural_width, natural_height) = points_span(&sketch.points);
             let orig_depth = target.original_below + target.original_above;
             let (below, above) = if (f64::from(sketch.depth) - orig_depth).abs() <= 1e-6 {
@@ -5125,19 +5124,11 @@ impl Shell {
             if !target.holes.is_empty() {
                 params["holes"] = Value::Array(target.holes.clone());
             }
-            let mut outcome = self.call(
+            let outcome = self.call(
                 "doc.set_params",
-                json!({ "id": target.id, "params": params }),
+                json!({ "id": target.id, "params": params, "constraints": sketch.constraints }),
                 cx,
             )?;
-            if !sketch.constraints.is_empty() || had_constraints {
-                outcome = self.call(
-                    "doc.set_constraints",
-                    json!({ "id": target.id, "constraints": sketch.constraints }),
-                    cx,
-                )?;
-                self.session.coalesce_last_undo_step();
-            }
             if !sketch.pending_constraint_bindings.is_empty()
                 && let Some(rec_id) = self
                     .session
@@ -5145,7 +5136,7 @@ impl Shell {
                     .iter()
                     .rev()
                     .find(|r| {
-                        r.command == "doc.set_constraints"
+                        r.command == "doc.set_params"
                             && r.params.get("id").and_then(Value::as_str)
                                 == Some(target.id.as_str())
                     })
