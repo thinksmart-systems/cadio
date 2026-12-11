@@ -41,7 +41,6 @@ fn shift_locks_a_sketch_segment_during_hover_and_click() {
                 page_position: page,
                 modifiers,
                 clicks: 1,
-                ..Default::default()
             }),
         );
         app.commit();

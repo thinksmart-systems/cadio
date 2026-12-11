@@ -85,10 +85,9 @@ impl Pointer {
             Some(Release::Pick(p, additive))
         } else if let Some(index) = self.vertex {
             Some(Release::Vertex(index, p))
-        } else if let Some(additive) = self.marquee_additive {
-            Some(Release::Box(start, p, additive))
         } else {
-            None
+            self.marquee_additive
+                .map(|additive| Release::Box(start, p, additive))
         }
     }
 }
