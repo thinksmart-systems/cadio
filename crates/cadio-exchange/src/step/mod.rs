@@ -114,7 +114,7 @@ impl std::fmt::Display for StepError {
             StepError::NoAssembly => {
                 formatter.write_str("the file states no NEXT_ASSEMBLY_USAGE_OCCURRENCE")
             }
-            StepError::IsAssembly => formatter.write_str("the file declares an assembly; use the assembly reader to preserve its placed occurrences"),
+            StepError::IsAssembly => formatter.write_str("the file declares an assembly. Use the assembly reader to preserve its placed occurrences"),
             StepError::Unsupported(what) => formatter.write_str(what),
         }
     }

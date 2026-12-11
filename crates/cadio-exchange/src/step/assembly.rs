@@ -547,7 +547,7 @@ fn require_independent_shells(body: &Body) -> Result<(), StepError> {
             ));
         }
         if signed < 0. {
-            return Err(StepError::Unsupported("BREP_WITH_VOIDS: an inward shell has no recorded owning solid; STEP export cannot preserve its cavity".into()));
+            return Err(StepError::Unsupported("BREP_WITH_VOIDS requires an owning solid for each inward shell. This body does not record which solid contains the cavity.".into()));
         }
     }
     Ok(())
