@@ -58,8 +58,7 @@ impl TypedTasks {
             ));
         }
         if self.chamfer_task.is_none() {
-            host.clear_other_tasks();
-            *self = Self::default();
+            self.replace_task(host);
             let id = host.default_task_body_id();
             let picked = id
                 .as_deref()

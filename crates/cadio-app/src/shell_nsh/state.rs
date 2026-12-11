@@ -473,12 +473,12 @@ impl Workbench {
             && self.panels().source_draft.is_none()
             && !self.source().rust_dirty;
         if fresh {
+            self.dismiss();
             let tab = &mut self.tabs[self.active];
             tab.rebuild = None;
             tab.reports = Default::default();
             tab.session = candidate;
             tab.document_generation += 1;
-            self.dismiss();
         } else {
             self.add_tab(candidate);
         }
@@ -1186,6 +1186,8 @@ impl Workbench {
             )
         {
             if matches!(id, "doc.new" | "doc.open") {
+                // The saved wizard selection belongs to the document just replaced.
+                self.typed = Default::default();
                 self.dismiss();
                 let tab = &mut self.tabs[self.active];
                 tab.document_generation += 1;

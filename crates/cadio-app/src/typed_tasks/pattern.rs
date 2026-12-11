@@ -56,8 +56,7 @@ impl TypedTasks {
         }
 
         if self.pattern_task.is_none() {
-            host.clear_other_tasks();
-            *self = Self::default();
+            self.replace_task(host);
             let mode = parsed.mode.unwrap_or_default();
             let default_axis = match mode {
                 crate::session::builtin::PatternMode::Linear => {

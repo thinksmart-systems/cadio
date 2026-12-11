@@ -39,8 +39,7 @@ impl TypedTasks {
         }
 
         if self.mirror_task.is_none() {
-            host.clear_other_tasks();
-            *self = Self::default();
+            self.replace_task(host);
             self.mirror_task = Some(MirrorTaskState {
                 id: host.default_task_body_id(),
                 plane: crate::session::builtin::MirrorPlaneName::Yz,

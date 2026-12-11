@@ -42,8 +42,7 @@ impl TypedTasks {
             ));
         }
         if self.loft_task.is_none() {
-            host.clear_other_tasks();
-            *self = Self::default();
+            self.replace_task(host);
             let initial_sections = host
                 .session()
                 .selected_feature_ids()

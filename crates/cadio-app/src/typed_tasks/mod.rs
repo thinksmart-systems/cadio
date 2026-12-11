@@ -222,6 +222,12 @@ pub(crate) trait Host {
     }
 }
 impl TypedTasks {
+    fn replace_task(&mut self, host: &mut impl Host) {
+        self.cancel_mate_wizard(host.session_mut());
+        host.clear_other_tasks();
+        *self = Self::default();
+    }
+
     pub(crate) fn run(
         &mut self,
         host: &mut impl Host,

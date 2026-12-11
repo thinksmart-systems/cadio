@@ -116,8 +116,7 @@ impl TypedTasks {
         }
 
         if self.mate_wizard.is_none() {
-            host.clear_other_tasks();
-            *self = Self::default();
+            self.replace_task(host);
             let sel = host.session().view().selection();
             let saved = (sel.filter(), sel.picks().to_vec());
             let sel_mut = host.session_mut().view_mut().selection_mut();

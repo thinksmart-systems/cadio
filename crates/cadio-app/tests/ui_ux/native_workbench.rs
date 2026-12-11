@@ -455,6 +455,60 @@ fn the_two_pick_wizard_builds_a_real_mate_and_scalar_preview_is_one_undoable_edi
 }
 
 #[test]
+fn switching_from_the_mate_wizard_restores_the_selection_before_starting_loft() {
+    use cadio_viewer::PickFilter;
+    let mut bench = Workbench::new();
+    for _ in 0..2 {
+        bench.call("doc.create_body", json!({})).unwrap();
+    }
+    bench.call("select.entity", json!({"entity":"f1"})).unwrap();
+    let saved = bench.session().view().selection().picks().to_vec();
+    assert_eq!(saved.len(), 1);
+    bench.call("ui.mate_wizard", json!({})).unwrap();
+    assert_eq!(
+        bench.session().view().selection().filter(),
+        PickFilter::Faces
+    );
+
+    let loft = bench.call("ui.begin_loft", json!({})).unwrap().result;
+    assert_eq!(loft["sections"], json!(["f1"]));
+    bench.call("ui.begin_loft", json!({"cancel":true})).unwrap();
+    let selection = bench.session().view().selection();
+    assert_eq!(selection.filter(), PickFilter::Both);
+    assert_eq!(selection.picks(), saved);
+}
+
+#[test]
+fn opening_a_document_during_the_mate_wizard_keeps_its_own_selection() {
+    let tmp = super::tab_contract::TempDirGuard::new("open-during-mate");
+    cadio_app::session::program::with_data_dir(&tmp.0, || {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/gallery/l_bracket.cadio");
+        let mut bench = Workbench::new();
+        bench.call("doc.create_body", json!({})).unwrap();
+        bench.call("select.entity", json!({"entity":"f1"})).unwrap();
+        bench.call("ui.mate_wizard", json!({})).unwrap();
+        bench
+            .call("doc.open", json!({"path":fixture,"discard":true}))
+            .unwrap();
+
+        assert!(bench.session().view().selection().picks().is_empty());
+
+        let mut untitled = Workbench::new();
+        untitled
+            .call("select.filter", json!({"filter":"edges"}))
+            .unwrap();
+        untitled.call("ui.mate_wizard", json!({})).unwrap();
+        let opened = untitled.open_path(&fixture).unwrap();
+        assert_eq!(opened.result["count"], 1);
+        assert_eq!(
+            untitled.session().view().selection().filter(),
+            cadio_viewer::PickFilter::Both
+        );
+    });
+}
+
+#[test]
 fn specialized_cards_merge_options_stay_open_after_refusal_and_cancel_without_model_changes() {
     let mut w = Workbench::new();
     w.call(
