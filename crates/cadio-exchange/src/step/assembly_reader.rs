@@ -95,7 +95,7 @@ impl Part21 {
         let mut paired_edges = 0usize;
         let mut open_edges = 0usize;
         let mut all_closed = true;
-        let mut warnings = Vec::new();
+        let mut warnings = self.omitted.clone();
         let mut seen_parts = BTreeSet::new();
         let mut instances = Vec::new();
 

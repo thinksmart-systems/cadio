@@ -77,6 +77,7 @@ fn lifts_complete_typed_document_with_links_and_scaffolds_project() {
         "chassis/boss",
         CREATE_PROFILE,
         serde_json::to_value(CreateProfileParams {
+            projections: Vec::new(),
             points: vec![[12.0, 0.0], [-12.0, 0.0]],
             arcs: vec![
                 ProfileArc {
@@ -520,6 +521,7 @@ fn lifts_parameterized_document_with_let_decls_bound_exprs_and_radius_constraint
         "plate/profile",
         CREATE_PROFILE,
         serde_json::to_value(CreateProfileParams {
+            projections: Vec::new(),
             points: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 15.0], [0.0, 15.0]],
             arcs: vec![ProfileArc {
                 after: 1,

@@ -98,8 +98,12 @@ fn an_assembly_reads_its_instances_and_their_placements() {
 }
 
 #[test]
-fn a_geometry_kind_no_body_carries_is_refused_by_name() {
+fn an_unsupported_curve_used_by_a_placed_part_is_refused_by_name() {
     let path = with_entity("hyperbola", "#400=HYPERBOLA('',#312,1.0,2.0);");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let placed_part = text.replace("#19,#67,.T.", "#19,#400,.T.");
+    assert_ne!(placed_part, text);
+    std::fs::write(&path, placed_part).unwrap();
     match read_assembly(&path) {
         // The reader's published refusal for an entity outside the subset: it names the entity, and it
         // is the same sentence `read_step` gives for the same file.

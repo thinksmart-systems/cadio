@@ -193,6 +193,7 @@ fn a_plate_takes_several_pockets_in_a_row() {
     fn rect(x: f64, y: f64, width: f64, height: f64, below: f64, above: f64) -> Command {
         let (half_width, half_height) = (width / 2.0, height / 2.0);
         Command::CreateProfile(CreateProfileParams {
+            projections: Vec::new(),
             points: vec![
                 [x - half_width, y - half_height],
                 [x + half_width, y - half_height],

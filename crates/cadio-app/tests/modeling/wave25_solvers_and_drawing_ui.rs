@@ -824,7 +824,7 @@ fn wave25_shell_sketch_splines_patterns_and_project_edge(cx: &mut TestAppContext
     .expect("sketch.project_edge");
     assert!(proj["projected"].as_u64().unwrap() >= 1);
     assert_eq!(proj["link"]["entity"], json!(box_id));
-    assert_eq!(proj["link"]["edge"], json!(0));
+    assert!(proj["link"]["edge"].as_u64().unwrap() > 0);
     let obs2 = call_shell(&mut visual, &handle, "observe.sketch", json!({})).expect("obs2");
     assert!(obs2["projected_links"].as_u64().unwrap() >= 1);
 

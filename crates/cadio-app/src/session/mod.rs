@@ -24,6 +24,7 @@ pub mod partition;
 pub mod plan;
 
 pub mod program;
+pub(crate) mod projection;
 pub mod rebuild;
 pub mod sketch_constraints;
 
@@ -247,6 +248,7 @@ const RECIPE_PARAMS: &[(&str, &[&str])] = &[
             "points",
             "arcs",
             "dimensions",
+            "projections",
             "holes",
             "width",
             "height",
@@ -436,6 +438,7 @@ pub struct DrawnProfile {
     pub arcs: Vec<(usize, [f64; 2])>,
     /// The dimensions it is pulled to: which segment, `length` or `radius`, and the number.
     pub dimensions: Vec<(usize, String, f64)>,
+    pub projections: Vec<cadio_model::sketch::ProfileProjection>,
     pub holes: Vec<Vec<[f64; 2]>>,
     /// Zero means the width the points span.
     pub width: f64,
@@ -524,7 +527,7 @@ pub struct SketchReport {
 /// The numbers a body of revolution is defined by.
 #[derive(Clone, Debug)]
 pub struct Revolve {
-    /// How far round to turn, in degrees. Only a full turn is inside the closure.
+    /// Signed sweep angle in degrees.
     pub angle: f64,
     /// The radius of the bore.
     pub inner: f64,
@@ -639,6 +642,15 @@ impl Placement {
         z = z2;
 
         cadio_model::Point3::new(x + self.x, y + self.y, z + self.z)
+    }
+
+    pub(crate) fn apply_plane(&self, plane: cadio_model::Plane) -> cadio_model::Plane {
+        let origin = self.apply(plane.origin);
+        cadio_model::Plane::new(
+            origin,
+            self.apply(plane.origin + plane.normal) - origin,
+            self.apply(plane.origin + plane.x_axis) - origin,
+        )
     }
 
     /// Convert to the engineering model's canonical occurrence placement.
@@ -2417,94 +2429,6 @@ impl Session {
     ///
     /// The points are in the document's unit and in order; the loop closes itself, and a
     /// loop that is not a region is refused with the profile's own words.
-    pub fn create_profile(
-        &mut self,
-        spec: DrawnProfile,
-        name: Option<String>,
-    ) -> Result<&Feature, String> {
-        let DrawnProfile {
-            points,
-            arcs,
-            dimensions,
-            holes,
-            width,
-            height,
-            plane,
-            below,
-            above,
-            at,
-        } = spec;
-        let mut params = serde_json::json!({
-            "points": points
-                .iter()
-                .map(|point| serde_json::json!([point[0], point[1]]))
-                .collect::<Vec<_>>(),
-            "below": below,
-            "above": above,
-            "at": at,
-        });
-        if !dimensions.is_empty() {
-            params["dimensions"] = serde_json::json!(
-                dimensions
-                    .iter()
-                    .map(|(segment, kind, value)| serde_json::json!({
-                        "segment": segment,
-                        "kind": kind,
-                        "value": value,
-                    }))
-                    .collect::<Vec<_>>()
-            );
-        }
-        if !arcs.is_empty() {
-            params["arcs"] = serde_json::json!(
-                arcs.iter()
-                    .map(|(after, through)| serde_json::json!({
-                        "after": after,
-                        "through": [through[0], through[1]],
-                    }))
-                    .collect::<Vec<_>>()
-            );
-        }
-        if !holes.is_empty() {
-            params["holes"] = serde_json::json!(
-                holes
-                    .iter()
-                    .map(|hole| hole
-                        .iter()
-                        .map(|point| serde_json::json!([point[0], point[1]]))
-                        .collect::<Vec<_>>())
-                    .collect::<Vec<_>>()
-            );
-        }
-        if let Some(plane) = plane {
-            params["plane"] = serde_json::Value::from(plane);
-        }
-        // A drawn outline has a size, and the panel edits it: width and height start at the
-        // bounds the points span, and a row that is changed scales the outline to it. The
-        // rows therefore come from the points, which is what makes them honest.
-        let corners: Vec<cadio_model::Point2> = points
-            .iter()
-            .map(|point| cadio_model::Point2::new(point[0], point[1]))
-            .collect();
-        let arc_points: Vec<(usize, cadio_model::Point2)> = arcs
-            .iter()
-            .map(|(after, through)| (*after, cadio_model::Point2::new(through[0], through[1])))
-            .collect();
-        let outline =
-            cadio_model::Profile::from_segments(Self::segments_of(&corners, &arc_points)?);
-        outline
-            .check()
-            .map_err(|problem| problem.words().to_owned())?;
-        let (natural_width, natural_height) = Self::span_of(&corners);
-        params["width"] = serde_json::Value::from(if width > 0.0 { width } else { natural_width });
-        params["height"] =
-            serde_json::Value::from(if height > 0.0 { height } else { natural_height });
-        self.create_from(
-            Recipe::new(cadio_model::commands::CREATE_PROFILE, params),
-            name,
-        )
-    }
-
     /// The outline a `doc.create_profile` recipe means: its points, its holes, and the size
     /// its rows say, which may differ from what the points span.
     ///
@@ -2587,22 +2511,7 @@ impl Session {
                         through: [through[0], through[1]],
                     })
                     .collect();
-                let dimensions = recipe
-                    .params
-                    .get("dimensions")
-                    .and_then(serde_json::Value::as_array)
-                    .map(|list| {
-                        list.iter()
-                            .filter_map(|entry| {
-                                Some(SketchDimension {
-                                    segment: entry.get("segment")?.as_u64()? as usize,
-                                    kind: entry.get("kind")?.as_str()?.to_owned(),
-                                    value: entry.get("value")?.as_f64()?,
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let dimensions = Self::outline_dimensions(recipe).ok()?;
                 Some(SketchReport {
                     id: feature.id.clone(),
                     name: feature.name.clone(),
@@ -2703,25 +2612,10 @@ impl Session {
                 vec![segment, (segment + 1) % count]
             }
         };
-        let carried: Vec<(usize, String, f64)> = recipe
-            .params
-            .get("dimensions")
-            .and_then(serde_json::Value::as_array)
-            .map(|list| {
-                list.iter()
-                    .filter_map(|entry| {
-                        Some((
-                            entry.get("segment")?.as_u64()? as usize,
-                            entry.get("kind")?.as_str()?.to_owned(),
-                            entry.get("value")?.as_f64()?,
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let already: Vec<usize> = carried
+        let mut dimensions = Self::outline_dimensions(&recipe)?;
+        let already: Vec<_> = dimensions
             .iter()
-            .flat_map(|(segment, kind, _)| moved_by(*segment, kind))
+            .flat_map(|dimension| moved_by(dimension.segment, &dimension.kind))
             .collect();
         if moved_by(segment, kind)
             .iter()
@@ -2786,42 +2680,42 @@ impl Session {
             }
         }
 
-        let mut dimensions: Vec<serde_json::Value> = carried
-            .iter()
-            .map(|(segment, kind, value)| {
-                serde_json::json!({ "segment": segment, "kind": kind, "value": value })
-            })
-            .collect();
-        dimensions.push(serde_json::json!({
-            "segment": segment,
-            "kind": kind,
-            "value": value,
-        }));
-        // The size rows follow the dimension: they say how big the outline is, and a
-        // dimension has just changed that. Leaving the old size in place would scale the
-        // points straight back to it, which is a dimension that silently does nothing.
-        let (across, up) = Self::span_of(
-            &points
-                .iter()
-                .map(|point| cadio_model::Point2::new(point[0], point[1]))
-                .collect::<Vec<_>>(),
-        );
-        let params = serde_json::json!({
-            "points": points
-                .iter()
-                .map(|point| serde_json::json!([point[0], point[1]]))
-                .collect::<Vec<_>>(),
-            "width": across,
-            "height": up,
+        dimensions.push(SketchDimension {
+            segment,
+            kind: kind.to_owned(),
+            value,
+        });
+        let mut params = serde_json::json!({
+            "points": points,
             "arcs": arcs
                 .iter()
                 .map(|(after, through)| {
-                    serde_json::json!({ "after": after, "through": [through[0], through[1]] })
+                    serde_json::json!({ "after": after, "through": through })
                 })
                 .collect::<Vec<_>>(),
             "dimensions": dimensions,
         });
+        // Explicit size scales the outline. Only free outlines carry that scale.
+        if !projection::has_projections(&recipe) {
+            let (across, up) = Self::span_of(
+                &points
+                    .iter()
+                    .map(|point| cadio_model::Point2::new(point[0], point[1]))
+                    .collect::<Vec<_>>(),
+            );
+            params["width"] = serde_json::json!(across);
+            params["height"] = serde_json::json!(up);
+        }
         self.set_feature_params(id, params)
+    }
+
+    fn outline_dimensions(recipe: &Recipe) -> Result<Vec<SketchDimension>, String> {
+        recipe
+            .params
+            .get("dimensions")
+            .map_or(Ok(Vec::new()), |value| {
+                serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+            })
     }
 
     /// The points a `doc.create_profile` recipe names, in the document's unit.
@@ -3491,7 +3385,7 @@ impl Session {
         })
     }
 
-    /// Build a body of revolution: one profile turned a full turn about a world axis.
+    /// Build a body of revolution: one profile swept about a world axis.
     ///
     /// The profile is the one a part like this is drawn with — a ring between two radii,
     /// optionally tapering to a smaller radius at the top — on a plane through the axis,
@@ -3509,13 +3403,6 @@ impl Session {
             height,
             axis,
         } = spec;
-        if (angle - 360.0).abs() > 1e-9 {
-            return Err(
-                "only a full turn is revolved; a partial turn needs caps at both ends of the \
-                 sweep, which is a different construction"
-                    .to_owned(),
-            );
-        }
         let mut params = serde_json::json!({
             "inner": inner,
             "outer": outer,
@@ -3542,6 +3429,12 @@ impl Session {
     /// The part every creation shares: build, place beside what is there, and commit as
     /// one undo step.
     fn create_from(&mut self, recipe: Recipe, name: Option<String>) -> Result<&Feature, String> {
+        let mut recipe = recipe;
+        let index = self.computed_features().len();
+        self.resolve_profile_projections(&mut recipe, index, Placement::default())?;
+        if projection::has_projections(&recipe) {
+            recipe = Self::solve_profile_constraints("new outline", recipe, &[])?;
+        }
         let body = self.build_recipe(&recipe)?;
         self.checkpoint();
         let id = self.push_feature(recipe, body, name);
@@ -3689,11 +3582,12 @@ impl Session {
                 .unwrap_or(0.0)
                 .abs()
                 > 1e-9;
-        let placement = if self.statement_record || is_face_profile {
-            Placement::default()
-        } else {
-            self.next_placement(Self::body_extent(&body))
-        };
+        let placement =
+            if self.statement_record || is_face_profile || projection::has_projections(&recipe) {
+                Placement::default()
+            } else {
+                self.next_placement(Self::body_extent(&body))
+            };
         let id = self.take_id();
         let name = name.unwrap_or_else(|| {
             // A design statement is named by its part: the source wrote `base/wall`, and a row
@@ -4739,19 +4633,9 @@ impl Session {
         let next = Recipe::new("doc.cut_hole", params);
         let body = Self::build(&next)?;
 
-        let old_body = self.document.features[index].body.clone();
-        self.checkpoint();
-        if let Some(old_body) = old_body.as_deref() {
-            self.brep_scope
-                .record_rebuild_transition(id, old_body, &body);
-        } else {
-            self.brep_scope.seed_body(id, &body);
-        }
-        let feature = &mut self.document.features[index];
-        feature.recipe = Some(next);
-        feature.body = Some(std::sync::Arc::new(body));
-        self.refresh_occurrences();
-        Ok(self.document.features[index].clone())
+        self.commit_body_edit(index, body, None, |feature| {
+            feature.recipe = Some(next);
+        })
     }
 
     /// Merge a rod through a box feature.
@@ -4788,23 +4672,12 @@ impl Session {
         let next = Recipe::new("doc.union_rod", params);
         let body = Self::build(&next)?;
 
-        let old_body = self.document.features[index].body.clone();
-        self.checkpoint();
-        if let Some(old_body) = old_body.as_deref() {
-            self.brep_scope
-                .record_rebuild_transition(id, old_body, &body);
-        } else {
-            self.brep_scope.seed_body(id, &body);
-        }
-        let feature = &mut self.document.features[index];
-        feature.recipe = Some(next);
-        feature.body = Some(std::sync::Arc::new(body));
-        self.refresh_occurrences();
-        Ok(self.document.features[index].clone())
+        self.commit_body_edit(index, body, None, |feature| {
+            feature.recipe = Some(next);
+        })
     }
 
-    /// Move a feature's body. One undo step, and no rebuild: moving a body is not
-    /// re-modelling it.
+    /// Move a feature and refresh the projected profiles affected by its placement.
     pub fn place_feature(&mut self, id: &str, placement: Placement) -> Result<Feature, String> {
         let resolved_id = self.resolve_feature_alias(id).to_owned();
         let index = self
@@ -4813,13 +4686,20 @@ impl Session {
             .iter()
             .position(|feature| feature.id == resolved_id)
             .ok_or_else(|| format!("no feature `{id}`"))?;
-        self.checkpoint();
         let normalised = placement.normalised();
+        let dependents = self.projected_dependents(
+            index,
+            self.document.features[index].body.clone(),
+            Some(normalised),
+            None,
+            None,
+        )?;
+        self.checkpoint();
         self.document
             .base_placements
             .insert(resolved_id, normalised.to_occurrence_placement());
         links::apply_local_placement(&mut self.document.features[index], normalised);
-        self.refresh_occurrences();
+        self.apply_projected_dependents(dependents);
         self.invalidate_scene_cache();
         Ok(self.document.features[index].clone())
     }
@@ -5551,16 +5431,19 @@ impl Session {
     /// An occurrence shows the part rather than a copy of it, and a mirrored feature reflects
     /// its upstream source, so any parameter or shape edit updates both downstream in order.
     fn refresh_occurrences(&mut self) {
+        self.refresh_occurrence_bodies();
+        if !self.document.mates.is_empty() {
+            self.resolve_mates();
+        }
+    }
+
+    fn refresh_occurrence_bodies(&mut self) {
         for index in 0..self.document.features.len() {
             let Some(recipe) = self.document.features[index].recipe.clone() else {
                 continue;
             };
             if recipe.command == cadio_model::commands::MIRROR
-                && let Ok(params) =
-                    serde_json::from_value::<cadio_model::commands::MirrorParams>(recipe.params)
-                && let Ok(plane) = self.resolve_mirror_plane_with_datums(&params)
-                && let Some(source) = self.document.features.iter().find(|f| f.id == params.id)
-                && let Ok(mirrored) = Self::build_mirrored_body(source, plane)
+                && let Ok(mirrored) = self.reflected_body(&recipe)
             {
                 let size = Self::body_extent(&mirrored) as f32;
                 self.document.features[index].body = Some(std::sync::Arc::new(mirrored));
@@ -5581,9 +5464,19 @@ impl Session {
                 feature.body = Some(body.clone());
             }
         }
-        if !self.document.mates.is_empty() {
-            self.resolve_mates();
-        }
+    }
+
+    fn reflected_body(&self, recipe: &Recipe) -> Result<cadio_model::Body, String> {
+        let params: cadio_model::commands::MirrorParams =
+            serde_json::from_value(recipe.params.clone()).map_err(|error| error.to_string())?;
+        let plane = self.resolve_mirror_plane_with_datums(&params)?;
+        let source = self
+            .document
+            .features
+            .iter()
+            .find(|feature| feature.id == params.id)
+            .ok_or_else(|| format!("no mirror source `{}`", params.id))?;
+        Self::build_mirrored_body(source, plane)
     }
 
     /// Active parametric assembly mates declared in this document.
@@ -5678,14 +5571,7 @@ impl Session {
             .mate(&mate.id)
             .cloned()
             .ok_or_else(|| format!("solved mate `{}` missing from mate tree", mate.id))?;
-        self.checkpoint();
-        for (id, placement) in base {
-            self.document.base_placements.entry(id).or_insert(placement);
-        }
-        self.document.mates = candidate;
-        self.apply_solved_placements(&solved);
-        self.document.solved_mates = Some(solved);
-        self.invalidate_scene_cache();
+        self.commit_mate_solution(base, candidate, solved)?;
         Ok(info)
     }
 
@@ -5710,22 +5596,7 @@ impl Session {
         let outcome = mate_solver::solve_assembly_mates(&base, &remaining)
             .map_err(|error| error.to_string())?;
         let solved = outcome.to_solved_mate_tree();
-        self.checkpoint();
-        for (occ_id, placement) in base {
-            self.document
-                .base_placements
-                .entry(occ_id)
-                .or_insert(placement);
-        }
-        self.document.mates = remaining;
-        self.apply_solved_placements(&solved);
-        self.document.solved_mates = if self.document.mates.is_empty() {
-            None
-        } else {
-            Some(solved)
-        };
-        self.invalidate_scene_cache();
-        Ok(())
+        self.commit_mate_solution(base, remaining, solved)
     }
 
     /// Update a scalar mate's value (`distance`, `angle`, `revolute`, or `slider`) and re-solve
@@ -5749,18 +5620,27 @@ impl Session {
             .mate(id)
             .cloned()
             .ok_or_else(|| format!("solved mate `{id}` missing from mate tree"))?;
-        self.checkpoint();
-        for (occ_id, placement) in base {
-            self.document
-                .base_placements
-                .entry(occ_id)
-                .or_insert(placement);
-        }
-        self.document.mates = candidate;
-        self.apply_solved_placements(&solved);
-        self.document.solved_mates = Some(solved);
-        self.invalidate_scene_cache();
+        self.commit_mate_solution(base, candidate, solved)?;
         Ok(info)
+    }
+
+    fn commit_mate_solution(
+        &mut self,
+        base: std::collections::BTreeMap<String, cadio_model::OccurrencePlacement>,
+        mates: Vec<cadio_model::mate::AssemblyMate>,
+        solved: cadio_model::mate::SolvedMateTree,
+    ) -> Result<(), String> {
+        let dependents = self.projected_dependents_after_mates(&solved)?;
+        self.checkpoint();
+        for (id, placement) in base {
+            self.document.base_placements.entry(id).or_insert(placement);
+        }
+        self.document.mates = mates;
+        self.apply_solved_placements(&solved);
+        self.document.solved_mates = (!self.document.mates.is_empty()).then_some(solved);
+        self.apply_projected_bodies(dependents);
+        self.invalidate_caches();
+        Ok(())
     }
 
     /// Solve a candidate scalar mate value without mutating `Session`, revision, or undo history.
@@ -5860,43 +5740,22 @@ impl Session {
         .map_err(|error| error.to_string())?;
 
         if params.commit {
-            self.checkpoint();
-            for (occ_id, placement) in base {
-                self.document
-                    .base_placements
-                    .entry(occ_id)
-                    .or_insert(placement);
-            }
-            if let Some(scalar) = eff_value {
-                if target_is_mate {
-                    let _ = cadio_model::mate::apply_mate_value(
-                        &mut self.document.mates,
-                        &params.target,
-                        scalar,
-                    );
-                } else if target_has_scalar_mate
-                    && let Some(mate_id) = active_mates
-                        .iter()
-                        .find(|m| {
-                            m.child.entity == params.target && m.kind.scalar_value().is_some()
-                        })
-                        .map(|m| m.id.clone())
-                {
-                    let _ = cadio_model::mate::apply_mate_value(
-                        &mut self.document.mates,
-                        &mate_id,
-                        scalar,
-                    );
-                }
-            }
-            let solved = outcome.to_solved_mate_tree();
-            self.apply_solved_placements(&solved);
-            self.document.solved_mates = if self.document.mates.is_empty() {
-                None
+            let mut candidate = self.document.mates.clone();
+            let scalar_mate = if target_is_mate {
+                Some(params.target.as_str())
+            } else if target_has_scalar_mate {
+                active_mates
+                    .iter()
+                    .find(|m| m.child.entity == params.target && m.kind.scalar_value().is_some())
+                    .map(|m| m.id.as_str())
             } else {
-                Some(solved)
+                None
             };
-            self.invalidate_scene_cache();
+            if let Some((id, value)) = scalar_mate.zip(eff_value) {
+                cadio_model::mate::apply_mate_value(&mut candidate, id, value)
+                    .map_err(|error| error.to_string())?;
+            }
+            self.commit_mate_solution(base, candidate, outcome.to_solved_mate_tree())?;
         }
         Ok(outcome)
     }
@@ -6061,23 +5920,37 @@ impl Session {
                 unchanged.push(link_id.clone());
                 continue;
             }
-            // The faces this file's definitions are addressed by before it changes, in body order:
-            // a mate names a face by index and the anchor records its geometry, so both are what
-            // find the face again on the body the reload built. The first refresh opens the undo
-            // step; the rest of the reload joins it, so refreshing five files is one step.
-            if reloaded.is_empty() {
-                self.checkpoint();
-            }
-            let definitions_before = links::definition_faces(self, link_id);
+            // Validate each replacement, including mate anchors and projections, before
+            // opening the undo step shared by all successfully reloaded files.
+            let mut staged = self.clone_document();
+            let definitions_before = links::definition_faces(&staged, link_id);
             links::apply_loaded(
-                self,
+                &mut staged,
                 link_id,
                 &link.clone().with_digest(digest.as_deref()),
                 &loaded,
                 mount,
                 &placed,
             );
-            links::rebind_mates(self, &definitions_before);
+            links::rebind_mates(&mut staged, &definitions_before);
+            staged.resolve_mates();
+            if let Err(reason) = self.evaluate_projected_changes(&mut staged) {
+                failures.push(LinkReloadFailure {
+                    definition: link_id.clone(),
+                    path: link.path.as_str().to_owned(),
+                    reason,
+                });
+                continue;
+            }
+            staged.refresh_occurrence_bodies();
+            if reloaded.is_empty() {
+                self.checkpoint();
+            }
+            staged.document.authored_rust_source = None;
+            staged.document.ast_bindings = None;
+            self.document = staged.document;
+            self.brep_scope = staged.brep_scope;
+            self.rollback = staged.rollback;
             reloaded.push(LinkReloaded {
                 definition: link_id.clone(),
                 path: link.path.as_str().to_owned(),
@@ -6085,8 +5958,6 @@ impl Session {
             });
         }
         if !reloaded.is_empty() {
-            self.refresh_occurrences();
-            self.resolve_mates();
             self.invalidate_caches();
         }
         Ok(LinkReloadReport {
@@ -6320,10 +6191,11 @@ impl Session {
             .iter()
             .position(|feature| feature.id == id)
             .ok_or_else(|| format!("no feature `{id}`"))?;
-        let recipe = self.document.features[index]
-            .recipe
-            .clone()
-            .ok_or_else(|| format!("`{id}` is fixture geometry and has nothing to round"))?;
+        if self.document.features[index].recipe.is_none() {
+            return Err(format!(
+                "`{id}` is fixture geometry and has nothing to round"
+            ));
+        }
         let inside_body = self.document.features[index].body.clone();
         let Some(inside_body) = inside_body else {
             return Err(format!("`{id}` has no body to round"));
@@ -6334,22 +6206,11 @@ impl Session {
             fillet,
             Some(TopFillet { segment, radius }),
         )?;
-        let _ = recipe;
-        let old_body = self.document.features[index].body.clone();
-        self.checkpoint();
-        if let Some(old_body) = old_body.as_deref() {
-            self.brep_scope
-                .record_rebuild_transition(id, old_body, &candidate);
-        } else {
-            self.brep_scope.seed_body(id, &candidate);
-        }
-        let feature = &mut self.document.features[index];
-        feature.top_fillet = Some(TopFillet { segment, radius });
-        feature.body = Some(std::sync::Arc::new(candidate));
-        let done = feature.clone();
-        self.refresh_occurrences();
+        let updated = self.commit_body_edit(index, candidate, None, |feature| {
+            feature.top_fillet = Some(TopFillet { segment, radius });
+        })?;
         self.revision += 1;
-        Ok(done)
+        Ok(updated)
     }
 
     /// Round all four top edges of a drawn box.
@@ -6414,21 +6275,11 @@ impl Session {
                  top edges and the box's own depth all have to be longer than its diameter"
             ));
         };
-        let old_body = self.document.features[index].body.clone();
-        self.checkpoint();
-        if let Some(old_body) = old_body.as_deref() {
-            self.brep_scope
-                .record_rebuild_transition(id, old_body, &body);
-        } else {
-            self.brep_scope.seed_body(id, &body);
-        }
-        let feature = &mut self.document.features[index];
-        feature.four_edge = Some(radius);
-        feature.body = Some(std::sync::Arc::new(body));
-        let done = feature.clone();
-        self.refresh_occurrences();
+        let updated = self.commit_body_edit(index, body, None, |feature| {
+            feature.four_edge = Some(radius);
+        })?;
         self.revision += 1;
-        Ok(done)
+        Ok(updated)
     }
 
     /// The body with all four top edges rounded, when the feature has that.
@@ -6558,21 +6409,12 @@ impl Session {
             &recipe,
             four,
         )?;
-        let old_body = self.document.features[index].body.clone();
-        self.checkpoint();
-        if let Some(old_body) = old_body.as_deref() {
-            self.brep_scope
-                .record_rebuild_transition(id, old_body, &body);
-        } else {
-            self.brep_scope.seed_body(id, &body);
-        }
-        let feature = &mut self.document.features[index];
-        feature.fillet = fillet;
-        feature.body = Some(std::sync::Arc::new(body));
-        self.refresh_occurrences();
+        let updated = self.commit_body_edit(index, body, None, |feature| {
+            feature.fillet = fillet;
+        })?;
         self.revision += 1;
         self.dirty = true;
-        Ok(self.document.features[index].clone())
+        Ok(updated)
     }
 
     /// Build a body from a recipe.
@@ -6927,18 +6769,6 @@ impl Session {
                 cadio_model::Tolerance::default(),
             ),
             "doc.revolve" => {
-                // The angle lives on the recipe, so every path that rebuilds — creation,
-                // a parameter edit, a reopen — refuses a partial turn in the same words.
-                // Checking it only at creation let `doc.set_params {angle: 90}` keep a
-                // 360-degree body under a recipe that said 90.
-                let angle = value("angle", 360.0);
-                if (angle - 360.0).abs() > 1e-9 {
-                    return Err(
-                        "only a full turn is revolved; a partial turn needs caps at both ends \
-                         of the sweep, which is a different construction"
-                            .to_owned(),
-                    );
-                }
                 let axis = cadio_model::Axis::parse(&word("axis", "z")).ok_or_else(|| {
                     format!(
                         "`{}` is not an axis to revolve about; write x, y or z",
@@ -6946,7 +6776,7 @@ impl Session {
                     )
                 })?;
                 let outer = value("outer", 3.0);
-                cadio_kernel::revolve(
+                cadio_kernel::revolve::revolve_angle(
                     &cadio_kernel::revolve::ring_profile(
                         value("inner", 1.0),
                         outer,
@@ -6955,6 +6785,7 @@ impl Session {
                     ),
                     cadio_kernel::revolve::plane_for(axis),
                     axis,
+                    value("angle", 360.0).to_radians(),
                     cadio_model::Tolerance::default(),
                 )
             }
@@ -7029,6 +6860,15 @@ impl Session {
         id: &str,
         params: serde_json::Value,
     ) -> Result<Feature, String> {
+        self.set_feature_params_with_constraints(id, params, None)
+    }
+
+    pub(super) fn set_feature_params_with_constraints(
+        &mut self,
+        id: &str,
+        params: serde_json::Value,
+        constraints: Option<Vec<sketch_constraints::SketchConstraint>>,
+    ) -> Result<Feature, String> {
         let index = self
             .document
             .features
@@ -7039,6 +6879,9 @@ impl Session {
             .recipe
             .clone()
             .ok_or_else(|| format!("`{id}` is fixture geometry and has nothing to rebuild"))?;
+        if constraints.is_some() && recipe.command != cadio_model::commands::CREATE_PROFILE {
+            return Err(format!("`{id}` has no sketch constraints to replace"));
+        }
         // An occurrence is not the part: it has no shape to rebuild. Two of its numbers are
         // its own — which definition it shows, and how many — and those are editable here so
         // a rebinding is one command; everything else belongs to the part or to `doc.place`.
@@ -7074,7 +6917,19 @@ impl Session {
             return Err("parameters must be an object".to_owned());
         }
 
-        let next_recipe = Recipe::new(recipe.command.clone(), merged);
+        let mut next_recipe = Recipe::new(recipe.command.clone(), merged);
+        self.resolve_profile_projections(
+            &mut next_recipe,
+            index,
+            self.document.features[index].placement,
+        )?;
+        if projection::has_projections(&next_recipe) || constraints.is_some() {
+            let active = constraints
+                .as_deref()
+                .unwrap_or(&self.document.features[index].sketch_constraints);
+            next_recipe = Self::solve_profile_constraints(id, next_recipe, active)?;
+        }
+
         // A parameter edit keeps the fillet: it is part of the feature, not a one-off.
         let fillet = self.document.features[index].fillet.clone();
         let top = self.document.features[index].top_fillet;
@@ -7085,24 +6940,18 @@ impl Session {
             four,
         )?;
 
-        let old_body = self.document.features[index].body.clone();
-        self.checkpoint();
-        if let Some(old_body) = old_body.as_deref() {
-            self.brep_scope
-                .record_rebuild_transition(id, old_body, &body);
-        } else {
-            self.brep_scope.seed_body(id, &body);
-        }
-        let feature = &mut self.document.features[index];
-        feature.recipe = Some(next_recipe);
-        feature.body = Some(std::sync::Arc::new(body));
-        if let Some(size) = params.get("above").and_then(serde_json::Value::as_f64) {
-            feature.size = size as f32;
-        }
-        self.refresh_occurrences();
+        let updated = self.commit_body_edit(index, body, None, |feature| {
+            feature.recipe = Some(next_recipe);
+            if let Some(constraints) = constraints {
+                feature.sketch_constraints = constraints;
+            }
+            if let Some(size) = params.get("above").and_then(serde_json::Value::as_f64) {
+                feature.size = size as f32;
+            }
+        })?;
         self.revision += 1;
         self.dirty = true;
-        Ok(self.document.features[index].clone())
+        Ok(updated)
     }
 
     /// Return the persisted 2D sketch constraints on feature `id`, or `&[]` if absent.
@@ -7149,68 +6998,7 @@ impl Session {
             return Ok(self.document.features[index].clone());
         }
 
-        let (points, arcs) = Self::recipe_profile_geometry(&recipe);
-        for constraint in &constraints {
-            sketch_constraints::validate_persisted_constraint(constraint.kind, &points, &arcs)?;
-        }
-
-        let mut solved_points = points;
-        let mut solved_arcs = arcs;
-        let report = sketch_constraints::solve_constraints(
-            &mut solved_points,
-            &mut solved_arcs,
-            &constraints,
-            &[],
-            None,
-        );
-        if matches!(
-            report.status,
-            sketch_constraints::ConstraintStatus::OverConstrained
-        ) {
-            return Err(format!(
-                "sketch constraints on `{id}` are over-constrained (residual {:.3})",
-                report.residual
-            ));
-        }
-
-        let mut next_params = recipe.params.clone();
-        let Some(params_obj) = next_params.as_object_mut() else {
-            return Err(format!("`{id}` profile parameters are not an object"));
-        };
-        params_obj.insert(
-            "points".to_owned(),
-            serde_json::json!(
-                solved_points
-                    .iter()
-                    .map(|pt| [pt.x, pt.y])
-                    .collect::<Vec<_>>()
-            ),
-        );
-        if !solved_arcs.is_empty() || params_obj.contains_key("arcs") {
-            params_obj.insert(
-                "arcs".to_owned(),
-                serde_json::json!(
-                    solved_arcs
-                        .iter()
-                        .map(|(after, through)| {
-                            serde_json::json!({
-                                "after": after,
-                                "through": [through.x, through.y],
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                ),
-            );
-        }
-        let (natural_width, natural_height) = Self::span_of(&solved_points);
-        if params_obj.contains_key("width") {
-            params_obj.insert("width".to_owned(), serde_json::Value::from(natural_width));
-        }
-        if params_obj.contains_key("height") {
-            params_obj.insert("height".to_owned(), serde_json::Value::from(natural_height));
-        }
-
-        let next_recipe = Recipe::new(recipe.command, next_params);
+        let next_recipe = Self::solve_profile_constraints(id, recipe, &constraints)?;
         let fillet = self.document.features[index].fillet.clone();
         let top = self.document.features[index].top_fillet;
         let four = self.document.features[index].four_edge;
@@ -7220,21 +7008,10 @@ impl Session {
             four,
         )?;
 
-        let old_body = self.document.features[index].body.clone();
-        self.checkpoint();
-        if let Some(old_body) = old_body.as_deref() {
-            self.brep_scope
-                .record_rebuild_transition(id, old_body, &body);
-        } else {
-            self.brep_scope.seed_body(id, &body);
-        }
-        let feature = &mut self.document.features[index];
-        feature.recipe = Some(next_recipe);
-        feature.body = Some(std::sync::Arc::new(body));
-        feature.sketch_constraints = constraints;
-        self.refresh_occurrences();
-        self.invalidate_caches();
-        Ok(self.document.features[index].clone())
+        self.commit_body_edit(index, body, None, |feature| {
+            feature.recipe = Some(next_recipe);
+            feature.sketch_constraints = constraints;
+        })
     }
 
     /// Build a slot with the kernel: a rounded profile, two offset limits. The first
@@ -7480,6 +7257,7 @@ impl Session {
                 ));
             }
         }
+        self.check_projection_deletion(ids)?;
         self.checkpoint();
         let mut removed = Vec::new();
         for id in ids {
@@ -7779,6 +7557,7 @@ impl Session {
                 mate.id
             ));
         }
+        self.check_projection_deletion(&[id.to_owned()])?;
         self.checkpoint();
         let removed = self.document.features.remove(index);
         self.document.base_placements.remove(&removed.id);
@@ -7930,6 +7709,7 @@ impl Session {
         for (key, value) in object {
             recipe_object.insert(key.clone(), value.clone());
         }
+        recipe_object.insert("definition".to_owned(), serde_json::json!(definition));
         if !recipe_object.contains_key("quantity") {
             recipe_object.insert("quantity".to_owned(), serde_json::json!(1));
         }
@@ -7953,17 +7733,23 @@ impl Session {
                 source
             }
         };
+        let dependents =
+            self.projected_dependents(index, body.clone(), None, None, Some(&recipe))?;
         self.checkpoint();
         let size = body
-            .as_ref()
-            .map(|body| Self::body_extent(body) as f32)
-            .unwrap_or_default();
+            .as_deref()
+            .map_or(0.0, |body| Self::body_extent(body) as f32);
+        if let Some(body) = body {
+            self.replace_feature_body(index, body, None);
+        } else {
+            self.document.features[index].body = None;
+        }
         let feature = &mut self.document.features[index];
         feature.recipe = Some(recipe);
-        feature.body = body;
         feature.size = size;
         feature.name = name;
-        self.refresh_occurrences();
+        self.apply_projected_dependents(dependents);
+        self.invalidate_caches();
         Ok(self.document.features[index].clone())
     }
 

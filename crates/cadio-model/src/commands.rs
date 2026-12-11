@@ -487,11 +487,12 @@ pub struct CreateProfileParams {
     /// The segments that bulge: an arc through a third point for each one named.
     #[serde(default)]
     pub arcs: Vec<ProfileArc>,
-    /// The dimensions this outline has been pulled to. They are kept so that a second
-    /// dimension can see which points the first one already moves, and so `observe` can
-    /// report what the outline is driven by.
+    /// Dimensions that drive the segments.
     #[serde(default)]
     pub dimensions: Vec<ProfileDimension>,
+    /// References to upstream B-Rep edges, and the outline vertices their endpoints drive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projections: Vec<crate::sketch::ProfileProjection>,
     /// Holes inside it, each a loop of points written the other way round.
     #[serde(default)]
     pub holes: Vec<Vec<[f64; 2]>>,
@@ -514,8 +515,7 @@ pub struct CreateProfileParams {
     /// The plane the outline is drawn on: `xy` (the default), `xz` or `yz`.
     #[serde(default)]
     pub plane: Option<String>,
-    /// How far the plane sits along its own normal. Zero is the plane through the origin; a
-    /// recess cut into the top of a boss is a tool written `at` that face's height.
+    /// Signed offset along the plane normal.
     #[serde(default)]
     #[schemars(title = "At", range(min = -500.0, max = 500.0))]
     pub at: f64,

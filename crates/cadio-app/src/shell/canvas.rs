@@ -398,7 +398,8 @@ impl Shell {
                 last: event.position,
                 ..drag
             });
-            if let Some((vx, vy)) = self.viewport_point(event.position, cx)
+            if moved
+                && let Some((vx, vy)) = self.viewport_point(event.position, cx)
                 && let Some((snapped, snap)) = self.resolve_sketch_plane_at_ex(
                     vx,
                     vy,
@@ -408,16 +409,15 @@ impl Shell {
                 )
                 && let Some(sketch) = self.sketch.as_mut()
                 && index < sketch.points.len()
+                && !sketch.projected_vertices().contains(&index)
             {
-                if !drag.moved && moved {
+                if !drag.moved {
                     sketch.push_undo_snapshot();
                 }
-                if moved {
-                    sketch.points[index] = snapped;
-                    sketch.cursor = Some(snapped);
-                    sketch.snap = snap;
-                    sketch.re_solve(Some(index));
-                }
+                sketch.points[index] = snapped;
+                sketch.cursor = Some(snapped);
+                sketch.snap = snap;
+                sketch.re_solve(Some(index));
             }
             cx.notify();
             return;
