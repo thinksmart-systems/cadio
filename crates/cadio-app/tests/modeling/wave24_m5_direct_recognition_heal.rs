@@ -7,24 +7,24 @@
 //!    `faces`) with 1-step undo/redo and unhealable-boundary refusals.
 //! 4. Stage 3 diagnostic-only `doc.import_step` (zero silent tolerance inflation) paired with
 //!    explicit `doc.heal` returning full `HealResult` metrics and `closed_after`.
-//! 5. GPUI shell tests: Ribbon `Direct` tile across `1280×720`, `1440×900`, `3840×2160` (`112 px` /
+//! 5. Native workbench tests: Ribbon `Direct` tile across `1280×720`, `1440×900`, `3840×2160` (`136 px` /
 //!    `66 px` chrome), `task:push_pull` live preview/refusal/commit/`Escape`, `RECOGNIZED FEATURES`
 //!    detect/remove workflow, and conditional `Heal` on open imported STEP bodies.
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use crate::workbench::*;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use cadio_app::Shell;
 use cadio_app::agent::{Host, Request, policy::path_properties, policy::scoped_commands};
-use cadio_app::handles;
-use cadio_app::session::{
-    CommandError, HandleInfo, ParamCheck, Registry, Session, UiSnapshot, builtin,
-};
+
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use cadio_app::session::HandleInfo;
+use cadio_app::session::{CommandError, ParamCheck, Registry, Session, UiSnapshot, builtin};
 use cadio_exchange::step_text;
 use cadio_kernel::{Limit, extrude};
 use cadio_model::{Profile, Tolerance, Unit};
-use gpui_kit::TestAppContext;
-use gpui_kit::test::TestWindowExt as _;
+
 use serde_json::{Value, json};
 
 struct TempDirGuard(PathBuf);
@@ -70,59 +70,36 @@ fn call_session(
         .map(|o| o.result)
 }
 
-fn open_shell_window(
-    cx: &mut TestAppContext,
-    width: f32,
-    height: f32,
-    scale: f32,
-    dark: bool,
-) -> (gpui_kit::WindowHandle<Shell>, gpui_kit::VisualTestContext) {
-    let handle = cx.open_window(
-        gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
-        |window, cx| {
-            gpui_kit::init(cx);
-            cadio_app::init(cx);
-            let mut shell = Shell::with_dark(dark, window, cx);
-            shell.set_frame_pump(false);
-            shell.report_scale(scale);
-            shell
-        },
-    );
-    let mut visual = gpui_kit::VisualTestContext::from_window(handle.into(), cx);
-    visual.update(|window, cx| window.render_frame(cx));
-    (handle, visual)
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn open_shell_window(width: f32, height: f32, scale: f32, dark: bool) -> (State, Mounted) {
+    let mut ui = Mounted::scaled(Workbench::new(), width, height, scale);
+    if !dark {
+        ui.call("ui.toggle_theme", serde_json::json!({})).unwrap();
+    }
+    (ui.state.clone(), ui)
 }
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn call_shell(
-    visual: &mut gpui_kit::VisualTestContext,
-    handle: &gpui_kit::WindowHandle<Shell>,
+    ui: &mut Mounted,
+    _state: &State,
     id: &str,
-    params: Value,
-) -> Result<Value, Value> {
-    let out = handle
-        .update(visual, |shell, _, cx| {
-            shell
-                .call(id, params, cx)
-                .map(|outcome| outcome.result)
-                .map_err(|error| error.to_json())
-        })
-        .expect("shell update");
-    visual.update(|window, cx| window.render_frame(cx));
-    out
+    params: serde_json::Value,
+) -> Result<serde_json::Value, serde_json::Value> {
+    ui.call(id, params)
 }
 
-fn press_shell(
-    visual: &mut gpui_kit::VisualTestContext,
-    handle: &gpui_kit::WindowHandle<Shell>,
-    name: &str,
-) -> Result<Value, Value> {
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn press_shell(visual: &mut Mounted, handle: &State, name: &str) -> Result<Value, Value> {
     call_shell(visual, handle, "system.press", json!({ "name": name }))
 }
 
-fn snapshot(visual: &mut gpui_kit::VisualTestContext) -> Vec<HandleInfo> {
-    visual.update(|_, cx| handles::snapshot(cx))
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn snapshot(ui: &mut Mounted) -> Vec<HandleInfo> {
+    ui.handles()
 }
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn find_handle(all: &[HandleInfo], name: &str) -> HandleInfo {
     all.iter()
         .find(|h| h.name == name)
@@ -130,10 +107,12 @@ fn find_handle(all: &[HandleInfo], name: &str) -> HandleInfo {
         .clone()
 }
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn has_handle(all: &[HandleInfo], name: &str) -> bool {
     all.iter().any(|h| h.name == name)
 }
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn boxes_overlap(a: &HandleInfo, b: &HandleInfo) -> bool {
     a.x < b.x + b.width - 0.5
         && a.x + a.width > b.x + 0.5
@@ -737,16 +716,17 @@ fn m5_recognize_features_defeature_and_explicit_heal_preserve_diagnostic_boundar
     assert!(cadio_app::session::body_is_closed(reopened_healed));
 }
 
-#[gpui_kit::test]
-fn wave24_ribbon_direct_tile_fits_multi_resolution_and_themes(cx: &mut TestAppContext) {
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn wave24_ribbon_direct_tile_fits_multi_resolution_and_themes() {
     let configs = [
         ("1280x720-1x-dark", 1280.0, 720.0, 1.0, true),
         ("1440x900-1x-light", 1440.0, 900.0, 1.0, false),
-        ("3840x2160-2x-dark", 3840.0, 2160.0, 2.0, true),
+        ("3840x2160-2x-dark", 1920.0, 1080.0, 2.0, true),
     ];
 
     for (label, width, height, scale, dark) in configs {
-        let (_handle, mut visual) = open_shell_window(cx, width, height, scale, dark);
+        let (_handle, mut visual) = open_shell_window(width, height, scale, dark);
         let all = snapshot(&mut visual);
 
         let appbar = find_handle(&all, "appbar:brand");
@@ -754,7 +734,7 @@ fn wave24_ribbon_direct_tile_fits_multi_resolution_and_themes(cx: &mut TestAppCo
         let history = find_handle(&all, "history");
         assert!(
             appbar.y < viewport.y && (viewport.y - 136.0).abs() <= 0.5,
-            "[{label}] expected 126 px top chrome (viewport.y == 136.0): {viewport:?}"
+            "[{label}] expected 136 px top chrome (viewport.y == 136.0): {viewport:?}"
         );
         assert!(
             (height - history.y - 66.0).abs() <= 1.0,
@@ -802,10 +782,11 @@ fn wave24_ribbon_direct_tile_fits_multi_resolution_and_themes(cx: &mut TestAppCo
     }
 }
 
-#[gpui_kit::test]
-fn wave24_interactive_push_pull_recognized_features_and_conditional_heal(cx: &mut TestAppContext) {
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn wave24_interactive_push_pull_recognized_features_and_conditional_heal() {
     let tmp = TempDirGuard::new("ui");
-    let (handle, mut visual) = open_shell_window(cx, 1280.0, 720.0, 1.0, true);
+    let (handle, mut visual) = open_shell_window(1280.0, 720.0, 1.0, true);
 
     // 1. Create box, select top face via viewport face selection, open task:push_pull from Ribbon.
     let box_feat = call_shell(
@@ -816,11 +797,10 @@ fn wave24_interactive_push_pull_recognized_features_and_conditional_heal(cx: &mu
     )
     .expect("create box");
     let box_id = box_feat["id"].as_str().unwrap().to_owned();
-    let (top_idx, _) = handle
-        .update(&mut visual, |shell, _, _| {
-            top_planar_face(shell.session(), &box_id)
-        })
-        .unwrap();
+    let (top_idx, _) = {
+        let shell = &mut *handle.borrow_mut();
+        top_planar_face(shell.session(), &box_id)
+    };
 
     // Closed box must NOT show conditional Heal button.
     assert!(!has_handle(&snapshot(&mut visual), "inspector:heal"));
@@ -840,9 +820,7 @@ fn wave24_interactive_push_pull_recognized_features_and_conditional_heal(cx: &mu
     press_shell(&mut visual, &handle, "toolbar:ui.begin_push_pull").expect("open push_pull");
     let pp_snap = snapshot(&mut visual);
     assert!(has_handle(&pp_snap, "task:push_pull"));
-    assert!(has_handle(&pp_snap, "task:push_pull:mode:offset"));
-    assert!(has_handle(&pp_snap, "task:push_pull:mode:move"));
-    assert!(has_handle(&pp_snap, "task:push_pull:mode:delete"));
+    assert!(has_handle(&pp_snap, "task:push_pull:mode"));
     assert!(has_handle(&pp_snap, "task:push_pull:preview"));
 
     // 2. Live refusal inside task:push_pull when offsetting inward collapses the box (-20mm).
@@ -859,7 +837,9 @@ fn wave24_interactive_push_pull_recognized_features_and_conditional_heal(cx: &mu
     );
 
     // Confirming collapsing edit keeps task:push_pull open and does not mutate body.
-    let _ = press_shell(&mut visual, &handle, "task:push_pull:confirm");
+    let unchanged = handle.borrow().session().revision();
+    assert!(press_shell(&mut visual, &handle, "task:push_pull:confirm").is_err());
+    assert_eq!(handle.borrow().session().revision(), unchanged);
     assert!(has_handle(&snapshot(&mut visual), "task:push_pull"));
 
     // Valid offset (+3.0) -> preview ready -> confirm commits in 1 atomic undo step.
@@ -873,37 +853,34 @@ fn wave24_interactive_push_pull_recognized_features_and_conditional_heal(cx: &mu
     assert!(has_handle(&snapshot(&mut visual), "task:push_pull:preview"));
     press_shell(&mut visual, &handle, "task:push_pull:confirm").expect("commit offset");
     assert!(!has_handle(&snapshot(&mut visual), "task:push_pull"));
-    handle
-        .update(&mut visual, |shell, _, _| {
-            let vol = shell.session().features()[0].volume().unwrap();
-            assert!((vol - 5200.0).abs() < 1e-3, "got {vol}");
-        })
-        .unwrap();
+    {
+        let shell = &mut *handle.borrow_mut();
+        let vol = shell.session().features()[0].volume().unwrap();
+        assert!((vol - 5200.0).abs() < 1e-3, "got {vol}");
+    };
 
     call_shell(&mut visual, &handle, "doc.undo", json!({})).expect("undo offset");
-    handle
-        .update(&mut visual, |shell, _, _| {
-            let vol = shell.session().features()[0].volume().unwrap();
-            assert!((vol - 4000.0).abs() < 1e-3, "got {vol}");
-        })
-        .unwrap();
+    {
+        let shell = &mut *handle.borrow_mut();
+        let vol = shell.session().features()[0].volume().unwrap();
+        assert!((vol - 4000.0).abs() < 1e-3, "got {vol}");
+    };
 
     // 3. Reopen, switch to Move mode, step dZ, Escape cancels without mutation.
     press_shell(&mut visual, &handle, "toolbar:ui.begin_push_pull").expect("reopen push_pull");
-    press_shell(&mut visual, &handle, "task:push_pull:mode:move").expect("switch to move mode");
+    visual.submit("task:push_pull:mode:input", "move");
     let move_snap = snapshot(&mut visual);
     assert!(has_handle(&move_snap, "task:push_pull:dx"));
     assert!(has_handle(&move_snap, "task:push_pull:dy"));
     assert!(has_handle(&move_snap, "task:push_pull:dz"));
-    press_shell(&mut visual, &handle, "task:push_pull:dz_inc").expect("step dz");
+    visual.submit("task:push_pull:dz:input", "1");
     call_shell(&mut visual, &handle, "ui.escape", json!({})).expect("escape cancels push_pull");
     assert!(!has_handle(&snapshot(&mut visual), "task:push_pull"));
-    handle
-        .update(&mut visual, |shell, _, _| {
-            let vol = shell.session().features()[0].volume().unwrap();
-            assert!((vol - 4000.0).abs() < 1e-3, "escape must not mutate");
-        })
-        .unwrap();
+    {
+        let shell = &mut *handle.borrow_mut();
+        let vol = shell.session().features()[0].volume().unwrap();
+        assert!((vol - 4000.0).abs() < 1e-3, "escape must not mutate");
+    };
 
     // 4. Cut hole -> Detect in RECOGNIZED FEATURES -> Remove item 0 -> restores box volume.
     let holed = call_shell(
@@ -922,8 +899,9 @@ fn wave24_interactive_push_pull_recognized_features_and_conditional_heal(cx: &mu
     )
     .expect("select holed body");
 
-    press_shell(&mut visual, &handle, "inspector:recognized_features:detect")
-        .expect("detect recognized features");
+    let rev_before = handle.borrow().session().revision();
+    visual.click("inspector:recognized_features:detect");
+    assert_eq!(handle.borrow().session().revision(), rev_before);
     let rec_snap = snapshot(&mut visual);
     assert!(has_handle(
         &rec_snap,
@@ -939,18 +917,17 @@ fn wave24_interactive_push_pull_recognized_features_and_conditional_heal(cx: &mu
         "inspector:recognized_features:remove:0",
     )
     .expect("remove recognized hole");
-    handle
-        .update(&mut visual, |shell, _, _| {
-            let f = shell
-                .session()
-                .features()
-                .iter()
-                .find(|f| f.id == holed_id)
-                .unwrap();
-            let vol = f.volume().unwrap();
-            assert!((vol - 4000.0).abs() < 1e-3, "defeatured volume got {vol}");
-        })
-        .unwrap();
+    {
+        let shell = &mut *handle.borrow_mut();
+        let f = shell
+            .session()
+            .features()
+            .iter()
+            .find(|f| f.id == holed_id)
+            .unwrap();
+        let vol = f.volume().unwrap();
+        assert!((vol - 4000.0).abs() < 1e-3, "defeatured volume got {vol}");
+    };
 
     // 5. Import unsewn STEP body -> conditional inspector:heal appears -> Heal -> inspector:heal:report!
     let unsewn_path = tmp.path("ui_unsewn.step");
@@ -977,6 +954,7 @@ fn wave24_interactive_push_pull_recognized_features_and_conditional_heal(cx: &mu
 
     press_shell(&mut visual, &handle, "inspector:heal").expect("heal body from inspector");
     let healed_snap = snapshot(&mut visual);
+    assert!(has_handle(&healed_snap, "inspector:heal:rule:sew_edges"));
     assert!(
         !has_handle(&healed_snap, "inspector:heal"),
         "inspector:heal hides once body is closed"

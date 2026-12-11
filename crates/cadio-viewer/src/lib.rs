@@ -12,6 +12,7 @@
 
 mod camera;
 mod frame;
+mod grid;
 mod maths;
 mod pick;
 mod select;
@@ -24,6 +25,7 @@ pub use frame::{
     AMBIENT, Emphasis, FaceOutline, Frame, FrameItem, Polyline, SceneBand, SceneCurve, SceneEntity,
     boundary_rings, wound_outward,
 };
+pub use grid::ground_grid;
 pub use maths::{Bounds, Point2, Vec3, normal};
 pub use pick::{MarqueeMode, Pick, PickFilter, PickKind};
 pub use select::Selection;

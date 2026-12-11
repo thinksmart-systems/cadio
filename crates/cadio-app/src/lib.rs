@@ -2,28 +2,40 @@
 //!
 //! A host outside the core dependency graph: it composes the shared model with
 //! a windowing toolkit and owns no CAD meaning. See
-//! `docs/adr/0002-gpui-desktop-shell.md` and
+//! `docs/adr/0040-native-desktop-and-gpu-presentation.md` and
 //! `docs/adr/0003-agent-native-command-surface.md`.
 //!
-//! `session` is free of windowing types; `shell`, `handles`, `theme` and `gpu` are
-//! the parts that know a window exists. `gpu` is the only module that names wgpu.
+//! The native shell and GPU adapter live here. The shared session is independent
+//! of the window and serves the same commands to the CLI and desktop.
 
-pub mod actions;
 pub mod agent;
 pub mod agent_cli;
+pub mod distribution;
+pub mod drawing;
+
+#[cfg(feature = "nsh")]
+pub(crate) mod gallery;
 pub mod gpu;
-pub mod handles;
+#[cfg(feature = "nsh")]
+pub mod icons;
 pub mod lsp;
+#[cfg(feature = "nsh")]
+pub(crate) mod manipulator;
 pub mod mcp;
+#[cfg(feature = "nsh")]
+pub(crate) mod refusal;
+#[cfg(feature = "nsh")]
+pub(crate) mod review;
+#[cfg(feature = "nsh")]
+pub(crate) mod ribbon;
 pub mod session;
-pub mod shell;
+#[cfg(all(feature = "nsh", any(target_os = "macos", target_os = "linux")))]
+pub mod shell_nsh;
+#[cfg(feature = "nsh")]
+pub(crate) mod sketch_tools;
+#[cfg(feature = "nsh")]
+pub(crate) mod source;
 pub mod theme;
 pub mod trace;
-
-pub use shell::Shell;
-
-/// Initialize the shell's globals. Call once, before opening a window.
-pub fn init(cx: &mut gpui_kit::App) {
-    handles::init(cx);
-    cx.bind_keys(actions::bindings());
-}
+#[cfg(feature = "nsh")]
+pub(crate) mod typed_tasks;

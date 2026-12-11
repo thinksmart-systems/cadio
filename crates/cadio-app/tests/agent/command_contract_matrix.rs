@@ -3344,7 +3344,7 @@ fn contract_matrix() -> Vec<ContractSpec> {
             invalid_params: bogus,
             expect_result_keys: &["path", "changed"],
             result_check: Some(|r| r["changed"] == json!(true)),
-            needs_allow_paths: false,
+            needs_allow_paths: true,
         },
         // ---- Agent & Plan ----
         ContractSpec {
@@ -4326,7 +4326,7 @@ fn command_contract_matrix_covers_100_percent_of_live_registry() {
                         &ui_undo,
                         "design.undo",
                         json!({}),
-                        Vec::new(),
+                        allow_all.clone(),
                     );
                     if !undo_resp.ok {
                         failures.push(format!("`{id}` design.undo failed: {undo_resp:?}"));

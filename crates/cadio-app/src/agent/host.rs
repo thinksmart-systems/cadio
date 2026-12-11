@@ -87,7 +87,7 @@ impl AgentCore {
             .map(|command| command.params_schema())
             .unwrap_or(serde_json::Value::Null);
         let policy = Policy::new(request.allow_paths.clone());
-        if let Err(message) = policy.check(&schema, &request.params) {
+        if let Err(message) = policy.check_command(&schema, &request.params, &request.id, session) {
             return Decision::Refuse(Response::refused("path_refused", message));
         }
 

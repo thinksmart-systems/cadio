@@ -86,3 +86,5 @@ A client does not need to parse sentences; it needs to branch on `kind`:
 same bytes, and no other window or pointer can be in the picture. `observe.handles` gives every
 control's name and rectangle; `system.press {name}` presses one by name, which is how a client operates
 the interface without owning the mouse.
+
+An authenticated window request that saves to the document’s existing path or undoes a project source edit must include that directory in its `allow_paths`. A parameter-free undo can still write files. In-memory document undo needs no file scope.

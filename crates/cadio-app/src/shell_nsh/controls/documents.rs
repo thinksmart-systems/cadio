@@ -1,0 +1,91 @@
+use super::*;
+pub(super) fn panels(w: Window) -> View {
+    let closing = computed(move || {
+        w.changed.get();
+        w.read(Workbench::closing_tab)
+    });
+    let choosing = computed(move || {
+        w.changed.get();
+        w.read(|s| s.switcher)
+    });
+    col()
+        .child(dynamic(move || {
+            let Some((index, title)) = closing.get() else {
+                return view();
+            };
+            let t = w.colors();
+            pane(
+                w,
+                "confirm",
+                row()
+                    .h(px(t.row_height))
+                    .bg(color!(t, card_header))
+                    .gap(px(8.))
+                    .child(
+                        text(format!("Discard unsaved changes to {title}?"))
+                            .text_color(color!(t, ink)),
+                    )
+                    .child(button(
+                        w,
+                        "confirm:cancel",
+                        "Keep editing",
+                        "ui.escape",
+                        json!({}),
+                    ))
+                    .child(button(
+                        w,
+                        "confirm:close",
+                        "Discard and close",
+                        "ui.close_tab",
+                        json!({"index":index,"discard":true}),
+                    )),
+            )
+        }))
+        .child(dynamic(move || {
+            if !choosing.get() {
+                return view();
+            }
+            let t = w.colors();
+            let tabs = w.read(|s| s.tabs().tabs);
+            let mut rows = col()
+                .gap(px(2.))
+                .child(text("Open documents").text_color(color!(t, dim)));
+            for tab in tabs {
+                let title = if tab.active {
+                    format!("▸ {}", tab.title)
+                } else {
+                    tab.title
+                };
+                rows = rows.child(button(
+                    w,
+                    format!("switcher:tab:{}", tab.index),
+                    title,
+                    "ui.switch_tab",
+                    json!({"index":tab.index}),
+                ));
+            }
+            let paths = crate::session::program::recent_paths();
+            if !paths.is_empty() {
+                rows = rows.child(text("Recently opened").text_color(color!(t, dim)));
+                for (i, path) in paths.iter().enumerate() {
+                    rows = rows.child(button(
+                        w,
+                        format!("switcher:recent:{i}"),
+                        path,
+                        "ui.open_tab",
+                        json!({"path":path}),
+                    ));
+                }
+            }
+            pane(
+                w,
+                "switcher",
+                col()
+                    .w_full()
+                    .max_h(px(220.))
+                    .bg(color!(t, card))
+                    .child(scroll().child(rows))
+                    .child(button(w, "switcher:close", "Close", "ui.escape", json!({}))),
+            )
+        }))
+}

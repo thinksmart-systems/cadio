@@ -187,6 +187,23 @@ pub struct Command {
 }
 
 impl Command {
+    /// Whether an operator can invoke the command without entering additional parameters.
+    pub fn runs_from_selection(&self) -> bool {
+        if !self.requires_params() {
+            return true;
+        }
+        let Some(sel_key) = self.selection_param else {
+            return false;
+        };
+        let schema = self.params_schema();
+        schema
+            .get("required")
+            .and_then(Value::as_array)
+            .is_some_and(|required| {
+                !required.is_empty() && required.iter().all(|item| item.as_str() == Some(sel_key))
+            })
+    }
+
     /// Whether the command can run against this session right now.
     pub fn available(&self, session: &super::Session) -> bool {
         self.unavailable_reason(session).is_none()

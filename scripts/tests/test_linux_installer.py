@@ -1,0 +1,60 @@
+"""Install and upgrade a verified Linux fixture without touching the real user prefix."""
+import hashlib
+import json
+import os
+import platform
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+INSTALL = Path(__file__).resolve().parents[1]/"install.sh"
+
+
+@unittest.skipUnless(sys.platform == "linux","Linux installation")
+class LinuxInstall(unittest.TestCase):
+    def test_upgrade_refuses_bad_digest_and_keeps_the_approved_version(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            home = root/"home"
+            home.mkdir()
+            def install(*args, ok=True):
+                res = subprocess.run(["sh", INSTALL, *args],text=True,capture_output=True,
+                                     env={**os.environ,"HOME":str(home),"XDG_DATA_HOME":str(root/"xdg-data"),"XDG_CONFIG_HOME":str(root/"xdg-config")})
+                self.assertEqual(res.returncode==0,ok,res.stdout+res.stderr)
+                return res.stdout if ok else res.stderr
+            def bundle(version):
+                path = root/version/"Cadio"
+                (path/"bin").mkdir(parents=True)
+                (path/"share/cadio").mkdir(parents=True)
+                code = '#include <stdio.h>\nint main(void){puts("cadio '+version+'");return 0;}'
+                subprocess.run(["cc","-x","c","-","-o",path/"bin/cadio"],input=code,text=True,check=True)
+                (path/"share/cadio/release.json").write_text(json.dumps({"product":"cadio","version":version}))
+                return path
+            install("--local",bundle("0.1.0"))
+            exe = home/".local/bin/cadio"
+            app = home/".local/opt/cadio/Cadio"
+            self.assertEqual(exe.resolve(),app/"bin/cadio")
+            archive = root/"release.tar.gz"
+            candidate = bundle("0.1.1")
+            with tarfile.open(archive,"w:gz") as tar: tar.add(candidate,arcname="Cadio")
+            feed = root/"latest.json"
+            target = platform.machine()+"-unknown-linux-gnu"
+            def manifest(digest):
+                feed.write_text(json.dumps({"product":"cadio","version":"0.1.1","schema_version":1,
+                    "channel":"stable","targets":{target:{"url":archive.as_uri(),"sha256":digest}}}))
+            manifest("0"*64)
+            self.assertIn("archive checksum mismatch", install("--installed-app",app,"--manifest-url",feed.as_uri(),ok=False))
+            self.assertEqual(subprocess.check_output([exe],text=True).strip(),"cadio 0.1.0")
+            manifest(hashlib.sha256(archive.read_bytes()).hexdigest())
+            install("--installed-app",app,"--manifest-url",feed.as_uri())
+            self.assertEqual(subprocess.check_output([exe],text=True).strip(),"cadio 0.1.1")
+            self.assertIn("cannot replace",install("--installed-app",app,"--local",candidate,ok=False))
+            result = install("--installed-app",app,"--manifest-url",feed.as_uri(),"--check","--json")
+            self.assertFalse(json.loads(result)["available"])
+
+
+if __name__ == "__main__":
+    unittest.main()

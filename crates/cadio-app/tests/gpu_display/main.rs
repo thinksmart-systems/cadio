@@ -5,25 +5,31 @@ mod cap_holes;
 mod capture;
 mod cpu_cull;
 mod culling_identity;
-mod frame;
-mod frame_cost;
-mod framing;
+mod display_target;
 mod freeform_loft_display;
 mod gpu_highlights_wave2;
-mod gpu_image_lifecycle;
 mod gpu_modes;
 mod gpu_picking;
 mod gpu_projection;
 mod gpu_shading;
-mod gpu_viewport;
 mod gpu_viewport_wave6;
 mod gpu_wave9;
 mod loop_convention;
 mod open_surface;
 mod ring_orientation;
 mod surface_display_matrix;
-mod view;
 mod viewport_craft;
-mod viewport_sync;
 mod wall_coverage;
 mod winding_compare;
+
+mod edges_and_depth;
+mod frame;
+#[cfg(feature = "nsh")]
+mod framing;
+#[cfg(feature = "nsh")]
+mod view;
+
+mod geometry_pixels;
+#[cfg(feature = "nsh")]
+#[path = "../support/native.rs"]
+mod native;

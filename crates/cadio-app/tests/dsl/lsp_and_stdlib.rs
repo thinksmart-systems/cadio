@@ -4,7 +4,6 @@
 use std::io::{BufReader, Cursor};
 use std::process::{Command, Stdio};
 
-use cadio_app::Shell;
 use cadio_app::lsp::{LspServer, read_lsp_message, serve, write_lsp_message};
 use cadio_design::stdlib::{
     ball_bearing, hex_bolt, snap_cantilever, socket_head_cap_screw, t_slot_extrusion, washer,
@@ -12,52 +11,7 @@ use cadio_design::stdlib::{
 use cadio_design::{Placement, lift_document};
 use cadio_kernel::mass;
 use cadio_model::Unit;
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
-
-fn open_shell_window(
-    app_cx: &mut TestAppContext,
-) -> (gpui_kit::WindowHandle<Shell>, VisualTestContext) {
-    let handle = app_cx.open_window(
-        gpui_kit::size(gpui_kit::px(1440.0), gpui_kit::px(900.0)),
-        |window, cx| {
-            gpui_kit::init(cx);
-            cadio_app::init(cx);
-            let mut shell = Shell::with_dark(true, window, cx);
-            shell.set_frame_pump(false);
-            shell.report_scale(1.0);
-            shell
-        },
-    );
-    let mut visual = VisualTestContext::from_window(handle.into(), app_cx);
-    let focus = handle
-        .update(&mut visual, |shell, _, _| shell.focus_handle())
-        .expect("shell focus");
-    visual.update(|window, cx| {
-        window.focus(&focus, cx);
-        window.render_frame(cx);
-    });
-    (handle, visual)
-}
-
-fn call(
-    visual: &mut VisualTestContext,
-    handle: &gpui_kit::WindowHandle<Shell>,
-    id: &str,
-    params: Value,
-) -> Result<Value, Value> {
-    let out = handle
-        .update(visual, |shell, _, cx| {
-            shell
-                .call(id, params, cx)
-                .map(|outcome| outcome.result)
-                .map_err(|error| error.to_json())
-        })
-        .expect("shell update");
-    visual.update(|window, cx| window.render_frame(cx));
-    out
-}
 
 fn frame_messages(messages: &[Value]) -> Vec<u8> {
     let mut buf = Vec::new();
@@ -405,9 +359,9 @@ fn lsp_spawned_child_process_speaks_content_length_stdio() {
     assert!(status.success(), "expected exit 0, got {status:?}");
 }
 
-#[gpui_kit::test]
-fn stdlib_components_evaluate_live_in_dsl_workbench(app_cx: &mut TestAppContext) {
-    let (handle, mut visual) = open_shell_window(app_cx);
+#[test]
+fn stdlib_components_evaluate_live_in_dsl_workbench() {
+    let mut app = super::mounted();
 
     let parts = [
         hex_bolt("bolt", 6.0, 16.0, 4.0, Placement::origin()).unwrap(),
@@ -428,36 +382,31 @@ fn stdlib_components_evaluate_live_in_dsl_workbench(app_cx: &mut TestAppContext)
             lifted.unlifted
         );
 
-        let applied = call(
-            &mut visual,
-            &handle,
-            "doc.apply_rust_dsl",
-            json!({ "source": lifted.source }),
-        )
-        .unwrap_or_else(|e| panic!("{}: apply_rust_dsl failed: {e}", part.name()));
+        let applied = app
+            .call("doc.apply_rust_dsl", json!({ "source": lifted.source }))
+            .unwrap_or_else(|e| panic!("{}: apply_rust_dsl failed: {e}", part.name()));
         assert!(applied["records"].as_u64().unwrap() >= 1);
 
-        let report = call(&mut visual, &handle, "observe.report", json!({})).expect("report");
+        let report = app.call("observe.report", json!({})).expect("report");
         assert!(report["bodies"].as_u64().unwrap() >= 1);
-        let wb_vol = handle
-            .update(&mut visual, |shell, _, _| {
-                let last_body = shell
-                    .session()
-                    .features()
-                    .iter()
-                    .rev()
-                    .find_map(|f| f.body.as_ref())
-                    .expect("workbench built body");
-                mass::volume(last_body)
-            })
-            .expect("read workbench volume");
+        let wb_vol = {
+            let shell = app.state.borrow();
+            let last_body = shell
+                .session()
+                .features()
+                .iter()
+                .rev()
+                .find_map(|f| f.body.as_ref())
+                .expect("workbench built body");
+            mass::volume(last_body)
+        };
         assert!(
             (wb_vol - expected_vol).abs() / expected_vol < 1e-3,
             "{}: workbench volume {wb_vol} vs expected {expected_vol}",
             part.name()
         );
 
-        let observed = call(&mut visual, &handle, "observe.rust_dsl", json!({})).expect("dsl");
+        let observed = app.call("observe.rust_dsl", json!({})).expect("dsl");
         assert_eq!(observed["complete"], json!(true));
     }
 }

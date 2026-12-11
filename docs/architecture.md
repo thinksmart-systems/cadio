@@ -30,8 +30,7 @@ rule that carries them is that a public type arrives with its first behavioural 
 rather than being guessed from an existing CAD stack's class hierarchy; the table states what
 each crate owns now, not what it was reserved for.
 
-Application hosts live outside that table. `cadio-app` (proposed in
-`docs/adr/0002-gpui-desktop-shell.md`) composes Model, Kernel, Viewer, Exchange and
+Application hosts live outside that table. `cadio-app` ([ADR 0040](adr/0040-native-desktop-and-gpu-presentation.md)) composes Model, Kernel, Viewer, Exchange and
 the design front end for the desktop application; it may depend on a windowing
 toolkit, and no core crate may.
 
@@ -227,50 +226,29 @@ window opens what its builder binary emits.
 
 ## The viewport draws on the GPU, and the pointer measures the same pixels
 
-The viewport is filled by the shell's `gpu` module — the only place that names wgpu, which
-`just ui-layering` holds. Faces *and* the body's own edges are drawn there, in one pass into one
-depth buffer: the lines run through the same attachment the faces filled, so an edge behind a
-wall is hidden by the hardware's answer rather than by a comparison of a chord against a face's
-mean depth, and an edge lying on the face it bounds wins the tie. What the canvas keeps is
-interface: the sheet, the ground grid beneath the frame, the selection's wash and outline, and
-the outline being drawn. One rectangle carries all of it: the canvas reports the size it painted,
-in logical pixels — the unit gpui paints and the pointer speaks — and the session's camera, the
-renderer's target and the image element use that same number. A frame drawn just after the canvas
-changed size is not stretched into the new rect: `gpu_prepare` rebuilds the renderer at the new
-size, which is what the frame after a resize uses.
+The [native viewport](../crates/cadio-app/src/shell_nsh/viewport.rs) takes the device, queue, encoder, target view, dimensions and format from each nsh GPU frame. Cadio's renderer shares a depth buffer for faces and edges, so a hidden line stays behind the surface that covers it. The renderer resizes its attachments to the current frame dimensions. The shell positions the controls, drawing aids and sketch overlays in logical coordinates.
 
-The image is drawn into that rectangle, not at the size of its own pixels. A `RenderImage`
-carries device pixels, and an absolutely positioned element with no size of its own takes that
-intrinsic size: on a 2x display the body was drawn twice as large as the camera framed it,
-through the edges of the pane, while the frame the renderer produced was correct — the two-path
-test compares the target, so it agreed. The element is `w_full().h_full()` now. This is the one
-place where "the picture is right" and "the window shows the picture right" came apart, and it
-has no automated test: the harness reads the render target, not the composed window.
+Opening a document requests a fit to its geometry. Once the mounted viewport supplies its dimensions, all projected body bounds must fit inside the pane. A change in the pane size refits a camera that was still fitted. These behaviors are exercised by `opening_a_document_frames_the_body_it_holds` and `a_pane_that_changes_size_is_framed_again`.
 
-**A document opened from the start card kept the default camera.** The fit ran inside `render`, and
-the first paint after an open could reach it with no scene yet: `needs_fit` stayed set with nothing
-left to invalidate the window, so no second paint consumed it and the camera stayed where
-`ViewState::default()` put it — distance 6, an isometric view of the origin. A body then drew through
-the edges of the pane, which reads as a broken view rather than a zoomed one. Measured in the running
-window: the camera sat at **distance 6.00** with the pane at 479 x 842 logical and the frame 958 x
-1684 device, which is exactly why the picture filled the sheet. The fit now happens where the
-geometry is known, inside the command, so it does not depend on a later paint:
-`opening_a_document_frames_it_without_waiting_for_another_paint` opens a document with **no render in
-between** and reads distance **52.22**, and the window measures the same body at 103..862 x
-497..1196 of the 958 x 1684 frame instead of 0..957 x 0..1683.
+The viewport maps a pointer in logical coordinates to a device pixel before querying the GPU identity buffer for a visible body and face. The CPU picker supplies edge hits. A click through a hole can clear selection, and a result from a previous scene, camera or viewport size cannot select a face in the new view.
 
-A click takes the **identity pass**: the renderer draws one integer per pixel and
-reads back the one under the pointer, which answers with a body and a face rather
-than the nearest triangle. The CPU picker keeps the jobs that pass cannot do —
-edges, which are thinner than the face they bound and are not in the colour pass
-at all; the background; and an edge-only selection filter. The identity pass
-numbers only the entities it draws, so a suppressed body still in the scene does
-not shift every answer after it.
+The historical GPUI host read back the offscreen frame and uploaded it to its image atlas. The native host now presents into the nsh GPU frame. Lighting, blending and multisample resolve happen in linear RGB. The final pass writes premultiplied sRGB to the negotiated view. See [ADR 0040](adr/0040-native-desktop-and-gpu-presentation.md) for platform differences. The [original measurement table](https://github.com/thinksmart-systems/cadio/blob/ec7b1be6acc4ef533c7f7209ff4cf40b7c407e9e/docs/architecture.md) preserves the old shell's results, including the cost of layout, paint and image upload. The current native viewport has separate checks.
 
-Presenting an offscreen frame has a cost beyond drawing it, and it hid once: swapping
-the channels to the atlas's order with a byte loop took 46 ms a frame in the profile the
-window runs in. The fragment shader now writes that order itself, so the presentation is
-free and the frame costs what the drawing costs.
+For the historical release and debug comparison, tree construction took 3.68 ms and 6.83 ms. The full passes took 4.25 ms and 27.56 ms, of which layout and paint accounted for 0.57 ms and 20.7 ms. The [release-default decision](decisions/just-ui-default.md) cites those figures.
+
+| Native viewport behavior | Evidence | Test or recorded run |
+| --- | --- | --- |
+| The camera frames the painted body at two window sizes | With a real mounted viewport at 941 × 1030 and 1458 × 892, the four bounds of the GPU capture agree with the projected box corners within six logical points. | `a_box_is_framed_and_drawn_where_the_camera_says_at_a_portrait_window`, `a_box_is_framed_and_drawn_where_the_camera_says_at_a_landscape_window` |
+| The orthographic GPU projection matches the model | All four painted bounds are within 2.5 pixels of projected box corners on a 320 × 240 target. | `orthographic_gpu_render_agrees_with_camera_projection` |
+| Pointer selection agrees with visible geometry | The colour and identity passes agree on interior samples. In the composed window, the same AppKit probe selects the plate face and clears selection through its bore with Metal and software drawing. | `a_pointer_answers_with_the_face_it_is_on`, [AppKit results](evidence/native-desktop/macos-window.json) |
+| The native target follows the backing scale | The camera and capture agree at 2×. The measured 1009 × 677 point Metal viewport has a 2018 × 1354 pixel IOSurface, with the cap and bore still distinct after resize. | `the_picture_agrees_with_the_camera_at_twice_the_display_scale`, [AppKit results](evidence/native-desktop/macos-window.json) |
+| The four styles draw their requested fills and edges | Pixel classes distinguish shaded, shaded with edges, wireframe and see-through. The sampled far-rim points inside the cylinder silhouette stay hidden in see-through mode. | `the_four_modes_draw_what_they_say`, `a_hidden_rim_is_not_drawn_and_a_visible_one_is` |
+| Depth limits a selection highlight | Highlighting the far body changes its visible portion. No sampled interior pixel changes on the nearer box, in shaded or see-through mode. | `highlight_behind_nearer_body_is_occluded_in_shaded_and_see_through` |
+| A curved wall shades continuously | A cylinder capture in the aluminum material has a luminance range of at least 25 and an adjacent interior step of at most six. | `curved_cylinder_wall_shades_with_smooth_continuous_ramp_in_capture` |
+| Orbit reuses unchanged scene geometry | The native viewport snapshot keeps its geometry allocation through a camera change and invalidates an earlier pick. | `only_geometry_changes_replace_the_scene_and_only_view_changes_invalidate_picks` |
+| Frame timing includes presentation | For the NEMA bracket on the measured M1 Pro, orbit command to changed window pixels was 13.74 ms median and 22.76 ms at p95. GPU encoding, completion and window response are measured separately. | [macOS and Linux measurements](evidence/native-desktop.md#timings-and-reproduction) |
+
+The following engineering notes and kernel measurements include historical results. The [archived desktop test index](evidence/historical-shell-tests.md) links the retired test definitions cited by the original OpenSpec ledgers.
 
 Three criteria had to be restated before they could be judged, because as first written they were not
 true of any correct culling renderer. They are recorded here so the statements and the measurements agree:
@@ -291,20 +269,11 @@ The measured numbers this rests on, and where each is asserted:
 
 | Claim | Number | Test |
 | --- | --- | --- |
-| The two paths cover the same body | 1 px at a 720x520 window and at a 1458x892 one (viewport panes 258x332 and 996x704) | `the_two_paths_agree_at_two_window_sizes` |
-| The drawn body is where the camera says | centroid 0.7 px | `the_body_is_where_the_camera_says_it_is` |
-| A click and the pointer picker name the same face | 1953 of 1989 grid points, 1743 of them interior, which agree exactly | `the_identity_pass_and_the_pointer_picker_name_the_same_face` |
-| A frame's own work, split where it is spent | one body in the window, 60 frames after a warm-up: the element tree (`render`) costs **3.68 ms** in release and **6.83 ms** in debug, while the whole pass the harness performs — tree, layout, paint — is **4.25 ms** release and **27.56 ms** debug. So layout and paint are **0.57 ms** release and **≈20.7 ms** debug: the tree is twice as slow unoptimised, text and layout are thirty-six times | `a_frame_costs_what_it_costs` with `CADIO_TRACE_FRAMES=1 CADIO_TRACE_BATCH=60` |
-| A frame costs, presentation included | about 2 ms at 1458x892: draw 2.4, image 0.0 | `a_viewport_frame_costs_what_it_costs` |
-| The target is the pane times the display scale | a 400x300 pane at 2x is an 800x600 target | `the_target_is_the_painted_size_times_the_scale` |
 | A committed body sits inside the pane with a margin, and the picture is where the camera says | camera x 41.4..455.0 of a 479-wide pane at 941x1030, and drawn 42.0..454.5; the same at 996x704 and at twice the scale | `a_box_is_framed_and_drawn_where_the_camera_says_at_a_portrait_window`, `the_picture_agrees_with_the_camera_at_twice_the_display_scale` |
 | A named view is centred on the model | after a pan of (220, -140) and a 0.35x zoom, `view.named front` puts the target on the geometry's centre and the model at x 50..950 of a 1000-wide viewport, y 162.5..537.5 of 700; without the fit the target is (-0.53, -0.62, 1.15) and the model runs off it at x 230..1199 | `a_named_view_is_centred_on_the_model` |
 | A placement moves every layer of the body | a cylinder placed at (30, 0, 0): faces and wall both shift by 30.00, both rims sit at the body and the seam one radius out | `a_placement_moves_the_band_as_well_as_the_faces_and_the_edges` |
 | A pane that changes size frames the body again | 479x842 to 335x842: the fit's camera x 25.5..318.5 instead of running through both edges | `a_pane_that_changes_size_is_framed_again` |
 | The window draws a cylinder as a curve, framed, on the GPU path | the body sits at 103..862 x 497..1196 of its 958 x 1684 frame, framed by the viewport camera on the GPU path | camera extents in `a_box_is_framed_and_drawn_where_the_camera_says_at_a_portrait_window` |
-| The window paints the mode it is set to | through the `view.style` command the ribbon and the key both run: shaded fills about 99% of its drawn pixels; wireframe fills only the few pixels where lines cross, so no fill; see-through fills the body at a composite tone well below shaded's | `the_window_draws_the_mode_it_is_set_to` |
-| A line is hidden exactly where a face is nearer | tube rim: 29 shown, 18 hidden, none missing, none drawn through; box: 126 shown, 0 missing, 0 drawn through, and the rest of the samples are within a line's width of a silhouette (that count moves between runs, so it is not quoted) | `a_rim_is_visible_exactly_where_no_face_is_nearer`, `a_boxs_edges_are_visible_exactly_where_no_face_is_nearer` |
-| A frame's scene costs nothing until the document changes | building it was **4.8 ms** per frame in a release build and **48 ms** in a debug one for a seven-face plate — every reader asked again, every frame. Cached on what it depends on (the bodies, their placement, the preview), a frame now pays **0–30 µs**, and the key deliberately excludes the camera: an orbit does not rebuild geometry. The rebuild itself was also halved by asking the kernel for one triangulation per body instead of one per holed cap | measured with `CADIO_TRACE_FRAMES=1`; `a_viewport_frame_costs_what_it_costs` |
 | The window's own build is the first performance variable | `just ui` runs the **release** build, so a measurement of how the window feels is taken on the binary a person would ship, and `just ui-debug` does the same work about ten times slower (48 ms against 4.8 ms for one scene) for iterating on a compile error | — |
 | A body's balance point and inertia are measured, not sampled | a 20 x 10 x 7 box balances at z 2.5 of its own -1..6 and resists turning by `m(b² + c²)/12` on each axis with zero products; a plate with a square hole by the plate minus the hole; a cylinder, a ball and an elliptical prism by their **closed forms** (`0e0` relative, where the mesh read `5.02e-5`); a plate with a bore measured **as the plate, by the mesh** — centroid x `-0.4571670857328002` against the plate's exact `-0.45717960991547957`, axial inertia `1264527.9013812835` at `1.98833324818173e-3` relative — where the closed-form path had answered with the bore's `5`; an open sphere patch **refused** rather than answered with a whole ball's numbers | `a_box_resists_turning_as_its_closed_form_says`, `a_plate_with_a_square_hole_balances_and_turns_as_the_two_solids_say`, `a_cylinder_answers_its_closed_form_to_the_last_digit`, `a_ball_answers_its_closed_form_inertia`, `an_elliptical_prism_answers_its_closed_form_inertia`, `a_plate_with_a_bore_is_measured_as_the_plate`, `an_open_sphere_patch_has_no_mass_properties` |
 | An imported assembly is a definition and its occurrences, not copied bodies | our own file states one product placed twice; the document holds **1 hidden definition + 2 occurrences** (`created: f1, f2, f3`), `observe.bom` answers **one row: quantity 2, 4000 mm³**, and each occurrence carries the file's placement — (30, 0, 0) square on and (0, 40, 0) turned 30°. Two copied bodies drew the same picture and answered an **empty** bill | `an_assembly_becomes_a_definition_and_the_occurrences_the_file_places` |
@@ -339,8 +308,6 @@ The measured numbers this rests on, and where each is asserted:
 | Nothing is unpainted outside a tube's openings | **31,797** unpainted of **80,385** interior pixels with the far side culled, **0** of them outside the two openings | `nothing_is_unpainted_outside_the_openings` |
 | A curved wall covers its own silhouette | a *closed* cylinder leaves **0** unpainted of 80,385 interior pixels; a cap-less tube leaves 31,797, none of them outside the two openings; a closed **box** leaves **0** of 102,961 | `a_culling_probe_keeps_the_whole_silhouette`, `nothing_is_unpainted_outside_the_openings`, `a_closed_box_is_covered_once_its_far_side_is_culled` |
 | A line's drawn width | 2 / 3 / 8 / 31 device px at scales 1 / 2 / 6 / 24 against 1.25 / 2.5 / 7.5 / 30 intended — a band of width `w` lights `ceil(w)+1` columns, so this is 1.25 logical pixels wherever a count resolves it (1.29 at scale 24). It was exactly half until the far end of each segment's side was negated, because the shader reverses the direction there | `a_line_is_a_quarter_of_a_logical_pixel_each_side` |
-| A selection is drawn through the same depth buffer | two bodies with disjoint volumes, so "which body covers this pixel" has one answer: a face selected on the far one is painted where it is visible, **836 of 837 samples, and not one accent pixel where the nearer body covers it**. Coverage is not guessed — the identity pass says which body is at each pixel | `a_highlighted_face_behind_the_body_draws_nothing` |
-| A curved wall shades across the turn | 200 to 209 in steps of one | `a_curved_wall_is_shaded_smoothly_not_faceted` |
 
 On the *fixture* body the outside wall is a band and shades across the turn; its
 inside wall and its two ends are flat quads and read faceted, which is that

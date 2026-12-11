@@ -1,0 +1,566 @@
+{
+  "x11-gpu": {
+    "host": "GTK/X11",
+    "renderer": "native-gpu",
+    "viewport": [
+      213.0,
+      136.0,
+      978.0,
+      698.0
+    ],
+    "face": [
+      {
+        "entity": "f1",
+        "kind": "face",
+        "index": 1,
+        "depth": 0.0
+      }
+    ],
+    "hole_cap_outside": [
+      [
+        20,
+        22,
+        26
+      ],
+      [
+        185,
+        186,
+        189
+      ],
+      [
+        20,
+        22,
+        26
+      ]
+    ],
+    "selected_cap": [
+      152,
+      165,
+      215
+    ],
+    "resized": [
+      213.0,
+      136.0,
+      728.0,
+      548.0
+    ],
+    "resized_hole_cap_outside": [
+      [
+        20,
+        22,
+        26
+      ],
+      [
+        185,
+        186,
+        189
+      ],
+      [
+        20,
+        22,
+        26
+      ]
+    ],
+    "interference": {
+      "entities": [
+        "f1",
+        "f2"
+      ],
+      "overlap_mm3": 431.99999999995896,
+      "picked_points": [
+        [
+          364,
+          410
+        ],
+        [
+          790,
+          410
+        ]
+      ],
+      "neutral": [
+        [
+          184,
+          185,
+          188
+        ],
+        [
+          185,
+          186,
+          189
+        ],
+        [
+          20,
+          22,
+          26
+        ]
+      ],
+      "highlighted": [
+        [
+          200,
+          150,
+          152
+        ],
+        [
+          200,
+          151,
+          152
+        ],
+        [
+          20,
+          22,
+          26
+        ]
+      ],
+      "after_escape": [
+        [
+          184,
+          185,
+          188
+        ],
+        [
+          185,
+          186,
+          189
+        ],
+        [
+          20,
+          22,
+          26
+        ]
+      ],
+      "program_digest": "6cf4491638a483e78ef4bf613dacf994db83f0f859d303af02d1634e773fbe93",
+      "document_unchanged": true
+    },
+    "ribbon_scroll_tabs_export": true,
+    "chrome_top_bottom": [
+      136,
+      66
+    ],
+    "second_launch_open": true,
+    "cancelled_dirty_quit": true,
+    "clean_quit": true
+  },
+  "x11-software": {
+    "host": "GTK/X11",
+    "renderer": "software",
+    "viewport": [
+      213.0,
+      136.0,
+      978.0,
+      698.0
+    ],
+    "face": [
+      {
+        "entity": "f1",
+        "kind": "face",
+        "index": 1,
+        "depth": 42.28792953491211
+      }
+    ],
+    "hole_cap_outside": [
+      [
+        20,
+        22,
+        26
+      ],
+      [
+        120,
+        127,
+        139
+      ],
+      [
+        20,
+        22,
+        26
+      ]
+    ],
+    "selected_cap": [
+      46,
+      96,
+      195
+    ],
+    "resized": [
+      213.0,
+      136.0,
+      728.0,
+      548.0
+    ],
+    "resized_hole_cap_outside": [
+      [
+        20,
+        22,
+        26
+      ],
+      [
+        120,
+        127,
+        139
+      ],
+      [
+        20,
+        22,
+        26
+      ]
+    ],
+    "interference": {
+      "entities": [
+        "f1",
+        "f2"
+      ],
+      "overlap_mm3": 431.99999999995896,
+      "picked_points": [
+        [
+          364,
+          410
+        ],
+        [
+          790,
+          410
+        ]
+      ],
+      "neutral": [
+        [
+          120,
+          127,
+          139
+        ],
+        [
+          120,
+          127,
+          139
+        ],
+        [
+          20,
+          22,
+          26
+        ]
+      ],
+      "highlighted": [
+        [
+          170,
+          65,
+          62
+        ],
+        [
+          170,
+          65,
+          62
+        ],
+        [
+          20,
+          22,
+          26
+        ]
+      ],
+      "after_escape": [
+        [
+          120,
+          127,
+          139
+        ],
+        [
+          120,
+          127,
+          139
+        ],
+        [
+          20,
+          22,
+          26
+        ]
+      ],
+      "program_digest": "6cf4491638a483e78ef4bf613dacf994db83f0f859d303af02d1634e773fbe93",
+      "document_unchanged": true
+    },
+    "ribbon_scroll_tabs_export": true,
+    "chrome_top_bottom": [
+      136,
+      66
+    ],
+    "second_launch_open": true,
+    "cancelled_dirty_quit": true,
+    "clean_quit": true
+  },
+  "wayland-gpu": {
+    "host": "GTK/Wayland",
+    "renderer": "native-gpu",
+    "viewport": [
+      213.0,
+      136.0,
+      978.0,
+      698.0
+    ],
+    "face": [
+      {
+        "entity": "f1",
+        "kind": "face",
+        "index": 1,
+        "depth": 0.0
+      }
+    ],
+    "hole_cap_outside": [
+      [
+        20,
+        22,
+        26
+      ],
+      [
+        185,
+        186,
+        189
+      ],
+      [
+        20,
+        22,
+        26
+      ]
+    ],
+    "selected_cap": [
+      152,
+      165,
+      215
+    ],
+    "resized": [
+      213.0,
+      136.0,
+      728.0,
+      548.0
+    ],
+    "resized_hole_cap_outside": [
+      [
+        20,
+        22,
+        26
+      ],
+      [
+        185,
+        186,
+        189
+      ],
+      [
+        20,
+        22,
+        26
+      ]
+    ],
+    "interference": {
+      "entities": [
+        "f1",
+        "f2"
+      ],
+      "overlap_mm3": 431.99999999995896,
+      "picked_points": [
+        [
+          489,
+          485
+        ],
+        [
+          915,
+          485
+        ]
+      ],
+      "neutral": [
+        [
+          184,
+          185,
+          188
+        ],
+        [
+          185,
+          186,
+          189
+        ],
+        [
+          20,
+          22,
+          26
+        ]
+      ],
+      "highlighted": [
+        [
+          200,
+          150,
+          152
+        ],
+        [
+          200,
+          151,
+          152
+        ],
+        [
+          20,
+          22,
+          26
+        ]
+      ],
+      "after_escape": [
+        [
+          184,
+          185,
+          188
+        ],
+        [
+          185,
+          186,
+          189
+        ],
+        [
+          20,
+          22,
+          26
+        ]
+      ],
+      "program_digest": "6cf4491638a483e78ef4bf613dacf994db83f0f859d303af02d1634e773fbe93",
+      "document_unchanged": true
+    },
+    "ribbon_scroll_tabs_export": true,
+    "chrome_top_bottom": [
+      136,
+      66
+    ],
+    "second_launch_open": true,
+    "cancelled_dirty_quit": true,
+    "clean_quit": true
+  },
+  "wayland-software": {
+    "host": "GTK/Wayland",
+    "renderer": "software",
+    "viewport": [
+      213.0,
+      136.0,
+      978.0,
+      698.0
+    ],
+    "face": [
+      {
+        "entity": "f1",
+        "kind": "face",
+        "index": 1,
+        "depth": 42.28792953491211
+      }
+    ],
+    "hole_cap_outside": [
+      [
+        20,
+        22,
+        26
+      ],
+      [
+        120,
+        127,
+        139
+      ],
+      [
+        20,
+        22,
+        26
+      ]
+    ],
+    "selected_cap": [
+      46,
+      96,
+      195
+    ],
+    "resized": [
+      213.0,
+      136.0,
+      728.0,
+      548.0
+    ],
+    "resized_hole_cap_outside": [
+      [
+        20,
+        22,
+        26
+      ],
+      [
+        120,
+        127,
+        139
+      ],
+      [
+        20,
+        22,
+        26
+      ]
+    ],
+    "interference": {
+      "entities": [
+        "f1",
+        "f2"
+      ],
+      "overlap_mm3": 431.99999999995896,
+      "picked_points": [
+        [
+          489,
+          485
+        ],
+        [
+          915,
+          485
+        ]
+      ],
+      "neutral": [
+        [
+          120,
+          127,
+          139
+        ],
+        [
+          120,
+          127,
+          139
+        ],
+        [
+          20,
+          22,
+          26
+        ]
+      ],
+      "highlighted": [
+        [
+          170,
+          65,
+          62
+        ],
+        [
+          170,
+          65,
+          62
+        ],
+        [
+          20,
+          22,
+          26
+        ]
+      ],
+      "after_escape": [
+        [
+          120,
+          127,
+          139
+        ],
+        [
+          120,
+          127,
+          139
+        ],
+        [
+          20,
+          22,
+          26
+        ]
+      ],
+      "program_digest": "6cf4491638a483e78ef4bf613dacf994db83f0f859d303af02d1634e773fbe93",
+      "document_unchanged": true
+    },
+    "ribbon_scroll_tabs_export": true,
+    "chrome_top_bottom": [
+      136,
+      66
+    ],
+    "second_launch_open": true,
+    "cancelled_dirty_quit": true,
+    "clean_quit": true
+  }
+}

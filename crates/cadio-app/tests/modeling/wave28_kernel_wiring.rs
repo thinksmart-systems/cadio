@@ -11,12 +11,12 @@
 //! 6. Structured diagnostics reach the inspector: heal rule statistics, the sketch solver's
 //!    conflicting constraints, and the entity a blend refused.
 
-use cadio_app::Shell;
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use crate::workbench::*;
 use cadio_app::session::{
     CommandError, ParamCheck, Registry, Session, UiSnapshot, builtin, program,
 };
-use gpui_kit::TestAppContext;
-use gpui_kit::test::TestWindowExt as _;
+
 use serde_json::{Value, json};
 
 fn strict_registry() -> Registry {
@@ -549,42 +549,15 @@ fn wave28_surface_operators_build_sheet_bodies_and_replay() {
     );
 }
 
-#[gpui_kit::test]
-fn wave28_inspector_reads_structured_diagnostics(cx: &mut TestAppContext) {
-    let (view, visual) = cx.add_window_view(|window, cx| {
-        gpui_kit::init(cx);
-        cadio_app::init(cx);
-        Shell::with_dark_and_recovery(true, false, window, cx)
-    });
-    visual.update(|window, cx| window.render_frame(cx));
-
-    let call = |visual: &mut gpui_kit::VisualTestContext, id: &str, params: Value| {
-        let outcome = visual.update(|_, cx| {
-            view.update(cx, |shell, cx| {
-                shell
-                    .call(id, params, cx)
-                    .map(|outcome| outcome.result)
-                    .map_err(|error| format!("{error:?}"))
-            })
-        });
-        visual.update(|window, cx| window.render_frame(cx));
-        outcome
-    };
-
-    // A sketch the kernel cannot satisfy reports the constraints that conflict.
-    call(
-        visual,
-        "sketch.begin",
-        json!({ "plane": "xy", "depth": 10.0 }),
-    )
-    .expect("begin a sketch");
-    for point in [[0.0, 0.0], [40.0, 0.0], [40.0, 20.0], [0.0, 20.0]] {
-        call(
-            visual,
-            "sketch.add",
-            json!({ "x": point[0], "y": point[1] }),
-        )
-        .expect("a contour point");
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn wave28_inspector_reads_structured_diagnostics() {
+    let visual = &mut Mounted::new(Workbench::new());
+    let call = |ui: &mut Mounted, id: &str, params: Value| ui.call(id, params);
+    call(visual, "sketch.begin", json!({"plane":"xy","depth":10.})).expect("begin a sketch");
+    // Coordinate input is in sketch units. sketch.add is a pointer in viewport pixels.
+    for point in ["0,0", "40,0", "40,20", "0,20"] {
+        call(visual, "sketch.input", json!({"value":point})).expect("a contour point");
     }
     call(
         visual,
@@ -628,6 +601,36 @@ fn wave28_inspector_reads_structured_diagnostics(cx: &mut TestAppContext) {
         report["conflicting_constraints"].is_array(),
         "the report carries the conflicting subset: {report:?}"
     );
+    assert!(
+        report["conflicting_constraints"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!visual.has("inspector:sketch:conflicts"));
+    call(
+        visual,
+        "sketch.constrain",
+        json!({"kind":"fixed","vertex":1,"x":55.0,"y":0.0}),
+    )
+    .expect("record a constraint incompatible with the 40 mm distance");
+    let conflict = call(visual, "sketch.solve", json!({})).unwrap();
+    assert_eq!(conflict["status"], "over_constrained");
+    assert!(
+        !conflict["conflicting_constraints"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        call(visual, "observe.sketch", json!({})).unwrap()["conflicting_constraints"],
+        conflict["conflicting_constraints"]
+    );
+    assert!(visual.has("inspector:sketch:conflicts"));
+    call(visual, "sketch.undo_point", json!({})).unwrap();
+    let repaired = call(visual, "sketch.solve", json!({})).unwrap();
+    assert_eq!(repaired["status"], "well_constrained");
+    assert!(!visual.has("inspector:sketch:conflicts"));
     call(visual, "sketch.cancel", json!({})).expect("leave the sketch");
 
     // A heal the window ran leaves its per-rule statistics readable in the inspector.
@@ -646,11 +649,14 @@ fn wave28_inspector_reads_structured_diagnostics(cx: &mut TestAppContext) {
             .contains_key("sew_edges"),
         "the default preset states its rules: {healed:?}"
     );
-    let handles = visual.update(|_, cx| cadio_app::handles::snapshot(cx));
+    let handles = visual.handles();
     assert!(
         handles
             .iter()
             .any(|handle| handle.name == "inspector:heal:report"),
         "the inspector shows the heal report"
     );
+    for rule in healed["rule_stats"].as_object().unwrap().keys() {
+        assert!(visual.has(&format!("inspector:heal:rule:{rule}")));
+    }
 }

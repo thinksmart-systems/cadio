@@ -1,0 +1,29 @@
+{
+  "macos": {
+    "authoredSource": "use cadio_design::Part;\npub fn plate() -> Part { Part::new(\"plate\").box_(\"base\", 12.0, 10.0, 2.0, 3.0) }\n// 尺寸",
+    "input": "process-local NSEvent keyDown/keyUp",
+    "modifiers": [
+      "Command+Down",
+      "Shift+Left",
+      "Command+Return"
+    ],
+    "replacement": "x → 尺寸",
+    "unchangedBeforeApply": true,
+    "volume": 600,
+    "window": "Cadio"
+  },
+  "x11": {
+    "host": "GTK/X11",
+    "utf8": true,
+    "physical_selection_copy_paste": true,
+    "ctrl_return": true,
+    "volume": 400.0
+  },
+  "wayland": {
+    "host": "GTK/Wayland",
+    "utf8": true,
+    "physical_selection_copy_paste": true,
+    "ctrl_return": true,
+    "volume": 400.0
+  }
+}

@@ -1,44 +1,39 @@
-//! The viewport paints a frame built from the document, and a frame is data a
-//! test can inspect without a window.
-
-use gpui_kit::TestAppContext;
+//! Software projection of real replayed fixture bodies.
+use cadio_app::session::{ParamCheck, Registry, Session, UiSnapshot, builtin};
+use cadio_viewer::{Frame, Viewport};
 use serde_json::json;
-
-use cadio_app::Shell;
-use cadio_viewer::Viewport;
-
 fn viewport() -> Viewport {
-    Viewport::new(1000.0, 700.0)
+    Viewport::new(1000., 700.)
 }
-
-#[gpui_kit::test]
-fn an_empty_document_paints_nothing(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        gpui_kit::init(cx);
-        cadio_app::init(cx);
-        Shell::new(window, cx)
-    });
-    let frame = cx.update(|_, cx| view.read(cx).frame(viewport()));
+fn session_for(count: usize, vp: Viewport) -> (Session, Registry) {
+    let mut s = Session::new();
+    let r = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    s.view_mut().set_viewport(vp.width, vp.height);
+    for _ in 0..count {
+        r.call(
+            "doc.fixture_add_body",
+            json!({}),
+            &mut s,
+            &UiSnapshot::default(),
+        )
+        .unwrap();
+    }
+    (s, r)
+}
+fn frame_for(count: usize, vp: Viewport) -> Option<Frame> {
+    let (s, _) = session_for(count, vp);
+    Frame::build(&s.scene(), s.view().camera(), vp)
+}
+#[test]
+fn an_empty_document_paints_nothing() {
+    let frame = frame_for(0, viewport());
     let frame = frame.expect("an empty viewport still has a frame");
     assert!(frame.items.is_empty());
 }
 
-#[gpui_kit::test]
-fn one_fixture_body_becomes_one_paintable_item(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        gpui_kit::init(cx);
-        cadio_app::init(cx);
-        Shell::new(window, cx)
-    });
-    cx.update(|_, cx| {
-        view.update(cx, |shell, cx| {
-            shell
-                .call("doc.fixture_add_body", json!({}), cx)
-                .expect("a fixture body is added");
-        })
-    });
-
-    let frame = cx.update(|_, cx| view.read(cx).frame(viewport()).expect("paintable"));
+#[test]
+fn one_fixture_body_becomes_one_paintable_item() {
+    let frame = frame_for(1, viewport()).expect("paintable");
     assert_eq!(frame.items.len(), 1, "one body, one item");
     let item = &frame.items[0];
     assert_eq!(item.entity.to_string(), "f1");
@@ -70,38 +65,19 @@ fn one_fixture_body_becomes_one_paintable_item(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui_kit::test]
-fn a_viewport_with_no_area_declines_the_frame(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        gpui_kit::init(cx);
-        cadio_app::init(cx);
-        Shell::new(window, cx)
-    });
-    let frame = cx.update(|_, cx| view.read(cx).frame(Viewport::new(0.0, 0.0)));
+#[test]
+fn a_viewport_with_no_area_declines_the_frame() {
+    let frame = frame_for(0, Viewport::new(0.0, 0.0));
     assert!(
         frame.is_none(),
         "an area with no pixels has nothing to paint"
     );
 }
 
-#[gpui_kit::test]
-fn two_bodies_stay_apart_in_the_frame(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        gpui_kit::init(cx);
-        cadio_app::init(cx);
-        Shell::new(window, cx)
-    });
-    cx.update(|_, cx| {
-        view.update(cx, |shell, cx| {
-            for _ in 0..2 {
-                shell
-                    .call("doc.fixture_add_body", json!({}), cx)
-                    .expect("a fixture body is added");
-            }
-        })
-    });
-
-    let frame = cx.update(|_, cx| view.read(cx).frame(viewport()).expect("paintable"));
+#[test]
+fn two_bodies_stay_apart_in_the_frame() {
+    let (mut s, r) = session_for(2, viewport());
+    let frame = Frame::build(&s.scene(), s.view().camera(), viewport()).expect("paintable");
     assert_eq!(frame.items.len(), 2);
     let ids: Vec<String> = frame
         .items
@@ -110,11 +86,8 @@ fn two_bodies_stay_apart_in_the_frame(cx: &mut TestAppContext) {
         .collect();
     assert!(ids.contains(&"f1".to_owned()) && ids.contains(&"f2".to_owned()));
     // Undo takes the second body away again: the frame follows the document.
-    cx.update(|_, cx| {
-        view.update(cx, |shell, cx| {
-            shell.call("doc.undo", json!({}), cx).expect("undo runs");
-        })
-    });
-    let frame = cx.update(|_, cx| view.read(cx).frame(viewport()).expect("paintable"));
+    r.call("doc.undo", json!({}), &mut s, &UiSnapshot::default())
+        .unwrap();
+    let frame = Frame::build(&s.scene(), s.view().camera(), viewport()).unwrap();
     assert_eq!(frame.items.len(), 1);
 }

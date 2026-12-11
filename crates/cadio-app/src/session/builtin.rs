@@ -1,6 +1,8 @@
 //! The commands this milestone registers. Every one of them is reachable from
 //! the command bar, the palette, a test and a remote caller.
 
+mod patch;
+
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1415,7 +1417,7 @@ pub struct TabActionInfo {
 }
 
 /// One open document tab summary returned by `observe.tabs`.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TabSummaryInfo {
     pub index: usize,
@@ -3994,20 +3996,34 @@ fn open_design_project(
             let note = format!("not shown in the viewport: {error}");
             project.notes = format!("{}\n{note}", project.notes.trim());
             let mut empty = Session::new();
-            empty.inherit_trusted_design_builders(session);
-            empty.set_design(project.clone());
             empty.set_design_replay_note(Some(note));
-            *session = empty;
-            return Ok(project);
+            empty
         }
     };
     shown.inherit_trusted_design_builders(session);
     shown.set_recording(false);
     shown.set_design(project.clone());
-    // A reload keeps the statement a person is looking at: the line is read again, because an
-    // edit just changed it and the control has to step the number now on screen.
-    if let Some((file, line, _)) = session.design_reveal().cloned() {
-        shown.reveal_source(&format!("{file}:{line}"));
+    // Replaying after a source change must preserve the other edits of this project,
+    // without carrying any file undo or source location across project boundaries.
+    let same_project = session.design().is_some_and(|previous| {
+        previous.dir == project.dir
+            || previous
+                .dir
+                .canonicalize()
+                .is_ok_and(|dir| project.dir.canonicalize().is_ok_and(|other| dir == other))
+    });
+    if same_project {
+        // Reloading a source edit keeps the current view of the geometry. Topological
+        // picks still belong to the previous replay and must be resolved again.
+        let view = session.view();
+        *shown.view_mut().camera_mut() = *view.camera();
+        shown
+            .view_mut()
+            .set_viewport(view.viewport().width, view.viewport().height);
+        if let Some((file, line, _)) = session.design_reveal() {
+            shown.reveal_source(&format!("{file}:{line}"));
+        }
+        shown.design_history = std::mem::take(&mut session.design_history);
     }
     *session = shown;
     Ok(project)
@@ -4299,7 +4315,7 @@ impl FeatureInfo {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct UiInfo {
     pub theme: String,
-    /// Where the viewport was painted, in device pixels.
+    /// Where the viewport was painted, in logical window points.
     pub viewport: Option<[f32; 4]>,
     /// The camera the view commands move.
     pub camera: Option<CameraInfo>,
@@ -4379,7 +4395,7 @@ pub struct ViewInfo {
     pub pitch: f32,
     /// Projection mode (`perspective` or `orthographic`).
     pub projection: String,
-    /// The viewport the host last painted, in device pixels.
+    /// The viewport the host last painted, in logical window points.
     pub viewport: [f32; 2],
 }
 
@@ -4395,9 +4411,9 @@ pub struct OrbitParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PanParams {
-    /// Pointer movement in device pixels, positive to the right.
+    /// Pointer movement in logical window points, positive to the right.
     pub dx: f32,
-    /// Pointer movement in device pixels, positive downwards.
+    /// Pointer movement in logical window points, positive downwards.
     pub dy: f32,
 }
 
@@ -4407,10 +4423,10 @@ pub struct ZoomParams {
     /// Multiplies the eye distance; below one moves closer. Clamped to the range
     /// the camera can express.
     pub factor: f32,
-    /// Optional viewport cursor x coordinate in logical/device pixels for zoom-to-cursor.
+    /// Optional viewport cursor x coordinate in logical window points for zoom-to-cursor.
     #[serde(default)]
     pub x: Option<f32>,
-    /// Optional viewport cursor y coordinate in logical/device pixels for zoom-to-cursor.
+    /// Optional viewport cursor y coordinate in logical window points for zoom-to-cursor.
     #[serde(default)]
     pub y: Option<f32>,
 }
@@ -4537,7 +4553,7 @@ pub struct SelectionInfo {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PointParams {
-    /// Position in the viewport, in device pixels from its top-left corner.
+    /// Position in the viewport, in logical window points from its top-left corner.
     pub x: f32,
     pub y: f32,
 }
@@ -4545,7 +4561,7 @@ pub struct PointParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClickParams {
-    /// Position in the viewport, in device pixels from its top-left corner.
+    /// Position in the viewport, in logical window points from its top-left corner.
     pub x: f32,
     pub y: f32,
     /// Shift-style click: add the pick, or remove it when already selected.
@@ -7315,7 +7331,7 @@ pub fn builtin() -> Vec<Command> {
                     .session
                     .design()
                     .ok_or_else(|| CommandError::Refused("no project is open".to_owned()))?;
-                let source = project.source_for_part(&params.part);
+                let source = project.source_of(&params.part).or_else(||project.source_for_part(&params.part));
                 if let Some(source) = &source {
                     ctx.session.reveal_source(source);
                 }
@@ -8729,13 +8745,7 @@ pub fn builtin() -> Vec<Command> {
             Group::Document,
             Some("ctrl-s"),
             |ctx, params| {
-                let path = match params
-                    .path
-                    .or_else(|| ctx.session.path().map(str::to_owned))
-                {
-                    Some(path) => path,
-                    None => super::program::default_path(ctx.session),
-                };
+                let path = super::program::save_destination(ctx.session, params.path.as_deref());
                 let document = super::program::save(ctx.session);
                 if let Some(parent) = std::path::Path::new(&path).parent() {
                     std::fs::create_dir_all(parent).map_err(|error| {
@@ -9859,53 +9869,13 @@ pub fn builtin() -> Vec<Command> {
             |ctx, params| review_patch(ctx, &params.path),
         )
         .off_tile(),
-        command::<PatchParams, DocumentPath>(
+        command::<patch::ApplyPatchParams, DocumentPath>(
             "doc.apply_patch",
             "Apply a reviewed document patch in one step",
             "Apply patch",
             Group::Document,
             None,
-            |ctx, params| {
-                let (review, replayed, proposed) = review_patch_inner(ctx, &params.path)?;
-                if !review.drift.is_empty() {
-                    return Err(CommandError::Refused(format!(
-                        "the patch was written against a document that has moved on, so nothing \
-                         was applied: {}",
-                        review.drift.join("; ")
-                    )));
-                }
-                // The same rule as opening: a patch replaces what is here, and unsaved work is
-                // not replaced behind a person's back.
-                if ctx.session.is_dirty() && !params.discard {
-                    return Err(CommandError::Refused(
-                        "this document has unsaved changes: save it, or apply the patch with \
-                         discard: true"
-                            .to_owned(),
-                    ));
-                }
-                // Replay into a session of its own and swap it in as one undoable step: a patch
-                // that cannot be applied leaves the open document exactly as it was.
-                let resolved = super::program::resolve_document(&proposed)
-                    .map_err(|error| CommandError::Refused(error.to_string()))?;
-                let mut replayed = match replayed {
-                    Some(session) => session,
-                    None => super::program::replay(ctx.registry, &resolved.document)
-                        .map_err(|error| CommandError::Refused(error.to_string()))?,
-                };
-                replayed.set_recording(true);
-                replayed.set_path(Some(params.path.clone()));
-                replayed.set_program(resolved.document.program);
-                super::program::remember(&params.path);
-                let name = proposed.name;
-                ctx.session
-                    .replace_with_patch(replayed, params.path.clone());
-                Ok(DocumentPath {
-                    path: Some(params.path),
-                    name,
-                    dirty: ctx.session.is_dirty(),
-                    records: ctx.session.program().len(),
-                })
-            },
+            patch::apply,
         )
         .off_tile(),
         command::<CompareParams, CompareResult>(
@@ -11679,7 +11649,11 @@ fn apply_rust_dsl_source(
     })
 }
 
-fn report_info(session: &Session) -> ReportInfo {
+#[path = "report_capabilities.rs"]
+mod capabilities;
+pub(crate) use capabilities::report_capabilities;
+
+pub(crate) fn report_info(session: &Session) -> ReportInfo {
     let features = session.features();
     let bodies = features
         .iter()
@@ -11687,27 +11661,7 @@ fn report_info(session: &Session) -> ReportInfo {
         .count();
     let sum = |values: Vec<f64>| values.into_iter().sum::<f64>();
     let matrix = cadio_kernel::matrix();
-    let refusals = matrix
-        .iter()
-        .filter_map(|(capability, support)| match support {
-            cadio_kernel::Support::Unsupported(reason) => {
-                Some(format!("{}: {reason}", capability.label()))
-            }
-            cadio_kernel::Support::Supported(_) => None,
-        })
-        .collect::<Vec<_>>();
-    let mut claims = matrix
-        .iter()
-        .filter(|(_, support)| matches!(support, cadio_kernel::Support::Supported(_)))
-        .map(|(capability, _)| format!("{}: {}", capability.label(), capability.closure()))
-        .collect::<Vec<_>>();
-    // The foundation the operations stand on is graded in the same report: a bedrock item with no evidence level
-    // would be invisible exactly where a reader looks for what is proven.
-    for (bedrock, support) in cadio_kernel::bedrock_matrix() {
-        if let cadio_kernel::Support::Supported(evidence) = support {
-            claims.push(format!("{} ({evidence:?})", bedrock.label()));
-        }
-    }
+    let (claims, refusals) = report_capabilities(&matrix);
     let matches_reference = matrix.iter().any(|(_, support)| {
         matches!(
             support,

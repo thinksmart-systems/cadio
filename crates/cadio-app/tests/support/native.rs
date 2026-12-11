@@ -1,0 +1,361 @@
+//! Mount the product viewport and workspace in NSH Core. Commit the engine's
+//! layout events and user tasks just as the desktop driver would. Pixel and
+//! compositor assertions belong to the separate real-window gates.
+#![allow(dead_code)] // Each integration-test crate uses a different subset.
+use cadio_app::session::HandleInfo;
+use cadio_app::shell_nsh::state::Workbench;
+use nsh_core::{
+    ApproxTextEngine, Core, EventKind, EventPayload, MountItem, NodeId, PointerType, ROOT_ID,
+    TouchEvent, TouchPhase, TouchPoint, element::Root, prelude::*,
+};
+use nsh_core::{
+    PayloadValue,
+    element::JsEvent,
+    keymap::{KeyMatch, Keymap, Keystroke},
+};
+use serde_json::{Value, json};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+thread_local! {static INSTANCE:RefCell<Option<Rc<RefCell<Workbench>>>>=const{RefCell::new(None)};}
+#[component]
+fn GestureRoot() -> impl IntoElement {
+    let _registry = nsh_ui_nsh::use_agent_root();
+    let w = INSTANCE.with(|s| s.borrow().as_ref().unwrap().clone());
+    let changed = signal(0);
+    on_host_event("test.refresh", move |_| changed.update(|n| *n += 1));
+    cadio_app::shell_nsh::native_workbench(w, changed)
+}
+pub(crate) struct Mounted {
+    pub(crate) state: Rc<RefCell<Workbench>>,
+    core: Core<ApproxTextEngine>,
+    environment: nsh_core::element::Environment,
+    names: BTreeMap<NodeId, String>,
+    live_nodes: std::collections::BTreeSet<NodeId>,
+    pub(crate) last_focus: Option<NodeId>,
+    texts: BTreeMap<NodeId, String>,
+
+    pub(crate) clipboard: std::sync::Arc<nsh_core::clipboard::MemoryClipboard>,
+    ids: BTreeMap<String, NodeId>,
+    time: f64,
+    keys: std::sync::Arc<Keymap>,
+}
+impl Mounted {
+    pub(crate) fn new(w: Workbench) -> Self {
+        Self::sized(w, 1100., 700.)
+    }
+    pub(crate) fn sized(w: Workbench, width: f32, height: f32) -> Self {
+        Self::scaled(w, width, height, 1.)
+    }
+    pub(crate) fn scaled(w: Workbench, width: f32, height: f32, scale: f32) -> Self {
+        assert!(scale > 0. && scale.is_finite());
+        let state = Rc::new(RefCell::new(w));
+        INSTANCE.with(|v| *v.borrow_mut() = Some(state.clone()));
+        let mut core = Core::new(ApproxTextEngine, size(px(width), px(height)));
+        let env = nsh_core::element::Environment {
+            window: size(px(width), px(height)),
+            os: if cfg!(target_os = "macos") {
+                nsh_core::platform::Os::MacOs
+            } else {
+                nsh_core::platform::Os::Linux
+            },
+            idiom: nsh_core::platform::Idiom::Desktop,
+            pixel_ratio: scale,
+            apple_keyboard: cfg!(target_os = "macos"),
+            ctrl_for_command: !cfg!(target_os = "macos"),
+            ..Default::default()
+        };
+        core.set_environment(env);
+        let clipboard = std::sync::Arc::new(nsh_core::clipboard::MemoryClipboard::new(None));
+        core.set_clipboard(Some(clipboard.clone()));
+        core.mount_root(&Root::new::<GestureRoot>(|| ()));
+        let mut me = Self {
+            core,
+            environment: env,
+            names: Default::default(),
+            live_nodes: Default::default(),
+            last_focus: None,
+            texts: Default::default(),
+            clipboard,
+            state,
+            ids: Default::default(),
+            time: 0.,
+            keys: Default::default(),
+        };
+        me.commit();
+        me
+    }
+    pub(crate) fn horizontal_scroll_ranges(&self, area: &HandleInfo) -> Vec<(f32, f32)> {
+        self.live_nodes
+            .iter()
+            .filter_map(|&node| {
+                let (_, content, size, _) = self.core.scroll_listener(node)?;
+                let pos = self.core.measure(node)?.page;
+                (pos.x.0 >= area.x - 1.
+                    && pos.y.0 >= area.y - 1.
+                    && pos.x.0 + size.width.0 <= area.x + area.width + 1.
+                    && pos.y.0 <= area.y + area.height
+                    && size.width.0 > 0.
+                    && content.width > size.width)
+                    .then_some((content.width.0, size.width.0))
+            })
+            .collect()
+    }
+    pub(crate) fn core_mut(&mut self) -> &mut Core<ApproxTextEngine> {
+        &mut self.core
+    }
+    pub(crate) fn commit(&mut self) {
+        // A layout event may start an element_ref.measure() task. Its answer
+        // is returned on the next commit and resumed by the following turn.
+        for _ in 0..8 {
+            self.core.run_component_tasks();
+            if let Some(batch) = self.core.commit() {
+                for item in &batch.items {
+                    match item {
+                        MountItem::Create { id, .. } => {
+                            self.live_nodes.insert(*id);
+                        }
+                        MountItem::Command {
+                            id,
+                            command: nsh_core::Command::Focus,
+                        } => self.last_focus = Some(*id),
+                        MountItem::ViewProps { id, props } => {
+                            if let Some(old) = self.names.remove(id)
+                                && self.ids.get(&old) == Some(id)
+                            {
+                                self.ids.remove(&old);
+                            }
+                            if let Some(name) = &props.test_id {
+                                self.ids.insert(name.to_string(), *id);
+                                self.names.insert(*id, name.to_string());
+                            }
+                        }
+                        MountItem::Text { id, text, .. } => {
+                            self.texts.insert(*id, text.text.clone());
+                        }
+                        MountItem::Keymap(keys) => self.keys = keys.clone(),
+                        MountItem::Delete { id } => {
+                            self.live_nodes.remove(id);
+                            self.texts.remove(id);
+                            if let Some(old) = self.names.remove(id)
+                                && self.ids.get(&old) == Some(id)
+                            {
+                                self.ids.remove(&old);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let mut events = Vec::new();
+            self.core.take_events(&mut events);
+            for e in events {
+                match e {
+                    JsEvent::Event(id, k, data) => {
+                        self.core.component_event(id, k, &data);
+                    }
+                    JsEvent::LayoutListener {
+                        host,
+                        id,
+                        listener,
+                        frame,
+                    } => self.core.component_layout(host, id, &listener, frame),
+                    _ => {}
+                }
+            }
+        }
+    }
+    pub(crate) fn frame(&mut self) {
+        self.core.host_event("test.refresh", &Value::Null);
+        self.commit();
+    }
+    pub(crate) fn lifecycle(&mut self, phase: nsh_core::platform::Lifecycle) {
+        self.environment.lifecycle = phase;
+        self.core.set_environment(self.environment);
+        self.commit();
+    }
+    pub(crate) fn text_count(&self, fragment: &str) -> usize {
+        self.texts.values().filter(|t| t.contains(fragment)).count()
+    }
+    pub(crate) fn resize(&mut self, width: f32, height: f32) {
+        self.environment.window = size(px(width), px(height));
+        self.core.set_environment(self.environment);
+        self.core.set_viewport(self.environment.window);
+        self.commit();
+    }
+    pub(crate) fn call(&mut self, id: &str, p: Value) -> Result<Value, Value> {
+        let result = self
+            .state
+            .borrow_mut()
+            .call(id, p)
+            .map(|o| o.result)
+            .map_err(|e| e.to_json());
+        self.core
+            .host_event("test.refresh", &serde_json::Value::Null);
+        self.commit();
+        result
+    }
+    pub(crate) fn handles(&mut self) -> Vec<HandleInfo> {
+        self.commit();
+        self.state.borrow().snapshot().handles
+    }
+    pub(crate) fn handle(&mut self, name: &str) -> HandleInfo {
+        self.handles()
+            .into_iter()
+            .find(|h| h.name == name)
+            .unwrap_or_else(|| panic!("missing measured {name}"))
+    }
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.ids.contains_key(name)
+    }
+    pub(crate) fn press(&mut self, name: &str) -> Result<Value, Value> {
+        self.call("system.press", json!({"name":name}))
+    }
+    pub(crate) fn click(&mut self, name: &str) {
+        let h = self.handle(name);
+        let node = self.node(name);
+        let (x, y) = (h.x + h.width / 2., h.y + h.height / 2.);
+        self.touch(node, TouchPhase::Start, x, y);
+        self.touch(node, TouchPhase::End, x, y);
+        let pres = nsh_core::PressEvent {
+            position: point(px(h.width / 2.), px(h.height / 2.)),
+            page_position: point(px(x), px(y)),
+            clicks: 1,
+            ..Default::default()
+        };
+        self.core
+            .component_event(node, EventKind::Press, &EventPayload::Press(pres));
+        self.commit();
+    }
+    pub(crate) fn keyboard_chord(&mut self, chord: &str) -> bool {
+        let chord = Keystroke::parse_with(chord, cfg!(target_os = "macos")).unwrap();
+        match self.keys.find(chord, false, false) {
+            KeyMatch::Fire(id) | KeyMatch::Notify(id) => {
+                self.core.component_event(
+                    ROOT_ID,
+                    EventKind::KeyCommand,
+                    &EventPayload::Value(PayloadValue::Number(id.into())),
+                );
+                self.commit();
+                true
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn node(&self, name: &str) -> NodeId {
+        *self
+            .ids
+            .get(name)
+            .unwrap_or_else(|| panic!("missing mounted handle {name}"))
+    }
+    pub(crate) fn touch(&mut self, node: NodeId, phase: TouchPhase, x: f32, y: f32) {
+        let start = phase == TouchPhase::Start;
+        let m = self
+            .core
+            .measure(node)
+            .expect("mounted pointer target must have a frame");
+        let local = point(px(x - m.page.x.0), px(y - m.page.y.0));
+        let press = nsh_core::PressEvent {
+            position: local,
+            page_position: point(px(x), px(y)),
+            clicks: 1,
+            ..Default::default()
+        };
+        if start {
+            self.core
+                .component_event(node, EventKind::PressDown, &EventPayload::Press(press));
+        }
+        self.time += 16.;
+        let event = TouchEvent {
+            phase,
+            timestamp: self.time,
+            modifiers: Default::default(),
+            activated: None,
+            points: vec![TouchPoint {
+                id: 1,
+                target: node,
+                path: if start { vec![node] } else { vec![] },
+                page: point(px(x), px(y)),
+                location: local,
+                changed: true,
+                pointer_type: PointerType::Mouse,
+                pressure: 0.5,
+                tilt_x: 0.,
+                tilt_y: 0.,
+                coalesced: vec![],
+                eraser: false,
+                barrel: false,
+            }],
+        };
+        self.core.component_event(
+            ROOT_ID,
+            EventKind::Touch,
+            &EventPayload::Touch(Box::new(event)),
+        );
+        if phase == TouchPhase::End {
+            self.core
+                .component_event(node, EventKind::PressUp, &EventPayload::Press(press));
+        }
+        self.commit();
+    }
+    /// Positions are in logical coordinates relative to the viewport.
+    pub(crate) fn viewport_touch(&mut self, phase: TouchPhase, x: f32, y: f32) {
+        let n = self.node("viewport");
+        let m = self.core.measure(n).unwrap();
+        self.touch(n, phase, x + m.page.x.0, y + m.page.y.0);
+    }
+    pub(crate) fn viewport_mouse_move(
+        &mut self,
+        x: f32,
+        y: f32,
+        pressed_button: Option<nsh_core::MouseButton>,
+    ) {
+        self.mouse_move("viewport", x, y, pressed_button);
+    }
+    pub(crate) fn mouse_move(
+        &mut self,
+        name: &str,
+        x: f32,
+        y: f32,
+        pressed_button: Option<nsh_core::MouseButton>,
+    ) {
+        let n = self.node(name);
+        let p = point(px(x), px(y));
+        let m = self.core.measure(n).unwrap();
+        let event = nsh_core::MouseEvent::new(
+            p,
+            point(px(m.page.x.0 + x), px(m.page.y.0 + y)),
+            Default::default(),
+            pressed_button,
+        );
+        self.core
+            .component_event(n, EventKind::MouseMove, &EventPayload::Mouse(event));
+        self.commit();
+    }
+    pub(crate) fn viewport_hover(&mut self, x: f32, y: f32) {
+        self.viewport_mouse_move(x, y, None);
+    }
+    pub(crate) fn key_down(&mut self, name: &str, key: &str) {
+        let n = self.node(name);
+        let mut e = nsh_core::KeyEvent::default();
+        e.key = key.to_owned().into();
+        e.timestamp = self.time;
+        self.core
+            .component_event(n, EventKind::KeyDown, &EventPayload::Key(e));
+        self.commit();
+    }
+    pub(crate) fn submit(&mut self, name: &str, text: &str) {
+        self.core.component_event(
+            self.node(name),
+            EventKind::SubmitEditing,
+            &EventPayload::Text {
+                text: text.into(),
+                count: 1,
+            },
+        );
+        self.commit();
+    }
+}
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        INSTANCE.with(|s| s.borrow_mut().take());
+    }
+}

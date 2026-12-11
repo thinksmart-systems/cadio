@@ -8,41 +8,13 @@
 //! Asserts identical revisions, geometry/mass properties, result payloads, and exported files.
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
-use gpui_kit::TestAppContext;
-use gpui_kit::test::TestWindowExt as _;
+use super::window::{TempDirGuard, client, listen, mounted};
 use serde_json::{Value, json};
 
-use cadio_app::Shell;
 use cadio_app::agent::{self, Request};
-
-struct TempDirGuard(PathBuf);
-
-impl TempDirGuard {
-    fn new(tag: &str) -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default();
-        let dir =
-            std::env::temp_dir().join(format!("cadio-equiv-{tag}-{}-{nanos}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 struct ChildGuard(Child);
 
@@ -308,43 +280,14 @@ fn run_mcp_headless(dir: &Path) -> ChannelRun {
     }
 }
 
-fn run_shell_window(cx: &mut TestAppContext, dir: &Path) -> ChannelRun {
+fn run_shell_window(dir: &Path) -> ChannelRun {
     let agent_dir = dir.join("agent");
-    let (view, visual) = cx.add_window_view(|window, cx| {
-        gpui_kit::init(cx);
-        cadio_app::init(cx);
-        let mut shell = Shell::new(window, cx);
-        shell.set_agent_directory(agent_dir.clone());
-        shell.set_frame_pump(false);
-        shell
-    });
-    visual.update(|window, cx| window.render_frame(cx));
-
-    visual.update(|_, cx| {
-        view.update(cx, |shell, cx| {
-            shell.call("agent.listen", json!({}), cx).expect("listen")
-        })
-    });
-
-    let socket = agent_dir.join("agent.sock");
-    let token_path = agent_dir.join("agent.token");
-    for _ in 0..200 {
-        visual.update(|window, cx| window.render_frame(cx));
-        if agent::channel::listening(&socket) && token_path.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(agent::channel::listening(&socket), "window socket ready");
-    let token = std::fs::read_to_string(&token_path)
-        .expect("token")
-        .trim()
-        .to_owned();
-
+    let mut ui = mounted(&agent_dir);
+    let (socket, token) = listen(&mut ui, &agent_dir);
     let steps = build_steps(dir);
     let export_dir = dir.to_path_buf();
     let socket_c = socket.clone();
-    let client = std::thread::spawn(move || {
+    let step_results = client(&mut ui, move || {
         let mut out = Vec::new();
         for (id, params) in steps {
             let resp = agent::channel::call(
@@ -364,29 +307,8 @@ fn run_shell_window(cx: &mut TestAppContext, dir: &Path) -> ChannelRun {
         out
     });
 
-    for _ in 0..1000 {
-        visual.update(|window, cx| window.render_frame(cx));
-        if client.is_finished() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(client.is_finished(), "window answered all requests");
-    let step_results = client.join().expect("client thread");
-
-    visual.update(|_, cx| {
-        view.update(cx, |shell, cx| {
-            shell.call("agent.close", json!({}), cx).expect("close")
-        })
-    });
-    for _ in 0..100 {
-        visual.update(|window, cx| window.render_frame(cx));
-        if !socket.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-
+    ui.call("agent.close", json!({})).expect("close");
+    assert!(!socket.exists());
     ChannelRun {
         measure: step_results[8].clone(),
         report: step_results[9].clone(),
@@ -399,10 +321,8 @@ fn run_shell_window(cx: &mut TestAppContext, dir: &Path) -> ChannelRun {
     }
 }
 
-#[gpui_kit::test]
-fn all_four_channels_produce_identical_revisions_geometry_results_and_exports(
-    cx: &mut TestAppContext,
-) {
+#[test]
+fn all_four_channels_produce_identical_revisions_geometry_results_and_exports() {
     let tmp = TempDirGuard::new("4ch");
     let d1 = tmp.path("cli_run");
     let d2 = tmp.path("agent_serve");
@@ -415,7 +335,7 @@ fn all_four_channels_produce_identical_revisions_geometry_results_and_exports(
     let r_cli = run_cli_batch(&d1);
     let r_sock = run_agent_serve(&d2);
     let r_mcp = run_mcp_headless(&d3);
-    let r_win = run_shell_window(cx, &d4);
+    let r_win = run_shell_window(&d4);
 
     let runs = [
         ("agent_serve", &r_sock),

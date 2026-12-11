@@ -6,24 +6,24 @@
 //!    unclosed-mesh pre-check leaving zero files on disk) plus channel path-policy enforcement.
 //! 3. Ribbon `PDF` (`toolbar:doc.export_pdf` directly beneath `toolbar:doc.export_svg`), `Mirror`
 //!    (`toolbar:ui.begin_mirror`), and `Pattern` (`toolbar:ui.begin_pattern`) across `1280×720`,
-//!    `1440×900`, and `3840×2160` with zero overflow/overlap and fixed `112 px` / `66 px` chrome.
+//!    `1440×900`, and `3840×2160` with zero overflow/overlap and fixed `136 px` / `66 px` chrome.
 //! 4. Interactive `task:mirror` (`ui.begin_mirror`) and `task:pattern` (`ui.begin_pattern`) cards:
 //!    plane/mode/axis/count/spacing/angle controls, `Escape` / cancel cleanup, and 1-step undo.
 //! 5. Inline `+ Config` (`inspector:config:add`) parameter snapshot creation, invalid-name refusal,
 //!    per-SKU remove (`inspector:config:remove:{name}`), 1-step undo, and `< 20 px` `param:roll` gap.
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use crate::workbench::*;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use cadio_app::Shell;
 use cadio_app::agent::{Host, Request, policy::path_properties, policy::scoped_commands};
-use cadio_app::handles;
-use cadio_app::session::{
-    CommandError, HandleInfo, ParamCheck, Registry, Session, UiSnapshot, builtin,
-};
-use gpui_kit::TestAppContext;
-use gpui_kit::test::TestWindowExt as _;
-use serde_json::{Value, json};
+
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use cadio_app::session::HandleInfo;
+use cadio_app::session::{CommandError, ParamCheck, Registry, Session, UiSnapshot, builtin};
+
+use serde_json::json;
 
 struct TempDirGuard(PathBuf);
 
@@ -57,59 +57,16 @@ fn strict_registry() -> Registry {
     Registry::new(builtin()).with_mode(ParamCheck::Strict)
 }
 
-fn open_shell_window(
-    cx: &mut TestAppContext,
-    width: f32,
-    height: f32,
-    scale: f32,
-    dark: bool,
-) -> (gpui_kit::WindowHandle<Shell>, gpui_kit::VisualTestContext) {
-    let handle = cx.open_window(
-        gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
-        |window, cx| {
-            gpui_kit::init(cx);
-            cadio_app::init(cx);
-            let mut shell = Shell::with_dark(dark, window, cx);
-            shell.set_frame_pump(false);
-            shell.report_scale(scale);
-            shell
-        },
-    );
-    let mut visual = gpui_kit::VisualTestContext::from_window(handle.into(), cx);
-    visual.update(|window, cx| window.render_frame(cx));
-    (handle, visual)
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn open_shell_window(width: f32, height: f32, scale: f32, dark: bool) -> (State, Mounted) {
+    let mut ui = Mounted::scaled(Workbench::new(), width, height, scale);
+    if !dark {
+        ui.call("ui.toggle_theme", serde_json::json!({})).unwrap();
+    }
+    (ui.state.clone(), ui)
 }
 
-fn call_shell(
-    visual: &mut gpui_kit::VisualTestContext,
-    handle: &gpui_kit::WindowHandle<Shell>,
-    id: &str,
-    params: Value,
-) -> Result<Value, Value> {
-    let out = handle
-        .update(visual, |shell, _, cx| {
-            shell
-                .call(id, params, cx)
-                .map(|outcome| outcome.result)
-                .map_err(|error| error.to_json())
-        })
-        .expect("shell update");
-    visual.update(|window, cx| window.render_frame(cx));
-    out
-}
-
-fn press_shell(
-    visual: &mut gpui_kit::VisualTestContext,
-    handle: &gpui_kit::WindowHandle<Shell>,
-    name: &str,
-) -> Result<Value, Value> {
-    call_shell(visual, handle, "system.press", json!({ "name": name }))
-}
-
-fn snapshot(visual: &mut gpui_kit::VisualTestContext) -> Vec<HandleInfo> {
-    visual.update(|_, cx| handles::snapshot(cx))
-}
-
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn find_handle(all: &[HandleInfo], name: &str) -> HandleInfo {
     all.iter()
         .find(|h| h.name == name)
@@ -117,10 +74,12 @@ fn find_handle(all: &[HandleInfo], name: &str) -> HandleInfo {
         .unwrap_or_else(|| panic!("missing handle `{name}`"))
 }
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn has_handle(all: &[HandleInfo], name: &str) -> bool {
     all.iter().any(|h| h.name == name)
 }
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn boxes_overlap(a: &HandleInfo, b: &HandleInfo) -> bool {
     const EPS: f32 = 0.5;
     let a_right = a.x + a.width;
@@ -428,8 +387,9 @@ fn wave22_title_block_drawing_sheet_pdf_export_and_unclosed_refusal() {
     assert!(!bad_pdf.exists(), "refused PDF export must leave no file");
 }
 
-#[gpui_kit::test]
-fn wave22_ribbon_pdf_mirror_pattern_fit_1280x720_and_3840x2160(cx: &mut TestAppContext) {
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn wave22_ribbon_pdf_mirror_pattern_fit_1280x720_and_3840x2160() {
     let tmp = TempDirGuard::new("ribbon");
     let cases = [
         (1280.0_f32, 720.0_f32, 1.0_f32, "1280x720-1x"),
@@ -438,13 +398,13 @@ fn wave22_ribbon_pdf_mirror_pattern_fit_1280x720_and_3840x2160(cx: &mut TestAppC
     ];
 
     for (width, height, scale, label) in cases {
-        let (handle, mut visual) = open_shell_window(cx, width, height, scale, true);
-        let all = snapshot(&mut visual);
+        let (_handle, mut visual) = open_shell_window(width, height, scale, true);
+        let all = visual.handles();
 
         let viewport = find_handle(&all, "viewport");
         assert!(
             (viewport.y - 136.0).abs() <= 0.5,
-            "[{label}] expected 126 px top chrome -> viewport.y == 136.0, got {}",
+            "[{label}] expected 136 px top chrome -> viewport.y == 136.0, got {}",
             viewport.y
         );
         let history = find_handle(&all, "history");
@@ -492,8 +452,8 @@ fn wave22_ribbon_pdf_mirror_pattern_fit_1280x720_and_3840x2160(cx: &mut TestAppC
             }
         }
 
-        press_shell(&mut visual, &handle, "appbar:export").expect("open Export popover");
-        let export_all = snapshot(&mut visual);
+        visual.press("appbar:export").expect("open Export popover");
+        let export_all = visual.handles();
         let export_menu = find_handle(&export_all, "ribbon:menu:export");
         let svg_tile = find_handle(&export_all, "toolbar:doc.export_svg");
         let pdf_tile = find_handle(&export_all, "toolbar:doc.export_pdf");
@@ -506,26 +466,27 @@ fn wave22_ribbon_pdf_mirror_pattern_fit_1280x720_and_3840x2160(cx: &mut TestAppC
                 && pdf_tile.x + pdf_tile.width <= export_menu.x + export_menu.width + 1.0,
             "[{label}] PDF row outside Export popover: {pdf_tile:?} vs {export_menu:?}"
         );
-        call_shell(&mut visual, &handle, "ui.escape", json!({})).expect("close Export popover");
+        visual
+            .call("ui.escape", json!({}))
+            .expect("close Export popover");
 
         if label == "1280x720-1x" {
-            call_shell(
-                &mut visual,
-                &handle,
-                "doc.create_body",
-                json!({ "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }),
-            )
-            .expect("create body");
+            visual
+                .call(
+                    "doc.create_body",
+                    json!({ "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }),
+                )
+                .expect("create body");
             let doc_path = tmp.path("ribbon_pdf.cadio");
-            call_shell(
-                &mut visual,
-                &handle,
-                "doc.save",
-                json!({ "path": doc_path.display().to_string() }),
-            )
-            .expect("save doc");
-            press_shell(&mut visual, &handle, "appbar:export").expect("open Export popover");
-            press_shell(&mut visual, &handle, "toolbar:doc.export_pdf")
+            visual
+                .call(
+                    "doc.save",
+                    json!({ "path": doc_path.display().to_string() }),
+                )
+                .expect("save doc");
+            visual.press("appbar:export").expect("open Export popover");
+            visual
+                .press("toolbar:doc.export_pdf")
                 .expect("press PDF Export popover item");
             let expected_pdf = doc_path.with_extension("pdf");
             assert!(expected_pdf.exists(), "PDF tile must export .pdf file");
@@ -535,185 +496,172 @@ fn wave22_ribbon_pdf_mirror_pattern_fit_1280x720_and_3840x2160(cx: &mut TestAppC
     }
 }
 
-#[gpui_kit::test]
-fn wave22_interactive_mirror_and_pattern_task_cards(cx: &mut TestAppContext) {
-    let (handle, mut visual) = open_shell_window(cx, 1280.0, 720.0, 1.0, true);
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn wave22_interactive_mirror_and_pattern_task_cards() {
+    let (handle, mut visual) = open_shell_window(1280.0, 720.0, 1.0, true);
 
-    call_shell(
-        &mut visual,
-        &handle,
-        "doc.create_profile",
-        json!({
-            "points": [[4.0, 0.0], [14.0, 0.0], [14.0, 6.0], [4.0, 6.0]],
-            "below": 2.0,
-            "above": 4.0
-        }),
-    )
-    .expect("create profile f1");
-    call_shell(
-        &mut visual,
-        &handle,
-        "select.entity",
-        json!({ "entity": "f1" }),
-    )
-    .expect("select f1");
+    visual
+        .call(
+            "doc.create_profile",
+            json!({
+                "points": [[4.0, 0.0], [14.0, 0.0], [14.0, 6.0], [4.0, 6.0]],
+                "below": 2.0,
+                "above": 4.0
+            }),
+        )
+        .expect("create profile f1");
+    visual
+        .call("select.entity", json!({ "entity": "f1" }))
+        .expect("select f1");
 
     // 1. Open task:mirror via Ribbon tile, change plane/offset, cancel via ui.escape.
-    press_shell(&mut visual, &handle, "toolbar:ui.begin_mirror").expect("open mirror card");
-    let snap = snapshot(&mut visual);
+    visual
+        .press("toolbar:ui.begin_mirror")
+        .expect("open mirror card");
+    let snap = visual.handles();
     assert!(has_handle(&snap, "task:mirror"));
-    assert!(has_handle(&snap, "task:mirror:plane:xy"));
-    assert!(has_handle(&snap, "task:mirror:plane:xz"));
-    assert!(has_handle(&snap, "task:mirror:plane:yz"));
+    assert!(has_handle(&snap, "task:mirror:plane"));
     assert!(has_handle(&snap, "task:mirror:confirm"));
     assert!(has_handle(&snap, "task:mirror:cancel"));
 
-    press_shell(&mut visual, &handle, "task:mirror:plane:xz").expect("pick XZ plane");
-    press_shell(&mut visual, &handle, "task:mirror:offset_inc").expect("bump offset");
-    call_shell(&mut visual, &handle, "ui.escape", json!({})).expect("escape mirror card");
-    assert!(!has_handle(&snapshot(&mut visual), "task:mirror"));
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert_eq!(shell.session().features().len(), 1);
-        })
-        .unwrap();
+    visual.submit("task:mirror:plane:input", "xz");
+    visual.submit("task:mirror:offset:input", "1");
+    visual
+        .call("ui.escape", json!({}))
+        .expect("escape mirror card");
+    assert!(!has_handle(&visual.handles(), "task:mirror"));
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert_eq!(shell.session().features().len(), 1);
+    };
 
     // Re-open task:mirror, select YZ plane, confirm -> commits doc.mirror in 1 undoable step.
-    press_shell(&mut visual, &handle, "toolbar:ui.begin_mirror").expect("reopen mirror card");
-    press_shell(&mut visual, &handle, "task:mirror:plane:yz").expect("pick YZ plane");
-    press_shell(&mut visual, &handle, "task:mirror:confirm").expect("confirm mirror");
-    assert!(!has_handle(&snapshot(&mut visual), "task:mirror"));
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert_eq!(shell.session().features().len(), 2);
-        })
-        .unwrap();
-    call_shell(&mut visual, &handle, "doc.undo", json!({})).expect("undo mirror");
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert_eq!(shell.session().features().len(), 1);
-        })
-        .unwrap();
+    visual
+        .press("toolbar:ui.begin_mirror")
+        .expect("reopen mirror card");
+    visual.submit("task:mirror:plane:input", "yz");
+    visual.press("task:mirror:confirm").expect("confirm mirror");
+    assert!(!has_handle(&visual.handles(), "task:mirror"));
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert_eq!(shell.session().features().len(), 2);
+    };
+    visual.call("doc.undo", json!({})).expect("undo mirror");
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert_eq!(shell.session().features().len(), 1);
+    };
 
     // 2. Open task:pattern via Ribbon tile -> Linear pattern confirm + 1-step undo.
-    press_shell(&mut visual, &handle, "toolbar:ui.begin_pattern").expect("open pattern card");
-    let psnap = snapshot(&mut visual);
+    visual
+        .press("toolbar:ui.begin_pattern")
+        .expect("open pattern card");
+    let psnap = visual.handles();
     assert!(has_handle(&psnap, "task:pattern"));
     assert!(has_handle(&psnap, "task:pattern:mode"));
-    assert!(has_handle(&psnap, "task:pattern:axis:x"));
-    assert!(has_handle(&psnap, "task:pattern:count_inc"));
-    assert!(has_handle(&psnap, "task:pattern:spacing_inc"));
+    assert!(has_handle(&psnap, "task:pattern:axis"));
+    assert!(has_handle(&psnap, "task:pattern:count"));
+    assert!(has_handle(&psnap, "task:pattern:spacing"));
     assert!(has_handle(&psnap, "task:pattern:confirm"));
     assert!(has_handle(&psnap, "task:pattern:cancel"));
 
-    press_shell(&mut visual, &handle, "task:pattern:axis:y").expect("axis Y");
-    press_shell(&mut visual, &handle, "task:pattern:count_inc").expect("count 4");
-    press_shell(&mut visual, &handle, "task:pattern:confirm").expect("confirm linear pattern");
-    assert!(!has_handle(&snapshot(&mut visual), "task:pattern"));
-    handle
-        .update(&mut visual, |shell, _, _| {
-            // 1 base body + 4 pattern occurrences.
-            assert_eq!(shell.session().features().len(), 5);
-        })
-        .unwrap();
-    call_shell(&mut visual, &handle, "doc.undo", json!({})).expect("undo linear pattern");
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert_eq!(shell.session().features().len(), 1);
-        })
-        .unwrap();
+    visual.submit("task:pattern:axis:input", "y");
+    visual.submit("task:pattern:count:input", "4");
+    visual
+        .press("task:pattern:confirm")
+        .expect("confirm linear pattern");
+    assert!(!has_handle(&visual.handles(), "task:pattern"));
+    {
+        let shell = &mut *handle.borrow_mut();
+        // 1 base body + 4 pattern occurrences.
+        assert_eq!(shell.session().features().len(), 5);
+    };
+    visual
+        .call("doc.undo", json!({}))
+        .expect("undo linear pattern");
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert_eq!(shell.session().features().len(), 1);
+    };
 
     // 3. Circular pattern via mode toggle -> cancel on Escape, then confirm.
-    press_shell(&mut visual, &handle, "toolbar:ui.begin_pattern").expect("open pattern card");
-    press_shell(&mut visual, &handle, "task:pattern:mode").expect("toggle to Circular");
-    let csnap = snapshot(&mut visual);
-    assert!(has_handle(&csnap, "task:pattern:angle"));
-    assert!(has_handle(&csnap, "task:pattern:angle_dec"));
-    call_shell(&mut visual, &handle, "ui.escape", json!({})).expect("escape circular card");
-    assert!(!has_handle(&snapshot(&mut visual), "task:pattern"));
+    visual
+        .press("toolbar:ui.begin_pattern")
+        .expect("open pattern card");
+    visual.submit("task:pattern:mode:input", "circular");
+    let csnap = visual.handles();
+    assert!(has_handle(&csnap, "task:pattern:angle_degrees"));
+    visual
+        .call("ui.escape", json!({}))
+        .expect("escape circular card");
+    assert!(!has_handle(&visual.handles(), "task:pattern"));
 
-    press_shell(&mut visual, &handle, "toolbar:ui.begin_pattern").expect("reopen pattern card");
-    press_shell(&mut visual, &handle, "task:pattern:mode").expect("toggle to Circular");
-    press_shell(&mut visual, &handle, "task:pattern:confirm").expect("confirm circular pattern");
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert_eq!(shell.session().features().len(), 4);
-        })
-        .unwrap();
+    visual
+        .press("toolbar:ui.begin_pattern")
+        .expect("reopen pattern card");
+    visual.submit("task:pattern:mode:input", "circular");
+    visual
+        .press("task:pattern:confirm")
+        .expect("confirm circular pattern");
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert_eq!(shell.session().features().len(), 4);
+    };
 }
 
-#[gpui_kit::test]
-fn wave22_inline_config_creation_removal_undo_and_param_gap(cx: &mut TestAppContext) {
-    let (handle, mut visual) = open_shell_window(cx, 1280.0, 720.0, 1.0, true);
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn wave22_inline_config_creation_removal_undo_and_param_gap() {
+    let (_handle, mut visual) = open_shell_window(1280.0, 720.0, 1.0, true);
 
-    call_shell(
-        &mut visual,
-        &handle,
-        "doc.create_body",
-        json!({ "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }),
-    )
-    .expect("create_body");
-    call_shell(
-        &mut visual,
-        &handle,
-        "doc.set_parameter",
-        json!({ "name": "w", "expr": "20" }),
-    )
-    .expect("set w=20");
-    call_shell(
-        &mut visual,
-        &handle,
-        "doc.bind_parameter",
-        json!({ "target": "f1.width", "expr": "w" }),
-    )
-    .expect("bind f1.width=w");
-    call_shell(
-        &mut visual,
-        &handle,
-        "select.entity",
-        json!({ "entity": "f1" }),
-    )
-    .expect("select f1");
+    visual
+        .call(
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }),
+        )
+        .expect("create_body");
+    visual
+        .call("doc.set_parameter", json!({ "name": "w", "expr": "20" }))
+        .expect("set w=20");
+    visual
+        .call(
+            "doc.bind_parameter",
+            json!({ "target": "f1.width", "expr": "w" }),
+        )
+        .expect("bind f1.width=w");
+    visual
+        .call("select.entity", json!({ "entity": "f1" }))
+        .expect("select f1");
 
     // Even with zero configurations, inline `+ Config` (`inspector:config:add`) is mounted
     // while `inspector:configurations` remains absent until a configuration exists.
-    let init_snap = snapshot(&mut visual);
+    let init_snap = visual.handles();
     assert!(!has_handle(&init_snap, "inspector:configurations"));
     assert!(has_handle(&init_snap, "inspector:config:add"));
 
     // Open inline `+ Config` input, refuse invalid name, then create `sku_20` snapshotting w=20.
-    press_shell(&mut visual, &handle, "inspector:config:add").expect("open inline config input");
-    assert!(has_handle(&snapshot(&mut visual), "inspector:config:input"));
+    visual
+        .press("inspector:config:add")
+        .expect("open inline config input");
+    assert!(has_handle(&visual.handles(), "task:ui.config_draft:name"));
 
-    call_shell(
-        &mut visual,
-        &handle,
-        "ui.config_draft",
-        json!({ "name": "bad name!" }),
-    )
-    .expect("type invalid name");
-    call_shell(
-        &mut visual,
-        &handle,
-        "ui.config_draft",
-        json!({ "commit": true }),
-    )
-    .expect_err("invalid config name must refuse");
-    assert!(!has_handle(
-        &snapshot(&mut visual),
-        "inspector:configurations"
-    ));
+    visual
+        .call("ui.config_draft", json!({ "name": "bad name!" }))
+        .expect("type invalid name");
+    visual
+        .call("ui.config_draft", json!({ "commit": true }))
+        .expect_err("invalid config name must refuse");
+    assert!(!has_handle(&visual.handles(), "inspector:configurations"));
 
-    call_shell(
-        &mut visual,
-        &handle,
-        "ui.config_draft",
-        json!({ "name": "sku_20" }),
-    )
-    .expect("type sku_20");
-    press_shell(&mut visual, &handle, "inspector:config:confirm").expect("confirm sku_20");
+    visual
+        .call("ui.config_draft", json!({ "name": "sku_20" }))
+        .expect("type sku_20");
+    visual
+        .press("task:ui.config_draft:confirm")
+        .expect("confirm sku_20");
 
-    let snap_after_add = snapshot(&mut visual);
+    let snap_after_add = visual.handles();
     assert!(has_handle(&snap_after_add, "inspector:configurations"));
     assert!(has_handle(&snap_after_add, "inspector:config:sku_20"));
     assert!(has_handle(
@@ -722,24 +670,20 @@ fn wave22_inline_config_creation_removal_undo_and_param_gap(cx: &mut TestAppCont
     ));
 
     // Update w=35, snapshot `sku_35` inline, then verify `< 20 px` gap between `param:roll` and `report:selected`.
-    call_shell(
-        &mut visual,
-        &handle,
-        "doc.set_parameter",
-        json!({ "name": "w", "expr": "35" }),
-    )
-    .expect("set w=35");
-    press_shell(&mut visual, &handle, "inspector:config:add").expect("open add for sku_35");
-    call_shell(
-        &mut visual,
-        &handle,
-        "ui.config_draft",
-        json!({ "name": "sku_35" }),
-    )
-    .expect("type sku_35");
-    press_shell(&mut visual, &handle, "inspector:config:confirm").expect("confirm sku_35");
+    visual
+        .call("doc.set_parameter", json!({ "name": "w", "expr": "35" }))
+        .expect("set w=35");
+    visual
+        .press("inspector:config:add")
+        .expect("open add for sku_35");
+    visual
+        .call("ui.config_draft", json!({ "name": "sku_35" }))
+        .expect("type sku_35");
+    visual
+        .press("task:ui.config_draft:confirm")
+        .expect("confirm sku_35");
 
-    let snap_two = snapshot(&mut visual);
+    let snap_two = visual.handles();
     let last_param = find_handle(&snap_two, "param:roll");
     let selected_hdr = find_handle(&snap_two, "report:selected");
     let gap = selected_hdr.y - (last_param.y + last_param.height);
@@ -749,27 +693,32 @@ fn wave22_inline_config_creation_removal_undo_and_param_gap(cx: &mut TestAppCont
     );
 
     // Activate `sku_20` -> volume 2000; activate `sku_35` -> volume 3500; remove `sku_35` via `×`.
-    press_shell(&mut visual, &handle, "inspector:config:sku_20").expect("activate sku_20");
-    let vol_20 = call_shell(&mut visual, &handle, "observe.report", json!({})).unwrap()["volume"]
+    visual
+        .press("inspector:config:sku_20")
+        .expect("activate sku_20");
+    let vol_20 = visual.call("observe.report", json!({})).unwrap()["volume"]
         .as_f64()
         .unwrap();
     assert!((vol_20 - 2000.0).abs() < 1e-4);
 
-    press_shell(&mut visual, &handle, "inspector:config:sku_35").expect("activate sku_35");
-    let vol_35 = call_shell(&mut visual, &handle, "observe.report", json!({})).unwrap()["volume"]
+    visual
+        .press("inspector:config:sku_35")
+        .expect("activate sku_35");
+    let vol_35 = visual.call("observe.report", json!({})).unwrap()["volume"]
         .as_f64()
         .unwrap();
     assert!((vol_35 - 3500.0).abs() < 1e-4);
 
-    press_shell(&mut visual, &handle, "inspector:config:remove:sku_35").expect("remove sku_35");
-    let snap_removed = snapshot(&mut visual);
+    visual
+        .press("inspector:config:remove:sku_35")
+        .expect("remove sku_35");
+    let snap_removed = visual.handles();
     assert!(!has_handle(&snap_removed, "inspector:config:sku_35"));
     assert!(has_handle(&snap_removed, "inspector:config:sku_20"));
 
     // One undo restores `sku_35`.
-    call_shell(&mut visual, &handle, "doc.undo", json!({})).expect("undo remove sku_35");
-    assert!(has_handle(
-        &snapshot(&mut visual),
-        "inspector:config:sku_35"
-    ));
+    visual
+        .call("doc.undo", json!({}))
+        .expect("undo remove sku_35");
+    assert!(has_handle(&visual.handles(), "inspector:config:sku_35"));
 }

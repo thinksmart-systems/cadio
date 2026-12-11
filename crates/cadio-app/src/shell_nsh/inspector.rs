@@ -1,0 +1,392 @@
+//! Ribbon, inspector and contextual controls share the active document and the command registry.
+pub(super) mod advanced;
+mod rebinds;
+use super::controls::{Window, button, pane, ribbon::glyph};
+use crate::icons::{CadioIcon, ribbon_tile_icon};
+use nsh_core::prelude::*;
+use serde_json::json;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Menu {
+    Tree(String),
+    Viewport { x: f32, y: f32 },
+}
+
+pub(super) fn context(w: Window) -> View {
+    let showing = computed(move || {
+        w.changed.get();
+        w.read(|s| s.menu.clone())
+    });
+    view()
+        .child(dynamic(move || {
+            let Some(menu) = showing.get() else {
+                return view();
+            };
+            let (target, x, y, name) = match &menu {
+                Menu::Tree(id) => (Some(id.clone()), 4., 4., "tree:menu"),
+                Menu::Viewport { x, y } => (
+                    w.read(|s| s.session().selected_feature_id().map(str::to_owned)),
+                    *x,
+                    *y,
+                    "viewport:menu",
+                ),
+            };
+            let (vw, vh) = w.read(|s| {
+                let v = s.session().view().viewport();
+                (v.width, v.height)
+            });
+            let t = w.colors();
+            let mut items = view()
+                .flex()
+                .flex_col()
+                .w(px(145.))
+                .bg(color!(t, card))
+                .p(px(5.));
+            if let Some(id) = target {
+                if w.read(|s| s.session().sketch_edit_data(&id).is_ok()) {
+                    items = items.child(button(
+                        w,
+                        "menu:edit_sketch",
+                        "Edit sketch",
+                        "sketch.edit",
+                        json!({"id":id}),
+                    ));
+                }
+                items = items
+                    .child(button(
+                        w,
+                        "menu:select",
+                        "Select",
+                        "select.entity",
+                        json!({"entity":id}),
+                    ))
+                    .child(button(
+                        w,
+                        "menu:fit_feature",
+                        "Fit feature",
+                        "view.zoom_feature",
+                        json!({"id":id}),
+                    ))
+                    .child(button(
+                        w,
+                        "menu:isolate",
+                        "Isolate",
+                        "ui.isolate",
+                        json!({"id":id}),
+                    ));
+            }
+            items = items
+                .child(button(
+                    w,
+                    "menu:show_all",
+                    "Show all",
+                    "ui.unisolate",
+                    json!({}),
+                ))
+                .child(button(w, "menu:fit", "Fit all", "view.fit", json!({})));
+            pane(w, name, items)
+                .absolute()
+                .left(px(x.clamp(0., (vw - 150.).max(0.))))
+                .top(px(y.clamp(0., (vh - 150.).max(0.))))
+        }))
+        .absolute()
+        .left(px(0.))
+        .top(px(0.))
+}
+
+pub(super) fn header(w: Window) -> View {
+    let t = w.colors();
+    let title = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            if s.provenance_collapsed {
+                return String::new();
+            }
+            if let Some(f) = s
+                .session()
+                .selected_feature_id()
+                .and_then(|id| s.session().document_feature(id))
+            {
+                f.recipe.as_ref().map_or_else(
+                    || "Fixture geometry".to_owned(),
+                    |r| format!("{}  ·  {}", f.id, r.command),
+                )
+            } else {
+                format!(
+                    "Document source  ·  {}",
+                    s.session().path().unwrap_or("unsaved document")
+                )
+            }
+        })
+    });
+    view()
+        .flex()
+        .flex_col()
+        .child(button(
+            w,
+            "properties:provenance",
+            "Provenance",
+            "ui.provenance_toggle",
+            json!({}),
+        ))
+        .child(
+            text(move || title.get())
+                .text_color(color!(t, dim))
+                .text_size(px(t.text_caption)),
+        )
+        .child(rebinds::panel(w))
+}
+
+pub(super) fn refusal_card(w: Window) -> impl IntoElement {
+    let card = computed(move || {
+        w.changed.get();
+        w.read(|s| s.refusal_card().cloned())
+    });
+    dynamic(move || {
+        let Some(card) = card.get() else {
+            return view();
+        };
+        let t = w.colors();
+        let mut row = view()
+            .flex()
+            .flex_row()
+            .items_center()
+            .bg(color!(t, card))
+            .child(
+                text(format!("{}  ·  {}", card.command, card.reason))
+                    .text_color(color!(t, warning)),
+            );
+        if w.read(|s| card.locate_target(s.session()).is_some()) {
+            row = row.child(button(
+                w,
+                "outcome:refusal:locate",
+                "Locate",
+                "ui.refusal_recover",
+                json!({"action":"locate"}),
+            ));
+        }
+        if card.can_reduce_50() {
+            row = row.child(button(
+                w,
+                "outcome:refusal:reduce_50",
+                "Halve dimension",
+                "ui.refusal_recover",
+                json!({"action":"reduce_50"}),
+            ));
+        }
+        row = row
+            .child(button(
+                w,
+                "outcome:refusal:open_task",
+                "Edit parameters",
+                "ui.task",
+                json!({"command":card.command,"params":card.params}),
+            ))
+            .child(button(
+                w,
+                "outcome:refusal:dismiss",
+                "Dismiss",
+                "ui.dismiss_refusal",
+                json!({}),
+            ));
+        pane(w, "outcome:refusal_card", row)
+    })
+}
+
+pub(super) fn history(w: Window) -> impl IntoElement {
+    let state = computed(move || {
+        w.command_context.get();
+        w.read(|s| {
+            let doc = s.session();
+            (
+                doc.rollback(),
+                doc.features()
+                    .iter()
+                    .map(|f| {
+                        let icon = f.recipe.as_ref().map_or(CadioIcon::ExtrudeBody, |r| {
+                            ribbon_tile_icon(&r.command, &r.params)
+                        });
+                        let entity = cadio_viewer::EntityId::new(&f.id);
+                        let picked = doc
+                            .view()
+                            .selection()
+                            .picks()
+                            .iter()
+                            .any(|pick| pick.entity == entity);
+                        (f.id.clone(), f.name.clone(), icon, picked)
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+    });
+    let dark = computed(move || {
+        w.changed.get();
+        w.read(|s| s.dark)
+    });
+    dynamic(move || {
+        let t = crate::theme::tokens(dark.get());
+        let (at, features) = state.get();
+        let item = |id: &str, label: &str, command: &str, params| {
+            button(w, format!("history:{id}"), label, command, params)
+        };
+        let rollback_marker = || {
+            view()
+                .flex()
+                .flex_col()
+                .items_center()
+                .h(px(t.history_chip_height))
+                .w(px(6.))
+                .flex_shrink_0()
+                .child(
+                    view()
+                        .w(px(6.))
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(color!(t, accent)),
+                )
+                .child(
+                    view()
+                        .w(px(2.))
+                        .flex_1()
+                        .rounded_full()
+                        .bg(color!(t, accent)),
+                )
+        };
+        let mut chips = view().flex().flex_row().items_center().gap(px(4.));
+        if features.is_empty() {
+            chips = chips.child(
+                text("No features yet — Add body builds the first one")
+                    .text_size(px(t.text_body))
+                    .text_color(color!(t, muted)),
+            );
+        }
+        if at == 0 {
+            chips = chips.child(rollback_marker());
+        }
+        for (i, (id, name, icon, picked)) in features.iter().enumerate() {
+            let rolled_back = i >= at;
+            let (background, ink, border) = if rolled_back {
+                (color!(t, card), color!(t, muted), color!(t, rule))
+            } else if *picked {
+                (
+                    color!(t, accent_soft),
+                    color!(t, accent_ink),
+                    color!(t, accent),
+                )
+            } else {
+                (color!(t, card), color!(t, chip_ink), color!(t, rule))
+            };
+            let body = view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .flex_shrink_0()
+                .gap(px(4.))
+                .h(px(t.history_chip_height))
+                .min_w(px(t.history_chip_min))
+                .max_w(px(t.history_chip_max))
+                .px(px(8.))
+                .rounded(px(t.radius_control))
+                .border(px(1.))
+                .border_color(border)
+                .bg(background)
+                .hover(move |v| v.bg(color!(t, pressed)))
+                .child(glyph(&t, *icon, *picked, 13.))
+                .child(
+                    text(name.clone())
+                        .min_w_0()
+                        .truncate()
+                        .text_color(ink)
+                        .text_size(px(t.text_caption)),
+                )
+                .child(
+                    text(id.clone())
+                        .flex_shrink_0()
+                        .text_size(px(t.text_micro))
+                        .text_color(if *picked {
+                            color!(t, accent_ink)
+                        } else {
+                            color!(t, muted)
+                        }),
+                );
+            chips = chips.child(super::parameters::feature_button(
+                w,
+                id,
+                Some(i + 1),
+                name.clone(),
+                body,
+            ));
+            if i + 1 == at {
+                chips = chips.child(rollback_marker());
+            }
+        }
+        let transport = view()
+            .flex()
+            .flex_row()
+            .items_center()
+            .p(px(1.))
+            .rounded(px(t.radius_control))
+            .border(px(1.))
+            .border_color(color!(t, rule))
+            .bg(color!(t, card))
+            .child(item(
+                "start",
+                "Go to start",
+                "doc.rollback",
+                json!({"index":0}),
+            ))
+            .child(item("back", "Undo", "edit.undo", json!({})))
+            .child(view().w(px(1.)).h(px(12.)).mx(px(1.)).bg(color!(t, rule)))
+            .child(item("forward", "Redo", "doc.redo", json!({})))
+            .child(item(
+                "finish",
+                "Go to end",
+                "doc.rollback",
+                json!({"index":features.len()}),
+            ));
+        pane(
+            w,
+            "history",
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .w_full()
+                .flex_shrink_0()
+                .h(px(t.history_height))
+                .px(px(8.))
+                .gap(px(8.))
+                .border_t(px(1.))
+                .border_color(color!(t, rule))
+                .bg(color!(t, status))
+                .child(
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            text("HISTORY")
+                                .text_size(px(t.text_micro))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color!(t, muted)),
+                        )
+                        .child(transport),
+                )
+                .child(scroll().horizontal().flex_1().min_w_0().child(chips))
+                .child(
+                    text(if features.is_empty() {
+                        "0".into()
+                    } else {
+                        format!("{at}/{}", features.len())
+                    })
+                    .text_size(px(t.text_micro))
+                    .text_color(color!(t, chip_ink))
+                    .px(px(5.))
+                    .py(px(1.))
+                    .rounded(px(t.radius_chip))
+                    .bg(color!(t, chip)),
+                ),
+        )
+    })
+}

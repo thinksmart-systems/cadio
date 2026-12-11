@@ -201,6 +201,13 @@ fn collect_referenced_entity_ids(
     referenced
 }
 
+/// The actual destination of a save, shared by the writer and the agent's path checks.
+pub(crate) fn save_destination(session: &Session, requested: Option<&str>) -> String {
+    requested
+        .or_else(|| session.path())
+        .map_or_else(|| default_path(session), str::to_owned)
+}
+
 /// Where a document that has never been saved is written.
 ///
 /// Under the user's data directory rather than beside the working directory: a

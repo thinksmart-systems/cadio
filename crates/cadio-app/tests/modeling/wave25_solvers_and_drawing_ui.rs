@@ -12,17 +12,17 @@
 //!    zoom/pan/section toggle, one-click PDF/SVG/DXF export, and `1280×720` / `1440×900` / `3840×2160`
 //!    dark & light theme chrome invariants.
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use crate::workbench::*;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use cadio_app::Shell;
 use cadio_app::agent::{Host, Request, policy::path_properties, policy::scoped_commands};
-use cadio_app::handles;
-use cadio_app::session::{
-    CommandError, HandleInfo, ParamCheck, Registry, Session, UiSnapshot, builtin,
-};
-use gpui_kit::TestAppContext;
-use gpui_kit::test::TestWindowExt as _;
+
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use cadio_app::session::HandleInfo;
+use cadio_app::session::{CommandError, ParamCheck, Registry, Session, UiSnapshot, builtin};
+
 use serde_json::{Value, json};
 
 struct TempDirGuard(PathBuf);
@@ -68,59 +68,16 @@ fn call_session(
         .map(|o| o.result)
 }
 
-fn open_shell_window(
-    cx: &mut TestAppContext,
-    width: f32,
-    height: f32,
-    scale: f32,
-    dark: bool,
-) -> (gpui_kit::WindowHandle<Shell>, gpui_kit::VisualTestContext) {
-    let handle = cx.open_window(
-        gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
-        |window, cx| {
-            gpui_kit::init(cx);
-            cadio_app::init(cx);
-            let mut shell = Shell::with_dark(dark, window, cx);
-            shell.set_frame_pump(false);
-            shell.report_scale(scale);
-            shell
-        },
-    );
-    let mut visual = gpui_kit::VisualTestContext::from_window(handle.into(), cx);
-    visual.update(|window, cx| window.render_frame(cx));
-    (handle, visual)
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn open_shell_window(width: f32, height: f32, scale: f32, dark: bool) -> (State, Mounted) {
+    let mut ui = Mounted::scaled(Workbench::new(), width, height, scale);
+    if !dark {
+        ui.call("ui.toggle_theme", serde_json::json!({})).unwrap();
+    }
+    (ui.state.clone(), ui)
 }
 
-fn call_shell(
-    visual: &mut gpui_kit::VisualTestContext,
-    handle: &gpui_kit::WindowHandle<Shell>,
-    id: &str,
-    params: Value,
-) -> Result<Value, Value> {
-    let out = handle
-        .update(visual, |shell, _, cx| {
-            shell
-                .call(id, params, cx)
-                .map(|outcome| outcome.result)
-                .map_err(|error| error.to_json())
-        })
-        .expect("shell update");
-    visual.update(|window, cx| window.render_frame(cx));
-    out
-}
-
-fn press_shell(
-    visual: &mut gpui_kit::VisualTestContext,
-    handle: &gpui_kit::WindowHandle<Shell>,
-    name: &str,
-) -> Result<Value, Value> {
-    call_shell(visual, handle, "system.press", json!({ "name": name }))
-}
-
-fn snapshot(visual: &mut gpui_kit::VisualTestContext) -> Vec<HandleInfo> {
-    visual.update(|_, cx| handles::snapshot(cx))
-}
-
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn find_handle(all: &[HandleInfo], name: &str) -> HandleInfo {
     all.iter()
         .find(|h| h.name == name)
@@ -128,10 +85,12 @@ fn find_handle(all: &[HandleInfo], name: &str) -> HandleInfo {
         .clone()
 }
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn has_handle(all: &[HandleInfo], name: &str) -> bool {
     all.iter().any(|h| h.name == name)
 }
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn boxes_overlap(a: &HandleInfo, b: &HandleInfo) -> bool {
     a.x < b.x + b.width - 0.5
         && a.x + a.width > b.x + 0.5
@@ -139,24 +98,9 @@ fn boxes_overlap(a: &HandleInfo, b: &HandleInfo) -> bool {
         && a.y + a.height > b.y + 0.5
 }
 
-fn click_handle(visual: &mut gpui_kit::VisualTestContext, name: &str) {
-    let all = snapshot(visual);
-    let h = find_handle(&all, name);
-    let pt = gpui_kit::point(
-        gpui_kit::px(h.x + h.width * 0.5),
-        gpui_kit::px(h.y + h.height * 0.5),
-    );
-    visual.simulate_mouse_down(
-        pt,
-        gpui_kit::MouseButton::Left,
-        gpui_kit::Modifiers::default(),
-    );
-    visual.simulate_mouse_up(
-        pt,
-        gpui_kit::MouseButton::Left,
-        gpui_kit::Modifiers::default(),
-    );
-    visual.update(|window, cx| window.render_frame(cx));
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn click_handle(ui: &mut Mounted, name: &str) {
+    ui.click(name)
 }
 
 fn mate_ref(entity: &str, origin: [f64; 3], normal: [f64; 3]) -> Value {
@@ -706,129 +650,116 @@ fn wave25_sketch_system2_solve_mixed_geometry() {
     assert!(out["iterations"].is_u64());
 }
 
-#[gpui_kit::test]
-fn wave25_shell_sketch_splines_patterns_and_project_edge(cx: &mut TestAppContext) {
-    let (handle, mut visual) = open_shell_window(cx, 1280.0, 720.0, 1.0, true);
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn wave25_shell_sketch_splines_patterns_and_project_edge() {
+    let (_handle, mut visual) = open_shell_window(1280.0, 720.0, 1.0, true);
 
     // 1. Create a reference box body whose edge 0 we will project associatively later.
-    let box_res = call_shell(
-        &mut visual,
-        &handle,
-        "doc.create_body",
-        json!({ "width": 20.0, "height": 12.0, "below": 3.0, "above": 3.0 }),
-    )
-    .expect("create_body");
+    let box_res = visual
+        .call(
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 12.0, "below": 3.0, "above": 3.0 }),
+        )
+        .expect("create_body");
     let box_id = box_res["id"].as_str().unwrap().to_owned();
 
     // 2. Start sketch, draw closed rectangle contour, solve, add spline, pattern linearly & circularly, close.
-    call_shell(
-        &mut visual,
-        &handle,
-        "sketch.begin",
-        json!({ "plane": "xy", "depth": 4.0 }),
-    )
-    .expect("sketch.begin");
+    visual
+        .call("sketch.begin", json!({ "plane": "xy", "depth": 4.0 }))
+        .expect("sketch.begin");
     for pt in ["0, 0", "8, 0", "8, 4", "0, 4"] {
-        call_shell(
-            &mut visual,
-            &handle,
-            "sketch.input",
-            json!({ "value": pt, "commit": true }),
-        )
-        .expect("sketch.input");
+        visual
+            .call("sketch.input", json!({ "value": pt, "commit": true }))
+            .expect("sketch.input");
     }
 
-    call_shell(
-        &mut visual,
-        &handle,
-        "sketch.constrain",
-        json!({ "kind": "horizontal", "segment": 0 }),
-    )
-    .expect("constrain H");
-    call_shell(
-        &mut visual,
-        &handle,
-        "sketch.constrain",
-        json!({ "kind": "distance", "segment": 0, "value": 9.0 }),
-    )
-    .expect("constrain D");
-    let solved = call_shell(&mut visual, &handle, "sketch.solve", json!({})).expect("sketch.solve");
+    visual
+        .call(
+            "sketch.constrain",
+            json!({ "kind": "horizontal", "segment": 0 }),
+        )
+        .expect("constrain H");
+    visual
+        .call(
+            "sketch.constrain",
+            json!({ "kind": "distance", "segment": 0, "value": 9.0 }),
+        )
+        .expect("constrain D");
+    let solved = visual
+        .call("sketch.solve", json!({}))
+        .expect("sketch.solve");
     assert!(solved["residual"].as_f64().unwrap() < 1e-4, "{solved}");
 
     // Reject too few control points for degree 3, then add valid cubic NURBS spline.
     assert!(
-        call_shell(
-            &mut visual,
-            &handle,
-            "sketch.add_spline",
-            json!({ "control_points": [[0.0, 0.0], [1.0, 1.0]], "degree": 3 })
-        )
-        .is_err()
+        visual
+            .call(
+                "sketch.add_spline",
+                json!({ "control_points": [[0.0, 0.0], [1.0, 1.0]], "degree": 3 })
+            )
+            .is_err()
     );
-    let spline_res = call_shell(
-        &mut visual,
-        &handle,
-        "sketch.add_spline",
-        json!({
-            "control_points": [[1.0, 1.0], [3.0, 3.5], [6.0, 0.5], [8.0, 3.0]],
-            "degree": 3,
-            "id": "cam_spline"
-        }),
-    )
-    .expect("sketch.add_spline");
+    let spline_res = visual
+        .call(
+            "sketch.add_spline",
+            json!({
+                "control_points": [[1.0, 1.0], [3.0, 3.5], [6.0, 0.5], [8.0, 3.0]],
+                "degree": 3,
+                "id": "cam_spline"
+            }),
+        )
+        .expect("sketch.add_spline");
     assert_eq!(spline_res["degree"], json!(3));
     assert_eq!(spline_res["control_points"], json!(4));
 
-    let lin = call_shell(
-        &mut visual,
-        &handle,
-        "sketch.pattern_linear",
-        json!({ "direction": [1.0, 0.0], "count": 3, "spacing": 12.0 }),
-    )
-    .expect("sketch.pattern_linear");
+    let lin = visual
+        .call(
+            "sketch.pattern_linear",
+            json!({ "direction": [1.0, 0.0], "count": 3, "spacing": 12.0 }),
+        )
+        .expect("sketch.pattern_linear");
     assert_eq!(lin["copies"], json!(2));
     assert_eq!(lin["total_contours"], json!(2));
     assert_eq!(lin["total_splines"], json!(3));
 
-    let circ = call_shell(
-        &mut visual,
-        &handle,
-        "sketch.pattern_circular",
-        json!({ "center": [0.0, 0.0], "count": 2, "angle_degrees": 180.0 }),
-    )
-    .expect("sketch.pattern_circular");
+    let circ = visual
+        .call(
+            "sketch.pattern_circular",
+            json!({ "center": [0.0, 0.0], "count": 2, "angle_degrees": 180.0 }),
+        )
+        .expect("sketch.pattern_circular");
     assert_eq!(circ["copies"], json!(1));
     assert_eq!(circ["total_contours"], json!(3));
 
-    let obs =
-        call_shell(&mut visual, &handle, "observe.sketch", json!({})).expect("observe.sketch");
+    let obs = visual
+        .call("observe.sketch", json!({}))
+        .expect("observe.sketch");
     assert_eq!(obs["splines"], json!(6));
     assert_eq!(obs["extra_contours"], json!(3));
 
-    call_shell(&mut visual, &handle, "sketch.close", json!({})).expect("sketch.close patterned");
+    visual
+        .call("sketch.close", json!({}))
+        .expect("sketch.close patterned");
 
     // 3. New sketch projecting an edge from `box_id` ONLY (must not extrude walls on `sketch.close`).
-    call_shell(
-        &mut visual,
-        &handle,
-        "sketch.begin",
-        json!({ "plane": "xy", "depth": 5.0 }),
-    )
-    .expect("sketch.begin 2");
-    let proj = call_shell(
-        &mut visual,
-        &handle,
-        "sketch.project_edge",
-        json!({ "entity": box_id, "edge": 0 }),
-    )
-    .expect("sketch.project_edge");
+    visual
+        .call("sketch.begin", json!({ "plane": "xy", "depth": 5.0 }))
+        .expect("sketch.begin 2");
+    let proj = visual
+        .call(
+            "sketch.project_edge",
+            json!({ "entity": box_id, "edge": 0 }),
+        )
+        .expect("sketch.project_edge");
     assert!(proj["projected"].as_u64().unwrap() >= 1);
     assert_eq!(proj["link"]["entity"], json!(box_id));
     assert_eq!(proj["link"]["edge"], json!(0));
-    let obs2 = call_shell(&mut visual, &handle, "observe.sketch", json!({})).expect("obs2");
+    let obs2 = visual.call("observe.sketch", json!({})).expect("obs2");
     assert!(obs2["projected_links"].as_u64().unwrap() >= 1);
 
-    let refuse_close = call_shell(&mut visual, &handle, "sketch.close", json!({}))
+    let refuse_close = visual
+        .call("sketch.close", json!({}))
         .expect_err("projected reference edges must not extrude walls");
     assert!(
         refuse_close["message"]
@@ -841,11 +772,12 @@ fn wave25_shell_sketch_splines_patterns_and_project_edge(cx: &mut TestAppContext
                 .contains("three"),
         "unexpected refusal: {refuse_close}"
     );
-    call_shell(&mut visual, &handle, "sketch.cancel", json!({})).expect("cancel");
+    visual.call("sketch.cancel", json!({})).expect("cancel");
 }
 
-#[gpui_kit::test]
-fn wave25_drawing_view_ribbon_interactions_exports_and_responsive_layouts(cx: &mut TestAppContext) {
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn wave25_drawing_view_ribbon_interactions_exports_and_responsive_layouts() {
     let tmp = TempDirGuard::new("drawing_ui");
 
     for (width, height, dark) in [
@@ -853,18 +785,19 @@ fn wave25_drawing_view_ribbon_interactions_exports_and_responsive_layouts(cx: &m
         (1440.0, 900.0, true),
         (3840.0, 2160.0, false),
     ] {
-        let (handle, mut visual) = open_shell_window(cx, width, height, 1.0, dark);
-        call_shell(
-            &mut visual,
-            &handle,
-            "doc.create_body",
-            json!({ "width": 40.0, "height": 25.0, "below": 6.0, "above": 6.0 }),
-        )
-        .expect("create_body");
+        let (_handle, mut visual) = open_shell_window(width, height, 1.0, dark);
+        visual
+            .call(
+                "doc.create_body",
+                json!({ "width": 40.0, "height": 25.0, "below": 6.0, "above": 6.0 }),
+            )
+            .expect("create_body");
 
         // Switch to View ribbon tab and verify `toolbar:ui.drawing_view` is mounted cleanly.
-        call_shell(&mut visual, &handle, "ui.tab", json!({ "tab": "View" })).expect("View tab");
-        let h_ribbon = snapshot(&mut visual);
+        visual
+            .call("ui.tab", json!({ "tab": "View" }))
+            .expect("View tab");
+        let h_ribbon = visual.handles();
         assert!(
             has_handle(&h_ribbon, "toolbar:ui.drawing_view"),
             "missing Drawing tile on View tab at {width}x{height}"
@@ -893,17 +826,18 @@ fn wave25_drawing_view_ribbon_interactions_exports_and_responsive_layouts(cx: &m
         }
 
         // Toggle interactive 2D drawing sheet view via `toolbar:ui.drawing_view`.
-        let opened = press_shell(&mut visual, &handle, "toolbar:ui.drawing_view")
+        let opened = visual
+            .press("toolbar:ui.drawing_view")
             .expect("open drawing view");
         assert_eq!(opened["result"]["open"], json!(true));
         assert_eq!(opened["result"]["view_count"], json!(4));
 
-        let h_open = snapshot(&mut visual);
+        let h_open = visual.handles();
         let drawing_view = find_handle(&h_open, "drawing:view");
         let history = find_handle(&h_open, "history");
         let status = find_handle(&h_open, "status:mode");
 
-        // `126 px` header chrome + `66 px` footer chrome + intact Browser / Properties / History / Status.
+        // `136 px` header chrome + `66 px` footer chrome + intact Browser / Properties / History / Status.
         assert!(
             (drawing_view.y - 136.0).abs() <= 12.0,
             "header chrome mismatch at {width}x{height}: {drawing_view:?}"
@@ -941,50 +875,39 @@ fn wave25_drawing_view_ribbon_interactions_exports_and_responsive_layouts(cx: &m
         // Zoom in, toggle section, fit view, and pan via interactive UI handles & `ui.drawing_view`.
         click_handle(&mut visual, "drawing:zoom_in");
         click_handle(&mut visual, "drawing:toggle_section");
-        let state_sec = call_shell(
-            &mut visual,
-            &handle,
-            "ui.drawing_view",
-            json!({ "open": true }),
-        )
-        .expect("query state");
+        let state_sec = visual
+            .call("ui.drawing_view", json!({ "open": true }))
+            .expect("query state");
         assert!(state_sec["zoom"].as_f64().unwrap() > 1.1, "{state_sec}");
         assert_eq!(state_sec["include_section"], json!(true));
         assert_eq!(state_sec["view_count"], json!(5));
 
         click_handle(&mut visual, "drawing:zoom_fit");
-        let canvas_h = find_handle(&snapshot(&mut visual), "drawing:canvas");
-        let p0 = gpui_kit::point(
-            gpui_kit::px(canvas_h.x + canvas_h.width * 0.5),
-            gpui_kit::px(canvas_h.y + canvas_h.height * 0.5),
+        let canvas_h = find_handle(&visual.handles(), "drawing:canvas");
+        let (x, y) = (canvas_h.width * 0.5, canvas_h.height * 0.5);
+        let node = visual.node("drawing:canvas");
+        visual.touch(
+            node,
+            nsh_core::TouchPhase::Start,
+            canvas_h.x + x,
+            canvas_h.y + y,
         );
-        let p1 = gpui_kit::point(
-            gpui_kit::px(canvas_h.x + canvas_h.width * 0.5 + 24.0),
-            gpui_kit::px(canvas_h.y + canvas_h.height * 0.5 - 12.0),
+        visual.mouse_move(
+            "drawing:canvas",
+            x + 24.,
+            y - 12.,
+            Some(nsh_core::MouseButton::Left),
         );
-        visual.simulate_mouse_down(
-            p0,
-            gpui_kit::MouseButton::Left,
-            gpui_kit::Modifiers::default(),
+        visual.touch(
+            node,
+            nsh_core::TouchPhase::End,
+            canvas_h.x + x + 24.,
+            canvas_h.y + y - 12.,
         );
-        visual.simulate_mouse_move(
-            p1,
-            Some(gpui_kit::MouseButton::Left),
-            gpui_kit::Modifiers::default(),
-        );
-        visual.simulate_mouse_up(
-            p1,
-            gpui_kit::MouseButton::Left,
-            gpui_kit::Modifiers::default(),
-        );
-        visual.update(|window, cx| window.render_frame(cx));
-        let pan_res = call_shell(
-            &mut visual,
-            &handle,
-            "ui.drawing_view",
-            json!({ "open": true }),
-        )
-        .expect("query pan");
+        visual.frame();
+        let pan_res = visual
+            .call("ui.drawing_view", json!({ "open": true }))
+            .expect("query pan");
         assert!(
             (pan_res["pan"][0].as_f64().unwrap() - 24.0).abs() <= 1.0
                 && (pan_res["pan"][1].as_f64().unwrap() + 12.0).abs() <= 1.0,
@@ -994,19 +917,15 @@ fn wave25_drawing_view_ribbon_interactions_exports_and_responsive_layouts(cx: &m
         // Save doc first so one-click export handles resolve default paths next to `.cadio` file.
         if dark && (width - 1280.0).abs() < 1.0 {
             let doc_path = tmp.path("drawing_part.cadio");
-            call_shell(
-                &mut visual,
-                &handle,
-                "doc.save",
-                json!({ "path": doc_path.to_string_lossy() }),
-            )
-            .expect("save doc");
+            visual
+                .call("doc.save", json!({ "path": doc_path.to_string_lossy() }))
+                .expect("save doc");
             for btn in [
                 "drawing:export_pdf",
                 "drawing:export_svg",
                 "drawing:export_dxf",
             ] {
-                press_shell(&mut visual, &handle, btn).expect("one-click export");
+                visual.press(btn).expect("one-click export");
             }
             assert!(tmp.path("drawing_part.pdf").exists());
             assert!(tmp.path("drawing_part.svg").exists());
@@ -1015,7 +934,7 @@ fn wave25_drawing_view_ribbon_interactions_exports_and_responsive_layouts(cx: &m
 
         // Close drawing view via `drawing:close` and confirm return to 3D viewport.
         click_handle(&mut visual, "drawing:close");
-        let h_closed = snapshot(&mut visual);
+        let h_closed = visual.handles();
         assert!(!has_handle(&h_closed, "drawing:view"));
     }
 }

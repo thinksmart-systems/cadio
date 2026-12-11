@@ -31,11 +31,11 @@ jobs:
           node-version: "22"
       - name: Install OpenSpec CLI (if not preinstalled)
         run: command -v openspec >/dev/null || npm install -g @fission-ai/openspec
-      - name: Install headless Linux GPUI / Vulkan dependencies
+      - name: Install headless Linux GTK / Vulkan dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
+            libgtk-4-dev pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
             libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev xvfb
       - name: Prefetch Cargo dependencies
@@ -79,11 +79,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: extractions/setup-just@v2
       - name: Install headless Linux Vulkan (lavapipe) & Xvfb dependencies
-        # GPUI / wgpu tests run headlessly on Linux via Xvfb + Mesa lavapipe software Vulkan.
+        # GTK / wgpu tests run headlessly on Linux via Xvfb + Mesa lavapipe software Vulkan.
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
+            libgtk-4-dev pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
             libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev xvfb
       - name: Prefetch Cargo dependencies
@@ -96,7 +96,7 @@ jobs:
             export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           fi
           mkdir -p "$HOME/.cache/cadiotmp"
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --test gpu_display --offline --locked -- --test-threads=1
+          CADIO_REQUIRE_GPU=1 CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --test gpu_display --offline --locked -- --test-threads=1
 
   ui-ux:
     name: UI & UX (ui_ux)
@@ -113,7 +113,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
+            libgtk-4-dev pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
             libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev xvfb
       - name: Prefetch Cargo dependencies
@@ -145,7 +145,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
+            libgtk-4-dev pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
             libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev xvfb python3
       - name: Prefetch Cargo dependencies
@@ -157,7 +157,7 @@ jobs:
           if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
             export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           fi
-          xvfb-run -a just test-agent
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --test agent --offline --locked -- --test-threads=1
       - name: Run worked agent workflow demo
         run: |
           if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
@@ -179,7 +179,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
+            libgtk-4-dev pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
             libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev xvfb
       - name: Prefetch Cargo dependencies
@@ -187,7 +187,9 @@ jobs:
           CARGO_NET_OFFLINE: "false"
         run: cargo fetch --locked
       - name: Run cadio-design and cadio-app DSL suites
-        run: just test-dsl
+        run: |
+          just test-dsl
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --test dsl --offline --locked -- --test-threads=1
 
   workspace-check:
     name: Workspace Clippy, Docs & Core/Modeling Suites
@@ -205,7 +207,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
+            libgtk-4-dev pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
             libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev xvfb
       - name: Prefetch Cargo dependencies

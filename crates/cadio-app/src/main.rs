@@ -1,8 +1,18 @@
-use gpui_kit::*;
+use cadio_app::distribution;
 
-fn main() {
+fn main() -> std::process::ExitCode {
     let mut args = std::env::args().skip(1);
     let first = args.next();
+    if matches!(first.as_deref(), Some("--version" | "-V")) {
+        println!(
+            "cadio {}",
+            option_env!("CADIO_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+        );
+        return std::process::ExitCode::SUCCESS;
+    }
+    if first.as_deref() == Some("update") {
+        std::process::exit(distribution::update(args));
+    }
     // `cadio init [name] [--from <document.cadio>]` scaffolds a design project: the project file,
     // a crate that declares the design, and the builder binary that prints the program and answers
     // the check.
@@ -36,9 +46,7 @@ fn main() {
                 .to_owned()
         });
         let project = std::path::PathBuf::from(&name);
-        let crates = std::env::var_os("CADIO_SDK_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+        let crates = distribution::sdk_dir();
         if !crates.join("crates/cadio-design/Cargo.toml").is_file() {
             eprintln!(
                 "cannot find cadio-design SDK under {} (set CADIO_SDK_DIR to a Cadio source checkout)",
@@ -120,13 +128,7 @@ fn main() {
             ),
             (
                 project.join("Cargo.toml"),
-                format!(
-                    "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
-                     [workspace]\n\n[dependencies]\ncadio-design = {{ path = \"{design}\" }}\n\
-                     cadio-model = {{ path = \"{model}\" }}\nserde_json = \"1\"\n",
-                    design = crates.join("crates/cadio-design").display(),
-                    model = crates.join("crates/cadio-model").display(),
-                ),
+                cadio_design::manifest::project_cargo_manifest(&package, &crates),
             ),
             (
                 project.join("src/lib.rs"),
@@ -253,34 +255,26 @@ fn main() {
         cadio_app::lsp::run(args.collect());
     }
 
-    // The complete icon catalog, not the component subset: the ribbon and the
-    // tree name icons the subset does not carry.
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
-        .run(|cx: &mut App| {
-            gpui_kit::init(cx);
-            cadio_app::init(cx);
-
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(80.), px(80.)),
-                    size(px(1440.), px(900.)),
-                ))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Cadio".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            };
-
-            let dark = !std::env::args().any(|argument| argument == "--light");
-            gpui_kit::open_window(options, cx, |window, cx| {
-                let shell = cx.new(|cx| cadio_app::Shell::with_dark(dark, window, cx));
-                let focus = shell.read(cx).focus_handle();
-                window.focus(&focus, cx);
-                shell
-            })
-            .expect("the desktop shell opens a window");
-            cx.activate(true);
-        });
+    #[cfg(all(feature = "nsh", any(target_os = "macos", target_os = "linux")))]
+    {
+        let mut path = None;
+        for arg in first.into_iter().chain(args) {
+            match arg.as_str() {
+                "--nsh" | "--light" => {}
+                _ if !arg.starts_with('-') && path.is_none() => path = Some(arg.into()),
+                _ => {
+                    eprintln!("usage: cadio [--light] [document.cadio]");
+                    std::process::exit(2);
+                }
+            }
+        }
+        cadio_app::shell_nsh::launch(path)
+    }
+    #[cfg(not(all(feature = "nsh", any(target_os = "macos", target_os = "linux"))))]
+    {
+        eprintln!(
+            "This build provides the headless CLI only. Build with nsh on macOS or Linux to open a window."
+        );
+        std::process::ExitCode::FAILURE
+    }
 }

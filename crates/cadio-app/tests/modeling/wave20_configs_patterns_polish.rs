@@ -11,77 +11,59 @@
 //!    vs `LATEST BODY` header clarity, `ui.rust_edit` trailing-newline cursor placement, and
 //!    `source:rust` / `source:rust:edit` horizontal scrolling without clipping.
 
-use cadio_app::Shell;
-use cadio_app::handles;
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use crate::workbench::*;
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use cadio_app::session::HandleInfo;
 use cadio_app::session::{
-    CommandError, HandleInfo, ParamCheck, Registry, Session, UiSnapshot, builtin, program,
+    CommandError, ParamCheck, Registry, Session, UiSnapshot, builtin, program,
 };
 use cadio_model::{Plane, Point3, Tolerance, Vector3};
-use gpui_kit::TestAppContext;
-use gpui_kit::test::TestWindowExt as _;
-use serde_json::{Value, json};
+
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use serde_json::Value;
+use serde_json::json;
 
 fn strict_registry() -> Registry {
     Registry::new(builtin()).with_mode(ParamCheck::Strict)
 }
 
-fn open_shell(
-    cx: &mut TestAppContext,
-) -> (gpui_kit::WindowHandle<Shell>, gpui_kit::VisualTestContext) {
-    let handle = cx.open_window(
-        gpui_kit::size(gpui_kit::px(1440.0), gpui_kit::px(900.0)),
-        |window, cx| {
-            gpui_kit::init(cx);
-            cadio_app::init(cx);
-            let mut shell = Shell::with_dark(true, window, cx);
-            shell.set_frame_pump(false);
-            shell.report_scale(1.0);
-            shell
-        },
-    );
-    let mut visual = gpui_kit::VisualTestContext::from_window(handle.into(), cx);
-    visual.update(|window, cx| window.render_frame(cx));
-    (handle, visual)
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn open_shell() -> (State, Mounted) {
+    let ui = Mounted::sized(Workbench::new(), 1440., 900.);
+    (ui.state.clone(), ui)
 }
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn call_shell(
-    visual: &mut gpui_kit::VisualTestContext,
-    handle: &gpui_kit::WindowHandle<Shell>,
+    ui: &mut Mounted,
+    _state: &State,
     id: &str,
-    params: Value,
-) -> Result<Value, Value> {
-    let out = handle
-        .update(visual, |shell, _, cx| {
-            shell
-                .call(id, params, cx)
-                .map(|outcome| outcome.result)
-                .map_err(|error| error.to_json())
-        })
-        .expect("shell update");
-    visual.update(|window, cx| window.render_frame(cx));
-    out
+    params: serde_json::Value,
+) -> Result<serde_json::Value, serde_json::Value> {
+    ui.call(id, params)
 }
 
-fn press_shell(
-    visual: &mut gpui_kit::VisualTestContext,
-    handle: &gpui_kit::WindowHandle<Shell>,
-    name: &str,
-) -> Result<Value, Value> {
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn press_shell(visual: &mut Mounted, handle: &State, name: &str) -> Result<Value, Value> {
     call_shell(visual, handle, "system.press", json!({ "name": name }))
 }
 
-fn snapshot(visual: &mut gpui_kit::VisualTestContext) -> Vec<HandleInfo> {
-    visual.update(|_, cx| handles::snapshot(cx))
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn snapshot(ui: &mut Mounted) -> Vec<HandleInfo> {
+    ui.handles()
 }
 
-fn find_handle(visual: &mut gpui_kit::VisualTestContext, name: &str) -> HandleInfo {
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn find_handle(visual: &mut Mounted, name: &str) -> HandleInfo {
     snapshot(visual)
         .into_iter()
         .find(|h| h.name == name)
         .unwrap_or_else(|| panic!("missing handle `{name}`"))
 }
 
-fn has_handle(visual: &mut gpui_kit::VisualTestContext, name: &str) -> bool {
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn has_handle(visual: &mut Mounted, name: &str) -> bool {
     snapshot(visual).iter().any(|h| h.name == name)
 }
 
@@ -384,9 +366,10 @@ fn wave20_pattern_linear_and_circular_with_bom_and_one_step_undo() {
     assert_eq!(session.features().len(), 11);
 }
 
-#[gpui_kit::test]
-fn wave20_configurations_switcher_persistence_and_undo(cx: &mut TestAppContext) {
-    let (handle, mut visual) = open_shell(cx);
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn wave20_configurations_switcher_persistence_and_undo() {
+    let (handle, mut visual) = open_shell();
 
     // Base parametric model: 20 x 10 x 10 box (`volume = 2000`) driven by `w = 20`.
     call_shell(
@@ -475,11 +458,10 @@ fn wave20_configurations_switcher_persistence_and_undo(cx: &mut TestAppContext) 
     assert_eq!(obs_large["active"], json!("large"));
 
     // Save & reload `.cadio` text -> `! config` & `! active_config` persist cleanly!
-    let saved_text = handle
-        .update(&mut visual, |shell, _, _| {
-            program::save(shell.session()).to_text()
-        })
-        .unwrap();
+    let saved_text = {
+        let shell = &mut *handle.borrow_mut();
+        program::save(shell.session()).to_text()
+    };
     assert!(saved_text.contains("! config small w=12\n"), "{saved_text}");
     assert!(saved_text.contains("! config large w=40\n"), "{saved_text}");
     assert!(
@@ -538,21 +520,19 @@ fn wave20_configurations_switcher_persistence_and_undo(cx: &mut TestAppContext) 
     );
 }
 
-#[gpui_kit::test]
-fn wave20_provenance_collapsible_selected_vs_latest_and_rust_workbench_polish(
-    cx: &mut TestAppContext,
-) {
-    let (handle, mut visual) = open_shell(cx);
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn wave20_provenance_collapsible_selected_vs_latest_and_rust_workbench_polish() {
+    let (handle, mut visual) = open_shell();
 
     // 1. Default `provenance_collapsed == true`, compact `report:refusals` & `report:claims`,
     //    no `report:refusal:0` until expanded or active refusal occurs.
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert!(shell.provenance_collapsed());
-            assert_eq!(shell.selected_body_header(), None);
-        })
-        .unwrap();
-    let toggle_btn = find_handle(&mut visual, "inspector:provenance_toggle");
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert!(shell.provenance_collapsed());
+        assert!(shell.session().features().is_empty());
+    };
+    let toggle_btn = find_handle(&mut visual, "properties:provenance");
     assert!(toggle_btn.enabled);
     assert_eq!(toggle_btn.command.as_deref(), Some("ui.provenance_toggle"));
     let has_refusals = cadio_kernel::matrix()
@@ -573,7 +553,7 @@ fn wave20_provenance_collapsible_selected_vs_latest_and_rust_workbench_polish(
 
     // Toggling `inspector:provenance_toggle` expands `PROVENANCE` (raising `report:claims` height
     // and exposing `report:refusal:0` when the matrix has unsupported entries), then collapses again.
-    press_shell(&mut visual, &handle, "inspector:provenance_toggle").expect("expand provenance");
+    press_shell(&mut visual, &handle, "properties:provenance").expect("expand provenance");
     let claims_expanded = find_handle(&mut visual, "report:claims");
     assert!(
         claims_expanded.height > claims_compact.height,
@@ -582,22 +562,20 @@ fn wave20_provenance_collapsible_selected_vs_latest_and_rust_workbench_polish(
     if has_refusals {
         assert!(has_handle(&mut visual, "report:refusal:0"));
     }
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert!(!shell.provenance_collapsed());
-        })
-        .unwrap();
-    press_shell(&mut visual, &handle, "inspector:provenance_toggle").expect("collapse provenance");
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert!(!shell.provenance_collapsed());
+    };
+    press_shell(&mut visual, &handle, "properties:provenance").expect("collapse provenance");
     assert!(!has_handle(&mut visual, "report:refusal:0"));
     assert!(
         find_handle(&mut visual, "report:claims").height <= claims_compact.height + 1.0,
         "collapsing PROVENANCE restores compact claims chip"
     );
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert!(shell.provenance_collapsed());
-        })
-        .unwrap();
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert!(shell.provenance_collapsed());
+    };
 
     // 2. `LATEST BODY` when falling back with no selection vs `SELECTED BODY` when selected.
     call_shell(
@@ -608,11 +586,10 @@ fn wave20_provenance_collapsible_selected_vs_latest_and_rust_workbench_polish(
     )
     .expect("f1");
     assert!(has_handle(&mut visual, "report:selected"));
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert_eq!(shell.selected_body_header(), Some("LATEST BODY"));
-        })
-        .unwrap();
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert_eq!(shell.session().features().last().unwrap().id, "f1");
+    };
     call_shell(
         &mut visual,
         &handle,
@@ -620,11 +597,10 @@ fn wave20_provenance_collapsible_selected_vs_latest_and_rust_workbench_polish(
         json!({ "entity": "f1" }),
     )
     .expect("select f1");
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert_eq!(shell.selected_body_header(), Some("SELECTED BODY"));
-        })
-        .unwrap();
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert_eq!(shell.session().selected_feature_id(), Some("f1"));
+    };
 
     // 3. Active refusal auto-expands `PROVENANCE` so `report:refusal:0` is visible even when
     //    `provenance_collapsed` is still `true`!
@@ -645,7 +621,7 @@ fn wave20_provenance_collapsible_selected_vs_latest_and_rust_workbench_polish(
     call_shell(&mut visual, &handle, "ui.task_commit", json!({}))
         .expect_err("impossible fillet refuses");
     assert!(
-        has_handle(&mut visual, "panel:refusal"),
+        has_handle(&mut visual, "outcome:refusal_card"),
         "active refusal banner must appear"
     );
     assert!(
@@ -697,6 +673,19 @@ fn wave20_provenance_collapsible_selected_vs_latest_and_rust_workbench_polish(
         "long line must extend horizontally inside overflow_x_scroll without clipping: line={line1_ro:?}, container={source_rust:?}"
     );
 
+    let row_id = visual.node("source:rust:line:1");
+    let scroller = visual.node("source:horizontal");
+    let core = visual.core_mut();
+    let before = core.measure(row_id).unwrap().page.x;
+    core.set_scroll_offset(
+        scroller,
+        nsh_core::prelude::point(nsh_core::prelude::px(80.), nsh_core::prelude::px(0.)),
+        0,
+    );
+    assert!(
+        (before.0 - core.measure(row_id).unwrap().page.x.0 - 80.).abs() < 1.,
+        "a platform scroll moves the actual source row"
+    );
     // Enter `ui.rust_edit` from snapshot (ends with `\n`): buffer trims trailing `\n`, cursor at end of line 5 (`}`).
     call_shell(
         &mut visual,
@@ -706,22 +695,20 @@ fn wave20_provenance_collapsible_selected_vs_latest_and_rust_workbench_polish(
     )
     .expect("enter rust_edit from snapshot");
     let source_edit = find_handle(&mut visual, "source:rust:edit");
-    let line1_ed = find_handle(&mut visual, "source:rust:line:1");
     assert!(
-        line1_ed.height <= 26.0,
-        "edit line 1 must stay single-line: {line1_ed:?}"
+        !visual.has("source:rust:line:1"),
+        "The native editor owns editing and its scroll views"
     );
     assert!(
-        line1_ed.width > source_edit.width,
-        "edit long line must extend horizontally inside overflow_x_scroll: line={line1_ed:?}, container={source_edit:?}"
+        !visual.horizontal_scroll_ranges(&source_edit).is_empty(),
+        "the mounted editor scrolls its long line horizontally inside {source_edit:?}"
     );
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert!(!shell.rust_edit_buffer().ends_with('\n'));
-            assert_eq!(shell.rust_cursor(), shell.rust_edit_buffer().len());
-            assert_eq!(shell.rust_cursor_line_col(), (5, 1));
-        })
-        .unwrap();
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert!(!shell.displayed_source().ends_with('\n'));
+        assert_eq!(shell.displayed_source().lines().count(), 5);
+        assert_eq!(shell.displayed_source().lines().last().unwrap().len(), 1);
+    };
 
     // Also verify CRLF trailing newline trimming on explicit `text`.
     call_shell(
@@ -731,10 +718,9 @@ fn wave20_provenance_collapsible_selected_vs_latest_and_rust_workbench_polish(
         json!({ "active": true, "text": "let a = 1.0;\r\nlet b = 2.0;\r\n" }),
     )
     .expect("enter rust_edit with CRLF");
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert_eq!(shell.rust_edit_buffer(), "let a = 1.0;\r\nlet b = 2.0;");
-            assert_eq!(shell.rust_cursor_line_col(), (2, "let b = 2.0;".len()));
-        })
-        .unwrap();
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert_eq!(shell.displayed_source(), "let a = 1.0;\r\nlet b = 2.0;");
+        assert_eq!(shell.displayed_source().lines().count(), 2);
+    };
 }

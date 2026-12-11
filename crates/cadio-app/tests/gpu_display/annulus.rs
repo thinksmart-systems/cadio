@@ -276,8 +276,8 @@ fn judge(label: &str, camera: CameraState) {
     );
 }
 
-#[gpui_kit::test]
-fn a_cap_with_a_hole_is_painted_and_one_tone_at_iso(_cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_cap_with_a_hole_is_painted_and_one_tone_at_iso() {
     let mut camera = CameraState::new(Vec3::ZERO, 60.0);
     camera.set_named_view(NamedView::Iso);
     judge("iso", camera);
@@ -285,8 +285,8 @@ fn a_cap_with_a_hole_is_painted_and_one_tone_at_iso(_cx: &mut gpui_kit::TestAppC
 
 /// The pane size the application actually paints at on this machine (1434 x 842 logical, 2x), where the
 /// operator sees hairline seams between the cap's pieces.
-#[gpui_kit::test]
-fn a_cap_with_a_hole_at_the_pane_size_the_window_uses(_cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_cap_with_a_hole_at_the_pane_size_the_window_uses() {
     let entity = plate();
     let size = (2868u32, 1684u32);
     let mut camera = CameraState::new(Vec3::ZERO, 46.0);
@@ -300,8 +300,8 @@ fn a_cap_with_a_hole_at_the_pane_size_the_window_uses(_cx: &mut gpui_kit::TestAp
     );
 }
 
-#[gpui_kit::test]
-fn a_cap_with_a_hole_keeps_the_same_properties_steeply(_cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_cap_with_a_hole_keeps_the_same_properties_steeply() {
     let mut camera = CameraState::new(Vec3::ZERO, 46.0);
     camera.set_named_view(NamedView::Iso);
     camera.orbit(0.55, -0.85);

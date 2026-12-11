@@ -1,0 +1,184 @@
+"""A disposable GitHub Release service. No network or credentials."""
+import copy
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+SPEC = importlib.util.spec_from_file_location("publish_release", Path(__file__).resolve().parents[1]/"publish-release.py")
+release = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(release)
+
+
+class FakeGithub:
+    repo = "thinksmart-systems/cadio"
+
+    def __init__(self):
+        self.releases = {}
+        self.tags = {}
+        self.uploads = []
+        self.fail_upload = None
+
+    def tag_commit(self, tag):
+        return self.tags.get(tag)
+
+    def info(self, tag):
+        if tag not in self.releases:
+            return None
+        live = self.releases[tag]
+        return {**live, "assets": [{"name": name} for name in live["assets"]]}
+
+    def draft(self, tag, sha, channel, rolling=False):
+        assert tag not in self.releases
+        self.releases[tag] = dict(tagName=tag, targetCommitish=sha, isDraft=True,
+                                  isPrerelease=channel == "beta", assets={}, body="Release notes")
+
+    def download(self, tag, name, folder):
+        (folder/name).write_bytes(self.releases[tag]["assets"][name])
+
+    def upload(self, tag, path, replace=False):
+        live = self.releases[tag]
+        self.uploads.append((tag, path.name, live["isDraft"], replace))
+        assert not (replace and tag != "beta" and not live["isDraft"]), "immutable assets cannot be overwritten"
+        if replace:
+            del live["assets"][path.name]  # gh --clobber deletes before uploading.
+        assert path.name not in live["assets"]
+        if self.fail_upload == (tag, path.name):
+            self.fail_upload = None
+            raise RuntimeError("upload interrupted")
+        live["assets"][path.name] = path.read_bytes()
+
+    def make_public(self, tag, channel):
+        live = self.releases[tag]
+        assert live["isDraft"]
+        assert (set(live["assets"]) == {"beta.json", "install.sh"} if tag == "beta"
+                else set(live["assets"]) == release.names(tag[1:], channel))
+        self.tags.setdefault(tag, live["targetCommitish"])
+        live["isDraft"] = False
+
+    def notes(self, tag, text):
+        self.releases[tag]["body"] = text
+
+
+class ReleaseTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.server = FakeGithub()
+        self.sha = "a"*40
+
+    def candidate(self, version, stamp="original"):
+        channel = "beta" if "-beta." in version else "stable"
+        folder = self.root/(version+stamp)
+        folder.mkdir()
+        manifest = dict(schema_version=1, product="cadio", channel=channel, version=version, targets={})
+        (folder/"install.sh").write_text("install "+version)
+        checks = {"install.sh":release.digest(folder/"install.sh")}
+        for target,ext in release.TARGETS.items():
+            name = f"cadio-{version}-{target}{ext}"
+            (folder/name).write_bytes((target+version+(stamp if ext==".zip" else "")).encode())
+            checks[name] = release.digest(folder/name)
+            manifest["targets"][target] = {"url":f"https://github.com/{self.server.repo}/releases/download/v{version}/{name}", "sha256":checks[name]}
+            if ext == ".zip":
+                manifest["targets"][target]["notarized"] = True
+        (folder/release.feed(channel)).write_text(json.dumps(manifest))
+        (folder/"checksums.txt").write_text("".join(f"{digest}  {name}\n" for name,digest in checks.items()))
+        return folder
+
+    def publish(self, package, sha=None):
+        channel = "beta" if (package/"beta.json").exists() else "stable"
+        version = json.loads((package/release.feed(channel)).read_bytes())["version"]
+        release.publish(self.server, package, version, channel, sha or self.sha)
+
+    def test_first_stable_and_resigned_rerun_use_only_the_immutable_public_set(self):
+        version = "1.0.0"
+        self.server.tags["v"+version] = self.sha
+        self.publish(self.candidate(version))
+        original = copy.deepcopy(self.server.releases)
+        self.server.uploads.clear()
+        self.publish(self.candidate(version,"resigned"))
+        self.assertEqual(self.server.releases, original)
+        self.assertFalse(self.server.uploads)
+        self.assertTrue(all(not r["isDraft"] for r in original.values()))
+
+    def test_draft_interruption_never_exposes_partial_download_and_recovers_with_resigned_bytes(self):
+        v = "1.0.0-beta.1"
+        self.server.fail_upload = ("v"+v,"install.sh")
+        with self.assertRaisesRegex(RuntimeError,"interrupted"):
+            self.publish(self.candidate(v))
+        self.assertTrue(self.server.info("v"+v)["isDraft"])
+        self.assertIsNone(self.server.info("beta"))
+        new = self.candidate(v,"resigned")
+        self.publish(new)
+        public = self.server.releases["v"+v]["assets"]
+        self.assertEqual(public["beta.json"],(new/"beta.json").read_bytes())
+        self.assertEqual(self.server.releases["beta"]["assets"]["beta.json"],public["beta.json"])
+
+    def test_torn_beta_pointer_recovers_from_published_assets_even_when_retry_resigns(self):
+        v1,v2 = "1.0.0-beta.3","1.0.0-beta.4"
+        older = self.candidate(v1)
+        self.publish(older)
+        self.server.fail_upload = ("beta","beta.json")
+        original = self.candidate(v2)
+        with self.assertRaisesRegex(RuntimeError,"interrupted"):
+            self.publish(original)
+        current = self.server.releases["beta"]
+        self.assertNotIn("beta.json",current["assets"])
+        self.assertFalse(self.server.info("v"+v2)["isDraft"])
+        self.server.uploads.clear()
+        self.publish(older)
+        self.assertFalse(self.server.uploads,"an older run cannot roll a torn pointer back")
+        self.publish(self.candidate(v2,"resigned"))
+        self.assertEqual(current["assets"]["beta.json"],(original/"beta.json").read_bytes())
+        self.assertEqual([c[0] for c in self.server.uploads],["beta"])
+
+    def test_corrupt_published_pair_or_mismatched_tag_are_never_overwritten(self):
+        v = "1.0.0-beta.1"
+        candidate = self.candidate(v)
+        self.server.tags["v"+v] = "b"*40
+        with self.assertRaisesRegex(ValueError,"tag"):
+            self.publish(candidate)
+        self.assertFalse(self.server.releases)
+        self.server.tags.clear()
+        self.publish(candidate)
+        published = self.server.releases["v"+v]["assets"]
+        published[next(n for n in published if n.endswith(".zip"))] = b"wrong"
+        old = copy.deepcopy(self.server.releases)
+        self.server.uploads.clear()
+        with self.assertRaisesRegex(ValueError,"checksum conflict"):
+            self.publish(self.candidate(v,"resigned"))
+        self.assertEqual(self.server.releases,old)
+        self.assertFalse(self.server.uploads)
+
+    def test_historical_partial_public_release_repairs_only_missing_compatible_assets(self):
+        v = "1.0.0"
+        self.server.tags["v"+v] = self.sha
+        package = self.candidate(v)
+        self.publish(package)
+        live = self.server.releases["v"+v]["assets"]
+        archive = next(n for n in live if n.endswith(".zip"))
+        del live[archive]
+        self.server.uploads.clear()
+        with self.assertRaisesRegex(ValueError,"checksum conflict"):
+            self.publish(self.candidate(v,"resigned"))
+        self.assertFalse(self.server.uploads)
+        self.publish(package)
+        self.assertEqual(self.server.uploads,[("v"+v,archive,False,False)])
+
+    def test_invalid_url_or_missing_notarization_fail_before_creating_any_draft(self):
+        package = self.candidate("1.0.0-beta.1")
+        path = package/"beta.json"
+        original = json.loads(path.read_bytes())
+        for key,wrong in [("url","https://example.com/bundle.zip"),("notarized",False)]:
+            data = copy.deepcopy(original)
+            data["targets"]["aarch64-apple-darwin"][key] = wrong
+            path.write_text(json.dumps(data))
+            with self.assertRaises(ValueError):
+                self.publish(package)
+            self.assertFalse(self.server.releases)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -168,12 +168,20 @@ impl Project {
     /// is still that statement's number: the pane's controls come from the statement, so a
     /// multi-line call is stepped exactly like a one-line one.
     pub fn statement_at(&self, file: &str, line: usize) -> Option<String> {
-        let (part, feature) = self.record_at(file, line)?;
         let text = std::fs::read_to_string(self.dir.join(file)).ok()?;
-        match cadio_design::locate(&text, &part, &feature) {
-            Ok(found) => Some(text[found.start..found.end].to_owned()),
-            Err(_) => None,
-        }
+        self.statement_in(file, line, &text).map(str::to_owned)
+    }
+
+    /// Resolve the full statement against the same source snapshot that the pane displays.
+    pub(crate) fn statement_in<'a>(
+        &self,
+        file: &str,
+        line: usize,
+        text: &'a str,
+    ) -> Option<&'a str> {
+        let (part, feature) = self.record_at(file, line)?;
+        let found = cadio_design::locate(text, &part, &feature).ok()?;
+        text.get(found.start..found.end)
     }
 
     /// Where the part's first feature is written, which is the line a finding about the part

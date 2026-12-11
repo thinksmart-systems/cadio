@@ -6,92 +6,46 @@
 //!    in 1 undoable step, and `sketch:bar` controls (`sketch:tool:trim`, `sketch:tool:mirror`,
 //!    `sketch:project_pick`) with zero HUD overlap at `1280×720` (`1×`) & `3840×2160` (`2×`).
 
-use cadio_app::Shell;
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use crate::workbench::*;
 use cadio_app::agent::policy::scoped_commands;
-use cadio_app::handles;
+
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use cadio_app::session::HandleInfo;
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 use cadio_app::session::sketch_constraints::ProjectedReference;
 use cadio_app::session::{
-    CommandError, HandleInfo, ParamCheck, Registry, Session, builtin, derive_topology_anchor,
+    CommandError, ParamCheck, Registry, Session, builtin, derive_topology_anchor,
 };
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 use cadio_viewer::PickFilter;
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{TestAppContext, VisualTestContext};
-use serde_json::{Value, json};
 
-fn open_shell_window(
-    cx: &mut TestAppContext,
-    width: f32,
-    height: f32,
-    scale: f32,
-    dark: bool,
-) -> (gpui_kit::WindowHandle<Shell>, VisualTestContext) {
-    let handle = cx.open_window(
-        gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
-        |window, cx| {
-            gpui_kit::init(cx);
-            cadio_app::init(cx);
-            let mut shell = Shell::with_dark(dark, window, cx);
-            shell.set_frame_pump(false);
-            shell.report_scale(scale);
-            shell
-        },
-    );
-    let mut visual = VisualTestContext::from_window(handle.into(), cx);
-    let focus = handle
-        .update(&mut visual, |shell, _, _| shell.focus_handle())
-        .expect("shell focus");
-    visual.update(|window, cx| {
-        window.focus(&focus, cx);
-        window.render_frame(cx);
-    });
-    (handle, visual)
+use serde_json::json;
+
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn open_shell_window(width: f32, height: f32, scale: f32, dark: bool) -> (State, Mounted) {
+    let mut ui = Mounted::scaled(Workbench::new(), width, height, scale);
+    if !dark {
+        ui.call("ui.toggle_theme", serde_json::json!({})).unwrap();
+    }
+    (ui.state.clone(), ui)
 }
 
-fn frame(visual: &mut VisualTestContext) {
-    visual.update(|window, cx| window.render_frame(cx));
-}
-
-fn call(
-    visual: &mut VisualTestContext,
-    handle: &gpui_kit::WindowHandle<Shell>,
-    id: &str,
-    params: Value,
-) -> Result<Value, Value> {
-    let out = handle
-        .update(visual, |shell, _, cx| {
-            shell
-                .call(id, params, cx)
-                .map(|outcome| outcome.result)
-                .map_err(|error| error.to_json())
-        })
-        .expect("shell update");
-    frame(visual);
-    out
-}
-
-fn press(
-    visual: &mut VisualTestContext,
-    handle: &gpui_kit::WindowHandle<Shell>,
-    name: &str,
-) -> Result<Value, Value> {
-    call(visual, handle, "system.press", json!({ "name": name }))
-}
-
-fn snapshot(visual: &mut VisualTestContext) -> Vec<HandleInfo> {
-    visual.update(|_, cx| handles::snapshot(cx))
-}
-
-fn find_handle(visual: &mut VisualTestContext, name: &str) -> HandleInfo {
-    snapshot(visual)
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn find_handle(visual: &mut Mounted, name: &str) -> HandleInfo {
+    visual
+        .handles()
         .into_iter()
         .find(|h| h.name == name)
         .unwrap_or_else(|| panic!("missing handle `{name}`"))
 }
 
-fn has_handle(visual: &mut VisualTestContext, name: &str) -> bool {
-    snapshot(visual).iter().any(|h| h.name == name)
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn has_handle(visual: &mut Mounted, name: &str) -> bool {
+    visual.handles().iter().any(|h| h.name == name)
 }
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn boxes_overlap(a: &HandleInfo, b: &HandleInfo) -> bool {
     const EPS: f32 = 0.5;
     let a_right = a.x + a.width;
@@ -287,236 +241,223 @@ fn wave19_derive_topology_anchor_planar_cylindrical_and_refusals() {
     );
 }
 
-#[gpui_kit::test]
-fn wave19_doc_mate_from_picks_and_ui_mate_wizard_flow_undo_and_escape(cx: &mut TestAppContext) {
-    let (handle, mut visual) = open_shell_window(cx, 1280.0, 720.0, 1.0, true);
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn wave19_doc_mate_from_picks_and_ui_mate_wizard_flow_undo_and_escape() {
+    let (handle, mut visual) = open_shell_window(1280.0, 720.0, 1.0, true);
 
-    let b1 = call(
-        &mut visual,
-        &handle,
-        "doc.create_body",
-        json!({ "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }),
-    )
-    .expect("create b1");
+    let b1 = visual
+        .call(
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }),
+        )
+        .expect("create b1");
     let b1_id = b1["id"].as_str().expect("b1 id").to_owned();
 
-    let b2 = call(
-        &mut visual,
-        &handle,
-        "doc.create_body",
-        json!({ "width": 10.0, "height": 10.0, "below": 3.0, "above": 3.0 }),
-    )
-    .expect("create b2");
+    let b2 = visual
+        .call(
+            "doc.create_body",
+            json!({ "width": 10.0, "height": 10.0, "below": 3.0, "above": 3.0 }),
+        )
+        .expect("create b2");
     let b2_id = b2["id"].as_str().expect("b2 id").to_owned();
 
-    let (b1_top_face, b2_bottom_face) = handle
-        .update(&mut visual, |shell, _, _| {
-            let s = shell.session();
-            let f1 = s.features()[0].body.as_ref().unwrap();
-            let f2 = s.features()[1].body.as_ref().unwrap();
-            let top = f1.shells[0]
-                .faces
-                .iter()
-                .enumerate()
-                .find_map(|(i, f)| match f1.surface(f.surface) {
-                    Some(cadio_model::SurfaceDef::Plane { normal, .. }) if normal.z > 0.9 => {
-                        Some(i)
-                    }
-                    _ => None,
-                })
-                .unwrap();
-            let bottom = f2.shells[0]
-                .faces
-                .iter()
-                .enumerate()
-                .find_map(|(i, f)| match f2.surface(f.surface) {
-                    Some(cadio_model::SurfaceDef::Plane { normal, .. }) if normal.z < -0.9 => {
-                        Some(i)
-                    }
-                    _ => None,
-                })
-                .unwrap();
-            (top, bottom)
-        })
-        .unwrap();
+    let (b1_top_face, b2_bottom_face) = {
+        let shell = &mut *handle.borrow_mut();
+        let s = shell.session();
+        let f1 = s.features()[0].body.as_ref().unwrap();
+        let f2 = s.features()[1].body.as_ref().unwrap();
+        let top = f1.shells[0]
+            .faces
+            .iter()
+            .enumerate()
+            .find_map(|(i, f)| match f1.surface(f.surface) {
+                Some(cadio_model::SurfaceDef::Plane { normal, .. }) if normal.z > 0.9 => Some(i),
+                _ => None,
+            })
+            .unwrap();
+        let bottom = f2.shells[0]
+            .faces
+            .iter()
+            .enumerate()
+            .find_map(|(i, f)| match f2.surface(f.surface) {
+                Some(cadio_model::SurfaceDef::Plane { normal, .. }) if normal.z < -0.9 => Some(i),
+                _ => None,
+            })
+            .unwrap();
+        (top, bottom)
+    };
 
     // 1. Direct `doc.mate_from_picks` + 1-step undo/redo + negative controls.
-    let undo_before = handle
-        .update(&mut visual, |shell, _, _| shell.session().undo_depth())
-        .unwrap();
+    let undo_before = {
+        let shell = &mut *handle.borrow_mut();
+        shell.session().undo_depth()
+    };
 
     // Refuses out-of-range face or self-mate without mutating undo/mates.
     assert!(
-        call(
-            &mut visual,
-            &handle,
-            "doc.mate_from_picks",
-            json!({
-                "id": "bad",
-                "parent_entity": b1_id,
-                "parent_face": 999,
-                "child_entity": b2_id,
-                "child_face": b2_bottom_face,
-                "kind": { "kind": "coincident" }
-            })
-        )
-        .is_err()
+        visual
+            .call(
+                "doc.mate_from_picks",
+                json!({
+                    "id": "bad",
+                    "parent_entity": b1_id,
+                    "parent_face": 999,
+                    "child_entity": b2_id,
+                    "child_face": b2_bottom_face,
+                    "kind": { "kind": "coincident" }
+                })
+            )
+            .is_err()
     );
     assert!(
-        call(
-            &mut visual,
-            &handle,
+        visual
+            .call(
+                "doc.mate_from_picks",
+                json!({
+                    "id": "bad_self",
+                    "parent_entity": b1_id,
+                    "parent_face": b1_top_face,
+                    "child_entity": b1_id,
+                    "child_face": b1_top_face,
+                    "kind": { "kind": "coincident" }
+                })
+            )
+            .is_err()
+    );
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert_eq!(shell.session().undo_depth(), undo_before);
+        assert!(shell.session().mates().is_empty());
+    };
+
+    let mated = visual
+        .call(
             "doc.mate_from_picks",
             json!({
-                "id": "bad_self",
+                "id": "m_picks",
                 "parent_entity": b1_id,
                 "parent_face": b1_top_face,
-                "child_entity": b1_id,
-                "child_face": b1_top_face,
-                "kind": { "kind": "coincident" }
-            })
+                "child_entity": b2_id,
+                "child_face": b2_bottom_face,
+                "kind": { "kind": "distance", "value": 4.0 }
+            }),
         )
-        .is_err()
-    );
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert_eq!(shell.session().undo_depth(), undo_before);
-            assert!(shell.session().mates().is_empty());
-        })
-        .unwrap();
-
-    let mated = call(
-        &mut visual,
-        &handle,
-        "doc.mate_from_picks",
-        json!({
-            "id": "m_picks",
-            "parent_entity": b1_id,
-            "parent_face": b1_top_face,
-            "child_entity": b2_id,
-            "child_face": b2_bottom_face,
-            "kind": { "kind": "distance", "value": 4.0 }
-        }),
-    )
-    .expect("mate_from_picks");
+        .expect("mate_from_picks");
     assert_eq!(mated["id"], json!("m_picks"));
     // Parent top is at Z = +5.0 with normal +Z; Distance 4.0 puts child bottom (-3.0) at +9.0 -> child Z = 12.0 (or 6.0 depending on normal flip).
     let placed_z = mated["solved_placement"]["z"].as_f64().unwrap();
     assert!(placed_z.abs() > 1.0, "child placement moved: {mated}");
 
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert_eq!(shell.session().undo_depth(), undo_before + 1);
-            assert_eq!(shell.session().mates().len(), 1);
-        })
-        .unwrap();
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert_eq!(shell.session().undo_depth(), undo_before + 1);
+        assert_eq!(shell.session().mates().len(), 1);
+    };
 
     // 1-step undo & redo
-    call(&mut visual, &handle, "doc.undo", json!({})).expect("undo mate_from_picks");
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert!(shell.session().mates().is_empty());
-            assert!((shell.session().features()[1].placement.z).abs() < 1e-6);
-        })
-        .unwrap();
-    call(&mut visual, &handle, "doc.redo", json!({})).expect("redo mate_from_picks");
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert_eq!(shell.session().mates().len(), 1);
-        })
-        .unwrap();
+    visual
+        .call("doc.undo", json!({}))
+        .expect("undo mate_from_picks");
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert!(shell.session().mates().is_empty());
+        assert!((shell.session().features()[1].placement.z).abs() < 1e-6);
+    };
+    visual
+        .call("doc.redo", json!({}))
+        .expect("redo mate_from_picks");
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert_eq!(shell.session().mates().len(), 1);
+    };
 
     // Undo so we can test `ui.mate_wizard` cleanly on the same two bodies.
-    call(&mut visual, &handle, "doc.undo", json!({})).expect("clear mate");
+    visual.call("doc.undo", json!({})).expect("clear mate");
 
     // Pre-select `b1_id` in Edges filter to test Escape restoration of prior selection/filter.
-    call(
-        &mut visual,
-        &handle,
-        "select.filter",
-        json!({ "filter": "edges" }),
-    )
-    .expect("filter edges");
-    call(
-        &mut visual,
-        &handle,
-        "select.entity",
-        json!({ "entity": b1_id, "additive": false }),
-    )
-    .expect("select b1");
+    visual
+        .call("select.filter", json!({ "filter": "edges" }))
+        .expect("filter edges");
+    visual
+        .call(
+            "select.entity",
+            json!({ "entity": b1_id, "additive": false }),
+        )
+        .expect("select b1");
 
     // 2. Start `ui.mate_wizard`, pick 1 face, then press Escape -> restores prior filter & picks!
-    let w1 = call(&mut visual, &handle, "ui.mate_wizard", json!({})).expect("start wizard");
+    let w1 = visual
+        .call("ui.mate_wizard", json!({}))
+        .expect("start wizard");
     assert_eq!(w1["active"], json!(true));
     assert_eq!(w1["step"], json!(1));
-    assert!(has_handle(&mut visual, "inspector:mate_wizard"));
-    assert!(has_handle(&mut visual, "inspector:mate_wizard:cancel"));
+    assert!(has_handle(&mut visual, "task:ui.mate_wizard"));
+    assert!(has_handle(&mut visual, "task:ui.mate_wizard:cancel"));
 
-    call(
-        &mut visual,
-        &handle,
-        "select.face",
-        json!({ "entity": b1_id, "index": b1_top_face, "additive": false }),
-    )
-    .expect("pick parent face");
+    visual
+        .call(
+            "select.face",
+            json!({ "entity": b1_id, "index": b1_top_face, "additive": false }),
+        )
+        .expect("pick parent face");
 
     // Press Escape -> exits wizard and restores Edges filter + `b1_id` pick without mutating doc.
-    call(&mut visual, &handle, "ui.escape", json!({})).expect("escape wizard");
-    assert!(!has_handle(&mut visual, "inspector:mate_wizard"));
-    handle
-        .update(&mut visual, |shell, _, _| {
-            let sel = shell.session().view().selection();
-            assert_eq!(sel.filter(), PickFilter::Edges);
-            assert!(shell.session().mates().is_empty());
-            assert_eq!(shell.session().undo_depth(), undo_before);
-        })
-        .unwrap();
+    visual.call("ui.escape", json!({})).expect("escape wizard");
+    assert!(!has_handle(&mut visual, "task:ui.mate_wizard"));
+    {
+        let shell = &mut *handle.borrow_mut();
+        let sel = shell.session().view().selection();
+        assert_eq!(sel.filter(), PickFilter::Edges);
+        assert!(shell.session().mates().is_empty());
+        assert_eq!(shell.session().undo_depth(), undo_before);
+    };
 
     // 3. Complete full 2-pick `ui.mate_wizard` flow via `select.face`, kind selector card, and Confirm!
-    call(&mut visual, &handle, "ui.mate_wizard", json!({})).expect("restart wizard");
-    call(
-        &mut visual,
-        &handle,
-        "select.face",
-        json!({ "entity": b1_id, "index": b1_top_face, "additive": false }),
-    )
-    .expect("pick parent");
+    visual
+        .call("ui.mate_wizard", json!({}))
+        .expect("restart wizard");
+    visual
+        .call(
+            "select.face",
+            json!({ "entity": b1_id, "index": b1_top_face, "additive": false }),
+        )
+        .expect("pick parent");
     // Self-mate pick on step 2 is rejected cleanly and stays on step 2.
-    call(
-        &mut visual,
-        &handle,
-        "select.face",
-        json!({ "entity": b1_id, "index": b1_top_face, "additive": false }),
-    )
-    .expect("self face pick handled");
-    assert!(has_handle(&mut visual, "inspector:mate_wizard"));
+    visual
+        .call(
+            "select.face",
+            json!({ "entity": b1_id, "index": b1_top_face, "additive": false }),
+        )
+        .expect_err("reject a self mate without losing the parent pick");
+    assert!(has_handle(&mut visual, "task:ui.mate_wizard"));
 
-    call(
-        &mut visual,
-        &handle,
-        "select.face",
-        json!({ "entity": b2_id, "index": b2_bottom_face, "additive": false }),
-    )
-    .expect("pick child");
+    visual
+        .call(
+            "select.face",
+            json!({ "entity": b2_id, "index": b2_bottom_face, "additive": false }),
+        )
+        .expect("pick child");
 
     // Choose `Distance` via inspector kind pill, then Confirm via inspector button.
-    press(&mut visual, &handle, "inspector:mate_wizard:kind:distance").expect("pick kind distance");
-    press(&mut visual, &handle, "inspector:mate_wizard:confirm").expect("confirm mate wizard");
+    visual.submit("task:ui.mate_wizard:kind:input", "distance");
+    visual
+        .press("task:ui.mate_wizard:confirm")
+        .expect("confirm mate wizard");
 
-    assert!(!has_handle(&mut visual, "inspector:mate_wizard"));
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert_eq!(shell.session().mates().len(), 1);
-            assert_eq!(shell.session().undo_depth(), undo_before + 1);
-        })
-        .unwrap();
+    assert!(!has_handle(&mut visual, "task:ui.mate_wizard"));
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert_eq!(shell.session().mates().len(), 1);
+        assert_eq!(shell.session().undo_depth(), undo_before + 1);
+    };
 
-    // Verify top/bottom fixed chrome heights stay invariant (`112 px` / `66 px`).
+    // Verify top/bottom fixed chrome heights stay invariant (`136 px` / `66 px`).
     let viewport = find_handle(&mut visual, "viewport");
     let history = find_handle(&mut visual, "history");
     assert!(
-        (viewport.y - 136.0).abs() <= 0.5,
-        "top chrome 126 px preserved: {}",
+        viewport.y >= 136.0 && viewport.y < 172.0,
+        "136 px chrome plus 36 px sketch toolbar: {}",
         viewport.y
     );
     assert!(
@@ -526,195 +467,141 @@ fn wave19_doc_mate_from_picks_and_ui_mate_wizard_flow_undo_and_escape(cx: &mut T
     );
 }
 
-#[gpui_kit::test]
-fn wave19_sketch_trim_mirror_project_picked_and_formula_bind(cx: &mut TestAppContext) {
-    let (handle, mut visual) = open_shell_window(cx, 1280.0, 720.0, 1.0, true);
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn wave19_sketch_trim_mirror_project_picked_and_formula_bind() {
+    let (handle, mut visual) = open_shell_window(1280.0, 720.0, 1.0, true);
 
     // 1. `sketch.trim` trims a crossing segment without mutating document until `sketch.close`.
-    call(
-        &mut visual,
-        &handle,
-        "sketch.begin",
-        json!({ "plane": "xy" }),
-    )
-    .expect("begin");
-    let undo_before = handle
-        .update(&mut visual, |shell, _, _| shell.session().undo_depth())
-        .unwrap();
+    visual
+        .call("sketch.begin", json!({ "plane": "xy" }))
+        .expect("begin");
+    let undo_before = {
+        let shell = &mut *handle.borrow_mut();
+        shell.session().undo_depth()
+    };
     // Draw a 4-point polyline where segment 2 ([10, 8] -> [4, -4]) crosses segment 0 ([0, 0] -> [10, 0]) at (6, 0).
     for [x, y] in [[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [4.0, -4.0]] {
-        call(
-            &mut visual,
-            &handle,
-            "sketch.input",
-            json!({ "value": format!("{x}, {y}"), "commit": true }),
-        )
-        .expect("add point");
+        visual
+            .call(
+                "sketch.input",
+                json!({ "value": format!("{x}, {y}"), "commit": true }),
+            )
+            .expect("add point");
     }
     // No-intersection refusal on segment 1 ([10, 0] -> [10, 8]) leaves sketch & doc untouched.
     assert!(
-        call(
-            &mut visual,
-            &handle,
-            "sketch.trim",
-            json!({ "segment": 1, "pick": [10.0, 4.0] })
-        )
-        .is_err()
+        visual
+            .call("sketch.trim", json!({ "segment": 1, "pick": [10.0, 4.0] }))
+            .is_err()
     );
     // Trim overhang tail of segment 2 at pick (4.5, -3.0) -> endpoint snaps to intersection (6, 0).
-    let trimmed = call(
-        &mut visual,
-        &handle,
-        "sketch.trim",
-        json!({ "segment": 2, "pick": [4.5, -3.0] }),
-    )
-    .expect("trim segment 2");
+    let trimmed = visual
+        .call("sketch.trim", json!({ "segment": 2, "pick": [4.5, -3.0] }))
+        .expect("trim segment 2");
     assert_eq!(trimmed["surviving"], json!(1));
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert_eq!(shell.session().undo_depth(), undo_before);
-            assert!(shell.session().features().is_empty());
-        })
-        .unwrap();
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert_eq!(shell.session().undo_depth(), undo_before);
+        assert!(shell.session().features().is_empty());
+    };
     // Undo point restores pre-trim endpoint.
-    call(&mut visual, &handle, "sketch.undo_point", json!({})).expect("undo trim point");
+    visual
+        .call("sketch.undo_point", json!({}))
+        .expect("undo trim point");
 
     // 2. `sketch.mirror` across construction line reflects contour & keeps valid CCW extrusion on `sketch.close`.
-    call(&mut visual, &handle, "sketch.cancel", json!({})).expect("cancel");
-    call(
-        &mut visual,
-        &handle,
-        "sketch.begin",
-        json!({ "plane": "xy" }),
-    )
-    .expect("begin mirror");
-    call(
-        &mut visual,
-        &handle,
-        "sketch.tool",
-        json!({ "tool": "center_rect" }),
-    )
-    .expect("center_rect");
-    call(
-        &mut visual,
-        &handle,
-        "sketch.input",
-        json!({ "value": "10, 0", "commit": true }),
-    )
-    .expect("center");
-    call(
-        &mut visual,
-        &handle,
-        "sketch.input",
-        json!({ "value": "4, 4", "commit": true }),
-    )
-    .expect("rect");
+    visual.call("sketch.cancel", json!({})).expect("cancel");
+    visual
+        .call("sketch.begin", json!({ "plane": "xy" }))
+        .expect("begin mirror");
+    visual
+        .call("sketch.tool", json!({ "tool": "center_rect" }))
+        .expect("center_rect");
+    visual
+        .call("sketch.input", json!({ "value": "10, 0", "commit": true }))
+        .expect("center");
+    visual
+        .call("sketch.input", json!({ "value": "4, 4", "commit": true }))
+        .expect("rect");
     // Draw construction axis along Y axis: (0, -10) -> (0, 10).
-    call(
-        &mut visual,
-        &handle,
-        "sketch.construction",
-        json!({ "enabled": true }),
-    )
-    .expect("const on");
-    call(
-        &mut visual,
-        &handle,
-        "sketch.input",
-        json!({ "value": "0, -10", "commit": true }),
-    )
-    .expect("c0");
-    call(
-        &mut visual,
-        &handle,
-        "sketch.input",
-        json!({ "value": "0, 10", "commit": true }),
-    )
-    .expect("c1");
-    call(
-        &mut visual,
-        &handle,
-        "sketch.construction",
-        json!({ "enabled": false }),
-    )
-    .expect("const off");
+    visual
+        .call("sketch.construction", json!({ "enabled": true }))
+        .expect("const on");
+    visual
+        .call("sketch.input", json!({ "value": "0, -10", "commit": true }))
+        .expect("c0");
+    visual
+        .call("sketch.input", json!({ "value": "0, 10", "commit": true }))
+        .expect("c1");
+    visual
+        .call("sketch.construction", json!({ "enabled": false }))
+        .expect("const off");
 
     // Mirror contour across construction line 0 -> X coordinates flip from [8..12] to [-12..-8].
-    let mirrored = call(
-        &mut visual,
-        &handle,
-        "sketch.mirror",
-        json!({ "axis_construction": 0 }),
-    )
-    .expect("mirror across Y axis");
+    let mirrored = visual
+        .call("sketch.mirror", json!({ "axis_construction": 0 }))
+        .expect("mirror across Y axis");
     assert_eq!(mirrored["mirrored"], json!(4));
-    let closed_mirrored =
-        call(&mut visual, &handle, "sketch.close", json!({})).expect("close mirrored");
+    let closed_mirrored = visual
+        .call("sketch.close", json!({}))
+        .expect("close mirrored");
     let mirrored_id = closed_mirrored["id"].as_str().unwrap().to_owned();
-    handle
-        .update(&mut visual, |shell, _, _| {
-            let feat = shell
-                .session()
-                .features()
-                .iter()
-                .find(|f| f.id == mirrored_id)
-                .unwrap();
-            let vol = feat.volume().expect("mirrored solid volume");
-            // 4 x 4 x 10 = 160
-            assert!((vol - 160.0).abs() < 1e-2, "expected 160, got {vol}");
-        })
-        .unwrap();
+    {
+        let shell = &mut *handle.borrow_mut();
+        let feat = shell
+            .session()
+            .features()
+            .iter()
+            .find(|f| f.id == mirrored_id)
+            .unwrap();
+        let vol = feat.volume().expect("mirrored solid volume");
+        // 4 x 4 x 10 = 160
+        assert!((vol - 160.0).abs() < 1e-2, "expected 160, got {vol}");
+    };
 
     // 3. `sketch.project_picked` projects a picked 3D cylinder face as dashed `ProjectedCircle`
     //    for `Concentric` snap/constraints without creating solid walls.
-    let cyl = call(
-        &mut visual,
-        &handle,
-        "doc.create_cylinder",
-        json!({ "radius": 6.0, "height": 8.0 }),
-    )
-    .expect("cyl");
+    let cyl = visual
+        .call(
+            "doc.create_cylinder",
+            json!({ "radius": 6.0, "height": 8.0 }),
+        )
+        .expect("cyl");
     let cyl_id = cyl["id"].as_str().unwrap().to_owned();
-    let cyl_top_face = handle
-        .update(&mut visual, |shell, _, _| {
-            let body = shell
-                .session()
-                .features()
-                .iter()
-                .find(|f| f.id == cyl_id)
-                .and_then(|f| f.body.as_ref())
-                .unwrap();
-            body.shells[0]
-                .faces
-                .iter()
-                .enumerate()
-                .find_map(|(i, f)| match body.surface(f.surface) {
-                    Some(cadio_model::SurfaceDef::Plane { normal, .. }) if normal.z > 0.9 => {
-                        Some(i)
-                    }
-                    _ => None,
-                })
-                .unwrap()
-        })
-        .unwrap();
+    let cyl_top_face = {
+        let shell = &mut *handle.borrow_mut();
+        let body = shell
+            .session()
+            .features()
+            .iter()
+            .find(|f| f.id == cyl_id)
+            .and_then(|f| f.body.as_ref())
+            .unwrap();
+        body.shells[0]
+            .faces
+            .iter()
+            .enumerate()
+            .find_map(|(i, f)| match body.surface(f.surface) {
+                Some(cadio_model::SurfaceDef::Plane { normal, .. }) if normal.z > 0.9 => Some(i),
+                _ => None,
+            })
+            .unwrap()
+    };
 
-    call(
-        &mut visual,
-        &handle,
-        "sketch.begin",
-        json!({ "plane": "xy" }),
-    )
-    .expect("begin proj");
+    visual
+        .call("sketch.begin", json!({ "plane": "xy" }))
+        .expect("begin proj");
     // Picking face and pressing `sketch:project_pick` projects boundary loop as dashed reference.
-    call(
-        &mut visual,
-        &handle,
-        "select.face",
-        json!({ "entity": cyl_id, "index": cyl_top_face, "additive": false }),
-    )
-    .expect("pick cyl top face");
-    let press_res =
-        press(&mut visual, &handle, "sketch:project_pick").expect("project picked face");
+    visual
+        .call(
+            "select.face",
+            json!({ "entity": cyl_id, "index": cyl_top_face, "additive": false }),
+        )
+        .expect("pick cyl top face");
+    let press_res = visual
+        .press("sketch:project_pick")
+        .expect("project picked face");
     let proj_res = &press_res["result"];
     assert!(proj_res["circles"].as_u64().unwrap() >= 1);
     assert!(proj_res["references"].as_array().unwrap().iter().any(|r| {
@@ -724,181 +611,172 @@ fn wave19_sketch_trim_mirror_project_picked_and_formula_bind(cx: &mut TestAppCon
         )
     }));
     // Also verify `sketch:tool:trim` & `sketch:tool:mirror` can be activated via `sketch:bar`.
-    press(&mut visual, &handle, "sketch:tool:trim").expect("activate trim tool");
-    press(&mut visual, &handle, "sketch:tool:mirror").expect("activate mirror tool");
+    visual
+        .press("sketch:tool:trim")
+        .expect("activate trim tool");
+    visual
+        .press("sketch:tool:mirror")
+        .expect("activate mirror tool");
     // Projected references alone do not create solid walls on `sketch.close`.
-    assert!(call(&mut visual, &handle, "sketch.close", json!({})).is_err());
+    assert!(visual.call("sketch.close", json!({})).is_err());
     // Out-of-range face refuses cleanly.
     assert!(
-        call(
-            &mut visual,
-            &handle,
-            "sketch.project_picked",
-            json!({ "entity": cyl_id, "face": 99 })
-        )
-        .is_err()
+        visual
+            .call(
+                "sketch.project_picked",
+                json!({ "entity": cyl_id, "face": 99 })
+            )
+            .is_err()
     );
-    call(&mut visual, &handle, "sketch.cancel", json!({})).expect("cancel proj");
+    visual
+        .call("sketch.cancel", json!({}))
+        .expect("cancel proj");
 
     // 4. Formula strings `=<expr>` (`=plate_w / 2`) in `sketch.input` / `sketch:typed`:
     //    resolves against `evaluated_parameters()`, persists `! bind` on `sketch.close` in 1 undoable step,
     //    recomputes geometry on `doc.set_parameter`, and refuses invalid/unknown/non-positive formulas cleanly.
-    call(
-        &mut visual,
-        &handle,
-        "doc.set_parameter",
-        json!({ "name": "plate_w", "expr": "20" }),
-    )
-    .expect("set plate_w = 20");
+    visual
+        .call(
+            "doc.set_parameter",
+            json!({ "name": "plate_w", "expr": "20" }),
+        )
+        .expect("set plate_w = 20");
 
-    call(
-        &mut visual,
-        &handle,
-        "sketch.begin",
-        json!({ "plane": "xy" }),
-    )
-    .expect("begin formula");
-    call(
-        &mut visual,
-        &handle,
-        "sketch.tool",
-        json!({ "tool": "circle" }),
-    )
-    .expect("circle tool");
-    call(
-        &mut visual,
-        &handle,
-        "sketch.input",
-        json!({ "value": "0, 0", "commit": true }),
-    )
-    .expect("circle center");
+    visual
+        .call("sketch.begin", json!({ "plane": "xy" }))
+        .expect("begin formula");
+    visual
+        .call("sketch.tool", json!({ "tool": "circle" }))
+        .expect("circle tool");
+    visual
+        .call("sketch.input", json!({ "value": "0, 0", "commit": true }))
+        .expect("circle center");
 
     // Preview `=plate_w / 2` populates `sketch:typed`.
-    call(
-        &mut visual,
-        &handle,
-        "sketch.input",
-        json!({ "value": "=plate_w / 2", "commit": false }),
-    )
-    .expect("preview formula");
+    visual
+        .call(
+            "sketch.input",
+            json!({ "value": "=plate_w / 2", "commit": false }),
+        )
+        .expect("preview formula");
     assert!(has_handle(&mut visual, "sketch:typed"));
 
     // Invalid / unknown / non-positive formulas refuse cleanly while keeping sketch open!
     for bad in ["=missing_param", "=1 +", "=0", "=-4", "=1 / 0"] {
         assert!(
-            call(
-                &mut visual,
-                &handle,
-                "sketch.input",
-                json!({ "value": bad, "commit": true })
-            )
-            .is_err(),
+            visual
+                .call("sketch.input", json!({ "value": bad, "commit": true }))
+                .is_err(),
             "expected refusal for `{bad}`"
         );
         assert!(has_handle(&mut visual, "sketch:bar"));
     }
 
-    let undo_before_close = handle
-        .update(&mut visual, |shell, _, _| shell.session().undo_depth())
-        .unwrap();
-    let closed_circle = call(
-        &mut visual,
-        &handle,
-        "sketch.input",
-        json!({ "value": "=plate_w / 2", "commit": true }),
-    )
-    .expect("commit formula circle");
+    let undo_before_close = {
+        let shell = &mut *handle.borrow_mut();
+        shell.session().undo_depth()
+    };
+    let closed_circle = visual
+        .call(
+            "sketch.input",
+            json!({ "value": "=plate_w / 2", "commit": true }),
+        )
+        .expect("commit formula circle");
     let circle_id = closed_circle["id"].as_str().unwrap().to_owned();
 
     // Radius = 20 / 2 = 10, depth = 10 -> volume = pi * 100 * 10 ≈ 3141.59.
     // Close + constraints + `! bind` took exactly 1 undo step!
-    handle
-        .update(&mut visual, |shell, _, _| {
-            let s = shell.session();
-            assert_eq!(s.undo_depth(), undo_before_close + 1);
-            assert!(
-                !s.bindings().is_empty(),
-                "expected persisted ! bind in session.bindings()"
-            );
-            assert!(
-                s.bindings().values().any(|expr| expr == "plate_w / 2"),
-                "bindings: {:?}",
-                s.bindings()
-            );
-            let doc_text = cadio_app::session::program::save(s).to_text();
-            assert!(
-                doc_text.contains("! bind ") && doc_text.contains("plate_w / 2"),
-                "expected ! bind in saved program:\n{doc_text}"
-            );
-            let feat = s.features().iter().find(|f| f.id == circle_id).unwrap();
-            let vol = feat.volume().unwrap();
-            let expected = std::f64::consts::PI * 100.0 * 10.0;
-            assert!(
-                (vol - expected).abs() < 1e-1,
-                "expected vol ~{expected}, got {vol}"
-            );
-        })
-        .unwrap();
+    {
+        let shell = &mut *handle.borrow_mut();
+        let s = shell.session();
+        assert_eq!(s.undo_depth(), undo_before_close + 1);
+        assert!(
+            !s.bindings().is_empty(),
+            "expected persisted ! bind in session.bindings()"
+        );
+        assert!(
+            s.bindings().values().any(|expr| expr == "plate_w / 2"),
+            "bindings: {:?}",
+            s.bindings()
+        );
+        let doc_text = cadio_app::session::program::save(s).to_text();
+        assert!(
+            doc_text.contains("! bind ") && doc_text.contains("plate_w / 2"),
+            "expected ! bind in saved program:\n{doc_text}"
+        );
+        let feat = s.features().iter().find(|f| f.id == circle_id).unwrap();
+        let vol = feat.volume().unwrap();
+        let expected = std::f64::consts::PI * 100.0 * 10.0;
+        assert!(
+            (vol - expected).abs() < 1e-1,
+            "expected vol ~{expected}, got {vol}"
+        );
+    };
 
     // Updating `plate_w` to 30 recomputes bound circle radius to 15 (vol = pi * 225 * 10)!
-    call(
-        &mut visual,
-        &handle,
-        "doc.set_parameter",
-        json!({ "name": "plate_w", "expr": "30" }),
-    )
-    .expect("update plate_w = 30");
-    handle
-        .update(&mut visual, |shell, _, _| {
-            let feat = shell
-                .session()
-                .features()
-                .iter()
-                .find(|f| f.id == circle_id)
-                .unwrap();
-            let vol = feat.volume().unwrap();
-            let expected = std::f64::consts::PI * 225.0 * 10.0;
-            assert!(
-                (vol - expected).abs() < 1e-1,
-                "recomputed vol expected ~{expected}, got {vol}"
-            );
-        })
-        .unwrap();
+    visual
+        .call(
+            "doc.set_parameter",
+            json!({ "name": "plate_w", "expr": "30" }),
+        )
+        .expect("update plate_w = 30");
+    {
+        let shell = &mut *handle.borrow_mut();
+        let feat = shell
+            .session()
+            .features()
+            .iter()
+            .find(|f| f.id == circle_id)
+            .unwrap();
+        let vol = feat.volume().unwrap();
+        let expected = std::f64::consts::PI * 225.0 * 10.0;
+        assert!(
+            (vol - expected).abs() < 1e-1,
+            "recomputed vol expected ~{expected}, got {vol}"
+        );
+    };
 
     // Undo `set_parameter`, then 1-step undo of closed formula circle removes feature + binding together!
-    call(&mut visual, &handle, "doc.undo", json!({})).expect("undo set_parameter");
-    call(&mut visual, &handle, "doc.undo", json!({})).expect("undo circle+bind");
-    handle
-        .update(&mut visual, |shell, _, _| {
-            let s = shell.session();
-            assert!(!s.features().iter().any(|f| f.id == circle_id));
-            assert!(s.bindings().is_empty());
-        })
-        .unwrap();
-    call(&mut visual, &handle, "doc.redo", json!({})).expect("redo circle+bind");
-    handle
-        .update(&mut visual, |shell, _, _| {
-            let s = shell.session();
-            assert!(s.features().iter().any(|f| f.id == circle_id));
-            assert!(!s.bindings().is_empty());
-        })
-        .unwrap();
+    visual
+        .call("doc.undo", json!({}))
+        .expect("undo set_parameter");
+    visual
+        .call("doc.undo", json!({}))
+        .expect("undo circle+bind");
+    {
+        let shell = &mut *handle.borrow_mut();
+        let s = shell.session();
+        assert!(!s.features().iter().any(|f| f.id == circle_id));
+        assert!(s.bindings().is_empty());
+    };
+    visual
+        .call("doc.redo", json!({}))
+        .expect("redo circle+bind");
+    {
+        let shell = &mut *handle.borrow_mut();
+        let s = shell.session();
+        assert!(s.features().iter().any(|f| f.id == circle_id));
+        assert!(!s.bindings().is_empty());
+    };
 }
 
-#[gpui_kit::test]
-fn wave19_sketch_bar_controls_and_multi_resolution_hud_isolation(cx: &mut TestAppContext) {
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn wave19_sketch_bar_controls_and_multi_resolution_hud_isolation() {
     for (win_w, win_h, scale, label) in [
         (1280.0_f32, 720.0_f32, 1.0_f32, "1280x720-1x"),
         (1920.0_f32, 1080.0_f32, 2.0_f32, "3840x2160-2x"),
     ] {
-        let (wh, mut vis) = open_shell_window(cx, win_w, win_h, scale, true);
-        call(&mut vis, &wh, "sketch.begin", json!({ "plane": "xy" })).expect("begin");
+        let (_wh, mut vis) = open_shell_window(win_w, win_h, scale, true);
+        vis.call("sketch.begin", json!({ "plane": "xy" }))
+            .expect("begin");
 
-        let viewport = find_handle(&mut vis, "sketch:add");
+        let viewport = find_handle(&mut vis, "viewport");
         let history = find_handle(&mut vis, "history");
         assert!(
-            (viewport.y - 136.0).abs() <= 0.5,
-            "[{label}] top chrome 126 px preserved: {}",
+            (viewport.y - (vis.handle("sketch:bar").y + vis.handle("sketch:bar").height)).abs()
+                <= 0.5,
+            "[{label}] 136 px chrome plus 36 px sketch toolbar: {}",
             viewport.y
         );
         assert!(
@@ -911,11 +789,14 @@ fn wave19_sketch_bar_controls_and_multi_resolution_hud_isolation(cx: &mut TestAp
         let compass = find_handle(&mut vis, "viewport:compass");
         let nav = find_handle(&mut vis, "viewport:nav");
         assert!(
-            (bar.width - 302.0).abs() <= 1.0,
-            "[{label}] sketch:bar inner width {} != 302",
+            (bar.width - win_w).abs() <= 1.0,
+            "[{label}] sketch:bar width {} must span the window",
             bar.width
         );
-        assert!(!boxes_overlap(&bar, &compass), "[{label}] bar vs compass");
+        assert!(
+            !boxes_overlap(&bar, &compass),
+            "[{label}] bar vs compass: {bar:?} / {compass:?}"
+        );
         assert!(!boxes_overlap(&bar, &nav), "[{label}] bar vs nav");
         assert!(!boxes_overlap(&compass, &nav), "[{label}] compass vs nav");
 

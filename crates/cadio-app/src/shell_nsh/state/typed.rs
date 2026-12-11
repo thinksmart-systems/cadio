@@ -1,0 +1,165 @@
+use super::*;
+use crate::typed_tasks::{Host, TypedTasks};
+
+impl Host for (&mut Workbench, Option<&Policy>) {
+    fn session_mut(&mut self) -> &mut Session {
+        self.0.session_mut()
+    }
+    fn session(&self) -> &Session {
+        self.0.session()
+    }
+    fn run(&mut self, id: &str, params: Value) -> Result<CallOutcome, CommandError> {
+        self.0.dispatch(id, params, self.1)
+    }
+    fn clear_other_tasks(&mut self) {
+        self.0.dismiss();
+    }
+}
+
+struct Preview<'a> {
+    session: Session,
+    registry: &'a Registry,
+    ui: UiSnapshot,
+}
+impl Host for Preview<'_> {
+    fn session_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+    fn session(&self) -> &Session {
+        &self.session
+    }
+    fn run(&mut self, id: &str, params: Value) -> Result<CallOutcome, CommandError> {
+        self.registry.call(id, params, &mut self.session, &self.ui)
+    }
+    fn clear_other_tasks(&mut self) {}
+}
+impl Workbench {
+    pub(super) fn typed_command(
+        &mut self,
+        id: &str,
+        params: Value,
+        policy: Option<&Policy>,
+    ) -> Result<CallOutcome, CommandError> {
+        let ui = self.command_snapshot();
+        // Validate the documented headless parameter/result contract before running the editing card.
+        self.registry
+            .call(id, params.clone(), &mut self.tabs[self.active].session, &ui)?;
+        let mut pending = std::mem::take(&mut self.typed);
+        let out = pending.run(&mut (&mut *self, policy), id, &params);
+        self.typed = pending;
+        self.refresh_typed_preview();
+        out
+    }
+    pub(super) fn refresh_typed_preview(&mut self) {
+        self.clear_task_scene();
+        let Some((name, _)) = self.typed.active() else {
+            return;
+        };
+        if matches!(name, "ui.config_draft" | "ui.mate_wizard") {
+            return;
+        }
+        let mut host = Preview {
+            session: self.session().clone_document(),
+            registry: &self.registry,
+            ui: self.command_snapshot(),
+        };
+        // Each state already knows its exact commit operation. Evaluating the same operation in an
+        // unrecorded copy gives the viewport current geometry without changing the document or undo.
+        match self
+            .typed
+            .clone()
+            .run(&mut host, name, &json!({"commit":true}))
+        {
+            Ok(_) => {
+                self.task_scene = Some(host.session.scene());
+                self.task_generation = self.task_generation.wrapping_add(1);
+            }
+            Err(error) => self.typed_preview_error = Some(error.to_string()),
+        }
+    }
+    pub(super) fn clear_typed(&mut self) -> Option<&'static str> {
+        let (id, _) = self.typed.active()?;
+        self.typed
+            .cancel_mate_wizard(&mut self.tabs[self.active].session);
+        self.typed = TypedTasks::default();
+        self.clear_task_scene();
+        Some(match id {
+            "ui.mate_wizard" => "mate_wizard",
+            "ui.config_draft" => "config_draft",
+            "ui.begin_pattern" => "pattern_task",
+            "ui.begin_mirror" => "mirror_task",
+            "ui.begin_chamfer" => "chamfer_task",
+            "ui.begin_loft" => "loft_task",
+            "ui.begin_push_pull" => "push_pull_task",
+            "ui.begin_draft" => "draft_task",
+            _ => "task",
+        })
+    }
+}
+
+impl Workbench {
+    pub(super) fn mate_preview_command(
+        &mut self,
+        params: Value,
+    ) -> Result<CallOutcome, CommandError> {
+        let p: builtin::MatePreviewParams = parsed(params.clone())?;
+        let ui = self.command_snapshot();
+        let out = self.registry.call(
+            "ui.mate_preview",
+            params,
+            &mut self.tabs[self.active].session,
+            &ui,
+        )?;
+        self.clear_task_scene();
+        if p.cancel || p.commit {
+            self.mate_preview = None;
+        } else if let Some(value) = p.value {
+            let map = self
+                .session()
+                .preview_mate_value(&p.id, value)
+                .map_err(refusal)?
+                .placements
+                .into_iter()
+                .map(|(id, p)| {
+                    (
+                        id,
+                        crate::session::Placement::from_degrees(
+                            p.x, p.y, p.z, p.spin, p.tilt, p.roll,
+                        ),
+                    )
+                })
+                .collect();
+            self.task_scene = Some(self.session().scene_with_placement_overrides(&map));
+            self.mate_preview = Some((p.id, value));
+            self.task_generation = self.task_generation.wrapping_add(1);
+        }
+        Ok(out)
+    }
+    pub(super) fn typed_pick(&mut self, policy: Option<&Policy>) -> Result<(), CommandError> {
+        let Some(w) = self.typed.mate_wizard.as_ref() else {
+            return Ok(());
+        };
+        let Some(hit) = self
+            .session()
+            .view()
+            .selection()
+            .picks()
+            .iter()
+            .rev()
+            .find(|p| p.kind == cadio_viewer::PickKind::Face)
+        else {
+            return Ok(());
+        };
+        let entity = hit.entity.to_string();
+        let params = if let Some((parent, _, _)) = &w.parent {
+            if parent == &entity {
+                return Err(refusal("choose a face on a different occurrence"));
+            }
+            json!({"child_entity":entity,"child_face":hit.index})
+        } else {
+            json!({"parent_entity":entity,"parent_face":hit.index})
+        };
+        self.typed_command("ui.mate_wizard", params, policy)?;
+        Ok(())
+    }
+}

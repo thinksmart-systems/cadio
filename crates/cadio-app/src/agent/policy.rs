@@ -104,7 +104,35 @@ impl Policy {
     /// client's, and a check against the wrong one is worse than no check.
     pub fn check(&self, schema: &Value, params: &Value) -> Result<(), String> {
         let names = path_properties(schema);
-        let paths = path_values(params, &names);
+        self.check_paths(path_values(params, &names))
+    }
+
+    /// A save may derive its destination from the session, and source undo restores files from its history.
+    pub(crate) fn check_command(
+        &self,
+        schema: &Value,
+        params: &Value,
+        id: &str,
+        session: &crate::session::Session,
+    ) -> Result<(), String> {
+        self.check(schema, params)?;
+        if id == "doc.save" && params["path"].is_null() {
+            self.check_paths(vec![crate::session::program::save_destination(
+                session, None,
+            )])?;
+        }
+        if matches!(id, "edit.undo" | "design.undo") {
+            self.check_paths(
+                session
+                    .design_undo_paths()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect(),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn check_paths(&self, paths: Vec<String>) -> Result<(), String> {
         if paths.is_empty() {
             return Ok(());
         }
@@ -187,4 +215,53 @@ fn normalize(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod source_undo {
+    use super::*;
+    use crate::session::Session;
+    #[test]
+    fn a_save_with_no_explicit_path_checks_the_existing_destination() {
+        let root = std::env::temp_dir().canonicalize().unwrap();
+        let dest = root.join("cadio-agent-save-test.cadio");
+        let mut session = Session::new();
+        session.set_path(Some(dest.to_string_lossy().into_owned()));
+        let p = serde_json::json!({});
+        assert!(
+            Policy::new(vec![])
+                .check_command(&Value::Null, &p, "doc.save", &session)
+                .is_err()
+        );
+        assert!(
+            Policy::new(vec![root])
+                .check_command(&Value::Null, &p, "doc.save", &session)
+                .is_ok()
+        );
+    }
+    #[test]
+    fn the_allowed_directories_must_cover_every_file_of_an_undo() {
+        let root = std::env::temp_dir().canonicalize().unwrap();
+        let held = root.join("cadio-undo-permitted");
+        let other = root.join("cadio-undo-other");
+        let mut session = Session::new();
+        session.push_design_undo_files(vec![
+            (held.join("lib.rs"), String::new()),
+            (other.join("Cadio.toml"), String::new()),
+        ]);
+        let allowed = Policy::new(vec![held]);
+        for id in ["edit.undo", "design.undo"] {
+            assert!(
+                allowed
+                    .check_command(&Value::Null, &Value::Null, id, &session)
+                    .is_err()
+            );
+        }
+        let all = Policy::new(vec![root]);
+        assert!(
+            all.check_command(&Value::Null, &Value::Null, "edit.undo", &session)
+                .is_ok()
+        );
+        assert!(session.has_design_undo());
+    }
 }

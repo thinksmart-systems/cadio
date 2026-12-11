@@ -5,147 +5,37 @@
 //! - Path policy / sandbox enforcement on the window channel
 //! - Malformed JSON / socket / MCP frame resilience
 
+use super::window::{TempDirGuard, client, listen, mounted};
 use std::io::{BufRead, BufReader, Cursor, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use gpui_kit::TestAppContext;
-use gpui_kit::test::TestWindowExt as _;
 use serde_json::{Value, json};
 
-use cadio_app::Shell;
 use cadio_app::agent::{self, Request, Response};
 use cadio_app::mcp::{self, Backend};
 
-struct TempDirGuard(PathBuf);
-
-impl TempDirGuard {
-    fn new(tag: &str) -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default();
-        let dir =
-            std::env::temp_dir().join(format!("cadio-coedit-{tag}-{}-{nanos}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn open_window_with_agent<'a>(
-    cx: &'a mut TestAppContext,
-    dir: &Path,
-) -> (
-    gpui_kit::Entity<Shell>,
-    &'a mut gpui_kit::VisualTestContext,
-    PathBuf,
-    String,
-) {
-    let agent_dir = dir.to_path_buf();
-    let (view, visual) = cx.add_window_view(|window, cx| {
-        gpui_kit::init(cx);
-        cadio_app::init(cx);
-        let mut shell = Shell::new(window, cx);
-        shell.set_agent_directory(agent_dir);
-        shell.set_frame_pump(false);
-        shell
-    });
-    visual.update(|window, cx| window.render_frame(cx));
-    visual.update(|_, cx| {
-        view.update(cx, |shell, cx| {
-            shell.call("agent.listen", json!({}), cx).expect("listen")
-        })
-    });
-
-    let socket = dir.join("agent.sock");
-    let token_path = dir.join("agent.token");
-    for _ in 0..200 {
-        visual.update(|window, cx| window.render_frame(cx));
-        if agent::channel::listening(&socket) && token_path.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(
-        agent::channel::listening(&socket),
-        "window socket listening"
-    );
-    let token = std::fs::read_to_string(&token_path)
-        .expect("read token")
-        .trim()
-        .to_owned();
-    (view, visual, socket, token)
-}
-
-fn shell_call(
-    visual: &mut gpui_kit::VisualTestContext,
-    view: &gpui_kit::Entity<Shell>,
-    id: &str,
-    params: Value,
-) -> Result<Value, Value> {
-    let out = visual.update(|_, cx| {
-        view.update(cx, |shell, cx| {
-            shell
-                .call(id, params, cx)
-                .map(|o| o.result)
-                .map_err(|e| e.to_json())
-        })
-    });
-    visual.update(|window, cx| window.render_frame(cx));
-    out
-}
-
-fn send_on_window<F, T>(visual: &mut gpui_kit::VisualTestContext, f: F) -> T
-where
-    F: FnOnce() -> T + Send + 'static,
-    T: Send + 'static,
-{
-    let handle = std::thread::spawn(f);
-    for _ in 0..400 {
-        visual.update(|window, cx| window.render_frame(cx));
-        if handle.is_finished() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(handle.is_finished(), "window answered concurrent client");
-    let out = handle.join().expect("client thread");
-    visual.update(|window, cx| window.render_frame(cx));
-    out
-}
-
-#[gpui_kit::test]
-fn optimistic_revision_conflict_refuses_and_leaves_window_edits_intact(cx: &mut TestAppContext) {
+#[test]
+fn optimistic_revision_conflict_refuses_and_leaves_window_edits_intact() {
     let tmp = TempDirGuard::new("rev-conflict");
-    let (view, visual, socket, token) = open_window_with_agent(cx, &tmp.0);
+    let mut ui = mounted(&tmp.0);
+    let (socket, token) = listen(&mut ui, &tmp.0);
 
     // Human edits in the window: create f1 (rev 0 -> 1), select f1, and type dirty source buffer.
-    shell_call(
-        visual,
-        &view,
+    ui.call(
         "doc.create_body",
         json!({ "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }),
     )
     .expect("window create_body");
-    shell_call(visual, &view, "select.entity", json!({ "entity": "f1" })).expect("select f1");
+    ui.call("select.entity", json!({ "entity": "f1" }))
+        .expect("select f1");
     let user_draft = "# cadio-document 2\n# user unsaved draft\n";
-    shell_call(visual, &view, "ui.set_text", json!({ "text": user_draft }))
+    ui.call("ui.set_text", json!({ "text": user_draft }))
         .expect("set dirty text");
 
     // Agent sends a call planned against stale revision 0 -> must refuse with zero mutation.
     let sock_c = socket.clone();
     let tok_c = token.clone();
-    let refused = send_on_window(visual, move || {
+    let refused = client(&mut ui, move || {
         agent::channel::call(
             &sock_c,
             &Request {
@@ -169,26 +59,31 @@ fn optimistic_revision_conflict_refuses_and_leaves_window_edits_intact(cx: &mut 
     );
 
     // Window state, user's f1 body, selection, and dirty text buffer remain intact.
-    visual.update(|_, cx| {
-        let shell = view.read(cx);
+    {
+        let shell = ui.state.borrow();
         assert_eq!(shell.session().revision(), 1);
         assert_eq!(shell.session().features().len(), 1);
         assert_eq!(shell.session().features()[0].id, "f1");
         assert_eq!(shell.session().selected_feature_id(), Some("f1"));
-        assert_eq!(shell.ui_snapshot(cx).text_source, user_draft);
+        assert_eq!(shell.snapshot().text_source, user_draft);
+        assert!(
+            ui.has("outcome:refusal_card"),
+            "the refused window operation has a visible recovery card"
+        );
         assert!(
             shell
-                .last_outcome()
-                .is_some_and(|s| s.contains("doc.create_body")),
-            "window shows refusal outcome: {:?}",
-            shell.last_outcome()
+                .snapshot()
+                .agent
+                .journal
+                .iter()
+                .any(|entry| entry.command == "doc.create_body" && !entry.ok)
         );
-    });
+    }
 
     // Agent refreshes revision via observe.document and retries with if_revision: Some(1) -> succeeds.
     let sock_c = socket.clone();
     let tok_c = token.clone();
-    let retried = send_on_window(visual, move || {
+    let retried = client(&mut ui, move || {
         let doc = agent::channel::call(
             &sock_c,
             &Request {
@@ -215,28 +110,29 @@ fn optimistic_revision_conflict_refuses_and_leaves_window_edits_intact(cx: &mut 
         .expect("retry")
     });
     assert!(retried.ok, "{retried:?}");
-    visual.update(|_, cx| {
-        let shell = view.read(cx);
+    {
+        let shell = ui.state.borrow();
         assert_eq!(shell.session().revision(), 2);
         assert_eq!(shell.session().features().len(), 2);
-    });
+    }
 
-    shell_call(visual, &view, "agent.close", json!({})).expect("close");
+    ui.call("agent.close", json!({})).expect("close");
 }
 
-#[gpui_kit::test]
-fn ui_state_syncs_after_agent_mutation_and_protects_dirty_buffer(cx: &mut TestAppContext) {
+#[test]
+fn ui_state_syncs_after_agent_mutation_and_protects_dirty_buffer() {
     let tmp = TempDirGuard::new("ui-sync");
-    let (view, visual, socket, token) = open_window_with_agent(cx, &tmp.0);
+    let mut ui = mounted(&tmp.0);
+    let (socket, token) = listen(&mut ui, &tmp.0);
 
     // Open Source pane and Agent pane in the desktop shell.
-    shell_call(visual, &view, "ui.toggle_text", json!({})).expect("open text");
-    shell_call(visual, &view, "ui.toggle_agent", json!({})).expect("open agent");
+    ui.call("ui.toggle_text", json!({})).expect("open text");
+    ui.call("ui.toggle_agent", json!({})).expect("open agent");
 
     // Clean buffer: agent creates a body and cuts a hole -> window source buffer & scene sync!
     let sock_c = socket.clone();
     let tok_c = token.clone();
-    let agent_res = send_on_window(visual, move || {
+    let agent_res = client(&mut ui, move || {
         let r1 = agent::channel::call(
             &sock_c,
             &Request {
@@ -278,14 +174,14 @@ fn ui_state_syncs_after_agent_mutation_and_protects_dirty_buffer(cx: &mut TestAp
         .unwrap()
         .to_owned();
 
-    visual.update(|_, cx| {
-        let shell = view.read(cx);
-        let ui = shell.ui_snapshot(cx);
+    {
+        let shell = ui.state.borrow();
+        let ui = shell.snapshot();
         assert!(ui.text_open);
         assert!(ui.agent_open);
         assert_eq!(ui.text_source, expected_program_text);
         assert_eq!(shell.session().revision(), 2);
-        assert!(!shell.viewport_scene().is_empty());
+        assert!(!shell.session().scene().is_empty());
         assert!(ui.agent.calls >= 3);
         assert!(
             ui.agent
@@ -293,22 +189,17 @@ fn ui_state_syncs_after_agent_mutation_and_protects_dirty_buffer(cx: &mut TestAp
                 .iter()
                 .any(|e| e.command == "doc.cut_hole" && e.ok && e.mutated)
         );
-    });
+    }
 
     // Now simulate human unsaved edits in the text buffer (`text_dirty = true`).
     let unsaved_human_text = "# cadio-document 2\n# human editing in progress\n";
-    shell_call(
-        visual,
-        &view,
-        "ui.set_text",
-        json!({ "text": unsaved_human_text }),
-    )
-    .expect("human dirty text");
+    ui.call("ui.set_text", json!({ "text": unsaved_human_text }))
+        .expect("human dirty text");
 
     // Agent adds a second body -> session updates, but human's dirty text_buffer is NOT clobbered!
     let sock_c = socket.clone();
     let tok_c = token.clone();
-    let added = send_on_window(visual, move || {
+    let added = client(&mut ui, move || {
         agent::channel::call(
             &sock_c,
             &Request {
@@ -323,28 +214,29 @@ fn ui_state_syncs_after_agent_mutation_and_protects_dirty_buffer(cx: &mut TestAp
     });
     assert!(added.ok, "{added:?}");
 
-    visual.update(|_, cx| {
-        let shell = view.read(cx);
+    {
+        let shell = ui.state.borrow();
         assert_eq!(shell.session().revision(), 3);
         assert_eq!(shell.session().features().len(), 2);
-        assert_eq!(shell.ui_snapshot(cx).text_source, unsaved_human_text);
-    });
+        assert_eq!(shell.snapshot().text_source, unsaved_human_text);
+    }
 
-    shell_call(visual, &view, "agent.close", json!({})).expect("close");
+    ui.call("agent.close", json!({})).expect("close");
 }
 
-#[gpui_kit::test]
-fn stop_and_cancel_safety_on_window_channel(cx: &mut TestAppContext) {
+#[test]
+fn stop_and_cancel_safety_on_window_channel() {
     let tmp = TempDirGuard::new("stop-cancel");
-    let (view, visual, socket, token) = open_window_with_agent(cx, &tmp.0);
+    let mut ui = mounted(&tmp.0);
+    let (socket, token) = listen(&mut ui, &tmp.0);
 
     // Operator issues agent.stop in the window.
-    shell_call(visual, &view, "agent.stop", json!({})).expect("agent.stop");
+    ui.call("agent.stop", json!({})).expect("agent.stop");
 
     // Next agent mutation is refused with `stopped` and zero mutation; following call succeeds.
     let sock_c = socket.clone();
     let tok_c = token.clone();
-    let (stopped, resumed) = send_on_window(visual, move || {
+    let (stopped, resumed) = client(&mut ui, move || {
         let first = agent::channel::call(
             &sock_c,
             &Request {
@@ -374,20 +266,16 @@ fn stop_and_cancel_safety_on_window_channel(cx: &mut TestAppContext) {
     assert!(resumed.ok, "{resumed:?}");
 
     // Async rebuild + immediate cancel leaves document at rev 1 without corrupting agent channel.
-    shell_call(
-        visual,
-        &view,
-        "ui.rebuild_async",
-        json!({ "delay_ms": 200 }),
-    )
-    .expect("queue rebuild");
-    let cancelled =
-        shell_call(visual, &view, "ui.rebuild_cancel", json!({})).expect("cancel rebuild");
+    ui.call("ui.rebuild_async", json!({ "delay_ms": 200 }))
+        .expect("queue rebuild");
+    let cancelled = ui
+        .call("ui.rebuild_cancel", json!({}))
+        .expect("cancel rebuild");
     assert_eq!(cancelled["cancelled"], json!(true));
 
     let sock_c = socket.clone();
     let tok_c = token.clone();
-    let status = send_on_window(visual, move || {
+    let status = client(&mut ui, move || {
         agent::channel::call(
             &sock_c,
             &Request {
@@ -403,11 +291,11 @@ fn stop_and_cancel_safety_on_window_channel(cx: &mut TestAppContext) {
     assert!(status.ok);
     assert_eq!(status.result.unwrap()["revision"], json!(1));
 
-    shell_call(visual, &view, "agent.close", json!({})).expect("close");
+    ui.call("agent.close", json!({})).expect("close");
 }
 
-#[gpui_kit::test]
-fn window_channel_enforces_path_sandbox_and_survives_malformed_frames(cx: &mut TestAppContext) {
+#[test]
+fn window_channel_enforces_path_sandbox_and_survives_malformed_frames() {
     let tmp = TempDirGuard::new("sandbox-frames");
     let allowed = tmp.path("allowed");
     let outside = tmp.path("outside");
@@ -415,7 +303,8 @@ fn window_channel_enforces_path_sandbox_and_survives_malformed_frames(cx: &mut T
     std::fs::create_dir_all(&outside).expect("outside");
     std::os::unix::fs::symlink(&outside, allowed.join("escape_link")).expect("symlink");
 
-    let (view, visual, socket, token) = open_window_with_agent(cx, &tmp.path("agent"));
+    let mut ui = mounted(&tmp.path("agent"));
+    let (socket, token) = listen(&mut ui, &tmp.path("agent"));
 
     // 1. Path policy checks on window channel: empty allow_paths, relative path, outside path, symlink escape.
     let sock_c = socket.clone();
@@ -427,7 +316,7 @@ fn window_channel_enforces_path_sandbox_and_survives_malformed_frames(cx: &mut T
     let valid_file = allowed.join("ok.cadio");
     let valid_file_c = valid_file.clone();
 
-    let (r_empty, r_rel, r_out, r_sym, r_ok) = send_on_window(visual, move || {
+    let (r_empty, r_rel, r_out, r_sym, r_ok) = client(&mut ui, move || {
         let call_save = |path: String, allow: Vec<PathBuf>| {
             agent::channel::call(
                 &sock_c,
@@ -471,7 +360,7 @@ fn window_channel_enforces_path_sandbox_and_survives_malformed_frames(cx: &mut T
     let sock_c = socket.clone();
     let tok_c = token.clone();
     let (bad_json_resp, bad_field_resp, followup_resp, bad_tok_resp, oversized_resp) =
-        send_on_window(visual, move || {
+        client(&mut ui, move || {
             let mut s1 = std::os::unix::net::UnixStream::connect(&sock_c).expect("conn 1");
             let good =
                 json!({ "id": "observe.document", "params": {}, "token": tok_c }).to_string();
@@ -530,7 +419,7 @@ fn window_channel_enforces_path_sandbox_and_survives_malformed_frames(cx: &mut T
     // 3. MCP bridge attached to live window socket survives malformed JSON-RPC frames and keeps serving.
     let agent_dir_c = tmp.path("agent");
     let allowed_c = allowed.clone();
-    let mcp_answers = send_on_window(visual, move || {
+    let mcp_answers = client(&mut ui, move || {
         let mut backend = Backend::live_in(&agent_dir_c).expect("live backend");
         let input = [
             "not-json-at-all",
@@ -560,8 +449,8 @@ fn window_channel_enforces_path_sandbox_and_survives_malformed_frames(cx: &mut T
     assert_eq!(mcp_answers[2]["error"]["code"], json!(-32602));
     assert_eq!(mcp_answers[3]["result"]["isError"], json!(false));
 
-    visual.update(|_, cx| {
-        assert_eq!(view.read(cx).session().features().len(), 1);
-    });
-    shell_call(visual, &view, "agent.close", json!({})).expect("close");
+    {
+        assert_eq!(ui.state.borrow().session().features().len(), 1);
+    }
+    ui.call("agent.close", json!({})).expect("close");
 }

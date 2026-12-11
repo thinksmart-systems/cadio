@@ -8,9 +8,8 @@ fn answer(driver: &mut Driver, request: &str) -> Value {
     serde_json::from_str(&driver.request(request)).expect("a response is JSON")
 }
 
-#[gpui_kit::test]
-fn creating_a_body_reports_the_geometry_the_kernel_built(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn creating_a_body_reports_the_geometry_the_kernel_built() {
     let mut driver = Driver::new();
     let response = answer(
         &mut driver,
@@ -25,9 +24,8 @@ fn creating_a_body_reports_the_geometry_the_kernel_built(cx: &mut gpui_kit::Test
     assert_eq!(feature["area"].as_f64().expect("area"), 92.0);
 }
 
-#[gpui_kit::test]
-fn a_body_the_kernel_built_is_drawn_from_its_own_topology(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_body_the_kernel_built_is_drawn_from_its_own_topology() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -43,9 +41,8 @@ fn a_body_the_kernel_built_is_drawn_from_its_own_topology(cx: &mut gpui_kit::Tes
     }
 }
 
-#[gpui_kit::test]
-fn the_document_says_the_geometry_came_from_the_kernel(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn the_document_says_the_geometry_came_from_the_kernel() {
     let mut driver = Driver::new();
     let before = answer(&mut driver, r#"{"id":"observe.document","params":{}}"#);
     assert_eq!(
@@ -63,9 +60,8 @@ fn the_document_says_the_geometry_came_from_the_kernel(cx: &mut gpui_kit::TestAp
     assert_eq!(after["result"]["features"][0]["faces"], json!(6));
 }
 
-#[gpui_kit::test]
-fn creating_a_body_is_one_undo_step(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn creating_a_body_is_one_undo_step() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -77,9 +73,8 @@ fn creating_a_body_is_one_undo_step(cx: &mut gpui_kit::TestAppContext) {
     assert_eq!(driver.session().features().len(), 0);
 }
 
-#[gpui_kit::test]
-fn a_body_the_kernel_refuses_says_why(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_body_the_kernel_refuses_says_why() {
     let mut driver = Driver::new();
     // An outline the profile check refuses: the model states the loop, and the check refuses it
     // in its own words, which is what a person reads.
@@ -95,11 +90,8 @@ fn a_body_the_kernel_refuses_says_why(cx: &mut gpui_kit::TestAppContext) {
 
 /// A value the model's vocabulary refuses is refused before anything is built, in the words
 /// the window and a design source both quote.
-#[gpui_kit::test]
-fn a_value_outside_the_vocabulary_is_refused_in_the_models_words(
-    cx: &mut gpui_kit::TestAppContext,
-) {
-    let _ = cx;
+#[test]
+fn a_value_outside_the_vocabulary_is_refused_in_the_models_words() {
     let mut driver = Driver::new();
     let response = answer(
         &mut driver,
@@ -114,9 +106,8 @@ fn a_value_outside_the_vocabulary_is_refused_in_the_models_words(
     assert_eq!(driver.session().features().len(), 0);
 }
 
-#[gpui_kit::test]
-fn a_cylinder_is_drawn_as_strips_and_closed_rings(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_cylinder_is_drawn_as_strips_and_closed_rings() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -161,9 +152,8 @@ fn a_cylinder_is_drawn_as_strips_and_closed_rings(cx: &mut gpui_kit::TestAppCont
     assert!(span.x > 1.0 && span.y > 1.0 && span.z > 1.0, "{span:?}");
 }
 
-#[gpui_kit::test]
-fn a_box_is_still_six_quads(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_box_is_still_six_quads() {
     let mut driver = Driver::new();
     answer(&mut driver, r#"{"id":"doc.create_body","params":{}}"#);
     let scene = driver.session().scene();
@@ -173,12 +163,12 @@ fn a_box_is_still_six_quads(cx: &mut gpui_kit::TestAppContext) {
     }
 }
 
-#[gpui_kit::test]
-fn the_band_between_two_circles_does_not_twist(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn the_band_between_two_circles_does_not_twist() {
     // A twisted band still has the right counts and the right volume, so the only
     // thing that catches it is the geometry: every quad of a cylinder's lateral
     // face faces away from the axis, not along it.
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -213,9 +203,8 @@ fn the_band_between_two_circles_does_not_twist(cx: &mut gpui_kit::TestAppContext
     assert!(checked > 8, "checked only {checked} quads");
 }
 
-#[gpui_kit::test]
-fn a_feature_rebuilds_from_its_parameters_in_one_undo_step(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_feature_rebuilds_from_its_parameters_in_one_undo_step() {
     let mut driver = Driver::new();
     let created = answer(
         &mut driver,
@@ -245,9 +234,8 @@ fn a_feature_rebuilds_from_its_parameters_in_one_undo_step(cx: &mut gpui_kit::Te
     assert_eq!(driver.session().features()[0].volume(), Some(12.0));
 }
 
-#[gpui_kit::test]
-fn a_refused_rebuild_keeps_the_body_it_had(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_refused_rebuild_keeps_the_body_it_had() {
     let mut driver = Driver::new();
     let created = answer(&mut driver, r#"{"id":"doc.create_body","params":{}}"#);
     let id = created["result"]["id"].as_str().expect("an id").to_owned();
@@ -273,9 +261,8 @@ fn a_refused_rebuild_keeps_the_body_it_had(cx: &mut gpui_kit::TestAppContext) {
     );
 }
 
-#[gpui_kit::test]
-fn a_fixture_feature_says_why_it_cannot_be_edited_by_parameters(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_fixture_feature_says_why_it_cannot_be_edited_by_parameters() {
     let mut driver = Driver::new();
     let created = answer(&mut driver, r#"{"id":"doc.fixture_add_body","params":{}}"#);
     let id = created["result"]["created"][0]
@@ -299,9 +286,8 @@ fn a_fixture_feature_says_why_it_cannot_be_edited_by_parameters(cx: &mut gpui_ki
     );
 }
 
-#[gpui_kit::test]
-fn two_bodies_sit_beside_each_other_instead_of_on_top(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn two_bodies_sit_beside_each_other_instead_of_on_top() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -340,9 +326,8 @@ fn two_bodies_sit_beside_each_other_instead_of_on_top(cx: &mut gpui_kit::TestApp
     );
 }
 
-#[gpui_kit::test]
-fn a_feature_can_be_moved_and_the_move_survives_a_round_trip(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_feature_can_be_moved_and_the_move_survives_a_round_trip() {
     let path = std::env::temp_dir().join("cadio-placement.cadio");
     let path = path.to_string_lossy().into_owned();
     let mut driver = Driver::new();
@@ -375,9 +360,8 @@ fn a_feature_can_be_moved_and_the_move_survives_a_round_trip(cx: &mut gpui_kit::
     assert_eq!(driver.session().features()[0].placement.x, 40.0);
 }
 
-#[gpui_kit::test]
-fn a_hole_can_be_cut_through_a_box_and_survives_a_round_trip(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_hole_can_be_cut_through_a_box_and_survives_a_round_trip() {
     let path = std::env::temp_dir().join("cadio-hole.cadio");
     let path = path.to_string_lossy().into_owned();
     let mut driver = Driver::new();
@@ -420,9 +404,8 @@ fn a_hole_can_be_cut_through_a_box_and_survives_a_round_trip(cx: &mut gpui_kit::
     );
 }
 
-#[gpui_kit::test]
-fn cutting_something_that_is_not_a_box_says_so(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn cutting_something_that_is_not_a_box_says_so() {
     let mut driver = Driver::new();
     let created = answer(&mut driver, r#"{"id":"doc.create_cylinder","params":{}}"#);
     let id = created["result"]["id"].as_str().expect("an id").to_owned();
@@ -440,9 +423,8 @@ fn cutting_something_that_is_not_a_box_says_so(cx: &mut gpui_kit::TestAppContext
     );
 }
 
-#[gpui_kit::test]
-fn a_body_can_be_turned_and_the_turn_is_shown_and_saved(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_body_can_be_turned_and_the_turn_is_shown_and_saved() {
     let path = std::env::temp_dir().join("cadio-spin.cadio");
     let path = path.to_string_lossy().into_owned();
     let mut driver = Driver::new();
@@ -499,9 +481,8 @@ fn a_body_can_be_turned_and_the_turn_is_shown_and_saved(cx: &mut gpui_kit::TestA
     assert_eq!(driver.session().features()[0].placement.spin, 90.0);
 }
 
-#[gpui_kit::test]
-fn a_rod_can_be_merged_through_a_box_and_survives_a_round_trip(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_rod_can_be_merged_through_a_box_and_survives_a_round_trip() {
     let path = std::env::temp_dir().join("cadio-union.cadio");
     let path = path.to_string_lossy().into_owned();
     let mut driver = Driver::new();
@@ -566,13 +547,13 @@ fn a_rod_can_be_merged_through_a_box_and_survives_a_round_trip(cx: &mut gpui_kit
     assert!((volume - (before + added)).abs() < 1e-6, "{volume}");
 }
 
-#[gpui_kit::test]
-fn a_wall_bounded_by_an_arc_is_drawn_only_over_that_arc(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_wall_bounded_by_an_arc_is_drawn_only_over_that_arc() {
     // The body is a 20 x 10 rectangle whose top edge is a semicircle of radius 10, so its
     // cylindrical wall covers the half of that circle above the chord. A wall sampled over the
     // whole circle would draw a wall through the material and below the chord, which is what
     // the window showed before this test existed.
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -628,13 +609,13 @@ fn a_wall_bounded_by_an_arc_is_drawn_only_over_that_arc(cx: &mut gpui_kit::TestA
     );
 }
 
-#[gpui_kit::test]
-fn a_curved_wall_shades_across_its_pieces(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_curved_wall_shades_across_its_pieces() {
     // The host paints filled paths, so it cannot interpolate a normal across a polygon. What
     // makes a wall read as curved is that its pieces are narrow on screen and each carries its
     // own normal: the shades step, but the steps are under a pixel wide. A flat face has one
     // shade, which is the control in the same test.
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -678,13 +659,13 @@ fn a_curved_wall_shades_across_its_pieces(cx: &mut gpui_kit::TestAppContext) {
     );
 }
 
-#[gpui_kit::test]
-fn a_blend_meets_its_faces_at_edges_and_shades_smoothly(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_blend_meets_its_faces_at_edges_and_shades_smoothly() {
     // Two things at once, because they are easy to confuse: the boundary between the blend and
     // the faces it meets is a real edge and must be drawn — hiding it was wrong — while the
     // blend's own shading must not step visibly, which is a matter of how many pieces it is
     // drawn in.
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,

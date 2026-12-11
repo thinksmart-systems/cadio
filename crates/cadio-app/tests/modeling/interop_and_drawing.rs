@@ -1,14 +1,15 @@
 //! End-to-end STEP interoperability, B-Rep healing, secondary modeling, 3D re-export,
 //! and tolerance / GD&T annotated engineering drawing tests (`SVG`, `PDF`, `DXF`, and desktop UI).
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use crate::workbench::*;
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
 
-use cadio_app::Shell;
-use cadio_app::handles;
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use cadio_app::session::HandleInfo;
 use cadio_app::session::{
-    CommandError, HandleInfo, ParamCheck, Placement, Registry, Session, UiSnapshot, body_is_closed,
-    builtin,
+    CommandError, ParamCheck, Placement, Registry, Session, UiSnapshot, body_is_closed, builtin,
 };
 use cadio_exchange::dxf::{
     DxfEntity, LAYER_DIMENSIONS, LAYER_GDT, dxf_engineering_drawing_annotated_text, read_dxf_str,
@@ -27,8 +28,7 @@ use cadio_kernel::hlr::{
 };
 use cadio_kernel::{Limit, extrude, mass};
 use cadio_model::{Body, Profile, Tolerance, Unit};
-use gpui_kit::TestAppContext;
-use gpui_kit::test::TestWindowExt as _;
+
 use serde_json::{Value, json};
 
 struct TempDirGuard(PathBuf);
@@ -544,29 +544,17 @@ fn tolerance_and_gdt_annotated_drawing_exports_svg_pdf_and_dxf() {
     assert!(texts.contains(&"A") && texts.contains(&"B"));
 }
 
-fn open_shell_window(
-    cx: &mut TestAppContext,
-    width: f32,
-    height: f32,
-    scale: f32,
-    dark: bool,
-) -> (gpui_kit::WindowHandle<Shell>, gpui_kit::VisualTestContext) {
-    let handle = cx.open_window(
-        gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
-        |window, cx| {
-            gpui_kit::init(cx);
-            cadio_app::init(cx);
-            let mut shell = Shell::with_dark(dark, window, cx);
-            shell.set_frame_pump(false);
-            shell.report_scale(scale);
-            shell
-        },
-    );
-    let mut visual = gpui_kit::VisualTestContext::from_window(handle.into(), cx);
-    visual.update(|window, cx| window.render_frame(cx));
-    (handle, visual)
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn open_shell_window(width: f32, height: f32, scale: f32, dark: bool) -> (State, Mounted) {
+    let mut ui = Mounted::sized(Workbench::new(), width, height);
+    if !dark {
+        ui.call("ui.toggle_theme", serde_json::json!({})).unwrap();
+    }
+    let _ = scale;
+    (ui.state.clone(), ui)
 }
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn find_handle(all: &[HandleInfo], name: &str) -> HandleInfo {
     all.iter()
         .find(|h| h.name == name)
@@ -574,53 +562,48 @@ fn find_handle(all: &[HandleInfo], name: &str) -> HandleInfo {
         .unwrap_or_else(|| panic!("missing handle `{name}`"))
 }
 
-#[gpui_kit::test]
-fn desktop_drawing_view_renders_with_title_block_and_section_in_dark_and_light_themes(
-    cx: &mut TestAppContext,
-) {
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn desktop_drawing_view_renders_with_title_block_and_section_in_dark_and_light_themes() {
     for dark in [true, false] {
-        let (handle, mut visual) = open_shell_window(cx, 1280.0, 720.0, 1.0, dark);
-        let view_state = handle
-            .update(&mut visual, |shell, _, cx| {
-                let plate = shell
-                    .call(
-                        cadio_model::commands::CREATE_BODY,
-                        json!({ "width": 40.0, "height": 25.0, "below": 4.0, "above": 4.0 }),
-                        cx,
-                    )
-                    .expect("body");
-                let plate_id = plate.result["id"].as_str().unwrap().to_owned();
-                shell
-                    .call("doc.cut_hole", json!({ "id": plate_id, "radius": 4.0 }), cx)
-                    .expect("hole");
-                shell
-                    .call(
-                        "doc.set_title_block",
-                        json!({
-                            "title": "Bearing Housing",
-                            "part_number": "BH-202",
-                            "author": "Cadio",
-                            "revision": "A"
-                        }),
-                        cx,
-                    )
-                    .expect("title block");
-                shell
-                    .call(
-                        "ui.drawing_view",
-                        json!({ "open": true, "include_section": true }),
-                        cx,
-                    )
-                    .expect("open drawing view")
-                    .result
-            })
-            .expect("setup drawing view");
+        let (handle, mut visual) = open_shell_window(1280.0, 720.0, 1.0, dark);
+        let view_state = {
+            let shell = &mut *handle.borrow_mut();
+            let plate = shell
+                .call(
+                    cadio_model::commands::CREATE_BODY,
+                    json!({ "width": 40.0, "height": 25.0, "below": 4.0, "above": 4.0 }),
+                )
+                .expect("body");
+            let plate_id = plate.result["id"].as_str().unwrap().to_owned();
+            shell
+                .call("doc.cut_hole", json!({ "id": plate_id, "radius": 4.0 }))
+                .expect("hole");
+            shell
+                .call(
+                    "doc.set_title_block",
+                    json!({
+                        "title": "Bearing Housing",
+                        "part_number": "BH-202",
+                        "author": "Cadio",
+                        "revision": "A"
+                    }),
+                )
+                .expect("title block");
+            shell
+                .call(
+                    "ui.drawing_view",
+                    json!({ "open": true, "include_section": true }),
+                )
+                .expect("open drawing view")
+                .result
+        };
         assert_eq!(view_state["open"], json!(true));
         assert_eq!(view_state["include_section"], json!(true));
         assert_eq!(view_state["view_count"], json!(5));
-        visual.update(|window, cx| window.render_frame(cx));
+        visual.frame();
 
-        let all = visual.update(|_, cx| handles::snapshot(cx));
+        let all = visual.handles();
         let view = find_handle(&all, "drawing:view");
         let canvas = find_handle(&all, "drawing:canvas");
         assert!(view.width > 400.0 && view.height > 300.0);

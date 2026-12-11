@@ -26,7 +26,7 @@ P5 refusal recovery cards, off-thread cancellable document rebuild scheduling
 (`RebuildScheduler`, `status:rebuild` / `status:rebuild_stop`), multi-resolution
 (`1280×720`, `1440×900`, `3840×2160`) dark/light layout invariants, and
 50-body GPU mesh-generation cache reuse, while preserving `docs/architecture.md`
-layering, design-token hygiene, fixed chrome heights (`112 px` top token sum,
+layering, design-token hygiene, fixed chrome heights (`136 px` top token sum,
 `66 px` bottom), and document program replay compatibility.
 
 ## Requirements
@@ -119,7 +119,7 @@ and `ui.toggle_diff` SHALL appear on the `Inspect` ribbon under `Observe`.
 #### Scenario: Browser, side panes, ribbon, timeline strip, and palette scroll when overflowing
 
 - **WHEN** the browser tree, an open side pane (`text`, `diff`, `bom`, `agent`, or `design`), the ribbon tiles strip, the history timeline strip, or the command palette list holds more items than fit the viewport bounds
-- **THEN** each container uses a stateful GPUI scroll container along its overflow axis (vertical for tree, side panes, and palette; horizontal for ribbon tiles and history chips) so controls and rows remain reachable without clipping
+- **THEN** each container uses a stateful native scroll container along its overflow axis (vertical for tree, side panes, and palette; horizontal for ribbon tiles and history chips) so controls and rows remain reachable without clipping
 - **AND** fixed timeline transport controls and summary counters remain visible outside the horizontal chip scroll region
 
 #### Scenario: App bar triggers the palette and Inspect ribbon exposes Compare
@@ -555,7 +555,7 @@ undo history.
 #### Scenario: Material presets switch viewport look without mutating document history or chrome bounds
 
 - **WHEN** a solid body is displayed and `view.material` is invoked or pressed via `View > Display` (`toolbar:view.material:clay`, `toolbar:view.material:aluminum`, `toolbar:view.material:slate`, `toolbar:view.material:acrylic`)
-- **THEN** `ViewState::material` updates to the chosen preset (`clay` default), the GPU studio shader renders distinct material albedo/specular/Fresnel-rim luminance profiles, `toolbar:view.material:<active>` highlights as current, `session.revision()` and undo/redo history remain unchanged, and fixed shell chrome heights (`112 px` top, `66 px` bottom) do not grow
+- **THEN** `ViewState::material` updates to the chosen preset (`clay` default), the GPU studio shader renders distinct material albedo/specular/Fresnel-rim luminance profiles, `toolbar:view.material:<active>` highlights as current, `session.revision()` and undo/redo history remain unchanged, and fixed shell chrome heights (`136 px` top, `66 px` bottom) do not grow
 
 #### Scenario: Ground shadow and CPU fallback behave cleanly across modes and headless adapters
 
@@ -591,7 +591,7 @@ rendering only as a non-GPU fallback.
 #### Scenario: 3D gizmo primitives preserve color channels, perspective foreshortening, and X-ray depth cueing
 
 - **WHEN** the GPU renderer draws `GizmoMeshKind::{Arrow, Hub, Ring}` primitives alongside scene solids
-- **THEN** world-aligned Red X / Green Y / Blue Z primitives preserve `.bgr` color fidelity, an arrow tilted toward the camera foreshortens in screen span relative to a perpendicular arrow of equal world length, portions in front of solids render opaque with 3D studio shading, and portions behind solids render softly translucent through the `gizmo_xray` pass
+- **THEN** world-aligned X, Y, and Z primitives present red, green, and blue respectively in the host’s negotiated texture format, an arrow tilted toward the camera foreshortens in screen span relative to a perpendicular arrow of equal world length, portions in front of solids render opaque with 3D studio shading, and portions behind solids render softly translucent through the `gizmo_xray` pass
 
 #### Scenario: Interactive hitboxes remain synchronized and 2D paint_gizmos serves as non-GPU fallback
 
@@ -673,7 +673,7 @@ displaying on-canvas glyphs (`H`, `V`, `=`, `◉`, distance value, `∥`, `⊥`,
 #### Scenario: Extended sketch:bar controls and canvas glyphs preserve 1280x720 zero-HUD-overlap and fixed chrome invariants
 
 - **WHEN** `sketch:bar` mounts all 9 constraint controls (`sketch:constrain:{h,v,eq,concentric,dist,parallel,perpendicular,fixed,tangent}`) with active `∥`, `⊥`, `Fix`, and `T` canvas glyphs at `1280×720` (`1×`) and `3840×2160` (`2×`)
-- **THEN** `sketch:bar`, `viewport:compass`, and `viewport:nav` remain pairwise disjoint inside the viewport and fixed top (`112 px` token sum) and bottom (`66 px`) shell chrome heights do not grow
+- **THEN** `sketch:bar`, `viewport:compass`, and `viewport:nav` remain pairwise disjoint inside the viewport and fixed top (`136 px` token sum) and bottom (`66 px`) shell chrome heights do not grow
 
 #### Scenario: Invalid constraint assignments refuse clearly without altering sketch geometry
 
@@ -1187,7 +1187,7 @@ and `status:rebuild` / `status:rebuild_stop` inside the `28 px` status bar.
 #### Scenario: Async rebuild reports progress to observe.ui and status:rebuild, and ui.rebuild_cancel stops via status:rebuild_stop
 
 - **WHEN** `ui.rebuild_async` starts a multi-step rebuild with deterministic `delay_ms` (capped at `5000 ms` even when a larger integer is passed)
-- **THEN** `observe.ui` reports `rebuild` telemetry (`generation`, `phase`, `completed`, `total`, `active_feature`, `elapsed_ms`), `status_bar` renders `status:rebuild` and `status:rebuild_stop` within the existing `28 px` status bar (`66 px` bottom chrome, `112 px` top token sum) without overlapping `status:unit`..`status:mode`
+- **THEN** `observe.ui` reports `rebuild` telemetry (`generation`, `phase`, `completed`, `total`, `active_feature`, `elapsed_ms`), `status_bar` renders `status:rebuild` and `status:rebuild_stop` within the existing `28 px` status bar (`66 px` bottom chrome, `136 px` top token sum) without overlapping `status:unit`..`status:mode`
 - **AND** activating `status:rebuild_stop` or invoking `ui.rebuild_cancel {}` cancels the in-flight rebuild, clears `status:rebuild` and `status:rebuild_stop` back to idle, and preserves the prior evaluated document and scene unchanged
 
 #### Scenario: Async rebuild commands satisfy closed schemas, path policy, negative controls, and session layering
@@ -1199,15 +1199,22 @@ and `status:rebuild` / `status:rebuild_stop` inside the `28 px` status bar.
 
 Across `1280×720` (`1×`), `1440×900` (`1×`), and `3840×2160` (`2×`) window
 configurations in both dark and light themes, the desktop shell SHALL preserve
-fixed top (`112 px` token sum) and bottom (`66 px`) chrome heights, zero ribbon
-clipping or collapsed docks (`>= 148 px`), a usable viewport (`height > 400 px`),
+fixed top (`136 px`) and bottom (`66 px`) chrome heights, a vertically unclipped
+ribbon with horizontal scrolling for overflow, visible docks (`>= 148 px`),
+a usable viewport (`height > 400 px`),
 non-overlapping status bar segments, and zero pairwise overlap across active
 viewport HUD overlays.
 
 #### Scenario: Chrome, docks, ribbon, viewport, and HUD overlays remain legible and non-overlapping across 1280x720, 1440x900, and 3840x2160
 
 - **WHEN** the desktop shell renders at `1280×720` (`1×`), `1440×900` (`1×`), and `3840×2160` (`2×`, `1920×1080` logical at `scale = 2.0`) in both dark and light themes with `Model`/`View`/`Inspect` ribbon tabs and active viewport HUD bars (`viewport:compass`, `nav:*`, `section:bar`, `measure:bar`, `explode:bar`, `task:banner`, `patch:bar`, `sketch:bar`, and active `status:rebuild`/`status:rebuild_stop`)
-- **THEN** top token heights remain `112 px` (`viewport.y == 122 px`), bottom chrome remains `66 px` (`history` `38 px` + `status_bar` `28 px`), `card:browser.width >= 148 px` and `panel:properties.width >= 148 px`, `viewport.height > 400 px`, ribbon sections fit vertically without clipping (`<= 56 px`), status bar handles stay left-to-right non-overlapping, and visible viewport HUD overlays have zero pairwise bounding-box overlap
+- **THEN** top token heights remain `136 px` (`viewport.y == 136 px`), bottom chrome remains `66 px` (`history` `38 px` + `status_bar` `28 px`), `card:browser.width >= 148 px` and `panel:properties.width >= 148 px`, `viewport.height > 400 px`, ribbon sections fit vertically without clipping (`<= 68 px`), status bar handles stay left-to-right non-overlapping, and visible viewport HUD overlays have zero pairwise bounding-box overlap
+
+#### Scenario: The default workbench retains the GPUI layout at 1× scale
+
+- **WHEN** Bolted Flange is open in the Model workbench at a `1440×900` client area
+- **THEN** the browser is `208 px` wide, the Inspector is `244 px` wide, each divider is `5 px` wide, and the viewport starts at `(213, 136)` and measures `978×698 px`
+- **AND** the app bar orders Open, Save, Export, Undo, Redo and document tabs from left to right with the theme and command search right-aligned, and the viewport retains a right-aligned compass and centered navigation strip
 
 ### Requirement: Large-scene GPU mesh-generation reuse across camera orbit and hover updates
 
@@ -1301,7 +1308,7 @@ Before closing Wave 13, live `CADIO_AGENT=1` desktop smoke sessions at
 `sketch:bar` controls, crisp `∥`, `⊥`, `Fix`, `T` canvas glyphs, persisted
 constraints surviving `doc.save` → `doc.open`, 1-step `doc.undo`/`doc.redo`,
 and live `text_pane` `ui.source_scrub` on a `doc.set_constraints` literal with
-zero HUD overlap and invariant `112 px` / `66 px` chrome.
+zero HUD overlap and invariant `136 px` / `66 px` chrome.
 
 #### Scenario: Live multi-resolution visual QA records executed build, GPU, compositor, and screenshot inspection
 
@@ -1310,7 +1317,7 @@ zero HUD overlap and invariant `112 px` / `66 px` chrome.
 
 ### Requirement: Sketch ConstraintKind::Radius solver, glyph, and sketch:bar control
 
-`session::sketch_constraints` SHALL implement `ConstraintKind::Radius { arc, value }` as the tenth 2D constraint with `R{value:.1}` canvas glyphs, Jacobian DOF accounting, and iterative circumcircle convergence, exposed on `sketch:bar` without breaking `112 px` / `66 px` chrome.
+`session::sketch_constraints` SHALL implement `ConstraintKind::Radius { arc, value }` as the tenth 2D constraint with `R{value:.1}` canvas glyphs, Jacobian DOF accounting, and iterative circumcircle convergence, exposed on `sketch:bar` without breaking `136 px` / `66 px` chrome.
 
 #### Scenario: Apply Radius constraint to an arc and verify convergence, DOF, and persistence
 
@@ -1339,7 +1346,7 @@ The shell SHALL provide closed-schema, path-free `sketch.project_reference` proj
 #### Scenario: Extended sketch:bar Radius and Project 3D controls preserve chrome and HUD layout
 
 - **WHEN** `sketch:bar` renders `Radius` and `Project 3D` controls alongside existing constraint controls at `1280×720` (`1×`) and `3840×2160` (`2×`)
-- **THEN** `sketch:bar`, `viewport:compass`, and `viewport:nav` have zero pairwise bounding-box overlap and fixed top (`112 px` token sum) and bottom (`66 px`) chrome heights remain invariant
+- **THEN** `sketch:bar`, `viewport:compass`, and `viewport:nav` have zero pairwise bounding-box overlap and fixed top (`136 px` token sum) and bottom (`66 px`) chrome heights remain invariant
 
 ### Requirement: Closed-schema parameter commands and Unified Inspector parameters section
 
@@ -1378,7 +1385,7 @@ The Rust DSL view in `text:pane` SHALL provide an editable `source:rust:edit` bu
 
 - **WHEN** a user edits `source:rust:edit` in the `Rust DSL` tab and triggers Apply or `Ctrl+Enter`
 - **THEN** valid edits invoke `doc.apply_rust_dsl` to update 3D geometry live in one undo step
-- **AND** invalid edits keep the user's buffer open with an inline line/column diagnostic while preserving the previously valid 3D viewport geometry and `112 px` / `66 px` shell chrome
+- **AND** invalid edits keep the user's buffer open with an inline line/column diagnostic while preserving the previously valid 3D viewport geometry and `136 px` / `66 px` shell chrome
 
 ### Requirement: Strict AST ownership badges and click-to-jump across Inspector and Rust DSL tabs
 
@@ -1388,7 +1395,7 @@ Inspector parameter rows and Rust DSL source views SHALL surface read-only locke
 
 - **WHEN** a document evaluated via `doc.apply_rust_dsl` contains `DirectLiteral`, `SingleVar`, `FormulaLocked`, and `LoopLocked` inputs across `Inspector` and `Rust DSL` tabs
 - **THEN** `FormulaLocked` inputs render read-only `= <expr>` badges and `LoopLocked` inputs render read-only `loop L<line>` badges that refuse direct scrub/edit write-back
-- **AND** clicking a locked badge or `SingleVar` binding jumps to and highlights the defining `source:rust:line:{line}` in the `Rust DSL` tab while preserving `112 px` top / `66 px` bottom chrome
+- **AND** clicking a locked badge or `SingleVar` binding jumps to and highlights the defining `source:rust:line:{line}` in the `Rust DSL` tab while preserving `136 px` top / `66 px` bottom chrome
 
 ### Requirement: Closed-schema mate commands and observe.mates observation
 
@@ -1402,13 +1409,13 @@ The registry SHALL expose `.off_tile()`, `#[serde(deny_unknown_fields)]`, zero-p
 
 ### Requirement: Inspector mates rows in Browser and Inspector
 
-The Browser/Inspector SHALL render `inspector:mates` rows listing active assembly mates with kind/anchor labels, scalar DOF readouts, and edit/remove controls while keeping `112 px` top and `66 px` bottom chrome invariant.
+The Browser/Inspector SHALL render `inspector:mates` rows listing active assembly mates with kind/anchor labels, scalar DOF readouts, and edit/remove controls while keeping `136 px` top and `66 px` bottom chrome invariant.
 
 #### Scenario: Display inspector:mates rows and preserve fixed chrome heights
 
 - **WHEN** an assembly document with one or more `doc.mate` entries opens in the desktop shell
 - **THEN** `inspector:mates` renders a row per mate showing its identifier, `MateKind`, parent/child anchors, and current scalar/DOF value
-- **AND** removing or editing a mate updates the tree and 3D placements while keeping `112 px` top and `66 px` bottom chrome heights intact
+- **AND** removing or editing a mate updates the tree and 3D placements while keeping `136 px` top and `66 px` bottom chrome heights intact
 
 ### Requirement: Interactive single-joint DOF preview committing in one undo step
 
@@ -1442,13 +1449,13 @@ The registry SHALL register a path-free, read-only `.off_tile()` `#[serde(deny_u
 
 ### Requirement: Ribbon File group 3MF, DXF, and SVG controls preserving chrome and zero IconName
 
-The `Model` tab's `ribbon:section:File` group SHALL expose `toolbar:doc.export_3mf`, `toolbar:doc.export_dxf`, and `toolbar:doc.export_svg` backed by curated inline SVG `CadioIcon` entries with zero `IconName` usage, preserving `112 px` top and `66 px` bottom fixed chrome heights.
+The `Model` tab's `ribbon:section:File` group SHALL expose `toolbar:doc.export_3mf`, `toolbar:doc.export_dxf`, and `toolbar:doc.export_svg` backed by curated inline SVG `CadioIcon` entries with zero `IconName` usage, preserving `136 px` top and `66 px` bottom fixed chrome heights.
 
 #### Scenario: Render File export controls within fixed shell chrome across resolutions
 
 - **WHEN** the desktop shell renders the `Model` ribbon `File` section at `1280×720`, `1440×900`, and `3840×2160`
 - **THEN** `toolbar:doc.export_3mf`, `toolbar:doc.export_dxf`, and `toolbar:doc.export_svg` publish non-overlapping bounds inside `ribbon:section:File` without `IconName`
-- **AND** top chrome remains `112 px` (`viewport.y == 122 px`) and bottom chrome remains `66 px` with zero ribbon clipping
+- **AND** top chrome remains `136 px` (`viewport.y == 136 px`) and bottom chrome remains `66 px` with zero ribbon clipping
 
 ### Requirement: B-Rep face anchor derivation and doc.mate_from_picks command
 
@@ -1473,11 +1480,11 @@ The registry and Inspector SHALL provide path-free `.off_tile()` `ui.mate_wizard
 
 - **WHEN** `ui.mate_wizard` activates, the user picks a parent face and a child face in the 3D viewport, chooses a `MateKind` in `inspector:mate_wizard`, and commits (or presses `Escape` to cancel)
 - **THEN** committing executes `doc.mate_from_picks` in one undoable step, updates child placement via `solve_mate_tree`, and closes `inspector:mate_wizard`
-- **AND** cancelling or pressing `Escape` exits the 2-pick wizard without mutating the document or chrome heights (`112 px` / `66 px`)
+- **AND** cancelling or pressing `Escape` exits the 2-pick wizard without mutating the document or chrome heights (`136 px` / `66 px`)
 
 ### Requirement: Sketch trim, mirror, project_picked commands and sketch:bar controls
 
-The registry SHALL expose path-free `.off_tile()` `#[serde(deny_unknown_fields)]` `sketch.trim`, `sketch.mirror`, and `sketch.project_picked`, and `sketch:bar` SHALL expose `Trim` (`sketch:tool:trim`), `Mirror` (`sketch:tool:mirror`), and `Proj` (`sketch:project_pick`) preserving `1280×720` / `3840×2160` zero HUD overlap and `112 px` / `66 px` fixed chrome.
+The registry SHALL expose path-free `.off_tile()` `#[serde(deny_unknown_fields)]` `sketch.trim`, `sketch.mirror`, and `sketch.project_picked`, and `sketch:bar` SHALL expose `Trim` (`sketch:tool:trim`), `Mirror` (`sketch:tool:mirror`), and `Proj` (`sketch:project_pick`) preserving `1280×720` / `3840×2160` zero HUD overlap and `136 px` / `66 px` fixed chrome.
 
 #### Scenario: Trim, mirror, and project picked 3D feature edges/faces inside active sketch
 
@@ -1488,7 +1495,7 @@ The registry SHALL expose path-free `.off_tile()` `#[serde(deny_unknown_fields)]
 #### Scenario: Extended sketch:bar preserves multi-resolution HUD isolation and fixed chrome
 
 - **WHEN** `sketch:bar` renders `sketch:tool:trim`, `sketch:tool:mirror`, and `sketch:project_pick` at `1280×720` (`1×`) and `3840×2160` (`2×`)
-- **THEN** `sketch:bar`, `viewport:compass`, and `viewport:nav` maintain zero pairwise bounding-box overlap and fixed top (`112 px`) and bottom (`66 px`) chrome heights stay unchanged
+- **THEN** `sketch:bar`, `viewport:compass`, and `viewport:nav` maintain zero pairwise bounding-box overlap and fixed top (`136 px`) and bottom (`66 px`) chrome heights stay unchanged
 
 ### Requirement: Formula strings in sketch dimension and radius inputs binding parameters
 
@@ -1530,7 +1537,7 @@ The command registry SHALL expose path-free `.off_tile()` `#[serde(deny_unknown_
 
 ### Requirement: Session configuration commands, observe.configurations, and CONFIGURATIONS pill switcher
 
-The command registry SHALL expose path-free `.off_tile()` `#[serde(deny_unknown_fields)]` commands `doc.set_configuration`, `doc.remove_configuration`, `doc.activate_configuration`, and `observe.configurations`, and `panel:properties` SHALL mount a compact `CONFIGURATIONS` pill switcher (`inspector:config:{name}`) directly above `PARAMETERS` without growing fixed top (`112 px`) or bottom (`66 px`) chrome.
+The command registry SHALL expose path-free `.off_tile()` `#[serde(deny_unknown_fields)]` commands `doc.set_configuration`, `doc.remove_configuration`, `doc.activate_configuration`, and `observe.configurations`, and `panel:properties` SHALL mount a compact `CONFIGURATIONS` pill switcher (`inspector:config:{name}`) directly above `PARAMETERS` without growing fixed top (`136 px`) or bottom (`66 px`) chrome.
 
 #### Scenario: Manage, activate, and switch configurations via commands and inspector:config:{name} pills
 
@@ -1593,13 +1600,13 @@ The registry SHALL register closed-schema `#[serde(deny_unknown_fields)]` `doc.e
 
 ### Requirement: Ribbon File PDF tile preserving fixed chrome and zero IconName
 
-`MODEL_SECTIONS` `File` (`ribbon:section:File`) SHALL render `toolbar:doc.export_pdf` (`PDF`) directly beneath `toolbar:doc.export_svg` (`SVG`) using curated inline SVG `CadioIcon` (zero `IconName`) while preserving `112 px` top and `66 px` bottom chrome.
+`MODEL_SECTIONS` `File` (`ribbon:section:File`) SHALL render `toolbar:doc.export_pdf` (`PDF`) directly beneath `toolbar:doc.export_svg` (`SVG`) using curated inline SVG `CadioIcon` (zero `IconName`) while preserving `136 px` top and `66 px` bottom chrome.
 
 #### Scenario: Render PDF tile directly beneath SVG in Ribbon File section within fixed chrome
 
 - **WHEN** the desktop shell renders the `Model` ribbon `File` section at `1280×720`, `1440×900`, and `3840×2160`
 - **THEN** `toolbar:doc.export_pdf` publishes non-overlapping bounds directly beneath `toolbar:doc.export_svg` inside `ribbon:section:File` with zero `IconName` usage
-- **AND** top chrome remains `112 px` (`viewport.y == 122 px`) and bottom chrome remains `66 px` with zero ribbon clipping
+- **AND** top chrome remains `136 px` (`viewport.y == 136 px`) and bottom chrome remains `66 px` with zero ribbon clipping
 
 ### Requirement: Interactive Mirror and Pattern task cards (ui.begin_mirror, ui.begin_pattern) with 1280x720 Ribbon triggers
 
@@ -1608,7 +1615,7 @@ The registry and desktop shell SHALL expose path-free `.off_tile()` `#[serde(den
 #### Scenario: Launch Mirror and Pattern task cards from Ribbon or commands and fit within 1280x720
 
 - **WHEN** a user invokes `ui.begin_mirror` or `ui.begin_pattern` (or activates their Ribbon tiles at `1280×720`) and commits valid parameters or cancels with `Escape`
-- **THEN** `task:mirror` submits `doc.mirror` and `task:pattern` submits `doc.pattern_linear` or `doc.pattern_circular` in one undoable step, `Escape` cancels cleanly without mutating the document, and all `Model` Ribbon sections fit within `1280×720` with zero horizontal overflow, zero clipping, and invariant `112 px` / `66 px` chrome
+- **THEN** `task:mirror` submits `doc.mirror` and `task:pattern` submits `doc.pattern_linear` or `doc.pattern_circular` in one undoable step, `Escape` cancels cleanly without mutating the document, and all `Model` Ribbon sections remain accessible within `1280×720`, with overflow scrolling inside the ribbon, no vertical clipping, and invariant `136 px` / `66 px` chrome
 
 ### Requirement: Inline + Config creation and per-SKU remove controls in CONFIGURATIONS header
 
@@ -1627,7 +1634,7 @@ By default (`right_dock_split == false`), the shell SHALL merge `Properties` and
 
 - **WHEN** the desktop shell starts in its default state (`right_dock_split == false`)
 - **THEN** a single right dock renders with `inspector:tab:inspector` active, alongside `source:mode:rust`, `source:mode:program`, and `inspector:split` in the dock header without overlap or clipping
-- **AND** fixed chrome heights (`112 px` top token sum, `66 px` bottom) remain unchanged
+- **AND** fixed chrome heights (`136 px` top token sum, `66 px` bottom) remain unchanged
 
 #### Scenario: Switching to Rust DSL or Program inside the unified dock frees viewport width
 
@@ -1723,12 +1730,12 @@ The registry SHALL expose path-free `.off_tile()` `#[serde(deny_unknown_fields)]
 
 ### Requirement: Ribbon M4 stack tiles with curated CadioIcon and fixed chrome across resolutions
 
-`MODEL_SECTIONS` SHALL pack `Chamfer`, `Draft`, `Sweep`, `Loft`, and `Datum` cleanly into 2-row `stack` slots backed by path-free `.off_tile()` triggers/commands and curated `CadioIcon` variants (zero `IconName`), fitting `1280×720`, `1440×900`, and `3840×2160` with fixed `112 px` / `66 px` chrome.
+`MODEL_SECTIONS` SHALL pack `Chamfer`, `Draft`, `Sweep`, `Loft`, and `Datum` cleanly into 2-row `stack` slots backed by path-free `.off_tile()` triggers/commands and curated `CadioIcon` variants (zero `IconName`), fitting `1280×720`, `1440×900`, and `3840×2160` with fixed `136 px` / `66 px` chrome.
 
 #### Scenario: Render Chamfer, Draft, Sweep, Loft, and Datum Ribbon tiles cleanly across resolutions
 
 - **WHEN** the desktop shell renders the `Model` Ribbon tab at `1280×720` (`1×`), `1440×900` (`1×`), and `3840×2160` (`2×`) in dark and light themes
-- **THEN** `Chamfer`, `Draft`, `Sweep`, `Loft`, and `Datum` tiles render inside 2-row `stack` slots with curated 16×16 inline SVG `CadioIcon` glyphs (zero `IconName`), zero pairwise toolbar overlap, zero horizontal overflow or vertical clipping, and invariant `112 px` top (`viewport.y == 122 px`) and `66 px` bottom chrome
+- **THEN** `Chamfer`, `Draft`, `Sweep`, `Loft`, and `Datum` tiles render inside 2-row `stack` slots with curated 16×16 inline SVG `CadioIcon` glyphs (zero `IconName`), zero pairwise toolbar overlap, zero horizontal overflow or vertical clipping, and invariant `136 px` top (`viewport.y == 136 px`) and `66 px` bottom chrome
 
 ### Requirement: Interactive task:chamfer, task:draft, and task:loft cards in panel:properties
 
@@ -1751,12 +1758,12 @@ The command registry SHALL register path-free `.off_tile()` `#[serde(deny_unknow
 
 ### Requirement: Ribbon Direct trigger and interactive task:push_pull card preserving fixed chrome
 
-The registry and desktop shell SHALL expose path-free `.off_tile()` `#[serde(deny_unknown_fields)]` `ui.begin_push_pull` opening `task:push_pull` (`Offset`, `Move`, `Delete`, live preview, 1-step commit, `Escape` cancel), triggered from a Ribbon `Direct` tile (`toolbar:ui.begin_push_pull`) using curated `CadioIcon` (zero `IconName`) and fitting `1280×720`–`3840×2160` (`112 px` / `66 px` chrome).
+The registry and desktop shell SHALL expose path-free `.off_tile()` `#[serde(deny_unknown_fields)]` `ui.begin_push_pull` opening `task:push_pull` (`Offset`, `Move`, `Delete`, live preview, 1-step commit, `Escape` cancel), triggered from a Ribbon `Direct` tile (`toolbar:ui.begin_push_pull`) using curated `CadioIcon` (zero `IconName`) and fitting `1280×720`–`3840×2160` (`136 px` / `66 px` chrome).
 
 #### Scenario: Launch Direct task:push_pull from Ribbon at 1280x720 to 3840x2160, preview, and commit or cancel
 
 - **WHEN** the desktop shell renders at `1280×720`, `1440×900`, and `3840×2160`, and a user activates `toolbar:ui.begin_push_pull` (or `ui.begin_push_pull`), adjusts `Offset`/`Move`/`Delete` parameters, and either confirms or presses `Escape`
-- **THEN** `toolbar:ui.begin_push_pull` renders using `CadioIcon` (zero `IconName`) with zero horizontal overflow, zero tile overlap, and invariant `112 px` top (`viewport.y == 122 px`) and `66 px` bottom chrome
+- **THEN** `toolbar:ui.begin_push_pull` renders using `CadioIcon` (zero `IconName`) with zero horizontal overflow, zero tile overlap, and invariant `136 px` top (`viewport.y == 136 px`) and `66 px` bottom chrome
 - **AND** `task:push_pull` shows live non-mutating preview and refusal feedback, confirming commits `doc.offset_faces`/`doc.move_faces`/`doc.delete_faces` in 1 undo step, and `Escape` cancels cleanly without mutating the document
 
 ### Requirement: Inspector RECOGNIZED FEATURES section and conditional Heal action for open bodies
@@ -1790,12 +1797,12 @@ The command registry SHALL register `#[serde(deny_unknown_fields)]` recorded com
 
 ### Requirement: Toggleable interactive 2D engineering drawing preview view (ui.drawing_view)
 
-The desktop shell SHALL provide a toggleable 2D drawing canvas (`ui.drawing_view` + `View` tab `Drawing` tile `toolbar:ui.drawing_view`) rendering `cadio_kernel::hlr::build_engineering_drawing` with zoom/pan controls, optional hatched section view, and one-click PDF/SVG/DXF export while preserving `112 px` / `66 px` chrome (`1280×720`–`3840×2160`), zero `IconName`, and theme-token/type-scale hygiene.
+The desktop shell SHALL provide a toggleable 2D drawing canvas (`ui.drawing_view` + `View` tab `Drawing` tile `toolbar:ui.drawing_view`) rendering `cadio_kernel::hlr::build_engineering_drawing` with zoom/pan controls, optional hatched section view, and one-click PDF/SVG/DXF export while preserving `136 px` / `66 px` chrome (`1280×720`–`3840×2160`), zero `IconName`, and theme-token/type-scale hygiene.
 
 #### Scenario: Toggle Drawing view from View ribbon, zoom/pan, toggle section, and export PDF/SVG/DXF within fixed chrome
 
 - **WHEN** a user invokes `ui.drawing_view` or activates `toolbar:ui.drawing_view` on the `View` ribbon tab at `1280×720`, `1440×900`, or `3840×2160` in dark or light theme, adjusts zoom/pan or section toggle, and triggers one-click PDF/SVG/DXF export
-- **THEN** the center viewport switches cleanly between the 3D scene and the interactive 2D `EngineeringDrawing` sheet showing orthographic/iso views, optional 45° hatched section view, `Linear`/`Ø` annotations, and `TitleBlock`, zoom/pan controls update the sheet transform cleanly, export buttons route to `doc.export_pdf`/`doc.export_svg`/`doc.export_dxf`, and `just ui-tokens`, `just ui-type`, zero `IconName`, and fixed `112 px` top / `66 px` bottom chrome invariants hold without clipping or overlap
+- **THEN** the center viewport switches cleanly between the 3D scene and the interactive 2D `EngineeringDrawing` sheet showing orthographic/iso views, optional 45° hatched section view, `Linear`/`Ø` annotations, and `TitleBlock`, zoom/pan controls update the sheet transform cleanly, export buttons route to `doc.export_pdf`/`doc.export_svg`/`doc.export_dxf`, and `just ui-tokens`, `just ui-type`, zero `IconName`, and fixed `136 px` top / `66 px` bottom chrome invariants hold without clipping or overlap
 
 ### Requirement: 2D sketch closure commands (sketch.solve, sketch.add_spline, sketch.pattern_linear, sketch.pattern_circular, sketch.project_edge)
 
@@ -1819,7 +1826,7 @@ existing control name and count.
 - **THEN** the heal report block adds a line stating how many rules ran, how much they fixed and how much
   they left behind (naming the rules that left something), the sketch status line reads the conflicting
   constraint indices beside its own status word, `inspector:heal:report` keeps its name and its existing
-  counts, and the fixed `112 px` / `66 px` chrome and the theme-token and type-scale rules still hold
+  counts, and the fixed `136 px` / `66 px` chrome and the theme-token and type-scale rules still hold
 
 ### Requirement: Boolean, fillet-law and heal-preset controls reach the new kernel routes
 
@@ -1872,3 +1879,36 @@ The Inspector `PROVENANCE` section SHALL display `observe.brep_scope` topologica
 - **WHEN** `observe.brep_scope` reports one or more TNP rebinds for the document or selected feature
 - **THEN** the Inspector renders compact rebind badges colored via theme tokens (`lineage`, `signature_fallback`, `unresolved`) at both `1280×720` and `3840×2160` in dark and light themes
 - **AND** clicking a rebind row selects `consumer_feature` and highlights it in the viewport
+
+### Requirement: Embedded native CAD viewport
+
+The desktop SHALL render the interactive scene into the Native Shell GPU frame using normal RGB channels, the negotiated format and premultiplied sRGB. On the macOS IOSurface path, Cadio SHALL neither read back the interactive colour image nor upload it through a CPU image cache.
+
+#### Scenario: An operator picks a face through a native viewport
+
+- **WHEN** a plate with a through-hole is shown and the camera moves or the viewport changes display scale
+- **THEN** the hole remains open, picking names the visible face at the pointer, and pressing a HUD control does not select the model behind it
+
+#### Scenario: A translucent coloured edge covers part of a pixel
+
+- **WHEN** multisample coverage, model alpha or shadow partially covers the target
+- **THEN** red and blue remain distinct and the resolved pixel composites with the intended colour and coverage over light and dark backgrounds
+
+#### Scenario: A headless client requests a capture
+
+- **WHEN** a client invokes view.capture without opening the desktop
+- **THEN** the PNG depicts the requested scene and camera without any window overlays
+
+### Requirement: Verifiable installation and updates
+
+A macOS install SHALL provide one Cadio.app and a CLI entry to its executable. Stable and beta updates SHALL validate the artifact before replacing an installation. Public macOS packages SHALL be signed and notarized. A Linux installation SHALL register the GTK app and its document type for the installing user, preserve existing default handlers, and expose the installed binary through the CLI link.
+
+#### Scenario: An update is rejected
+
+- **WHEN** a checksum, identity or public package verification fails
+- **THEN** the current app and CLI remain usable and user documents are unchanged
+
+#### Scenario: A Linux desktop opens an installed document
+
+- **WHEN** the operator opens a Cadio document with the registered application, including a path containing spaces
+- **THEN** the native window loads that document from the installed package

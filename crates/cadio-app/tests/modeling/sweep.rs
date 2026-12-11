@@ -18,8 +18,8 @@ fn square(driver: &mut Driver) -> Value {
     )
 }
 
-#[gpui_kit::test]
-fn a_square_swept_along_a_z_reads_its_closed_form(_cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_square_swept_along_a_z_reads_its_closed_form() {
     let mut driver = Driver::new();
     let created = square(&mut driver);
     let id = created["result"]["id"].as_str().expect("an id").to_owned();
@@ -52,8 +52,8 @@ fn a_square_swept_along_a_z_reads_its_closed_form(_cx: &mut gpui_kit::TestAppCon
     assert!(source.suppressed, "the carried outline is suppressed");
 }
 
-#[gpui_kit::test]
-fn a_sweep_needs_a_path_and_says_so(_cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_sweep_needs_a_path_and_says_so() {
     let mut driver = Driver::new();
     let created = square(&mut driver);
     let id = created["result"]["id"].as_str().expect("an id").to_owned();
@@ -72,8 +72,8 @@ fn a_sweep_needs_a_path_and_says_so(_cx: &mut gpui_kit::TestAppContext) {
     );
 }
 
-#[gpui_kit::test]
-fn a_sweep_needs_an_outline_and_says_where_to_get_one(_cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_sweep_needs_an_outline_and_says_where_to_get_one() {
     let mut driver = Driver::new();
     answer(&mut driver, r#"{"id":"doc.create_cylinder","params":{}}"#);
     let refused = answer(
@@ -88,8 +88,8 @@ fn a_sweep_needs_an_outline_and_says_where_to_get_one(_cx: &mut gpui_kit::TestAp
     );
 }
 
-#[gpui_kit::test]
-fn a_sweep_replays_from_its_own_record(_cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_sweep_replays_from_its_own_record() {
     let mut driver = Driver::new();
     let created = square(&mut driver);
     let id = created["result"]["id"].as_str().expect("an id").to_owned();

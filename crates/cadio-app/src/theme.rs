@@ -1,7 +1,31 @@
 //! Design tokens. Every colour, radius and dimension the shell paints comes from
 //! here, so a feature module cannot introduce a stray colour or an off-scale size.
 
-use gpui_kit::*;
+#[cfg(feature = "nsh")]
+pub(crate) use nsh_core::{Rgba, color::rgb};
+
+// A command-line-only build still uses the same palette for explicit PNG capture.
+#[cfg(not(feature = "nsh"))]
+mod headless {
+    #[derive(Clone, Copy, Debug)]
+    pub struct Rgba {
+        pub r: f32,
+        pub g: f32,
+        pub b: f32,
+        pub a: f32,
+    }
+    pub fn rgb(value: u32) -> Rgba {
+        let [_, r, g, b] = value.to_be_bytes();
+        Rgba {
+            r: r as f32 / 255.,
+            g: g as f32 / 255.,
+            b: b as f32 / 255.,
+            a: 1.,
+        }
+    }
+}
+#[cfg(not(feature = "nsh"))]
+pub(crate) use headless::{Rgba, rgb};
 
 #[derive(Clone, Copy, Debug)]
 pub struct IconPalette {
@@ -124,6 +148,8 @@ const RADIUS_CHIP: f32 = 2.;
 
 /// Row and control metrics. Dense on purpose: a person working all day needs
 /// more on screen than they need air around each item.
+#[cfg(feature = "nsh")]
+pub(crate) const NATIVE_STATUS_BAR: f32 = 28.;
 const APP_BAR_HEIGHT: f32 = 32.;
 const TABS_HEIGHT: f32 = 26.;
 const RIBBON_HEIGHT: f32 = 68.;

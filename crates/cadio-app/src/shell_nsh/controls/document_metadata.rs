@@ -1,0 +1,277 @@
+//! Named dimensions and configurations belonging to the active document.
+use super::*;
+
+pub(super) fn panel(w: Window) -> impl IntoElement {
+    let model = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            let d = s.session();
+            (
+                d.parameters().clone(),
+                d.evaluated_parameters().clone(),
+                d.configurations().keys().cloned().collect::<Vec<_>>(),
+                d.active_configuration().unwrap_or("base").to_owned(),
+                d.bindings().clone(),
+            )
+        })
+    });
+    dynamic(move || {
+        let (parameters, evaluated, configs, active, bindings) = model.get();
+        let t = w.colors();
+        let title = |label| {
+            text(label)
+                .text_color(color!(t, muted))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(t.text_micro))
+                .flex_1()
+        };
+        let caption = |label: String| {
+            text(label)
+                .truncate()
+                .text_color(color!(t, dim))
+                .text_size(px(t.text_caption))
+        };
+        let header = pane(
+            w,
+            "inspector:configurations:header",
+            row()
+                .h(px(t.row_height))
+                .gap(px(4.))
+                .child(title("CONFIGURATIONS"))
+                .child(caption(active))
+                .child(
+                    button(
+                        w,
+                        "inspector:config:add",
+                        "+ Config",
+                        "ui.config_draft",
+                        json!({}),
+                    )
+                    .h(px(t.row_height))
+                    .px(px(5.)),
+                ),
+        );
+        let mut panel = col().gap(px(3.)).pt(px(2.)).child(header);
+        if !configs.is_empty() {
+            let mut list = col().gap(px(2.));
+            for n in configs {
+                list = list.child(
+                    row()
+                        .gap(px(4.))
+                        .child(button(
+                            w,
+                            format!("inspector:config:{n}"),
+                            n.clone(),
+                            "doc.activate_configuration",
+                            json!({"name":n}),
+                        ))
+                        .child(button(
+                            w,
+                            format!("inspector:config:remove:{n}"),
+                            "Remove",
+                            "doc.remove_configuration",
+                            json!({"name":n}),
+                        )),
+                );
+            }
+            panel = panel.child(pane(w, "inspector:configurations", list));
+        }
+        let count = parameters.len();
+        let count_caption = if count == 0 {
+            "none".into()
+        } else {
+            count.to_string()
+        };
+        let mut list = col()
+            .gap(px(2.))
+            .pt(px(5.))
+            .border_t(px(1.))
+            .border_color(color!(t, rule))
+            .child(
+                row()
+                    .h(px(t.row_height))
+                    .child(title("PARAMETERS"))
+                    .child(caption(count_caption)),
+            );
+        for (n, expr) in parameters {
+            let name = format!("inspector:param:{n}");
+            let value = evaluated.get(&n).map(|v| format!("{v:.3}"));
+            let edit = input()
+                .test_id(&format!("{name}:input"))
+                .default_value(expr)
+                .flex_1()
+                .min_w_0()
+                .h(px(t.control_height - 2.))
+                .on_submit({
+                    let parameter = n.clone();
+                    move |v: &str| {
+                        let _ = w.run("doc.set_parameter", json!({"name":parameter,"expr":v}));
+                    }
+                });
+            let mut line = row()
+                .gap(px(3.))
+                .h(px(t.control_height))
+                .px(px(4.))
+                .rounded(px(t.radius_control))
+                .bg(color!(t, status))
+                .child(
+                    text(n)
+                        .w(px(90.))
+                        .truncate()
+                        .text_size(px(t.text_caption))
+                        .text_color(color!(t, ink)),
+                )
+                .child(edit);
+            if let Some(value) = value {
+                line = line.child(caption(value));
+            }
+            list = list.child(pane(w, name, line));
+        }
+        for (target, expr) in bindings {
+            if let Some((_, key)) = target.split_once('.') {
+                list = list.child(pane(
+                    w,
+                    format!("binding:{target}"),
+                    view()
+                        .h(px(t.row_height - 3.))
+                        .child(caption(format!("{key} = {expr}"))),
+                ));
+            }
+        }
+        panel.child(pane(w, "inspector:parameters", list))
+    })
+}
+
+pub(super) fn tree_mates(w: Window) -> impl IntoElement {
+    let mates = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            s.session()
+                .mates()
+                .iter()
+                .map(|m| m.id.clone())
+                .collect::<Vec<_>>()
+        })
+    });
+    dynamic(move || {
+        let ids = mates.get();
+        if ids.is_empty() {
+            return view();
+        }
+        let t = w.colors();
+        let mut list = col().child(text("Mates").text_color(color!(t, dim)));
+        for id in ids {
+            list = list.child(pane(
+                w,
+                format!("tree:mate:{id}"),
+                view().child(text(id).text_color(color!(t, ink))),
+            ));
+        }
+        pane(w, "tree:mates", list)
+    })
+}
+pub(super) fn mate_slider(w: Window, id: String, value: f64) -> View {
+    let t = w.colors();
+    let name = format!("inspector:mate:dof:{id}");
+    let target = stored(id);
+    let origin = signal(None::<f32>);
+    pane(
+        w,
+        name,
+        view()
+            .h(px(t.control_height))
+            .focusable(true)
+            .child(text(format!("Adjust  {value}")).text_color(color!(t, ink)))
+            .on_press_down(move |e: &PressEvent| {
+                origin.set(Some(e.position.x.0));
+                target.with(|id| {
+                    let _ = w.run("ui.mate_preview", json!({"id":id,"value":value}));
+                });
+            })
+            .on_mouse_move(move |e: &MouseEvent| {
+                if e.pressed_button != Some(MouseButton::Left) {
+                    return;
+                }
+                if let Some(start) = origin.get_untracked() {
+                    target.with(|id| {
+                        if w.read(|s| {
+                            s.mate_preview
+                                .as_ref()
+                                .is_some_and(|(active, _)| active == id)
+                        }) {
+                            let _ = w.run(
+                                "ui.mate_preview",
+                                json!({"id":id,"value":value+f64::from(e.position.x.0-start)}),
+                            );
+                        }
+                    });
+                }
+            })
+            .on_press_up(move |_: &PressEvent| {
+                if origin.get_untracked().is_some() {
+                    origin.set(None);
+                    target.with(|id| {
+                        if let Some((_, last)) = w.read(|s| {
+                            s.mate_preview
+                                .as_ref()
+                                .filter(|(active, _)| active == id)
+                                .cloned()
+                        }) {
+                            let _ = w.run(
+                                "ui.mate_preview",
+                                json!({"id":id,"value":last,"commit":true}),
+                            );
+                        }
+                    });
+                }
+            }),
+    )
+}
+
+/// Surface the same kernel claims and refusals as observe.report, including the active operation refusal.
+pub(super) fn provenance(w: Window) -> impl IntoElement {
+    let meta = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            (
+                s.provenance_collapsed,
+                s.refusal_card().map(|r| r.reason.clone()),
+            )
+        })
+    });
+    let t = w.colors();
+    dynamic(move || {
+        let (compact, reason) = meta.get();
+        let detailed = !compact || reason.is_some();
+        let (claims, refusals) =
+            crate::session::builtin::report_capabilities(&cadio_kernel::matrix());
+        let line = |v: String| {
+            view().child(
+                text(v)
+                    .text_color(color!(t, dim))
+                    .text_size(px(t.text_caption)),
+            )
+        };
+        let mut group = col().gap(px(3.));
+        if !refusals.is_empty() {
+            group = group.child(pane(
+                w,
+                "report:refusals",
+                line(format!("{} unsupported operations", refusals.len())),
+            ));
+            if detailed {
+                for (n, reason) in refusals.into_iter().enumerate() {
+                    group = group.child(pane(w, format!("report:refusal:{n}"), line(reason)));
+                }
+            }
+        }
+        let mut capabilities =
+            col().child(line(format!("{} supported capabilities", claims.len())));
+        if detailed {
+            for claim in claims {
+                capabilities = capabilities.child(line(claim));
+            }
+        }
+        group.child(pane(w, "report:claims", capabilities))
+    })
+}

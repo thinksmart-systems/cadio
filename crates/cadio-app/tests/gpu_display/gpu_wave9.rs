@@ -60,7 +60,7 @@ fn cylinder_entity(radius: f32, half_height: f32) -> SceneEntity {
     }
 }
 
-fn box_entity(min: Vec3, max: Vec3) -> SceneEntity {
+pub(super) fn box_entity(min: Vec3, max: Vec3) -> SceneEntity {
     let c = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
     let p000 = c(min.x, min.y, min.z);
     let p100 = c(max.x, min.y, min.z);
@@ -427,7 +427,7 @@ fn section_cap_renders_hatched_solid_and_leaves_through_hole_uncapped() {
 }
 
 #[test]
-fn gizmos_render_bgr_channels_foreshorten_in_3d_and_xray_when_occluded() {
+fn gizmos_preserve_axis_colours_foreshorten_in_3d_and_xray_when_occluded() {
     let (width, height) = (360u32, 300u32);
     let Some(renderer) = Renderer::new(width, height) else {
         eprintln!("SKIP: no GPU adapter");
@@ -435,7 +435,7 @@ fn gizmos_render_bgr_channels_foreshorten_in_3d_and_xray_when_occluded() {
     };
     let viewport = Viewport::new(width as f32, height as f32);
 
-    // Empty scene mesh to test standalone 3D gizmos + sweep wedge + BGR channel swizzle.
+    // Empty scene mesh to test standalone 3D gizmos + sweep wedge and axis colour.
     let mut camera = CameraState::new(Vec3::ZERO, 12.0);
     camera.set_named_view(NamedView::Iso);
     let eye = camera.eye();
@@ -483,7 +483,7 @@ fn gizmos_render_bgr_channels_foreshorten_in_3d_and_xray_when_occluded() {
     renderer.set_gizmos(&gizmos);
     let pixels = renderer.render(&empty_mesh, matrix);
 
-    // (a) Red X arrow must produce red-dominant pixels (verifying `.bgr` swizzle).
+    // (a) Red X arrow must produce red-dominant pixels after decoding the capture’s BGRA byte order.
     let x_mid = camera
         .project(Vec3::new(1.8, 0.0, 0.0), viewport)
         .expect("x arrow");
@@ -497,7 +497,7 @@ fn gizmos_render_bgr_channels_foreshorten_in_3d_and_xray_when_occluded() {
     assert!(
         i32::from(x_rgba[0]) > i32::from(x_rgba[2]) + 100
             && i32::from(x_rgba[0]) > i32::from(x_rgba[1]) + 100,
-        "Red X arrow must be red-dominant in RGBA (BGR swizzle intact): {x_rgba:?}"
+        "Red X arrow must be red-dominant in RGBA: {x_rgba:?}"
     );
 
     // Blue Z ring at angle pi (u = -1, v = 0 -> (-2.6, 0, 0) or check along ring in XY plane).

@@ -464,12 +464,16 @@ fn basis_of(normal: Vec3) -> (Vec3, Vec3) {
 /// A projected polyline the host strokes in screen pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Polyline {
+    /// Index of the source edge, including when occlusion splits it into several runs.
+    pub edge_index: usize,
     pub points: Vec<Point2>,
 }
 
 /// A projected face outline. `depth` orders fills back to front.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FaceOutline {
+    /// Model face shared by all projected polygons of a surface.
+    pub face_index: usize,
     pub points: Vec<Point2>,
     /// Mean depth of the outline; larger is farther.
     pub depth: f32,
@@ -585,6 +589,7 @@ impl Frame {
                 };
                 item.depth = item.depth.max(outline.farthest);
                 item.faces.push(FaceOutline {
+                    face_index: entity.face_owners.get(piece).copied().unwrap_or(piece),
                     points: outline.points,
                     depth: outline.mean_depth,
                     anchor: ring.first().copied().unwrap_or(Vec3::ZERO),
@@ -592,7 +597,7 @@ impl Frame {
                     shade: shade(ring),
                 });
             }
-            for curve in &entity.edges {
+            for (edge_index, curve) in entity.edges.iter().enumerate() {
                 let world = curve.sampled(camera, viewport);
                 let Some(outline) = project_outline(&world, camera, viewport) else {
                     continue;
@@ -607,10 +612,10 @@ impl Frame {
                     vec![outline.points]
                 };
                 for points in runs {
-                    item.edges.push(Polyline { points });
+                    item.edges.push(Polyline { points, edge_index });
                 }
             }
-            for band in &entity.bands {
+            for (i, band) in entity.bands.iter().enumerate() {
                 let axis = band.normal;
                 for quad in band.quads(camera, viewport) {
                     // A band's quads are its own pieces: the far half's material points away, and it is
@@ -631,6 +636,7 @@ impl Frame {
                     };
                     item.depth = item.depth.max(outline.farthest);
                     item.faces.push(FaceOutline {
+                        face_index: entity.band_owners.get(i).copied().unwrap_or(i),
                         points: outline.points,
                         depth: outline.mean_depth,
                         anchor: quad.first().copied().unwrap_or(Vec3::ZERO),
@@ -885,6 +891,28 @@ mod tests {
             band_owners: Vec::new(),
             edge_owners: Vec::new(),
         }
+    }
+
+    #[test]
+    fn projected_pieces_keep_the_model_face_and_edge_identity() {
+        let mut entity = empty_entity("part");
+        let ring = vec![
+            Vec3::new(-1., 0., 0.),
+            Vec3::new(1., 0., 0.),
+            Vec3::new(0., 2., 0.),
+        ];
+        entity.faces.push(ring.clone());
+        entity.face_owners.push(11);
+        entity.edges.push(SceneCurve::line(ring[0], ring[1]));
+        entity.edge_owners.push(11); // this is the FACE that bounds the edge
+        let frame = Frame::wireframe(
+            &[entity],
+            &CameraState::default(),
+            Viewport::new(900., 600.),
+        )
+        .unwrap();
+        assert_eq!(frame.items[0].faces[0].face_index, 11);
+        assert_eq!(frame.items[0].edges[0].edge_index, 0);
     }
 
     #[test]

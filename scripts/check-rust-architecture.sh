@@ -192,7 +192,7 @@ check_forbidden_deps cadio-kernel cadio-exchange cadio-viewer cadio-design cadio
 
 # 4. Windowing and GPU toolkits stay confined to cadio-app (so future NSH + wgpu migration stays clean).
 for core_crate in cadio-model cadio-kernel cadio-exchange cadio-viewer cadio-design; do
-    check_forbidden_deps "$core_crate" gpui winit wgpu raw-window-handle nsh-core nsh-base nsh-platform-macos
+    check_forbidden_deps "$core_crate" gpui winit wgpu raw-window-handle nsh-core nsh-base nsh-gpu nsh-engine nsh-platform-macos nsh-platform-linux nsh-ui-nsh nsh-ui-agent nsh-ui-behaviors
 done
 
 if [[ "$failed" -ne 0 ]]; then

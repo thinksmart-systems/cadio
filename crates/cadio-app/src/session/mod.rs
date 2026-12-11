@@ -970,7 +970,7 @@ pub struct Session {
     link_root: Option<std::path::PathBuf>,
 }
 
-/// How close a pointer has to be to an edge to pick it, in device pixels.
+/// How close a pointer has to be to an edge to pick it, in logical window points.
 const PICK_TOLERANCE: f32 = 6.0;
 
 /// Where the document is being looked at from.
@@ -1094,7 +1094,7 @@ impl ViewState {
         &mut self.camera
     }
 
-    /// What the last painted frame covered, in device pixels. The host reports
+    /// What the last painted frame covered, in logical window points. The host reports
     /// it each frame; fitting and panning need it to reason in pixels.
     pub fn viewport(&self) -> Viewport {
         self.viewport
@@ -1720,10 +1720,9 @@ impl Session {
     ) -> Vec<cadio_viewer::SceneEntity> {
         self.build_scene_with_overrides(Some(overrides))
     }
-
     /// What the drawn scene depends on: the bodies and where they sit, the preview being dragged,
     /// and display-only isolate/explode state.
-    fn scene_key(&self) -> u64 {
+    pub(crate) fn scene_key(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.clash_model_key_into(&mut hasher);
@@ -1856,7 +1855,7 @@ impl Session {
             if let Some(entity_bounds) = entity.bounds() {
                 bounds = Some(match bounds {
                     None => entity_bounds,
-                    Some(current) => union_bounds(current, entity_bounds),
+                    Some(current) => current.union(entity_bounds),
                 });
             }
         }
@@ -7804,6 +7803,15 @@ impl Session {
         self.design_history.push(files);
     }
 
+    /// The files the next source undo would restore, including a multi-file rename.
+    pub(crate) fn design_undo_paths(&self) -> impl Iterator<Item = &std::path::Path> {
+        self.design_history
+            .last()
+            .into_iter()
+            .flatten()
+            .map(|(path, _)| path.as_path())
+    }
+
     /// Whether a source edit the window made is waiting to be taken back.
     pub fn has_design_undo(&self) -> bool {
         !self.design_history.is_empty()
@@ -8289,21 +8297,6 @@ impl Session {
     }
 }
 
-fn union_bounds(a: cadio_viewer::Bounds, b: cadio_viewer::Bounds) -> cadio_viewer::Bounds {
-    cadio_viewer::Bounds::new(
-        cadio_viewer::Vec3::new(
-            a.min.x.min(b.min.x),
-            a.min.y.min(b.min.y),
-            a.min.z.min(b.min.z),
-        ),
-        cadio_viewer::Vec3::new(
-            a.max.x.max(b.max.x),
-            a.max.y.max(b.max.y),
-            a.max.z.max(b.max.z),
-        ),
-    )
-}
-
 fn golden_angle_dir(index: usize, count: usize) -> cadio_viewer::Vec3 {
     let n = count.max(2) as f32;
     let z = (1.0 - 2.0 * (index as f32 + 0.5) / n).clamp(-1.0, 1.0);
@@ -8365,7 +8358,7 @@ fn apply_radial_explode(scene: &mut [cadio_viewer::SceneEntity], explode: f32) {
     let assembly_bounds = visible
         .iter()
         .map(|(_, bounds, _)| *bounds)
-        .reduce(union_bounds)
+        .reduce(cadio_viewer::Bounds::union)
         .expect("visible has at least two entries");
     let radius = ((assembly_bounds.max - assembly_bounds.min).length() * 0.5).max(1e-3);
     let t = (explode / 100.0).clamp(0.0, 1.0);
@@ -8536,7 +8529,7 @@ pub fn active_capture_style() -> Option<CaptureStyle> {
 pub struct UiSnapshot {
     pub theme: &'static str,
     pub handles: Vec<HandleInfo>,
-    /// Where the viewport was painted, in device pixels, as `[x, y, width, height]`.
+    /// Where the viewport was painted, in logical window points, as `[x, y, width, height]`.
     pub viewport: Option<[f32; 4]>,
     /// The camera the view commands move, so an observer can read back the view.
     pub camera: Option<CameraView>,

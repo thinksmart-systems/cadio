@@ -445,11 +445,11 @@ impl CameraState {
         Vec3::new(cos_pitch * sin_yaw, sin_pitch, cos_pitch * cos_yaw)
     }
 
-    /// Screen axes plus the unit direction from the eye to the target.
+    /// Unit axes in (forward, right, up) order, for both projection and orientation controls.
     ///
     /// `right` is horizontal by construction, so it stays well defined at the
     /// pitch clamp instead of collapsing against a world-up vector.
-    fn basis(&self) -> (Vec3, Vec3, Vec3) {
+    pub fn basis(&self) -> (Vec3, Vec3, Vec3) {
         let to_eye = self.eye_direction();
         let forward = to_eye * -1.0;
         let right = Vec3::new(self.yaw.cos(), 0.0, -self.yaw.sin());

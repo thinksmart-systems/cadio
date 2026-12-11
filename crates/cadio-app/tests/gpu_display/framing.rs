@@ -1,95 +1,35 @@
-//! Framing a body in a pane that is taller than it is wide.
-//!
-//! The operators saw a body filling the window and running off its edges, in a 941 x 1030
-//! window. `Camera::fit` is tested at 800 x 600 and 600 x 800; this asks the same question at
-//! the shape the window actually had, in a window of that shape, and then asks whether the
-//! picture agrees with the camera that framed it — because a stretched image looks exactly like
-//! a camera that framed nothing.
-
-use cadio_app::Shell;
-use gpui_kit::TestAppContext;
-use gpui_kit::test::TestWindowExt as _;
+//! Compare the actual mounted viewport camera with the pixels rendered by wgpu.
+use super::{native::Mounted, view::extent};
+use cadio_app::{gpu, shell_nsh::state::Workbench};
 use serde_json::json;
-
-/// A window of the shape the overflow was seen in, with one box built and fitted.
-fn portrait_window(
-    width: f32,
-    height: f32,
-    cx: &mut TestAppContext,
-) -> (gpui_kit::WindowHandle<Shell>, gpui_kit::VisualTestContext) {
-    let handle = cx.open_window(
-        gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
-        |window, cx| {
-            gpui_kit::init(cx);
-            cadio_app::init(cx);
-            Shell::new(window, cx)
-        },
+fn box_window(w: f32, h: f32) -> Mounted {
+    box_window_scaled(w, h, 1.)
+}
+fn box_window_scaled(w: f32, h: f32, scale: f32) -> Mounted {
+    let mut a = Mounted::scaled(Workbench::new(), w, h, scale);
+    a.call(
+        "doc.create_body",
+        json!({"width":20.,"height":30.,"below":5.,"above":5.}),
+    )
+    .unwrap();
+    a.call("view.fit", json!({})).unwrap();
+    a
+}
+fn check_at_scale(w: f32, h: f32, scale: f32) {
+    let a = box_window_scaled(w, h, scale);
+    let (bounds, vp) = extent(&a);
+    let [left, top, right, bottom] = bounds;
+    let extent = (left, top, right, bottom);
+    let (pane_width, pane_height) = (vp.width, vp.height);
+    let b = a.state.borrow();
+    let s = b.session();
+    let drawn = gpu::capture(
+        &s.scene(),
+        s.view().camera(),
+        (vp.width * scale).round() as u32,
+        (vp.height * scale).round() as u32,
+        [18, 20, 23],
     );
-    let mut visual = gpui_kit::VisualTestContext::from_window(handle.into(), cx);
-    handle
-        .update(&mut visual, |shell, _, cx| {
-            shell
-                .call(
-                    "doc.create_body",
-                    json!({ "width": 20.0, "height": 30.0, "below": 5.0, "above": 5.0 }),
-                    cx,
-                )
-                .expect("a body");
-            shell.call("view.fit", json!({}), cx).expect("fit runs");
-        })
-        .expect("the shell");
-    visual.update(|window, cx| window.render_frame(cx));
-    (handle, visual)
-}
-
-fn check(width: f32, height: f32, cx: &mut TestAppContext) {
-    check_at_scale(width, height, 1.0, cx);
-}
-
-fn check_at_scale(width: f32, height: f32, scale: f32, cx: &mut TestAppContext) {
-    let (handle, mut visual) = portrait_window(width, height, cx);
-    if scale != 1.0 {
-        // The window this was found in is a HiDPI one: the canvas is logical, the GPU target is
-        // device, and only this setting makes the two rectangles differ. Every earlier test
-        // pinned the scale at one, so the disagreement could not be seen.
-        handle
-            .update(&mut visual, |shell, _, _| shell.report_scale(scale))
-            .expect("the shell");
-        visual.update(|window, cx| window.render_frame(cx));
-        handle
-            .update(&mut visual, |shell, _, cx| {
-                shell.call("view.fit", json!({}), cx).expect("fit runs");
-            })
-            .expect("the shell");
-        visual.update(|window, cx| window.render_frame(cx));
-    }
-    let (pane, extent, drawn) = handle
-        .update(&mut visual, |shell, _, cx| {
-            let (pane_width, pane_height) = shell.painted_size();
-            let viewport = cadio_viewer::Viewport::new(pane_width, pane_height);
-            let bounds = shell.session().scene_bounds().expect("a body to frame");
-            let camera = *shell.session().view().camera();
-            let (mut left, mut right) = (f32::INFINITY, f32::NEG_INFINITY);
-            let (mut top, mut bottom) = (f32::INFINITY, f32::NEG_INFINITY);
-            for corner in bounds.corners() {
-                let projected = camera
-                    .project(corner, viewport)
-                    .unwrap_or_else(|| panic!("{corner:?} is behind the eye"));
-                left = left.min(projected.screen.x);
-                right = right.max(projected.screen.x);
-                top = top.min(projected.screen.y);
-                bottom = bottom.max(projected.screen.y);
-            }
-            let _ = cx;
-            (
-                (pane_width, pane_height),
-                (left, top, right, bottom),
-                shell.gpu_frame(),
-            )
-        })
-        .expect("the shell");
-
-    let (pane_width, pane_height) = pane;
     let (left, top, right, bottom) = extent;
     println!(
         "PANE {pane_width} x {pane_height} camera x {left:.1}..{right:.1} y {top:.1}..{bottom:.1}"
@@ -103,10 +43,18 @@ fn check_at_scale(width: f32, height: f32, scale: f32, cx: &mut TestAppContext) 
         "clears the bottom edge: {bottom}"
     );
 
-    let Some((pixels, size)) = drawn else {
-        eprintln!("SKIP: this machine has no GPU adapter");
+    let Some(capture) = drawn else {
+        assert!(
+            std::env::var_os("CADIO_REQUIRE_GPU").is_none(),
+            "GPU required"
+        );
         return;
     };
+    let size = (capture.width, capture.height);
+    let pixels = image::load_from_memory(&capture.png)
+        .unwrap()
+        .to_rgba8()
+        .into_raw();
     let (mut x0, mut x1) = (u32::MAX, 0u32);
     let (mut y0, mut y1) = (u32::MAX, 0u32);
     let mut count = 0u32;
@@ -152,177 +100,73 @@ fn check_at_scale(width: f32, height: f32, scale: f32, cx: &mut TestAppContext) 
     );
 }
 
-#[gpui_kit::test]
-fn a_box_is_framed_and_drawn_where_the_camera_says_at_a_portrait_window(cx: &mut TestAppContext) {
-    check(941.0, 1030.0, cx);
+#[test]
+fn a_box_is_framed_and_drawn_where_the_camera_says_at_a_portrait_window() {
+    check_at_scale(941., 1030., 1.);
 }
-
-#[gpui_kit::test]
-fn the_picture_agrees_with_the_camera_at_twice_the_display_scale(cx: &mut TestAppContext) {
-    check_at_scale(941.0, 1030.0, 2.0, cx);
+#[test]
+fn the_picture_agrees_with_the_camera_at_twice_the_display_scale() {
+    check_at_scale(941., 1030., 2.);
 }
-
-#[gpui_kit::test]
-fn a_box_is_framed_and_drawn_where_the_camera_says_at_a_landscape_window(cx: &mut TestAppContext) {
-    check(1458.0, 892.0, cx);
+#[test]
+fn a_box_is_framed_and_drawn_where_the_camera_says_at_a_landscape_window() {
+    check_at_scale(1458., 892., 1.);
 }
-
-#[gpui_kit::test]
-fn a_pane_that_changes_size_is_framed_again(cx: &mut TestAppContext) {
-    // The window this was found in: the pane was fitted while the properties panel was one
-    // width, then the panel grew — a transaction's parameter rows — and the body, framed for the
-    // narrower rectangle, ran through the edges of the wider one. A fit for the old size is not a
-    // fit; while the camera is still the one the app chose, a new size frames again.
-    let (handle, mut visual) = portrait_window(941.0, 1030.0, cx);
-    let before = handle
-        .update(&mut visual, |shell, _, _| shell.painted_size())
-        .expect("the shell");
-    // The pane narrows, as it does when the properties panel takes more room.
-    let after = (before.0 * 0.7, before.1);
-    handle
-        .update(&mut visual, |shell, _, _| {
-            shell.report_painted(after.0, after.1)
-        })
-        .expect("the shell");
-    visual.update(|window, cx| window.render_frame(cx));
-
-    let (left, top, right, bottom) = handle
-        .update(&mut visual, |shell, _, _| {
-            let viewport = cadio_viewer::Viewport::new(after.0, after.1);
-            let bounds = shell.session().scene_bounds().expect("a body to frame");
-            let camera = *shell.session().view().camera();
-            let (mut left, mut right) = (f32::INFINITY, f32::NEG_INFINITY);
-            let (mut top, mut bottom) = (f32::INFINITY, f32::NEG_INFINITY);
-            for corner in bounds.corners() {
-                let projected = camera.project(corner, viewport).expect("on screen");
-                left = left.min(projected.screen.x);
-                right = right.max(projected.screen.x);
-                top = top.min(projected.screen.y);
-                bottom = bottom.max(projected.screen.y);
-            }
-            (left, top, right, bottom)
-        })
-        .expect("the shell");
-    println!("RESIZE pane {after:?} camera x {left:.1}..{right:.1} y {top:.1}..{bottom:.1}");
+#[test]
+fn a_pane_that_changes_size_is_framed_again() {
+    let mut a = box_window(941., 1030.);
+    let before = a.handle("viewport");
+    a.resize(941. - before.width * 0.3, 1030.);
+    let after = a.handle("viewport");
+    assert!(after.width < before.width);
+    let ([l, t, r, b], vp) = extent(&a);
     assert!(
-        right <= after.0 && bottom <= after.1 && left >= 0.0 && top >= 0.0,
-        "the body is inside the new pane"
+        l >= 0. && t >= 0. && r <= vp.width && b <= vp.height,
+        "{l} {t} {r} {b} {vp:?}"
     );
 }
-
-#[gpui_kit::test]
-fn opening_a_document_frames_the_body_it_holds(cx: &mut TestAppContext) {
-    // A saved document carries no camera, so a fresh window opens at the default distance; the
-    // open has to frame what it read. Without that a cylinder of radius 6 at distance 10 fills the
-    // pane and runs off it, which reads as a broken view rather than a zoomed one.
-    let handle = cx.open_window(
-        gpui_kit::size(gpui_kit::px(941.0), gpui_kit::px(1030.0)),
-        |window, cx| {
-            gpui_kit::init(cx);
-            cadio_app::init(cx);
-            Shell::new(window, cx)
-        },
-    );
-    let mut visual = gpui_kit::VisualTestContext::from_window(handle.into(), cx);
-    let path = std::env::temp_dir().join("cadio-framing-open.cadio");
-    let path_text = path.to_string_lossy().into_owned();
-    handle
-        .update(&mut visual, |shell, _, cx| {
-            shell
-                .call(
-                    "doc.create_cylinder",
-                    json!({ "radius": 6.0, "height": 10.0 }),
-                    cx,
-                )
-                .expect("a cylinder");
-            shell
-                .call("doc.save", json!({ "path": path_text.clone() }), cx)
-                .expect("saved");
-            shell
-                .call("doc.new", json!({}), cx)
-                .expect("a new document");
-        })
-        .expect("the shell");
-    visual.update(|window, cx| window.render_frame(cx));
-    handle
-        .update(&mut visual, |shell, _, cx| {
-            shell
-                .call("doc.open", json!({ "path": path_text.clone() }), cx)
-                .expect("opened");
-        })
-        .expect("the shell");
-    visual.update(|window, cx| window.render_frame(cx));
-
-    let (pane, extent) = handle
-        .update(&mut visual, |shell, _, _| {
-            let pane = shell.painted_size();
-            let viewport = cadio_viewer::Viewport::new(pane.0, pane.1);
-            let bounds = shell.session().scene_bounds().expect("a body to frame");
-            let camera = *shell.session().view().camera();
-            let (mut left, mut right) = (f32::INFINITY, f32::NEG_INFINITY);
-            let (mut top, mut bottom) = (f32::INFINITY, f32::NEG_INFINITY);
-            for corner in bounds.corners() {
-                let projected = camera.project(corner, viewport).expect("on screen");
-                left = left.min(projected.screen.x);
-                right = right.max(projected.screen.x);
-                top = top.min(projected.screen.y);
-                bottom = bottom.max(projected.screen.y);
-            }
-            (pane, (left, top, right, bottom))
-        })
-        .expect("the shell");
-    let (left, top, right, bottom) = extent;
-    println!("OPEN pane {pane:?} extent x {left:.1}..{right:.1} y {top:.1}..{bottom:.1}");
-    assert!(
-        left >= 0.0 && top >= 0.0 && right <= pane.0 && bottom <= pane.1,
-        "the body it read is inside the pane"
-    );
+#[test]
+fn opening_a_document_frames_the_body_it_holds() {
+    let dir = std::env::temp_dir().join(format!("cadio-framing-native-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    cadio_app::session::program::with_data_dir(&dir, || {
+        let mut a = Mounted::sized(Workbench::new(), 941., 1030.);
+        a.call("doc.create_cylinder", json!({"radius":6.,"height":10.}))
+            .unwrap();
+        let p = dir.join("body.cadio");
+        a.call("doc.save", json!({"path":p})).unwrap();
+        let mut reopened = Workbench::new();
+        reopened.open_path(&p).unwrap();
+        let a = Mounted::sized(reopened, 941., 1030.);
+        let ([l, t, r, b], vp) = extent(&a);
+        assert!(l >= 0. && t >= 0. && r <= vp.width && b <= vp.height);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[gpui_kit::test]
-fn opening_a_document_frames_it_without_waiting_for_another_paint(cx: &mut TestAppContext) {
-    // The bug the operator saw: a document opened from the start card kept the default camera
-    // (distance 6) and drew its body through the pane's edges. The fit ran in `render`, and the
-    // paint that followed the open could reach it with no scene yet — leaving `needs_fit` set with
-    // nothing left to invalidate the window, so the fit never happened. The fit now runs where the
-    // geometry is known, inside the command, so it does not depend on a later paint at all.
-    let handle = cx.open_window(
-        gpui_kit::size(gpui_kit::px(941.0), gpui_kit::px(1030.0)),
-        |window, cx| {
-            gpui_kit::init(cx);
-            cadio_app::init(cx);
-            Shell::new(window, cx)
-        },
-    );
-    let mut visual = gpui_kit::VisualTestContext::from_window(handle.into(), cx);
-    let path = std::env::temp_dir().join("cadio-framing-nopaint.cadio");
-    let path_text = path.to_string_lossy().into_owned();
-    let distance = handle
-        .update(&mut visual, |shell, _, cx| {
-            shell.report_painted(479.0, 842.0);
-            shell
-                .call(
-                    "doc.create_cylinder",
-                    json!({ "radius": 6.0, "height": 10.0 }),
-                    cx,
-                )
-                .expect("a cylinder");
-            shell
-                .call("doc.save", json!({ "path": path_text.clone() }), cx)
-                .expect("saved");
-            shell
-                .call("doc.new", json!({}), cx)
-                .expect("a new document");
-            // No render between the new document and the open: the open alone must frame it.
-            shell
-                .call("doc.open", json!({ "path": path_text.clone() }), cx)
-                .expect("opened");
-            shell.session().view().camera().distance()
-        })
-        .expect("the shell");
-    println!("NO-PAINT distance {distance:.2}");
-    assert!(
-        distance > 20.0,
-        "the camera framed the body it read, not the default distance: {distance:.2}"
-    );
+#[test]
+fn manually_moving_the_camera_preserves_its_framing_across_a_resize() {
+    let mut a = box_window(941., 1030.);
+    a.call("view.pan", json!({"dx":22.,"dy":-18.})).unwrap();
+    let cam = *a.state.borrow().session().view().camera();
+    a.resize(790., 1040.);
+    assert_eq!(*a.state.borrow().session().view().camera(), cam);
+}
+#[test]
+fn opening_a_document_frames_it_without_waiting_for_another_paint() {
+    let dir = std::env::temp_dir().join(format!("cadio-framing-no-paint-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    cadio_app::session::program::with_data_dir(&dir, || {
+        let mut writer = Workbench::new();
+        writer
+            .call("doc.create_cylinder", json!({"radius":6.,"height":10.}))
+            .unwrap();
+        let p = dir.join("body.cadio");
+        writer.call("doc.save", json!({"path":p})).unwrap();
+        let a = Mounted::sized(Workbench::new(), 941., 1030.);
+        a.state.borrow_mut().open_path(&p).unwrap();
+        let ([l, t, r, b], vp) = extent(&a);
+        assert!(l >= 0. && t >= 0. && r <= vp.width && b <= vp.height);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
 }

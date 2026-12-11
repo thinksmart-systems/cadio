@@ -1,0 +1,97 @@
+//! Visible controls may offer a confirmation. Direct commands keep requiring explicit discard.
+use super::*;
+impl Workbench {
+    pub(in crate::shell_nsh) fn closing_tab(&self) -> Option<(usize, String)> {
+        let id = self.pending_close?;
+        self.tabs
+            .iter()
+            .enumerate()
+            .find(|(_, tab)| tab.id == id)
+            .map(|(index, tab)| (index, document_tab_title(&tab.session)))
+    }
+    pub(in crate::shell_nsh) fn press_control(
+        &mut self,
+        id: &str,
+        params: Value,
+        policy: Option<&Policy>,
+    ) -> Result<CallOutcome, CommandError> {
+        if !matches!(id, "ui.escape" | "system.press") {
+            self.ribbon_menu = None;
+        }
+        if policy.is_none()
+            && id == "doc.save"
+            && params.as_object().is_some_and(|p| p.is_empty())
+            && self.session().path().is_none()
+        {
+            self.save_picker = Some(self.active_tab_id());
+            return Ok(done(json!({"choose_path":true})));
+        }
+        if id == "ui.close_tab" {
+            let p: CloseTabParams = parsed(params.clone())?;
+            let index = p.index.unwrap_or(self.active);
+            if !p.discard
+                && let Some(tab) = self
+                    .tabs()
+                    .tabs
+                    .into_iter()
+                    .find(|t| t.index == index && t.dirty)
+            {
+                self.pending_close = Some(tab.id);
+                return Ok(done(json!({"confirm":true,"index":index})));
+            }
+        }
+        self.call_with_policy(id, params, policy)
+    }
+
+    /// A path chosen for one document can never save another tab.
+    pub(in crate::shell_nsh) fn save_at(
+        &mut self,
+        tab: u64,
+        path: &Path,
+    ) -> Result<(), CommandError> {
+        let index =
+            self.tabs.iter().position(|t| t.id == tab).ok_or_else(|| {
+                refusal("the document was closed before the save dialog returned")
+            })?;
+        if index == self.active {
+            self.call("doc.save", json!({"path":path}))?;
+        } else {
+            self.registry.call(
+                "doc.save",
+                json!({"path":path}),
+                &mut self.tabs[index].session,
+                &UiSnapshot::default(),
+            )?;
+            self.clear_saved_recovery(tab);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn save_dialog_keeps_its_originating_tab_and_agent_save_does_not_open_a_dialog() {
+        let mut w = Workbench::new();
+        w.call("doc.create_body", json!({})).unwrap();
+        w.press_control("doc.save", json!({}), None).unwrap();
+        let first = w.save_picker.take().expect("document requested a file");
+        w.call("ui.new_tab", json!({})).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("cadio-picker-test-{}.cadio", std::process::id()));
+        w.save_at(first, &path).unwrap();
+        assert_eq!(w.session().path(), None);
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("doc.create_body")
+        );
+        std::fs::remove_file(path).unwrap();
+        assert!(
+            w.press_control("doc.save", json!({}), Some(&Policy::new(vec![])))
+                .is_err()
+        );
+        assert!(w.save_picker.is_none());
+    }
+}
