@@ -521,6 +521,7 @@ impl Sketch {
     pub fn extrude(self, below: impl IntoMm, above: impl IntoMm) -> ExtrudedSketch {
         ExtrudedSketch {
             profile: CreateProfileParams {
+                projections: Vec::new(),
                 points: self.points,
                 arcs: self.arcs,
                 dimensions: self.dimensions,

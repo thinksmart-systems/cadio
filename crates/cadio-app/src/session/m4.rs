@@ -1103,37 +1103,6 @@ fn default_face_a_for_edge(body: &Body, edge: EntityId) -> Result<EntityId, Stri
 }
 
 impl Session {
-    fn apply_blend_result(
-        &mut self,
-        index: usize,
-        body: Body,
-        name: Option<&str>,
-        journal: Option<&cadio_model::TopologyJournal>,
-    ) -> Feature {
-        let next_size = Self::body_extent(&body) as f32;
-        let feature_id = self.document.features[index].id.clone();
-        let before_body = self.document.features[index].body.clone();
-        if let Some(before) = before_body.as_ref() {
-            self.brep_scope
-                .record_transition(&feature_id, before, &body, journal);
-        } else {
-            self.brep_scope.seed_body(&feature_id, &body);
-        }
-        let feature = &mut self.document.features[index];
-        feature.body = Some(std::sync::Arc::new(body));
-        feature.size = next_size;
-        feature.fillet = None;
-        feature.top_fillet = None;
-        feature.four_edge = None;
-        if let Some(custom_name) = name.map(str::trim).filter(|s| !s.is_empty()) {
-            feature.name = custom_name.to_owned();
-        }
-        let updated = feature.clone();
-        self.refresh_occurrences();
-        self.invalidate_caches();
-        updated
-    }
-
     /// Bevel selected edges of a feature's solid body in one undoable step.
     pub fn chamfer_feature(&mut self, params: &ChamferParams) -> Result<Feature, String> {
         let params_value = serde_json::to_value(params).map_err(|e| e.to_string())?;
@@ -1201,11 +1170,11 @@ impl Session {
             )
         }
         .map_err(|error| blend_refusal(error, &edge_ids))?;
-        self.checkpoint();
+        let updated = self.apply_body_edit(index, result.body, None, Some(&result.journal))?;
         for record in rebinds {
             self.brep_scope.record_rebind(record);
         }
-        Ok(self.apply_blend_result(index, result.body, None, Some(&result.journal)))
+        Ok(updated)
     }
 
     /// Upgrade `doc.fillet` to support general edges / `seed_edge` / `tangent_chain` /
@@ -1254,14 +1223,9 @@ impl Session {
                             radius: params.radius,
                             edges: params.edges.clone(),
                         });
-                        self.checkpoint();
-                        let feature = &mut self.document.features[index];
-                        feature.fillet = fillet;
-                        feature.body = Some(std::sync::Arc::new(filleted));
-                        let updated = feature.clone();
-                        self.refresh_occurrences();
-                        self.invalidate_caches();
-                        return Ok(updated);
+                        return self.commit_body_edit(index, filleted, None, |feature| {
+                            feature.fillet = fillet;
+                        });
                     }
                     Err(cadio_kernel::KernelError::Unsupported { reason, .. })
                         if !reason.contains("concave") => {}
@@ -1354,11 +1318,11 @@ impl Session {
             cadio_kernel::blend::fillet_edges(&body, &edges, params.radius, Tolerance::default())
         }
         .map_err(|error| blend_refusal(error, &edges))?;
-        self.checkpoint();
+        let updated = self.apply_body_edit(index, result.body, None, Some(&result.journal))?;
         for record in rebinds {
             self.brep_scope.record_rebind(record);
         }
-        Ok(self.apply_blend_result(index, result.body, None, Some(&result.journal)))
+        Ok(updated)
     }
 
     /// Create a constant-radius fillet tangent to `face_a`, `face_b`, and replacing `face_c_remove`.
@@ -1403,11 +1367,11 @@ impl Session {
         )
         .map_err(|error| blend_refusal(error, &[face_a, face_b, face_c_remove]))?;
         cadio_kernel::pcurve::fill_pcurves(&mut result.body);
-        self.checkpoint();
+        let updated = self.apply_body_edit(index, result.body, None, Some(&result.journal))?;
         for record in rebinds {
             self.brep_scope.record_rebind(record);
         }
-        Ok(self.apply_blend_result(index, result.body, None, Some(&result.journal)))
+        Ok(updated)
     }
 
     /// Apply a variable-radius or chordal-width rolling-ball fillet to one or more edges in one undo step.
@@ -1520,11 +1484,11 @@ impl Session {
                 Err(why) => return Err(blend_refusal_string(why, &target_edges)),
             }
         };
-        self.checkpoint();
+        let updated = self.apply_body_edit(index, body, None, journal.as_ref())?;
         for record in rebinds {
             self.brep_scope.record_rebind(record);
         }
-        Ok(self.apply_blend_result(index, body, None, journal.as_ref()))
+        Ok(updated)
     }
 
     /// Concatenate NURBS surface patches along `u` into one sheet body in one undo step.
@@ -1656,11 +1620,11 @@ impl Session {
             Tolerance::default(),
         )
         .map_err(|error| error.to_string())?;
-        self.checkpoint();
+        let updated = self.apply_body_edit(index, result.body, None, Some(&result.journal))?;
         for record in rebinds {
             self.brep_scope.record_rebind(record);
         }
-        Ok(self.apply_blend_result(index, result.body, None, Some(&result.journal)))
+        Ok(updated)
     }
 
     /// Extract a 2D [`Profile`] and its host [`Plane`] from a feature for lofting.

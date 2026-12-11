@@ -19,6 +19,7 @@ fn manifest() -> Manifest {
 
 fn square(offset: f64) -> CreateProfileParams {
     CreateProfileParams {
+        projections: Vec::new(),
         points: vec![
             [offset, offset],
             [offset + 20.0, offset],
@@ -41,6 +42,7 @@ fn square(offset: f64) -> CreateProfileParams {
 /// A circle of `radius` about the origin, swept from `below` to `above` the mid-plane.
 fn disc(radius: f64, below: f64, above: f64) -> CreateProfileParams {
     CreateProfileParams {
+        projections: Vec::new(),
         points: vec![[radius, 0.0], [-radius, 0.0]],
         arcs: vec![
             cadio_model::commands::ProfileArc {

@@ -3,6 +3,8 @@
 //! scene edge projection, lightweight 2D geometric constraints with iterative projection solver,
 //! on-canvas dimension & constraint glyphs, and direct keyboard numeric entry.
 
+mod projection;
+
 use gpui_kit::component::Sizable as _;
 use gpui_kit::{
     App, Context, Div, FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Stateful, div,
@@ -188,14 +190,6 @@ pub(super) fn circle_profile(
         (1, cadio_model::Point2::new(center.x + d, center.y - d)),
     ];
     Ok((pts, arcs))
-}
-
-pub(super) fn canonical_plane(plane_name: &str, offset: f64) -> Option<cadio_model::Plane> {
-    let canon = cadio_model::commands::plane(Some(plane_name)).ok()?;
-    Some(cadio_model::Plane {
-        origin: canon.origin + canon.normal * offset,
-        ..canon
-    })
 }
 
 pub(super) fn clean_sketch_zero(value: f64) -> f64 {
@@ -718,16 +712,16 @@ pub(super) struct Sketch {
 
 impl Sketch {
     pub(super) fn new(
-        plane_name: String,
+        (plane_name, mut plane): (String, cadio_model::Plane),
         plane_offset: f64,
         depth: f32,
         grid_snap: bool,
         tool: SketchTool,
         face_host: Option<SketchFaceHost>,
         previous_camera: Option<CameraState>,
-    ) -> Option<Self> {
-        let plane = canonical_plane(&plane_name, plane_offset)?;
-        Some(Self {
+    ) -> Self {
+        plane.origin = plane.origin + plane.normal * plane_offset;
+        Self {
             plane,
             plane_name,
             plane_offset,
@@ -768,7 +762,7 @@ impl Sketch {
             editing_constraint: None,
             typed_replace: false,
             previous_camera,
-        })
+        }
     }
 
     pub(super) fn lift(&self, point: cadio_model::Point2) -> Vec3 {
@@ -801,11 +795,12 @@ impl Sketch {
     }
 
     pub(super) fn re_solve(&mut self, pinned: Option<usize>) {
+        let anchors = self.projected_vertices();
         self.solve_report = sketch_constraints::solve_constraints(
             &mut self.points,
             &mut self.arcs,
             &self.constraints,
-            &[],
+            &anchors,
             pinned,
         );
     }
@@ -920,7 +915,7 @@ impl Sketch {
             &mut trial_pts,
             &mut trial_arcs,
             &trial_constraints,
-            &[],
+            &self.projected_vertices(),
             None,
         );
         if matches!(report.status, ConstraintStatus::OverConstrained) {
@@ -978,7 +973,14 @@ impl Sketch {
                 }
             }
             InferredSnapTarget::Midpoint(pt) | InferredSnapTarget::Coincident(pt) => {
-                if new_idx < self.points.len() {
+                if new_idx < self.points.len()
+                    && !self.projected_edge_links.iter().any(|link| {
+                        [link.points.first(), link.points.last()]
+                            .into_iter()
+                            .flatten()
+                            .any(|end| end.distance(pt) < 1e-6)
+                    })
+                {
                     self.try_push_auto_constraint(ConstraintKind::Fixed {
                         vertex: new_idx,
                         x: clean_sketch_zero(pt.x),
@@ -1860,15 +1862,18 @@ impl Shell {
             .as_ref()
             .and_then(|s| s.previous_camera)
             .unwrap_or_else(|| *self.session.view().camera());
-        self.sketch = Sketch::new(
-            plane_name,
+        let Ok(plane) = self.session.resolve_plane_word(Some(&plane_name)) else {
+            return;
+        };
+        self.sketch = Some(Sketch::new(
+            (plane_name, plane),
             plane_offset,
             depth,
             self.sketch_grid_snap,
             tool,
             face_host,
             Some(prev_camera),
-        );
+        ));
         if let Some(sketch) = self.sketch.as_mut() {
             sketch.auto_constrain = self.sketch_auto_constrain;
             if arc_first {
@@ -1972,17 +1977,21 @@ impl Shell {
             holes,
             dimensions,
         };
+        let plane = self.session.resolve_plane_word(Some(&plane_name))?;
         let mut sketch = Sketch::new(
-            plane_name,
+            (plane_name, plane),
             at,
             depth,
             self.sketch_grid_snap,
             SketchTool::Line,
             None,
             Some(prev_camera),
-        )
-        .ok_or_else(|| "invalid sketch plane".to_owned())?;
+        );
         sketch.auto_constrain = self.sketch_auto_constrain;
+        sketch.plane = feature.placement.apply_plane(sketch.plane);
+        for link in self.session.saved_projection_links(recipe, sketch.plane)? {
+            sketch.add_projection_link(link);
+        }
         sketch.edit_target = Some(target);
         sketch.points = points;
         sketch.arcs = arcs;
@@ -2086,8 +2095,7 @@ impl Shell {
         if !sketch.points.is_empty() || !sketch.tool_anchors.is_empty() {
             return Err("cannot switch plane after points have been placed".to_owned());
         }
-        let next = canonical_plane(plane_name, 0.0)
-            .ok_or_else(|| format!("`{plane_name}` is not a plane; write xy, xz or yz"))?;
+        let next = self.session.resolve_plane_word(Some(plane_name))?;
         sketch.plane_name = plane_name.to_owned();
         sketch.plane = next;
         sketch.plane_offset = 0.0;
@@ -3331,6 +3339,9 @@ impl Shell {
         if !x.is_finite() || !y.is_finite() {
             return Err("vertex coordinates must be finite".to_owned());
         }
+        if sketch.projected_vertices().contains(&index) {
+            return Err(format!("vertex {index} is driven by a projected edge"));
+        }
         sketch.push_undo_snapshot();
         sketch.points[index] = cadio_model::Point2::new(clean_sketch_zero(x), clean_sketch_zero(y));
         sketch.re_solve(Some(index));
@@ -4368,11 +4379,12 @@ impl Shell {
         {
             opts.tolerance = tol;
         }
+        let anchors = sketch.projected_vertices();
         let report = sketch_constraints::solve_constraints_with_options(
             &mut sketch.points,
             &mut sketch.arcs,
             &sketch.constraints,
-            &[],
+            &anchors,
             None,
             &opts,
         );
@@ -4463,57 +4475,6 @@ impl Shell {
             "total_contours": sketch.extra_contours.len(),
             "total_splines": sketch.splines.len(),
             "total_construction": sketch.construction_lines.len(),
-        }))
-    }
-
-    /// Project a specific 3D `(entity, edge)` onto the active sketch plane as an associative dashed reference link.
-    pub(super) fn project_sketch_edge(&mut self, params: &Value) -> Result<Value, String> {
-        let parsed: crate::session::builtin::SketchProjectEdgeParams =
-            serde_json::from_value(params.clone())
-                .map_err(|e| format!("invalid sketch.project_edge params: {e}"))?;
-        let prev_len = self
-            .sketch
-            .as_ref()
-            .ok_or_else(|| "no active sketch".to_owned())?
-            .projected_edges
-            .len();
-        let out = self.project_reference_geometry(Some(&parsed.entity), Some(parsed.edge))?;
-        let sketch = self.sketch.as_mut().expect("active sketch checked above");
-        let pts = sketch
-            .projected_edges
-            .get(prev_len)
-            .or_else(|| sketch.projected_edges.last())
-            .map(|e| e.points.clone())
-            .filter(|pts| !pts.is_empty())
-            .unwrap_or_else(|| vec![cadio_model::Point2::new(0.0, 0.0)]);
-        let segments: Vec<cadio_model::Segment> = pts
-            .windows(2)
-            .filter(|w| w[0].distance(w[1]) > 1e-6)
-            .map(|w| cadio_model::Segment::Line {
-                from: w[0],
-                to: w[1],
-            })
-            .collect();
-        let link = cadio_model::ProjectedEdgeLink::new(
-            Some(format!("{}:{}", parsed.entity, parsed.edge)),
-            parsed.entity.clone(),
-            parsed.edge,
-            pts,
-            segments,
-        )?;
-        if !sketch
-            .projected_edge_links
-            .iter()
-            .any(|existing| existing.entity == link.entity && existing.edge == link.edge)
-        {
-            sketch.projected_edge_links.push(link.clone());
-        }
-        Ok(json!({
-            "entity": parsed.entity,
-            "edge": parsed.edge,
-            "projected": out["projected"],
-            "circles": out["circles"],
-            "link": link,
         }))
     }
 
@@ -4711,7 +4672,13 @@ impl Shell {
                 (Some(entity_id), Some(face_idx), None::<usize>)
             }
             PickTarget::Edge(entity_id, edge_idx) => {
+                let link = self
+                    .session
+                    .project_picked_edge(&entity_id, edge_idx, plane)?;
                 let out = self.project_reference_geometry(Some(&entity_id), Some(edge_idx))?;
+                if let Some(sketch) = self.sketch.as_mut() {
+                    sketch.remember_projection_link(link);
+                }
                 return Ok(json!({
                     "entity": entity_id,
                     "face": serde_json::Value::Null,
@@ -5130,8 +5097,11 @@ impl Shell {
             .map(|(after, through)| json!({ "after": after, "through": [through.x, through.y] }))
             .collect();
 
+        let projections = crate::session::projection::profile_anchors(
+            &sketch.points,
+            &sketch.projected_edge_links,
+        );
         if let Some(target) = &sketch.edit_target {
-            let had_constraints = !self.session.sketch_constraints(&target.id).is_empty();
             let (natural_width, natural_height) = points_span(&sketch.points);
             let orig_depth = target.original_below + target.original_above;
             let (below, above) = if (f64::from(sketch.depth) - orig_depth).abs() <= 1e-6 {
@@ -5143,8 +5113,9 @@ impl Shell {
             let mut params = json!({
                 "points": points_json,
                 "arcs": arcs_json,
-                "width": natural_width,
-                "height": natural_height,
+                "width": if projections.is_empty() { natural_width } else { 0.0 },
+                "height": if projections.is_empty() { natural_height } else { 0.0 },
+                "projections": projections,
                 "below": below,
                 "above": above,
                 "plane": sketch.plane_name,
@@ -5153,19 +5124,11 @@ impl Shell {
             if !target.holes.is_empty() {
                 params["holes"] = Value::Array(target.holes.clone());
             }
-            let mut outcome = self.call(
+            let outcome = self.call(
                 "doc.set_params",
-                json!({ "id": target.id, "params": params }),
+                json!({ "id": target.id, "params": params, "constraints": sketch.constraints }),
                 cx,
             )?;
-            if !sketch.constraints.is_empty() || had_constraints {
-                outcome = self.call(
-                    "doc.set_constraints",
-                    json!({ "id": target.id, "constraints": sketch.constraints }),
-                    cx,
-                )?;
-                self.session.coalesce_last_undo_step();
-            }
             if !sketch.pending_constraint_bindings.is_empty()
                 && let Some(rec_id) = self
                     .session
@@ -5173,7 +5136,7 @@ impl Shell {
                     .iter()
                     .rev()
                     .find(|r| {
-                        r.command == "doc.set_constraints"
+                        r.command == "doc.set_params"
                             && r.params.get("id").and_then(Value::as_str)
                                 == Some(target.id.as_str())
                     })
@@ -5235,7 +5198,7 @@ impl Shell {
             Some(host) => host.face_offset + host.outward_sign * half,
             None => 0.0,
         };
-        let params = json!({
+        let mut params = json!({
             "points": points_json,
             "arcs": arcs_json,
             "below": half,
@@ -5243,6 +5206,9 @@ impl Shell {
             "plane": sketch.plane_name,
             "at": at,
         });
+        if !projections.is_empty() {
+            params["projections"] = json!(projections);
+        }
         let mut outcome = self.call(cadio_model::commands::CREATE_PROFILE, params, cx)?;
         if let Some(created_id) = outcome
             .result
