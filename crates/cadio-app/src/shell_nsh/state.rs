@@ -966,6 +966,9 @@ impl Workbench {
                 Ok(done(json!({"open":true,"command":command})))
             }
             "ui.task_preview" | "ui.task_slot" => self.task_option(id, params),
+            "doc.commit_body" if self.task_owns_pending() => {
+                self.dispatch("ui.task_commit", params, policy)
+            }
             "ui.task_param" => {
                 let TaskParamParams { key, value } = parsed(params)?;
                 let task = self
@@ -1026,7 +1029,13 @@ impl Workbench {
                     if let Some(err) = self.session().pending().and_then(|p| p.error.as_deref()) {
                         return Err(refusal(err));
                     }
-                    self.dispatch("doc.commit_body", json!({}), policy)?
+                    let ui = self.command_snapshot();
+                    self.registry.call(
+                        "doc.commit_body",
+                        json!({}),
+                        &mut self.tabs[self.active].session,
+                        &ui,
+                    )?
                 } else {
                     self.dispatch(&task.command, task.params, policy)?
                 };
@@ -1158,6 +1167,14 @@ impl Workbench {
         }
         if result.is_ok() {
             match id {
+                "doc.begin" | "doc.begin_body" | "doc.begin_cylinder" => {
+                    self.task = None;
+                    self.dismiss();
+                }
+                "doc.cancel_body" if self.task_owns_pending() => {
+                    self.task = None;
+                    self.clear_task_scene();
+                }
                 "select.face" => self.tabs[self.active].gizmo.face = true,
                 "select.at" | "select.box" | "select.marquee" => {
                     self.tabs[self.active].gizmo.face = self

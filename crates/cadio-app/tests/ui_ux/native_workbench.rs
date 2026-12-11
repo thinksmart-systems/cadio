@@ -42,6 +42,67 @@ fn task_drafts_cancel_cleanly_and_commit_a_single_undoable_body() {
 }
 
 #[test]
+fn only_the_owner_publishes_pending_body_controls() {
+    use super::native_gestures::Mounted;
+    let mut app = Mounted::new(Workbench::new());
+    app.call("doc.begin_body", json!({})).unwrap();
+    assert!(app.handles().iter().any(|h| h.name == "panel:commit"));
+    app.press("panel:cancel").unwrap();
+    app.call("ui.task", json!({"command":"doc.create_cylinder"}))
+        .unwrap();
+    let handles = app.handles();
+    assert!(handles.iter().any(|h| h.name == "task:commit"));
+    assert!(
+        !handles
+            .iter()
+            .any(|h| h.name == "panel:commit" || h.name == "panel:cancel")
+    );
+    app.press("task:commit").unwrap();
+    assert!(!app.handles().iter().any(|h| h.name == "task:commit"));
+}
+
+#[test]
+fn direct_pending_body_commands_release_the_owning_task() {
+    let mut bench = Workbench::new();
+    for command in ["doc.commit_body", "doc.cancel_body"] {
+        bench
+            .call("ui.task", json!({"command":"doc.create_cylinder"}))
+            .unwrap();
+        if command == "doc.commit_body" {
+            assert!(
+                bench
+                    .call("ui.task_param", json!({"key":"radius","value":"-"}))
+                    .is_err()
+            );
+            assert!(bench.call("doc.commit_body", json!({})).is_err());
+            bench
+                .call("ui.task_param", json!({"key":"radius","value":4.}))
+                .unwrap();
+        }
+        bench.call(command, json!({})).unwrap();
+        assert!(
+            bench
+                .call("ui.task_preview", json!({"enabled":false}))
+                .is_err()
+        );
+    }
+    assert_eq!(bench.session().features().len(), 1);
+    bench
+        .call(
+            "ui.begin_mirror",
+            json!({"id":"f1","offset":12.,"plane":"yz"}),
+        )
+        .unwrap();
+    assert!(bench.task_preview_scene().is_some());
+    bench.call("doc.begin_body", json!({})).unwrap();
+    assert!(bench.task_preview_scene().is_none());
+    assert_eq!(
+        bench.session().pending().unwrap().command,
+        "doc.create_body"
+    );
+}
+
+#[test]
 fn failed_open_preserves_dirty_tab_and_reopening_focuses_existing_document() {
     let tmp = super::tab_contract::TempDirGuard::new("native-open");
     cadio_app::session::program::with_data_dir(&tmp.0, || {
@@ -411,6 +472,42 @@ fn typed_mirror_keeps_the_preview_uncommitted_and_commits_the_chosen_plane_once(
     assert_eq!(w.session().undo_depth(), 2);
     w.call("doc.undo", json!({})).unwrap();
     assert_eq!(w.session().features().len(), 1);
+}
+
+#[test]
+fn starting_a_sketch_dismisses_the_previous_editing_task() {
+    let mut bench = Workbench::new();
+    bench.call("doc.create_body", json!({})).unwrap();
+    bench
+        .call(
+            "ui.begin_mirror",
+            json!({"id":"f1","offset":12.,"plane":"yz"}),
+        )
+        .unwrap();
+    assert!(bench.task_preview_scene().is_some());
+    assert!(
+        bench
+            .call("sketch.begin", json!({"plane":"invalid"}))
+            .is_err()
+    );
+    assert!(bench.task_preview_scene().is_some());
+
+    bench.call("sketch.begin", json!({"plane":"xy"})).unwrap();
+    assert!(bench.task_preview_scene().is_none());
+    for p in ["0,0", "4,0", "4,4", "0,4"] {
+        bench.call("sketch.input", json!({"value":p})).unwrap();
+    }
+    bench.call("sketch.close", json!({})).unwrap();
+    assert!(bench.task_preview_scene().is_none());
+    assert_eq!(bench.session().features().len(), 2);
+
+    bench
+        .call("ui.task", json!({"command":"doc.create_cylinder"}))
+        .unwrap();
+    assert!(bench.session().pending().is_some());
+    bench.call("sketch.rounded", json!({"plane":"xy"})).unwrap();
+    assert!(bench.session().pending().is_none());
+    assert!(bench.call("ui.task_commit", json!({})).is_err());
 }
 
 #[test]

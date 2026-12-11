@@ -692,6 +692,7 @@ impl Workbench {
             if let Some(d) = tab.sketch.as_mut() {
                 d.solve(None);
             }
+            self.dismiss();
             return Ok(out);
         }
         let draft = tab

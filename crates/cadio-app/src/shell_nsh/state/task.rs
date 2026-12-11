@@ -4,6 +4,10 @@ use crate::session::params::{TaskFieldKind, task_fields};
 use crate::typed_tasks::preview_tone;
 use cadio_viewer::SceneEntity;
 impl Workbench {
+    pub(in crate::shell_nsh) fn task_owns_pending(&self) -> bool {
+        self.task.as_ref().is_some_and(|task| task.live_preview)
+    }
+
     pub fn task_preview_scene(&self) -> Option<&[SceneEntity]> {
         self.task_scene.as_deref()
     }

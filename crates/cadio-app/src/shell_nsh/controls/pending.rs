@@ -85,7 +85,12 @@ fn row_container() -> View {
 pub(super) fn panel(w: Window) -> impl IntoElement {
     let active = computed(move || {
         w.changed.get();
-        w.read(|s| s.session().pending().map(|p| p.command.clone()))
+        w.read(|s| {
+            s.session()
+                .pending()
+                .filter(|_| !s.task_owns_pending())
+                .map(|p| p.command.clone())
+        })
     });
     dynamic(move || {
         if active.get().is_none() {
