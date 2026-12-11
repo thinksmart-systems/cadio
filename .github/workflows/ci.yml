@@ -22,6 +22,13 @@ env:
   CARGO_TARGET_DIR: ${{ github.workspace }}/target
 
 jobs:
+  native-desktop:
+    name: PR native desktop
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/native-desktop.yml
+    with:
+      workspace-check: true
+
   fast-gate:
     name: Fast Gate (just test-fast + fmt)
     runs-on: ubuntu-latest
@@ -45,6 +52,7 @@ jobs:
 
   macos-check:
     name: macOS Workspace Check (cargo check --workspace)
+    if: github.event_name == 'push'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -80,7 +88,7 @@ jobs:
       - name: Run core and design tests
         run: |
           cargo nextest run --locked --cargo-profile ci -p cadio-model -p cadio-kernel \
-            -p cadio-exchange -p cadio-viewer -p cadio-design --partition slice:${{ matrix.shard }}/4
+            -p cadio-exchange -p cadio-viewer -p cadio-design --partition slice:${{ matrix.shard }}/4 --no-fail-fast
 
   gpu-display:
     name: GPU Display (gpu_display)
@@ -194,9 +202,17 @@ jobs:
     name: CI required
     runs-on: ubuntu-latest
     if: always()
-    needs: [fast-gate, macos-check, workspace-check, core-tests, gpu-display, ui-ux, agent-and-demo, dsl-suite, app-modeling, step-transfer]
+    needs: [native-desktop, fast-gate, macos-check, workspace-check, core-tests, gpu-display, ui-ux, agent-and-demo, dsl-suite, app-modeling, step-transfer]
     steps:
       - name: Require every job to pass
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
-        run: jq -e 'all(.[]; .result == "success")' <<< "$JOB_RESULTS"
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            skipped=macos-check
+          else
+            skipped=native-desktop
+          fi
+          jq -e --arg skipped "$skipped" \
+            'all(to_entries[]; .value.result == (if .key == $skipped then "skipped" else "success" end))' \
+            <<< "$JOB_RESULTS"

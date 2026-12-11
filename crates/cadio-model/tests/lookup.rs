@@ -166,7 +166,12 @@ fn a_binary_search_does_not_grow_like_a_scan() {
     }
     let small = body(500);
     let large = body(4_000);
-    let (small_each, large_each) = (per_lookup(&small, 100), per_lookup(&large, 100));
+    // Alternate sizes and keep the best of each to reduce scheduler noise.
+    let (mut small_each, mut large_each) = (f64::INFINITY, f64::INFINITY);
+    for _ in 0..5 {
+        small_each = small_each.min(per_lookup(&small, 100));
+        large_each = large_each.min(per_lookup(&large, 100));
+    }
     eprintln!(
         "Body::edge: {:.1} ns/lookup at 500 edges, {:.1} at 4000",
         small_each * 1e9,

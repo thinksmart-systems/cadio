@@ -1,0 +1,4 @@
+# This assertion measures a wall-clock ratio using two short workloads.
+[[profile.default.overrides]]
+filter = 'package(cadio-model) & test(=a_binary_search_does_not_grow_like_a_scan)'
+threads-required = "num-test-threads"

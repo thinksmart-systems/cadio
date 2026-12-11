@@ -25,15 +25,17 @@ runs:
       env:
         CADIO_CI_SYSTEM: ${{ inputs.system }}
       run: |
-        packages=(libgtk-4-dev pkg-config libssl-dev libfontconfig1-dev libfreetype-dev
-          libvulkan1 mesa-vulkan-drivers libegl1 libgl1
-          libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev xvfb xauth)
+        apt_options=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2)
         if [[ "$CADIO_CI_SYSTEM" == step ]]; then
-          packages+=(libocct-data-exchange-dev)
+          packages=(libocct-data-exchange-dev)
+        else
+          packages=(libgtk-4-dev pkg-config libssl-dev libfontconfig1-dev libfreetype-dev
+            libvulkan1 mesa-vulkan-drivers libegl1 libgl1
+            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev xvfb xauth)
         fi
-        sudo apt-get update
-        sudo apt-get install -y --no-install-recommends "${packages[@]}"
-        if [[ -r /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]]; then
+        sudo apt-get "${apt_options[@]}" update
+        sudo apt-get "${apt_options[@]}" install -y --no-install-recommends "${packages[@]}"
+        if [[ "$CADIO_CI_SYSTEM" == desktop && -r /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]]; then
           echo 'VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json' >> "$GITHUB_ENV"
         fi
     - name: Prefetch Cargo dependencies
