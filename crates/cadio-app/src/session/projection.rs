@@ -645,10 +645,15 @@ impl ProjectionEvaluation {
                 self.updates.aliases.push((index, body));
             }
         } else {
-            for projection in profile_projections(&recipe)? {
+            let mut driven = false;
+            for projection in profile_projections(&recipe)?
+                .into_iter()
+                .filter(|projection| projection.vertices.iter().any(Option::is_some))
+            {
+                driven = true;
                 changed |= self.evaluate(staged, self.source_index(&projection.entity)?)?;
             }
-            if changed && !edited {
+            if changed && !edited && driven {
                 let (recipe, body) =
                     staged.rebuild_projected_profile(index, recipe, feature.placement)?;
                 staged.replace_profile_body(index, recipe.clone(), body.clone());

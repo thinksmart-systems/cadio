@@ -1288,6 +1288,25 @@ fn a_projected_outline_follows_a_direct_face_move_and_undo() {
     assert!((session.features()[1].volume().unwrap() - 100.0).abs() < 1e-8);
     call_session(&registry, &mut session, "doc.redo", json!({})).unwrap();
     assert!((session.features()[1].volume().unwrap() - 120.0).abs() < 1e-8);
+
+    let moved_source = session.features()[0].body.as_ref().unwrap().clone();
+    let before = session.sketch_edit_data("f2").unwrap().points;
+    call_session(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({"id":"f1","x":3.0}),
+    )
+    .unwrap();
+    assert!(
+        std::sync::Arc::ptr_eq(session.features()[0].body.as_ref().unwrap(), &moved_source),
+        "moving a source preserves its edited B-Rep"
+    );
+    let after = session.sketch_edit_data("f2").unwrap().points;
+    for ([x, y], [u, v]) in after[..2].iter().zip(&before[..2]) {
+        assert!((x - u - 3.0).abs() < 1e-8 && (y - v).abs() < 1e-8);
+    }
+    assert!((session.features()[1].volume().unwrap() - 120.0).abs() < 1e-8);
 }
 
 #[test]
