@@ -1,0 +1,618 @@
+//! End-to-end projected sketch dependencies across document edits and replay.
+
+use cadio_app::session::{CommandError, Registry, Session};
+use serde_json::json;
+
+use super::support::{TempDirGuard, call_session, strict_registry};
+
+#[test]
+fn an_outline_follows_its_projected_edge_after_a_source_edit_and_reopen() {
+    let registry = strict_registry();
+    let tmp = TempDirGuard::new("projected-sketch");
+    let saved = tmp.path("linked-sketch.cadio");
+    let mut session = Session::new();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({"width":20.0,"height":10.0,"below":1.0,"above":1.0}),
+    )
+    .unwrap();
+
+    let edge_index = projected_triangle(&registry, &mut session, "f1");
+
+    let expect_projected_endpoints = |session: &mut Session| {
+        let result = call_session(
+            &registry,
+            session,
+            "sketch.project_edge",
+            json!({"entity":"f1","edge":edge_index}),
+        )
+        .unwrap();
+        let endpoints: [cadio_model::Point2; 2] =
+            serde_json::from_value(result["link"]["points"].clone()).unwrap();
+        let outline = &session.features()[1];
+        for endpoint in endpoints {
+            assert!(
+                outline
+                    .body
+                    .as_ref()
+                    .unwrap()
+                    .vertices
+                    .iter()
+                    .any(|vertex| {
+                        let point = outline.placement.apply(vertex.point);
+                        endpoint.distance(cadio_model::Point2::new(point.x, point.y)) < 1e-8
+                    }),
+                "outline missed projected endpoint {endpoint:?}"
+            );
+        }
+    };
+    expect_projected_endpoints(&mut session);
+    call_session(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({"id":"f2","x":3.0}),
+    )
+    .unwrap();
+    expect_projected_endpoints(&mut session);
+
+    let edit = |session: &mut Session, width| {
+        call_session(
+            &registry,
+            session,
+            "doc.set_params",
+            json!({"id":"f1","params":{"width":width}}),
+        )
+        .unwrap()
+    };
+    let expect_prism = |session: &Session, volume: f64| {
+        assert!((session.features()[1].volume().unwrap() - volume).abs() < 1e-8);
+    };
+
+    edit(&mut session, 30.0);
+    expect_prism(&session, 150.0);
+    call_session(&registry, &mut session, "doc.save", json!({"path":saved})).unwrap();
+
+    let mut reopened = Session::new();
+    call_session(&registry, &mut reopened, "doc.open", json!({"path":saved})).unwrap();
+    expect_prism(&reopened, 150.0);
+    edit(&mut reopened, 24.0);
+    expect_prism(&reopened, 120.0);
+    expect_projected_endpoints(&mut reopened);
+    let revision = reopened.revision();
+    let error = call_session(
+        &registry,
+        &mut reopened,
+        "doc.place",
+        json!({"id":"f1","roll":90.0}),
+    )
+    .expect_err("a collapsed source edge refuses the whole edit");
+    assert!(matches!(error, CommandError::Refused(_)), "{error}");
+    assert_eq!(reopened.revision(), revision);
+    assert_eq!(reopened.features()[0].placement.roll, 0.0);
+    expect_prism(&reopened, 120.0);
+    let blocked = call_session(
+        &registry,
+        &mut reopened,
+        "doc.delete_feature",
+        json!({"id":"f1"}),
+    )
+    .expect_err("a referenced source cannot disappear");
+    assert!(blocked.to_string().contains("sketch `f2`"), "{blocked}");
+    assert_eq!(reopened.revision(), revision);
+    let step = tmp.path("projected.step");
+    call_session(
+        &registry,
+        &mut reopened,
+        "doc.export_step",
+        json!({"id":"f2","path":step}),
+    )
+    .unwrap();
+    if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
+        let checked = std::process::Command::new(reader)
+            .arg(&step)
+            .args(["5", "120"])
+            .status()
+            .unwrap();
+        assert!(
+            checked.success(),
+            "projected sketch must export a valid 120 mm³ solid"
+        );
+    }
+}
+
+fn projected_triangle(registry: &Registry, session: &mut Session, source: &str) -> usize {
+    projected_triangle_on(registry, session, source, None)
+}
+
+fn projected_triangle_on(
+    registry: &Registry,
+    session: &mut Session,
+    source: &str,
+    plane: Option<&str>,
+) -> usize {
+    let (edge_index, link, [a, b]) = (0..12)
+        .find_map(|edge| {
+            let result = call_session(
+                registry,
+                session,
+                "sketch.project_edge",
+                json!({"entity":source,"edge":edge,"plane":plane}),
+            )
+            .ok()?;
+            let points: [cadio_model::Point2; 2] =
+                serde_json::from_value(result["link"]["points"].clone()).ok()?;
+            ((points[0].distance(points[1]) - 20.0).abs() < 1e-9)
+                .then(|| (edge, result["link"].clone(), points))
+        })
+        .expect("headless projection of a 20 mm edge");
+    let normal = [(a.y - b.y) / 20.0, (b.x - a.x) / 20.0];
+    let tip = [a.x + normal[0] * 5.0, a.y + normal[1] * 5.0];
+    let outline = call_session(
+        registry,
+        session,
+        "doc.create_profile",
+        json!({
+            "points": [[a.x,a.y],[b.x,b.y],tip],
+            "plane": plane,
+            "projections": [{"entity":source,"edge":link["edge"],"vertices":[0,1]}],
+            "below": 1.0, "above": 1.0
+        }),
+    )
+    .unwrap();
+    assert!((outline["volume"].as_f64().unwrap() - 100.0).abs() < 1e-8);
+    call_session(
+        registry,
+        session,
+        "doc.set_constraints",
+        json!({
+            "id":outline["id"], "constraints":[{"kind":"horizontal","segment":0}]
+        }),
+    )
+    .unwrap();
+
+    edge_index
+}
+
+#[test]
+fn a_projected_outline_follows_a_reloaded_link_and_undo() {
+    let registry = strict_registry();
+    let tmp = TempDirGuard::new("projected-link");
+    let leaf = tmp.path("leaf.cadio");
+    let write_leaf = |width, roll| {
+        let mut source = Session::new();
+        call_session(
+            &registry,
+            &mut source,
+            "doc.create_body",
+            json!({"width":width,"height":10.0,"below":1.0,"above":1.0}),
+        )
+        .unwrap();
+        if roll != 0.0 {
+            call_session(
+                &registry,
+                &mut source,
+                "doc.place",
+                json!({"id":"f1","roll":roll}),
+            )
+            .unwrap();
+        }
+        call_session(&registry, &mut source, "doc.save", json!({"path":leaf})).unwrap();
+    };
+    write_leaf(20.0, 0.0);
+    let mut session = Session::new();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.save",
+        json!({"path":tmp.path("root.cadio")}),
+    )
+    .unwrap();
+    let linked = call_session(
+        &registry,
+        &mut session,
+        "doc.link_component",
+        json!({"path":"leaf.cadio","definition":"leaf","place":true}),
+    )
+    .unwrap();
+    projected_triangle(
+        &registry,
+        &mut session,
+        linked["occurrences"][0].as_str().unwrap(),
+    );
+
+    write_leaf(24.0, 0.0);
+    let reload = |session: &mut Session| {
+        call_session(&registry, session, "doc.reload_links", json!({})).unwrap()
+    };
+    assert_eq!(
+        reload(&mut session)["reloaded"].as_array().unwrap().len(),
+        1
+    );
+    assert!((session.features().last().unwrap().volume().unwrap() - 120.0).abs() < 1e-8);
+    call_session(&registry, &mut session, "doc.undo", json!({})).unwrap();
+    assert!((session.features().last().unwrap().volume().unwrap() - 100.0).abs() < 1e-8);
+    call_session(&registry, &mut session, "doc.redo", json!({})).unwrap();
+    assert!((session.features().last().unwrap().volume().unwrap() - 120.0).abs() < 1e-8);
+
+    write_leaf(24.0, 90.0);
+    let unchanged = session.features().to_vec();
+    let revision = session.revision();
+    call_session(&registry, &mut session, "doc.reload_links", json!({}))
+        .expect_err("reloading a source that would collapse the profile must refuse");
+    assert_eq!(session.revision(), revision);
+    assert!(session.features() == unchanged);
+}
+
+#[test]
+fn a_projected_outline_follows_a_mated_child_when_its_parent_moves() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({"width":20.0,"height":10.0,"below":1.0,"above":1.0}),
+    )
+    .unwrap();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.occurrence",
+        json!({"definition":"f1","x":15.0}),
+    )
+    .unwrap();
+    projected_triangle(&registry, &mut session, "f2");
+    let expect_link = |session: &Session| {
+        let outline = session.sketch_edit_data("f3").unwrap();
+        let child_min = session.features()[1].placement.x - 10.0;
+        assert!(
+            (outline.points[0][0].min(outline.points[1][0]) - child_min).abs() < 1e-8,
+            "outline endpoints {:?}, mated child x = {}",
+            &outline.points[..2],
+            child_min + 10.0
+        );
+    };
+    expect_link(&session);
+    call_session(
+        &registry,
+        &mut session,
+        "doc.mate",
+        json!({
+            "id":"fastener",
+            "parent":{"entity":"f1","origin":[0.0,0.0,0.0],"normal":[0.0,0.0,1.0],"ref_axis":[1.0,0.0,0.0]},
+            "child":{"entity":"f2","origin":[0.0,0.0,0.0],"normal":[0.0,0.0,1.0],"ref_axis":[1.0,0.0,0.0]},
+            "kind":{"kind":"fastened","offset":[20.0,0.0,0.0]}
+        }),
+    )
+    .unwrap();
+    expect_link(&session);
+    call_session(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({"id":"f1","x":12.0}),
+    )
+    .unwrap();
+    assert!((session.features()[1].placement.x - 32.0).abs() < 1e-8);
+    expect_link(&session);
+
+    call_session(
+        &registry,
+        &mut session,
+        "doc.remove_mate",
+        json!({"id":"fastener"}),
+    )
+    .unwrap();
+    expect_link(&session);
+    call_session(
+        &registry,
+        &mut session,
+        "doc.mate",
+        json!({
+            "id":"slide",
+            "parent":{"entity":"f1","origin":[0.0,0.0,0.0],"normal":[1.0,0.0,0.0],"ref_axis":[0.0,1.0,0.0]},
+            "child":{"entity":"f2","origin":[0.0,0.0,0.0],"normal":[1.0,0.0,0.0],"ref_axis":[0.0,1.0,0.0]},
+            "kind":{"kind":"slider","offset":20.0}
+        }),
+    )
+    .unwrap();
+    let before = session.features()[1].placement.x;
+    for commit in [false, true] {
+        call_session(
+            &registry,
+            &mut session,
+            "doc.drag_dof",
+            json!({"target":"slide","value":24.0,"commit":commit}),
+        )
+        .unwrap();
+        let delta = if commit { 4.0 } else { 0.0 };
+        assert!((session.features()[1].placement.x - before - delta).abs() < 1e-8);
+        expect_link(&session);
+    }
+    call_session(&registry, &mut session, "doc.undo", json!({})).unwrap();
+    assert!((session.features()[1].placement.x - before).abs() < 1e-8);
+    expect_link(&session);
+}
+
+#[test]
+fn a_projected_outline_follows_an_occurrence_rebind() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    for width in [20, 24] {
+        call_session(
+            &registry,
+            &mut session,
+            "doc.create_body",
+            json!({"width":width,"height":10.0,"below":1.0,"above":1.0}),
+        )
+        .unwrap();
+    }
+    call_session(
+        &registry,
+        &mut session,
+        "doc.occurrence",
+        json!({"definition":"f1"}),
+    )
+    .unwrap();
+    projected_triangle(&registry, &mut session, "f3");
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_params",
+        json!({"id":"f3","params":{"definition":"f2"}}),
+    )
+    .unwrap();
+    assert!((session.features()[3].volume().unwrap() - 120.0).abs() < 1e-8);
+
+    let revision = session.revision();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_params",
+        json!({"id":"f3","params":{"definition":"f4"}}),
+    )
+    .expect_err("an occurrence cannot show the profile that projects it");
+    assert_eq!(session.revision(), revision);
+    assert_eq!(session.features()[2].occurrence().unwrap().definition, "f2");
+}
+
+#[test]
+fn a_projected_outline_uses_a_named_datum_plane() {
+    let registry = strict_registry();
+    let tmp = TempDirGuard::new("projected-datum");
+    let saved = tmp.path("workplane.cadio");
+    let mut session = Session::new();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({"width":20.0,"height":10.0,"below":1.0,"above":1.0}),
+    )
+    .unwrap();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_datum_plane",
+        json!({"name":"Workplane","plane":"xy","origin":[0.0,0.0,3.0]}),
+    )
+    .unwrap();
+    projected_triangle_on(&registry, &mut session, "f1", Some("Workplane"));
+    call_session(&registry, &mut session, "doc.save", json!({"path":saved})).unwrap();
+
+    let mut reopened = Session::new();
+    call_session(&registry, &mut reopened, "doc.open", json!({"path":saved})).unwrap();
+    call_session(
+        &registry,
+        &mut reopened,
+        "doc.set_params",
+        json!({"id":"f1","params":{"width":24.0}}),
+    )
+    .unwrap();
+    let feature = &reopened.features()[2];
+    assert!((feature.volume().unwrap() - 120.0).abs() < 1e-8);
+    assert!(
+        feature
+            .body
+            .as_ref()
+            .unwrap()
+            .vertices
+            .iter()
+            .all(|vertex| {
+                (vertex.point.z - 2.0).abs() < 1e-8 || (vertex.point.z - 4.0).abs() < 1e-8
+            })
+    );
+}
+
+#[test]
+fn a_fillet_cannot_remove_the_edge_a_sketch_projects() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({"width":12.0,"height":10.0,"below":10.0,"above":10.0}),
+    )
+    .unwrap();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({"id":"f1","roll":90.0}),
+    )
+    .unwrap();
+    projected_triangle(&registry, &mut session, "f1");
+
+    let features = session.features().to_vec();
+    let revision = session.revision();
+    let undo_depth = session.undo_depth();
+    let error = call_session(
+        &registry,
+        &mut session,
+        "doc.fillet",
+        json!({"id":"f1","radius":1.0}),
+    )
+    .expect_err("the rounded corner no longer has a unique edge to project");
+    assert!(matches!(error, CommandError::Refused(_)), "{error}");
+    assert_eq!(session.features(), features);
+    assert_eq!(session.revision(), revision);
+    assert_eq!(session.undo_depth(), undo_depth);
+}
+
+#[test]
+fn a_projected_outline_follows_a_direct_face_move_and_undo() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({"width":20.0,"height":10.0,"below":1.0,"above":1.0}),
+    )
+    .unwrap();
+    projected_triangle(&registry, &mut session, "f1");
+
+    let body = session.features()[0].body.as_ref().unwrap();
+    let end = body
+        .shells
+        .iter()
+        .flat_map(|shell| &shell.faces)
+        .find(|face| {
+            matches!(body.surface(face.surface),
+            Some(cadio_model::SurfaceDef::Plane { origin, normal })
+                if (origin.x - 10.0).abs() < 1e-8 && normal.x.abs() > 0.99)
+        })
+        .expect("box face at the positive x end")
+        .id
+        .value();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.move_faces",
+        json!({"id":"f1","faces":[end],"translation":[4.0,0.0,0.0]}),
+    )
+    .unwrap();
+    assert!((session.features()[1].volume().unwrap() - 120.0).abs() < 1e-8);
+    call_session(&registry, &mut session, "doc.undo", json!({})).unwrap();
+    assert!((session.features()[1].volume().unwrap() - 100.0).abs() < 1e-8);
+    call_session(&registry, &mut session, "doc.redo", json!({})).unwrap();
+    assert!((session.features()[1].volume().unwrap() - 120.0).abs() < 1e-8);
+
+    let moved_source = session.features()[0].body.as_ref().unwrap().clone();
+    let before = session.sketch_edit_data("f2").unwrap().points;
+    call_session(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({"id":"f1","x":3.0}),
+    )
+    .unwrap();
+    assert!(
+        std::sync::Arc::ptr_eq(session.features()[0].body.as_ref().unwrap(), &moved_source),
+        "moving a source preserves its edited B-Rep"
+    );
+    let after = session.sketch_edit_data("f2").unwrap().points;
+    for ([x, y], [u, v]) in after[..2].iter().zip(&before[..2]) {
+        assert!((x - u - 3.0).abs() < 1e-8 && (y - v).abs() < 1e-8);
+    }
+    assert!((session.features()[1].volume().unwrap() - 120.0).abs() < 1e-8);
+}
+
+#[test]
+fn a_projected_outline_keeps_dimensions_on_its_free_geometry() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({"width":20.0,"height":10.0,"below":1.0,"above":1.0}),
+    )
+    .unwrap();
+    projected_triangle(&registry, &mut session, "f1");
+
+    call_session(
+        &registry,
+        &mut session,
+        "doc.dimension",
+        json!({"id":"f2","segment":1,"kind":"length","value":22.0}),
+    )
+    .unwrap();
+    let expect_length = |session: &Session| {
+        let profile = session.sketch_edit_data("f2").unwrap();
+        let [[x1, y1], [x2, y2]] = [profile.points[1], profile.points[2]];
+        assert!(((x1 - x2).hypot(y1 - y2) - 22.0).abs() < 1e-6);
+    };
+    expect_length(&session);
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_params",
+        json!({"id":"f1","params":{"width":24.0}}),
+    )
+    .unwrap();
+    expect_length(&session);
+
+    let revision = session.revision();
+    let error = call_session(
+        &registry,
+        &mut session,
+        "doc.dimension",
+        json!({"id":"f2","segment":0,"kind":"length","value":21.0}),
+    )
+    .expect_err("a dimension cannot move a projected endpoint");
+    assert!(error.to_string().contains("projected vertex"), "{error}");
+    assert_eq!(session.revision(), revision);
+    expect_length(&session);
+}
+
+#[test]
+fn an_outline_follows_a_source_edit_while_it_is_rolled_back() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({"width":20.0,"height":10.0}),
+    )
+    .unwrap();
+    projected_triangle(&registry, &mut session, "f1");
+    call_session(&registry, &mut session, "doc.rollback", json!({"index":1})).unwrap();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_params",
+        json!({"id":"f1","params":{"width":30.0}}),
+    )
+    .unwrap();
+    call_session(&registry, &mut session, "doc.rollback", json!({"index":2})).unwrap();
+    let volume = session.computed_features()[1].volume().unwrap();
+    assert!((volume - 150.0).abs() < 1e-8, "projected volume {volume}");
+}
+
+#[test]
+fn a_projected_mirror_of_an_occurrence_follows_the_definition() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    for (command, params) in [
+        ("doc.create_body", json!({"width":20.0,"height":10.0})),
+        ("doc.occurrence", json!({"definition":"f1","x":8.0})),
+        ("doc.mirror", json!({"id":"f2","plane":"yz"})),
+    ] {
+        call_session(&registry, &mut session, command, params).unwrap();
+    }
+    projected_triangle(&registry, &mut session, "f3");
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_params",
+        json!({"id":"f1","params":{"width":30.0}}),
+    )
+    .unwrap();
+    let volume = session.features()[3].volume().unwrap();
+    assert!((volume - 150.0).abs() < 1e-8, "projected volume {volume}");
+}

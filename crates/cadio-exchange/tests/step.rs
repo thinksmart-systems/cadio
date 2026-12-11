@@ -324,3 +324,62 @@ fn a_rational_patch_round_trips_as_a_complex_instance_preserving_weights() {
 fn point3(x: f64, y: f64, z: f64) -> cadio_model::Point3 {
     cadio_model::Point3::new(x, y, z)
 }
+
+#[test]
+fn ap214_applied_assignment_metadata_and_strict_geometry_refusal() {
+    let box_body = extrude(
+        &Profile::rectangle(12.0, 8.0),
+        Limit::offset(3.0),
+        Limit::offset(3.0),
+        Tolerance::default(),
+    )
+    .expect("box");
+    let raw = cadio_exchange::step::step_text(&box_body, Unit::Millimetre).expect("step");
+    let metadata = "\
+#9001=PERSON('1','Author','Test',$,$,$);\n\
+#9002=ORGANIZATION($,'Cadio','');\n\
+#9003=PERSON_AND_ORGANIZATION(#9001,#9002);\n\
+#9004=PERSON_AND_ORGANIZATION_ROLE('creator');\n\
+#9005=APPLIED_PERSON_AND_ORGANIZATION_ASSIGNMENT(#9003,#9004,(#9001));\n\
+#9006=DATE_AND_TIME(#9007,#9008);\n\
+#9007=CALENDAR_DATE(2026,7,12);\n\
+#9008=LOCAL_TIME(10,0,0.0,#9009);\n\
+#9009=COORDINATED_UNIVERSAL_TIME_OFFSET(0,0,.AHEAD.);\n\
+#9010=DATE_TIME_ROLE('creation_date');\n\
+#9011=APPLIED_DATE_AND_TIME_ASSIGNMENT(#9006,#9010,(#9001));\n\
+ENDSEC;";
+    let with_meta = raw.replacen("ENDSEC;", metadata, 1);
+    let tmp = scratch("ap214_applied_meta.step");
+    std::fs::write(&tmp, &with_meta).expect("write");
+
+    let (imported, report) =
+        cadio_exchange::step::read_step_with_report(&tmp).expect("AP214 metadata reads");
+    assert!(report.diagnostic.closed);
+    cadio_kernel::validate::validate(&imported).expect("validates");
+    assert!((mass::volume(&imported) - 12.0 * 8.0 * 6.0).abs() < 1e-6);
+
+    // Unknown geometric entities must still be strictly refused by name.
+    let edge = raw
+        .lines()
+        .find(|line| line.contains("=EDGE_CURVE("))
+        .unwrap();
+    let curve = edge.split('#').nth(3).unwrap().split(',').next().unwrap();
+    let with_hyperbola = raw
+        .replace(edge, &edge.replace(&format!("#{curve},"), "#9904,"))
+        .replacen(
+            "ENDSEC;",
+            "#9900=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #9901=DIRECTION('',(0.,0.,1.));\n\
+         #9902=DIRECTION('',(1.,0.,0.));\n\
+         #9903=AXIS2_PLACEMENT_3D('',#9900,#9901,#9902);\n\
+         #9904=HYPERBOLA('',#9903,2.0,1.0);\n\
+         ENDSEC;",
+            1,
+        );
+    let tmp_bad = scratch("ap214_unknown_geom.step");
+    std::fs::write(&tmp_bad, &with_hyperbola).expect("write");
+    match cadio_exchange::step::read_step_with_report(&tmp_bad) {
+        Err(cadio_exchange::StepError::Unknown { entity }) => assert_eq!(entity, "HYPERBOLA"),
+        other => panic!("expected StepError::Unknown(HYPERBOLA), got {other:?}"),
+    }
+}

@@ -14,6 +14,7 @@ mod native;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 mod pending;
 mod program;
+mod projected_sketch;
 mod rebuild_scheduler;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 mod rollback;
@@ -22,6 +23,7 @@ mod selection;
 mod sketch_arcs_and_projection;
 mod sketch_constraints_persistence;
 mod step_transfer;
+mod support;
 mod sweep;
 mod wave15_parameters_and_sketch;
 mod wave17_assembly_mates;

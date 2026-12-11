@@ -22,6 +22,7 @@ pub(crate) struct Geometry {
     pub selected_segments: Vec<usize>,
     pub construction_lines: Vec<ConstructionSegment>,
     pub projected_edges: Vec<ProjectedEdgeRef>,
+    pub projection_links: Vec<cadio_model::ProjectedEdgeLink>,
     pub extra_contours: Vec<ProfileLoop>,
     pub pending_constraint_bindings: std::collections::BTreeMap<usize, String>,
     pub solve_report: Option<SolveReport>,
@@ -42,11 +43,16 @@ impl Geometry {
         }
     }
     fn re_solve(&mut self, pinned: Option<usize>) {
+        let anchors: Vec<_> =
+            crate::session::projection::profile_anchors(&self.points, &self.projection_links)
+                .into_iter()
+                .flat_map(|reference| reference.vertices.into_iter().flatten())
+                .collect();
         self.solve_report = Some(sketch_constraints::solve_constraints(
             &mut self.points,
             &mut self.arcs,
             &self.constraints,
-            &[],
+            &anchors,
             pinned,
         ));
     }

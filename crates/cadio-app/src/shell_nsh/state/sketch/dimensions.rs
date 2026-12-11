@@ -160,14 +160,18 @@ impl Workbench {
     /// tab. The real Registry, including parameter recalculation and its recorded ids, runs in both.
     pub(super) fn finish_profile(
         &mut self,
-        root: (&'static str, Value),
+        (command, mut payload): (&'static str, Value),
         constraints: Option<Vec<SketchConstraint>>,
         bindings: BTreeMap<usize, String>,
         copies: Vec<Value>,
         policy: Option<&Policy>,
     ) -> Result<CallOutcome, CommandError> {
         if constraints.is_none() && copies.is_empty() {
-            return self.dispatch(root.0, root.1, policy);
+            return self.dispatch(command, payload, policy);
+        }
+        let editing = command == "doc.set_params";
+        if editing && let Some(constraints) = &constraints {
+            payload["constraints"] = json!(constraints);
         }
         let ui = self.command_snapshot();
         let mut stage = self.session().clone_document();
@@ -191,23 +195,25 @@ impl Workbench {
             actions.push((id, p));
             Ok(v)
         };
-        let out = add(&mut stage, &mut actions, root.0, root.1)?;
+        let out = add(&mut stage, &mut actions, command, payload)?;
         if let Some(constraints) = constraints {
             let id = out["id"]
                 .as_str()
                 .ok_or_else(|| refusal("the committed profile has no feature id"))?;
-            add(
-                &mut stage,
-                &mut actions,
-                "doc.set_constraints",
-                json!({"id":id,"constraints":constraints}),
-            )?;
+            if !editing {
+                add(
+                    &mut stage,
+                    &mut actions,
+                    "doc.set_constraints",
+                    json!({"id":id,"constraints":constraints}),
+                )?;
+            }
             if !bindings.is_empty() {
                 let record = stage
                     .program()
                     .iter()
                     .rev()
-                    .find(|r| r.command == "doc.set_constraints" && r.params["id"] == id)
+                    .find(|r| is_constraint_record(r, id))
                     .map(|r| r.id.clone())
                     .ok_or_else(|| refusal("the profile has no constraint record to bind"))?;
                 for (i, expr) in bindings {
@@ -382,7 +388,7 @@ pub(super) fn existing_bindings(
         .program()
         .iter()
         .rev()
-        .find(|r| r.command == "doc.set_constraints" && r.params["id"] == id)
+        .find(|r| is_constraint_record(r, id))
     else {
         return BTreeMap::new();
     };
@@ -400,6 +406,14 @@ pub(super) fn existing_bindings(
             ))
         })
         .collect()
+}
+
+fn is_constraint_record(record: &cadio_model::Record, id: &str) -> bool {
+    matches!(
+        record.command.as_str(),
+        "doc.set_constraints" | "doc.set_params"
+    ) && record.params["id"] == id
+        && record.params["constraints"].is_array()
 }
 
 impl Workbench {

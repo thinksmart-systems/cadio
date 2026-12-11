@@ -26,7 +26,7 @@ clippy:
 test:
     @mkdir -p "$TMPDIR"
     if command -v cargo-nextest >/dev/null 2>&1; then \
-        {{cargo}} nextest run -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked; \
+        {{cargo}} nextest run -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked && \
         {{cargo}} test --doc -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked; \
     else \
         {{cargo}} test -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked; \
@@ -99,7 +99,13 @@ test-agent:
 # Design DSL crate tests and cadio-app DSL integration suite.
 test-dsl:
     @mkdir -p "$TMPDIR"
-    {{cargo}} test -p cadio-design --offline --locked && CADIO_DATA_HOME=$(mktemp -d) {{cargo}} test -p cadio-app --test dsl --offline --locked -- --test-threads=1
+    if command -v cargo-nextest >/dev/null 2>&1; then \
+        {{cargo}} nextest run -p cadio-design --offline --locked && \
+        {{cargo}} test --doc -p cadio-design --offline --locked; \
+    else \
+        {{cargo}} test -p cadio-design --offline --locked; \
+    fi
+    CADIO_DATA_HOME=$(mktemp -d) {{cargo}} test -p cadio-app --test dsl --offline --locked -- --test-threads=1
 
 # Core, session, and rendering code must use ordered collections (BTreeMap/BTreeSet) for K0 determinism.
 deterministic-collections:

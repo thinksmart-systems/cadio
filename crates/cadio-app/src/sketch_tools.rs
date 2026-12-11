@@ -86,14 +86,6 @@ pub(crate) fn circle_profile(
     Ok((pts, arcs))
 }
 
-pub(crate) fn canonical_plane(plane_name: &str, offset: f64) -> Option<cadio_model::Plane> {
-    let canon = cadio_model::commands::plane(Some(plane_name)).ok()?;
-    Some(cadio_model::Plane {
-        origin: canon.origin + canon.normal * offset,
-        ..canon
-    })
-}
-
 /// Active snap category while drawing on a sketch plane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SketchSnapKind {

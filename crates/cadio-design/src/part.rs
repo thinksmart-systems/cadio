@@ -2691,15 +2691,6 @@ impl Part {
                             format!("`{}`: {error}", feature.id.qualified()),
                         )
                     })?;
-                    if (params.angle - 360.0).abs() > 1e-9 {
-                        return Err(self.refusal(
-                            &feature.command,
-                            feature,
-                            "only a full turn is revolved; a partial turn needs caps at both ends \
-                             of the sweep, which is a different construction"
-                                .to_owned(),
-                        ));
-                    }
                     let axis = cadio_model::Axis::parse(&params.axis).ok_or_else(|| {
                         self.refusal(
                             &feature.command,
@@ -2715,7 +2706,7 @@ impl Part {
                     } else {
                         params.outer
                     };
-                    cadio_kernel::revolve(
+                    cadio_kernel::revolve::revolve_angle(
                         &cadio_kernel::revolve::ring_profile(
                             params.inner,
                             params.outer,
@@ -2724,6 +2715,7 @@ impl Part {
                         ),
                         cadio_kernel::revolve::plane_for(axis),
                         axis,
+                        params.angle.to_radians(),
                         Tolerance::default(),
                     )
                     .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))?
@@ -4393,6 +4385,13 @@ impl Part {
                     format!("`{}`: {error}", feature.id.qualified()),
                 )
             })?;
+        if !params.projections.is_empty() {
+            return Err(self.refusal(
+                "outline",
+                feature,
+                "author projected endpoints through the document program".to_owned(),
+            ));
+        }
         let profile = build_profile_from_outline(&params.points, &params.arcs, &params.holes)
             .map_err(|reason| self.refusal("outline", feature, reason))?;
         let plane = resolve_plane_word(datum_planes, params.plane.as_deref(), &self.name)

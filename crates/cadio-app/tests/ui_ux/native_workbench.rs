@@ -1152,6 +1152,94 @@ fn a_sketch_circle_formula_is_saved_rebuilt_and_undoable_as_one_user_edit() {
 }
 
 #[test]
+fn projected_sketch_endpoints_stay_fixed_during_native_edit_and_replay() {
+    use cadio_model::Point2;
+
+    let mut w = Workbench::new();
+    w.call(
+        "doc.create_body",
+        json!({"width":20.,"height":10.,"below":1.,"above":1.}),
+    )
+    .unwrap();
+    w.call("sketch.begin", json!({"plane":"xy"})).unwrap();
+    let (link, [a, b]) = (0..12)
+        .find_map(|edge| {
+            let out = w
+                .call("sketch.project_edge", json!({"entity":"f1","edge":edge}))
+                .ok()?
+                .result;
+            let link = out["link"].clone();
+            let endpoints: [Point2; 2] = serde_json::from_value(link["points"].clone()).ok()?;
+            ((endpoints[0].distance(endpoints[1]) - 20.).abs() < 1e-9).then_some((link, endpoints))
+        })
+        .expect("a projected 20 mm edge");
+    for point in [a, b, Point2::new(b.x, b.y + 4.)] {
+        w.call(
+            "sketch.input",
+            json!({"value":format!("{},{}", point.x, point.y)}),
+        )
+        .unwrap();
+    }
+    w.call("sketch.close", json!({})).unwrap();
+    let projection = |w: &Workbench| {
+        w.session().features()[1].recipe.as_ref().unwrap().params["projections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|value| value["edge"] == link["edge"])
+            .unwrap()
+            .clone()
+    };
+    let saved = projection(&w);
+    assert_eq!(saved["vertices"], json!([0, 1]));
+
+    w.call("sketch.edit", json!({"id":"f2"})).unwrap();
+    w.call(
+        "sketch.constrain",
+        json!({"kind":"distance","points":[1,2],"value":7.}),
+    )
+    .unwrap();
+    let state = w.call("observe.sketch", json!({})).unwrap().result;
+    let points: Vec<[f64; 2]> = serde_json::from_value(state["vertices"].clone()).unwrap();
+    let [x, y] = points[2];
+    assert_eq!(points[0], [a.x, a.y]);
+    assert_eq!(points[1], [b.x, b.y]);
+    assert!((Point2::new(x, y).distance(b) - 7.).abs() < 1e-6);
+    assert!(
+        w.call("sketch.move_vertex", json!({"index":1,"x":b.x,"y":b.y+2.}))
+            .is_err()
+    );
+    let before = w.session().undo_depth();
+    w.call("sketch.close", json!({})).unwrap();
+    assert_eq!(w.session().undo_depth(), before + 1);
+    assert_eq!(projection(&w), saved);
+    let saved_text = cadio_app::session::program::save(w.session()).to_text();
+    w.call("doc.load_text", json!({"text":saved_text})).unwrap();
+    assert_eq!(projection(&w), saved);
+    assert_eq!(w.session().sketch_constraints("f2").len(), 1);
+
+    w.call("sketch.edit", json!({"id":"f2"})).unwrap();
+    w.call(
+        "sketch.chamfer",
+        json!({"segment":1,"other_segment":2,"distance1":0.5}),
+    )
+    .unwrap();
+    let expected: Vec<[f64; 2]> = serde_json::from_value(
+        w.call("observe.sketch", json!({})).unwrap().result["vertices"].clone(),
+    )
+    .unwrap();
+    w.call("sketch.close", json!({})).unwrap();
+    assert!(w.session().sketch_constraints("f2").is_empty());
+    let text = cadio_app::session::program::save(w.session()).to_text();
+    w.call("doc.load_text", json!({"text":text})).unwrap();
+    let points = w.session().sketch_edit_data("f2").unwrap().points;
+    assert_eq!(points.len(), expected.len());
+    for ([x, y], [u, v]) in points.into_iter().zip(expected) {
+        assert!((x - u).hypot(y - v) < 1e-8);
+    }
+}
+
+#[test]
 fn mounted_constraint_badges_update_the_selected_dimension_and_projection_badges_identify_their_source()
  {
     use nsh_core::prelude::*;

@@ -927,14 +927,6 @@ fn a_body_of_revolution_is_built_and_turned_in_the_document() {
         "{refused}"
     );
 
-    // A partial turn is a different construction, and says so rather than sweeping 90°.
-    let partial = answer(
-        &mut driver,
-        r#"{"id":"doc.revolve","params":{"inner":1.0,"outer":3.0,"height":4.0,"angle":90.0}}"#,
-    );
-    assert_eq!(partial["ok"], json!(false), "{partial}");
-    assert!(partial.to_string().contains("full turn"), "{partial}");
-
     // An axis that is not x, y or z is refused by name, not read as z.
     let bad_axis = answer(
         &mut driver,

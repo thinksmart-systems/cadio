@@ -19,6 +19,7 @@ pub(crate) struct Inference<'a> {
     pub points: &'a [Point2],
     pub arcs: &'a [(usize, Point2)],
     pub projected_circles: &'a [Point2],
+    pub projected_vertices: &'a [usize],
     pub constraints: &'a mut Vec<SketchConstraint>,
     pub contour_closed: bool,
     pub auto_constrain: bool,
@@ -34,9 +35,11 @@ impl Inference<'_> {
         .segment_endpoints(s)
     }
     fn is_vertex_fixed(&self, vertex: usize) -> bool {
-        self.constraints
-            .iter()
-            .any(|c| matches!(c.kind, ConstraintKind::Fixed { vertex: v, .. } if v == vertex))
+        self.projected_vertices.contains(&vertex)
+            || self
+                .constraints
+                .iter()
+                .any(|c| matches!(c.kind, ConstraintKind::Fixed { vertex: v, .. } if v == vertex))
     }
 
     fn has_axis_constraint(&self, segment: usize) -> bool {
@@ -109,7 +112,7 @@ impl Inference<'_> {
             &mut trial_pts,
             &mut trial_arcs,
             &trial_constraints,
-            &[],
+            self.projected_vertices,
             None,
         );
         if matches!(report.status, ConstraintStatus::OverConstrained) {
@@ -167,7 +170,7 @@ impl Inference<'_> {
                 }
             }
             InferredSnapTarget::Midpoint(pt) | InferredSnapTarget::Coincident(pt) => {
-                if new_idx < self.points.len() {
+                if new_idx < self.points.len() && !self.projected_vertices.contains(&new_idx) {
                     self.try_push_auto_constraint(ConstraintKind::Fixed {
                         vertex: new_idx,
                         x: clean_sketch_zero(pt.x),

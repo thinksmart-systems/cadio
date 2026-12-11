@@ -1,7 +1,6 @@
 //! Wave 24 M5 direct face modeling, feature recognition/defeaturing, and explicit B-Rep healing.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use cadio_kernel::heal::{HealOptions, heal_body};
 use cadio_kernel::recognition::{
@@ -273,35 +272,23 @@ impl Session {
             .ok_or_else(|| format!("no solid body available to {verb}"))
     }
 
-    fn apply_body_edit(
+    pub(super) fn apply_body_edit(
         &mut self,
         index: usize,
-        next_body: Body,
+        body: Body,
         name: Option<&str>,
         journal: Option<&cadio_model::TopologyJournal>,
-    ) -> Feature {
-        let next_size = Self::body_extent(&next_body) as f32;
-        let feature_id = self.document.features[index].id.clone();
-        let before_body = self.document.features[index].body.clone();
-        if let Some(before) = before_body.as_deref() {
-            self.brep_scope
-                .record_transition(&feature_id, before, &next_body, journal);
-        } else {
-            self.brep_scope.seed_body(&feature_id, &next_body);
-        }
-        let feature = &mut self.document.features[index];
-        feature.body = Some(Arc::new(next_body));
-        feature.size = next_size;
-        feature.fillet = None;
-        feature.top_fillet = None;
-        feature.four_edge = None;
-        if let Some(custom_name) = name.map(str::trim).filter(|s| !s.is_empty()) {
-            feature.name = custom_name.to_owned();
-        }
-        let updated = feature.clone();
-        self.refresh_occurrences();
-        self.invalidate_caches();
-        updated
+    ) -> Result<Feature, String> {
+        let next_size = Self::body_extent(&body) as f32;
+        self.commit_body_edit(index, body, journal, |feature| {
+            feature.size = next_size;
+            feature.fillet = None;
+            feature.top_fillet = None;
+            feature.four_edge = None;
+            if let Some(custom_name) = name.map(str::trim).filter(|s| !s.is_empty()) {
+                feature.name = custom_name.to_owned();
+            }
+        })
     }
 
     /// Push or pull selected faces along their outward surface normals in one undoable step.
@@ -321,11 +308,12 @@ impl Session {
         let (next_body, journal) =
             cadio_kernel::direct::offset_faces_journalled(&body, &face_ids, params.distance)
                 .map_err(|error| error.to_string())?;
-        self.checkpoint();
+        let updated =
+            self.apply_body_edit(index, next_body, params.name.as_deref(), Some(&journal))?;
         for record in rebinds {
             self.brep_scope.record_rebind(record);
         }
-        Ok(self.apply_body_edit(index, next_body, params.name.as_deref(), Some(&journal)))
+        Ok(updated)
     }
 
     /// Rigidly translate selected faces in 3D in one undoable step.
@@ -350,11 +338,12 @@ impl Session {
         let (next_body, journal) =
             cadio_kernel::direct::move_faces_journalled(&body, &face_ids, translation)
                 .map_err(|error| error.to_string())?;
-        self.checkpoint();
+        let updated =
+            self.apply_body_edit(index, next_body, params.name.as_deref(), Some(&journal))?;
         for record in rebinds {
             self.brep_scope.record_rebind(record);
         }
-        Ok(self.apply_body_edit(index, next_body, params.name.as_deref(), Some(&journal)))
+        Ok(updated)
     }
 
     /// Replace a single face's carrier surface and orientation in one undoable step.
@@ -375,11 +364,12 @@ impl Session {
         let (next_body, journal) =
             cadio_kernel::direct::replace_face_journalled(&body, face_id, surface, params.sense)
                 .map_err(|error| error.to_string())?;
-        self.checkpoint();
+        let updated =
+            self.apply_body_edit(index, next_body, params.name.as_deref(), Some(&journal))?;
         for record in rebinds {
             self.brep_scope.record_rebind(record);
         }
-        Ok(self.apply_body_edit(index, next_body, params.name.as_deref(), Some(&journal)))
+        Ok(updated)
     }
 
     /// Delete selected faces and close the resulting boundary gap in one undoable step.
@@ -398,11 +388,12 @@ impl Session {
         )?;
         let (next_body, journal) = cadio_kernel::direct::delete_faces_journalled(&body, &face_ids)
             .map_err(|error| error.to_string())?;
-        self.checkpoint();
+        let updated =
+            self.apply_body_edit(index, next_body, params.name.as_deref(), Some(&journal))?;
         for record in rebinds {
             self.brep_scope.record_rebind(record);
         }
-        Ok(self.apply_body_edit(index, next_body, params.name.as_deref(), Some(&journal)))
+        Ok(updated)
     }
 
     /// Read-only boundary feature recognition returning deterministic `FeatureReport` inventory.
@@ -619,11 +610,12 @@ impl Session {
                 (next, Some(journal))
             }
         };
-        self.checkpoint();
+        let updated =
+            self.apply_body_edit(index, next_body, params.name.as_deref(), journal.as_ref())?;
         for record in rebinds {
             self.brep_scope.record_rebind(record);
         }
-        Ok(self.apply_body_edit(index, next_body, params.name.as_deref(), journal.as_ref()))
+        Ok(updated)
     }
 
     /// Explicitly repair B-Rep topology on a feature under tolerance bounds in one undoable step.
@@ -654,8 +646,7 @@ impl Session {
         }
         let (healed, report) = heal_body(&body, options).map_err(|error| error.to_string())?;
         let closed_after = body_is_closed(&healed);
-        self.checkpoint();
-        let _ = self.apply_body_edit(index, healed, params.name.as_deref(), Some(&report.journal));
+        self.apply_body_edit(index, healed, params.name.as_deref(), Some(&report.journal))?;
         Ok(HealResult {
             id: resolved_id,
             sewn_edges: report.sewn_edges,

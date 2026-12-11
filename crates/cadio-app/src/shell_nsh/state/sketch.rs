@@ -1,9 +1,7 @@
 //! Interactive plane sketch. Coordinates enter through the same command paths
 //! for pointer and numeric input; the only authoring operation is CREATE_PROFILE.
 use super::{CallOutcome, CommandError, Policy, Workbench, done, refusal};
-use crate::sketch_tools::{
-    SketchInputValue, canonical_plane, circle_profile, parse_sketch_input, rectangle_points,
-};
+use crate::sketch_tools::{SketchInputValue, circle_profile, parse_sketch_input, rectangle_points};
 use cadio_model::{Plane, Point2};
 use cadio_viewer::{CameraState, Vec3, Viewport};
 use serde_json::{Value, json};
@@ -55,6 +53,13 @@ struct Step {
     anchor: Option<Point2>,
 }
 impl Draft {
+    fn projected_vertices(&self) -> Vec<usize> {
+        crate::session::projection::profile_anchors(&self.points, &self.links)
+            .into_iter()
+            .flat_map(|reference| reference.vertices.into_iter().flatten())
+            .collect()
+    }
+
     pub(in crate::shell_nsh) fn ribbon(&self, grid_snap: bool) -> crate::ribbon::SketchRibbon {
         crate::ribbon::SketchRibbon {
             tool: self.tool.clone(),
@@ -146,6 +151,7 @@ impl Draft {
             constraints: self.constraints.clone(),
             selected_segments: self.selected_segments.clone(),
             projected_edges: self.projected_edges.clone(),
+            projection_links: self.links.clone(),
             pending_constraint_bindings: self.freeform.bindings.clone(),
             contour_closed: self.freeform.closed,
             splines: self.freeform.splines.clone(),
@@ -179,11 +185,12 @@ impl Draft {
         Ok(out)
     }
     fn solve(&mut self, pinned: Option<usize>) -> crate::session::sketch_constraints::SolveReport {
+        let anchors = self.projected_vertices();
         let r = crate::session::sketch_constraints::solve_constraints(
             &mut self.points,
             &mut self.arcs,
             &self.constraints,
-            &[],
+            &anchors,
             pinned,
         );
         self.status = Some(r.clone());
@@ -447,10 +454,12 @@ impl Workbench {
             return None;
         }
         let v = self.session().view();
+        let projected = draft.projected_vertices();
         draft
             .points
             .iter()
             .enumerate()
+            .filter(|(i, _)| !projected.contains(i))
             .filter_map(|(i, q)| {
                 let p = v
                     .camera()
@@ -509,7 +518,7 @@ impl Workbench {
                 &mut pts,
                 &mut arcs,
                 &d.constraints,
-                &[],
+                &d.projected_vertices(),
                 None,
             );
             for (key,value) in [
@@ -540,11 +549,12 @@ impl Workbench {
         {
             opts.tolerance = tol;
         }
+        let anchors = draft.projected_vertices();
         let r = crate::session::sketch_constraints::solve_constraints_with_options(
             &mut draft.points,
             &mut draft.arcs,
             &draft.constraints,
-            &[],
+            &anchors,
             None,
             &opts,
         );
@@ -615,8 +625,31 @@ impl Workbench {
             } else {
                 None
             };
-            let plane =
-                canonical_plane(name, offset).ok_or_else(|| refusal("unknown sketch plane"))?;
+            let mut plane = tab
+                .session
+                .resolve_plane_word(Some(name))
+                .map_err(refusal)?;
+            plane.origin = plane.origin + plane.normal * offset;
+            let edit_id = info["id"].as_str().map(str::to_owned);
+            let mut links = Vec::new();
+            let mut projected_edges = Vec::new();
+            if let Some(id) = edit_id.as_deref()
+                && let Some(feature) = tab.session.document_feature(id)
+                && let Some(recipe) = &feature.recipe
+            {
+                plane = feature.placement.apply_plane(plane);
+                for link in tab
+                    .session
+                    .saved_projection_links(recipe, plane)
+                    .map_err(refusal)?
+                {
+                    crate::sketch_tools::projection::add_link(
+                        &mut projected_edges,
+                        &mut links,
+                        link,
+                    );
+                }
+            }
             let tool = tool_name(info["tool"].as_str().unwrap_or("line"))?.to_owned();
             let previous_camera = tab
                 .sketch
@@ -631,7 +664,6 @@ impl Workbench {
                 world(origin),
                 Vec3::new(normal.x as f32, normal.y as f32, normal.z as f32),
             );
-            let edit_id = info["id"].as_str().map(str::to_owned);
             let data = edit_id
                 .as_ref()
                 .map(|id| tab.session.sketch_edit_data(id))
@@ -671,9 +703,9 @@ impl Workbench {
                     armed: id == "sketch.rounded",
                     ..Default::default()
                 },
-                projected_edges: vec![],
+                projected_edges,
                 projected_circles: vec![],
-                links: vec![],
+                links,
                 plane,
                 plane_name: name.into(),
                 face,
@@ -723,7 +755,9 @@ impl Workbench {
                         entity,
                         params["edge"].as_u64().map(|n| n as usize),
                     ),
-                    "sketch.project_picked" => projection.project_picked_geometry(&params),
+                    "sketch.project_picked" => {
+                        projection.project_picked_geometry(&params, &mut draft.links)
+                    }
                     _ => projection
                         .project_scene_edges(entity)
                         .map(|projected| json!({"entity":entity,"projected":projected})),
@@ -929,11 +963,13 @@ impl Workbench {
                     draft.add(local)?;
                     if line && draft.points.len() > previous && target.is_some() {
                         let count = draft.constraints.len();
+                        let projected_vertices = draft.projected_vertices();
                         crate::sketch_tools::inference::Inference {
                             points: &draft.points,
                             arcs: &draft.arcs,
                             constraints: &mut draft.constraints,
                             projected_circles: &draft.projected_circles,
+                            projected_vertices: &projected_vertices,
                             contour_closed: draft.freeform.closed,
                             auto_constrain: draft.auto_constrain,
                         }
@@ -980,6 +1016,11 @@ impl Workbench {
             "sketch.undo_point" => return Ok(done(json!({"undone":draft.undo()}))),
             "sketch.move_vertex" => {
                 let index = out.result["index"].as_u64().unwrap_or(u64::MAX) as usize;
+                if draft.projected_vertices().contains(&index) {
+                    return Err(refusal(format!(
+                        "vertex {index} is driven by a projected edge"
+                    )));
+                }
                 let step = draft.step();
                 let point = draft
                     .points
@@ -1015,10 +1056,13 @@ impl Workbench {
                     return Err(refusal("only an empty, unhosted sketch can switch planes"));
                 }
                 let name = out.result["plane"].as_str().unwrap_or("xy");
-                let plane =
-                    canonical_plane(name, 0.).ok_or_else(|| refusal("unknown sketch plane"))?;
+                let plane = tab
+                    .session
+                    .resolve_plane_word(Some(name))
+                    .map_err(refusal)?;
                 draft.plane = plane;
                 draft.plane_name = name.into();
+                draft.offset = 0.;
                 draft.cursor = None;
                 tab.session.view_mut().camera_mut().look_normal_to(
                     world(plane.origin),
@@ -1086,6 +1130,8 @@ impl Workbench {
                     copies.push(copy);
                 }
                 let bindings = draft.freeform.bindings.clone();
+                let projections =
+                    crate::session::projection::profile_anchors(&draft.points, &draft.links);
                 let root = if let Some(id) = draft.edit_id.clone() {
                     let old = tab
                         .session
@@ -1106,8 +1152,9 @@ impl Workbench {
                         edit[key] = payload[key].clone();
                     }
                     let (w, h) = crate::sketch_tools::points_span(&draft.points);
-                    edit["width"] = json!(w);
-                    edit["height"] = json!(h);
+                    edit["width"] = json!(if projections.is_empty() { w } else { 0. });
+                    edit["height"] = json!(if projections.is_empty() { h } else { 0. });
+                    edit["projections"] = json!(projections);
                     let depth = old["above"].as_f64().unwrap_or_default()
                         + old["below"].as_f64().unwrap_or_default();
                     if (draft.depth - depth).abs() > 1e-6 {
@@ -1116,6 +1163,9 @@ impl Workbench {
                     }
                     ("doc.set_params", json!({"id":id,"params":edit}))
                 } else {
+                    if !projections.is_empty() {
+                        payload["projections"] = json!(projections);
+                    }
                     (cadio_model::commands::CREATE_PROFILE, payload)
                 };
                 let constraints =

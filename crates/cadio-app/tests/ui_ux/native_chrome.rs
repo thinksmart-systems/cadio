@@ -223,6 +223,9 @@ fn a_body_of_revolution_is_made_and_turned_from_the_panel() {
     a.submit("param:inner:input", "30");
     assert_eq!(a.state.borrow().session().undo_depth(), history);
     assert!((volume(&a) - expected).abs() < 1e-9);
+    a.submit("param:angle:input", "0");
+    assert_eq!(a.state.borrow().session().undo_depth(), history);
+    assert!((volume(&a) - expected).abs() < 1e-9);
 }
 #[test]
 fn every_published_control_says_what_it_runs() {

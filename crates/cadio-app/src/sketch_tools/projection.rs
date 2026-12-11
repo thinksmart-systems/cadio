@@ -30,68 +30,51 @@ pub(crate) struct Projection<'a> {
     pub projected_edges: &'a mut Vec<ProjectedEdgeRef>,
     pub projected_circles: &'a mut Vec<cadio_model::Point2>,
 }
+fn remember_link(
+    links: &mut Vec<cadio_model::ProjectedEdgeLink>,
+    link: cadio_model::ProjectedEdgeLink,
+) -> bool {
+    if link.segments.is_empty()
+        || links
+            .iter()
+            .any(|old| old.entity == link.entity && old.edge == link.edge)
+    {
+        return false;
+    }
+    links.push(link);
+    true
+}
+
+pub(crate) fn add_link(
+    edges: &mut Vec<ProjectedEdgeRef>,
+    links: &mut Vec<cadio_model::ProjectedEdgeLink>,
+    link: cadio_model::ProjectedEdgeLink,
+) {
+    let points = link.points.clone();
+    if remember_link(links, link)
+        && !edges
+            .iter()
+            .any(|old| projected_segments_match(&old.points, &points))
+    {
+        edges.push(ProjectedEdgeRef {
+            points,
+            arc_center: None,
+        });
+    }
+}
+
 impl Projection<'_> {
-    /// Build the association from the requested source edge, even if another curve was projected last.
     pub(crate) fn project_link(
         &mut self,
         entity: &str,
         edge: usize,
         links: &mut Vec<cadio_model::ProjectedEdgeLink>,
     ) -> Result<Value, String> {
-        let mut edges = Vec::new();
-        let mut circles = Vec::new();
-        Projection {
-            session: self.session,
-            plane: self.plane,
-            edit_id: self.edit_id,
-            projected_edges: &mut edges,
-            projected_circles: &mut circles,
+        if self.edit_id == Some(entity) {
+            return Err("a sketch cannot project its own body".to_owned());
         }
-        .project_reference_geometry(Some(entity), Some(edge))?;
-        let pts = edges
-            .first()
-            .map(|r| r.points.clone())
-            .filter(|q| !q.is_empty())
-            .ok_or_else(|| "source edge does not project onto this plane".to_string())?;
-        let segments = pts
-            .windows(2)
-            .filter(|p| p[0].distance(p[1]) > 1e-6)
-            .map(|p| cadio_model::Segment::Line {
-                from: p[0],
-                to: p[1],
-            })
-            .collect();
-        let link = cadio_model::ProjectedEdgeLink::new(
-            Some(format!("{entity}:{edge}")),
-            entity,
-            edge,
-            pts,
-            segments,
-        )?;
-        for item in edges {
-            if !self
-                .projected_edges
-                .iter()
-                .any(|old| projected_segments_match(&old.points, &item.points))
-            {
-                self.projected_edges.push(item);
-            }
-        }
-        for c in circles {
-            if !self
-                .projected_circles
-                .iter()
-                .any(|old| old.distance(c) <= 1e-4)
-            {
-                self.projected_circles.push(c);
-            }
-        }
-        if !links
-            .iter()
-            .any(|old| old.entity == link.entity && old.edge == link.edge)
-        {
-            links.push(link.clone());
-        }
+        let link = self.session.project_edge(entity, edge, self.plane)?;
+        add_link(self.projected_edges, links, link.clone());
         Ok(
             json!({"entity":entity,"edge":edge,"projected":self.projected_edges.len(),"circles":self.projected_circles.len(),"link":link}),
         )
@@ -386,7 +369,11 @@ impl Projection<'_> {
             "references": references,
         }))
     }
-    pub(crate) fn project_picked_geometry(&mut self, params: &Value) -> Result<Value, String> {
+    pub(crate) fn project_picked_geometry(
+        &mut self,
+        params: &Value,
+        links: &mut Vec<cadio_model::ProjectedEdgeLink>,
+    ) -> Result<Value, String> {
         let parsed: crate::session::builtin::SketchProjectPickedParams =
             serde_json::from_value(params.clone())
                 .map_err(|e| format!("invalid project_picked params: {e}"))?;
@@ -573,7 +560,11 @@ impl Projection<'_> {
                 (Some(entity_id), Some(face_idx), None::<usize>)
             }
             PickTarget::Edge(entity_id, edge_idx) => {
+                let link = self
+                    .session
+                    .project_picked_edge(&entity_id, edge_idx, plane)?;
                 let out = self.project_reference_geometry(Some(&entity_id), Some(edge_idx))?;
+                remember_link(links, link);
                 return Ok(json!({
                     "entity": entity_id,
                     "face": serde_json::Value::Null,

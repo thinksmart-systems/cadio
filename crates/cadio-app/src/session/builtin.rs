@@ -259,7 +259,7 @@ pub struct RecognizeFeaturesParams {
     pub angular_tolerance: Option<f64>,
 }
 
-/// A body of revolution: a ring between two radii, turned a full turn about an axis.
+/// A body of revolution: an annular profile swept about an axis.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RevolveParams {
@@ -284,9 +284,9 @@ pub struct RevolveParams {
     #[serde(default = "default_axis")]
     #[schemars(title = "Axis")]
     pub axis: String,
-    /// How far round to turn, in degrees. Only a full turn is inside the closure.
+    /// Signed sweep angle in degrees.
     #[serde(default = "default_angle")]
-    #[schemars(title = "Angle", range(min = 1.0, max = 360.0))]
+    #[schemars(title = "Angle", range(min = -360.0, max = 360.0))]
     pub angle: f64,
     #[serde(default)]
     pub name: Option<String>,
@@ -1286,6 +1286,9 @@ pub struct SetParams {
     pub id: String,
     /// Parameters to merge, in the command's own vocabulary.
     pub params: AnyJson,
+    /// Optional complete constraint replacement for an edited profile.
+    #[serde(default)]
+    pub constraints: Option<Vec<super::sketch_constraints::SketchConstraint>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2415,6 +2418,9 @@ pub struct SketchPatternCircularInfo {
 pub struct SketchProjectEdgeParams {
     pub entity: String,
     pub edge: usize,
+    /// The workplane for a headless query, defaulting to XY.
+    #[serde(default)]
+    pub plane: Option<String>,
 }
 
 /// Result returned by `sketch.project_edge`.
@@ -5936,11 +5942,8 @@ pub fn builtin() -> Vec<Command> {
                 // The same sketch `sketch.begin` starts, with the Arc control armed, so the
                 // second click of the outline is a bulge. It is in the palette so a person
                 // who wants a rounded shape has one entry that gets there.
-                if let Some(plane_word) = params.plane.as_deref() {
-                    cadio_model::commands::plane(Some(plane_word))
-                        .map_err(CommandError::InvalidParams)?;
-                }
-                let _ = ctx;
+                ctx.session.resolve_plane_word(params.plane.as_deref())
+                    .map_err(CommandError::InvalidParams)?;
                 Ok(SketchInfo {
                     open: true,
                     plane: params.plane.unwrap_or_else(|| "xy".to_owned()),
@@ -5980,7 +5983,7 @@ pub fn builtin() -> Vec<Command> {
                         Some(format!("{}/face/{}", target.entity, target.face_index)),
                     )
                 } else if let Some(plane_word) = params.plane.as_deref() {
-                    cadio_model::commands::plane(Some(plane_word))
+                    ctx.session.resolve_plane_word(Some(plane_word))
                         .map_err(CommandError::InvalidParams)?;
                     (plane_word.to_owned(), 0.0, None)
                 } else if params.on_face != Some(false)
@@ -6755,15 +6758,16 @@ pub fn builtin() -> Vec<Command> {
         .off_tile(),
         command::<SketchPlaneParams, SketchPlaneInfo>(
             "sketch.plane",
-            "Switch an empty sketch to `xy`, `xz`, or `yz`",
+            "Switch an empty sketch to a coordinate or datum plane",
             "Sketch plane",
             Group::Document,
             None,
-            |_, params| {
-                let normalized = params.plane.trim().to_ascii_lowercase();
-                cadio_model::commands::plane(Some(&normalized))
-                    .map_err(CommandError::InvalidParams)?;
-                Ok(SketchPlaneInfo { plane: normalized })
+            |ctx, params| {
+                let name = params.plane.trim();
+                let normalized = name.to_ascii_lowercase();
+                let name = if matches!(normalized.as_str(), "xy" | "xz" | "yz") { normalized.as_str() } else { name };
+                ctx.session.resolve_plane_word(Some(name)).map_err(CommandError::InvalidParams)?;
+                Ok(SketchPlaneInfo { plane: name.to_owned() })
             },
         )
         .off_tile(),
@@ -7002,56 +7006,16 @@ pub fn builtin() -> Vec<Command> {
             Group::Document,
             None,
             |ctx, params| {
-                if params.entity.trim().is_empty() {
-                    return Err(CommandError::InvalidParams(
-                        "sketch.project_edge requires a non-empty `entity`".to_owned(),
-                    ));
-                }
-                let id = params.entity.as_str();
-                let Some(feature) = ctx.session.features().iter().find(|f| f.id == id) else {
-                    return Err(CommandError::Refused(format!("no feature `{id}`")));
-                };
-                if !ctx.session.computed_features().iter().any(|f| f.id == id) {
-                    return Err(CommandError::Refused(format!("`{id}` is rolled back")));
-                }
-                if !feature.geometry {
-                    return Err(CommandError::Refused(format!(
-                        "`{id}` has no geometry edges to project"
-                    )));
-                }
-                if feature.suppressed || feature.hidden {
-                    return Err(CommandError::Refused(format!(
-                        "`{id}` is hidden or suppressed and cannot be projected"
-                    )));
-                }
-                let scene = ctx.session.scene();
-                let Some(scene_entity) = scene
-                    .iter()
-                    .find(|entity| entity.visible && entity.id.to_string() == id)
-                else {
-                    return Err(CommandError::Refused(format!(
-                        "`{id}` is not visible in the viewport"
-                    )));
-                };
-                if params.edge >= scene_entity.edges.len() {
-                    return Err(CommandError::Refused(format!(
-                        "edge index {} is out of bounds for `{id}` ({} edges)",
-                        params.edge,
-                        scene_entity.edges.len()
-                    )));
-                }
+                let plane = ctx.session.resolve_plane_word(params.plane.as_deref())
+                    .map_err(CommandError::InvalidParams)?;
+                let link = ctx.session.project_edge(&params.entity, params.edge, plane)
+                    .map_err(CommandError::Refused)?;
                 Ok(SketchProjectEdgeInfo {
-                    entity: params.entity.clone(),
+                    entity: params.entity,
                     edge: params.edge,
-                    projected: 0,
+                    projected: usize::from(!link.segments.is_empty()),
                     circles: 0,
-                    link: cadio_model::ProjectedEdgeLink {
-                        id: None,
-                        entity: params.entity,
-                        edge: params.edge,
-                        points: vec![cadio_model::Point2::new(0.0, 0.0)],
-                        segments: Vec::new(),
-                    },
+                    link,
                 })
             },
         )
@@ -8845,6 +8809,7 @@ pub fn builtin() -> Vec<Command> {
                                     (dimension.segment, dimension.kind.clone(), dimension.value)
                                 })
                                 .collect(),
+                            projections: params.projections,
                             holes: params.holes,
                             width: params.width,
                             height: params.height,
@@ -9592,7 +9557,7 @@ pub fn builtin() -> Vec<Command> {
             |ctx, params| {
                 let feature = ctx
                     .session
-                    .set_feature_params(&params.id, params.params.0)
+                    .set_feature_params_with_constraints(&params.id, params.params.0, params.constraints)
                     .map_err(CommandError::Refused)?;
                 Ok(FeatureInfo::of(&feature))
             },

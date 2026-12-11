@@ -11,6 +11,7 @@ pub fn lid() -> Part {
         .feature(
             "pad",
             Command::CreateProfile(CreateProfileParams {
+                projections: Vec::new(),
                 points: vec![[50.0, 0.0], [55.0, 0.0], [55.0, 5.0], [50.0, 5.0]],
                 arcs: Vec::new(),
                 dimensions: Vec::new(),
