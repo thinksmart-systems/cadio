@@ -44,7 +44,9 @@ needless_range_loop = "allow"
 inherits = "dev"
 debug = 0
 
-# Geometry-heavy tests exercise complete models. Optimize the kernel while
-# keeping debug assertions and the rest of the test build fast.
+# Keep debug assertions and optimize the geometry pipeline used by slow tests.
 [profile.ci.package.cadio-kernel]
+opt-level = 2
+
+[profile.ci.package.cadio-model]
 opt-level = 2
