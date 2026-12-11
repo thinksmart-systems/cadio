@@ -4633,19 +4633,9 @@ impl Session {
         let next = Recipe::new("doc.cut_hole", params);
         let body = Self::build(&next)?;
 
-        let old_body = self.document.features[index].body.clone();
-        self.checkpoint();
-        if let Some(old_body) = old_body.as_deref() {
-            self.brep_scope
-                .record_rebuild_transition(id, old_body, &body);
-        } else {
-            self.brep_scope.seed_body(id, &body);
-        }
-        let feature = &mut self.document.features[index];
-        feature.recipe = Some(next);
-        feature.body = Some(std::sync::Arc::new(body));
-        self.refresh_occurrences();
-        Ok(self.document.features[index].clone())
+        self.commit_body_edit(index, body, None, |feature| {
+            feature.recipe = Some(next);
+        })
     }
 
     /// Merge a rod through a box feature.
@@ -4682,19 +4672,9 @@ impl Session {
         let next = Recipe::new("doc.union_rod", params);
         let body = Self::build(&next)?;
 
-        let old_body = self.document.features[index].body.clone();
-        self.checkpoint();
-        if let Some(old_body) = old_body.as_deref() {
-            self.brep_scope
-                .record_rebuild_transition(id, old_body, &body);
-        } else {
-            self.brep_scope.seed_body(id, &body);
-        }
-        let feature = &mut self.document.features[index];
-        feature.recipe = Some(next);
-        feature.body = Some(std::sync::Arc::new(body));
-        self.refresh_occurrences();
-        Ok(self.document.features[index].clone())
+        self.commit_body_edit(index, body, None, |feature| {
+            feature.recipe = Some(next);
+        })
     }
 
     /// Move a feature's body. One undo step, and no rebuild: moving a body is not
@@ -4720,7 +4700,7 @@ impl Session {
             .map(|(_, body)| body)
             .or(feature.body.as_ref());
         let dependents = match body {
-            Some(body) => self.projected_dependents(index, body.clone(), normalised)?,
+            Some(body) => self.projected_dependents(index, body.clone(), normalised, None)?,
             None => projection::ProjectedRebuild::default(),
         };
         self.checkpoint();
@@ -6241,10 +6221,11 @@ impl Session {
             .iter()
             .position(|feature| feature.id == id)
             .ok_or_else(|| format!("no feature `{id}`"))?;
-        let recipe = self.document.features[index]
-            .recipe
-            .clone()
-            .ok_or_else(|| format!("`{id}` is fixture geometry and has nothing to round"))?;
+        if self.document.features[index].recipe.is_none() {
+            return Err(format!(
+                "`{id}` is fixture geometry and has nothing to round"
+            ));
+        }
         let inside_body = self.document.features[index].body.clone();
         let Some(inside_body) = inside_body else {
             return Err(format!("`{id}` has no body to round"));
@@ -6255,22 +6236,11 @@ impl Session {
             fillet,
             Some(TopFillet { segment, radius }),
         )?;
-        let _ = recipe;
-        let old_body = self.document.features[index].body.clone();
-        self.checkpoint();
-        if let Some(old_body) = old_body.as_deref() {
-            self.brep_scope
-                .record_rebuild_transition(id, old_body, &candidate);
-        } else {
-            self.brep_scope.seed_body(id, &candidate);
-        }
-        let feature = &mut self.document.features[index];
-        feature.top_fillet = Some(TopFillet { segment, radius });
-        feature.body = Some(std::sync::Arc::new(candidate));
-        let done = feature.clone();
-        self.refresh_occurrences();
+        let updated = self.commit_body_edit(index, candidate, None, |feature| {
+            feature.top_fillet = Some(TopFillet { segment, radius });
+        })?;
         self.revision += 1;
-        Ok(done)
+        Ok(updated)
     }
 
     /// Round all four top edges of a drawn box.
@@ -6335,21 +6305,11 @@ impl Session {
                  top edges and the box's own depth all have to be longer than its diameter"
             ));
         };
-        let old_body = self.document.features[index].body.clone();
-        self.checkpoint();
-        if let Some(old_body) = old_body.as_deref() {
-            self.brep_scope
-                .record_rebuild_transition(id, old_body, &body);
-        } else {
-            self.brep_scope.seed_body(id, &body);
-        }
-        let feature = &mut self.document.features[index];
-        feature.four_edge = Some(radius);
-        feature.body = Some(std::sync::Arc::new(body));
-        let done = feature.clone();
-        self.refresh_occurrences();
+        let updated = self.commit_body_edit(index, body, None, |feature| {
+            feature.four_edge = Some(radius);
+        })?;
         self.revision += 1;
-        Ok(done)
+        Ok(updated)
     }
 
     /// The body with all four top edges rounded, when the feature has that.
@@ -6479,21 +6439,12 @@ impl Session {
             &recipe,
             four,
         )?;
-        let old_body = self.document.features[index].body.clone();
-        self.checkpoint();
-        if let Some(old_body) = old_body.as_deref() {
-            self.brep_scope
-                .record_rebuild_transition(id, old_body, &body);
-        } else {
-            self.brep_scope.seed_body(id, &body);
-        }
-        let feature = &mut self.document.features[index];
-        feature.fillet = fillet;
-        feature.body = Some(std::sync::Arc::new(body));
-        self.refresh_occurrences();
+        let updated = self.commit_body_edit(index, body, None, |feature| {
+            feature.fillet = fillet;
+        })?;
         self.revision += 1;
         self.dirty = true;
-        Ok(self.document.features[index].clone())
+        Ok(updated)
     }
 
     /// Build a body from a recipe.
@@ -7008,22 +6959,15 @@ impl Session {
             four,
         )?;
 
-        let body = std::sync::Arc::new(body);
-        let dependents = self.projected_dependents(
-            index,
-            body.clone(),
-            self.document.features[index].placement,
-        )?;
-        self.checkpoint();
-        self.replace_profile_body(index, next_recipe, body);
-        let feature = &mut self.document.features[index];
-        if let Some(size) = params.get("above").and_then(serde_json::Value::as_f64) {
-            feature.size = size as f32;
-        }
-        self.apply_projected_dependents(dependents);
+        let updated = self.commit_body_edit(index, body, None, |feature| {
+            feature.recipe = Some(next_recipe);
+            if let Some(size) = params.get("above").and_then(serde_json::Value::as_f64) {
+                feature.size = size as f32;
+            }
+        })?;
         self.revision += 1;
         self.dirty = true;
-        Ok(self.document.features[index].clone())
+        Ok(updated)
     }
 
     /// Return the persisted 2D sketch constraints on feature `id`, or `&[]` if absent.
@@ -7080,18 +7024,10 @@ impl Session {
             four,
         )?;
 
-        let body = std::sync::Arc::new(body);
-        let dependents = self.projected_dependents(
-            index,
-            body.clone(),
-            self.document.features[index].placement,
-        )?;
-        self.checkpoint();
-        self.replace_profile_body(index, next_recipe, body);
-        self.document.features[index].sketch_constraints = constraints;
-        self.apply_projected_dependents(dependents);
-        self.invalidate_caches();
-        Ok(self.document.features[index].clone())
+        self.commit_body_edit(index, body, None, |feature| {
+            feature.recipe = Some(next_recipe);
+            feature.sketch_constraints = constraints;
+        })
     }
 
     /// Build a slot with the kernel: a rounded profile, two offset limits. The first

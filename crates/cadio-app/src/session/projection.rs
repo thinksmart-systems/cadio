@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use cadio_model::sketch::ProfileProjection;
-use cadio_model::{Body, CurveDef, Edge, EntityId, Plane, Point3, ProjectedEdgeLink, Segment};
+use cadio_model::{
+    Body, CurveDef, Edge, EntityId, Plane, Point3, ProjectedEdgeLink, Segment, TopologyJournal,
+};
 use serde_json::json;
 
 use super::{DrawnProfile, Feature, Placement, Recipe, Session, brep_scope::EntityCategory};
@@ -449,11 +451,35 @@ impl Session {
         Ok((recipe, Arc::new(body)))
     }
 
+    /// Stage the source's topology transition and every projected rebuild before the undo step.
+    pub(super) fn commit_body_edit(
+        &mut self,
+        index: usize,
+        body: Body,
+        journal: Option<&TopologyJournal>,
+        update: impl FnOnce(&mut Feature),
+    ) -> Result<Feature, String> {
+        let body = Arc::new(body);
+        let dependents = self.projected_dependents(
+            index,
+            body.clone(),
+            self.document.features[index].placement,
+            journal,
+        )?;
+        self.checkpoint();
+        self.replace_feature_body(index, body, journal);
+        update(&mut self.document.features[index]);
+        self.apply_projected_dependents(dependents);
+        self.invalidate_caches();
+        Ok(self.document.features[index].clone())
+    }
+
     pub(super) fn projected_dependents(
         &self,
         source: usize,
         body: Arc<Body>,
         placement: Placement,
+        journal: Option<&TopologyJournal>,
     ) -> Result<ProjectedRebuild, String> {
         let profiles: Vec<_> = self
             .features()
@@ -470,7 +496,7 @@ impl Session {
         // The rollback bar only limits what the user sees. Future authored features
         // still need current bodies when the bar is restored.
         staged.rollback = staged.features().len();
-        staged.replace_projected_body(source, body);
+        staged.replace_feature_body(source, body, journal);
         staged.document.features[source].placement = placement;
         let mut rebuild = ProjectionEvaluation {
             indices: staged
@@ -495,20 +521,30 @@ impl Session {
         }
         self.refresh_occurrences();
         for (index, body) in updates.aliases {
-            self.replace_projected_body(index, body);
+            self.replace_feature_body(index, body, None);
         }
     }
 
     pub(super) fn replace_profile_body(&mut self, index: usize, recipe: Recipe, body: Arc<Body>) {
-        self.replace_projected_body(index, body);
+        self.replace_feature_body(index, body, None);
         self.document.features[index].recipe = Some(recipe);
     }
 
-    fn replace_projected_body(&mut self, index: usize, body: Arc<Body>) {
+    fn replace_feature_body(
+        &mut self,
+        index: usize,
+        body: Arc<Body>,
+        journal: Option<&TopologyJournal>,
+    ) {
         let feature = &mut self.document.features[index];
         if let Some(before) = feature.body.replace(body.clone()) {
-            self.brep_scope
-                .record_rebuild_transition(&feature.id, &before, &body);
+            if let Some(journal) = journal {
+                self.brep_scope
+                    .record_transition(&feature.id, &before, &body, Some(journal));
+            } else if !Arc::ptr_eq(&before, &body) {
+                self.brep_scope
+                    .record_rebuild_transition(&feature.id, &before, &body);
+            }
         } else {
             self.brep_scope.seed_body(&feature.id, &body);
         }
@@ -553,7 +589,7 @@ impl ProjectionEvaluation {
                 } else {
                     Arc::new(staged.reflected_body(&recipe)?)
                 };
-                staged.replace_projected_body(index, body.clone());
+                staged.replace_feature_body(index, body.clone(), None);
                 self.updates.aliases.push((index, body));
             }
         } else {

@@ -4,10 +4,10 @@
 crates/cadio-app/src/gpu.rs 3600
 crates/cadio-app/src/session/builtin.rs 13176
 crates/cadio-app/src/session/command/tests.rs 3741
-crates/cadio-app/src/session/m4.rs 2461
+crates/cadio-app/src/session/m4.rs 2425
 crates/cadio-app/src/session/mate_solver.rs 2225
 crates/cadio-app/src/session/measure.rs 1580
-crates/cadio-app/src/session/mod.rs 8645
+crates/cadio-app/src/session/mod.rs 8581
 crates/cadio-app/src/session/params.rs 1513
 crates/cadio-app/src/session/sketch_constraints.rs 3547
 crates/cadio-app/src/shell/canvas.rs 3439

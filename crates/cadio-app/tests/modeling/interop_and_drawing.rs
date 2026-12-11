@@ -1025,6 +1025,82 @@ fn projected_triangle(registry: &Registry, session: &mut Session, source: &str) 
 }
 
 #[test]
+fn a_fillet_cannot_remove_the_edge_a_sketch_projects() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({"width":12.0,"height":10.0,"below":10.0,"above":10.0}),
+    )
+    .unwrap();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({"id":"f1","roll":90.0}),
+    )
+    .unwrap();
+    projected_triangle(&registry, &mut session, "f1");
+
+    let features = session.features().to_vec();
+    let revision = session.revision();
+    let undo_depth = session.undo_depth();
+    let error = call_session(
+        &registry,
+        &mut session,
+        "doc.fillet",
+        json!({"id":"f1","radius":1.0}),
+    )
+    .expect_err("the rounded corner no longer has a unique edge to project");
+    assert!(matches!(error, CommandError::Refused(_)), "{error}");
+    assert_eq!(session.features(), features);
+    assert_eq!(session.revision(), revision);
+    assert_eq!(session.undo_depth(), undo_depth);
+}
+
+#[test]
+fn a_projected_outline_follows_a_direct_face_move_and_undo() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({"width":20.0,"height":10.0,"below":1.0,"above":1.0}),
+    )
+    .unwrap();
+    projected_triangle(&registry, &mut session, "f1");
+
+    let body = session.features()[0].body.as_ref().unwrap();
+    let end = body
+        .shells
+        .iter()
+        .flat_map(|shell| &shell.faces)
+        .find(|face| {
+            matches!(body.surface(face.surface),
+            Some(cadio_model::SurfaceDef::Plane { origin, normal })
+                if (origin.x - 10.0).abs() < 1e-8 && normal.x.abs() > 0.99)
+        })
+        .expect("box face at the positive x end")
+        .id
+        .value();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.move_faces",
+        json!({"id":"f1","faces":[end],"translation":[4.0,0.0,0.0]}),
+    )
+    .unwrap();
+    assert!((session.features()[1].volume().unwrap() - 120.0).abs() < 1e-8);
+    call_session(&registry, &mut session, "doc.undo", json!({})).unwrap();
+    assert!((session.features()[1].volume().unwrap() - 100.0).abs() < 1e-8);
+    call_session(&registry, &mut session, "doc.redo", json!({})).unwrap();
+    assert!((session.features()[1].volume().unwrap() - 120.0).abs() < 1e-8);
+}
+
+#[test]
 fn a_projected_outline_keeps_dimensions_on_its_free_geometry() {
     let registry = strict_registry();
     let mut session = Session::new();
