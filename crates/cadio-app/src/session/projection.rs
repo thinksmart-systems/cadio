@@ -421,7 +421,7 @@ impl Session {
             let Some(recipe) = &feature.recipe else {
                 continue;
             };
-            if recipe.command == cadio_model::commands::BOOLEAN {
+            if recipe.is_boolean() {
                 let params = super::boolean_params(recipe)?;
                 if let Some(input) = super::boolean_inputs(&params)
                     .find(|id| ids.iter().any(|deleted| deleted == id))
@@ -453,7 +453,8 @@ impl Session {
             );
         }
         let first = self.operand(&params.a)?;
-        self.evaluate_boolean(&first, params).map(|(body, _)| body)
+        self.evaluate_boolean(&recipe.command, &first, params)
+            .map(|(body, _)| body)
     }
 
     pub(super) fn rebuild_projected_profile(
@@ -609,7 +610,7 @@ impl Session {
             if self.document.features[index]
                 .recipe
                 .as_ref()
-                .is_some_and(|recipe| recipe.command == cadio_model::commands::BOOLEAN)
+                .is_some_and(Recipe::is_boolean)
             {
                 self.document.features[index].size = Self::body_extent(&body) as f32;
             }
@@ -673,7 +674,7 @@ impl DependencyEvaluation {
         if !self.visiting.insert(index) {
             return Err(format!("cyclic body dependency at `{}`", feature.id));
         }
-        if recipe.command == cadio_model::commands::BOOLEAN {
+        if recipe.is_boolean() {
             let params = super::boolean_params(&recipe)?;
             let mut inputs_changed = false;
             for input in super::boolean_inputs(&params) {
@@ -755,7 +756,7 @@ fn source_definition(feature: &Feature, recipe: &Recipe) -> Option<String> {
 }
 
 fn has_body_dependencies(recipe: &Recipe) -> bool {
-    recipe.command == cadio_model::commands::BOOLEAN || has_projections(recipe)
+    recipe.is_boolean() || has_projections(recipe)
 }
 
 pub(super) fn has_projections(recipe: &Recipe) -> bool {

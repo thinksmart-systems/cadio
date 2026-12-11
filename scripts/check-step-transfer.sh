@@ -2,6 +2,7 @@
 # Independent STEP qualification. Requires CMake, a C++ compiler and OCCT development headers.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if (( $# > 1 )); then echo "usage: $0 [app-modeling-test-filter]" >&2; exit 2; fi
 build=$(mktemp -d "${TMPDIR:-/tmp}/cadio-step-reader.XXXXXXXX")
 trap 'rm -rf "$build"' EXIT
 args=()
@@ -13,6 +14,10 @@ fi
 cmake -S scripts/step-transfer -B "$build" "${args[@]}"
 cmake --build "$build"
 export CADIO_STEP_READER="$build/check-step-transfer"
+if (( $# == 1 )); then
+  cargo test --locked -p cadio-app --test modeling "$1" -- --test-threads=1 --nocapture
+  exit
+fi
 cargo test --locked -p cadio-app --no-default-features --test modeling step_transfer:: -- --test-threads=1 --nocapture
 cargo test --locked -p cadio-app --no-default-features --test modeling an_outline_follows_its_projected_edge -- --test-threads=1 --nocapture
 cargo test --locked -p cadio-exchange --test step_revolved_solids -- --nocapture

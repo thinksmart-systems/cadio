@@ -733,6 +733,13 @@ pub struct Recipe {
 }
 
 impl Recipe {
+    fn is_boolean(&self) -> bool {
+        matches!(
+            self.command.as_str(),
+            cadio_model::commands::BOOLEAN | "doc.cut"
+        )
+    }
+
     pub fn new(command: impl Into<String>, params: serde_json::Value) -> Self {
         Self {
             command: command.into(),
@@ -3000,24 +3007,36 @@ impl Session {
         fuzzy_tolerance: Option<f64>,
         tools: &[String],
     ) -> Result<&Feature, String> {
-        use cadio_model::commands::{BOOLEAN, BooleanParams, boolean_word, validate_record};
-
-        let params = BooleanParams {
+        let operation = cadio_model::commands::boolean_word(operation)?;
+        let params = cadio_model::commands::BooleanParams {
             a: self.resolve_feature_alias(a).to_owned(),
             b: self.resolve_feature_alias(b).to_owned(),
-            operation: boolean_word(operation)?.to_owned(),
+            operation: operation.to_owned(),
             fuzzy_tolerance,
             tools: tools
                 .iter()
                 .map(|id| self.resolve_feature_alias(id).to_owned())
                 .collect(),
         };
+        self.combine_features(
+            cadio_model::commands::BOOLEAN,
+            &params,
+            format!("{a} {operation} {b}"),
+        )
+    }
+
+    fn combine_features(
+        &mut self,
+        command: &'static str,
+        params: &cadio_model::commands::BooleanParams,
+        name: String,
+    ) -> Result<&Feature, String> {
         let recipe = Recipe::new(
-            BOOLEAN,
-            serde_json::to_value(&params).map_err(|e| e.to_string())?,
+            command,
+            serde_json::to_value(params).map_err(|e| e.to_string())?,
         );
-        validate_record(BOOLEAN, &recipe.params)?;
-        let inputs: Vec<_> = boolean_inputs(&params).collect();
+        cadio_model::commands::validate_record(cadio_model::commands::BOOLEAN, &recipe.params)?;
+        let inputs: Vec<_> = boolean_inputs(params).collect();
         if inputs
             .iter()
             .collect::<std::collections::BTreeSet<_>>()
@@ -3027,9 +3046,9 @@ impl Session {
             return Err("a boolean needs distinct input bodies".to_owned());
         }
         let first = self.operand(&params.a)?;
-        let (body, journal) = self.evaluate_boolean(&first, &params)?;
+        let (body, journal) = self.evaluate_boolean(command, &first, params)?;
         self.checkpoint();
-        let id = self.push_feature(recipe, body, Some(format!("{a} {} {b}", params.operation)));
+        let id = self.push_feature(recipe, body, Some(name));
         let made = self
             .document
             .features
@@ -3056,17 +3075,23 @@ impl Session {
 
     fn evaluate_boolean(
         &self,
+        command: &str,
         first: &cadio_model::Body,
         params: &cadio_model::commands::BooleanParams,
     ) -> Result<(cadio_model::Body, Option<cadio_model::TopologyJournal>), String> {
         use cadio_kernel::capability::BooleanOperation;
 
+        let second = self.operand(&params.b)?;
+        if command == "doc.cut" {
+            return cadio_kernel::boolean::cut_journalled(first, &second)
+                .map(|(body, journal)| (body, Some(journal)))
+                .map_err(|e| e.to_string());
+        }
         let operation = match params.operation.as_str() {
             "union" => BooleanOperation::Union,
             "intersection" => BooleanOperation::Intersection,
             _ => BooleanOperation::Removal,
         };
-        let second = self.operand(&params.b)?;
         let tools = params
             .tools
             .iter()
@@ -3357,7 +3382,7 @@ impl Session {
                 > 1e-9;
         let placement = if self.statement_record
             || is_face_profile
-            || recipe.command == cadio_model::commands::BOOLEAN
+            || recipe.is_boolean()
             || projection::has_projections(&recipe)
         {
             Placement::default()
@@ -4218,82 +4243,35 @@ impl Session {
         Ok(made)
     }
 
-    /// Remove one body from another with the kernel's general removal.
-    ///
-    /// The two sources are suppressed rather than deleted, and the cut carries their
-    /// recipes, so a saved document replays it and a reopen rebuilds it without guessing.
+    /// Subtract a tool in its document frame and keep both input identities for rebuild.
     pub fn cut_with(&mut self, target: &str, tool: &str) -> Result<Feature, String> {
-        let recipe_and_body_of =
-            |session: &Session,
-             id: &str|
-             -> Result<(Recipe, std::sync::Arc<cadio_model::Body>), String> {
-                let feature = session
-                    .document
-                    .features
-                    .iter()
-                    .find(|feature| feature.id == id)
-                    .ok_or_else(|| format!("no feature `{id}`"))?;
-                let recipe = feature
-                    .recipe
-                    .clone()
-                    .ok_or_else(|| format!("`{id}` is fixture geometry and has nothing to cut"))?;
-                if recipe.command == "doc.occurrence" {
-                    return Err(format!(
-                        "`{id}` is a part seen in a position, not the part: cut the definition"
-                    ));
-                }
-                let body = match feature.body.clone() {
-                    Some(body) => body,
-                    None => std::sync::Arc::new(session.build_recipe(&recipe)?),
-                };
-                Ok((recipe, body))
-            };
-        let (target_recipe, target_body) = recipe_and_body_of(self, target)?;
-        let (tool_recipe, tool_body) = recipe_and_body_of(self, tool)?;
+        let target = self.resolve_feature_alias(target);
+        let tool = self.resolve_feature_alias(tool);
         if target == tool {
             return Err("a body cannot be cut out of itself".to_owned());
         }
-        let params = serde_json::json!({
-            "target": serde_json::to_value(&target_recipe).map_err(|error| error.to_string())?,
-            "tool": serde_json::to_value(&tool_recipe).map_err(|error| error.to_string())?,
-        });
-        let recipe = Recipe::new("doc.cut", params);
-        let (body, journal) = cadio_kernel::boolean::cut_journalled(&target_body, &tool_body)
-            .map_err(|error| error.to_string())?;
-
-        self.checkpoint();
-        let id = self.push_feature(recipe, body, Some(format!("{target} cut by {tool}")));
-        if let Some(cut_body) = self
-            .document
-            .features
-            .iter()
-            .find(|feature| feature.id == id)
-            .and_then(|feature| feature.body.clone())
-        {
-            self.brep_scope.link_derived_feature(
-                target,
-                &id,
-                &target_body,
-                cut_body.as_ref(),
-                Some(&journal),
-            );
-        }
-        for source in [target, tool] {
-            if let Some(feature) = self
-                .document
-                .features
-                .iter_mut()
-                .find(|feature| feature.id == source)
-            {
-                feature.suppressed = true;
+        for id in [target, tool] {
+            let feature = self
+                .document_feature(id)
+                .ok_or_else(|| format!("no feature `{id}`"))?;
+            if feature.recipe.is_none() {
+                return Err(format!("`{id}` is fixture geometry and has nothing to cut"));
+            }
+            if feature.occurrence().is_some() {
+                return Err(format!(
+                    "`{id}` is a part seen in a position, not the part: cut the definition"
+                ));
             }
         }
-        self.document
-            .features
-            .iter()
-            .find(|feature| feature.id == id)
+        let params = cadio_model::commands::BooleanParams {
+            a: target.to_owned(),
+            b: tool.to_owned(),
+            operation: "removal".to_owned(),
+            fuzzy_tolerance: None,
+            tools: Vec::new(),
+        };
+        self.combine_features("doc.cut", &params, format!("{target} cut by {tool}"))
             .cloned()
-            .ok_or_else(|| "the cut vanished".to_owned())
     }
 
     pub fn cut_hole(&mut self, id: &str, radius: f64) -> Result<Feature, String> {
@@ -6142,17 +6120,8 @@ impl Session {
     }
 
     fn build_recipe(&self, recipe: &Recipe) -> Result<cadio_model::Body, String> {
-        if recipe.command == cadio_model::commands::BOOLEAN {
+        if recipe.is_boolean() {
             return self.rebuild_boolean(recipe, &boolean_params(recipe)?);
-        }
-        if recipe.command == "doc.cut" {
-            let operand = |field: &str| -> Result<cadio_model::Body, String> {
-                let source = serde_json::from_value(recipe.params[field].clone())
-                    .map_err(|e| format!("cut `{field}`: {e}"))?;
-                self.build_recipe(&source)
-            };
-            return cadio_kernel::cut(&operand("target")?, &operand("tool")?)
-                .map_err(|e| e.to_string());
         }
         let datum_planes = self.datum_planes_map();
         let datum_axes = self.datum_axes_map();

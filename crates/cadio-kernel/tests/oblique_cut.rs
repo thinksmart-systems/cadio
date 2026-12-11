@@ -18,17 +18,18 @@ fn plate() -> cadio_model::Body {
 
 /// A cylinder whose axis is at 45° to the plate's caps, long enough to pass right through.
 fn slanted_tool() -> cadio_model::Body {
-    let axis = Vector3::new(1.0, 0.0, 1.0).normalized().expect("an axis");
-    let plane = Plane::new(
-        Point3::new(0.0, 0.0, 0.0),
-        axis,
-        Vector3::new(0.0, 1.0, 0.0),
-    );
+    tool_at(45., 0., 10.)
+}
+
+fn tool_at(tilt: f64, x: f64, reach: f64) -> cadio_model::Body {
+    let (dx, dz) = tilt.to_radians().sin_cos();
+    let axis = Vector3::new(dx, 0.0, dz);
+    let plane = Plane::new(Point3::new(x, 0.0, 0.0), axis, Vector3::new(0.0, 1.0, 0.0));
     extrude_on(
         &Profile::circle(2.0),
         plane,
-        Limit::offset(10.0),
-        Limit::offset(10.0),
+        Limit::offset(reach),
+        Limit::offset(reach),
         Tolerance::default(),
     )
     .expect("a slanted cylinder")
@@ -88,9 +89,8 @@ fn the_rims_are_ellipses_with_the_axis_as_their_major_direction() {
 }
 
 #[test]
-fn a_slanted_tool_whose_end_lies_in_a_cap_plane_is_refused_by_name() {
-    // The tool's upper end is exactly at z = 2, the plate's top cap: a coincident face, which
-    // this closure refuses rather than deciding which side the material is on.
+fn a_slanted_tool_whose_end_centre_touches_the_cap_is_only_partly_penetrating() {
+    // The centre of the inclined end is on the top cap. Part of the tool stops in the plate.
     let axis = Vector3::new(1.0, 0.0, 1.0).normalized().expect("an axis");
     let plane = Plane::new(
         Point3::new(0.0, 0.0, 0.0),
@@ -108,8 +108,50 @@ fn a_slanted_tool_whose_end_lies_in_a_cap_plane_is_refused_by_name() {
     .expect("a slanted cylinder");
     match cut(&plate(), &tool) {
         Err(cadio_kernel::KernelError::Unsupported { reason, .. }) => {
-            assert!(reason.contains("coincident"), "{reason}");
+            assert!(reason.contains("not fully penetrating"), "{reason}");
         }
-        other => panic!("expected the coincident-end refusal, got {other:?}"),
+        other => panic!("expected the partial penetration refusal, got {other:?}"),
     }
+}
+
+#[test]
+fn a_tilted_tool_clears_the_finite_plate_only_if_its_full_rim_fits() {
+    let angle = 15_f64.to_radians();
+    let limit = 10. - 2. * angle.tan() - 2. / angle.cos();
+    let body = cut(&plate(), &tool_at(15., limit - 0.001, 8.)).expect("the bore clears the wall");
+    let expected = 1600. - PI * 4. * 4. / angle.cos();
+    assert!((mass::volume(&body) - expected).abs() < 1e-8);
+    let almost_vertical =
+        cut(&plate(), &tool_at(0.001, 2., 8.)).expect("a slight tilt also has two rims");
+    assert!(
+        (mass::volume(&almost_vertical) - (1600. - PI * 16. / 0.001_f64.to_radians().cos())).abs()
+            < 1e-8
+    );
+    for (x, reach, reason) in [
+        (limit, 8., "tangent"),
+        (limit + 0.001, 8., "exit through a side wall"),
+        (0., 2.2, "not fully penetrating"),
+    ] {
+        assert!(
+            cut(&plate(), &tool_at(15., x, reach))
+                .unwrap_err()
+                .to_string()
+                .contains(reason)
+        );
+    }
+}
+
+#[test]
+fn a_plate_face_can_run_against_its_plane_as_in_a_step_import() {
+    let mut target = plate();
+    for face in &mut target.shells[0].faces {
+        if let cadio_model::SurfaceDef::Plane { normal, .. } = &mut target.surfaces[face.surface.0]
+        {
+            *normal = *normal * -1.;
+            face.sense = face.sense.flipped();
+        }
+    }
+    let cut = cut(&target, &tool_at(15., 2., 8.)).unwrap();
+    assert_eq!(cut.face_count(), 7);
+    assert!((mass::volume(&cut) - (1600. - PI * 16. / 15_f64.to_radians().cos())).abs() < 1e-8);
 }

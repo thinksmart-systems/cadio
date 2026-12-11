@@ -202,6 +202,7 @@ fn a_hole_cut_with_cut_has_its_material_outside_the_hole() {
                 "doc.create_cylinder",
                 serde_json::json!({ "radius": 2.0, "height": 20.0 }),
             ),
+            ("doc.place", serde_json::json!({ "id": "f2", "x": 0 })),
             (
                 "doc.cut",
                 serde_json::json!({ "target": "f1", "tool": "f2" }),

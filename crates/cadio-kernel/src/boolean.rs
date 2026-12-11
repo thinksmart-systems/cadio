@@ -352,30 +352,25 @@ fn cut_planar_plate(target: &Body, tool: &Body, tolerance: Tolerance) -> Result<
     let (x0, x1, y0, y1, z0, z1) = bounds;
     let cylinder = cylinder_tool(tool, operation, tolerance)?;
 
-    // The two hole rims: each cap plane against the tool's lateral surface. A section
-    // that is an ellipse, a pair of lines or nothing means the axis does not pass
-    // perpendicularly through both caps, and that is refused with the section's own
-    // shape as the evidence.
+    // Both horizontal cap rims use +Z so their opposed inner-loop senses bound a hole.
+    let up = Vector3::new(0.0, 0.0, 1.0);
     let mut sections = Vec::with_capacity(2);
     for surface in &target.surfaces {
-        let SurfaceDef::Plane { normal, .. } = *surface else {
+        let SurfaceDef::Plane { origin, normal } = *surface else {
             continue;
         };
-        if normal.dot(Vector3::new(0.0, 0.0, 1.0)).abs() < 1.0 - tolerance.angular {
+        if normal.dot(up).abs() < 1.0 - tolerance.angular {
             continue;
         }
         // Perpendicular to the cap: the rim is a circle, read from the intersection module.
         // Oblique: the rim is an ellipse, and its axes are stated here because a section is
         // not a curve the module returns as data.
-        let perpendicular = normal.dot(cylinder.axis).abs() >= 1.0 - tolerance.angular;
+        let perpendicular = cylinder.axis.x.hypot(cylinder.axis.y) <= tolerance.angular;
         let section = if perpendicular {
             let curves = surface_intersection(surface, &cylinder.lateral, tolerance.linear)
                 .map_err(|error| refused(error, operation))?;
-            cap_section(&curves, cylinder.axis, tolerance.linear, operation)?
+            cap_section(&curves, up, tolerance.linear, operation)?
         } else {
-            let SurfaceDef::Plane { origin, normal } = *surface else {
-                unreachable!("the loop only visits planes")
-            };
             let SurfaceDef::Cylinder { radius, .. } = cylinder.lateral else {
                 return Err(unsupported(
                     "the tool must be a cylinder: one cylindrical wall and two planar ends",
@@ -383,11 +378,11 @@ fn cut_planar_plate(target: &Body, tool: &Body, tolerance: Tolerance) -> Result<
             };
             oblique_section(
                 origin,
-                normal,
+                up,
                 cylinder.origin,
                 cylinder.axis,
                 radius,
-                tolerance.linear,
+                tolerance.angular,
                 operation,
             )?
         };
@@ -401,6 +396,16 @@ fn cut_planar_plate(target: &Body, tool: &Body, tolerance: Tolerance) -> Result<
     sections.sort_by(|one, other| one.centre.z.total_cmp(&other.centre.z));
     let (bottom, top) = (&sections[0], &sections[1]);
 
+    let SurfaceDef::Cylinder { radius, .. } = cylinder.lateral else {
+        // Report the unsupported conic section in the intersection module's own terms.
+        for surface in &target.surfaces {
+            surface_intersection(surface, &cylinder.lateral, tolerance.linear)
+                .map_err(|error| refused(error, operation))?;
+        }
+        return Err(unsupported(
+            "the tool must be a cylinder: one cylindrical wall and two planar ends",
+        ));
+    };
     // The tool's own ends, as heights on its axis. Both have to clear the plate: a tool
     // that stops inside makes a blind pocket, whose floor this closure does not build.
     let end = |distance: f64| cylinder.origin.z + cylinder.axis.z * distance;
@@ -408,43 +413,43 @@ fn cut_planar_plate(target: &Body, tool: &Body, tolerance: Tolerance) -> Result<
         let (one, other) = (end(cylinder.from), end(cylinder.to));
         (one.min(other), one.max(other))
     };
-    for end in [tool_low, tool_high] {
-        if (end - z0).abs() <= tolerance.linear || (end - z1).abs() <= tolerance.linear {
-            return Err(unsupported(
-                "a tool end lies in the plane of a plate cap: coincident faces are outside \
+    let end_relief = radius * cylinder.axis.x.hypot(cylinder.axis.y);
+    if end_relief <= tolerance.linear {
+        for end in [tool_low, tool_high] {
+            if (end - z0).abs() <= tolerance.linear || (end - z1).abs() <= tolerance.linear {
+                return Err(unsupported(
+                    "a tool end lies in the plane of a plate cap: coincident faces are outside \
                  this closure",
-            ));
+                ));
+            }
         }
     }
-    if tool_high < z0 - tolerance.linear || tool_low > z1 + tolerance.linear {
+    if tool_high + end_relief < z0 - tolerance.linear
+        || tool_low - end_relief > z1 + tolerance.linear
+    {
         return Err(unsupported(
             "the tool lies entirely outside the plate along its axis, so it removes nothing",
         ));
     }
-    if tool_low >= z0 - tolerance.linear || tool_high <= z1 + tolerance.linear {
+    if tool_low + end_relief >= z0 - tolerance.linear
+        || tool_high - end_relief <= z1 + tolerance.linear
+    {
         return Err(unsupported(
             "the tool is not fully penetrating: a blind pocket needs a floor this closure \
              does not build",
         ));
     }
 
-    // The tool has to leave all four walls intact. Its rims are the ruler: sampled, because an
-    // ellipse's reach is not its semi-axes along x and y, so the bounding box is measured on
-    // the curve rather than assumed from its parameters.
-    let mut reach = (
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
+    // A horizontal section has x/y half-widths r·hypot(1, axis_i/axis_z).
+    // Between the plate caps only its centre moves, linearly along the tool axis.
+    let rx = radius * (cylinder.axis.x / cylinder.axis.z).hypot(1.0);
+    let ry = radius * (cylinder.axis.y / cylinder.axis.z).hypot(1.0);
+    let reach = (
+        bottom.centre.x.min(top.centre.x) - rx,
+        bottom.centre.x.max(top.centre.x) + rx,
+        bottom.centre.y.min(top.centre.y) - ry,
+        bottom.centre.y.max(top.centre.y) + ry,
     );
-    for rim in [&bottom.rim, &top.rim] {
-        for point in rim_points(rim) {
-            reach.0 = reach.0.min(point.x);
-            reach.1 = reach.1.max(point.x);
-            reach.2 = reach.2.min(point.y);
-            reach.3 = reach.3.max(point.y);
-        }
-    }
     if reach.1 <= x0 + tolerance.linear
         || reach.0 >= x1 - tolerance.linear
         || reach.3 <= y0 + tolerance.linear
@@ -454,72 +459,23 @@ fn cut_planar_plate(target: &Body, tool: &Body, tolerance: Tolerance) -> Result<
             "the tool lies entirely outside the plate's outline, so it removes nothing",
         ));
     }
-    for surface in &target.surfaces {
-        let SurfaceDef::Plane { normal, .. } = *surface else {
-            continue;
-        };
-        if normal.dot(Vector3::new(0.0, 0.0, 1.0)).abs() >= 1.0 - tolerance.angular {
-            continue;
-        }
-        match surface_intersection(surface, &cylinder.lateral, tolerance.linear) {
-            Ok(curves) if curves.is_empty() => {}
-            Ok(_) => {
-                return Err(unsupported(
-                    "the tool's axis is not strictly inside the plate's outline by more than \
-                     its radius, so it would exit through a side wall",
-                ));
-            }
-            Err(IntersectError::Tangent) => {
-                return Err(unsupported(
-                    "the tool is tangent to a side wall of the plate",
-                ));
-            }
-            Err(error) => return Err(refused(error, operation)),
-        }
-    }
-
-    // The seam is the axial line where the plane through the tool's axis meets its wall.
-    // The module returns both lines of that plane; the positive side of the wall's own
-    // first in-plane direction is the one the rims start on.
-    let (across, along_seam) = CurveDef::basis(cylinder.axis);
-    let seam_plane = SurfaceDef::plane(cylinder.origin, along_seam);
-    let lines = surface_intersection(&seam_plane, &cylinder.lateral, tolerance.linear)
-        .map_err(|error| refused(error, operation))?;
-    if lines.len() != 2 {
+    let clearance = (reach.0 - x0)
+        .min(x1 - reach.1)
+        .min(reach.2 - y0)
+        .min(y1 - reach.3);
+    if clearance < -tolerance.linear {
         return Err(unsupported(
-            "the seam plane does not cut the tool's wall in two axial lines",
+            "the tool's axis is not strictly inside the plate's outline by more than \
+             its radius, so it would exit through a side wall",
         ));
     }
-    let not_two_lines =
-        || unsupported("the seam plane does not cut the tool's wall in two axial lines");
-    let mut on_positive_side = false;
-    for line in &lines {
-        if line.closed || line.points.len() != 2 {
-            return Err(not_two_lines());
-        }
-        let radial = line.points[0] - cylinder.origin;
-        let radial = radial - cylinder.axis * radial.dot(cylinder.axis);
-        if radial.dot(across) <= 0.0 {
-            continue;
-        }
-        let direction = line.points[1] - line.points[0];
-        if direction
-            .normalized()
-            .is_none_or(|direction| direction.dot(cylinder.axis).abs() < 1.0 - tolerance.angular)
-        {
-            return Err(not_two_lines());
-        }
-        on_positive_side = true;
-    }
-    if !on_positive_side {
-        return Err(not_two_lines());
+    if clearance <= tolerance.linear {
+        return Err(unsupported(
+            "the tool is tangent to a side wall of the plate",
+        ));
     }
 
-    let SurfaceDef::Cylinder { .. } = cylinder.lateral else {
-        return Err(unsupported(
-            "the tool must be a cylinder: one cylindrical wall and two planar ends",
-        ));
-    };
+    // The two rims start on the same generator of the cylinder; their endpoints define the seam.
     let mut body = build_through(bounds, bottom, top, cylinder.lateral);
     crate::pcurve::fill_pcurves(&mut body);
     crate::validate::validate(&body).map_err(|error| KernelError::InvalidTopology {
@@ -1696,14 +1652,19 @@ fn plate_of(
         (2, 1.0, bounds.5),
     ];
     let mut matched = [false; 6];
-    for surface in &target.surfaces {
-        let SurfaceDef::Plane { origin, normal } = *surface else {
+    for face in &target.shells[0].faces {
+        let Some(SurfaceDef::Plane { origin, normal }) = target.surface(face.surface) else {
             return Err(must_be_a_plate());
         };
         let Some(normal) = normal.normalized() else {
             return Err(KernelError::Degenerate {
                 what: "a plane needs a non-zero normal",
             });
+        };
+        let normal = if face.sense == Sense::Forward {
+            normal
+        } else {
+            normal * -1.0
         };
         let found = sides.iter().position(|(axis, sign, offset)| {
             let (component, value, others) = match axis {
@@ -1927,23 +1888,15 @@ fn oblique_section(
             "the tool's axis is perpendicular to the cap, which is the other construction",
         ));
     }
-    // A plane meeting a cylinder at angle φ makes an ellipse of semi-axes r and r/sin φ, the
-    // longer one along the axis's projection into the plane.
+    // The projection along the cap normal foreshortens the major axis by |normal·axis|.
     let x_axis = in_plane * (1.0 / sine);
-    let major = radius / sine;
+    let major = radius / along.abs();
     let rim = CurveDef::ellipse(centre, normal, x_axis, major, radius);
     Ok(CapSection {
         centre,
         start: rim.point_at(0.0),
         rim,
     })
-}
-
-/// The points a rim is sampled at, for the outline check.
-fn rim_points(rim: &CurveDef) -> Vec<Point3> {
-    (0..64)
-        .map(|step| rim.point_at(step as f64 / 64.0))
-        .collect()
 }
 
 fn build_through(
