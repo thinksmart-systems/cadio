@@ -1,0 +1,337 @@
+//! Wave 12 P12.1 tests:
+//! 1. Singular tangency SSI disambiguation (hyperbolic X-junction, elliptic TangentPoint, parabolic TangentLine)
+//! 2. Normal-curvature tangent junction classification (`In`, `Out`, `OnShared`, `OnAntiShared`)
+//! 3. `FuseOptions::fuzzy_tolerance` pre-boolean alignment
+//! 4. `general_fuse_many` (connected components, balanced Union tree, ascending-volume Intersection, Removal)
+
+use cadio_kernel::capability::BooleanOperation;
+use cadio_kernel::classify::{TangentCellClass, classify_tangent_junction};
+use cadio_kernel::fuse::{FuseOptions, general_fuse_many, general_fuse_with_options};
+use cadio_kernel::mass;
+use cadio_kernel::ssi::{SsiOutcome, intersect_surfaces};
+use cadio_kernel::tessellate::{is_closed, tessellate};
+use cadio_kernel::validate::validate;
+use cadio_kernel::{Limit, extrude_on};
+use cadio_model::{
+    Body, Domain, NurbsSurface, Plane, Point3, Profile, Sense, SurfaceDef, Tolerance, Vector3,
+};
+
+fn box_body(x0: f64, y0: f64, z0: f64, dx: f64, dy: f64, dz: f64) -> Body {
+    let plane = Plane::new(
+        Point3::new(x0 + dx * 0.5, y0 + dy * 0.5, z0 + dz * 0.5),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    let profile = Profile::rectangle(dx, dy);
+    extrude_on(
+        &profile,
+        plane,
+        Limit::offset(dz * 0.5),
+        Limit::offset(dz * 0.5),
+        Tolerance::default(),
+    )
+    .unwrap()
+}
+
+/// Build a quadratic Bezier NURBS surface `z(x, y)` over `x, y in [-1, 1]` using exact
+/// quadratic Bernstein control points for `f(u, v) = a * (2u - 1)^2 + b * (2v - 1)^2`.
+fn quadratic_nurbs_patch(coeff_x: f64, coeff_y: f64) -> SurfaceDef {
+    // For g(t) = (2t - 1)^2 on t in [0, 1], quadratic Bezier control values are [1, -1, 1].
+    let gx = [1.0, -1.0, 1.0];
+    let gy = [1.0, -1.0, 1.0];
+    let mut control = Vec::with_capacity(3);
+    for (i, &cx) in gx.iter().enumerate() {
+        let x = -1.0 + (i as f64);
+        let mut row = Vec::with_capacity(3);
+        for (j, &cy) in gy.iter().enumerate() {
+            let y = -1.0 + (j as f64);
+            let z = coeff_x * cx + coeff_y * cy;
+            row.push(Point3::new(x, y, z));
+        }
+        control.push(row);
+    }
+    let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let weights = vec![vec![1.0; 3]; 3];
+    let nurbs = NurbsSurface::new(2, 2, control, weights, knots.clone(), knots).unwrap();
+    SurfaceDef::Nurbs(Box::new(nurbs))
+}
+
+#[test]
+fn ssi_disambiguates_hyperbolic_x_junction_without_branch_jumping() {
+    let tol = Tolerance::default();
+    // Saddle z = x^2 - y^2 intersected with z = 0: tangent at (0, 0, 0) with H = diag(2, -2).
+    // Should produce two crossing branches along y = x and y = -x.
+    let saddle = quadratic_nurbs_patch(1.0, -1.0);
+    let plane = SurfaceDef::Plane {
+        origin: Point3::new(0.0, 0.0, 0.0),
+        normal: Vector3::new(0.0, 0.0, 1.0),
+    };
+    let dom_uv = Domain::new(0.0, 1.0, 0.0, 1.0);
+    let dom_plane = Domain::new(-1.0, 1.0, -1.0, 1.0);
+    let outcome = intersect_surfaces(&saddle, dom_uv, &plane, dom_plane, tol).unwrap();
+    match outcome {
+        SsiOutcome::Transverse { branches } => {
+            assert_eq!(
+                branches.len(),
+                2,
+                "hyperbolic X-junction must yield 2 clean crossing branches, got {}",
+                branches.len()
+            );
+            for branch in &branches {
+                assert!(
+                    branch.max_error < 1e-4,
+                    "branch max_error {} too high",
+                    branch.max_error
+                );
+                // Verify each branch stays on one diagonal (x ≈ y or x ≈ -y) without branch-jumping.
+                let p0 = branch.curve_3d.point_at(0.0);
+                let p1 = branch.curve_3d.point_at(1.0);
+                let same_diag = (p0.x - p0.y).abs() < 1e-3 && (p1.x - p1.y).abs() < 1e-3;
+                let anti_diag = (p0.x + p0.y).abs() < 1e-3 && (p1.x + p1.y).abs() < 1e-3;
+                assert!(
+                    same_diag || anti_diag,
+                    "branch jumped diagonals: p0={p0:?}, p1={p1:?}"
+                );
+            }
+        }
+        other => panic!("expected Transverse X-junction, got {other:?}"),
+    }
+}
+
+#[test]
+fn ssi_disambiguates_elliptic_tangent_point_and_parabolic_tangent_line() {
+    let tol = Tolerance::default();
+    let plane = SurfaceDef::Plane {
+        origin: Point3::new(0.0, 0.0, 0.0),
+        normal: Vector3::new(0.0, 0.0, 1.0),
+    };
+    let dom_uv = Domain::new(0.0, 1.0, 0.0, 1.0);
+    let dom_plane = Domain::new(-1.0, 1.0, -1.0, 1.0);
+
+    // Elliptic paraboloid z = x^2 + y^2: l1*l2 > 0 -> isolated TangentPoint at (0, 0, 0).
+    let bowl = quadratic_nurbs_patch(1.0, 1.0);
+    let elliptic = intersect_surfaces(&bowl, dom_uv, &plane, dom_plane, tol).unwrap();
+    match elliptic {
+        SsiOutcome::TangentPoint { point, normal } => {
+            assert!(point.distance(Point3::new(0.0, 0.0, 0.0)) < 1e-5);
+            assert!(normal.z.abs() > 0.999);
+        }
+        other => panic!("expected TangentPoint for elliptic paraboloid, got {other:?}"),
+    }
+
+    // Parabolic cylinder z = x^2: l1 > 0, l2 = 0 -> TangentLine along y-axis.
+    let trough = quadratic_nurbs_patch(1.0, 0.0);
+    let parabolic = intersect_surfaces(&trough, dom_uv, &plane, dom_plane, tol).unwrap();
+    match parabolic {
+        SsiOutcome::TangentLine { origin, direction } => {
+            assert!(origin.z.abs() < 1e-5);
+            assert!(
+                direction.y.abs() > 0.99,
+                "expected y-axis tangent line, got {direction:?}"
+            );
+        }
+        other => panic!("expected TangentLine for parabolic trough, got {other:?}"),
+    }
+}
+
+#[test]
+fn classify_tangent_junction_normal_curvature_cases() {
+    let tol = Tolerance::default();
+    let plane = SurfaceDef::Plane {
+        origin: Point3::new(0.0, 0.0, 0.0),
+        normal: Vector3::new(0.0, 0.0, 1.0),
+    };
+    let bowl_up = quadratic_nurbs_patch(1.0, 1.0);
+    let bowl_down = quadratic_nurbs_patch(-1.0, -1.0);
+    let dir = Vector3::new(1.0, 0.0, 0.0);
+
+    // Same outward normal (+z): bowl_up curves toward +z (kappa > 0) vs plane (kappa = 0) -> Out.
+    let c_out = classify_tangent_junction(
+        &bowl_up,
+        (0.5, 0.5),
+        Sense::Forward,
+        &plane,
+        (0.0, 0.0),
+        Sense::Forward,
+        dir,
+        tol,
+    );
+    assert_eq!(c_out, Some(TangentCellClass::Out));
+
+    // Same outward normal (+z): bowl_down curves toward -z (kappa < 0) vs plane (kappa = 0) -> In.
+    let c_in = classify_tangent_junction(
+        &bowl_down,
+        (0.5, 0.5),
+        Sense::Forward,
+        &plane,
+        (0.0, 0.0),
+        Sense::Forward,
+        dir,
+        tol,
+    );
+    assert_eq!(c_in, Some(TangentCellClass::In));
+
+    // Same surface & same sense -> OnShared.
+    let c_shared = classify_tangent_junction(
+        &bowl_up,
+        (0.5, 0.5),
+        Sense::Forward,
+        &bowl_up,
+        (0.5, 0.5),
+        Sense::Forward,
+        dir,
+        tol,
+    );
+    assert_eq!(c_shared, Some(TangentCellClass::OnShared));
+
+    // Same surface & opposite sense -> OnAntiShared.
+    let c_anti = classify_tangent_junction(
+        &plane,
+        (0.0, 0.0),
+        Sense::Forward,
+        &plane,
+        (0.0, 0.0),
+        Sense::Reversed,
+        dir,
+        tol,
+    );
+    assert_eq!(c_anti, Some(TangentCellClass::OnAntiShared));
+}
+
+#[test]
+fn fuzzy_tolerance_aligns_near_coplanar_boxes() {
+    let tol = Tolerance::default();
+    assert_eq!(FuseOptions::default().fuzzy_tolerance, None);
+
+    // Two overlapping boxes with side faces offset by 5e-3 (larger than tol.linear, smaller than fuzzy_tolerance = 1e-2).
+    let a = box_body(0.0, 0.0, 0.0, 10.0, 10.0, 10.0);
+    let b = box_body(0.005, 0.005, 5.0, 9.995, 9.995, 10.0);
+
+    let opts = FuseOptions {
+        fuzzy_tolerance: Some(1e-2),
+        ..FuseOptions::default()
+    };
+    let fused = general_fuse_with_options(&a, &b, BooleanOperation::Union, opts, tol)
+        .expect("fuzzy union should align near-coplanar faces");
+    validate(&fused.body).expect("fuzzy union body must be valid");
+    let tris = tessellate(&fused.body, tol).unwrap();
+    assert!(is_closed(&tris), "fuzzy union mesh must be closed");
+    let vol = mass::volume(&fused.body);
+    assert!(
+        (vol - 1500.0).abs() < 5.0,
+        "expected ~1500.0 volume after fuzzy alignment, got {vol}"
+    );
+}
+
+#[test]
+fn fuzzy_tolerance_aligns_near_coaxial_cylinders() {
+    let tol = Tolerance::default();
+    let cyl_a = extrude_on(
+        &Profile::circle(5.0),
+        Plane::new(
+            Point3::new(0.0, 0.0, 5.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        tol,
+    )
+    .unwrap();
+    let cyl_b = extrude_on(
+        &Profile::circle(5.004),
+        Plane::new(
+            Point3::new(0.002, 0.0, 10.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        tol,
+    )
+    .unwrap();
+
+    let opts = FuseOptions {
+        fuzzy_tolerance: Some(1e-2),
+        ..FuseOptions::default()
+    };
+    let fused = general_fuse_with_options(&cyl_a, &cyl_b, BooleanOperation::Union, opts, tol)
+        .expect("fuzzy union should align near-coaxial cylinders");
+    validate(&fused.body).expect("fuzzy coaxial cylinder union must be valid");
+    let tris = tessellate(&fused.body, tol).unwrap();
+    assert!(is_closed(&tris), "fuzzy cylinder mesh must be closed");
+    let expected = std::f64::consts::PI * 25.0 * 15.0;
+    let vol = mass::volume(&fused.body);
+    assert!(
+        (vol - expected).abs() < 5.0,
+        "expected ~{expected} volume after coaxial alignment, got {vol}"
+    );
+}
+
+#[test]
+fn general_fuse_many_union_intersection_and_removal() {
+    let tol = Tolerance::default();
+    let opts = FuseOptions::default();
+
+    // 4 overlapping boxes in a chain + 1 disjoint box -> 2 connected components.
+    let b0 = box_body(0.0, 0.0, 0.0, 4.0, 4.0, 4.0);
+    let b1 = box_body(2.0, 0.0, 0.0, 4.0, 4.0, 4.0);
+    let b2 = box_body(4.0, 0.0, 0.0, 4.0, 4.0, 4.0);
+    let b3 = box_body(6.0, 0.0, 0.0, 4.0, 4.0, 4.0);
+    let b4 = box_body(20.0, 0.0, 0.0, 2.0, 2.0, 2.0);
+
+    let union_res = general_fuse_many(
+        &[&b0, &b1, &b2, &b3, &b4],
+        BooleanOperation::Union,
+        opts,
+        tol,
+    )
+    .expect("multi-body union");
+    validate(&union_res.body).expect("multi-body union must be valid");
+    assert_eq!(
+        union_res.body.shells.len(),
+        2,
+        "2 connected components -> 2 shells"
+    );
+    assert!(!union_res.journal.is_empty(), "journal must be populated");
+    let expected_union_vol = 10.0 * 4.0 * 4.0 + 2.0 * 2.0 * 2.0;
+    let actual_union_vol = mass::volume(&union_res.body);
+    assert!(
+        (actual_union_vol - expected_union_vol).abs() < 1e-2,
+        "union vol = {actual_union_vol}, expected = {expected_union_vol}"
+    );
+
+    // Intersection of 3 overlapping boxes of different volumes.
+    let i0 = box_body(0.0, 0.0, 0.0, 10.0, 10.0, 10.0);
+    let i1 = box_body(2.0, 2.0, 2.0, 6.0, 6.0, 6.0);
+    let i2 = box_body(3.0, 3.0, 3.0, 2.0, 8.0, 8.0);
+    let inter_res = general_fuse_many(&[&i0, &i1, &i2], BooleanOperation::Intersection, opts, tol)
+        .expect("multi-body intersection");
+    validate(&inter_res.body).expect("multi-body intersection must be valid");
+    let inter_vol = mass::volume(&inter_res.body);
+    // Overlap: x in [3, 5] (2), y in [3, 8] (5), z in [3, 8] (5) -> 50.0.
+    assert!(
+        (inter_vol - 50.0).abs() < 1e-2,
+        "intersection vol = {inter_vol}, expected 50.0"
+    );
+
+    // Early empty exit on disjoint intersection.
+    let empty_inter =
+        general_fuse_many(&[&i0, &i1, &b4], BooleanOperation::Intersection, opts, tol);
+    assert!(
+        empty_inter.is_err(),
+        "disjoint intersection must return Err early"
+    );
+
+    // Multi-body removal: i0 \ (b0, b1).
+    let c0 = box_body(0.0, 0.0, 0.0, 2.0, 10.0, 10.0);
+    let c1 = box_body(8.0, 0.0, 0.0, 2.0, 10.0, 10.0);
+    let rem_res = general_fuse_many(&[&i0, &c0, &c1], BooleanOperation::Removal, opts, tol)
+        .expect("multi-body removal");
+    validate(&rem_res.body).expect("multi-body removal must be valid");
+    let rem_vol = mass::volume(&rem_res.body);
+    assert!(
+        (rem_vol - 600.0).abs() < 1e-1,
+        "removal vol = {rem_vol}, expected 600.0"
+    );
+}

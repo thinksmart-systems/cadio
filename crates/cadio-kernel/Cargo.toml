@@ -1,0 +1,20 @@
+[package]
+name = "cadio-kernel"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Precise geometry, topology algorithms, and modeling for Cadio"
+
+[dependencies]
+cadio-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

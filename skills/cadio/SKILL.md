@@ -1,0 +1,91 @@
+---
+name: cadio
+description: Drive Cadio — an independent CAD kernel and desktop app — as an agent through its command registry, and operate its window without the mouse. Use when asked to model a part in Cadio, cut or join geometry, measure volume or area, capture what the viewport shows, export STL or STEP, or inspect and drive the running Cadio window. Triggers: cadio, model a part, cut a hole, fillet, shell, measure volume, export STL, export STEP, capture the viewport, drive the CAD window.
+---
+
+# Driving Cadio
+
+Every action in Cadio is a typed command with a schema, a stable id and a refusal that says why. An
+agent reaches those commands over a Unix socket; the tools are the registry itself, and the picture a
+capture returns is the renderer's own frame, not a screen grab. Read this once, then work; the numbers
+and the exact sequence live in `docs/agent-workflow.md`.
+
+## 1. Attach to a session
+
+Two doors, the same verbs:
+
+- **MCP client** — `cadio mcp` speaks JSON-RPC on stdio and forwards to the running window; with
+  `--headless --document <path>` it serves a session of its own.
+- **Shell** — `cadio agent serve` opens a channel for a headless session; `cadio agent call <id> '<json>'`
+  sends one command, `cadio agent status` and `cadio agent journal` read the channel.
+
+**Done when** `agent.status` answers `listening: true` and the tool list answers with the registry's
+own count (264 today). A bridge that cannot find a window says so in one sentence and exits 2; read the
+socket path it names rather than starting a second session.
+
+## 2. Read the surface before planning
+
+`tools/list` (MCP) or `system.commands` is the registry: id, label and the parameter schema. Command
+ids are the vocabulary — `doc.create_body`, `doc.cut_hole`, `doc.fillet_four`, `doc.shell`,
+`observe.report`, `doc.export_stl`, `plan.run`, and the drawing pair `doc.create_drawing_sheet` +
+`doc.add_drawing_view`/`doc.add_drawing_annotation` beside `doc.export_drawing_sheet`.
+
+**Done when** every action you intend to take is named by an id you found there. Do not invent an id;
+`unknown_command` is a wasted turn.
+
+## 3. Build, then measure
+
+Creating commands answer what they created (`{"id": "f1"}`) — chain on that id. Measure with
+`observe.report` (bodies, faces, edges, volume, area) and `observe.document` (features, revision).
+
+**Done when** `observe.report` answers a volume and you can state the closed form it should equal. On a
+20 × 10 × 10 plate with a Ø6 hole that is **1717.2567 mm³** (`2000 − 90π`).
+
+## 4. See what you did
+
+- `view.capture {width, height}` → a base64 PNG rendered by the app's own renderer at the size asked
+  for; `scale` multiplies both sides, `background` sets the ground colour. Read-only.
+- `observe.handles` → every control's name and rectangle; `system.press {name}` presses one by name.
+  That is how you operate the window without a pointer.
+
+**Done when** the capture is the size you asked for and you can name the entity or the control you
+meant to see. Two captures from one camera are byte-identical, so they are usable as fixtures.
+
+## 5. Export
+
+`doc.export_stl {id, path}` and `doc.export_step {id, path}` write beside the document. The path must be
+**absolute** and inside the folders the call allows.
+
+**Done when** the file exists and its volume is the one `observe.report` answered. A file written
+somewhere else is not the part you measured.
+
+## 6. Sequence with a revision
+
+A call may carry `if_revision`; a mismatch answers `stale_revision` and applies nothing. For more than
+one step, send `plan.run {steps, if_revision}`: each step is sent with the revision the plan expects, so
+a step that would straddle a person's edit is refused by the same gate as a single call.
+
+**Done when** every step reports `ok`, or one reports `stale_revision` and nothing after it applied.
+
+## Reference
+
+**A refusal is a value.** `{"ok": false, "error": {"kind": …, "message": …}}`, and the document does
+not move. Branch on `kind`:
+
+| `kind` | What it means | What to do next |
+| --- | --- | --- |
+| `path_refused` | relative, outside `allow_paths`, or escaping it through a symlink | send an absolute path inside a folder you were given |
+| `stale_revision` | the document moved since you planned | re-read `observe.document`, then re-send |
+| `stopped` | an operator stopped the channel before this command started | nothing was applied; ask before continuing |
+| `unsupported` | the kernel cannot do this; its sentence names the limit | read the sentence — it is the kernel's own words |
+| `unknown_command` | no such id | read `tools/list` |
+| `invalid_params` | unknown or out-of-range parameter | the answer names it |
+
+**Boundaries.** Paths are absolute and inside `allow_paths`; the shell CLI sends its working directory
+and a bridge client sends its own. A file command with no `allow_paths` is refused rather than run
+unscoped. The channel is off unless a window was started with `CADIO_AGENT=1` or the operator ran
+`agent.listen`.
+
+**Where the numbers live.** `docs/agent-workflow.md` is the worked example that `just agent-demo`
+executes verbatim, so its commands and figures cannot drift from the app. `docs/architecture.md`
+carries the measured claims about the viewport, the frame and the atlas.

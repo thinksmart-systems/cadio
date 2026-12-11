@@ -1,0 +1,11 @@
+# cadio-document 2
+! id document
+! name Heatsink Housing
+! units mm
+! param wall = 3
+! bind h2.wall = wall
++ h1 doc.create_profile {"above":12.0,"below":12.0,"name":"Housing Blank","plane":"xy","points":[[-45.0,-30.0],[45.0,-30.0],[45.0,30.0],[-45.0,30.0]]} -> {"created":["f1"],"target":["f1"]}
++ h2 doc.shell {"id":"f1","open":"top","wall":3.0} -> {"created":["f2"],"target":["f1"]}
++ h3 doc.create_body {"above":4.0,"below":4.0,"height":2.0,"name":"Cooling Fin","width":84.0} -> {"created":["f3"],"target":["f3"]}
++ h4 doc.set_hidden {"hidden":true,"id":"f3"} -> {"target":["f3"]}
++ h5 doc.pattern_linear {"count":7,"definition":"f3","direction":[0.0,1.0,0.0],"offset":[0.0,-24.0,-16.0],"spacing":8.0} -> {"created":["f4","f5","f6","f7","f8","f9","f10"]}

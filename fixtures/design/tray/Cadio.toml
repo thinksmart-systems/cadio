@@ -1,0 +1,17 @@
+# One part, two round features applied in order: a boss, then a pocket beside it.
+[project]
+name   = "tray"
+units  = "mm"
+kernel = "cadio-kernel 0.4.1"
+
+[design]
+crate   = "."
+builder = "cargo run -q --offline --bin design --"
+entry   = ["tray"]
+
+[check]
+tolerance = "1e-6"
+fail_on   = ["rule_fail", "unallowed_refusal", "fit_out_of_band", "interference"]
+
+[export]
+dir = "out"

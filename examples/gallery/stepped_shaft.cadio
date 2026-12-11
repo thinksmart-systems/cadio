@@ -1,0 +1,15 @@
+# cadio-document 2
+! id document
+! name Stepped Drive Shaft
+! units mm
+! param main_r = 16
+! param shoulder_r = 22
+! bind h1.radius = main_r
+! bind h2.radius = shoulder_r
++ h1 doc.create_cylinder {"height":60.0,"name":"Main Journal","radius":16.0} -> {"created":["f1"],"target":["f1"]}
++ h2 doc.create_cylinder {"height":24.0,"name":"Drive Shoulder","radius":22.0} -> {"created":["f2"],"target":["f2"]}
++ h3 doc.place {"id":"f2","roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":42.0} -> {"target":["f2"]}
++ h4 doc.create_cylinder {"height":36.0,"name":"Output Spindle","radius":10.0} -> {"created":["f3"],"target":["f3"]}
++ h5 doc.place {"id":"f3","roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":72.0} -> {"target":["f3"]}
++ h6 doc.revolve {"angle":360.0,"axis":"z","height":12.0,"inner":10.0,"name":"Thrust Collar","outer":18.0,"top":15.0} -> {"created":["f4"],"target":["f4"]}
++ h7 doc.place {"id":"f4","roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":54.0} -> {"target":["f4"]}

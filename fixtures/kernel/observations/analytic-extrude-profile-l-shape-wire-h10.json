@@ -1,0 +1,33 @@
+{
+  "schema": "cadio.kernel.observation/1",
+  "capability": "extrude-profile",
+  "input": {
+    "profile": "l-shape",
+    "below": 0.0,
+    "above": 10.0
+  },
+  "reference_kind": "wire-sheet",
+  "reference": {
+    "source": {
+      "family": "analytic-closed-form",
+      "version": "1.0",
+      "operation": "Open L-shape wall extrusion: A = perimeter(L) * h, V = 0",
+      "recorded": "2026-12-09"
+    },
+    "structure": {
+      "shells": 1,
+      "faces": 6,
+      "edges": 19,
+      "vertices": 14
+    },
+    "numbers": {
+      "volume": 0,
+      "area": 600
+    },
+    "tolerance": {
+      "absolute": 1e-09,
+      "relative": 1e-12,
+      "unit": "mm"
+    }
+  }
+}

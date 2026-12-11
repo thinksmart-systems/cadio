@@ -1,0 +1,41 @@
+[package]
+name = "cadio-app"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Cadio desktop application shell"
+
+[[bin]]
+name = "cadio"
+path = "src/main.rs"
+
+[dependencies]
+cadio-model.workspace = true
+cadio-kernel.workspace = true
+cadio-viewer.workspace = true
+cadio-exchange.workspace = true
+image = "0.25"
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "1"
+wgpu = "29.0.4"
+smallvec = "1"
+gpui-kit.workspace = true
+gpui-platform.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+gpui-platform = { workspace = true, features = ["wayland", "x11"] }
+
+cadio-design.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+cadio-design.workspace = true
+
+[lints]
+workspace = true

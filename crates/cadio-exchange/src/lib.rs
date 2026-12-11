@@ -1,0 +1,54 @@
+//! CAD format recognition, source-state/dependency handling, import, and export.
+//!
+//! Readers and writers translate through `cadio-model`; geometric computation
+//! belongs to `cadio-kernel`. Pure-Rust implementations cover STL (ASCII and binary),
+//! STEP AP214/AP242 (including rational NURBS complex instances, assemblies, CAx-IF
+//! colors, and post-import diagnostics), 3MF Core 1.2.3 (OPC/ZIP STORE + IEEE CRC-32),
+//! glTF 2.0 (`.glb` and self-contained `.gltf`), DXF R12 (`AC1009` + polylines),
+//! and SVG 1.1 engineering drawings and 2D profile import, and Vector PDF 1.4
+//! engineering drawing sheets.
+//! No proprietary CAD runtime is a dependency.
+
+mod contour2d;
+pub mod dxf;
+pub mod gltf;
+pub mod pdf;
+pub mod step;
+pub mod stl;
+pub mod svg;
+pub mod threemf;
+
+pub use dxf::{
+    DxfDrawing, DxfEntity, DxfError, DxfLayer, DxfPolylineVertex, DxfSheetError, LAYER_CALLOUT,
+    LAYER_CENTER, LAYER_DIMENSIONS, LAYER_GDT, LAYER_HATCH, LAYER_HIDDEN, LAYER_PROFILE,
+    LAYER_SHEET, LAYER_SILHOUETTE, LAYER_VISIBLE, dxf_profile_text, dxf_projection_text,
+    dxf_resolved_sheet_text, dxf_sheet_text, dxf_to_profiles, layer_for_linetype, read_dxf,
+    read_dxf_profiles, read_dxf_profiles_with_unit, read_dxf_str, write_dxf_profile,
+    write_dxf_projection, write_dxf_resolved_sheet, write_dxf_sheet,
+};
+pub use gltf::{
+    GltfError, GltfMaterial, GltfMeshObject, GltfNode, GltfSummary, read_glb_summary,
+    read_glb_summary_bytes, write_glb, write_glb_bytes, write_gltf, write_gltf_json,
+};
+pub use pdf::{
+    PdfError, PdfSheetError, pdf_drawing_bytes, pdf_resolved_sheet_bytes, pdf_sheet_bytes,
+    write_pdf_drawing, write_pdf_resolved_sheet,
+};
+pub use step::{
+    Assembly, Instance, StepError, StepExportAssembly, StepImportReport, StepPartSpec,
+    StepSewingDiagnostic, read_assembly, read_assembly_with_report, read_step,
+    read_step_with_report, read_surface, step_assembly_text, step_text, write_step,
+    write_step_assembly, write_surface,
+};
+pub use stl::{StlError, read_ascii, read_binary, write_ascii, write_binary, write_triangles};
+pub use svg::{
+    SvgDrawing, SvgEntity, SvgError, SvgSheetError, read_svg, read_svg_profiles, read_svg_str,
+    svg_engineering_drawing, svg_profile, svg_projection, svg_resolved_sheet, svg_sheet,
+    svg_to_profiles, write_svg_engineering_drawing, write_svg_profile, write_svg_projection,
+    write_svg_resolved_sheet, write_svg_sheet,
+};
+pub use threemf::{
+    ThreeMfBuildItem, ThreeMfError, ThreeMfItem, ThreeMfMeshObject, ThreeMfModel, ThreeMfObject,
+    ThreeMfUnit, ieee_crc32, placement_to_transform, read_3mf, read_3mf_bytes,
+    transform_to_placement, write_3mf, write_3mf_bytes,
+};

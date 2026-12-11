@@ -1,0 +1,17 @@
+# One part, two boxes: a face names its own statement.
+[project]
+name   = "two"
+units  = "mm"
+kernel = "cadio-kernel 0.4.1"
+
+[design]
+crate   = "."
+builder = "cargo run -q --offline --bin design --"
+entry   = ["two"]
+
+[check]
+tolerance = "1e-6"
+fail_on   = ["rule_fail", "unallowed_refusal", "fit_out_of_band", "interference"]
+
+[export]
+dir = "out"

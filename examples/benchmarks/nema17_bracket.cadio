@@ -1,0 +1,16 @@
+# cadio-document 2
+! id document
+! name NEMA-17 Mounting Bracket
+! units mm
++ h1 doc.create_profile {"above":21.15,"below":21.15,"name":"L-Bracket Frame","plane":"xy","points":[[0.0,0.0],[41.0,0.6],[41.5,6.4],[6.4,5.7],[5.8,47.5],[-0.4,48.9]]} -> {"created":["f1"],"target":["f1"]}
++ h2 doc.set_constraints {"constraints":[{"kind":"fixed","vertex":0,"x":0.0,"y":0.0},{"kind":"horizontal","segment":0},{"a":0,"b":1,"kind":"distance","value":42.3},{"a":0,"b":1,"kind":"perpendicular"},{"a":1,"b":2,"kind":"distance","value":6.0},{"a":0,"b":2,"kind":"parallel"},{"a":2,"b":3,"kind":"perpendicular"},{"a":3,"b":4,"kind":"distance","value":42.3},{"kind":"horizontal","segment":4},{"a":4,"b":5,"kind":"distance","value":6.0},{"kind":"vertical","segment":5}],"id":"f1"} -> {"target":["f1"]}
++ h3 doc.fillet {"id":"f1","radius":1.5} -> {"target":["f1"]}
++ h4 doc.create_body {"above":2.5,"below":2.5,"height":42.3,"name":"NEMA-17 Pilot Faceplate","width":42.3} -> {"created":["f2"],"target":["f2"]}
++ h5 doc.cut_hole {"id":"f2","radius":11.0} -> {"target":["f2"]}
++ h6 doc.place {"id":"f2","roll":90.0,"spin":0.0,"tilt":0.0,"x":-2.5,"y":27.15,"z":0.0} -> {"target":["f2"]}
++ h7 doc.create_cylinder {"height":10.0,"name":"M3x10 Mounting Bolt","radius":1.5} -> {"created":["f3"],"target":["f3"]}
++ h8 doc.set_hidden {"hidden":true,"id":"f3"} -> {"target":["f3"]}
++ h9 doc.occurrence {"definition":"f3","quantity":1,"roll":90.0,"spin":0.0,"tilt":0.0,"x":-0.5,"y":42.65,"z":15.5} -> {"created":["f4"],"target":["f4"]}
++ h10 doc.occurrence {"definition":"f3","quantity":1,"roll":90.0,"spin":0.0,"tilt":0.0,"x":-0.5,"y":11.65,"z":15.5} -> {"created":["f5"],"target":["f5"]}
++ h11 doc.occurrence {"definition":"f3","quantity":1,"roll":90.0,"spin":0.0,"tilt":0.0,"x":-0.5,"y":11.65,"z":-15.5} -> {"created":["f6"],"target":["f6"]}
++ h12 doc.occurrence {"definition":"f3","quantity":1,"roll":90.0,"spin":0.0,"tilt":0.0,"x":-0.5,"y":42.65,"z":-15.5} -> {"created":["f7"],"target":["f7"]}

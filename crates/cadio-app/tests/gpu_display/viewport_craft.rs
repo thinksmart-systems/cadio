@@ -1,0 +1,604 @@
+//! Studio viewport craft verification via headless `view.capture` (`1280x720`):
+//! - All 4 `MaterialPreset`s (`Clay`, `Aluminum`, `Slate`, `Acrylic`) on curved/filleted geometry
+//! - Smooth curved ramp gradients across fillets and cylindrical walls
+//! - Crisp edge contrast in `shaded_edges`
+//! - Soft radial/directional ground contact shadow below resting bodies without sky tinting
+//! - Clean Dark and Light viewport theme separation (`body_edge`, `ink`, and ground shadow)
+
+use serde_json::{Value, json};
+
+use cadio_app::agent::{Host, Request, Response};
+
+const CAPTURE_W: u32 = 1280;
+const CAPTURE_H: u32 = 720;
+const DARK_BG: [u8; 3] = [20, 22, 26];
+const LIGHT_BG: [u8; 3] = [238, 241, 245];
+
+fn call(host: &mut Host, id: &str, params: Value) -> Response {
+    host.call(Request {
+        id: id.to_owned(),
+        params,
+        token: String::new(),
+        if_revision: None,
+        allow_paths: Vec::new(),
+    })
+}
+
+fn unbase64(text: &str) -> Vec<u8> {
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let index = |byte: u8| {
+        alphabet
+            .iter()
+            .position(|candidate| *candidate == byte)
+            .expect("valid base64 character") as u32
+    };
+    let mut out = Vec::new();
+    for chunk in text.as_bytes().chunks(4) {
+        let mut packed = 0u32;
+        let mut padding = 0;
+        for (place, byte) in chunk.iter().enumerate() {
+            if *byte == b'=' {
+                padding += 1;
+                packed <<= 6;
+            } else {
+                packed |= index(*byte) << (18 - 6 * place);
+            }
+        }
+        out.push((packed >> 16) as u8);
+        if padding < 2 {
+            out.push((packed >> 8) as u8);
+        }
+        if padding < 1 {
+            out.push(packed as u8);
+        }
+    }
+    out
+}
+
+fn capture_rgba(host: &mut Host, bg: [u8; 3]) -> Option<(image::RgbaImage, Vec<u8>)> {
+    let captured = call(
+        host,
+        "view.capture",
+        json!({ "width": CAPTURE_W, "height": CAPTURE_H, "background": bg }),
+    );
+    if !captured.ok {
+        let msg = captured
+            .error
+            .as_ref()
+            .and_then(|err| err["message"].as_str())
+            .unwrap_or("");
+        if msg.contains("no adapter") {
+            eprintln!("SKIP: view.capture: {msg}");
+            return None;
+        }
+        panic!("view.capture failed: {captured:?}");
+    }
+    let result = captured.result.expect("capture result");
+    assert_eq!(result["mime"], json!("image/png"));
+    assert_eq!(result["width"], json!(CAPTURE_W));
+    assert_eq!(result["height"], json!(CAPTURE_H));
+    let png = unbase64(result["data"].as_str().expect("base64 png"));
+    let img = image::load_from_memory(&png).expect("valid PNG").to_rgba8();
+    assert_eq!((img.width(), img.height()), (CAPTURE_W, CAPTURE_H));
+    Some((img, png))
+}
+
+fn filleted_host() -> Host {
+    let mut host = Host::new();
+    let made = call(
+        &mut host,
+        "doc.create_body",
+        json!({ "width": 20.0, "height": 14.0, "below": 4.0, "above": 4.0 }),
+    );
+    assert!(made.ok, "doc.create_body failed: {made:?}");
+    let filleted = call(
+        &mut host,
+        "doc.fillet",
+        json!({ "id": "f1", "radius": 2.5 }),
+    );
+    assert!(filleted.ok, "doc.fillet failed: {filleted:?}");
+    let holed = call(
+        &mut host,
+        "doc.cut_hole",
+        json!({ "id": "f1", "radius": 3.0 }),
+    );
+    assert!(holed.ok, "doc.cut_hole failed: {holed:?}");
+    host
+}
+
+fn luma(px: [u8; 4]) -> f32 {
+    (f32::from(px[0]) + f32::from(px[1]) + f32::from(px[2])) / 3.0
+}
+
+#[derive(Debug)]
+struct ForegroundStats {
+    mean_luma: f32,
+    min_luma: f32,
+    max_luma: f32,
+    mean_r: f32,
+    mean_b: f32,
+    count: usize,
+}
+
+fn measure_foreground(img: &image::RgbaImage, bg: [u8; 3]) -> ForegroundStats {
+    let mut sum_l = 0.0f64;
+    let mut sum_r = 0.0f64;
+    let mut sum_b = 0.0f64;
+    let mut min_l = f32::INFINITY;
+    let mut max_l = f32::NEG_INFINITY;
+    let mut count = 0usize;
+
+    // Exclude the soft ground shadow region by looking at pixels that differ substantially from
+    // the background sheet (`> 24` in any channel).
+    for pixel in img.pixels() {
+        let p = pixel.0;
+        let differs = p[..3]
+            .iter()
+            .zip(bg.iter())
+            .any(|(c, b)| c.abs_diff(*b) > 24);
+        if !differs {
+            continue;
+        }
+        let l = luma(p);
+        sum_l += f64::from(l);
+        sum_r += f64::from(p[0]);
+        sum_b += f64::from(p[2]);
+        min_l = min_l.min(l);
+        max_l = max_l.max(l);
+        count += 1;
+    }
+    assert!(
+        count > 10_000,
+        "expected substantial foreground pixels, got {count}"
+    );
+    ForegroundStats {
+        mean_luma: (sum_l / count as f64) as f32,
+        min_luma: min_l,
+        max_luma: max_l,
+        mean_r: (sum_r / count as f64) as f32,
+        mean_b: (sum_b / count as f64) as f32,
+        count,
+    }
+}
+
+#[test]
+fn all_four_materials_render_distinct_studio_captures_at_1280x720() {
+    let mut host = filleted_host();
+    assert!(call(&mut host, "view.style", json!({ "style": "shaded" })).ok);
+
+    let mut captures = Vec::new();
+    let mut stats_by_name = std::collections::BTreeMap::new();
+    for material in ["clay", "aluminum", "slate", "acrylic"] {
+        let switched = call(&mut host, "view.material", json!({ "material": material }));
+        assert!(switched.ok, "view.material {material}: {switched:?}");
+        let Some((img, png)) = capture_rgba(&mut host, DARK_BG) else {
+            return;
+        };
+        let stats = measure_foreground(&img, DARK_BG);
+        stats_by_name.insert(material, stats);
+        captures.push((material, png));
+    }
+
+    let clay = &stats_by_name["clay"];
+    let aluminum = &stats_by_name["aluminum"];
+    let slate = &stats_by_name["slate"];
+    let acrylic = &stats_by_name["acrylic"];
+
+    assert!(clay.count > 10_000);
+    assert_eq!(clay.count, aluminum.count);
+    assert_eq!(clay.count, slate.count);
+    assert_eq!(clay.count, acrylic.count);
+
+    assert!(
+        clay.mean_luma > 130.0 && (clay.mean_b - clay.mean_r).abs() < 20.0,
+        "Clay should read as warm/neutral bright studio clay: {clay:?}"
+    );
+    assert!(
+        slate.mean_luma + 35.0 < clay.mean_luma,
+        "Slate must read distinctly darker than Clay: slate={slate:?}, clay={clay:?}"
+    );
+    assert!(
+        (aluminum.max_luma - aluminum.min_luma) > (clay.max_luma - clay.min_luma) + 15.0
+            && aluminum.max_luma >= 225.0,
+        "Aluminum must show stronger metallic specular contrast than matte Clay: aluminum={aluminum:?}, clay={clay:?}"
+    );
+    assert!(
+        acrylic.mean_b > acrylic.mean_r + 30.0 && acrylic.max_luma >= 190.0,
+        "Acrylic must render cool blue studio albedo with sharp specular peak: {acrylic:?}"
+    );
+
+    for i in 0..captures.len() {
+        for j in (i + 1)..captures.len() {
+            assert_ne!(
+                captures[i].1, captures[j].1,
+                "materials {} and {} produced identical PNG captures",
+                captures[i].0, captures[j].0
+            );
+        }
+    }
+}
+
+#[test]
+fn curved_cylinder_wall_shades_with_smooth_continuous_ramp_in_capture() {
+    let mut host = Host::new();
+    let made = call(
+        &mut host,
+        "doc.create_cylinder",
+        json!({ "radius": 8.0, "height": 14.0 }),
+    );
+    assert!(made.ok, "doc.create_cylinder failed: {made:?}");
+    // View perpendicular to the Z-axis cylinder (`Right` = +X) so the entire center scanline
+    // traverses the curved cylindrical wall without crossing a sharp end-cap crease.
+    assert!(call(&mut host, "view.named", json!({ "name": "right" })).ok);
+    assert!(call(&mut host, "view.style", json!({ "style": "shaded" })).ok);
+    assert!(
+        call(
+            &mut host,
+            "view.material",
+            json!({ "material": "aluminum" })
+        )
+        .ok
+    );
+
+    let Some((img, _)) = capture_rgba(&mut host, DARK_BG) else {
+        return;
+    };
+
+    // Sample the center vertical column across the curved cylinder wall (in Right view, screen Y
+    // sweeps radially around the Z-axis cylindrical wall without crossing the end caps).
+    let x = CAPTURE_W / 2;
+    let mut col_tones = Vec::new();
+    for y in 0..CAPTURE_H {
+        let p = img.get_pixel(x, y).0;
+        let differs = p[..3]
+            .iter()
+            .zip(DARK_BG.iter())
+            .any(|(c, b)| c.abs_diff(*b) > 20);
+        if differs {
+            col_tones.push((y, luma(p)));
+        }
+    }
+    assert!(
+        col_tones.len() > 120,
+        "expected wide curved cylinder cross-section, got {} px",
+        col_tones.len()
+    );
+    // Trim 3 anti-aliased boundary pixels at each silhouette edge and verify continuity.
+    let interior = &col_tones[3..col_tones.len() - 3];
+    let min_t = interior
+        .iter()
+        .map(|(_, t)| *t)
+        .fold(f32::INFINITY, f32::min);
+    let max_t = interior
+        .iter()
+        .map(|(_, t)| *t)
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        max_t - min_t >= 25.0,
+        "curved cylinder should exhibit clear studio tonal ramp (got {min_t:.1}..{max_t:.1})"
+    );
+    let max_jump = interior
+        .windows(2)
+        .filter(|w| w[1].0 == w[0].0 + 1)
+        .map(|w| (w[1].1 - w[0].1).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_jump <= 6.0,
+        "curved wall shading must interpolate smoothly without facet steps (max adjacent step {max_jump:.2})"
+    );
+}
+
+#[test]
+fn shaded_edges_and_ground_contact_shadow_behave_cleanly_in_capture() {
+    let mut host = filleted_host();
+    assert!(call(&mut host, "view.material", json!({ "material": "clay" })).ok);
+
+    // Capture in `shaded` and `shaded_edges` over Light studio background so ground contact
+    // shadow darkening is directly measurable below the resting body without sky tinting.
+    assert!(call(&mut host, "view.style", json!({ "style": "shaded" })).ok);
+    let Some((shaded_img, _)) = capture_rgba(&mut host, LIGHT_BG) else {
+        return;
+    };
+
+    assert!(call(&mut host, "view.style", json!({ "style": "shaded_edges" })).ok);
+    let Some((edges_img, _)) = capture_rgba(&mut host, LIGHT_BG) else {
+        return;
+    };
+
+    // 1. Far sky corners must remain completely untinted by ground shadow.
+    for (cx, cy) in [
+        (2, 2),
+        (CAPTURE_W - 3, 2),
+        (2, CAPTURE_H - 3),
+        (CAPTURE_W - 3, CAPTURE_H - 3),
+    ] {
+        assert_eq!(
+            edges_img.get_pixel(cx, cy).0,
+            [LIGHT_BG[0], LIGHT_BG[1], LIGHT_BG[2], 255],
+            "corner ({cx},{cy}) must remain exact background without shadow tinting"
+        );
+    }
+
+    // 2. Measure ground contact shadow directly below the resting body's bottom silhouette:
+    // shadow pixels are softer than the body (`LIGHT_BG - luma` between 8 and 70) and sit
+    // unchanged between `shaded` and `shaded_edges` (no edge lines on the floor).
+    let bg_luma = luma([LIGHT_BG[0], LIGHT_BG[1], LIGHT_BG[2], 255]);
+    let mut shadow_count = 0usize;
+    let mut max_shadow_drop = 0.0f32;
+    let mut min_shadow_drop = f32::INFINITY;
+    for y in (CAPTURE_H / 2)..CAPTURE_H {
+        for x in 0..CAPTURE_W {
+            let s_px = shaded_img.get_pixel(x, y).0;
+            let e_px = edges_img.get_pixel(x, y).0;
+            if s_px != e_px {
+                continue;
+            }
+            let drop = bg_luma - luma(s_px);
+            if (8.0..=70.0).contains(&drop) {
+                shadow_count += 1;
+                max_shadow_drop = max_shadow_drop.max(drop);
+                min_shadow_drop = min_shadow_drop.min(drop);
+            }
+        }
+    }
+    assert!(
+        shadow_count > 400,
+        "expected measurable soft ground contact shadow footprint below body, got {shadow_count} px"
+    );
+    assert!(
+        max_shadow_drop >= 18.0 && min_shadow_drop <= 12.0,
+        "ground contact shadow should darken softly near contact and feather smoothly (drop {min_shadow_drop:.1}..{max_shadow_drop:.1})"
+    );
+
+    // 3. Crisp edge contrast in `shaded_edges` vs `shaded`: `shaded_edges` adds distinct
+    // dark-slate edge pixels along creases and rims without inflating the body into the sky.
+    let mut edge_diff_pixels = 0usize;
+    for (s_px, e_px) in shaded_img.pixels().zip(edges_img.pixels()) {
+        let delta = u16::from(s_px.0[0].abs_diff(e_px.0[0]))
+            + u16::from(s_px.0[1].abs_diff(e_px.0[1]))
+            + u16::from(s_px.0[2].abs_diff(e_px.0[2]));
+        if delta > 45 && luma(e_px.0) + 15.0 < luma(s_px.0) {
+            edge_diff_pixels += 1;
+        }
+    }
+    assert!(
+        edge_diff_pixels > 400,
+        "shaded_edges must draw crisp contrasting crease/rim lines over shaded faces: {edge_diff_pixels} px"
+    );
+
+    // 4. Wireframe suppresses faces and ground contact shadow cleanly.
+    assert!(call(&mut host, "view.style", json!({ "style": "wireframe" })).ok);
+    let Some((wire_img, _)) = capture_rgba(&mut host, LIGHT_BG) else {
+        return;
+    };
+    let wire_shadow_only = wire_img
+        .pixels()
+        .filter(|px| {
+            let drop = bg_luma - luma(px.0);
+            (8.0..=70.0).contains(&drop)
+        })
+        .count();
+    let wire_lines = wire_img.pixels().filter(|px| luma(px.0) < 90.0).count();
+    assert!(
+        wire_lines > 400,
+        "wireframe draws dark ink edges on light theme: {wire_lines}"
+    );
+    assert!(
+        wire_shadow_only < shadow_count / 4,
+        "wireframe must suppress ground contact shadow (found {wire_shadow_only} vs {shadow_count})"
+    );
+}
+
+#[test]
+fn dark_and_light_viewport_themes_separate_cleanly_in_capture() {
+    let mut host = filleted_host();
+    assert!(call(&mut host, "view.material", json!({ "material": "clay" })).ok);
+    assert!(call(&mut host, "view.style", json!({ "style": "shaded_edges" })).ok);
+
+    let Some((dark_edges_img, _)) = capture_rgba(&mut host, DARK_BG) else {
+        return;
+    };
+    let Some((light_edges_img, _)) = capture_rgba(&mut host, LIGHT_BG) else {
+        return;
+    };
+
+    let dark_corner = luma(dark_edges_img.get_pixel(2, 2).0);
+    let light_corner = luma(light_edges_img.get_pixel(2, 2).0);
+    assert!(
+        dark_corner < 30.0 && light_corner > 225.0 && (light_corner - dark_corner) > 195.0,
+        "Dark and Light viewport backgrounds must separate cleanly: dark={dark_corner:.1}, light={light_corner:.1}"
+    );
+
+    // Compare body edge tones between Dark (`body_edge` = near-black) and Light (`body_edge` = slate).
+    assert!(call(&mut host, "view.style", json!({ "style": "shaded" })).ok);
+    let Some((dark_shaded_img, _)) = capture_rgba(&mut host, DARK_BG) else {
+        return;
+    };
+    let Some((light_shaded_img, _)) = capture_rgba(&mut host, LIGHT_BG) else {
+        return;
+    };
+
+    let collect_edge_stats = |shaded: &image::RgbaImage, edged: &image::RgbaImage| -> (f32, f32) {
+        let mut sum = 0.0f64;
+        let mut min_edge = f32::INFINITY;
+        let mut count = 0usize;
+        for (s_px, e_px) in shaded.pixels().zip(edged.pixels()) {
+            let diff = u16::from(s_px.0[0].abs_diff(e_px.0[0]))
+                + u16::from(s_px.0[1].abs_diff(e_px.0[1]))
+                + u16::from(s_px.0[2].abs_diff(e_px.0[2]));
+            if diff > 100 && luma(e_px.0) + 25.0 < luma(s_px.0) {
+                let el = luma(e_px.0);
+                sum += f64::from(el);
+                min_edge = min_edge.min(el);
+                count += 1;
+            }
+        }
+        assert!(count > 150, "expected core edge pixels, got {count}");
+        ((sum / count as f64) as f32, min_edge)
+    };
+
+    let (dark_edge_luma, dark_edge_min) = collect_edge_stats(&dark_shaded_img, &dark_edges_img);
+    let (light_edge_luma, light_edge_min) = collect_edge_stats(&light_shaded_img, &light_edges_img);
+    assert!(
+        dark_edge_min < 45.0 && light_edge_min > 95.0 && light_edge_luma > dark_edge_luma + 35.0,
+        "Dark (`body_edge` dark) and Light (`body_edge` slate) edge tokens must separate: dark=({dark_edge_luma:.1}, min={dark_edge_min:.1}), light=({light_edge_luma:.1}, min={light_edge_min:.1})"
+    );
+
+    // Wireframe ink separation: light ink on dark theme vs dark ink on light theme.
+    assert!(call(&mut host, "view.style", json!({ "style": "wireframe" })).ok);
+    let Some((dark_wire_img, _)) = capture_rgba(&mut host, DARK_BG) else {
+        return;
+    };
+    let Some((light_wire_img, _)) = capture_rgba(&mut host, LIGHT_BG) else {
+        return;
+    };
+    let dark_wire_ink: usize = dark_wire_img
+        .pixels()
+        .filter(|px| luma(px.0) > 180.0)
+        .count();
+    let light_wire_ink: usize = light_wire_img
+        .pixels()
+        .filter(|px| luma(px.0) < 65.0)
+        .count();
+    assert!(
+        dark_wire_ink > 400 && light_wire_ink > 400,
+        "wireframe ink must invert cleanly between Dark (bright ink={dark_wire_ink}) and Light (dark ink={light_wire_ink})"
+    );
+}
+
+#[test]
+fn triangulated_sphere_shades_smoothly_across_curvature_in_capture() {
+    use cadio_app::session::Placement;
+    use cadio_model::{
+        Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Edge, Face, Loop, Point3, Sense,
+        Shell, SurfaceDef, SurfaceRef, Tolerance, Vector3, Vertex,
+    };
+    use cadio_viewer::{CameraState, NamedView, Viewport};
+
+    let mut b = Builder::new();
+    let v_eq = b.id();
+    let e_eq = b.id();
+    let f0 = b.id();
+    let f1 = b.id();
+    let radius = 8.0;
+    let centre = Point3::new(0.0, 0.0, 0.0);
+    let body = Body {
+        kind: BodyKind::Solid,
+        id: b.id(),
+        sweep: None,
+        shells: vec![Shell {
+            faces: vec![
+                Face {
+                    id: f0,
+                    surface: SurfaceRef(0),
+                    sense: Sense::Forward,
+                    loops: vec![Loop {
+                        internal: false,
+                        split: None,
+                        coedges: vec![Coedge {
+                            edge: e_eq,
+                            sense: Sense::Forward,
+                            pcurve: None,
+                        }],
+                    }],
+                    domain: None,
+                    tolerance: Tolerance::default(),
+                },
+                Face {
+                    id: f1,
+                    surface: SurfaceRef(0),
+                    sense: Sense::Forward,
+                    loops: vec![Loop {
+                        internal: false,
+                        split: None,
+                        coedges: vec![Coedge {
+                            edge: e_eq,
+                            sense: Sense::Reversed,
+                            pcurve: None,
+                        }],
+                    }],
+                    domain: None,
+                    tolerance: Tolerance::default(),
+                },
+            ],
+        }],
+        edges: vec![Edge {
+            id: e_eq,
+            curve: CurveRef(0),
+            vertices: [v_eq, v_eq],
+            tolerance: Tolerance::default(),
+        }],
+        vertices: vec![Vertex {
+            id: v_eq,
+            point: Point3::new(radius, 0.0, 0.0),
+            tolerance: Tolerance::default(),
+        }],
+        surfaces: vec![SurfaceDef::sphere(centre, radius)],
+        curves: vec![CurveDef::circle(
+            centre,
+            Vector3::new(0.0, 0.0, 1.0),
+            radius,
+        )],
+        tolerance: Tolerance::default(),
+    };
+
+    let entity = cadio_app::session::display::entity(&body, "sphere", true, Placement::default());
+    let viewport = Viewport::new(CAPTURE_W as f32, CAPTURE_H as f32);
+    let mut camera = CameraState::new(cadio_viewer::Vec3::ZERO, 30.0);
+    // Front (+Z) faces a single hemisphere cleanly without crossing the z=0 seam.
+    camera.set_named_view(NamedView::Front);
+    if let Some(bounds) = entity.bounds() {
+        camera.fit(bounds, viewport);
+    }
+
+    let style = cadio_app::session::CaptureStyle {
+        display: cadio_app::session::DisplayStyle::Shaded,
+        material: cadio_app::session::MaterialPreset::Aluminum,
+        section_plane: [0.0; 4],
+        ground_shadow: true,
+        dark_theme: Some(true),
+    };
+    let Some(captured) =
+        cadio_app::gpu::capture_styled(&[entity], &camera, CAPTURE_W, CAPTURE_H, DARK_BG, style)
+    else {
+        return;
+    };
+    let img = image::load_from_memory(&captured.png)
+        .expect("valid PNG")
+        .to_rgba8();
+    let y = CAPTURE_H / 2;
+    let mut row_tones = Vec::new();
+    for x in 0..CAPTURE_W {
+        let p = img.get_pixel(x, y).0;
+        let differs = p[..3]
+            .iter()
+            .zip(DARK_BG.iter())
+            .any(|(c, b)| c.abs_diff(*b) > 20);
+        if differs {
+            row_tones.push((x, luma(p)));
+        }
+    }
+    assert!(
+        row_tones.len() > 200,
+        "sphere should cover >200 px across center scanline, got {}",
+        row_tones.len()
+    );
+    let interior = &row_tones[4..row_tones.len() - 4];
+    let min_t = interior
+        .iter()
+        .map(|(_, t)| *t)
+        .fold(f32::INFINITY, f32::min);
+    let max_t = interior
+        .iter()
+        .map(|(_, t)| *t)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_jump = interior
+        .windows(2)
+        .filter(|w| w[1].0 == w[0].0 + 1)
+        .map(|w| (w[1].1 - w[0].1).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_t - min_t >= 45.0 && max_jump <= 5.5,
+        "triangulated sphere in Aluminum must shade smoothly without facet steps: range={min_t:.1}..{max_t:.1}, max_jump={max_jump:.2}"
+    );
+}

@@ -1,0 +1,16 @@
+# cadio-document 2
+! id document
+! name Bolted Flange
+! units mm
+! param bolt_circle_r = 32
+! param bore_r = 15
+! bind h1.inner = bore_r
+! bind h2.inner = bore_r
+! bind h5.x = bolt_circle_r
++ h1 doc.revolve {"angle":360.0,"axis":"z","height":12.0,"inner":15.0,"name":"Flange Ring","outer":42.0,"top":40.0} -> {"created":["f1"],"target":["f1"]}
++ h2 doc.revolve {"angle":360.0,"axis":"z","height":18.0,"inner":15.0,"name":"Neck Collar","outer":24.0,"top":22.0} -> {"created":["f2"],"target":["f2"]}
++ h3 doc.place {"id":"f2","roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":12.0} -> {"target":["f2"]}
++ h4 doc.create_cylinder {"height":18.0,"name":"M6 Flange Bolt","radius":3.0} -> {"created":["f3"],"target":["f3"]}
++ h5 doc.place {"id":"f3","roll":0.0,"spin":0.0,"tilt":0.0,"x":32.0,"y":0.0,"z":6.0} -> {"target":["f3"]}
++ h6 doc.set_hidden {"hidden":true,"id":"f3"} -> {"target":["f3"]}
++ h7 doc.pattern_circular {"angle_degrees":360.0,"axis":[0.0,0.0,1.0],"count":6,"definition":"f3","origin":[0.0,0.0,6.0]} -> {"created":["f4","f5","f6","f7","f8","f9"]}

@@ -1,0 +1,749 @@
+//! A mesh is checked by three independent invariants: it closes, its volume matches the
+//! exact mass properties, and its triangle count follows the sampling rule.
+
+use cadio_kernel::capability::Limit;
+use cadio_kernel::{extrude, is_closed, mass, mesh_volume, tessellate};
+use cadio_model::{Plane, Point2, Point3, Profile, Segment, Tolerance, Vector3};
+
+fn polygon(points: &[(f64, f64)]) -> Profile {
+    let segments = (0..points.len())
+        .map(|index| {
+            let (from, to) = (points[index], points[(index + 1) % points.len()]);
+            Segment::Line {
+                from: Point2::new(from.0, from.1),
+                to: Point2::new(to.0, to.1),
+            }
+        })
+        .collect();
+    let profile = Profile::from_segments(segments);
+    profile.check().expect("a simple outline");
+    profile
+}
+
+#[test]
+fn a_box_meshes_to_twelve_triangles_that_close() {
+    let body = extrude(
+        &Profile::rectangle(20.0, 10.0),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        Tolerance::default(),
+    )
+    .expect("a box");
+    let triangles = tessellate(&body, Tolerance::default()).expect("meshed");
+    assert_eq!(triangles.len(), 12, "two triangles per square face");
+    assert!(
+        is_closed(&triangles),
+        "every edge is shared by two triangles"
+    );
+    assert!(
+        (mesh_volume(&triangles) - mass::volume(&body)).abs() < 1e-9,
+        "{} against {}",
+        mesh_volume(&triangles),
+        mass::volume(&body)
+    );
+}
+
+#[test]
+fn an_l_shaped_prism_meshes_without_losing_its_volume() {
+    // The shape this goal made reachable: a drawn L, six walls and two caps.
+    let body = extrude(
+        &polygon(&[
+            (0.0, 0.0),
+            (20.0, 0.0),
+            (20.0, 6.0),
+            (6.0, 6.0),
+            (6.0, 12.0),
+            (0.0, 12.0),
+        ]),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        Tolerance::default(),
+    )
+    .expect("an L");
+    let triangles = tessellate(&body, Tolerance::default()).expect("meshed");
+    assert!(is_closed(&triangles));
+    assert!(
+        (mesh_volume(&triangles) - mass::volume(&body)).abs() < 1e-9,
+        "{} against {}",
+        mesh_volume(&triangles),
+        mass::volume(&body)
+    );
+}
+
+#[test]
+fn a_cylinder_meshes_to_a_closed_band_and_two_caps() {
+    let body = extrude(
+        &Profile::circle(5.0),
+        Limit::offset(4.0),
+        Limit::offset(4.0),
+        Tolerance::default(),
+    )
+    .expect("a cylinder");
+    let triangles = tessellate(&body, Tolerance::default()).expect("meshed");
+    assert!(
+        is_closed(&triangles),
+        "the caps and the band share their rims"
+    );
+    let exact = mass::volume(&body);
+    let meshed = mesh_volume(&triangles);
+    assert!(
+        (meshed - exact).abs() / exact < 1e-3,
+        "{meshed} against {exact}: a chord is not an arc, but it is close"
+    );
+}
+
+#[test]
+fn a_revolved_tube_meshes_through_its_annuli_and_its_bands() {
+    // A revolved tube is annuli and bands: the annulus is bridged to its hole and clipped,
+    // so the whole body now meshes.
+    let plane = Plane::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vector3::new(0.0, -1.0, 0.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    let profile = polygon(&[(1.0, 0.0), (3.0, 0.0), (3.0, 4.0), (1.0, 4.0)]);
+    let body = cadio_kernel::revolve(&profile, plane, cadio_model::Axis::Z, Tolerance::default())
+        .expect("a tube");
+    let triangles = tessellate(&body, Tolerance::default()).expect("meshed");
+    assert!(is_closed(&triangles), "annuli and bands share their rims");
+    let exact = mass::volume(&body);
+    let meshed = mesh_volume(&triangles);
+    assert!(
+        (meshed - exact).abs() / exact < 2e-3,
+        "{meshed} against {exact}"
+    );
+}
+
+#[test]
+fn a_tapered_revolve_meshes_through_its_cone() {
+    // r 1..3 at the foot, 1..2 at the top: one conical wall, two annuli, one cylinder.
+    let plane = Plane::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vector3::new(0.0, -1.0, 0.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    let profile = polygon(&[(1.0, 0.0), (3.0, 0.0), (2.0, 4.0), (1.0, 4.0)]);
+    let body = cadio_kernel::revolve(&profile, plane, cadio_model::Axis::Z, Tolerance::default())
+        .expect("a frustum");
+    assert!(
+        body.surfaces
+            .iter()
+            .any(|surface| matches!(surface, cadio_model::SurfaceDef::Cone { .. })),
+        "the tapered wall is a cone"
+    );
+    let triangles = tessellate(&body, Tolerance::default()).expect("meshed");
+    assert!(
+        is_closed(&triangles),
+        "the cone joins the annuli and the cylinder"
+    );
+    let exact = mass::volume(&body);
+    let meshed = mesh_volume(&triangles);
+    assert!(
+        (meshed - exact).abs() / exact < 5e-3,
+        "{meshed} against {exact}"
+    );
+}
+
+#[test]
+fn a_plate_with_a_hole_meshes_by_bridging_the_hole() {
+    let hole: Vec<cadio_model::Segment> = Profile::circle(2.0).loops()[0]
+        .iter()
+        .map(|segment| match segment {
+            Segment::Arc {
+                centre,
+                radius,
+                from,
+                to,
+                ..
+            } => Segment::Arc {
+                centre: *centre,
+                radius: *radius,
+                from: *from,
+                to: *to,
+                turn: cadio_model::Turn::Cw,
+            },
+            other => *other,
+        })
+        .collect();
+    let body = extrude(
+        &Profile::rectangle(20.0, 10.0).with_holes(vec![hole]),
+        Limit::offset(2.0),
+        Limit::offset(2.0),
+        Tolerance::default(),
+    )
+    .expect("a plate with a hole");
+    let triangles = tessellate(&body, Tolerance::default()).expect("meshed");
+    assert!(
+        is_closed(&triangles),
+        "the bridged caps close against the walls"
+    );
+    let exact = mass::volume(&body);
+    let meshed = mesh_volume(&triangles);
+    assert!(
+        (meshed - exact).abs() / exact < 2e-3,
+        "{meshed} against {exact}"
+    );
+}
+
+#[test]
+fn a_partial_loop_trimmed_revolution_solid_meshes_closed_with_accurate_volume() {
+    use cadio_model::{
+        Body, BodyKind, Coedge, CurveDef, CurveRef, Domain, Edge, EntityId, Face, Loop, Sense,
+        Shell, SurfaceDef, SurfaceRef, Vertex,
+    };
+    use std::f64::consts::FRAC_PI_2;
+
+    // Quarter-turn (90 deg) revolved annular sector: r in [2, 4], z in [0, 3], u in [0, pi/2].
+    // Outer and inner walls use SurfaceDef::Revolution with partial u domain and explicit loops.
+    let (r_in, r_out, height) = (2.0, 4.0, 3.0);
+    let z_axis = Vector3::new(0.0, 0.0, 1.0);
+    let p = |r: f64, angle: f64, z: f64| Point3::new(r * angle.cos(), r * angle.sin(), z);
+    let vertices = vec![
+        Vertex {
+            id: EntityId::new(1),
+            point: p(r_in, 0.0, 0.0),
+            tolerance: Tolerance::default(),
+        },
+        Vertex {
+            id: EntityId::new(2),
+            point: p(r_out, 0.0, 0.0),
+            tolerance: Tolerance::default(),
+        },
+        Vertex {
+            id: EntityId::new(3),
+            point: p(r_out, 0.0, height),
+            tolerance: Tolerance::default(),
+        },
+        Vertex {
+            id: EntityId::new(4),
+            point: p(r_in, 0.0, height),
+            tolerance: Tolerance::default(),
+        },
+        Vertex {
+            id: EntityId::new(5),
+            point: p(r_in, FRAC_PI_2, 0.0),
+            tolerance: Tolerance::default(),
+        },
+        Vertex {
+            id: EntityId::new(6),
+            point: p(r_out, FRAC_PI_2, 0.0),
+            tolerance: Tolerance::default(),
+        },
+        Vertex {
+            id: EntityId::new(7),
+            point: p(r_out, FRAC_PI_2, height),
+            tolerance: Tolerance::default(),
+        },
+        Vertex {
+            id: EntityId::new(8),
+            point: p(r_in, FRAC_PI_2, height),
+            tolerance: Tolerance::default(),
+        },
+    ];
+    let line = |a: Point3, b: Point3| CurveDef::line(a, b);
+    let arc_start = CurveDef::angle_of(
+        Point3::new(0.0, 0.0, 0.0),
+        z_axis,
+        Point3::new(1.0, 0.0, 0.0),
+    );
+    let curves = vec![
+        // 0..3: u=0 rectangle
+        line(vertices[0].point, vertices[1].point),
+        line(vertices[1].point, vertices[2].point),
+        line(vertices[2].point, vertices[3].point),
+        line(vertices[3].point, vertices[0].point),
+        // 4..7: u=pi/2 rectangle
+        line(vertices[4].point, vertices[5].point),
+        line(vertices[5].point, vertices[6].point),
+        line(vertices[6].point, vertices[7].point),
+        line(vertices[7].point, vertices[4].point),
+        // 8..11: quarter-circle arcs (inner/outer at bottom/top)
+        CurveDef::Circle {
+            centre: Point3::new(0.0, 0.0, 0.0),
+            normal: z_axis,
+            radius: r_in,
+            start: arc_start,
+            span: FRAC_PI_2,
+        },
+        CurveDef::Circle {
+            centre: Point3::new(0.0, 0.0, 0.0),
+            normal: z_axis,
+            radius: r_out,
+            start: arc_start,
+            span: FRAC_PI_2,
+        },
+        CurveDef::Circle {
+            centre: Point3::new(0.0, 0.0, height),
+            normal: z_axis,
+            radius: r_out,
+            start: arc_start,
+            span: FRAC_PI_2,
+        },
+        CurveDef::Circle {
+            centre: Point3::new(0.0, 0.0, height),
+            normal: z_axis,
+            radius: r_in,
+            start: arc_start,
+            span: FRAC_PI_2,
+        },
+    ];
+    let edge_verts = [
+        [1, 2],
+        [2, 3],
+        [3, 4],
+        [4, 1],
+        [5, 6],
+        [6, 7],
+        [7, 8],
+        [8, 5],
+        [1, 5],
+        [2, 6],
+        [3, 7],
+        [4, 8],
+    ];
+    let edges: Vec<Edge> = edge_verts
+        .iter()
+        .enumerate()
+        .map(|(i, [a, b])| Edge {
+            id: EntityId::new(100 + i as u64),
+            curve: CurveRef(i),
+            vertices: [EntityId::new(*a), EntityId::new(*b)],
+            tolerance: Tolerance::default(),
+        })
+        .collect();
+    let surfaces = vec![
+        // 0: u=0 end cap (normal -Y)
+        SurfaceDef::Plane {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            normal: Vector3::new(0.0, -1.0, 0.0),
+        },
+        // 1: u=pi/2 end cap (normal -X)
+        SurfaceDef::Plane {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            normal: Vector3::new(-1.0, 0.0, 0.0),
+        },
+        // 2: bottom plane (normal -Z)
+        SurfaceDef::Plane {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            normal: Vector3::new(0.0, 0.0, -1.0),
+        },
+        // 3: top plane (normal +Z)
+        SurfaceDef::Plane {
+            origin: Point3::new(0.0, 0.0, height),
+            normal: Vector3::new(0.0, 0.0, 1.0),
+        },
+        // 4: outer revolution wall (normal outward +R)
+        SurfaceDef::Revolution {
+            axis_origin: Point3::new(0.0, 0.0, 0.0),
+            axis_dir: z_axis,
+            generator: Box::new(line(
+                Point3::new(r_out, 0.0, 0.0),
+                Point3::new(r_out, 0.0, height),
+            )),
+        },
+        // 5: inner revolution wall (reversed, normal inward -R)
+        SurfaceDef::Revolution {
+            axis_origin: Point3::new(0.0, 0.0, 0.0),
+            axis_dir: z_axis,
+            generator: Box::new(line(
+                Point3::new(r_in, 0.0, 0.0),
+                Point3::new(r_in, 0.0, height),
+            )),
+        },
+    ];
+    let mk_loop = |pairs: &[(u64, Sense)]| Loop {
+        internal: false,
+        split: None,
+        coedges: pairs
+            .iter()
+            .map(|(eid, sense)| Coedge {
+                pcurve: None,
+                edge: EntityId::new(100 + *eid),
+                sense: *sense,
+            })
+            .collect(),
+    };
+    let domain = Some(Domain::new(0.0, FRAC_PI_2, 0.0, 1.0));
+    let body = Body {
+        kind: BodyKind::Solid,
+        id: EntityId::new(900),
+        sweep: None,
+        shells: vec![Shell {
+            faces: vec![
+                Face {
+                    id: EntityId::new(200),
+                    surface: SurfaceRef(0),
+                    sense: Sense::Forward,
+                    loops: vec![mk_loop(&[
+                        (0, Sense::Forward),
+                        (1, Sense::Forward),
+                        (2, Sense::Forward),
+                        (3, Sense::Forward),
+                    ])],
+                    domain: None,
+                    tolerance: Tolerance::default(),
+                },
+                Face {
+                    id: EntityId::new(201),
+                    surface: SurfaceRef(1),
+                    sense: Sense::Forward,
+                    loops: vec![mk_loop(&[
+                        (4, Sense::Reversed),
+                        (7, Sense::Reversed),
+                        (6, Sense::Reversed),
+                        (5, Sense::Reversed),
+                    ])],
+                    domain: None,
+                    tolerance: Tolerance::default(),
+                },
+                Face {
+                    id: EntityId::new(202),
+                    surface: SurfaceRef(2),
+                    sense: Sense::Forward,
+                    loops: vec![mk_loop(&[
+                        (0, Sense::Forward),
+                        (9, Sense::Forward),
+                        (4, Sense::Reversed),
+                        (8, Sense::Reversed),
+                    ])],
+                    domain: None,
+                    tolerance: Tolerance::default(),
+                },
+                Face {
+                    id: EntityId::new(203),
+                    surface: SurfaceRef(3),
+                    sense: Sense::Forward,
+                    loops: vec![mk_loop(&[
+                        (2, Sense::Reversed),
+                        (10, Sense::Forward),
+                        (6, Sense::Forward),
+                        (11, Sense::Reversed),
+                    ])],
+                    domain: None,
+                    tolerance: Tolerance::default(),
+                },
+                Face {
+                    id: EntityId::new(204),
+                    surface: SurfaceRef(4),
+                    sense: Sense::Forward,
+                    loops: vec![mk_loop(&[
+                        (9, Sense::Forward),
+                        (5, Sense::Forward),
+                        (10, Sense::Reversed),
+                        (1, Sense::Reversed),
+                    ])],
+                    domain,
+                    tolerance: Tolerance::default(),
+                },
+                Face {
+                    id: EntityId::new(205),
+                    surface: SurfaceRef(5),
+                    sense: Sense::Reversed,
+                    loops: vec![mk_loop(&[
+                        (8, Sense::Forward),
+                        (7, Sense::Reversed),
+                        (11, Sense::Reversed),
+                        (3, Sense::Forward),
+                    ])],
+                    domain,
+                    tolerance: Tolerance::default(),
+                },
+            ],
+        }],
+        edges,
+        vertices,
+        surfaces,
+        curves,
+        tolerance: Tolerance::default(),
+    };
+
+    let mesh = tessellate(&body, Tolerance::default()).expect("trimmed revolution mesh");
+    assert!(
+        is_closed(&mesh),
+        "trimmed revolution solid must be watertight"
+    );
+    let expected = 0.25 * std::f64::consts::PI * (r_out * r_out - r_in * r_in) * height;
+    let meshed = mesh_volume(&mesh);
+    assert!(
+        (meshed - expected).abs() / expected < 1e-2,
+        "trimmed revolution mesh volume {meshed} vs {expected}"
+    );
+}
+
+#[test]
+fn a_partial_loop_trimmed_conical_revolution_solid_meshes_closed_with_accurate_volume() {
+    use cadio_model::{
+        Body, BodyKind, Coedge, CurveDef, CurveRef, Domain, Edge, EntityId, Face, Loop, Sense,
+        Shell, SurfaceDef, SurfaceRef, Vertex,
+    };
+    use std::f64::consts::FRAC_PI_2;
+
+    // Quarter-turn (90 deg) revolved tapered frustum: inner cylinder r_in = 1, outer sloped
+    // Revolution wall tapering from r0 = 4 at z = 0 to r1 = 2 at z = 3, u in [0, pi/2].
+    let (r_in, r0, r1, height) = (1.0, 4.0, 2.0, 3.0);
+    let z_axis = Vector3::new(0.0, 0.0, 1.0);
+    let p = |r: f64, angle: f64, z: f64| Point3::new(r * angle.cos(), r * angle.sin(), z);
+    let vertices = vec![
+        Vertex {
+            id: EntityId::new(1),
+            point: p(r_in, 0.0, 0.0),
+            tolerance: Tolerance::default(),
+        },
+        Vertex {
+            id: EntityId::new(2),
+            point: p(r0, 0.0, 0.0),
+            tolerance: Tolerance::default(),
+        },
+        Vertex {
+            id: EntityId::new(3),
+            point: p(r1, 0.0, height),
+            tolerance: Tolerance::default(),
+        },
+        Vertex {
+            id: EntityId::new(4),
+            point: p(r_in, 0.0, height),
+            tolerance: Tolerance::default(),
+        },
+        Vertex {
+            id: EntityId::new(5),
+            point: p(r_in, FRAC_PI_2, 0.0),
+            tolerance: Tolerance::default(),
+        },
+        Vertex {
+            id: EntityId::new(6),
+            point: p(r0, FRAC_PI_2, 0.0),
+            tolerance: Tolerance::default(),
+        },
+        Vertex {
+            id: EntityId::new(7),
+            point: p(r1, FRAC_PI_2, height),
+            tolerance: Tolerance::default(),
+        },
+        Vertex {
+            id: EntityId::new(8),
+            point: p(r_in, FRAC_PI_2, height),
+            tolerance: Tolerance::default(),
+        },
+    ];
+    let line = |a: Point3, b: Point3| CurveDef::line(a, b);
+    let arc_start = CurveDef::angle_of(
+        Point3::new(0.0, 0.0, 0.0),
+        z_axis,
+        Point3::new(1.0, 0.0, 0.0),
+    );
+    let curves = vec![
+        line(vertices[0].point, vertices[1].point),
+        line(vertices[1].point, vertices[2].point),
+        line(vertices[2].point, vertices[3].point),
+        line(vertices[3].point, vertices[0].point),
+        line(vertices[4].point, vertices[5].point),
+        line(vertices[5].point, vertices[6].point),
+        line(vertices[6].point, vertices[7].point),
+        line(vertices[7].point, vertices[4].point),
+        CurveDef::Circle {
+            centre: Point3::new(0.0, 0.0, 0.0),
+            normal: z_axis,
+            radius: r_in,
+            start: arc_start,
+            span: FRAC_PI_2,
+        },
+        CurveDef::Circle {
+            centre: Point3::new(0.0, 0.0, 0.0),
+            normal: z_axis,
+            radius: r0,
+            start: arc_start,
+            span: FRAC_PI_2,
+        },
+        CurveDef::Circle {
+            centre: Point3::new(0.0, 0.0, height),
+            normal: z_axis,
+            radius: r1,
+            start: arc_start,
+            span: FRAC_PI_2,
+        },
+        CurveDef::Circle {
+            centre: Point3::new(0.0, 0.0, height),
+            normal: z_axis,
+            radius: r_in,
+            start: arc_start,
+            span: FRAC_PI_2,
+        },
+    ];
+    let edge_verts = [
+        [1, 2],
+        [2, 3],
+        [3, 4],
+        [4, 1],
+        [5, 6],
+        [6, 7],
+        [7, 8],
+        [8, 5],
+        [1, 5],
+        [2, 6],
+        [3, 7],
+        [4, 8],
+    ];
+    let edges: Vec<Edge> = edge_verts
+        .iter()
+        .enumerate()
+        .map(|(i, [a, b])| Edge {
+            id: EntityId::new(100 + i as u64),
+            curve: CurveRef(i),
+            vertices: [EntityId::new(*a), EntityId::new(*b)],
+            tolerance: Tolerance::default(),
+        })
+        .collect();
+    let surfaces = vec![
+        SurfaceDef::Plane {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            normal: Vector3::new(0.0, -1.0, 0.0),
+        },
+        SurfaceDef::Plane {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            normal: Vector3::new(-1.0, 0.0, 0.0),
+        },
+        SurfaceDef::Plane {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            normal: Vector3::new(0.0, 0.0, -1.0),
+        },
+        SurfaceDef::Plane {
+            origin: Point3::new(0.0, 0.0, height),
+            normal: Vector3::new(0.0, 0.0, 1.0),
+        },
+        SurfaceDef::Revolution {
+            axis_origin: Point3::new(0.0, 0.0, 0.0),
+            axis_dir: z_axis,
+            generator: Box::new(line(
+                Point3::new(r0, 0.0, 0.0),
+                Point3::new(r1, 0.0, height),
+            )),
+        },
+        SurfaceDef::Revolution {
+            axis_origin: Point3::new(0.0, 0.0, 0.0),
+            axis_dir: z_axis,
+            generator: Box::new(line(
+                Point3::new(r_in, 0.0, 0.0),
+                Point3::new(r_in, 0.0, height),
+            )),
+        },
+    ];
+    let mk_loop = |pairs: &[(u64, Sense)]| Loop {
+        internal: false,
+        split: None,
+        coedges: pairs
+            .iter()
+            .map(|(eid, sense)| Coedge {
+                pcurve: None,
+                edge: EntityId::new(100 + *eid),
+                sense: *sense,
+            })
+            .collect(),
+    };
+    let domain = Some(Domain::new(0.0, FRAC_PI_2, 0.0, 1.0));
+    let body = Body {
+        kind: BodyKind::Solid,
+        id: EntityId::new(901),
+        sweep: None,
+        shells: vec![Shell {
+            faces: vec![
+                Face {
+                    id: EntityId::new(200),
+                    surface: SurfaceRef(0),
+                    sense: Sense::Forward,
+                    loops: vec![mk_loop(&[
+                        (0, Sense::Forward),
+                        (1, Sense::Forward),
+                        (2, Sense::Forward),
+                        (3, Sense::Forward),
+                    ])],
+                    domain: None,
+                    tolerance: Tolerance::default(),
+                },
+                Face {
+                    id: EntityId::new(201),
+                    surface: SurfaceRef(1),
+                    sense: Sense::Forward,
+                    loops: vec![mk_loop(&[
+                        (4, Sense::Reversed),
+                        (7, Sense::Reversed),
+                        (6, Sense::Reversed),
+                        (5, Sense::Reversed),
+                    ])],
+                    domain: None,
+                    tolerance: Tolerance::default(),
+                },
+                Face {
+                    id: EntityId::new(202),
+                    surface: SurfaceRef(2),
+                    sense: Sense::Forward,
+                    loops: vec![mk_loop(&[
+                        (0, Sense::Forward),
+                        (9, Sense::Forward),
+                        (4, Sense::Reversed),
+                        (8, Sense::Reversed),
+                    ])],
+                    domain: None,
+                    tolerance: Tolerance::default(),
+                },
+                Face {
+                    id: EntityId::new(203),
+                    surface: SurfaceRef(3),
+                    sense: Sense::Forward,
+                    loops: vec![mk_loop(&[
+                        (2, Sense::Reversed),
+                        (10, Sense::Forward),
+                        (6, Sense::Forward),
+                        (11, Sense::Reversed),
+                    ])],
+                    domain: None,
+                    tolerance: Tolerance::default(),
+                },
+                Face {
+                    id: EntityId::new(204),
+                    surface: SurfaceRef(4),
+                    sense: Sense::Forward,
+                    loops: vec![mk_loop(&[
+                        (9, Sense::Forward),
+                        (5, Sense::Forward),
+                        (10, Sense::Reversed),
+                        (1, Sense::Reversed),
+                    ])],
+                    domain,
+                    tolerance: Tolerance::default(),
+                },
+                Face {
+                    id: EntityId::new(205),
+                    surface: SurfaceRef(5),
+                    sense: Sense::Reversed,
+                    loops: vec![mk_loop(&[
+                        (8, Sense::Forward),
+                        (7, Sense::Reversed),
+                        (11, Sense::Reversed),
+                        (3, Sense::Forward),
+                    ])],
+                    domain,
+                    tolerance: Tolerance::default(),
+                },
+            ],
+        }],
+        edges,
+        vertices,
+        surfaces,
+        curves,
+        tolerance: Tolerance::default(),
+    };
+
+    let mesh = tessellate(&body, Tolerance::default()).expect("trimmed conical revolution mesh");
+    assert!(
+        is_closed(&mesh),
+        "trimmed conical revolution solid must be watertight"
+    );
+    let v_frustum = (std::f64::consts::PI * height / 3.0) * (r0 * r0 + r0 * r1 + r1 * r1);
+    let v_hole = std::f64::consts::PI * r_in * r_in * height;
+    let expected = 0.25 * (v_frustum - v_hole);
+    let meshed = mesh_volume(&mesh);
+    assert!(
+        (meshed - expected).abs() / expected < 1e-2,
+        "trimmed conical revolution mesh volume {meshed} vs {expected}"
+    );
+}

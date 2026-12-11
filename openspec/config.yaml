@@ -1,0 +1,29 @@
+schema: spec-driven
+
+context: |
+  Cadio is an independent Rust-native CAD technology stack.
+  Exchange reads/writes files; Kernel understands/computes/modifies engineering
+  models; Viewer presents them and supports engineering interaction.
+  All three use the shared Engineering Model. See CONTEXT.md,
+  docs/architecture.md, and docs/adr/ for vocabulary, ownership, and decisions.
+  All core crates (`cadio-model`, `cadio-kernel`, `cadio-exchange`, `cadio-viewer`,
+  `cadio-design`, `cadio-app`) are independently authored in pure safe Rust (`unsafe_code = "deny"`).
+  Keep code and durable documentation in English, with structural OpenSpec
+  headings and SHALL/MUST keywords in English.
+  Product core must execute without proprietary CAD runtimes or vendor-reference
+  data. Admit existing code/assets only under docs/provenance.md.
+  Licensed under Apache-2.0 (`LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`);
+  source repository: `https://github.com/thinksmart-systems/cadio`.
+
+rules:
+  proposal:
+    - Distinguish the long-term capability target from this change's deliverable.
+  specs:
+    - Define observable acceptance and explicit partial/unsupported outcomes.
+    - Keep source fidelity, representation completeness, and consumer eligibility distinct.
+  design:
+    - Preserve the dependency direction in docs/architecture.md.
+    - Reuse shared models and algorithms; avoid speculative crates or public APIs.
+  tasks:
+    - Use public-interface TDD for executable behavior and real end-to-end tracers.
+    - Include negative controls, provenance, and independent execution for CAD claims.

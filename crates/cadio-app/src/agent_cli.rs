@@ -1,0 +1,229 @@
+//! `cadio agent …`: the channel, reached by hand.
+//!
+//! Three verbs, and no fourth: `serve` runs a headless host and opens the channel, `status` says what
+//! is listening, `call` sends one command, `journal` reads what has been carried. An MCP client uses
+//! the bridge instead; this is what a shell script and a person use.
+
+use std::path::PathBuf;
+
+use crate::agent::{Host, Request, channel};
+
+pub fn run(args: Vec<String>) {
+    let mut args = args.into_iter();
+    let subcommand = args.next().unwrap_or_default();
+    match subcommand.as_str() {
+        "serve" => serve(args.collect()),
+        "status" => status(),
+        "call" => call(args.collect()),
+        "journal" => journal(args.collect()),
+        other => {
+            eprintln!(
+                "usage: cadio agent <serve|status|call|journal>\n\
+                 \x20 serve [--document <path>]   run a headless host and open the channel\n\
+                 \x20 status                      what is listening\n\
+                 \x20 call <id> [<json>]          send one command to the running channel\n\
+                 \x20 journal                    read what the channel has carried\n\
+                 (unknown subcommand `{other}`)"
+            );
+            std::process::exit(2);
+        }
+    }
+}
+
+fn socket_path() -> PathBuf {
+    channel::run_dir()
+        .map(|dir| dir.join("agent.sock"))
+        .unwrap_or_else(|error| {
+            eprintln!("{error}");
+            std::process::exit(2);
+        })
+}
+
+fn token() -> String {
+    let dir = channel::run_dir().unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(2);
+    });
+    std::fs::read_to_string(dir.join("agent.token")).unwrap_or_else(|error| {
+        eprintln!(
+            "no token at {}: is the window listening? ({error})",
+            dir.join("agent.token").display()
+        );
+        std::process::exit(2);
+    })
+}
+
+fn status() {
+    let socket = socket_path();
+    let dir = channel::run_dir().map(|dir| dir.display().to_string());
+    let listening = channel::listening(&socket);
+    // The channel's own account beats the file's existence.
+    let inner = if listening {
+        let request = Request {
+            id: "agent.status".to_owned(),
+            params: serde_json::json!({}),
+            token: token(),
+            if_revision: None,
+            allow_paths: Vec::new(),
+        };
+        channel::call(&socket, &request)
+            .ok()
+            .and_then(|response| response.result)
+    } else {
+        None
+    };
+    let report = serde_json::json!({
+        "listening": listening,
+        "socket": socket.display().to_string(),
+        "directory": dir.ok(),
+        "token_path": channel::run_dir().ok().map(|dir| dir.join("agent.token").display().to_string()),
+        "state": inner,
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report).expect("a report")
+    );
+}
+
+fn call(args: Vec<String>) {
+    let mut args = args.into_iter();
+    let Some(id) = args.next() else {
+        eprintln!("usage: cadio agent call <id> [<json parameters>]");
+        std::process::exit(2);
+    };
+    let params: serde_json::Value = match args.next() {
+        Some(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
+            eprintln!("`{text}` is not a JSON parameter object: {error}");
+            std::process::exit(2);
+        }),
+        None => serde_json::json!({}),
+    };
+    let request = Request {
+        id,
+        params,
+        token: token(),
+        if_revision: None,
+        // A person at a shell is the user: their own folders are the folders this call allows.
+        allow_paths: vec![std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))],
+    };
+    let socket = socket_path();
+    match channel::call(&socket, &request) {
+        Ok(response) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&response).expect("an answer")
+            );
+            std::process::exit(if response.ok { 0 } else { 1 });
+        }
+        Err(error) => {
+            eprintln!(
+                "cannot reach {}: {error}\nIs a window listening with the agent channel open?",
+                socket.display()
+            );
+            std::process::exit(2);
+        }
+    }
+}
+
+fn journal(args: Vec<String>) {
+    let _ = args;
+    let request = Request {
+        id: "agent.journal".to_owned(),
+        params: serde_json::json!({}),
+        token: token(),
+        if_revision: None,
+        allow_paths: Vec::new(),
+    };
+    let socket = socket_path();
+    match channel::call(&socket, &request) {
+        Ok(response) => println!(
+            "{}",
+            serde_json::to_string_pretty(&response).expect("an answer")
+        ),
+        Err(error) => {
+            eprintln!("cannot reach {}: {error}", socket.display());
+            std::process::exit(2);
+        }
+    }
+}
+
+/// A headless host with the channel open: the same commands, no window.
+fn serve(args: Vec<String>) {
+    let mut args = args.into_iter();
+    let mut document: Option<PathBuf> = None;
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--document" => {
+                document = args.next().map(PathBuf::from);
+            }
+            other => {
+                eprintln!("unknown option `{other}`");
+                std::process::exit(2);
+            }
+        }
+    }
+
+    let mut host = Host::new();
+    if let Some(path) = document {
+        let request = Request {
+            id: "doc.open".to_owned(),
+            params: serde_json::json!({ "path": path.display().to_string() }),
+            token: String::new(),
+            if_revision: None,
+            allow_paths: vec![
+                path.parent()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from(".")),
+            ],
+        };
+        let opened = host.call(request);
+        if !opened.ok {
+            eprintln!(
+                "cannot open {}: {}",
+                path.display(),
+                opened
+                    .error
+                    .map(|error| error.to_string())
+                    .unwrap_or_default()
+            );
+            std::process::exit(2);
+        }
+    }
+
+    let channel = match channel::Channel::open() {
+        Ok(channel) => channel,
+        Err(error) => {
+            eprintln!("cannot open the agent channel: {error}");
+            std::process::exit(2);
+        }
+    };
+    let clients = channel.clients();
+    let state = host.state();
+    if let Ok(mut state) = state.lock() {
+        state.listening = true;
+        state.socket = Some(channel.socket().display().to_string());
+        state.token_path = Some(channel.token_path().display().to_string());
+    }
+    println!(
+        "listening on {} (token {})",
+        channel.socket().display(),
+        channel.token_path().display()
+    );
+
+    // One call at a time, on this thread: a document has one history, and two calls interleaving
+    // would be two histories wearing one name. A session is not `Send`, which says the same thing.
+    let mut host = host;
+    let answer = move |request: Request| {
+        let response = host.call(request);
+        let current_clients = clients.load(std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut current) = state.lock() {
+            current.clients = current_clients;
+            current.listening = true;
+        }
+        response
+    };
+    if let Err(error) = channel.serve(answer) {
+        eprintln!("the agent channel stopped: {error}");
+        std::process::exit(1);
+    }
+}

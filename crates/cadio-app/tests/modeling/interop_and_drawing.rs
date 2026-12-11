@@ -1,0 +1,629 @@
+//! End-to-end STEP interoperability, B-Rep healing, secondary modeling, 3D re-export,
+//! and tolerance / GD&T annotated engineering drawing tests (`SVG`, `PDF`, `DXF`, and desktop UI).
+
+use std::f64::consts::PI;
+use std::path::{Path, PathBuf};
+
+use cadio_app::Shell;
+use cadio_app::handles;
+use cadio_app::session::{
+    CommandError, HandleInfo, ParamCheck, Placement, Registry, Session, UiSnapshot, body_is_closed,
+    builtin,
+};
+use cadio_exchange::dxf::{
+    DxfEntity, LAYER_DIMENSIONS, LAYER_GDT, dxf_engineering_drawing_annotated_text, read_dxf_str,
+    write_dxf_engineering_drawing_annotated,
+};
+use cadio_exchange::pdf::{PdfError, pdf_drawing_annotated_bytes, write_pdf_drawing_annotated};
+use cadio_exchange::step::{read_step_with_report, step_text};
+use cadio_exchange::svg::{
+    DatumSymbol, DimensionalTolerance, DrawingGdtOverlay, FeatureControlFrame, GdtCharacteristic,
+    TolerancedDimension, svg_engineering_drawing_annotated,
+    write_svg_engineering_drawing_annotated,
+};
+use cadio_exchange::threemf::read_3mf;
+use cadio_kernel::hlr::{
+    DrawingDimension, EngineeringDrawing, ProjectionView, SectionPlane, build_engineering_drawing,
+};
+use cadio_kernel::{Limit, extrude, mass};
+use cadio_model::{Body, Profile, Tolerance, Unit};
+use gpui_kit::TestAppContext;
+use gpui_kit::test::TestWindowExt as _;
+use serde_json::{Value, json};
+
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "cadio-interop-drawing-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn strict_registry() -> Registry {
+    Registry::new(builtin()).with_mode(ParamCheck::Strict)
+}
+
+fn call_session(
+    registry: &Registry,
+    session: &mut Session,
+    id: &str,
+    params: Value,
+) -> Result<Value, CommandError> {
+    registry
+        .call(id, params, session, &UiSnapshot::default())
+        .map(|o| o.result)
+}
+
+/// Write a independent 6-face STEP box (40 x 30 x 10) with an unshared split edge and
+/// a 0.004 mm micro-gap seam so `doc.import_step` diagnoses open boundaries and `doc.heal`
+/// repairs it back to a closed manifold solid.
+fn write_dirty_micro_gap_box_step(path: &Path) {
+    let box_ = extrude(
+        &Profile::rectangle(40.0, 30.0),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        Tolerance::default(),
+    )
+    .expect("box");
+    let text = step_text(&box_, Unit::Millimetre).expect("step text");
+    let edge_line = text
+        .lines()
+        .find(|l| l.contains("=EDGE_CURVE("))
+        .expect("edge curve")
+        .to_owned();
+    let orig_edge_id = edge_line.split('=').next().unwrap().trim().to_owned();
+    let inner = edge_line
+        .split('(')
+        .nth(1)
+        .unwrap()
+        .split(')')
+        .next()
+        .unwrap();
+    let parts: Vec<&str> = inner.split(',').collect();
+    let v1_ref = parts[1].trim();
+    let v2_ref = parts[2].trim();
+    let c_ref = parts[3].trim();
+
+    let find_line = |id: &str| -> String {
+        text.lines()
+            .find(|l| l.starts_with(&format!("{id}=")))
+            .expect("line")
+            .to_owned()
+    };
+    let vp1_line = find_line(v1_ref);
+    let vp2_line = find_line(v2_ref);
+    let cp1_ref = vp1_line
+        .split('#')
+        .nth(2)
+        .unwrap()
+        .split(')')
+        .next()
+        .unwrap();
+    let cp2_ref = vp2_line
+        .split('#')
+        .nth(2)
+        .unwrap()
+        .split(')')
+        .next()
+        .unwrap();
+    let cp1_line = find_line(&format!("#{cp1_ref}"));
+    let cp2_line = find_line(&format!("#{cp2_ref}"));
+
+    fn perturb_cp(line: &str, new_id: u64, dz: f64) -> String {
+        let coords = line.split(",(").nth(1).unwrap().split("))").next().unwrap();
+        let nums: Vec<f64> = coords
+            .split(',')
+            .map(|s| s.trim().parse().unwrap())
+            .collect();
+        format!(
+            "#{new_id}=CARTESIAN_POINT('',({},{},{}));",
+            nums[0],
+            nums[1],
+            nums[2] + dz
+        )
+    }
+
+    let max_id: u64 = text
+        .lines()
+        .filter_map(|l| l.strip_prefix('#')?.split('=').next()?.trim().parse().ok())
+        .max()
+        .unwrap_or(1000);
+    let cp1_dup = max_id + 1;
+    let cp2_dup = max_id + 2;
+    let vp1_dup = max_id + 3;
+    let vp2_dup = max_id + 4;
+    let edge_dup = max_id + 5;
+    let line_dup = max_id + 6;
+    let c_line = find_line(c_ref);
+    let extra = if c_line.contains("=LINE(") {
+        let c_vec = c_line.split('#').nth(3).unwrap().split(')').next().unwrap();
+        format!(
+            "{}\n{}\n#{vp1_dup}=VERTEX_POINT('',#{cp1_dup});\n#{vp2_dup}=VERTEX_POINT('',#{cp2_dup});\n#{line_dup}=LINE('',#{cp1_dup},#{c_vec});\n#{edge_dup}=EDGE_CURVE('',#{vp1_dup},#{vp2_dup},#{line_dup},.T.);",
+            perturb_cp(&cp1_line, cp1_dup, 0.004),
+            perturb_cp(&cp2_line, cp2_dup, 0.004),
+        )
+    } else {
+        format!(
+            "{}\n{}\n#{vp1_dup}=VERTEX_POINT('',#{cp1_dup});\n#{vp2_dup}=VERTEX_POINT('',#{cp2_dup});\n#{edge_dup}=EDGE_CURVE('',#{vp1_dup},#{vp2_dup},{c_ref},.T.);",
+            perturb_cp(&cp1_line, cp1_dup, 0.004),
+            perturb_cp(&cp2_line, cp2_dup, 0.004),
+        )
+    };
+
+    let mut replaced = false;
+    let mut out_lines = Vec::new();
+    for line in text.lines() {
+        if !replaced
+            && line.contains("=ORIENTED_EDGE(")
+            && line.contains(&format!("{orig_edge_id},"))
+        {
+            out_lines.push(line.replacen(&format!("{orig_edge_id},"), &format!("#{edge_dup},"), 1));
+            replaced = true;
+        } else {
+            out_lines.push(line.to_owned());
+        }
+        if line == edge_line {
+            out_lines.push(extra.clone());
+        }
+    }
+    assert!(replaced);
+    std::fs::write(path, out_lines.join("\n") + "\n").expect("write dirty step");
+}
+
+#[test]
+fn dirty_step_import_heal_secondary_edit_and_step_stl_3mf_reexport() {
+    let tmp = TempDirGuard::new("e2e-heal");
+    let dirty_path = tmp.path("dirty_plate.step");
+    write_dirty_micro_gap_box_step(&dirty_path);
+
+    let registry = strict_registry();
+    let mut session = Session::new();
+
+    // 1. Stage 3 diagnostic-only doc.import_step
+    let imported = call_session(
+        &registry,
+        &mut session,
+        "doc.import_step",
+        json!({ "path": dirty_path.display().to_string() }),
+    )
+    .expect("import dirty STEP");
+    assert_eq!(imported["closed"], json!(false));
+    assert!(imported["open_edges"].as_u64().unwrap() >= 2);
+    let body_id = imported["id"].as_str().unwrap().to_owned();
+
+    // 2. Explicit doc.heal repairs seam & promotes closed sheet -> closed solid
+    let healed = call_session(
+        &registry,
+        &mut session,
+        cadio_model::commands::HEAL,
+        json!({ "id": body_id, "sew_tolerance": 0.02 }),
+    )
+    .expect("heal dirty STEP");
+    assert_eq!(healed["closed_after"], json!(true));
+    assert!(healed["sewn_edges"].as_u64().unwrap() >= 1);
+    let healed_body = session
+        .features()
+        .iter()
+        .find(|f| f.id == body_id)
+        .and_then(|f| f.body.as_deref())
+        .expect("healed body");
+    assert!(body_is_closed(healed_body));
+    let healed_vol = mass::volume(healed_body);
+    assert!((healed_vol - 12000.0).abs() < 2.0);
+
+    // 3. Secondary fillet edit directly on the healed imported body
+    let vertical_edge_idx = healed_body
+        .edges
+        .iter()
+        .position(|e| {
+            let p0 = healed_body.vertex(e.vertices[0]).unwrap().point;
+            let p1 = healed_body.vertex(e.vertices[1]).unwrap().point;
+            (p0.x - p1.x).abs() < 1e-4 && (p0.y - p1.y).abs() < 1e-4
+        })
+        .expect("vertical edge index");
+    let filleted = call_session(
+        &registry,
+        &mut session,
+        cadio_model::commands::FILLET,
+        json!({ "id": body_id, "edges": [vertical_edge_idx], "radius": 2.0 }),
+    )
+    .expect("fillet healed body");
+    let filleted_vol = filleted["volume"].as_f64().unwrap();
+    assert!(filleted_vol < healed_vol);
+
+    // Undo fillet so we also exercise a through-bore boolean hole removal on the healed body.
+    call_session(&registry, &mut session, "doc.undo", json!({})).expect("undo fillet");
+    let tool = call_session(
+        &registry,
+        &mut session,
+        "doc.create_cylinder",
+        json!({ "radius": 5.0, "height": 16.0 }),
+    )
+    .expect("hole tool cylinder");
+    let tool_id = tool["id"].as_str().unwrap().to_owned();
+    session
+        .place_feature(&tool_id, Placement::at(0.0, 0.0, 0.0))
+        .expect("center bore cylinder");
+    let holed = call_session(
+        &registry,
+        &mut session,
+        cadio_model::commands::BOOLEAN,
+        json!({ "a": body_id, "b": tool_id, "operation": "difference" }),
+    )
+    .expect("cut bore through healed body");
+    let holed_id = holed["id"].as_str().unwrap().to_owned();
+    let holed_vol = holed["volume"].as_f64().unwrap();
+    let expected_holed = 12000.0 - PI * 25.0 * 10.0;
+    assert!(
+        (holed_vol - expected_holed).abs() < 2.0,
+        "holed_vol={holed_vol} vs expected={expected_holed}"
+    );
+
+    // 4. Re-export valid STEP, STL, and 3MF
+    let out_step = tmp.path("healed_bored.step");
+    let out_stl = tmp.path("healed_bored.stl");
+    let out_3mf = tmp.path("healed_bored.3mf");
+
+    call_session(
+        &registry,
+        &mut session,
+        "doc.export_step",
+        json!({ "id": holed_id, "path": out_step.display().to_string() }),
+    )
+    .expect("export step");
+    let (step_back, step_rep) = read_step_with_report(&out_step).expect("reimport step");
+    assert!(step_rep.diagnostic.closed);
+    assert_eq!(step_rep.diagnostic.open_edges, 0);
+    assert!((mass::volume(&step_back) - holed_vol).abs() < 1e-4);
+
+    call_session(
+        &registry,
+        &mut session,
+        "doc.export_stl",
+        json!({ "id": holed_id, "path": out_stl.display().to_string(), "binary": true }),
+    )
+    .expect("export stl");
+    assert!(std::fs::metadata(&out_stl).unwrap().len() > 84);
+
+    call_session(
+        &registry,
+        &mut session,
+        "doc.export_3mf",
+        json!({ "id": holed_id, "path": out_3mf.display().to_string() }),
+    )
+    .expect("export 3mf");
+    let mf_model = read_3mf(&out_3mf).expect("read exported 3mf");
+    assert!(!mf_model.objects.is_empty());
+    assert!(!mf_model.objects[0].triangles.is_empty());
+}
+
+fn validate_pdf_stream_ascii(bytes: &[u8]) -> String {
+    assert!(bytes.starts_with(b"%PDF-1.4\n"));
+    let text = String::from_utf8_lossy(bytes);
+    assert!(text.contains("xref\n"));
+    assert!(text.ends_with("%%EOF\n"));
+    let stream_marker = b"stream\n";
+    let start = bytes
+        .windows(stream_marker.len())
+        .position(|w| w == stream_marker)
+        .expect("stream")
+        + stream_marker.len();
+    let end = bytes[start..]
+        .windows(b"\nendstream".len())
+        .position(|w| w == b"\nendstream")
+        .expect("endstream")
+        + start;
+    let stream_bytes = &bytes[start..end];
+    assert!(
+        stream_bytes.iter().all(|b| b.is_ascii()),
+        "PDF content stream must remain pure 7-bit ASCII/WinAnsi"
+    );
+    String::from_utf8(stream_bytes.to_vec()).expect("ASCII stream")
+}
+
+fn build_session_drawing(session: &Session) -> EngineeringDrawing {
+    let placed: Vec<(String, std::borrow::Cow<'_, Body>)> = session
+        .computed_features()
+        .iter()
+        .filter(|feature| !feature.suppressed && !feature.hidden)
+        .filter_map(|feature| {
+            let body = feature.body.as_ref()?;
+            Some((feature.id.clone(), feature.placement.apply_body(body)))
+        })
+        .collect();
+    let refs: Vec<(&str, &Body)> = placed
+        .iter()
+        .map(|(id, body)| (id.as_str(), body.as_ref()))
+        .collect();
+    build_engineering_drawing(
+        &refs,
+        session.title_block(),
+        Some((SectionPlane::xz(0.0), ProjectionView::Front)),
+        Tolerance::default(),
+    )
+}
+
+#[test]
+fn tolerance_and_gdt_annotated_drawing_exports_svg_pdf_and_dxf() {
+    let tmp = TempDirGuard::new("drawing-gdt");
+    let registry = strict_registry();
+    let mut session = Session::new();
+
+    let plate = call_session(
+        &registry,
+        &mut session,
+        cadio_model::commands::CREATE_BODY,
+        json!({ "width": 50.0, "height": 30.0, "below": 5.0, "above": 5.0 }),
+    )
+    .expect("plate");
+    let plate_id = plate["id"].as_str().unwrap().to_owned();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.cut_hole",
+        json!({ "id": plate_id, "radius": 6.0 }),
+    )
+    .expect("bore");
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_title_block",
+        json!({
+            "title": "Precision Bearing Plate",
+            "part_number": "PBP-104",
+            "author": "Cadio",
+            "revision": "B"
+        }),
+    )
+    .expect("title block");
+
+    let drawing = build_session_drawing(&session);
+    let mut overlay = DrawingGdtOverlay::default();
+    overlay
+        .top
+        .dimension_tolerances
+        .push((0, DimensionalTolerance::Symmetric(0.05)));
+    overlay.top.toleranced_dimensions.push(TolerancedDimension {
+        dimension: DrawingDimension::Diameter {
+            center: [0.0, 0.0],
+            radius: 6.0,
+            leader_angle: 0.65,
+            value: 12.0,
+            label: "Ø12.00".to_owned(),
+        },
+        tolerance: Some(DimensionalTolerance::Bilateral {
+            upper: 0.02,
+            lower: 0.01,
+        }),
+    });
+    overlay
+        .top
+        .feature_control_frames
+        .push(FeatureControlFrame {
+            characteristic: GdtCharacteristic::Concentricity,
+            diameter_zone: true,
+            tolerance: 0.02,
+            datums: vec!["A".to_owned(), "B".to_owned()],
+            anchor: [6.0, 0.0],
+            frame_pos: [18.0, 10.0],
+        });
+    overlay
+        .front
+        .feature_control_frames
+        .push(FeatureControlFrame {
+            characteristic: GdtCharacteristic::Flatness,
+            diameter_zone: false,
+            tolerance: 0.03,
+            datums: vec![],
+            anchor: [0.0, -5.0],
+            frame_pos: [14.0, -12.0],
+        });
+    overlay
+        .right
+        .feature_control_frames
+        .push(FeatureControlFrame {
+            characteristic: GdtCharacteristic::Perpendicularity,
+            diameter_zone: false,
+            tolerance: 0.05,
+            datums: vec!["A".to_owned()],
+            anchor: [15.0, 0.0],
+            frame_pos: [22.0, 6.0],
+        });
+    overlay.top.datums.push(DatumSymbol {
+        label: "A".to_owned(),
+        anchor: [-25.0, 0.0],
+        tag_pos: [-34.0, 0.0],
+    });
+    overlay.top.datums.push(DatumSymbol {
+        label: "B".to_owned(),
+        anchor: [0.0, -15.0],
+        tag_pos: [0.0, -24.0],
+    });
+
+    // 1. SVG export
+    let svg_path = tmp.path("annotated.svg");
+    write_svg_engineering_drawing_annotated(&drawing, &overlay, Unit::Millimetre, &svg_path)
+        .expect("write annotated svg");
+    let svg = svg_engineering_drawing_annotated(&drawing, &overlay, Unit::Millimetre);
+    assert!(svg.contains("<g id=\"gdt\""));
+    assert!(svg.contains("±0.05"), "symmetric tolerance missing in SVG");
+    assert!(
+        svg.contains("+0.02/-0.01"),
+        "bilateral tolerance missing in SVG"
+    );
+    assert!(
+        svg.contains("Ø12.00 +0.02/-0.01"),
+        "toleranced diameter missing in SVG"
+    );
+    assert!(svg.contains("▱"), "flatness symbol missing in SVG");
+    assert!(svg.contains("⊥"), "perpendicularity symbol missing in SVG");
+    assert!(svg.contains("◎"), "concentricity symbol missing in SVG");
+    assert!(svg.contains("Ø0.02"), "GD&T Ø0.02 zone missing in SVG");
+    assert!(svg.contains(">A<") && svg.contains(">B<"));
+
+    // 2. Vector PDF export
+    let pdf_path = tmp.path("annotated.pdf");
+    write_pdf_drawing_annotated(&drawing, &overlay, Unit::Millimetre, &pdf_path)
+        .expect("write annotated pdf");
+    let pdf_bytes =
+        pdf_drawing_annotated_bytes(&drawing, &overlay, Unit::Millimetre).expect("pdf bytes");
+    let pdf_bytes_again =
+        pdf_drawing_annotated_bytes(&drawing, &overlay, Unit::Millimetre).expect("deterministic");
+    assert_eq!(pdf_bytes, pdf_bytes_again);
+    let stream = validate_pdf_stream_ascii(&pdf_bytes);
+    assert!(
+        stream.contains("\\2610.05"),
+        "WinAnsi ±0.05 missing in PDF:\n{stream}"
+    );
+    assert!(
+        stream.contains("+0.02/-0.01"),
+        "bilateral tolerance missing in PDF"
+    );
+    assert!(
+        stream.contains("\\33012.00 +0.02/-0.01"),
+        "WinAnsi Ø12.00 missing in PDF"
+    );
+    assert!(stream.contains("\\3300.02"), "WinAnsi Ø0.02 missing in PDF");
+    assert!(stream.contains("(A) Tj") && stream.contains("(B) Tj"));
+    assert!(
+        stream.lines().filter(|l| l.ends_with(" c")).count() >= 8,
+        "concentricity GD&T circles & bore should emit Bezier curves"
+    );
+
+    // Invalid tolerance rejected cleanly.
+    let mut bad_overlay = overlay.clone();
+    bad_overlay.top.feature_control_frames[0].tolerance = -0.01;
+    assert!(matches!(
+        pdf_drawing_annotated_bytes(&drawing, &bad_overlay, Unit::Millimetre),
+        Err(PdfError::InvalidInput(_))
+    ));
+
+    // 3. DXF export
+    let dxf_path = tmp.path("annotated.dxf");
+    write_dxf_engineering_drawing_annotated(&drawing, &overlay, Unit::Millimetre, &dxf_path)
+        .expect("write annotated dxf");
+    let dxf = dxf_engineering_drawing_annotated_text(&drawing, &overlay, Unit::Millimetre);
+    assert!(
+        dxf.is_ascii(),
+        "DXF AC1009 output must stay pure 7-bit ASCII"
+    );
+    let parsed = read_dxf_str(&dxf).expect("parse annotated dxf");
+    assert!(parsed.layers.iter().any(|l| l.name == LAYER_DIMENSIONS));
+    assert!(parsed.layers.iter().any(|l| l.name == LAYER_GDT));
+    let texts: Vec<&str> = parsed
+        .entities
+        .iter()
+        .filter_map(|e| match e {
+            DxfEntity::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| t.contains("+/-0.05")));
+    assert!(texts.iter().any(|t| t.contains("%%c12.00 +0.02/-0.01")));
+    assert!(texts.contains(&"%%c0.02"));
+    assert!(texts.contains(&"A") && texts.contains(&"B"));
+}
+
+fn open_shell_window(
+    cx: &mut TestAppContext,
+    width: f32,
+    height: f32,
+    scale: f32,
+    dark: bool,
+) -> (gpui_kit::WindowHandle<Shell>, gpui_kit::VisualTestContext) {
+    let handle = cx.open_window(
+        gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
+        |window, cx| {
+            gpui_kit::init(cx);
+            cadio_app::init(cx);
+            let mut shell = Shell::with_dark(dark, window, cx);
+            shell.set_frame_pump(false);
+            shell.report_scale(scale);
+            shell
+        },
+    );
+    let mut visual = gpui_kit::VisualTestContext::from_window(handle.into(), cx);
+    visual.update(|window, cx| window.render_frame(cx));
+    (handle, visual)
+}
+
+fn find_handle(all: &[HandleInfo], name: &str) -> HandleInfo {
+    all.iter()
+        .find(|h| h.name == name)
+        .cloned()
+        .unwrap_or_else(|| panic!("missing handle `{name}`"))
+}
+
+#[gpui_kit::test]
+fn desktop_drawing_view_renders_with_title_block_and_section_in_dark_and_light_themes(
+    cx: &mut TestAppContext,
+) {
+    for dark in [true, false] {
+        let (handle, mut visual) = open_shell_window(cx, 1280.0, 720.0, 1.0, dark);
+        let view_state = handle
+            .update(&mut visual, |shell, _, cx| {
+                let plate = shell
+                    .call(
+                        cadio_model::commands::CREATE_BODY,
+                        json!({ "width": 40.0, "height": 25.0, "below": 4.0, "above": 4.0 }),
+                        cx,
+                    )
+                    .expect("body");
+                let plate_id = plate.result["id"].as_str().unwrap().to_owned();
+                shell
+                    .call("doc.cut_hole", json!({ "id": plate_id, "radius": 4.0 }), cx)
+                    .expect("hole");
+                shell
+                    .call(
+                        "doc.set_title_block",
+                        json!({
+                            "title": "Bearing Housing",
+                            "part_number": "BH-202",
+                            "author": "Cadio",
+                            "revision": "A"
+                        }),
+                        cx,
+                    )
+                    .expect("title block");
+                shell
+                    .call(
+                        "ui.drawing_view",
+                        json!({ "open": true, "include_section": true }),
+                        cx,
+                    )
+                    .expect("open drawing view")
+                    .result
+            })
+            .expect("setup drawing view");
+        assert_eq!(view_state["open"], json!(true));
+        assert_eq!(view_state["include_section"], json!(true));
+        assert_eq!(view_state["view_count"], json!(5));
+        visual.update(|window, cx| window.render_frame(cx));
+
+        let all = visual.update(|_, cx| handles::snapshot(cx));
+        let view = find_handle(&all, "drawing:view");
+        let canvas = find_handle(&all, "drawing:canvas");
+        assert!(view.width > 400.0 && view.height > 300.0);
+        assert!(canvas.width > 400.0 && canvas.height > 300.0);
+    }
+}

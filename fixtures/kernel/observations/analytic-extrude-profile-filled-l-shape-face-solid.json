@@ -1,0 +1,33 @@
+{
+  "schema": "cadio.kernel.observation/1",
+  "capability": "extrude-profile",
+  "input": {
+    "profile": "filled l-shape",
+    "below": 0.0,
+    "above": 10.0
+  },
+  "reference_kind": "face-solid",
+  "reference": {
+    "source": {
+      "family": "analytic-closed-form",
+      "version": "1.0",
+      "operation": "Closed L-shape prism extrusion: V = area(L) * h, A = 2 * area(L) + perimeter(L) * h",
+      "recorded": "2026-12-09"
+    },
+    "structure": {
+      "shells": 1,
+      "faces": 24,
+      "edges": 48,
+      "vertices": 26
+    },
+    "numbers": {
+      "volume": 1443.00394811,
+      "area": 905.306945453
+    },
+    "tolerance": {
+      "absolute": 1e-09,
+      "relative": 1e-12,
+      "unit": "mm"
+    }
+  }
+}

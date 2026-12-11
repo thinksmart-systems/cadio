@@ -1,0 +1,43 @@
+# Proposal
+
+## Why
+
+Wave 10 introduced lightweight 2D geometric constraints (`Horizontal`, `Vertical`, `Equal`, `Concentric`, `Distance`) inside `crates/cadio-app/src/shell/sketch_constraints.rs` alongside an ephemeral in-memory map `Shell::sketch_constraints: BTreeMap<String, Vec<SketchConstraint>>`. That initial slice left four concrete architectural and workflow gaps:
+
+1. **Session-Inaccessible & Ephemeral Constraints:** Because the constraint types and solver live inside `shell/` and constraints are cached only in `Shell::sketch_constraints`, closing and reopening a document (`doc.save` → `doc.open` / `doc.load_text` / `program::replay` / `ui.rebuild_async`), cloning or comparing documents (`doc.compare`), reviewing patches (`doc.patch`), or inspecting `observe.document` discards every constraint. Clearing `Shell::sketch_constraints` on `doc.new` / `doc.open` is the only lifecycle hook.
+2. **Missing Core Engineering Constraints & Implicit Origin Assumption:** CAD profile authoring also requires `Parallel` (`∥`), `Perpendicular` (`⊥`), `Fixed` (`Fix`, pinning a vertex to explicit `(x, y)`), and `Tangent` (`T`, straight segment tangent to a circular arc). Without `Fixed`, an unpinned `H+V+H+V+Distance(w)+Distance(h)` rectangle retains 2 rigid-body translational degrees of freedom (`UnderConstrained(2)`), whereas Wave 10's `Sketch::anchored_vertices` silently pinned any point near `(0, 0)` instead of modeling an explicit `Fixed` constraint.
+3. **Split Undo & Missing Program Replay Coupling:** Persisting constraints through a recorded Document Program command beside `doc.create_profile` / `doc.set_params` must remain **one undoable step** (`doc.undo` / `doc.redo`) from `sketch.close`, and editing a constraint value in `.cadio` source, `doc.set_constraints`, or `doc.patch` must re-solve the profile and rebuild the 3D solid cleanly.
+4. **Missing Source Link & Scrub Linkage:** `text_pane` links creation records (`doc.create_profile`) to 3D bodies and supports `ui.source_scrub` on top-level numbers, but does not bidirectionally link `doc.set_constraints` lines to their owning feature or restrict scrubbing to geometric scalar literals (`Distance::value`, `Fixed::{x, y}`) while driving the live 3D preview solid.
+
+## What Changes
+
+Scope is strictly confined to `crates/cadio-app/` (`src/session/`, `src/shell/`, `tests/`), `openspec/changes/upgrade-persistent-sketch-constraints/`. Core crates (`cadio-model`, `cadio-kernel`, `cadio-exchange`, `cadio-viewer`, `cadio-design`), `crates/cadio-app/src/theme.rs`, `just ui-layering`, `just ui-tokens`, `just ui-type`, `scoped_commands`, and fixed shell chrome heights (`32 + 24 + 56 = 112 px` top token sum, `38 + 28 = 66 px` bottom) remain untouched:
+
+- **Pure-Rust 9-Constraint 2D Solver in `session::sketch_constraints`:**
+  - Promote `crates/cadio-app/src/shell/sketch_constraints.rs` to `crates/cadio-app/src/session/sketch_constraints.rs` with zero `gpui`, `winit`, `wgpu`, or `raw_window` dependencies (`just ui-layering`), preserving `crates/cadio-app/src/shell/sketch_constraints.rs` as a thin `pub use crate::session::sketch_constraints::*;` re-export during transition.
+  - Preserve all 5 Wave 10 constraints (`Horizontal` `H`, `Vertical` `V`, `Equal` `=`, `Concentric` `◉`, `Distance` `D`) and all Wave 10 solver & DOF test invariants in `crates/cadio-app/tests/shell_ux_wave10.rs` (including explicit `anchored_vertices` vs. unpinned `H+V+H+V+Distance(w)+Distance(h)` returning `UnderConstrained(2)`).
+  - Add 4 engineering constraints: `Parallel { a, b }` (`∥`), `Perpendicular { a, b }` (`⊥`), `Fixed { vertex, x, y }` (`Fix`, eliminating the 2 rigid-body translational DOF so a pinned rectangle reaches `FullyConstrained` / `0 DOF`), and `Tangent { line, arc }` (`T`, straight segment tangent to a circular arc).
+- **First-Class Document Program Persistence (`doc.set_constraints`):**
+  - Extend `session::Feature` with `sketch_constraints: Vec<SketchConstraint>` (`#[serde(default, skip_serializing_if = "Vec::is_empty")]`), `Session::sketch_constraints(id)`, `Session::set_constraints(id, constraints)`, and `Session::coalesce_last_undo_step`.
+  - Register closed-schema `.recorded()`, `.on_selection("id")`, `.off_tile()` command `doc.set_constraints { id, constraints }` (zero file-path fields, preserving `the_scoped_commands_are_the_reviewed_ones`) storing tagged JSON constraint objects (`{"kind":"distance","a":0,"b":1,"value":40.0}`, `{"kind":"fixed","vertex":0,"x":0.0,"y":0.0}`, `{"kind":"concentric","a":...,"b":...}`, etc.) in canonical `.cadio` text without modifying `cadio-model`.
+  - Re-solve constrained profile points/arcs and rebuild the 3D `Body` (preserving fillets and refreshing dependent occurrences) when `doc.set_constraints` runs or replays; refuse `OverConstrained`, incompatible indices/types, non-profile features, or invalid kernel geometry without mutating the document; clear stored constraints cleanly when `constraints: []` is passed; integrate with `doc.save`, `doc.open`, `doc.load_text`, `program::replay`, `ui.rebuild_async`, `doc.compare`, `doc.patch`, and `observe.document` (`FeatureInfo::constraints`, `skip_serializing_if = "Vec::is_empty"`).
+- **Shell Persistence, 1-Step Undo, `sketch:bar` Controls, & Source Scrub Linkage:**
+  - Remove ephemeral `Shell::sketch_constraints`; `sketch.edit` loads persisted constraints directly from `Session::sketch_constraints(id)`.
+  - `sketch.close` validates non-over-constrained state before mutating, commits `doc.create_profile` / `doc.set_params` together with `doc.set_constraints` (when non-empty or clearing prior constraints), and collapses them via `Session::coalesce_last_undo_step` into **one undo step** (`doc.undo` reverts both geometry and persisted constraints; `doc.redo` restores both).
+  - Extend `sketch.constrain` and `sketch:bar` to support all 9 kinds (`H`, `V`, `=`, `◉`, `D`, `∥`, `⊥`, `Fix`, `T`) with crisp `∥`, `⊥`, `Fix`, `T` glyphs while preserving `1280×720` zero-HUD-overlap and `112 px` / `66 px` fixed chrome invariants.
+  - Extend `text_pane` (`shell/panes.rs`) to link `doc.set_constraints` lines bidirectionally with their owning feature and restrict scrubbable `source:literal:{line}:{nth}` pills on `doc.set_constraints` lines to `Distance` (`value`) and `Fixed` (`x`, `y`) scalar numeric literals so live non-mutating `ui.source_scrub` drives the 3D preview solid live.
+
+### Long-Term Boundary vs. Wave 13 Deliverable
+
+Cadio's long-term architecture targets full 2D variational/parametric sketch solving inside `cadio-kernel` and first-class sketch constraint AST nodes inside `cadio-model`. Wave 13 delivers a clean, zero-`cadio-model` bridge strictly inside `crates/cadio-app/`: a pure-Rust 9-constraint solver promoted into `session::sketch_constraints`, Document Program persistence via recorded `doc.set_constraints` integrated with replay/compare/patch/observe/async-rebuild, single-step undo grouping on `sketch.close`, updated `sketch:bar` and canvas glyph controls, bidirectional `text_pane` feature linking and live `ui.source_scrub` on constraint numeric literals, and live `1280×720` & `3840×2160` visual QA verification.
+
+## Capabilities
+
+### Modified Capabilities
+
+- `cad-desktop-shell`: Promote the 2D sketch constraint solver to `session::sketch_constraints` with 9 constraints (`Horizontal`, `Vertical`, `Equal`, `Concentric`, `Distance`, `Parallel`, `Perpendicular`, `Fixed`, `Tangent`) preserving Wave 10 DOF invariants; persist constraints in the Document Program via recorded closed-schema `.off_tile()` `doc.set_constraints { id, constraints }` (`Feature::sketch_constraints`, `FeatureInfo::constraints`, `doc.compare`, `doc.patch`, `program::replay`, `ui.rebuild_async`); replace ephemeral `Shell::sketch_constraints` with `Session::sketch_constraints` and 1-step `sketch.close` undo coalescing (`Session::coalesce_last_undo_step`); extend `sketch.constrain` and `sketch:bar` with `∥`, `⊥`, `Fix`, `T` controls and glyphs while keeping `1280×720` zero-HUD-overlap and `112 px` / `66 px` fixed chrome; and link `doc.set_constraints` lines bidirectionally in `text_pane` with live non-mutating `ui.source_scrub` on `Distance` / `Fixed` literals.
+
+## Impact
+
+- Confined to `crates/cadio-app/` (`src/session/`, `src/shell/`, `tests/`), `openspec/changes/upgrade-persistent-sketch-constraints/`.
+- Preserves `cadio-model`, `cadio-kernel`, `cadio-exchange`, `cadio-viewer`, `cadio-design`, `crates/cadio-app/src/theme.rs`, `just ui-layering`, `just ui-tokens`, `just ui-type`, `the_scoped_commands_are_the_reviewed_ones`, fixed chrome heights (`112 px` top token sum, `66 px` bottom), and all existing Wave 1–12 tests including `tests/shell_ux_wave10.rs`.

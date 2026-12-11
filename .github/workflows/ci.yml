@@ -1,0 +1,191 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_OFFLINE: "true"
+  CADIO_JOBS: "4"
+
+jobs:
+  fast-gate:
+    name: Fast Gate (just test-fast + fmt)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: extractions/setup-just@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install OpenSpec CLI (if not preinstalled)
+        run: command -v openspec >/dev/null || npm install -g @fission-ai/openspec
+      - name: Install headless Linux GPUI / Vulkan dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
+            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev xvfb
+      - name: Prefetch Cargo dependencies
+        env:
+          CARGO_NET_OFFLINE: "false"
+        run: cargo fetch --locked
+      - name: Format check
+        run: just fmt-check
+      - name: Run fast gate (tokens, type, layering, layout, specs, --lib)
+        run: just test-fast
+
+  gpu-display:
+    name: GPU Display (gpu_display)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: extractions/setup-just@v2
+      - name: Install headless Linux Vulkan (lavapipe) & Xvfb dependencies
+        # GPUI / wgpu tests run headlessly on Linux via Xvfb + Mesa lavapipe software Vulkan.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
+            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev xvfb
+      - name: Prefetch Cargo dependencies
+        env:
+          CARGO_NET_OFFLINE: "false"
+        run: cargo fetch --locked
+      - name: Run GPU display integration suite
+        run: |
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          fi
+          mkdir -p "$HOME/.cache/cadiotmp"
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --test gpu_display --offline --locked -- --test-threads=1
+
+  ui-ux:
+    name: UI & UX (ui_ux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: extractions/setup-just@v2
+      - name: Install headless Linux Vulkan (lavapipe) & Xvfb dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
+            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev xvfb
+      - name: Prefetch Cargo dependencies
+        env:
+          CARGO_NET_OFFLINE: "false"
+        run: cargo fetch --locked
+      - name: Run UI & UX integration suite
+        run: |
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          fi
+          mkdir -p "$HOME/.cache/cadiotmp"
+          # Split into two process invocations so Mesa lavapipe releases offscreen
+          # software-Vulkan memory pools between batches on 7 GB CI runners.
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --test ui_ux --offline --locked -- --test-threads=1 --skip wave
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --test ui_ux --offline --locked -- --test-threads=1 wave
+
+  agent-and-demo:
+    name: Agent, MCP & Worked Demo (just test-agent + just agent-demo)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: extractions/setup-just@v2
+      - name: Install headless Linux Vulkan (lavapipe) & Xvfb dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
+            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev xvfb python3
+      - name: Prefetch Cargo dependencies
+        env:
+          CARGO_NET_OFFLINE: "false"
+        run: cargo fetch --locked
+      - name: Run agent, MCP, driver, and citation suites
+        run: |
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          fi
+          xvfb-run -a just test-agent
+      - name: Run worked agent workflow demo
+        run: |
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          fi
+          xvfb-run -a just agent-demo
+
+  dsl-suite:
+    name: Rust DSL & Golden Corpus (just test-dsl)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: extractions/setup-just@v2
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
+            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev xvfb
+      - name: Prefetch Cargo dependencies
+        env:
+          CARGO_NET_OFFLINE: "false"
+        run: cargo fetch --locked
+      - name: Run cadio-design and cadio-app DSL suites
+        run: just test-dsl
+
+  workspace-check:
+    name: Full Workspace Check (just check)
+    needs: [fast-gate]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: extractions/setup-just@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install OpenSpec CLI (if not preinstalled)
+        run: command -v openspec >/dev/null || npm install -g @fission-ai/openspec
+      - name: Install headless Linux Vulkan (lavapipe) & Xvfb dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
+            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev xvfb
+      - name: Prefetch Cargo dependencies
+        env:
+          CARGO_NET_OFFLINE: "false"
+        run: cargo fetch --locked
+      - name: Run full workspace check (layout, fmt, clippy, core+modeling+benchmarks tests, doc, spec)
+        run: |
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          fi
+          mkdir -p "$HOME/.cache/cadiotmp"
+          just deterministic-collections test-layout fmt-check clippy doc-check spec-check
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked -- --test-threads=1
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --lib --test modeling --test benchmarks --offline --locked -- --test-threads=1

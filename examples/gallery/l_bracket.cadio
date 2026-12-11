@@ -1,0 +1,18 @@
+# cadio-document 2
+! id document
+! name L-Bracket
+! units mm
+! param flange_width = 32
+! param leg = 50
+! param thickness = 6
+! bind h1.above = flange_width / 2
+! bind h1.below = flange_width / 2
+! bind h2.constraints[2].value = leg
+! bind h2.constraints[4].value = thickness
+! bind h2.constraints[9].value = thickness
++ h1 doc.create_profile {"above":16.0,"below":16.0,"name":"L-Bracket Frame","plane":"xy","points":[[0.0,0.0],[49.0,0.5],[49.5,6.2],[6.2,5.8],[5.8,49.5],[0.2,49.8]]} -> {"created":["f1"],"target":["f1"]}
++ h2 doc.set_constraints {"constraints":[{"kind":"fixed","vertex":0,"x":0.0,"y":0.0},{"kind":"horizontal","segment":0},{"a":0,"b":1,"kind":"distance","value":50.0},{"a":0,"b":1,"kind":"perpendicular"},{"a":1,"b":2,"kind":"distance","value":6.0},{"a":0,"b":2,"kind":"parallel"},{"a":2,"b":3,"kind":"perpendicular"},{"a":3,"b":4,"kind":"distance","value":44.0},{"kind":"horizontal","segment":4},{"a":4,"b":5,"kind":"distance","value":6.0},{"kind":"vertical","segment":5}],"id":"f1"} -> {"target":["f1"]}
++ h3 doc.fillet {"id":"f1","radius":2.0} -> {"target":["f1"]}
++ h4 doc.create_body {"above":3.0,"below":3.0,"height":32.0,"name":"Mounting Pad","width":24.0} -> {"created":["f2"],"target":["f2"]}
++ h5 doc.cut_hole {"id":"f2","radius":4.5} -> {"target":["f2"]}
++ h6 doc.place {"id":"f2","roll":0.0,"spin":0.0,"tilt":0.0,"x":30.0,"y":0.0,"z":3.0} -> {"target":["f2"]}
