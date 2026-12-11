@@ -74,12 +74,12 @@ jobs:
         run: cargo test --locked --doc -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design
 
   core-tests:
-    name: Core and design tests (${{ matrix.shard }}/4)
+    name: Core and design tests (${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-ci
@@ -88,7 +88,7 @@ jobs:
       - name: Run core and design tests
         run: |
           cargo nextest run --locked --cargo-profile ci -p cadio-model -p cadio-kernel \
-            -p cadio-exchange -p cadio-viewer -p cadio-design --partition slice:${{ matrix.shard }}/4 --no-fail-fast
+            -p cadio-exchange -p cadio-viewer -p cadio-design --partition slice:${{ matrix.shard }}/2 --no-fail-fast
 
   gpu-display:
     name: GPU Display (gpu_display)
@@ -169,12 +169,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: unit
-            selector: --lib
-          - suite: modeling
-            selector: --test modeling
           - suite: benchmarks
             selector: --test benchmarks
+          - suite: unit and modeling
+            selector: --lib --test modeling
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-ci
