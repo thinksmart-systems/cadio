@@ -716,32 +716,12 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
             axis,
             radius,
         } => {
-            let points = corner_points(body, face);
-            let (Some(low), Some(high)) =
-                (projected(&points, *axis).0, projected(&points, *axis).1)
-            else {
-                return 0.0;
-            };
-            let height = if (high - low).abs() > 1e-12 {
-                (high - low).abs()
-            } else {
-                match cylinder_extent(body, face, *axis) {
-                    Some((one, other)) => (other - one).abs(),
-                    None => 0.0,
-                }
-            };
-            let sweep = circular_sweep(body, face);
-            let shift = cylinder_axis_shift(body, face, *origin);
-            (radius * height * (radius * sweep + shift)) / 3.0
+            let (area, normal) = cylinder_rim_integrals(body, face, *origin, *axis, *radius);
+            (radius * area + Vector3::from(*origin).dot(normal)) / 3.0
         }
-        // On a cone the surface normal turns with the section, but the product
-        // `x·n` is constant: x = A + t·u + r·e_r with r = s·t, so x·n = A·n, and the
-        // apex lies on the axis, where A·e_r = 0. Hence the term is the apex's own
-        // distance along the axis times the patch's area.
         SurfaceDef::Cone { apex, axis, slope } => {
-            let area = face_area(body, face, surface);
-            let sin = slope / (1.0 + slope * slope).sqrt();
-            -(sin) * apex_axial(*apex, *axis) * area / 3.0
+            let (_, normal) = cone_integrals(body, face, *axis, *slope);
+            Vector3::from(*apex).dot(normal) / 3.0
         }
         SurfaceDef::Extrusion { .. } => {
             // Zero, and only because a swept face that survives `refuse_unanswerable_face` is **perpendicular** to its
@@ -763,66 +743,6 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
         SurfaceDef::Revolution { .. } => parameter_integrals(surface, face).1 * (1.0 / 3.0),
         SurfaceDef::Offset { .. } => offset_integrals(body, face, surface).1,
     }
-}
-
-/// How far a point stands along the axis from the origin, for an axis through it.
-fn apex_axial(apex: Point3, axis: Vector3) -> f64 {
-    Vector3::from(apex).dot(axis)
-}
-
-/// The two axial positions of a face's rim circles, read from their centres.
-fn cylinder_extent(body: &Body, face: &Face, axis: Vector3) -> Option<(f64, f64)> {
-    let mut low: Option<f64> = None;
-    let mut high: Option<f64> = None;
-    for loop_ in &face.loops {
-        for coedge in &loop_.coedges {
-            let Some(edge) = body.edge(coedge.edge) else {
-                continue;
-            };
-            let Some(curve) = body.curve(edge.curve) else {
-                continue;
-            };
-            let (CurveDef::Circle { centre, .. } | CurveDef::Ellipse { centre, .. }) = curve else {
-                continue;
-            };
-            let t = Vector3::from(*centre).dot(axis);
-            low = Some(low.map_or(t, |current: f64| current.min(t)));
-            high = Some(high.map_or(t, |current: f64| current.max(t)));
-        }
-    }
-    Some((low?, high?))
-}
-
-/// The axial span and the two radii of a cone patch, read from its two rim circles.
-fn cone_extent(
-    body: &Body,
-    face: &Face,
-    apex: Point3,
-    axis: Vector3,
-) -> Option<(f64, f64, f64, f64)> {
-    let mut low: Option<(f64, f64)> = None;
-    let mut high: Option<(f64, f64)> = None;
-    for loop_ in &face.loops {
-        for coedge in &loop_.coedges {
-            let Some(edge) = body.edge(coedge.edge) else {
-                continue;
-            };
-            let Some(CurveDef::Circle { centre, radius, .. }) = body.curve(edge.curve) else {
-                continue;
-            };
-            let t = Vector3::new(centre.x - apex.x, centre.y - apex.y, centre.z - apex.z).dot(axis);
-            let entry = (t, *radius);
-            low = Some(match low {
-                Some(current) if current.0 <= t => current,
-                _ => entry,
-            });
-            high = Some(match high {
-                Some(current) if current.0 >= t => current,
-                _ => entry,
-            });
-        }
-    }
-    Some((low?.0, high?.0, low?.1, high?.1))
 }
 
 fn face_area(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
@@ -929,34 +849,12 @@ fn face_area(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
         {
             cylinder_patch_area(body, face, *origin, *axis, *radius).unwrap_or(0.0)
         }
-        SurfaceDef::Cylinder { axis, radius, .. } => {
-            // The lateral face covers the sweep its arcs span, not a whole turn: a
-            // slot's end is a half cylinder and its area is half of one.
-            let points = corner_points(body, face);
-            let (Some(low), Some(high)) =
-                (projected(&points, *axis).0, projected(&points, *axis).1)
-            else {
-                return 0.0;
-            };
-            let extent = if (high - low).abs() > 1e-12 {
-                (high - low).abs()
-            } else {
-                cylinder_extent(body, face, *axis)
-                    .map(|(one, other)| (other - one).abs())
-                    .unwrap_or(0.0)
-            };
-            radius * extent * circular_sweep(body, face)
-        }
-        // A cone patch unrolled is a sector of an annulus with radii `r0` and `r1` and
-        // slant length `(t1 - t0)·sqrt(1 + s²)`, so its area is half the swept angle
-        // times the sum of the two radii times that slant.
-        SurfaceDef::Cone { apex, axis, slope } => {
-            let Some((t0, t1, r0, r1)) = cone_extent(body, face, *apex, *axis) else {
-                return 0.0;
-            };
-            let slant = (t1 - t0).abs() * (1.0 + slope * slope).sqrt();
-            circular_sweep(body, face) * (r0 + r1) * slant * 0.5
-        }
+        SurfaceDef::Cylinder {
+            origin,
+            axis,
+            radius,
+        } => cylinder_rim_integrals(body, face, *origin, *axis, *radius).0,
+        SurfaceDef::Cone { axis, slope, .. } => cone_integrals(body, face, *axis, *slope).0,
         // A torus's area: exact closed-form over rectangular patches, or Green's-theorem
         // 16-point Gauss-Legendre boundary integration over trimmed/hole `(u, v)` loops.
         SurfaceDef::Torus {
@@ -1591,70 +1489,87 @@ fn curve_vector_area(body: &Body, edge: &cadio_model::Edge, curve: &CurveDef) ->
     }
 }
 
-/// `½ Σ ∫ (c . n) dθ` over the arcs of a cylindrical face: the part of `x . n` that
-/// the axis origin contributes, halved because each arc appears at both ends.
-fn cylinder_axis_shift(body: &Body, face: &Face, origin: Point3) -> f64 {
-    // One rim is enough, and it must be read *once round its own interval* rather than from the
-    // loop's traversal: a band's two rims are walked in opposite directions, so summing them the
-    // way the loop visits them cancels to nothing and the sign of what is left follows whichever
-    // rim came first — which inverted two of the four blends of a rounded box and cost it 336 mm³.
-    for loop_ in &face.loops {
-        for coedge in &loop_.coedges {
-            let Some(edge) = body.edge(coedge.edge) else {
-                continue;
-            };
-            let Some(CurveDef::Circle {
-                centre,
-                normal,
-                start,
-                span,
-                ..
-            }) = body.curve(edge.curve)
+/// The vector area of a face is ½ ∮ p × dp (Stokes' theorem).
+fn vector_area(body: &Body, face: &Face) -> Vector3 {
+    face.loops
+        .iter()
+        .map(|ring| loop_vector_area(body, ring))
+        .fold(Vector3::ZERO, |a, b| a + b)
+}
+
+/// On a cone the forward unit normal has constant axial component, and every tangent
+/// plane contains the apex. Both the area and the divergence flux therefore follow
+/// from the same vector area, including for a single sector ending at the apex.
+fn cone_integrals(body: &Body, face: &Face, axis: Vector3, slope: f64) -> (f64, Vector3) {
+    if slope == 0.0 {
+        return (0.0, Vector3::ZERO);
+    }
+    let normal = vector_area(body, face);
+    let signed_area = normal.dot(axis) * (-slope.hypot(1.0) / slope);
+    (signed_area.abs(), normal * signed_area.signum())
+}
+
+/// In cylindrical coordinates (θ,z), forward area is r dθ dz. On the oriented
+/// boundary this is −r ∮ z dθ. A straight generator contributes zero. A circle
+/// or oblique section ellipse projects to a circle about the axis, so θ advances
+/// uniformly through its signed arc. Its height is a constant plus a sinusoid,
+/// whose sinusoidal part averages to its midpoint value times sinc(half the span).
+fn cylinder_rim_integrals(
+    body: &Body,
+    face: &Face,
+    origin: Point3,
+    axis: Vector3,
+    radius: f64,
+) -> (f64, Vector3) {
+    let mut signed_area = 0.0;
+    let mut normal_sum = Vector3::ZERO;
+    let mut winding = 0;
+    for ring in &face.loops {
+        let mut arc_sum = 0.0;
+        let mut height_integral = 0.0;
+        for coedge in &ring.coedges {
+            let Some(curve) = body
+                .edge(coedge.edge)
+                .and_then(|edge| body.curve(edge.curve))
             else {
                 continue;
             };
-            let _ = centre;
-            let (u, v) = CurveDef::basis(*normal);
-            let (a0, a1) = if *span >= 0.0 {
-                (*start, start + span)
-            } else {
-                (start + span, *start)
-            };
-            let c = Vector3::from(origin);
-            let integral = u * (a1.sin() - a0.sin()) + v * (a0.cos() - a1.cos());
-            // Outward is away from the axis at the interval's middle.
-            let middle = (a0 + a1) * 0.5;
-            let outward = u * middle.cos() + v * middle.sin();
-            let integral = if integral.dot(outward) >= 0.0 {
-                integral
-            } else {
-                integral * -1.0
-            };
-            return c.dot(integral);
-        }
-    }
-    0.0
-}
-
-/// The angular sweep a cylindrical face covers, in radians.
-///
-/// Each arc appears once at each end of the face, so the sum is halved.
-fn circular_sweep(body: &Body, face: &Face) -> f64 {
-    let mut total = 0.0;
-    for loop_ in &face.loops {
-        for coedge in &loop_.coedges {
-            let Some(edge) = body.edge(coedge.edge) else {
+            let (CurveDef::Circle {
+                centre,
+                normal,
+                span,
+                ..
+            }
+            | CurveDef::Ellipse {
+                centre,
+                normal,
+                span,
+                ..
+            }) = curve
+            else {
                 continue;
             };
-            // A slanted rim is an ellipse, and it still spans a full turn of the wall.
-            if let Some(CurveDef::Circle { span, .. } | CurveDef::Ellipse { span, .. }) =
-                body.curve(edge.curve)
-            {
-                total += span.abs();
-            }
+            let mean_height_times_span = (*centre - origin).dot(axis) * span
+                + (curve.point_at(0.5) - *centre).dot(axis) * (2.0 * (span * 0.5).sin());
+            let orientation = if coedge.sense == Sense::Forward {
+                1.0
+            } else {
+                -1.0
+            };
+            let turn = orientation * normal.dot(axis).signum();
+            arc_sum += turn * span;
+            height_integral += turn * mean_height_times_span;
         }
+        // A band's two separate rims bound the cylinder in opposite directions.
+        // The orientation of either rim considered on its own is arbitrary.
+        let turns = (arc_sum / std::f64::consts::TAU).round() as i32;
+        let direction = if winding * turns > 0 { -1 } else { 1 };
+        winding += direction * turns;
+        let sign = f64::from(direction);
+        signed_area -= sign * radius * height_integral;
+        normal_sum = normal_sum + loop_vector_area(body, ring) * sign;
     }
-    total * 0.5
+    (signed_area.abs(), normal_sum * signed_area.signum())
 }
 
 /// One loop's corner points, in traversal order.
@@ -1701,18 +1616,6 @@ fn loop_corners(body: &Body, loop_: &cadio_model::Loop) -> Vec<Point3> {
 
 fn any_boundary_point(body: &Body, face: &Face) -> Option<Point3> {
     corner_points(body, face).into_iter().next()
-}
-
-/// The lowest and highest projection of the boundary onto the axis.
-fn projected(points: &[Point3], axis: Vector3) -> (Option<f64>, Option<f64>) {
-    let mut low: Option<f64> = None;
-    let mut high: Option<f64> = None;
-    for point in points {
-        let value = axis.dot(Vector3::from(*point));
-        low = Some(low.map_or(value, |current: f64| current.min(value)));
-        high = Some(high.map_or(value, |current: f64| current.max(value)));
-    }
-    (low, high)
 }
 
 /// Eight-point Gauss-Legendre nodes and weights on `[-1, 1]`.

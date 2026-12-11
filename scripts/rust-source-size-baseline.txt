@@ -33,7 +33,7 @@ crates/cadio-kernel/src/face_split.rs 1915
 crates/cadio-kernel/src/heal.rs 3556
 crates/cadio-kernel/src/hlr.rs 5870
 crates/cadio-kernel/src/loft.rs 1740
-crates/cadio-kernel/src/mass.rs 2731
+crates/cadio-kernel/src/mass.rs 2634
 crates/cadio-kernel/src/nurbs_ops.rs 2483
 crates/cadio-kernel/src/shell.rs 4438
 crates/cadio-kernel/src/solid_boolean.rs 1593

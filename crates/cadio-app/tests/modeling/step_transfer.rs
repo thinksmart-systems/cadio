@@ -612,3 +612,63 @@ fn cut_refuses_an_outside_tool_and_preserves_the_document_on_a_failed_rebuild() 
         before
     );
 }
+
+#[test]
+fn imported_mitered_cylinder_and_cone_sector_keep_mass_under_rigid_placement() {
+    use cadio_app::session::driver::Driver;
+    use std::f64::consts::PI;
+
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/exchange/mitered-sector.step");
+    let tmp =
+        TempDir(std::env::temp_dir().join(format!("cadio-mitered-sector-{}", std::process::id())));
+    fs::create_dir_all(&tmp.0).unwrap();
+    let moved = tmp.0.join("moved.step");
+    let (body, unit) = cadio_exchange::read_step(&fixture).unwrap();
+    let placed = body
+        .rotated_about(cadio_model::Axis::Z, 28.)
+        .rotated_about(cadio_model::Axis::X, 37.)
+        .translated([17., -23., 41.]);
+    cadio_exchange::write_step(&moved, &placed, unit).unwrap();
+    // Quarter cone + quarter cylinder of height 2 + integral of x over the quarter disk.
+    let volume = 3. * PI + 4.5 * PI + 9.;
+    // Flat sides, quarter cone slant 5, cylindrical strip of height (2 + 3 cos θ), oblique lid.
+    let area = 28.5 + 15. * PI / 4. + (3. * PI + 9.) + 9. * PI * 2_f64.sqrt() / 4.;
+    assert!((cadio_kernel::mass::volume(&placed) - volume).abs() < 1e-6);
+    assert!((cadio_kernel::mass::area(&placed) - area).abs() < 1e-6);
+    // Integrate (x,y,z) between z = 3 + 4r/3 and z = 9 + r cos θ over the quarter disk.
+    // These first moments divided by V give the centroid. The second triple is Rx(37) Rz(28)
+    // applied to that point followed by the translation, computed independently of Body.
+    let center = [27. + 81. * PI / 16., 27. + 81. / 8., 81. + 1809. * PI / 32.]
+        .map(|moment| moment / volume);
+    for (path, expected_center) in [
+        (&fixture, center),
+        (&moved, [17.6281298003, -26.4814579324, 48.3206560189]),
+    ] {
+        let result = Driver::new()
+            .call("doc.import_step", json!({"path":path}))
+            .unwrap()
+            .result;
+        assert!(
+            (result["volume"].as_f64().unwrap() - volume).abs() < 1e-6,
+            "{path:?}: {result}"
+        );
+        assert!(
+            (result["area"].as_f64().unwrap() - area).abs() < 1e-6,
+            "{path:?}: {result}"
+        );
+        if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
+            assert!(
+                Command::new(reader)
+                    .arg(path)
+                    .arg("5")
+                    .arg(volume.to_string())
+                    .args(expected_center.map(|v| v.to_string()))
+                    .status()
+                    .unwrap()
+                    .success(),
+                "independent transfer: {path:?}"
+            );
+        }
+    }
+}
