@@ -4,26 +4,36 @@ impl Workbench {
         if matches!(id, "ui.task" | "ui.palette_run")
             && let Some(target) = params.and_then(|p| p["command"].as_str())
         {
-            return self.command_available(target);
+            let overrides = if id == "ui.task" {
+                params.and_then(|p| p["params"].as_object())
+            } else {
+                None
+            };
+            return self.command_available_with_params(target, overrides);
         }
         self.command_available(id)
     }
     pub(in crate::shell_nsh) fn command_available(&self, id: &str) -> bool {
-        self.registry
-            .get(id)
-            .is_some_and(|c| c.available(self.session()))
-            && match id {
-                "edit.undo" => {
-                    self.session().has_design_undo() || self.command_available("doc.undo")
-                }
-                "ui.patch_accept" => self
-                    .review()
-                    .pending
-                    .as_ref()
-                    .is_some_and(|p| !p.has_drift(self.session())),
-                "ui.patch_reject" => self.review().pending.is_some(),
-                _ => true,
-            }
+        self.command_available_with_params(id, None)
+    }
+    fn command_available_with_params(
+        &self,
+        id: &str,
+        overrides: Option<&serde_json::Map<String, Value>>,
+    ) -> bool {
+        self.registry.get(id).is_some_and(|c| {
+            c.unavailable_reason_with_params(self.session(), overrides)
+                .is_none()
+        }) && match id {
+            "edit.undo" => self.session().has_design_undo() || self.command_available("doc.undo"),
+            "ui.patch_accept" => self
+                .review()
+                .pending
+                .as_ref()
+                .is_some_and(|p| !p.has_drift(self.session())),
+            "ui.patch_reject" => self.review().pending.is_some(),
+            _ => true,
+        }
     }
 
     pub(super) fn dismiss_review(&mut self) -> bool {

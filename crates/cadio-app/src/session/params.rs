@@ -760,7 +760,8 @@ fn default_task_value(
         "tolerance" => return Some(serde_json::json!(0.05)),
         "quantity" => return Some(serde_json::json!(1)),
         "index" => return Some(serde_json::json!(feature_count)),
-        "angle" => return Some(serde_json::json!(360.0)),
+        "angle" if !schema_is_nullable(property) => return Some(serde_json::json!(360.0)),
+        "overflow_mode" if command_id == cadio_model::commands::FILLET => return None,
         "inner" => return Some(serde_json::json!(1.0)),
         "outer" => return Some(serde_json::json!(3.0)),
         "height" if !schema_has_type(property, "integer") => return Some(serde_json::json!(30.0)),
@@ -1041,7 +1042,13 @@ pub fn set_task_param(
         return;
     };
     let is_required = schema_required(&schema).contains(&key);
-
+    if command_id == cadio_model::commands::FILLET
+        && key == "overflow_mode"
+        && raw.as_str() == Some("none")
+    {
+        map.remove(key);
+        return;
+    }
     if schema_has_type(property, "integer") {
         let non_negative = property
             .get("minimum")
@@ -1325,8 +1332,9 @@ mod tests {
         };
         assert_eq!(
             row.choices,
-            Some(["trim_at_keep_edge", "roll_over_keep_edge"].as_slice())
+            Some(["none", "trim_at_keep_edge", "roll_over_keep_edge"].as_slice())
         );
+        assert_eq!(row.word.as_deref(), Some("none"));
 
         // 3. doc.fit
         let fit_cmd = reg.get(cadio_model::commands::FIT).unwrap();

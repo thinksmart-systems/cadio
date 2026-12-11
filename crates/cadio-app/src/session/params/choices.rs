@@ -22,7 +22,9 @@ pub(super) fn closed_choices(command_id: &str, key: &str) -> Option<&'static [&'
         ("doc.extrude_to_limit", "limit") => {
             Some(&["offset", "next", "through_all", "last", "until_geometry"])
         }
-        ("doc.fillet", "overflow_mode") => Some(&["trim_at_keep_edge", "roll_over_keep_edge"]),
+        ("doc.fillet", "overflow_mode") => {
+            Some(&["none", "trim_at_keep_edge", "roll_over_keep_edge"])
+        }
         ("view.named", "name") => Some(NAMED_VIEWS),
         ("view.style", "style") => Some(DISPLAY_STYLES),
         (_, "filter") => Some(PICK_FILTERS),

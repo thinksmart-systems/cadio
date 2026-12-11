@@ -76,6 +76,109 @@ fn refusal_locates_the_actual_body_and_retries_the_same_command() {
 }
 
 #[test]
+fn a_prefilled_task_needs_a_body_but_does_not_need_a_viewport_pick() {
+    let mut w = Workbench::new();
+    let chamfer = json!({"command":"doc.chamfer","params":{"id":"f1","edges":[0],"distance":1.}});
+    assert!(
+        w.call("ui.task", chamfer.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("add a body first")
+    );
+    w.call("doc.create_body", json!({})).unwrap();
+    w.call("select.clear", json!({})).unwrap();
+    for id in [json!(null), json!(""), json!(["f1"])] {
+        assert!(
+            w.call(
+                "ui.task",
+                json!({"command":"doc.chamfer","params":{"id":id}})
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("select one body")
+        );
+    }
+    let undo = w.session().undo_depth();
+    w.call("ui.task", chamfer).unwrap();
+    assert!(w.task_preview_scene().is_some());
+    w.call("ui.task_commit", json!({})).unwrap();
+    assert_eq!(w.session().undo_depth(), undo + 1);
+
+    w.call("select.clear", json!({})).unwrap();
+    assert!(
+        w.call(
+            "ui.task",
+            json!({"command":"doc.delete_features","params":{"ids":[]}})
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("select at least one body")
+    );
+    w.call(
+        "ui.task",
+        json!({"command":"doc.delete_features","params":{"ids":["f1"]}}),
+    )
+    .unwrap();
+    w.call("ui.task_commit", json!({})).unwrap();
+    assert!(w.session().features().is_empty());
+}
+
+#[test]
+fn a_prefilled_task_target_does_not_inherit_edges_from_another_body() {
+    use cadio_viewer::{EntityId, Pick, PickKind};
+
+    let mut w = Workbench::new();
+    w.call("doc.create_body", json!({})).unwrap();
+    w.call("doc.create_body", json!({})).unwrap();
+    let body = w.session().features()[0].body.as_ref().unwrap();
+    let vertical = cadio_kernel::fillet::vertical_edges(body)[0];
+    let index = body
+        .edges
+        .iter()
+        .position(|edge| edge.id == vertical)
+        .unwrap();
+    w.session_mut().view_mut().selection_mut().apply_box(
+        vec![Pick {
+            entity: EntityId::new("f1"),
+            kind: PickKind::Edge,
+            index,
+            depth: 0.,
+        }],
+        false,
+    );
+    assert!(w.session().selected_vertical_edges("f1").is_some());
+    w.call(
+        "ui.task",
+        json!({"command":"doc.fillet","params":{"id":"f2","radius":1.}}),
+    )
+    .unwrap();
+    w.call("ui.task_commit", json!({})).unwrap();
+    let params = &w.session().program().last().unwrap().params;
+    assert_eq!(params["id"], "f2");
+    assert!(params["edges"].is_null());
+}
+
+#[test]
+fn a_refusal_can_open_the_prefilled_task_without_selecting_the_body() {
+    use super::native_gestures::Mounted;
+
+    let mut app = Mounted::new(Workbench::new());
+    app.call("doc.create_body", json!({})).unwrap();
+    app.call("select.clear", json!({})).unwrap();
+    app.call(
+        "doc.chamfer",
+        json!({"id":"f1","edges":[0],"distance":1000.}),
+    )
+    .unwrap_err();
+
+    assert!(app.handle("outcome:refusal:open_task").enabled);
+    app.press("outcome:refusal:open_task").unwrap();
+    app.call("ui.task_param", json!({"key":"distance","value":1.}))
+        .unwrap();
+    app.press("task:commit").unwrap();
+}
+
+#[test]
 fn inspector_edits_the_feature_and_history_returns_to_its_tip() {
     use nsh_core::prelude::*;
     use nsh_ui_nsh::{AgentCoreHarness, AgentStep};

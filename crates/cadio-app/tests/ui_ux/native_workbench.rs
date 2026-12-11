@@ -794,6 +794,11 @@ fn picking_faces_after_opening_push_pull_or_draft_retargets_the_preview_and_appl
             .call("select.face", json!({"entity":"f1","index":2}))
             .unwrap();
         assert!(bench.task_preview_scene().is_some(), "{command}");
+        bench.call("select.next", json!({})).unwrap();
+        assert_eq!(bench.session().selected_feature_id(), Some("f2"));
+        let retargeted = bench.call(command, json!({})).unwrap().result;
+        assert_eq!(retargeted["id"], "f2");
+        assert_eq!(retargeted["faces"], json!([0]));
         bench
             .call("select.face", json!({"entity":"f2","index":3}))
             .unwrap();

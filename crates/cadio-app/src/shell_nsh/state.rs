@@ -925,7 +925,16 @@ impl Workbench {
                 if target.id.starts_with("ui.") || target.id == "system.press" {
                     return Err(refusal("this action cannot be nested in a task"));
                 }
-                if let Some(why) = target.unavailable_reason(self.session()) {
+                let overrides = params
+                    .as_ref()
+                    .map(|params| {
+                        params.0.as_object().ok_or_else(|| {
+                            CommandError::InvalidParams("params must be an object".into())
+                        })
+                    })
+                    .transpose()?;
+                if let Some(why) = target.unavailable_reason_with_params(self.session(), overrides)
+                {
                     return Err(refusal(why));
                 }
                 let selected = self.session().selected_feature_ids();
@@ -943,15 +952,17 @@ impl Workbench {
                     &selected,
                     selected_edges,
                 );
-                if let Some(overrides) = params {
-                    let obj = overrides.0.as_object().ok_or_else(|| {
-                        CommandError::InvalidParams("params must be an object".into())
-                    })?;
-                    if target.id == cadio_model::commands::FILLET_VARIABLE
+                if let Some(obj) = overrides {
+                    let edge_fields: &[&str] = match target.id {
+                        cadio_model::commands::FILLET => &["edges", "edge_ids", "seed_edge"],
+                        cadio_model::commands::FILLET_VARIABLE => {
+                            &task::VARIABLE_FILLET_EDGE_FIELDS
+                        }
+                        _ => &[],
+                    };
+                    if !edge_fields.is_empty()
                         && (obj.contains_key("id") && obj.get("id") != values.get("id")
-                            || task::VARIABLE_FILLET_EDGE_FIELDS
-                                .iter()
-                                .any(|key| obj.contains_key(*key)))
+                            || edge_fields.iter().any(|key| obj.contains_key(*key)))
                     {
                         values.as_object_mut().unwrap().remove("edges");
                     }
@@ -1209,9 +1220,8 @@ impl Workbench {
                         .iter()
                         .any(|p| p.kind == cadio_viewer::PickKind::Face)
                 }
-                "select.entity" | "select.clear" | "select.all" | "doc.open" | "doc.new" => {
-                    self.tabs[self.active].gizmo.face = false
-                }
+                "select.entity" | "select.next" | "select.clear" | "select.all" | "doc.open"
+                | "doc.new" => self.tabs[self.active].gizmo.face = false,
                 _ => {}
             }
         }
@@ -1245,6 +1255,7 @@ impl Workbench {
             && matches!(
                 id,
                 "select.entity"
+                    | "select.next"
                     | "select.face"
                     | "select.edge"
                     | "select.vertex"
