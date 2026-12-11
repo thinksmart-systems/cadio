@@ -253,6 +253,7 @@ fn two_processes_missing_one_key_at_once_build_it_once() {
             .feature(
                 "outline",
                 Command::CreateProfile(CreateProfileParams {
+                    projections: Vec::new(),
                     points: ring,
                     arcs: Vec::new(),
                     dimensions: Vec::new(),

@@ -1,0 +1,20 @@
+## ADDED Requirements
+
+### Requirement: Profile vertices driven by projected B-Rep endpoints
+
+A profile SHALL record the preceding source feature, persistent edge identity, and any outline vertices driven by its projected endpoints. Editing the source's dimensions or placement SHALL rebuild dependent profiles atomically.
+
+#### Scenario: Rebuild and reopen a linked outline
+
+- **WHEN** a profile uses the endpoints of an upstream edge and a parameter edit changes that edge's length
+- **THEN** the evaluated outline and extruded body follow the new endpoints
+- **AND** saving and reopening preserves the result and the association
+
+### Requirement: Signed partial revolutions in the document program
+
+The public revolve command and Rust DSL SHALL pass signed sweep angles to the kernel's capped revolution operation. Parameter edits and document replay SHALL use the recorded angle.
+
+#### Scenario: Export an edited partial revolution after reopen
+
+- **WHEN** a user creates a 90 degree revolution and edits it to a negative half-turn before saving
+- **THEN** both the original and reopened edited bodies export as closed STEP solids with the corresponding analytic volumes

@@ -1532,7 +1532,6 @@ mod tests {
         let err = selected_planar_face_target(&session).unwrap_err();
         assert!(err.contains("XY, XZ, or YZ"), "{err}");
     }
-
     #[test]
     fn create_profile_with_at_offset_builds_flush_without_lateral_shift() {
         let mut session = Session::new();
@@ -1545,6 +1544,7 @@ mod tests {
                     points: vec![[-4.0, -2.0], [4.0, -2.0], [4.0, 2.0], [-4.0, 2.0]],
                     arcs: Vec::new(),
                     dimensions: Vec::new(),
+                    projections: Vec::new(),
                     holes: Vec::new(),
                     width: 0.0,
                     height: 0.0,

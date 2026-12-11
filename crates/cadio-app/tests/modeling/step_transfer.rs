@@ -116,3 +116,64 @@ fn single_part_export() {
         assert!((cadio_kernel::mass::volume(&body) - volume).abs() < 1e-5);
     }
 }
+
+#[test]
+fn partial_revolves_remain_solids_after_edit_save_and_reopen() {
+    let root = std::env::temp_dir().join(format!("cadio-partial-revolve-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let tmp = TempDir(root);
+    let plan = tmp.0.join("plan.json");
+    let saved = tmp.0.join("turn.cadio");
+    let quarter = tmp.0.join("quarter.step");
+    let half = tmp.0.join("half.step");
+    let run = |steps: Value| {
+        fs::write(
+            &plan,
+            json!({"allow_paths":[tmp.0], "steps":steps}).to_string(),
+        )
+        .unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_cadio"))
+            .args(["run", plan.to_str().unwrap()])
+            .env("CADIO_DATA_HOME", &tmp.0)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+    };
+    run(json!([
+        {"id":"doc.revolve","params":{"inner":1,"outer":3,"height":4,"axis":"z","angle":90}},
+        {"id":"doc.export_step","params":{"id":"f1","path":quarter}},
+        {"id":"doc.set_params","params":{"id":"f1","params":{"angle":-180}}},
+        {"id":"doc.save","params":{"path":saved}}
+    ]));
+    run(json!([
+        {"id":"doc.open","params":{"path":saved}},
+        {"id":"doc.export_step","params":{"id":"f1","path":half}}
+    ]));
+    for (file, volume) in [
+        (quarter, 8.0 * std::f64::consts::PI),
+        (half, 16.0 * std::f64::consts::PI),
+    ] {
+        assert_product_solid(&file);
+        let (body, _) = cadio_exchange::read_step(&file).unwrap();
+        cadio_kernel::validate::validate(&body).unwrap();
+        assert_eq!(body.face_count(), 6);
+        assert!((cadio_kernel::mass::volume(&body) - volume).abs() < 1e-8);
+        if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
+            let checked = Command::new(reader)
+                .arg(&file)
+                .arg("6")
+                .arg(volume.to_string())
+                .status()
+                .expect("run independent STEP reader");
+            assert!(
+                checked.success(),
+                "partial revolve transfer failed for {}",
+                file.display()
+            );
+        }
+    }
+}

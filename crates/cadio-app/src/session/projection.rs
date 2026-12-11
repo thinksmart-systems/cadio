@@ -1,0 +1,520 @@
+//! Model-space projection and reevaluation of the profile vertices driven by it.
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use cadio_model::sketch::ProfileProjection;
+use cadio_model::{Body, CurveDef, Edge, EntityId, Plane, Point3, ProjectedEdgeLink, Segment};
+use serde_json::json;
+
+use super::{DrawnProfile, Feature, Placement, Recipe, Session, brep_scope::EntityCategory};
+
+impl Session {
+    pub fn create_profile(
+        &mut self,
+        spec: DrawnProfile,
+        name: Option<String>,
+    ) -> Result<&Feature, String> {
+        let DrawnProfile {
+            points,
+            arcs,
+            dimensions,
+            projections,
+            holes,
+            width,
+            height,
+            plane,
+            below,
+            above,
+            at,
+        } = spec;
+        let mut params = serde_json::json!({
+            "points": points
+                .iter()
+                .map(|point| serde_json::json!([point[0], point[1]]))
+                .collect::<Vec<_>>(),
+            "below": below,
+            "above": above,
+            "at": at,
+        });
+        if !projections.is_empty() {
+            params["projections"] = serde_json::json!(projections);
+            if width > 0.0 || height > 0.0 {
+                return Err("projected outlines take their size from their points".to_owned());
+            }
+        }
+        if !dimensions.is_empty() {
+            params["dimensions"] = serde_json::json!(
+                dimensions
+                    .iter()
+                    .map(|(segment, kind, value)| serde_json::json!({
+                        "segment": segment,
+                        "kind": kind,
+                        "value": value,
+                    }))
+                    .collect::<Vec<_>>()
+            );
+        }
+        if !arcs.is_empty() {
+            params["arcs"] = serde_json::json!(
+                arcs.iter()
+                    .map(|(after, through)| serde_json::json!({
+                        "after": after,
+                        "through": [through[0], through[1]],
+                    }))
+                    .collect::<Vec<_>>()
+            );
+        }
+        if !holes.is_empty() {
+            params["holes"] = serde_json::json!(
+                holes
+                    .iter()
+                    .map(|hole| hole
+                        .iter()
+                        .map(|point| serde_json::json!([point[0], point[1]]))
+                        .collect::<Vec<_>>())
+                    .collect::<Vec<_>>()
+            );
+        }
+        if let Some(plane) = plane {
+            params["plane"] = serde_json::Value::from(plane);
+        }
+        if projections.is_empty() {
+            // A drawn outline has a size, and the panel edits it: width and height start at the
+            // bounds the points span, and a row that is changed scales the outline to it. The
+            // rows therefore come from the points, which is what makes them honest.
+            let corners: Vec<cadio_model::Point2> = points
+                .iter()
+                .map(|point| cadio_model::Point2::new(point[0], point[1]))
+                .collect();
+            let arc_points: Vec<(usize, cadio_model::Point2)> = arcs
+                .iter()
+                .map(|(after, through)| (*after, cadio_model::Point2::new(through[0], through[1])))
+                .collect();
+            let outline =
+                cadio_model::Profile::from_segments(Self::segments_of(&corners, &arc_points)?);
+            outline
+                .check()
+                .map_err(|problem| problem.words().to_owned())?;
+            let (natural_width, natural_height) = Self::span_of(&corners);
+            params["width"] =
+                serde_json::Value::from(if width > 0.0 { width } else { natural_width });
+            params["height"] =
+                serde_json::Value::from(if height > 0.0 { height } else { natural_height });
+        }
+        self.create_from(
+            Recipe::new(cadio_model::commands::CREATE_PROFILE, params),
+            name,
+        )
+    }
+
+    fn projection_source(&self, entity: &str) -> Result<&Feature, String> {
+        self.computed_features()
+            .iter()
+            .find(|feature| feature.id == entity)
+            .filter(|feature| feature.body.is_some())
+            .ok_or_else(|| format!("no active body `{entity}` for sketch projection"))
+    }
+
+    pub(crate) fn project_picked_edge(
+        &self,
+        entity: &str,
+        index: usize,
+        plane: Plane,
+    ) -> Result<ProjectedEdgeLink, String> {
+        let source = self.projection_source(entity)?;
+        let body = source.body.as_ref().expect("projection source has a body");
+        let index = super::display::model_edge(body, source.placement, index)
+            .ok_or_else(|| format!("the picked line on `{entity}` has no B-Rep edge"))?;
+        self.project_edge(entity, index, plane)
+    }
+
+    pub(crate) fn saved_projection_links(
+        &self,
+        recipe: &Recipe,
+        plane: Plane,
+    ) -> Result<Vec<ProjectedEdgeLink>, String> {
+        profile_projections(recipe)?
+            .into_iter()
+            .map(|reference| {
+                let (source, index) = self.resolve_projection_edge(&reference)?;
+                self.project_model_edge(source, index, plane)
+            })
+            .collect()
+    }
+
+    pub(crate) fn project_edge(
+        &self,
+        entity: &str,
+        index: usize,
+        plane: Plane,
+    ) -> Result<ProjectedEdgeLink, String> {
+        let source = self.projection_source(entity)?;
+        if source.suppressed || source.hidden {
+            return Err(format!(
+                "`{entity}` is hidden or suppressed and cannot be projected"
+            ));
+        }
+        self.project_model_edge(source, index, plane)
+    }
+
+    fn project_model_edge(
+        &self,
+        source: &Feature,
+        index: usize,
+        plane: Plane,
+    ) -> Result<ProjectedEdgeLink, String> {
+        let entity = &source.id;
+        let body = source.body.as_ref().expect("projection source has a body");
+        let edge = body
+            .edges
+            .get(index)
+            .ok_or_else(|| format!("edge index {index} is out of bounds for `{entity}`"))?;
+        let [from, to] = edge_points(body, edge)?;
+        let points = match body.curve(edge.curve) {
+            Some(CurveDef::Line { .. }) => vec![from, to],
+            Some(curve) => {
+                let mut points: Vec<_> = (0..=32)
+                    .map(|i| curve.point_at(f64::from(i) / 32.0))
+                    .collect();
+                if points[0].distance(from) > points[32].distance(from) {
+                    points.reverse();
+                }
+                points[0] = from;
+                points[32] = to;
+                points
+            }
+            None => return Err(format!("edge {} has no curve", edge.id.value())),
+        };
+        let points: Vec<_> = points
+            .into_iter()
+            .map(|point| plane.to_2d(source.placement.apply(point)))
+            .collect();
+        let segments = points
+            .windows(2)
+            .filter(|pair| pair[0].distance(pair[1]) > 1e-8)
+            .map(|pair| Segment::Line {
+                from: pair[0],
+                to: pair[1],
+            })
+            .collect();
+        ProjectedEdgeLink::new(
+            Some(format!("{entity}/edge/{}", edge.id.value())),
+            entity,
+            edge.id.value(),
+            points,
+            segments,
+        )
+    }
+
+    fn resolve_projection_edge(
+        &self,
+        projection: &ProfileProjection,
+    ) -> Result<(&Feature, usize), String> {
+        let source = self.projection_source(&projection.entity)?;
+        let body = source.body.as_ref().expect("projection source has a body");
+        let (ids, _) = self.brep_scope.resolve_typed_entity(
+            &source.id,
+            EntityId::new(projection.edge),
+            EntityCategory::Edge,
+            body,
+        );
+        let [id] = ids.as_slice() else {
+            return Err(format!(
+                "projected edge {} on `{}` has no unique successor",
+                projection.edge, source.id
+            ));
+        };
+        let index = body
+            .edges
+            .iter()
+            .position(|edge| edge.id == *id)
+            .ok_or_else(|| {
+                format!(
+                    "projected edge {} on `{}` is missing",
+                    projection.edge, source.id
+                )
+            })?;
+        Ok((source, index))
+    }
+
+    pub(super) fn resolve_profile_projections(
+        &self,
+        recipe: &mut Recipe,
+        before: usize,
+    ) -> Result<(), String> {
+        let projections = profile_projections(recipe)?;
+        if projections.is_empty() {
+            return Ok(());
+        }
+        if ["width", "height"].iter().any(|key| {
+            recipe
+                .params
+                .get(*key)
+                .and_then(serde_json::Value::as_f64)
+                .is_some_and(|size| size > 0.0)
+        }) {
+            return Err("projected outlines take their size from their points".to_owned());
+        }
+        let plane_name = recipe
+            .params
+            .get("plane")
+            .and_then(serde_json::Value::as_str);
+        let plane = cadio_model::commands::plane(plane_name)?;
+        let mut points = Self::pairs_of(recipe.params.get("points"));
+        let mut claimed = BTreeSet::new();
+        for projection in projections {
+            if !self
+                .computed_features()
+                .iter()
+                .take(before)
+                .any(|feature| feature.id == projection.entity)
+            {
+                return Err(format!(
+                    "projection source `{}` must precede its sketch",
+                    projection.entity
+                ));
+            }
+            let (source, index) = self.resolve_projection_edge(&projection)?;
+            let body = source.body.as_ref().expect("projection source has a body");
+            let edge = &body.edges[index];
+            let endpoints =
+                edge_points(body, edge)?.map(|point| plane.to_2d(source.placement.apply(point)));
+            for (vertex, point) in projection.vertices.into_iter().zip(endpoints) {
+                let Some(vertex) = vertex else { continue };
+                if !claimed.insert(vertex) {
+                    return Err(format!("profile vertex {vertex} already has a projection"));
+                }
+                *points.get_mut(vertex).ok_or_else(|| {
+                    format!("projected profile vertex {vertex} is out of bounds")
+                })? = [point.x, point.y];
+            }
+        }
+        recipe.params["points"] = json!(points);
+        Ok(())
+    }
+
+    pub(super) fn solve_profile_constraints(
+        id: &str,
+        recipe: Recipe,
+        constraints: &[super::sketch_constraints::SketchConstraint],
+    ) -> Result<Recipe, String> {
+        use super::sketch_constraints;
+        if constraints.is_empty() {
+            return Ok(recipe);
+        }
+        let (points, arcs) = Self::recipe_profile_geometry(&recipe);
+        for constraint in constraints {
+            sketch_constraints::validate_persisted_constraint(constraint.kind, &points, &arcs)?;
+        }
+
+        let mut active_constraints = constraints.to_vec();
+        let projections = profile_projections(&recipe)?;
+        for index in projections
+            .iter()
+            .flat_map(|projection| projection.vertices.into_iter().flatten())
+        {
+            let position = points
+                .get(index)
+                .ok_or_else(|| format!("projected profile vertex {index} is out of bounds"))?;
+            active_constraints.push(sketch_constraints::SketchConstraint::new(
+                sketch_constraints::ConstraintKind::Fixed {
+                    vertex: index,
+                    x: position.x,
+                    y: position.y,
+                },
+            ));
+        }
+        let mut solved_points = points;
+        let mut solved_arcs = arcs;
+        let report = sketch_constraints::solve_constraints(
+            &mut solved_points,
+            &mut solved_arcs,
+            &active_constraints,
+            &[],
+            None,
+        );
+        if matches!(
+            report.status,
+            sketch_constraints::ConstraintStatus::OverConstrained
+        ) {
+            return Err(format!(
+                "sketch constraints on `{id}` are over-constrained (residual {:.3})",
+                report.residual
+            ));
+        }
+
+        let mut next_params = recipe.params.clone();
+        let Some(params_obj) = next_params.as_object_mut() else {
+            return Err(format!("`{id}` profile parameters are not an object"));
+        };
+        params_obj.insert(
+            "points".to_owned(),
+            serde_json::json!(
+                solved_points
+                    .iter()
+                    .map(|pt| [pt.x, pt.y])
+                    .collect::<Vec<_>>()
+            ),
+        );
+        if !solved_arcs.is_empty() || params_obj.contains_key("arcs") {
+            params_obj.insert(
+                "arcs".to_owned(),
+                serde_json::json!(
+                    solved_arcs
+                        .iter()
+                        .map(|(after, through)| {
+                            serde_json::json!({
+                                "after": after,
+                                "through": [through.x, through.y],
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                ),
+            );
+        }
+        let (natural_width, natural_height) = Self::span_of(&solved_points);
+        if params_obj.contains_key("width") && projections.is_empty() {
+            params_obj.insert("width".to_owned(), serde_json::Value::from(natural_width));
+        }
+        if params_obj.contains_key("height") && projections.is_empty() {
+            params_obj.insert("height".to_owned(), serde_json::Value::from(natural_height));
+        }
+
+        Ok(Recipe::new(recipe.command, next_params))
+    }
+
+    pub(super) fn check_projection_deletion(&self, ids: &[String]) -> Result<(), String> {
+        for feature in &self.document.features {
+            if !ids.contains(&feature.id)
+                && let Some(recipe) = &feature.recipe
+            {
+                if let Some(link) = profile_projections(recipe)?
+                    .into_iter()
+                    .find(|link| ids.contains(&link.entity))
+                {
+                    return Err(format!(
+                        "sketch `{}` projects an edge of `{}`",
+                        feature.id, link.entity
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn projected_dependents(
+        &self,
+        source: usize,
+        body: Arc<Body>,
+        placement: Placement,
+    ) -> Result<Vec<(usize, Recipe, Arc<Body>)>, String> {
+        if !self.computed_features()[(source + 1).min(self.computed_features().len())..]
+            .iter()
+            .any(|feature| {
+                feature
+                    .recipe
+                    .as_ref()
+                    .is_some_and(|recipe| recipe.params.get("projections").is_some())
+            })
+        {
+            return Ok(Vec::new());
+        }
+        let mut staged = self.clone_document();
+        staged.replace_projected_body(source, body);
+        staged.document.features[source].placement = placement;
+        let mut changed = BTreeSet::from([staged.document.features[source].id.clone()]);
+        let mut updates = Vec::new();
+        for index in source + 1..staged.computed_features().len() {
+            let feature = &staged.document.features[index];
+            let Some(mut recipe) = feature.recipe.clone() else {
+                continue;
+            };
+            if !profile_projections(&recipe)?
+                .iter()
+                .any(|projection| changed.contains(&projection.entity))
+            {
+                continue;
+            }
+            staged.resolve_profile_projections(&mut recipe, index)?;
+            let recipe =
+                Self::solve_profile_constraints(&feature.id, recipe, &feature.sketch_constraints)?;
+            let body = Arc::new(Self::with_four_edge(
+                Self::with_top_fillet(
+                    staged.build_recipe(&recipe),
+                    feature.fillet.clone(),
+                    feature.top_fillet,
+                ),
+                &recipe,
+                feature.four_edge,
+            )?);
+            changed.insert(feature.id.clone());
+            staged.replace_projected_body(index, body.clone());
+            updates.push((index, recipe, body));
+        }
+        Ok(updates)
+    }
+
+    pub(super) fn apply_projected_dependents(
+        &mut self,
+        updates: impl IntoIterator<Item = (usize, Recipe, Arc<Body>)>,
+    ) {
+        for (index, recipe, body) in updates {
+            self.replace_projected_body(index, body);
+            self.document.features[index].recipe = Some(recipe);
+        }
+    }
+
+    fn replace_projected_body(&mut self, index: usize, body: Arc<Body>) {
+        let feature = &mut self.document.features[index];
+        if let Some(before) = feature.body.replace(body.clone()) {
+            self.brep_scope
+                .record_rebuild_transition(&feature.id, &before, &body);
+        } else {
+            self.brep_scope.seed_body(&feature.id, &body);
+        }
+    }
+}
+
+fn profile_projections(recipe: &Recipe) -> Result<Vec<ProfileProjection>, String> {
+    recipe
+        .params
+        .get("projections")
+        .map_or(Ok(Vec::new()), |value| {
+            serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        })
+}
+
+fn edge_points(body: &Body, edge: &Edge) -> Result<[Point3; 2], String> {
+    let [Some(start), Some(end)] = edge.vertices.map(|id| body.vertex(id)) else {
+        return Err(format!("edge {} has a missing endpoint", edge.id.value()));
+    };
+    Ok([start.point, end.point])
+}
+
+pub(crate) fn profile_anchors(
+    points: &[cadio_model::Point2],
+    links: &[ProjectedEdgeLink],
+) -> Vec<ProfileProjection> {
+    let mut claimed = BTreeSet::new();
+    links
+        .iter()
+        .map(|link| {
+            let mut vertex = |end: Option<&cadio_model::Point2>| {
+                end.and_then(|end| points.iter().position(|point| point.distance(*end) < 1e-6))
+                    .filter(|vertex| claimed.insert(*vertex))
+            };
+            let first = link.points.first();
+            let last = link.points.last();
+            let vertices = if first == last {
+                [vertex(first), None]
+            } else {
+                [vertex(first), vertex(last)]
+            };
+            ProfileProjection {
+                entity: link.entity.clone(),
+                edge: link.edge,
+                vertices,
+            }
+        })
+        .collect()
+}

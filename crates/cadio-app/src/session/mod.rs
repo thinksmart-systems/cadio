@@ -24,6 +24,7 @@ pub mod partition;
 pub mod plan;
 
 pub mod program;
+pub(crate) mod projection;
 pub mod rebuild;
 pub mod sketch_constraints;
 
@@ -247,6 +248,7 @@ const RECIPE_PARAMS: &[(&str, &[&str])] = &[
             "points",
             "arcs",
             "dimensions",
+            "projections",
             "holes",
             "width",
             "height",
@@ -436,6 +438,7 @@ pub struct DrawnProfile {
     pub arcs: Vec<(usize, [f64; 2])>,
     /// The dimensions it is pulled to: which segment, `length` or `radius`, and the number.
     pub dimensions: Vec<(usize, String, f64)>,
+    pub projections: Vec<cadio_model::sketch::ProfileProjection>,
     pub holes: Vec<Vec<[f64; 2]>>,
     /// Zero means the width the points span.
     pub width: f64,
@@ -524,7 +527,7 @@ pub struct SketchReport {
 /// The numbers a body of revolution is defined by.
 #[derive(Clone, Debug)]
 pub struct Revolve {
-    /// How far round to turn, in degrees. Only a full turn is inside the closure.
+    /// Signed sweep angle in degrees.
     pub angle: f64,
     /// The radius of the bore.
     pub inner: f64,
@@ -2417,94 +2420,6 @@ impl Session {
     ///
     /// The points are in the document's unit and in order; the loop closes itself, and a
     /// loop that is not a region is refused with the profile's own words.
-    pub fn create_profile(
-        &mut self,
-        spec: DrawnProfile,
-        name: Option<String>,
-    ) -> Result<&Feature, String> {
-        let DrawnProfile {
-            points,
-            arcs,
-            dimensions,
-            holes,
-            width,
-            height,
-            plane,
-            below,
-            above,
-            at,
-        } = spec;
-        let mut params = serde_json::json!({
-            "points": points
-                .iter()
-                .map(|point| serde_json::json!([point[0], point[1]]))
-                .collect::<Vec<_>>(),
-            "below": below,
-            "above": above,
-            "at": at,
-        });
-        if !dimensions.is_empty() {
-            params["dimensions"] = serde_json::json!(
-                dimensions
-                    .iter()
-                    .map(|(segment, kind, value)| serde_json::json!({
-                        "segment": segment,
-                        "kind": kind,
-                        "value": value,
-                    }))
-                    .collect::<Vec<_>>()
-            );
-        }
-        if !arcs.is_empty() {
-            params["arcs"] = serde_json::json!(
-                arcs.iter()
-                    .map(|(after, through)| serde_json::json!({
-                        "after": after,
-                        "through": [through[0], through[1]],
-                    }))
-                    .collect::<Vec<_>>()
-            );
-        }
-        if !holes.is_empty() {
-            params["holes"] = serde_json::json!(
-                holes
-                    .iter()
-                    .map(|hole| hole
-                        .iter()
-                        .map(|point| serde_json::json!([point[0], point[1]]))
-                        .collect::<Vec<_>>())
-                    .collect::<Vec<_>>()
-            );
-        }
-        if let Some(plane) = plane {
-            params["plane"] = serde_json::Value::from(plane);
-        }
-        // A drawn outline has a size, and the panel edits it: width and height start at the
-        // bounds the points span, and a row that is changed scales the outline to it. The
-        // rows therefore come from the points, which is what makes them honest.
-        let corners: Vec<cadio_model::Point2> = points
-            .iter()
-            .map(|point| cadio_model::Point2::new(point[0], point[1]))
-            .collect();
-        let arc_points: Vec<(usize, cadio_model::Point2)> = arcs
-            .iter()
-            .map(|(after, through)| (*after, cadio_model::Point2::new(through[0], through[1])))
-            .collect();
-        let outline =
-            cadio_model::Profile::from_segments(Self::segments_of(&corners, &arc_points)?);
-        outline
-            .check()
-            .map_err(|problem| problem.words().to_owned())?;
-        let (natural_width, natural_height) = Self::span_of(&corners);
-        params["width"] = serde_json::Value::from(if width > 0.0 { width } else { natural_width });
-        params["height"] =
-            serde_json::Value::from(if height > 0.0 { height } else { natural_height });
-        self.create_from(
-            Recipe::new(cadio_model::commands::CREATE_PROFILE, params),
-            name,
-        )
-    }
-
     /// The outline a `doc.create_profile` recipe means: its points, its holes, and the size
     /// its rows say, which may differ from what the points span.
     ///
@@ -3491,7 +3406,7 @@ impl Session {
         })
     }
 
-    /// Build a body of revolution: one profile turned a full turn about a world axis.
+    /// Build a body of revolution: one profile swept about a world axis.
     ///
     /// The profile is the one a part like this is drawn with — a ring between two radii,
     /// optionally tapering to a smaller radius at the top — on a plane through the axis,
@@ -3509,13 +3424,6 @@ impl Session {
             height,
             axis,
         } = spec;
-        if (angle - 360.0).abs() > 1e-9 {
-            return Err(
-                "only a full turn is revolved; a partial turn needs caps at both ends of the \
-                 sweep, which is a different construction"
-                    .to_owned(),
-            );
-        }
         let mut params = serde_json::json!({
             "inner": inner,
             "outer": outer,
@@ -3542,6 +3450,8 @@ impl Session {
     /// The part every creation shares: build, place beside what is there, and commit as
     /// one undo step.
     fn create_from(&mut self, recipe: Recipe, name: Option<String>) -> Result<&Feature, String> {
+        let mut recipe = recipe;
+        self.resolve_profile_projections(&mut recipe, self.computed_features().len())?;
         let body = self.build_recipe(&recipe)?;
         self.checkpoint();
         let id = self.push_feature(recipe, body, name);
@@ -4813,12 +4723,17 @@ impl Session {
             .iter()
             .position(|feature| feature.id == resolved_id)
             .ok_or_else(|| format!("no feature `{id}`"))?;
-        self.checkpoint();
         let normalised = placement.normalised();
+        let dependents = match &self.document.features[index].body {
+            Some(body) => self.projected_dependents(index, body.clone(), normalised)?,
+            None => Vec::new(),
+        };
+        self.checkpoint();
         self.document
             .base_placements
             .insert(resolved_id, normalised.to_occurrence_placement());
         links::apply_local_placement(&mut self.document.features[index], normalised);
+        self.apply_projected_dependents(dependents);
         self.refresh_occurrences();
         self.invalidate_scene_cache();
         Ok(self.document.features[index].clone())
@@ -6927,18 +6842,6 @@ impl Session {
                 cadio_model::Tolerance::default(),
             ),
             "doc.revolve" => {
-                // The angle lives on the recipe, so every path that rebuilds — creation,
-                // a parameter edit, a reopen — refuses a partial turn in the same words.
-                // Checking it only at creation let `doc.set_params {angle: 90}` keep a
-                // 360-degree body under a recipe that said 90.
-                let angle = value("angle", 360.0);
-                if (angle - 360.0).abs() > 1e-9 {
-                    return Err(
-                        "only a full turn is revolved; a partial turn needs caps at both ends \
-                         of the sweep, which is a different construction"
-                            .to_owned(),
-                    );
-                }
                 let axis = cadio_model::Axis::parse(&word("axis", "z")).ok_or_else(|| {
                     format!(
                         "`{}` is not an axis to revolve about; write x, y or z",
@@ -6946,7 +6849,7 @@ impl Session {
                     )
                 })?;
                 let outer = value("outer", 3.0);
-                cadio_kernel::revolve(
+                cadio_kernel::revolve::revolve_angle(
                     &cadio_kernel::revolve::ring_profile(
                         value("inner", 1.0),
                         outer,
@@ -6955,6 +6858,7 @@ impl Session {
                     ),
                     cadio_kernel::revolve::plane_for(axis),
                     axis,
+                    value("angle", 360.0).to_radians(),
                     cadio_model::Tolerance::default(),
                 )
             }
@@ -7074,7 +6978,16 @@ impl Session {
             return Err("parameters must be an object".to_owned());
         }
 
-        let next_recipe = Recipe::new(recipe.command.clone(), merged);
+        let mut next_recipe = Recipe::new(recipe.command.clone(), merged);
+        self.resolve_profile_projections(&mut next_recipe, index)?;
+        if next_recipe.params.get("projections").is_some() {
+            next_recipe = Self::solve_profile_constraints(
+                id,
+                next_recipe,
+                &self.document.features[index].sketch_constraints,
+            )?;
+        }
+
         // A parameter edit keeps the fillet: it is part of the feature, not a one-off.
         let fillet = self.document.features[index].fillet.clone();
         let top = self.document.features[index].top_fillet;
@@ -7085,20 +6998,19 @@ impl Session {
             four,
         )?;
 
-        let old_body = self.document.features[index].body.clone();
+        let body = std::sync::Arc::new(body);
+        let dependents = self.projected_dependents(
+            index,
+            body.clone(),
+            self.document.features[index].placement,
+        )?;
         self.checkpoint();
-        if let Some(old_body) = old_body.as_deref() {
-            self.brep_scope
-                .record_rebuild_transition(id, old_body, &body);
-        } else {
-            self.brep_scope.seed_body(id, &body);
-        }
+        self.apply_projected_dependents([(index, next_recipe, body)]);
         let feature = &mut self.document.features[index];
-        feature.recipe = Some(next_recipe);
-        feature.body = Some(std::sync::Arc::new(body));
         if let Some(size) = params.get("above").and_then(serde_json::Value::as_f64) {
             feature.size = size as f32;
         }
+        self.apply_projected_dependents(dependents);
         self.refresh_occurrences();
         self.revision += 1;
         self.dirty = true;
@@ -7149,68 +7061,7 @@ impl Session {
             return Ok(self.document.features[index].clone());
         }
 
-        let (points, arcs) = Self::recipe_profile_geometry(&recipe);
-        for constraint in &constraints {
-            sketch_constraints::validate_persisted_constraint(constraint.kind, &points, &arcs)?;
-        }
-
-        let mut solved_points = points;
-        let mut solved_arcs = arcs;
-        let report = sketch_constraints::solve_constraints(
-            &mut solved_points,
-            &mut solved_arcs,
-            &constraints,
-            &[],
-            None,
-        );
-        if matches!(
-            report.status,
-            sketch_constraints::ConstraintStatus::OverConstrained
-        ) {
-            return Err(format!(
-                "sketch constraints on `{id}` are over-constrained (residual {:.3})",
-                report.residual
-            ));
-        }
-
-        let mut next_params = recipe.params.clone();
-        let Some(params_obj) = next_params.as_object_mut() else {
-            return Err(format!("`{id}` profile parameters are not an object"));
-        };
-        params_obj.insert(
-            "points".to_owned(),
-            serde_json::json!(
-                solved_points
-                    .iter()
-                    .map(|pt| [pt.x, pt.y])
-                    .collect::<Vec<_>>()
-            ),
-        );
-        if !solved_arcs.is_empty() || params_obj.contains_key("arcs") {
-            params_obj.insert(
-                "arcs".to_owned(),
-                serde_json::json!(
-                    solved_arcs
-                        .iter()
-                        .map(|(after, through)| {
-                            serde_json::json!({
-                                "after": after,
-                                "through": [through.x, through.y],
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                ),
-            );
-        }
-        let (natural_width, natural_height) = Self::span_of(&solved_points);
-        if params_obj.contains_key("width") {
-            params_obj.insert("width".to_owned(), serde_json::Value::from(natural_width));
-        }
-        if params_obj.contains_key("height") {
-            params_obj.insert("height".to_owned(), serde_json::Value::from(natural_height));
-        }
-
-        let next_recipe = Recipe::new(recipe.command, next_params);
+        let next_recipe = Self::solve_profile_constraints(id, recipe, &constraints)?;
         let fillet = self.document.features[index].fillet.clone();
         let top = self.document.features[index].top_fillet;
         let four = self.document.features[index].four_edge;
@@ -7220,18 +7071,16 @@ impl Session {
             four,
         )?;
 
-        let old_body = self.document.features[index].body.clone();
+        let body = std::sync::Arc::new(body);
+        let dependents = self.projected_dependents(
+            index,
+            body.clone(),
+            self.document.features[index].placement,
+        )?;
         self.checkpoint();
-        if let Some(old_body) = old_body.as_deref() {
-            self.brep_scope
-                .record_rebuild_transition(id, old_body, &body);
-        } else {
-            self.brep_scope.seed_body(id, &body);
-        }
-        let feature = &mut self.document.features[index];
-        feature.recipe = Some(next_recipe);
-        feature.body = Some(std::sync::Arc::new(body));
-        feature.sketch_constraints = constraints;
+        self.apply_projected_dependents([(index, next_recipe, body)]);
+        self.document.features[index].sketch_constraints = constraints;
+        self.apply_projected_dependents(dependents);
         self.refresh_occurrences();
         self.invalidate_caches();
         Ok(self.document.features[index].clone())
@@ -7480,6 +7329,7 @@ impl Session {
                 ));
             }
         }
+        self.check_projection_deletion(ids)?;
         self.checkpoint();
         let mut removed = Vec::new();
         for id in ids {
@@ -7779,6 +7629,7 @@ impl Session {
                 mate.id
             ));
         }
+        self.check_projection_deletion(&[id.to_owned()])?;
         self.checkpoint();
         let removed = self.document.features.remove(index);
         self.document.base_placements.remove(&removed.id);

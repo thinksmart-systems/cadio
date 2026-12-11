@@ -186,9 +186,10 @@ Two refusals, and they are different sentences on purpose:
   against its curve, a product that is itself an assembly inside an assembly, a placement off the z axis, a
   bound with no edge loop, a pcurve on a parameter plane the kernel cannot map.
 
-Skipping is never an option: a skipped entity would leave a body that closes in the file and not in the
-model, which is the one thing a CAD reader must not do. A complex instance is read part by part, and a
-part the subset does not know is refused by its own name. An open shell is not healed silently either:
+A dependency of a transferred shape or rigid placement must decode successfully. An unsupported
+ancillary record outside those dependencies is reported in the import warnings. A complex instance
+on the dependency path is refused by its unsupported component name.
+An open shell is not healed silently either:
 `read_step_with_report` answers it as a `BodyKind::Sheet` with its open edge count and warnings, while
 `read_step` refuses it, because accepting is not the same as mending. `NON_MANIFOLD_SURFACE_SHAPE_REPRESENTATION`
 is imported as `BodyKind::Sheet` (reading `SHELL_BASED_SURFACE_MODEL` or direct shell items); non-manifold

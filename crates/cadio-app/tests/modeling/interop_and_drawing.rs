@@ -191,6 +191,66 @@ fn write_dirty_micro_gap_box_step(path: &Path) {
 }
 
 #[test]
+fn step_import_keeps_a_solid_with_unsupported_attributes_but_refuses_unsupported_edge_geometry() {
+    let registry = strict_registry();
+    let tmp = TempDirGuard::new("step-dependencies");
+    let path = tmp.path("part.step");
+    let body = extrude(
+        &Profile::rectangle(40.0, 24.0),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        Tolerance::default(),
+    )
+    .unwrap();
+    let step = step_text(&body, Unit::Millimetre).unwrap();
+    let edge = step
+        .lines()
+        .find(|line| line.contains("=EDGE_CURVE("))
+        .unwrap();
+    let curve = edge.split('#').nth(3).unwrap().split(',').next().unwrap();
+    let extra = "#9000=NAME_ATTRIBUTE('operator''s note #9001',#9001);\n\
+                 #9001=UNSUPPORTED_PRESENTATION_ITEM('spare label');\n\
+                 #9002=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));\n";
+    let representation = step
+        .lines()
+        .find(|line| line.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION("))
+        .unwrap();
+    let generic = representation
+        .replace("ADVANCED_BREP_SHAPE_REPRESENTATION", "SHAPE_REPRESENTATION")
+        .replacen(",(", ",(#9001,", 1);
+    let decorated = step
+        .replace(representation, &generic)
+        .replace("ENDSEC;\nEND-ISO", &format!("{extra}ENDSEC;\nEND-ISO"));
+    std::fs::write(&path, &decorated).unwrap();
+
+    let mut session = Session::new();
+    let report = call_session(
+        &registry,
+        &mut session,
+        "doc.import_step",
+        json!({"path":path}),
+    )
+    .expect("optional attributes do not prevent delivery of the solid");
+    assert_eq!(report["faces"], 6);
+    assert!((report["volume"].as_f64().unwrap() - 9600.0).abs() < 1e-8);
+    assert_eq!(report["closed"], true);
+    assert!(report["warnings"].to_string().contains("NAME_ATTRIBUTE"));
+
+    let damaged = decorated.replace(&format!("#{curve},"), "#9001,");
+    std::fs::write(&path, damaged).unwrap();
+    let mut empty = Session::new();
+    let error = call_session(
+        &registry,
+        &mut empty,
+        "doc.import_step",
+        json!({"path":path}),
+    )
+    .expect_err("unsupported geometry referred to by a solid must be refused");
+    assert!(error.to_string().contains("UNSUPPORTED_PRESENTATION_ITEM"));
+    assert!(empty.features().is_empty());
+}
+
+#[test]
 fn dirty_step_import_heal_secondary_edit_and_step_stl_3mf_reexport() {
     let tmp = TempDirGuard::new("e2e-heal");
     let dirty_path = tmp.path("dirty_plate.step");
@@ -801,4 +861,121 @@ fn saved_drawing_reopens_with_its_views_and_live_dimensions() {
     .unwrap();
     export(&mut fresh, &edited).expect("export after editing the reopened model");
     assert!(std::fs::read_to_string(edited).unwrap().contains("Ø12.00"));
+}
+
+#[test]
+fn an_outline_follows_its_projected_edge_after_a_source_edit_and_reopen() {
+    let registry = strict_registry();
+    let tmp = TempDirGuard::new("projected-sketch");
+    let saved = tmp.path("linked-sketch.cadio");
+    let mut session = Session::new();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({"width":20.0,"height":10.0,"below":1.0,"above":1.0}),
+    )
+    .unwrap();
+
+    let (link, [a, b]) = (0..12)
+        .find_map(|edge| {
+            let result = call_session(
+                &registry,
+                &mut session,
+                "sketch.project_edge",
+                json!({"entity":"f1","edge":edge}),
+            )
+            .ok()?;
+            let points: [cadio_model::Point2; 2] =
+                serde_json::from_value(result["link"]["points"].clone()).ok()?;
+            ((points[0].distance(points[1]) - 20.0).abs() < 1e-9)
+                .then(|| (result["link"].clone(), points))
+        })
+        .expect("headless projection of a 20 mm edge");
+    let normal = [(a.y - b.y) / 20.0, (b.x - a.x) / 20.0];
+    let tip = [a.x + normal[0] * 5.0, a.y + normal[1] * 5.0];
+    let outline = call_session(
+        &registry,
+        &mut session,
+        "doc.create_profile",
+        json!({
+            "points": [[a.x,a.y],[b.x,b.y],tip],
+            "projections": [{"entity":"f1","edge":link["edge"],"vertices":[0,1]}],
+            "below": 1.0, "above": 1.0
+        }),
+    )
+    .unwrap();
+    assert!((outline["volume"].as_f64().unwrap() - 100.0).abs() < 1e-8);
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_constraints",
+        json!({
+            "id":"f2", "constraints":[{"kind":"horizontal","segment":0}]
+        }),
+    )
+    .unwrap();
+
+    let edit = |session: &mut Session, width| {
+        call_session(
+            &registry,
+            session,
+            "doc.set_params",
+            json!({"id":"f1","params":{"width":width}}),
+        )
+        .unwrap()
+    };
+    let expect_prism = |session: &Session, volume: f64| {
+        assert!((session.features()[1].volume().unwrap() - volume).abs() < 1e-8);
+    };
+
+    edit(&mut session, 30.0);
+    expect_prism(&session, 150.0);
+    call_session(&registry, &mut session, "doc.save", json!({"path":saved})).unwrap();
+
+    let mut reopened = Session::new();
+    call_session(&registry, &mut reopened, "doc.open", json!({"path":saved})).unwrap();
+    expect_prism(&reopened, 150.0);
+    edit(&mut reopened, 24.0);
+    expect_prism(&reopened, 120.0);
+    let revision = reopened.revision();
+    let error = call_session(
+        &registry,
+        &mut reopened,
+        "doc.place",
+        json!({"id":"f1","roll":90.0}),
+    )
+    .expect_err("a collapsed source edge refuses the whole edit");
+    assert!(matches!(error, CommandError::Refused(_)), "{error}");
+    assert_eq!(reopened.revision(), revision);
+    assert_eq!(reopened.features()[0].placement.roll, 0.0);
+    expect_prism(&reopened, 120.0);
+    let blocked = call_session(
+        &registry,
+        &mut reopened,
+        "doc.delete_feature",
+        json!({"id":"f1"}),
+    )
+    .expect_err("a referenced source cannot disappear");
+    assert!(blocked.to_string().contains("sketch `f2`"), "{blocked}");
+    assert_eq!(reopened.revision(), revision);
+    let step = tmp.path("projected.step");
+    call_session(
+        &registry,
+        &mut reopened,
+        "doc.export_step",
+        json!({"id":"f2","path":step}),
+    )
+    .unwrap();
+    if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
+        let checked = std::process::Command::new(reader)
+            .arg(&step)
+            .args(["5", "120"])
+            .status()
+            .unwrap();
+        assert!(
+            checked.success(),
+            "projected sketch must export a valid 120 mm³ solid"
+        );
+    }
 }

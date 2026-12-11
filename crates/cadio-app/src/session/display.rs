@@ -11,6 +11,27 @@ use cadio_viewer::{Emphasis, EntityId, SceneEntity, Vec3};
 
 /// The display entity for a kernel body.
 pub fn entity(body: &Body, id: &str, visible: bool, placement: super::Placement) -> SceneEntity {
+    display_entity(body, id, visible, placement, |_, _| {})
+}
+
+/// Resolve the viewport's sampled edge segment back to its source B-Rep edge.
+pub(super) fn model_edge(body: &Body, placement: super::Placement, picked: usize) -> Option<usize> {
+    let mut source = None;
+    display_entity(body, "", true, placement, |model, rendered| {
+        if rendered.contains(&picked) {
+            source = Some(model);
+        }
+    });
+    source
+}
+
+fn display_entity(
+    body: &Body,
+    id: &str,
+    visible: bool,
+    placement: super::Placement,
+    mut edge_mapping: impl FnMut(usize, std::ops::Range<usize>),
+) -> SceneEntity {
     let _guard = crate::trace::Guard::new(crate::trace::start(), "entity");
     // The kernel's triangulation of this body, computed the first time a face needs it: a cap with a
     // hole and a concave cap both need it, and asking the kernel once per face tessellated the whole
@@ -145,7 +166,8 @@ pub fn entity(body: &Body, id: &str, visible: bool, placement: super::Placement)
 
     let mut edges: Vec<cadio_viewer::SceneCurve> = Vec::new();
     let mut edge_owners: Vec<usize> = Vec::new();
-    for edge in &body.edges {
+    for (index, edge) in body.edges.iter().enumerate() {
+        let first_segment = edges.len();
         let (Some(start), Some(end)) =
             (body.vertex(edge.vertices[0]), body.vertex(edge.vertices[1]))
         else {
@@ -226,6 +248,7 @@ pub fn entity(body: &Body, id: &str, visible: bool, placement: super::Placement)
                 edge_owners.push(owner);
             }
         }
+        edge_mapping(index, first_segment..edges.len());
     }
 
     // Closed freeform NURBS walls can carry interior C0 creases (e.g. corners 1..3 of a

@@ -3,6 +3,8 @@
 //! scene edge projection, lightweight 2D geometric constraints with iterative projection solver,
 //! on-canvas dimension & constraint glyphs, and direct keyboard numeric entry.
 
+mod projection;
+
 use gpui_kit::component::Sizable as _;
 use gpui_kit::{
     App, Context, Div, FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Stateful, div,
@@ -978,7 +980,14 @@ impl Sketch {
                 }
             }
             InferredSnapTarget::Midpoint(pt) | InferredSnapTarget::Coincident(pt) => {
-                if new_idx < self.points.len() {
+                if new_idx < self.points.len()
+                    && !self.projected_edge_links.iter().any(|link| {
+                        [link.points.first(), link.points.last()]
+                            .into_iter()
+                            .flatten()
+                            .any(|end| end.distance(pt) < 1e-6)
+                    })
+                {
                     self.try_push_auto_constraint(ConstraintKind::Fixed {
                         vertex: new_idx,
                         x: clean_sketch_zero(pt.x),
@@ -1983,6 +1992,9 @@ impl Shell {
         )
         .ok_or_else(|| "invalid sketch plane".to_owned())?;
         sketch.auto_constrain = self.sketch_auto_constrain;
+        for link in self.session.saved_projection_links(recipe, sketch.plane)? {
+            sketch.add_projection_link(link);
+        }
         sketch.edit_target = Some(target);
         sketch.points = points;
         sketch.arcs = arcs;
@@ -4466,57 +4478,6 @@ impl Shell {
         }))
     }
 
-    /// Project a specific 3D `(entity, edge)` onto the active sketch plane as an associative dashed reference link.
-    pub(super) fn project_sketch_edge(&mut self, params: &Value) -> Result<Value, String> {
-        let parsed: crate::session::builtin::SketchProjectEdgeParams =
-            serde_json::from_value(params.clone())
-                .map_err(|e| format!("invalid sketch.project_edge params: {e}"))?;
-        let prev_len = self
-            .sketch
-            .as_ref()
-            .ok_or_else(|| "no active sketch".to_owned())?
-            .projected_edges
-            .len();
-        let out = self.project_reference_geometry(Some(&parsed.entity), Some(parsed.edge))?;
-        let sketch = self.sketch.as_mut().expect("active sketch checked above");
-        let pts = sketch
-            .projected_edges
-            .get(prev_len)
-            .or_else(|| sketch.projected_edges.last())
-            .map(|e| e.points.clone())
-            .filter(|pts| !pts.is_empty())
-            .unwrap_or_else(|| vec![cadio_model::Point2::new(0.0, 0.0)]);
-        let segments: Vec<cadio_model::Segment> = pts
-            .windows(2)
-            .filter(|w| w[0].distance(w[1]) > 1e-6)
-            .map(|w| cadio_model::Segment::Line {
-                from: w[0],
-                to: w[1],
-            })
-            .collect();
-        let link = cadio_model::ProjectedEdgeLink::new(
-            Some(format!("{}:{}", parsed.entity, parsed.edge)),
-            parsed.entity.clone(),
-            parsed.edge,
-            pts,
-            segments,
-        )?;
-        if !sketch
-            .projected_edge_links
-            .iter()
-            .any(|existing| existing.entity == link.entity && existing.edge == link.edge)
-        {
-            sketch.projected_edge_links.push(link.clone());
-        }
-        Ok(json!({
-            "entity": parsed.entity,
-            "edge": parsed.edge,
-            "projected": out["projected"],
-            "circles": out["circles"],
-            "link": link,
-        }))
-    }
-
     pub(super) fn project_picked_geometry(&mut self, params: &Value) -> Result<Value, String> {
         let parsed: crate::session::builtin::SketchProjectPickedParams =
             serde_json::from_value(params.clone())
@@ -4711,7 +4672,13 @@ impl Shell {
                 (Some(entity_id), Some(face_idx), None::<usize>)
             }
             PickTarget::Edge(entity_id, edge_idx) => {
+                let link = self
+                    .session
+                    .project_picked_edge(&entity_id, edge_idx, plane)?;
                 let out = self.project_reference_geometry(Some(&entity_id), Some(edge_idx))?;
+                if let Some(sketch) = self.sketch.as_mut() {
+                    sketch.remember_projection_link(link);
+                }
                 return Ok(json!({
                     "entity": entity_id,
                     "face": serde_json::Value::Null,
@@ -5130,6 +5097,10 @@ impl Shell {
             .map(|(after, through)| json!({ "after": after, "through": [through.x, through.y] }))
             .collect();
 
+        let projections = crate::session::projection::profile_anchors(
+            &sketch.points,
+            &sketch.projected_edge_links,
+        );
         if let Some(target) = &sketch.edit_target {
             let had_constraints = !self.session.sketch_constraints(&target.id).is_empty();
             let (natural_width, natural_height) = points_span(&sketch.points);
@@ -5143,8 +5114,9 @@ impl Shell {
             let mut params = json!({
                 "points": points_json,
                 "arcs": arcs_json,
-                "width": natural_width,
-                "height": natural_height,
+                "width": if projections.is_empty() { natural_width } else { 0.0 },
+                "height": if projections.is_empty() { natural_height } else { 0.0 },
+                "projections": projections,
                 "below": below,
                 "above": above,
                 "plane": sketch.plane_name,
@@ -5235,7 +5207,7 @@ impl Shell {
             Some(host) => host.face_offset + host.outward_sign * half,
             None => 0.0,
         };
-        let params = json!({
+        let mut params = json!({
             "points": points_json,
             "arcs": arcs_json,
             "below": half,
@@ -5243,6 +5215,9 @@ impl Shell {
             "plane": sketch.plane_name,
             "at": at,
         });
+        if !projections.is_empty() {
+            params["projections"] = json!(projections);
+        }
         let mut outcome = self.call(cadio_model::commands::CREATE_PROFILE, params, cx)?;
         if let Some(created_id) = outcome
             .result
