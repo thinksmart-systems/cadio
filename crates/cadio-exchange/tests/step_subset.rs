@@ -32,8 +32,18 @@ fn documented() -> BTreeSet<String> {
 
 /// The entity names the reader dispatches on, read from its arms rather than restated by hand.
 fn implemented() -> BTreeSet<String> {
-    let text = std::fs::read_to_string(root().join("crates/cadio-exchange/src/step.rs"))
-        .expect("the reader");
+    let step_dir = root().join("crates/cadio-exchange/src/step");
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&step_dir)
+        .expect("the reader directory")
+        .map(|entry| entry.expect("reader entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+        .collect();
+    paths.sort();
+    let mut text = String::new();
+    for path in paths {
+        text.push_str(&std::fs::read_to_string(&path).expect("the reader source"));
+        text.push('\n');
+    }
     let mut names = BTreeSet::new();
     for line in text.lines() {
         if !line.contains("=>") {
