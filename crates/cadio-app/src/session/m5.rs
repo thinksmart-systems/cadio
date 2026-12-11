@@ -279,8 +279,20 @@ impl Session {
         name: Option<&str>,
         journal: Option<&cadio_model::TopologyJournal>,
     ) -> Result<Feature, String> {
+        let feature = &self.document.features[index];
+        let invalidates_boolean_recipe = feature
+            .recipe
+            .as_ref()
+            .is_some_and(|recipe| recipe.command == cadio_model::commands::BOOLEAN)
+            && (feature.body.as_deref() != Some(&body)
+                || feature.fillet.is_some()
+                || feature.top_fillet.is_some()
+                || feature.four_edge.is_some());
         let next_size = Self::body_extent(&body) as f32;
         self.commit_body_edit(index, body, journal, |feature| {
+            if invalidates_boolean_recipe && let Some(recipe) = &mut feature.recipe {
+                recipe.has_direct_edit = true;
+            }
             feature.size = next_size;
             feature.fillet = None;
             feature.top_fillet = None;

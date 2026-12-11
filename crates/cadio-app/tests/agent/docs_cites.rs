@@ -32,15 +32,12 @@ fn ledgers(openspec: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Only two byte-for-byte unchanged historical ledgers may cite a retired test.
+/// Only the byte-for-byte unchanged historical shell ledger may cite retired tests by name.
 /// Keep the check usable from source archives and shallow CI checkouts without network access.
 fn unchanged_historical_ledger(ledger: &Path, text: &str) -> bool {
     let digest = match ledger.to_str() {
         Some("openspec/changes/archive/2026-11-24-deliver-gpui-cad-shell/tasks.md") => {
             "85344b22b59c77dea24ce5e314aa575d21ac69f3d2e3e816827f8f69452139a4"
-        }
-        Some("openspec/changes/archive/2026-12-09-wave28-appbar-multitab/tasks.md") => {
-            "1ea22b547213cc2214a8f65112107274404c0d7c806f22e316dd2dede53a87ec"
         }
         _ => return false,
     };

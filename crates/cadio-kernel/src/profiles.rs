@@ -12,7 +12,7 @@
 //! is refused by name rather than guessed at, because those are exactly the cases where a
 //! tolerance decides the answer and a wrong answer changes the solid.
 
-use cadio_model::{Point2, Profile, ProfileError, Segment, Tolerance};
+use cadio_model::{Body, Point2, Profile, ProfileError, Segment, Tolerance};
 
 use crate::capability::{BooleanOperation as BooleanCapability, Capability};
 use crate::error::KernelError;
@@ -163,6 +163,43 @@ fn split(edge: Edge, others: &[Edge]) -> Vec<Edge> {
         });
     }
     pieces
+}
+
+/// Use the exact profile arrangement when two evaluated solids are prisms of the same slab.
+pub fn combine_matching_prisms(
+    first: &Body,
+    second: &Body,
+    operation: BooleanOperation,
+    tolerance: Tolerance,
+) -> Option<Body> {
+    let (a, first) = crate::fillet::verified_sweep_profile(first).ok()?;
+    let (b, second) = crate::fillet::verified_sweep_profile(second).ok()?;
+    let plane = first.plane;
+    let offset = plane.offset_of(second.plane.origin);
+    if (plane.normal - second.plane.normal).length() > tolerance.angular
+        || (offset - second.below + first.below).abs() > tolerance.linear
+        || (offset + second.above - first.above).abs() > tolerance.linear
+    {
+        return None;
+    }
+    let points: Vec<_> = b
+        .segments()
+        .iter()
+        .map(|segment| {
+            let point = segment.start();
+            plane.to_2d(second.plane.point_at(point.x, point.y, 0.0))
+        })
+        .collect();
+    let b = Profile::polyline(&points).ok()?;
+    let output = combine(&a, &b, operation, tolerance).ok()?;
+    crate::extrude::extrude_on(
+        &output,
+        plane,
+        crate::Limit::offset(first.below),
+        crate::Limit::offset(first.above),
+        tolerance,
+    )
+    .ok()
 }
 
 /// Combine two profiles drawn on the same plane.

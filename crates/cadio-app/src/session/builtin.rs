@@ -10561,7 +10561,7 @@ pub fn builtin() -> Vec<Command> {
         // pressing one combines the two selected bodies that way.
         command::<CombineBodiesParams, FeatureInfo>(
             "doc.combine",
-            "Union, subtract or intersect two bodies of planar faces",
+            "Union, subtract or intersect two placed solid bodies",
             "Combine bodies",
             Group::Modify,
             None,
@@ -10587,8 +10587,6 @@ pub fn builtin() -> Vec<Command> {
                             "choose two bodies: the second of them is missing".to_owned(),
                         )
                     })?;
-                // The kernel's refusals travel unchanged: a concave face, a coincident face and
-                // a result that is two separate solids each say so in their own words.
                 let feature = ctx
                     .session
                     .combine_bodies(&a, &b, &params.operation)
@@ -11243,7 +11241,7 @@ pub fn builtin() -> Vec<Command> {
         .requiring(Requirement::Document),
         command::<BooleanParams, FeatureInfo>(
             cadio_model::commands::BOOLEAN,
-            "Combine two bodies by combining their outlines",
+            "Combine two placed solid bodies",
             "Combine",
             Group::Modify,
             None,
