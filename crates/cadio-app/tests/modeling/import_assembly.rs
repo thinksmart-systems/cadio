@@ -102,14 +102,7 @@ fn an_assembly_becomes_a_definition_and_the_occurrences_the_file_places(
 fn a_file_that_is_not_an_assembly_is_refused_in_the_readers_words(
     _cx: &mut gpui_kit::TestAppContext,
 ) {
-    // The same geometry with the product chain removed: a body, not an assembly.
-    let text = std::fs::read_to_string(fixture()).expect("the fixture");
-    let plain: Vec<&str> = text
-        .lines()
-        .filter(|line| !line.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE"))
-        .collect();
-    let path = std::env::temp_dir().join(format!("cadio-plain-{}.step", std::process::id()));
-    std::fs::write(&path, plain.join("\n")).expect("a copy");
+    let path = fixture().with_file_name("trimmed-bspline-cap.step");
 
     let mut driver = Driver::new();
     let refused = answer(
@@ -128,5 +121,4 @@ fn a_file_that_is_not_an_assembly_is_refused_in_the_readers_words(
     // And nothing was added to the document.
     let document = answer(&mut driver, r#"{"id":"observe.document","params":{}}"#);
     assert_eq!(document["result"]["features"], json!([]));
-    let _ = std::fs::remove_file(path);
 }

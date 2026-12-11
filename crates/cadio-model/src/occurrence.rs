@@ -38,6 +38,25 @@ impl OccurrencePlacement {
         }
     }
 
+    /// Extract (spin, tilt, roll) in degrees from a proper row-major rotation
+    /// `Ry(roll) * Rx(tilt) * Rz(spin)`. At either gimbal limit the roll is zero.
+    pub fn angles_from_rotation_matrix(r: [[f64; 3]; 3]) -> (f64, f64, f64) {
+        let cos_tilt = r[1][0].hypot(r[1][1]);
+        let tilt = (-r[1][2]).atan2(cos_tilt);
+        if cos_tilt <= 4.0 * f64::EPSILON {
+            return (
+                (-r[0][1]).atan2(r[0][0]).to_degrees(),
+                tilt.to_degrees(),
+                0.0,
+            );
+        }
+        let spin = r[1][0].atan2(r[1][1]);
+        // Undo spin so roll uses unit-scale entries even near gimbal lock.
+        let (s, c) = spin.sin_cos();
+        let roll = (s * r[2][1] - c * r[2][0]).atan2(c * r[0][0] - s * r[0][1]);
+        (spin.to_degrees(), tilt.to_degrees(), roll.to_degrees())
+    }
+
     pub fn is_finite(self) -> bool {
         [self.x, self.y, self.z, self.spin, self.tilt, self.roll]
             .iter()
@@ -134,6 +153,8 @@ pub enum SourceError {
     Escapes { path: String },
     /// The path is not a path a document can hold (a NUL byte).
     Malformed { path: String },
+    /// A link definition cannot use the separator reserved for its member identities.
+    BadDefinition { definition: String },
     /// The file is outside the project the document belongs to.
     OutsideProject { path: String },
     /// The file's extension is not one a linked component can be read from.
@@ -164,6 +185,10 @@ impl fmt::Display for SourceError {
             SourceError::Malformed { path } => {
                 write!(formatter, "`{path}` is not a path a document can hold")
             }
+            SourceError::BadDefinition { definition } => write!(
+                formatter,
+                "`{definition}` is not a definition identity: use letters, digits, `-`, `_` or `.`"
+            ),
             SourceError::OutsideProject { path } => write!(
                 formatter,
                 "`{path}` is outside this project: a linked component is read from a file beside \
@@ -335,12 +360,21 @@ impl DocumentLink {
     }
 
     pub fn validate(&self) -> Result<(), SourceError> {
-        if self.definition.trim().is_empty() {
-            return Err(SourceError::Malformed {
-                path: self.definition.clone(),
+        Self::validate_definition(&self.definition)?;
+        self.source.validate()
+    }
+
+    pub(crate) fn validate_definition(definition: &str) -> Result<(), SourceError> {
+        if definition.is_empty()
+            || !definition
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+        {
+            return Err(SourceError::BadDefinition {
+                definition: definition.to_owned(),
             });
         }
-        self.source.validate()
+        Ok(())
     }
 }
 

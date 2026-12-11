@@ -13,6 +13,7 @@
 //! out with `..` or started at `/` would read a file its author never put beside it.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use cadio_model::commands::LINK_COMPONENT;
 use cadio_model::{
@@ -21,7 +22,9 @@ use cadio_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Feature, Placement, Recipe, Registry, Session, program};
+use super::{
+    Feature, Placement, Recipe, Registry, Session, compose_occurrence_placements, program,
+};
 
 /// How deep a link graph may nest. A project links a project links a project; thirty-two of them
 /// is already more than anyone draws, and the recursion has to end somewhere.
@@ -75,11 +78,11 @@ fn file_label(path: &Path) -> String {
 }
 
 /// One definition a linked file contributes: its identity inside that file, the name a tree shows,
-/// and the body it carries — absent when the definition only groups occurrences.
+/// and the body shared by its occurrences.
 pub(super) struct LinkedDefinition {
     pub id: String,
     pub name: String,
-    pub body: Option<Body>,
+    pub body: Arc<Body>,
 }
 
 /// One placement a linked file states: a definition, how many of it, and where it sits.
@@ -89,16 +92,122 @@ pub(super) struct LinkedDefinition {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct LinkedPart {
+    member: Vec<String>,
     pub definition: String,
     pub quantity: i64,
     #[serde(default)]
     pub placement: OccurrencePlacement,
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(super) struct LinkPlacement {
+    at: OccurrencePlacement,
+    quantity: i64,
+}
+
+impl LinkPlacement {
+    pub(super) fn from_params(params: &cadio_model::commands::LinkComponentParams) -> Option<Self> {
+        params.place.then(|| Self {
+            at: params.placement(),
+            quantity: params.quantity,
+        })
+    }
+
+    fn compose(self, local: OccurrencePlacement, count: i64) -> Result<Self, String> {
+        let quantity = self
+            .quantity
+            .checked_mul(count)
+            .filter(|q| (1..=i64::from(u32::MAX)).contains(q))
+            .ok_or_else(|| {
+                format!(
+                    "{} × {count} exceeds the supported occurrence count",
+                    self.quantity
+                )
+            })?;
+        Ok(Self {
+            quantity,
+            at: compose_occurrence_placements(self.at, local).to_occurrence_placement(),
+        })
+    }
+
+    fn place(self, local: &LinkedPart) -> Result<LinkedPart, String> {
+        let world = self.compose(local.placement, local.quantity)?;
+        Ok(LinkedPart {
+            quantity: world.quantity,
+            placement: world.at,
+            ..local.clone()
+        })
+    }
+}
+
+pub(super) fn placement_of(feature: &Feature) -> Option<LinkPlacement> {
+    serde_json::from_value(feature.recipe.as_ref()?.params.get("placement")?.clone()).ok()
+}
+
 /// What one linked file states.
 pub(super) struct LoadedFile {
     pub definitions: Vec<LinkedDefinition>,
     pub parts: Vec<LinkedPart>,
+}
+
+impl LoadedFile {
+    /// A placement's source identity must stay the same across reload. An existing
+    /// mate or dimension on a numbered member must never move to another part.
+    pub(super) fn check_members(&self, session: &Session, anchor: &Feature) -> Result<(), String> {
+        let previous = parts_of(anchor).unwrap_or_default();
+        // Link definition identities are flat. Only their members use the slash separator.
+        let namespace = format!("{}/", anchor.id);
+        let same_definitions = session
+            .features()
+            .iter()
+            .filter(|f| {
+                f.id.starts_with(&namespace) && f.occurrence().is_none() && link_of(f).is_some()
+            })
+            .map(|f| &f.id)
+            .eq(self
+                .definitions
+                .iter()
+                .map(|d| &d.id)
+                .filter(|id| *id != &anchor.id));
+        if same_definitions
+            && previous
+                .iter()
+                .map(|p| (&p.member, &p.definition))
+                .eq(self.parts.iter().map(|p| (&p.member, &p.definition)))
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "the members of `{}` changed; re-link the component to change its structure",
+                anchor.id
+            ))
+        }
+    }
+    pub(super) fn unchanged(&self, session: &Session, anchor: &Feature) -> bool {
+        parts_of(anchor).as_deref() == Some(self.parts.as_slice())
+            && self.definitions.iter().all(|definition| {
+                session
+                    .document_feature(&definition.id)
+                    .is_some_and(|current| {
+                        current.name == definition.name
+                            && current.body.as_deref() == Some(definition.body.as_ref())
+                    })
+            })
+    }
+
+    pub(super) fn placed_parts(
+        &self,
+        placement: Option<LinkPlacement>,
+    ) -> Result<Vec<LinkedPart>, String> {
+        match placement {
+            Some(placement) => self
+                .parts
+                .iter()
+                .map(|part| placement.place(part))
+                .collect(),
+            None => Ok(Vec::new()),
+        }
+    }
 }
 
 /// The directory a document's relative links resolve against.
@@ -210,27 +319,32 @@ pub(super) fn stem_of(path: &SourcePath) -> String {
 /// restated against; `absolute` is where the file really is.
 pub(super) fn read_file(
     registry: &Registry,
-    declared: &SourcePath,
+    link_id: &str,
+    link: &ExternalLink,
     absolute: &Path,
-    configuration: Option<&str>,
     unit: Unit,
     project: &Path,
 ) -> Result<LoadedFile, String> {
-    let kind = ExternalLink::new(declared.clone())
-        .with_configuration(configuration)
-        .file_kind()
-        .map_err(|error| error.to_string())?;
+    let (declared, configuration) = (&link.path, link.configuration.as_deref());
+    let kind = link.file_kind().map_err(|error| error.to_string())?;
     let _guard = LoadingGuard::enter(absolute).map_err(|error| error.to_string())?;
     match kind {
-        SourceFileKind::Cadio => {
-            read_cadio(registry, declared, absolute, configuration, unit, project)
-        }
-        SourceFileKind::Step => read_step(declared, absolute, configuration, unit),
+        SourceFileKind::Cadio => read_cadio(
+            registry,
+            link_id,
+            declared,
+            absolute,
+            configuration,
+            unit,
+            project,
+        ),
+        SourceFileKind::Step => read_step(link_id, declared, absolute, configuration, unit),
     }
 }
 
 fn read_cadio(
     registry: &Registry,
+    link_id: &str,
     declared: &SourcePath,
     absolute: &Path,
     configuration: Option<&str>,
@@ -259,45 +373,91 @@ fn read_cadio(
     let child =
         program::replay_in_project(registry, &document, Some(parent.as_path()), Some(project))
             .map_err(|error| format!("{}: {error}", declared.as_str()))?;
-    let stem = stem_of(declared);
     let mut definitions = Vec::new();
     let mut parts = Vec::new();
-    for feature in child.features() {
-        if feature.suppressed {
+    let referenced: std::collections::BTreeSet<_> = child
+        .computed_features()
+        .iter()
+        .filter_map(Feature::occurrence)
+        .map(|occ| occ.definition)
+        .collect();
+    for feature in child.computed_features().iter().filter(|f| !f.suppressed) {
+        if feature.occurrence().is_none()
+            && let Some(body) = &feature.body
+        {
+            definitions.push(LinkedDefinition {
+                id: format!("{link_id}/{}", feature.id),
+                name: feature.name.clone(),
+                body: body.clone(),
+            });
+        }
+        // A definition or an intermediate occurrence is already represented by its outer instances.
+        if referenced.contains(&feature.id) {
             continue;
         }
-        match feature.occurrence() {
-            // A part of a nested document that is itself a link groups parts of its own: the
-            // parts it names are the ones this document counts, so they are what is restated.
-            Some(occurrence) => {
-                let nested = child
-                    .document_feature(&occurrence.definition)
-                    .and_then(parts_of)
-                    .unwrap_or_else(|| {
-                        vec![LinkedPart {
-                            definition: occurrence.definition.clone(),
-                            quantity: occurrence.count(),
-                            placement: occurrence.placement,
-                        }]
-                    });
-                for part in nested {
-                    parts.push(LinkedPart {
-                        definition: format!("{stem}/{}", part.definition),
-                        quantity: part.quantity * occurrence.count(),
-                        placement: occurrence.placement,
-                    });
+        if feature.occurrence().is_some() {
+            let mut current = feature;
+            let mut member_path = Vec::new();
+            let mut joined = LinkPlacement {
+                at: OccurrencePlacement::at_origin(),
+                quantity: 1,
+            };
+            while let Some(occurrence) = current.occurrence() {
+                member_path.push(current.id.clone());
+                if let Some(source) = current
+                    .recipe
+                    .as_ref()
+                    .and_then(|r| r.params.get("source_member"))
+                    .and_then(serde_json::Value::as_array)
+                {
+                    member_path.extend(
+                        source
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .map(str::to_owned),
+                    );
                 }
+                joined = joined.compose(
+                    current.placement.to_occurrence_placement(),
+                    occurrence.count(),
+                )?;
+                current = child
+                    .document_feature(&occurrence.definition)
+                    .ok_or_else(|| {
+                        format!("unknown occurrence definition `{}`", occurrence.definition)
+                    })?;
             }
-            None => {
-                let Some(body) = feature.body.as_ref() else {
-                    continue;
-                };
-                definitions.push(LinkedDefinition {
-                    id: format!("{stem}/{}", feature.id),
-                    name: feature.name.clone(),
-                    body: Some(body.as_ref().clone()),
+            if current.suppressed {
+                continue;
+            }
+            if let Some(members) = parts_of(current) {
+                for member in members {
+                    let source = child
+                        .document_feature(&member.definition)
+                        .ok_or_else(|| format!("unknown linked member `{}`", member.definition))?;
+                    if source.suppressed {
+                        continue;
+                    }
+                    let mut leaf = joined.place(&member)?;
+                    leaf.member = member_path.iter().cloned().chain(member.member).collect();
+                    leaf.definition = format!("{link_id}/{}", leaf.definition);
+                    parts.push(leaf);
+                }
+            } else {
+                parts.push(LinkedPart {
+                    member: member_path,
+                    definition: format!("{link_id}/{}", current.id),
+                    quantity: joined.quantity,
+                    placement: joined.at,
                 });
             }
+        } else if link_of(feature).is_none() && feature.body.is_some() {
+            parts.push(LinkedPart {
+                member: vec![feature.id.clone()],
+                definition: format!("{link_id}/{}", feature.id),
+                quantity: 1,
+                placement: feature.placement.to_occurrence_placement(),
+            });
         }
     }
     if definitions.is_empty() {
@@ -310,6 +470,7 @@ fn read_cadio(
 }
 
 fn read_step(
+    link_id: &str,
     declared: &SourcePath,
     absolute: &Path,
     configuration: Option<&str>,
@@ -322,78 +483,68 @@ fn read_step(
             declared.as_str()
         ));
     }
-    // A part file states one body; an assembly file states instances of it. The reader that finds
-    // no assembly says so by name, which is how a single-part file is read as the part it is.
-    let (instances, unit_found, part_name, closed, warnings) =
-        match cadio_exchange::read_assembly_with_report(absolute) {
-            Ok((assembly, report)) => (
-                assembly
-                    .instances
-                    .iter()
-                    .map(|instance| (instance.body.clone(), instance.at, instance.spin))
-                    .collect::<Vec<_>>(),
-                assembly.unit,
-                report.part_name,
-                report.diagnostic.closed,
-                report.diagnostic.warnings,
-            ),
-            Err(_) => {
-                let (body, report) = cadio_exchange::read_step_with_report(absolute)
-                    .map_err(|error| format!("{}: {error}", declared.as_str()))?;
-                (
-                    vec![(body, [0.0, 0.0, 0.0], 0.0)],
-                    report.unit,
-                    report.part_name,
-                    report.diagnostic.closed,
-                    report.diagnostic.warnings,
-                )
+    let mut definitions = Vec::new();
+    let mut parts = Vec::new();
+    let report = match cadio_exchange::read_assembly_with_report(absolute) {
+        Ok((assembly, report)) => {
+            let mut products = std::collections::BTreeSet::new();
+            for instance in assembly.instances {
+                // STEP product identities are opaque. A digest keeps their namespace
+                // independent of display names, record numbers and punctuation in the source.
+                let id = format!(
+                    "{link_id}/{}",
+                    cadio_model::content_digest(instance.product_id.as_bytes())
+                );
+                if products.insert(id.clone()) {
+                    definitions.push(LinkedDefinition {
+                        id: id.clone(),
+                        name: instance.name,
+                        body: Arc::new(instance.body),
+                    });
+                }
+                parts.push(LinkedPart {
+                    member: instance.usage_path,
+                    definition: id,
+                    quantity: 1,
+                    placement: instance.placement,
+                });
             }
-        };
-    if !closed {
+            report
+        }
+        Err(cadio_exchange::StepError::NoAssembly) => {
+            let (body, report) = cadio_exchange::read_step_with_report(absolute)
+                .map_err(|error| format!("{}: {error}", declared.as_str()))?;
+            definitions.push(LinkedDefinition {
+                id: link_id.to_owned(),
+                name: report
+                    .part_name
+                    .clone()
+                    .unwrap_or_else(|| link_id.to_owned()),
+                body: Arc::new(body),
+            });
+            parts.push(LinkedPart {
+                member: vec![link_id.to_owned()],
+                definition: link_id.to_owned(),
+                quantity: 1,
+                placement: OccurrencePlacement::at_origin(),
+            });
+            report
+        }
+        Err(error) => return Err(format!("{}: {error}", declared.as_str())),
+    };
+    if !report.diagnostic.closed {
         return Err(format!(
             "{} reads as a body that is not closed: {}",
             declared.as_str(),
-            warnings.join("; ")
+            report.diagnostic.warnings.join("; ")
         ));
     }
-    if unit_found != unit {
-        return Err(unit_refusal(declared, unit_found, unit));
+    if report.unit != unit {
+        return Err(unit_refusal(declared, report.unit, unit));
     }
-    let Some(first) = instances.first() else {
+    if parts.is_empty() {
         return Err(format!("{} states no part to link", declared.as_str()));
-    };
-    let stem = stem_of(declared);
-    let name = part_name
-        .clone()
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| stem.clone());
-    let definitions = vec![LinkedDefinition {
-        id: stem.clone(),
-        name,
-        body: Some(first.0.clone()),
-    }];
-    // An assembly names one part placed several times: that is one definition and one part per
-    // placement, so three plates are one row of three at the file's own positions rather than
-    // three rows a person has to add up.
-    let parts = if instances.len() > 1 {
-        instances
-            .iter()
-            .map(|(_, at, spin)| LinkedPart {
-                definition: stem.clone(),
-                quantity: 1,
-                placement: OccurrencePlacement {
-                    x: at[0],
-                    y: at[1],
-                    z: at[2],
-                    spin: *spin,
-                    tilt: 0.0,
-                    roll: 0.0,
-                },
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    }
     Ok(LoadedFile { definitions, parts })
 }
 
@@ -405,18 +556,6 @@ fn unit_refusal(path: &SourcePath, stated: Unit, document: Unit) -> String {
         stated.as_str(),
         document.as_str()
     )
-}
-
-/// The JSON a recipe or a record carries for a link: the path, and whatever qualifies it.
-pub(super) fn source_payload(link: &ExternalLink) -> serde_json::Value {
-    let mut payload = serde_json::json!({ "path": link.path.as_str() });
-    if let Some(configuration) = &link.configuration {
-        payload["configuration"] = serde_json::Value::from(configuration.clone());
-    }
-    if let Some(digest) = &link.digest {
-        payload["digest"] = serde_json::Value::from(digest.clone());
-    }
-    payload
 }
 
 /// The link a definition was read from, when it was read from one.
@@ -456,23 +595,11 @@ pub(super) fn parts_of(feature: &Feature) -> Option<Vec<LinkedPart>> {
     serde_json::from_value(recipe.params.get("parts")?.clone()).ok()
 }
 
-fn link_params(
-    path: &SourcePath,
-    configuration: Option<&str>,
-    digest: Option<&str>,
-) -> serde_json::Value {
-    let mut source = ExternalLink::new(path.clone()).with_configuration(configuration);
-    if let Some(digest) = digest {
-        source = source.with_digest(Some(digest));
-    }
-    source_payload(&source)
-}
-
 fn push_feature(
     session: &mut Session,
     id: String,
     name: String,
-    body: Option<Body>,
+    body: Option<Arc<Body>>,
     recipe: Recipe,
     hidden: bool,
 ) -> String {
@@ -493,7 +620,7 @@ fn push_feature(
         four_edge: None,
         fillet: None,
         size,
-        body: body.map(std::sync::Arc::new),
+        body,
         recipe: Some(recipe),
         placement: Placement::default(),
         sketch_constraints: Vec::new(),
@@ -503,29 +630,14 @@ fn push_feature(
     id
 }
 
-fn feature_name(session: &Session, id: &str) -> String {
-    session
-        .document
-        .features
-        .iter()
-        .find(|feature| feature.id == id)
-        .map(|feature| feature.name.clone())
-        .unwrap_or_else(|| id.to_owned())
-}
-
 /// How a linked file's definition stores its recipe: the path, its qualifiers, and the digest the
 /// file had when it was read.
 ///
 /// `definition` names the link a file was read through, and only that one feature carries it: the
 /// definitions the file contributed are read from the same file but are not links of their own, so
 /// a reload visits the file once rather than once per part.
-fn definition_recipe(
-    link_id: Option<&str>,
-    path: &SourcePath,
-    configuration: Option<&str>,
-    digest: Option<&str>,
-) -> Recipe {
-    let mut params = link_params(path, configuration, digest);
+fn definition_recipe(link: &ExternalLink, link_id: Option<&str>) -> Recipe {
+    let mut params = serde_json::json!(link);
     if let Some(link_id) = link_id {
         params["definition"] = serde_json::Value::from(link_id);
     }
@@ -540,11 +652,11 @@ fn definition_recipe(
 pub(super) fn apply_loaded(
     session: &mut Session,
     link_id: &str,
-    path: &SourcePath,
-    configuration: Option<&str>,
-    digest: Option<&str>,
+    link: &ExternalLink,
     loaded: &LoadedFile,
-) -> Vec<String> {
+    mount: Option<LinkPlacement>,
+    placed: &[LinkedPart],
+) -> (Vec<String>, Vec<String>) {
     let mut created = Vec::new();
     for definition in &loaded.definitions {
         let existing = session
@@ -557,48 +669,45 @@ pub(super) fn apply_loaded(
             // A definition the file still states keeps its identity and takes the new geometry:
             // that is what lets a reload re-attach mated faces instead of replacing the part with
             // one nobody references.
-            Some(index) => replace_body(session, index, definition.body.clone()),
+            Some(index) => {
+                session.document.features[index]
+                    .name
+                    .clone_from(&definition.name);
+                replace_body(session, index, Some(definition.body.clone()));
+            }
             None => {
                 let id = push_feature(
                     session,
                     definition.id.clone(),
                     definition.name.clone(),
-                    definition.body.clone(),
-                    definition_recipe(None, path, configuration, digest),
+                    Some(definition.body.clone()),
+                    definition_recipe(link, None),
                     true,
                 );
                 created.push(id);
             }
         }
     }
-    let parts = if loaded.parts.is_empty() {
-        vec![LinkedPart {
-            definition: loaded
+    let own_body = match loaded.parts.as_slice() {
+        [part] if part.quantity == 1 && part.placement == OccurrencePlacement::at_origin() => {
+            loaded
                 .definitions
-                .first()
-                .map(|definition| definition.id.clone())
-                .unwrap_or_else(|| link_id.to_owned()),
-            quantity: 1,
-            placement: OccurrencePlacement::at_origin(),
-        }]
-    } else {
-        loaded.parts.clone()
-    };
-    let own_body = if loaded.parts.is_empty() {
-        loaded
-            .definitions
-            .first()
-            .and_then(|first| first.body.clone())
-    } else {
-        None
+                .iter()
+                .find(|d| d.id == part.definition)
+                .map(|d| d.body.clone())
+        }
+        _ => None,
     };
     let own_name = loaded
         .definitions
         .first()
         .map(|first| first.name.clone())
         .unwrap_or_else(|| link_id.to_owned());
-    let mut recipe = definition_recipe(Some(link_id), path, configuration, digest);
-    if let Ok(value) = serde_json::to_value(&parts) {
+    let mut recipe = definition_recipe(link, Some(link_id));
+    if let Some(mount) = mount {
+        recipe.params["placement"] = serde_json::json!(mount);
+    }
+    if let Ok(value) = serde_json::to_value(&loaded.parts) {
         recipe.params["parts"] = value;
     }
     match session
@@ -624,12 +733,13 @@ pub(super) fn apply_loaded(
             created.push(link_id.to_owned());
         }
     }
-    created
+    let occurrences = place(session, link_id, placed, &mut created);
+    (created, occurrences)
 }
 
 /// Replace a definition's body and record the transition, so a reference recorded before the edit
 /// can still find the face or edge it meant.
-fn replace_body(session: &mut Session, index: usize, body: Option<Body>) {
+fn replace_body(session: &mut Session, index: usize, body: Option<Arc<Body>>) {
     let previous = session.document.features[index].body.clone();
     if let Some(previous) = previous.as_deref()
         && let Some(after) = &body
@@ -644,74 +754,78 @@ fn replace_body(session: &mut Session, index: usize, body: Option<Body>) {
         let id = session.document.features[index].id.clone();
         session.brep_scope.seed_body(&id, after);
     }
-    session.document.features[index].body = body.map(std::sync::Arc::new);
+    session.document.features[index].body = body;
+}
+
+/// Only an explicit move owns the local placement; a mate solve can also cache a base pose.
+pub(super) fn apply_local_placement(feature: &mut Feature, placement: Placement) {
+    feature.placement = placement;
+    if let Some(recipe) = &mut feature.recipe
+        && recipe.params.get("source_member").is_some()
+    {
+        recipe.params["placement_overridden"] = serde_json::Value::Bool(true);
+    }
 }
 
 /// The placement a file gives a part, carried onto the occurrence that shows it.
-pub(super) fn place(
+fn place(
     session: &mut Session,
     link_id: &str,
     parts: &[LinkedPart],
-    times: i64,
+    created: &mut Vec<String>,
 ) -> Vec<String> {
-    let mut created = Vec::new();
+    let mut instances = Vec::new();
     for (index, part) in parts.iter().enumerate() {
-        if session
-            .document
-            .features
-            .iter()
-            .any(|feature| feature.id == format!("{link_id}#{index}"))
-        {
-            continue;
-        }
-        let placement = Placement::from_degrees(
-            part.placement.x,
-            part.placement.y,
-            part.placement.z,
-            part.placement.spin,
-            part.placement.tilt,
-            part.placement.roll,
-        );
-        let body = session
-            .document
-            .features
-            .iter()
-            .find(|feature| feature.id == part.definition)
-            .and_then(|feature| feature.body.clone());
         let id = format!("{link_id}#{index}");
-        let name = feature_name(session, &part.definition);
-        push_feature(
-            session,
-            id.clone(),
-            name,
-            body.as_ref().map(|body| body.as_ref().clone()),
-            Recipe::new(
-                cadio_model::commands::OCCURRENCE,
-                serde_json::json!({
-                    "definition": part.definition,
-                    "x": part.placement.x,
-                    "y": part.placement.y,
-                    "z": part.placement.z,
-                    "spin": part.placement.spin,
-                    "tilt": part.placement.tilt,
-                    "roll": part.placement.roll,
-                    "quantity": part.quantity * times,
-                }),
-            ),
-            true,
+        let at = part.placement;
+        let placement = Placement::from_degrees(at.x, at.y, at.z, at.spin, at.tilt, at.roll);
+        let definition = session
+            .document_feature(&part.definition)
+            .expect("the linked definition was just installed");
+        let (body, name) = (definition.body.clone(), definition.name.clone());
+        let mut recipe = Recipe::new(
+            cadio_model::commands::OCCURRENCE,
+            serde_json::json!({
+                "definition": part.definition, "source_member": part.member, "x": at.x, "y": at.y, "z": at.z, "spin": at.spin,
+                "tilt": at.tilt, "roll": at.roll, "quantity": part.quantity
+            }),
         );
-        let placed = session
-            .document
-            .features
-            .last_mut()
-            .map(|feature| {
+        if let Some(feature) = session.document.features.iter_mut().find(|f| f.id == id) {
+            let overridden = feature.recipe.as_ref().is_some_and(|old| {
+                old.params
+                    .get("placement_overridden")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+            });
+            let base = session.document.base_placements.get_mut(&id);
+            if overridden {
+                recipe.params["placement_overridden"] = serde_json::Value::Bool(true);
+                if let Some(at) = base {
+                    feature.placement =
+                        Placement::from_degrees(at.x, at.y, at.z, at.spin, at.tilt, at.roll);
+                }
+            } else {
                 feature.placement = placement;
-                feature.id.clone()
-            })
-            .unwrap_or(id);
-        created.push(placed);
+                if let Some(base) = base {
+                    *base = placement.to_occurrence_placement();
+                }
+            }
+            feature.body = body;
+            feature.name = name;
+            feature.recipe = Some(recipe);
+        } else {
+            push_feature(session, id.clone(), name, body, recipe, false);
+            session
+                .document
+                .features
+                .last_mut()
+                .expect("pushed occurrence")
+                .placement = placement;
+            created.push(id.clone());
+        }
+        instances.push(id);
     }
-    created
+    instances
 }
 
 /// One link this document states, as the tree and the inspector show it.
@@ -744,19 +858,9 @@ pub(super) struct DefinitionFaces {
 /// geometry. Both have to be read before the file is re-read, because they describe the body that
 /// is about to be replaced.
 pub(super) fn definition_faces(session: &Session, link_id: &str) -> Vec<DefinitionFaces> {
-    let stem = session
-        .document
-        .features
-        .iter()
-        .find(|feature| feature.id == link_id)
-        .and_then(link_of)
-        .map(|link| stem_of(&link.path));
-    let Some(stem) = stem else {
-        return Vec::new();
-    };
     let mut found = Vec::new();
     for feature in &session.document.features {
-        if !feature.id.starts_with(&format!("{stem}/")) {
+        if feature.id != link_id && !feature.id.starts_with(&format!("{link_id}/")) {
             continue;
         }
         let Some(body) = feature.body.as_ref() else {
@@ -943,7 +1047,7 @@ impl Session {
             if definition != Some(feature.id.as_str()) {
                 continue;
             }
-            let stem = stem_of(&link.path);
+            let stem = &feature.id;
             let parts: Vec<String> = self
                 .document
                 .features

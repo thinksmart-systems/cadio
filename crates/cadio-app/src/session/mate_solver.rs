@@ -296,20 +296,8 @@ pub fn euler_to_rotation_matrix(spin_deg: f64, tilt_deg: f64, roll_deg: f64) -> 
 
 /// Extract Cadio canonical Euler angles `(spin, tilt, roll)` in degrees from a rotation matrix.
 pub fn rotation_matrix_to_euler(r: [[f64; 3]; 3]) -> (f64, f64, f64) {
-    let sb = (-r[1][2]).clamp(-1.0, 1.0);
-    let tilt = sb.asin();
-    let (spin, roll) = if r[1][2] <= -(1.0 - 1e-9) {
-        (r[2][0].atan2(r[0][0]), 0.0)
-    } else if r[1][2] >= 1.0 - 1e-9 {
-        ((-r[0][1]).atan2(r[0][0]), 0.0)
-    } else {
-        (r[1][0].atan2(r[1][1]), r[0][2].atan2(r[2][2]))
-    };
-    (
-        clean_zero(spin.to_degrees()),
-        clean_zero(tilt.to_degrees()),
-        clean_zero(roll.to_degrees()),
-    )
+    let (spin, tilt, roll) = OccurrencePlacement::angles_from_rotation_matrix(r);
+    (clean_zero(spin), clean_zero(tilt), clean_zero(roll))
 }
 
 /// Convert an SO(3) axis-angle rotation vector (radians) to a row-major rotation matrix.
