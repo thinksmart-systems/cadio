@@ -877,44 +877,7 @@ fn an_outline_follows_its_projected_edge_after_a_source_edit_and_reopen() {
     )
     .unwrap();
 
-    let (link, [a, b]) = (0..12)
-        .find_map(|edge| {
-            let result = call_session(
-                &registry,
-                &mut session,
-                "sketch.project_edge",
-                json!({"entity":"f1","edge":edge}),
-            )
-            .ok()?;
-            let points: [cadio_model::Point2; 2] =
-                serde_json::from_value(result["link"]["points"].clone()).ok()?;
-            ((points[0].distance(points[1]) - 20.0).abs() < 1e-9)
-                .then(|| (result["link"].clone(), points))
-        })
-        .expect("headless projection of a 20 mm edge");
-    let normal = [(a.y - b.y) / 20.0, (b.x - a.x) / 20.0];
-    let tip = [a.x + normal[0] * 5.0, a.y + normal[1] * 5.0];
-    let outline = call_session(
-        &registry,
-        &mut session,
-        "doc.create_profile",
-        json!({
-            "points": [[a.x,a.y],[b.x,b.y],tip],
-            "projections": [{"entity":"f1","edge":link["edge"],"vertices":[0,1]}],
-            "below": 1.0, "above": 1.0
-        }),
-    )
-    .unwrap();
-    assert!((outline["volume"].as_f64().unwrap() - 100.0).abs() < 1e-8);
-    call_session(
-        &registry,
-        &mut session,
-        "doc.set_constraints",
-        json!({
-            "id":"f2", "constraints":[{"kind":"horizontal","segment":0}]
-        }),
-    )
-    .unwrap();
+    projected_triangle(&registry, &mut session, "f1");
 
     let edit = |session: &mut Session, width| {
         call_session(
@@ -978,4 +941,95 @@ fn an_outline_follows_its_projected_edge_after_a_source_edit_and_reopen() {
             "projected sketch must export a valid 120 mm³ solid"
         );
     }
+}
+
+fn projected_triangle(registry: &Registry, session: &mut Session, source: &str) -> Value {
+    let (link, [a, b]) = (0..12)
+        .find_map(|edge| {
+            let result = call_session(
+                registry,
+                session,
+                "sketch.project_edge",
+                json!({"entity":source,"edge":edge}),
+            )
+            .ok()?;
+            let points: [cadio_model::Point2; 2] =
+                serde_json::from_value(result["link"]["points"].clone()).ok()?;
+            ((points[0].distance(points[1]) - 20.0).abs() < 1e-9)
+                .then(|| (result["link"].clone(), points))
+        })
+        .expect("headless projection of a 20 mm edge");
+    let normal = [(a.y - b.y) / 20.0, (b.x - a.x) / 20.0];
+    let tip = [a.x + normal[0] * 5.0, a.y + normal[1] * 5.0];
+    let outline = call_session(
+        registry,
+        session,
+        "doc.create_profile",
+        json!({
+            "points": [[a.x,a.y],[b.x,b.y],tip],
+            "projections": [{"entity":source,"edge":link["edge"],"vertices":[0,1]}],
+            "below": 1.0, "above": 1.0
+        }),
+    )
+    .unwrap();
+    assert!((outline["volume"].as_f64().unwrap() - 100.0).abs() < 1e-8);
+    call_session(
+        registry,
+        session,
+        "doc.set_constraints",
+        json!({
+            "id":outline["id"], "constraints":[{"kind":"horizontal","segment":0}]
+        }),
+    )
+    .unwrap();
+
+    outline
+}
+
+#[test]
+fn an_outline_follows_a_source_edit_while_it_is_rolled_back() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({"width":20.0,"height":10.0}),
+    )
+    .unwrap();
+    projected_triangle(&registry, &mut session, "f1");
+    call_session(&registry, &mut session, "doc.rollback", json!({"index":1})).unwrap();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_params",
+        json!({"id":"f1","params":{"width":30.0}}),
+    )
+    .unwrap();
+    call_session(&registry, &mut session, "doc.rollback", json!({"index":2})).unwrap();
+    let volume = session.computed_features()[1].volume().unwrap();
+    assert!((volume - 150.0).abs() < 1e-8, "projected volume {volume}");
+}
+
+#[test]
+fn a_projected_mirror_of_an_occurrence_follows_the_definition() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    for (command, params) in [
+        ("doc.create_body", json!({"width":20.0,"height":10.0})),
+        ("doc.occurrence", json!({"definition":"f1","x":8.0})),
+        ("doc.mirror", json!({"id":"f2","plane":"yz"})),
+    ] {
+        call_session(&registry, &mut session, command, params).unwrap();
+    }
+    projected_triangle(&registry, &mut session, "f3");
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_params",
+        json!({"id":"f1","params":{"width":30.0}}),
+    )
+    .unwrap();
+    let volume = session.features()[3].volume().unwrap();
+    assert!((volume - 150.0).abs() < 1e-8, "projected volume {volume}");
 }

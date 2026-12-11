@@ -13,6 +13,7 @@ use cadio_model::commands::{BooleanParams, Command, CreateBodyParams, CreateProf
 fn rect(x: f64, y: f64, width: f64, height: f64, below: f64, above: f64) -> Command {
     let (hw, hh) = (width / 2.0, height / 2.0);
     Command::CreateProfile(CreateProfileParams {
+        projections: Vec::new(),
         points: vec![
             [x - hw, y - hh],
             [x + hw, y - hh],

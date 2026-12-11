@@ -1,5 +1,5 @@
 //! Model-space projection and reevaluation of the profile vertices driven by it.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use cadio_model::sketch::ProfileProjection;
@@ -387,16 +387,14 @@ impl Session {
         for feature in &self.document.features {
             if !ids.contains(&feature.id)
                 && let Some(recipe) = &feature.recipe
-            {
-                if let Some(link) = profile_projections(recipe)?
+                && let Some(link) = profile_projections(recipe)?
                     .into_iter()
                     .find(|link| ids.contains(&link.entity))
-                {
-                    return Err(format!(
-                        "sketch `{}` projects an edge of `{}`",
-                        feature.id, link.entity
-                    ));
-                }
+            {
+                return Err(format!(
+                    "sketch `{}` projects an edge of `{}`",
+                    feature.id, link.entity
+                ));
             }
         }
         Ok(())
@@ -407,61 +405,54 @@ impl Session {
         source: usize,
         body: Arc<Body>,
         placement: Placement,
-    ) -> Result<Vec<(usize, Recipe, Arc<Body>)>, String> {
-        if !self.computed_features()[(source + 1).min(self.computed_features().len())..]
+    ) -> Result<ProjectedRebuild, String> {
+        let profiles: Vec<_> = self
+            .features()
             .iter()
-            .any(|feature| {
-                feature
-                    .recipe
-                    .as_ref()
-                    .is_some_and(|recipe| recipe.params.get("projections").is_some())
-            })
-        {
-            return Ok(Vec::new());
+            .enumerate()
+            .filter(|(_, feature)| feature.recipe.as_ref().is_some_and(has_projections))
+            .map(|(index, _)| index)
+            .collect();
+        if profiles.is_empty() {
+            return Ok(ProjectedRebuild::default());
         }
+
         let mut staged = self.clone_document();
+        // The rollback bar only limits what the user sees. Future authored features
+        // still need current bodies when the bar is restored.
+        staged.rollback = staged.features().len();
         staged.replace_projected_body(source, body);
         staged.document.features[source].placement = placement;
-        let mut changed = BTreeSet::from([staged.document.features[source].id.clone()]);
-        let mut updates = Vec::new();
-        for index in source + 1..staged.computed_features().len() {
-            let feature = &staged.document.features[index];
-            let Some(mut recipe) = feature.recipe.clone() else {
-                continue;
-            };
-            if !profile_projections(&recipe)?
+        let mut rebuild = ProjectionEvaluation {
+            indices: staged
+                .features()
                 .iter()
-                .any(|projection| changed.contains(&projection.entity))
-            {
-                continue;
-            }
-            staged.resolve_profile_projections(&mut recipe, index)?;
-            let recipe =
-                Self::solve_profile_constraints(&feature.id, recipe, &feature.sketch_constraints)?;
-            let body = Arc::new(Self::with_four_edge(
-                Self::with_top_fillet(
-                    staged.build_recipe(&recipe),
-                    feature.fillet.clone(),
-                    feature.top_fillet,
-                ),
-                &recipe,
-                feature.four_edge,
-            )?);
-            changed.insert(feature.id.clone());
-            staged.replace_projected_body(index, body.clone());
-            updates.push((index, recipe, body));
+                .enumerate()
+                .map(|(i, f)| (f.id.clone(), i))
+                .collect(),
+            changed: BTreeMap::from([(source, true)]),
+            visiting: BTreeSet::new(),
+            updates: ProjectedRebuild::default(),
+        };
+        for index in profiles {
+            rebuild.evaluate(&mut staged, index)?;
         }
-        Ok(updates)
+        Ok(rebuild.updates)
     }
 
-    pub(super) fn apply_projected_dependents(
-        &mut self,
-        updates: impl IntoIterator<Item = (usize, Recipe, Arc<Body>)>,
-    ) {
-        for (index, recipe, body) in updates {
-            self.replace_projected_body(index, body);
-            self.document.features[index].recipe = Some(recipe);
+    pub(super) fn apply_projected_dependents(&mut self, updates: ProjectedRebuild) {
+        for (index, recipe, body) in updates.profiles {
+            self.replace_profile_body(index, recipe, body);
         }
+        self.refresh_occurrences();
+        for (index, body) in updates.aliases {
+            self.replace_projected_body(index, body);
+        }
+    }
+
+    pub(super) fn replace_profile_body(&mut self, index: usize, recipe: Recipe, body: Arc<Body>) {
+        self.replace_projected_body(index, body);
+        self.document.features[index].recipe = Some(recipe);
     }
 
     fn replace_projected_body(&mut self, index: usize, body: Arc<Body>) {
@@ -473,6 +464,106 @@ impl Session {
             self.brep_scope.seed_body(&feature.id, &body);
         }
     }
+}
+
+#[derive(Default)]
+pub(super) struct ProjectedRebuild {
+    profiles: Vec<(usize, Recipe, Arc<Body>)>,
+    aliases: Vec<(usize, Arc<Body>)>,
+}
+
+struct ProjectionEvaluation {
+    indices: BTreeMap<String, usize>,
+    changed: BTreeMap<usize, bool>,
+    visiting: BTreeSet<usize>,
+    updates: ProjectedRebuild,
+}
+
+impl ProjectionEvaluation {
+    fn evaluate(&mut self, staged: &mut Session, index: usize) -> Result<bool, String> {
+        if let Some(changed) = self.changed.get(&index) {
+            return Ok(*changed);
+        }
+        let feature = staged.document.features[index].clone();
+        let Some(mut recipe) = feature.recipe.clone() else {
+            return Ok(false);
+        };
+        if !self.visiting.insert(index) {
+            return Err(format!("cyclic projection dependency at `{}`", feature.id));
+        }
+        let mut changed = false;
+        if let Some(source) = source_definition(&feature, &recipe) {
+            let source = self.source_index(&source)?;
+            changed = self.evaluate(staged, source)?;
+            if changed {
+                let body = if feature.occurrence().is_some() {
+                    staged.document.features[source]
+                        .body
+                        .clone()
+                        .ok_or_else(|| format!("projection source `{}` has no body", feature.id))?
+                } else {
+                    Arc::new(staged.reflected_body(&recipe)?)
+                };
+                staged.replace_projected_body(index, body.clone());
+                self.updates.aliases.push((index, body));
+            }
+        } else {
+            for projection in profile_projections(&recipe)? {
+                changed |= self.evaluate(staged, self.source_index(&projection.entity)?)?;
+            }
+            if changed {
+                staged.resolve_profile_projections(&mut recipe, index)?;
+                let recipe = Session::solve_profile_constraints(
+                    &feature.id,
+                    recipe,
+                    &feature.sketch_constraints,
+                )?;
+                let body = Arc::new(Session::with_four_edge(
+                    Session::with_top_fillet(
+                        staged.build_recipe(&recipe),
+                        feature.fillet,
+                        feature.top_fillet,
+                    ),
+                    &recipe,
+                    feature.four_edge,
+                )?);
+                staged.replace_profile_body(index, recipe.clone(), body.clone());
+                self.updates.profiles.push((index, recipe, body));
+            }
+        }
+        self.visiting.remove(&index);
+        self.changed.insert(index, changed);
+        Ok(changed)
+    }
+
+    fn source_index(&self, id: &str) -> Result<usize, String> {
+        self.indices
+            .get(id)
+            .copied()
+            .ok_or_else(|| format!("projection source `{id}` is missing"))
+    }
+}
+
+fn source_definition(feature: &Feature, recipe: &Recipe) -> Option<String> {
+    if let Some(occurrence) = feature.occurrence() {
+        Some(occurrence.definition)
+    } else if recipe.command == cadio_model::commands::MIRROR {
+        recipe
+            .params
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    } else {
+        None
+    }
+}
+
+pub(super) fn has_projections(recipe: &Recipe) -> bool {
+    recipe
+        .params
+        .get("projections")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|projections| !projections.is_empty())
 }
 
 fn profile_projections(recipe: &Recipe) -> Result<Vec<ProfileProjection>, String> {

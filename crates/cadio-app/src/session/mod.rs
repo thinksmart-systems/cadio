@@ -4726,7 +4726,7 @@ impl Session {
         let normalised = placement.normalised();
         let dependents = match &self.document.features[index].body {
             Some(body) => self.projected_dependents(index, body.clone(), normalised)?,
-            None => Vec::new(),
+            None => projection::ProjectedRebuild::default(),
         };
         self.checkpoint();
         self.document
@@ -4734,7 +4734,6 @@ impl Session {
             .insert(resolved_id, normalised.to_occurrence_placement());
         links::apply_local_placement(&mut self.document.features[index], normalised);
         self.apply_projected_dependents(dependents);
-        self.refresh_occurrences();
         self.invalidate_scene_cache();
         Ok(self.document.features[index].clone())
     }
@@ -5471,11 +5470,7 @@ impl Session {
                 continue;
             };
             if recipe.command == cadio_model::commands::MIRROR
-                && let Ok(params) =
-                    serde_json::from_value::<cadio_model::commands::MirrorParams>(recipe.params)
-                && let Ok(plane) = self.resolve_mirror_plane_with_datums(&params)
-                && let Some(source) = self.document.features.iter().find(|f| f.id == params.id)
-                && let Ok(mirrored) = Self::build_mirrored_body(source, plane)
+                && let Ok(mirrored) = self.reflected_body(&recipe)
             {
                 let size = Self::body_extent(&mirrored) as f32;
                 self.document.features[index].body = Some(std::sync::Arc::new(mirrored));
@@ -5499,6 +5494,19 @@ impl Session {
         if !self.document.mates.is_empty() {
             self.resolve_mates();
         }
+    }
+
+    fn reflected_body(&self, recipe: &Recipe) -> Result<cadio_model::Body, String> {
+        let params: cadio_model::commands::MirrorParams =
+            serde_json::from_value(recipe.params.clone()).map_err(|error| error.to_string())?;
+        let plane = self.resolve_mirror_plane_with_datums(&params)?;
+        let source = self
+            .document
+            .features
+            .iter()
+            .find(|feature| feature.id == params.id)
+            .ok_or_else(|| format!("no mirror source `{}`", params.id))?;
+        Self::build_mirrored_body(source, plane)
     }
 
     /// Active parametric assembly mates declared in this document.
@@ -6980,7 +6988,7 @@ impl Session {
 
         let mut next_recipe = Recipe::new(recipe.command.clone(), merged);
         self.resolve_profile_projections(&mut next_recipe, index)?;
-        if next_recipe.params.get("projections").is_some() {
+        if projection::has_projections(&next_recipe) {
             next_recipe = Self::solve_profile_constraints(
                 id,
                 next_recipe,
@@ -7005,13 +7013,12 @@ impl Session {
             self.document.features[index].placement,
         )?;
         self.checkpoint();
-        self.apply_projected_dependents([(index, next_recipe, body)]);
+        self.replace_profile_body(index, next_recipe, body);
         let feature = &mut self.document.features[index];
         if let Some(size) = params.get("above").and_then(serde_json::Value::as_f64) {
             feature.size = size as f32;
         }
         self.apply_projected_dependents(dependents);
-        self.refresh_occurrences();
         self.revision += 1;
         self.dirty = true;
         Ok(self.document.features[index].clone())
@@ -7078,10 +7085,9 @@ impl Session {
             self.document.features[index].placement,
         )?;
         self.checkpoint();
-        self.apply_projected_dependents([(index, next_recipe, body)]);
+        self.replace_profile_body(index, next_recipe, body);
         self.document.features[index].sketch_constraints = constraints;
         self.apply_projected_dependents(dependents);
-        self.refresh_occurrences();
         self.invalidate_caches();
         Ok(self.document.features[index].clone())
     }

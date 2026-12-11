@@ -10,6 +10,12 @@ A profile SHALL record the preceding source feature, persistent edge identity, a
 - **THEN** the evaluated outline and extruded body follow the new endpoints
 - **AND** saving and reopening preserves the result and the association
 
+#### Scenario: Edit a projection through history and derived geometry
+
+- **WHEN** a source is edited while a dependent sketch is past the rollback bar, or a sketch projects an occurrence or mirrored body derived from that source
+- **THEN** the dependent outline follows the evaluated source geometry when shown
+- **AND** a failed dependent rebuild leaves the edited source and the affected sketches unchanged
+
 ### Requirement: Signed partial revolutions in the document program
 
 The public revolve command and Rust DSL SHALL pass signed sweep angles to the kernel's capped revolution operation. Parameter edits and document replay SHALL use the recorded angle.

@@ -15,6 +15,7 @@ use cadio_model::commands::{
 /// swept from `below` to `above` that plane.
 fn disc(radius: f64, at: f64, below: f64, above: f64) -> Command {
     Command::CreateProfile(CreateProfileParams {
+        projections: Vec::new(),
         points: vec![[radius, 0.0], [-radius, 0.0]],
         arcs: vec![
             ProfileArc {
