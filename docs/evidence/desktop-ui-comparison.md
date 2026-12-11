@@ -28,6 +28,8 @@ The first selected screenshot caught the label overlay after selection and the p
 
 The nsh application bar adds Documents and Project… beside the tabs. The status strip shows updater information and renders its selection filter with a caption-size label. The duplicate revision was removed. GPUI displayed sketch point count and rebuild progress with a Stop control in the status strip. Those fields are absent from the nsh strip.
 
+A separate [Undo and Redo capture](native-desktop/workbench/undo-redo-contrast.png) shows the nsh application bar before and after the disabled-state adjustment. Both icons now use the application's muted foreground when disabled and its primary foreground when enabled. On the same X11 display, the contrast of the strongest painted glyph pixel against the bar rose from 2.48:1 to 5.43:1 in dark mode and from 1.86:1 to 4.90:1 in light mode. The capture checked both buttons disabled, Undo alone enabled and Redo alone enabled in each theme.
+
 To repeat the comparison on Linux with both executables:
 
 ```sh

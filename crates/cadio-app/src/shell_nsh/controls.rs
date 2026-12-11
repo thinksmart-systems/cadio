@@ -125,6 +125,7 @@ pub(super) fn button(
     );
     let t = w.colors();
     let appbar = name.starts_with("appbar:");
+    let appbar_history = matches!(name.as_str(), "appbar:undo" | "appbar:redo");
     let close_tab = name.starts_with("appbar:tab:close:");
     let nav = name.starts_with("nav:");
     let history = name.starts_with("history:");
@@ -164,9 +165,23 @@ pub(super) fn button(
         } else {
             15.
         };
-        body = body
-            .gap(px(4.))
-            .child(ribbon::glyph(&t, icon, false, size).opacity(if appbar { 0.68 } else { 1. }));
+        body = body.gap(px(4.));
+        if appbar_history {
+            body = body.child(dynamic(move || {
+                let ink = if allowed.get() {
+                    t.app_bar_ink
+                } else {
+                    t.app_bar_dim
+                };
+                ribbon::glyph(&crate::theme::Tokens { ink, ..t }, icon, false, size)
+            }));
+        } else {
+            body = body.child(ribbon::glyph(&t, icon, false, size).opacity(if appbar {
+                0.68
+            } else {
+                1.
+            }));
+        }
     }
     if quick {
         let shortcut = w
@@ -183,7 +198,13 @@ pub(super) fn button(
         body = body
             .w(px(size))
             .h(px(size))
-            .opacity(move || if allowed.get() { 1_f32 } else { 0.45 })
+            .opacity(move || {
+                if appbar_history || allowed.get() {
+                    1_f32
+                } else {
+                    0.45
+                }
+            })
             .px(px(0.))
             .justify_center()
             .tooltip(tooltip_text(t, hint));
