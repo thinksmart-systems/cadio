@@ -1,0 +1,45 @@
+name: Set up Cadio CI
+description: Restore the Rust build cache and install the system dependencies used by this job.
+inputs:
+  components:
+    description: Additional Rust components
+    default: ""
+  system:
+    description: Linux dependencies to install (none, desktop, or step)
+    default: "none"
+  nextest:
+    description: Install cargo-nextest
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@1.99.1
+      with:
+        components: ${{ inputs.components }}
+    - uses: Swatinem/rust-cache@v2
+    - uses: taiki-e/install-action@nextest
+      if: inputs.nextest == 'true'
+    - name: Install Linux test dependencies
+      if: inputs.system != 'none'
+      shell: bash
+      env:
+        CADIO_CI_SYSTEM: ${{ inputs.system }}
+      run: |
+        apt_options=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2)
+        if [[ "$CADIO_CI_SYSTEM" == step ]]; then
+          packages=(libocct-data-exchange-dev)
+        else
+          packages=(libgtk-4-dev pkg-config libssl-dev libfontconfig1-dev libfreetype-dev
+            libvulkan1 mesa-vulkan-drivers libegl1 libgl1
+            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev xvfb xauth)
+        fi
+        sudo apt-get "${apt_options[@]}" update
+        sudo apt-get "${apt_options[@]}" install -y --no-install-recommends "${packages[@]}"
+        if [[ "$CADIO_CI_SYSTEM" == desktop && -r /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]]; then
+          echo 'VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json' >> "$GITHUB_ENV"
+        fi
+    - name: Prefetch Cargo dependencies
+      shell: bash
+      env:
+        CARGO_NET_OFFLINE: "false"
+      run: cargo fetch --locked --offline || cargo fetch --locked

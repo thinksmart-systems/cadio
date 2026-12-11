@@ -39,3 +39,14 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 needless_range_loop = "allow"
+
+[profile.ci]
+inherits = "dev"
+debug = 0
+
+# Keep debug assertions and optimize the geometry pipeline used by slow tests.
+[profile.ci.package.cadio-kernel]
+opt-level = 2
+
+[profile.ci.package.cadio-model]
+opt-level = 2

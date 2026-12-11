@@ -1,7 +1,6 @@
 name: Native desktop
 
 on:
-  pull_request:
   workflow_call:
   workflow_dispatch:
 
@@ -10,12 +9,22 @@ permissions:
 
 jobs:
   native:
+    name: native (${{ matrix.label }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-24.04]
+        include:
+          - os: macos-latest
+            label: macos-latest
+            suite: gpu_display
+          - os: macos-latest
+            label: macos-latest UI
+            suite: ui_ux
+          - os: ubuntu-24.04
+            label: ubuntu-24.04
     runs-on: ${{ matrix.os }}
     env:
+      CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
@@ -30,7 +39,8 @@ jobs:
           pkg-config --atleast-version=4.14 gtk4
       - name: Verify the native production dependency graph
         run: |
-          cargo fetch --locked
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          cargo fetch --locked --offline --target "$host" || cargo fetch --locked --target "$host"
           cargo tree --locked --offline -p cadio-app --no-default-features --features nsh --edges normal --prefix none --format '{p}' > graph.txt
           cargo tree --locked --offline -p cadio-app --edges normal --prefix none --format '{p}' > default-graph.txt
           cmp graph.txt default-graph.txt
@@ -39,17 +49,26 @@ jobs:
           if grep -E '^name = "gpui([_-]|")' Cargo.lock; then exit 1; fi
           grep -q '^nsh-core v0\.9\.0' graph.txt
           if grep -Eq '^gpui([ -])|^nsh-core v0\.[0-8]\.' graph.txt; then exit 1; fi
-          cargo build --offline --locked --no-default-features --features nsh -p cadio-app --bin cadio
+      # CI runs the Linux headless suites separately on PRs. The package workflow
+      # calls this workflow and still qualifies both suites before distribution.
       - name: Run native desktop contracts
+        if: runner.os == 'macOS' || github.event_name != 'pull_request'
+        env:
+          CADIO_NATIVE_SUITE: ${{ matrix.suite }}
         run: |
           CADIO_DATA_HOME="$(mktemp -d)"
           export CADIO_DATA_HOME
           if [ "$RUNNER_OS" = Linux ]; then
             CADIO_REQUIRE_GPU=1 xvfb-run -a cargo test --offline --locked -p cadio-app --no-default-features --features nsh --test gpu_display --test ui_ux -- --test-threads=1
           else
-            cargo test --offline --locked -p cadio-app --no-default-features --features nsh --test gpu_display --test ui_ux -- --test-threads=1
-            python3 scripts/tests/test_installer.py
+            cargo test --offline --locked -p cadio-app --no-default-features --features nsh --test "$CADIO_NATIVE_SUITE" -- --test-threads=1
+            if [ "$CADIO_NATIVE_SUITE" = ui_ux ]; then
+              python3 scripts/tests/test_installer.py
+            fi
           fi
+      - name: Build the production app for the Linux window probes
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        run: cargo build --offline --locked --no-default-features --features nsh -p cadio-app --bin cadio
       - name: Exercise a visible GTK workbench with Vulkan and with software painting
         if: runner.os == 'Linux'
         run: |
@@ -67,3 +86,14 @@ jobs:
           scripts/tests/headless-wayland.sh /usr/bin/python3 scripts/tests/native-viewport-linux.py target/debug/cadio --wayland
           scripts/tests/headless-wayland.sh /usr/bin/python3 scripts/tests/native-viewport-linux.py target/debug/cadio --wayland --software
           scripts/tests/headless-wayland.sh /usr/bin/python3 scripts/tests/native-viewport-linux.py target/debug/cadio --wayland --editor
+
+  required:
+    name: Native desktop required
+    runs-on: ubuntu-latest
+    if: always()
+    needs: native
+    steps:
+      - name: Require all native jobs to pass
+        env:
+          NATIVE_RESULT: ${{ needs.native.result }}
+        run: test "$NATIVE_RESULT" = success
