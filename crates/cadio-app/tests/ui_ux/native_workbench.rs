@@ -475,6 +475,22 @@ fn typed_mirror_keeps_the_preview_uncommitted_and_commits_the_chosen_plane_once(
 }
 
 #[test]
+fn typed_task_preview_tracks_model_changes() {
+    let mut bench = Workbench::new();
+    bench.call("doc.create_body", json!({})).unwrap();
+    bench
+        .call(
+            "ui.begin_mirror",
+            json!({"id":"f1","offset":12.,"plane":"yz"}),
+        )
+        .unwrap();
+    assert_eq!(bench.task_preview_scene().unwrap().len(), 2);
+    bench.call("doc.create_cylinder", json!({})).unwrap();
+    assert_eq!(bench.task_preview_scene().unwrap().len(), 3);
+    assert_eq!(bench.session().features().len(), 2);
+}
+
+#[test]
 fn starting_a_sketch_dismisses_the_previous_editing_task() {
     let mut bench = Workbench::new();
     bench.call("doc.create_body", json!({})).unwrap();
@@ -549,6 +565,13 @@ fn the_two_pick_wizard_builds_a_real_mate_and_scalar_preview_is_one_undoable_edi
     assert_eq!(w.session().mates()[0].kind.scalar_value(), Some(8.));
     w.call("doc.undo", json!({})).unwrap();
     assert_eq!(w.session().mates()[0].kind.scalar_value(), Some(0.));
+
+    w.call("ui.mate_preview", json!({"id":"joint","value":6.}))
+        .unwrap();
+    assert!(w.task_preview_scene().is_some());
+    w.call("doc.remove_mate", json!({"id":"joint"})).unwrap();
+    assert!(w.session().mates().is_empty());
+    assert!(w.task_preview_scene().is_none());
 }
 
 #[test]

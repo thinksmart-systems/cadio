@@ -901,8 +901,8 @@ fn patch_tint(
 pub(super) fn displayed_scene(wb: &Workbench) -> Cow<'_, [SceneEntity]> {
     let mut scene = wb
         .source_preview_scene()
-        .or_else(|| wb.task_preview_scene())
         .or_else(|| wb.gizmo_preview_scene())
+        .or_else(|| wb.task_preview_scene())
         .or_else(|| wb.sweep_scene())
         .map(Cow::Borrowed)
         .unwrap_or_else(|| Cow::Owned(wb.session().scene()));
@@ -1002,6 +1002,45 @@ fn software_model(mut paint: Painter, wb: &Workbench, vp: Viewport, dark: bool) 
 mod tests {
     use super::*;
     use crate::shell_nsh::state::Workbench;
+
+    #[test]
+    fn dragging_a_slot_dimension_displays_the_drag_geometry_over_the_task_preview() {
+        let mut wb = Workbench::new();
+        wb.resize_viewport(800., 600.);
+        let camera = wb.session_mut().view_mut().camera_mut();
+        *camera = CameraState::new(cadio_viewer::Vec3::ZERO, 50.);
+        camera.set_named_view(cadio_viewer::NamedView::Iso);
+        wb.call(
+            "ui.task",
+            json!({"command":"doc.create_slot","params":{"length":15.,"width":4.,"height":3.}}),
+        )
+        .unwrap();
+        assert!(wb.task_preview_scene().is_some());
+        let handle = wb
+            .projected_gizmos()
+            .into_iter()
+            .find(|p| p.handle.name == "gizmo:length")
+            .unwrap();
+        wb.begin_gizmo(&handle.handle.name, handle.tip).unwrap();
+        let point = cadio_viewer::Point2::new(
+            handle.tip.x + handle.screen_dir.x * 36.,
+            handle.tip.y + handle.screen_dir.y * 36.,
+        );
+        wb.move_gizmo(point, false).unwrap();
+
+        let drag = wb.gizmo().drag.as_ref().unwrap();
+        assert_ne!(drag.current_value, drag.start_value);
+        assert!(std::ptr::eq(
+            displayed_scene(&wb).as_ref(),
+            wb.gizmo_preview_scene().unwrap()
+        ));
+        assert_eq!(wb.session().undo_depth(), 0);
+        assert!(wb.session().features().is_empty());
+
+        wb.call("doc.create_body", json!({})).unwrap();
+        assert!(wb.gizmo_preview_scene().is_none());
+        assert_eq!(displayed_scene(&wb).len(), 2);
+    }
 
     #[test]
     fn only_geometry_changes_replace_the_scene_and_only_view_changes_invalidate_picks() {

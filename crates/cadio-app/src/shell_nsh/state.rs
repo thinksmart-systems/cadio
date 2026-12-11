@@ -524,8 +524,16 @@ impl Workbench {
         let before = (self.active_tab_id(), self.session().revision());
         let had_context = (self.sketch_open(), self.drawing().is_open());
         let result = self.dispatch(id, params.clone(), policy);
-        if before != (self.active_tab_id(), self.session().revision()) {
+        let after = (self.active_tab_id(), self.session().revision());
+        let edited_tab = before.0 == after.0 && before.1 != after.1;
+        if before != after {
             self.clear_sweep();
+            if self.mate_preview.take().is_some() {
+                self.clear_task_scene();
+            }
+        }
+        if edited_tab {
+            self.cancel_gizmo();
         }
 
         if let Ok(out) = &result
@@ -577,11 +585,12 @@ impl Workbench {
             };
         }
         if result.is_ok() {
-            if before.0 == self.active_tab_id()
-                && before.1 != self.session().revision()
-                && self.task.is_some()
-            {
-                self.refresh_task_scene();
+            if edited_tab {
+                if self.task.is_some() {
+                    self.refresh_task_scene();
+                } else if self.typed.active().is_some() {
+                    self.refresh_typed_preview();
+                }
             }
             self.after_edit(id, before);
         }
