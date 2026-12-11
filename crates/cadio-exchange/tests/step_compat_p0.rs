@@ -87,7 +87,7 @@ fn complex_angle_units_and_assembly_transform() {
     let (asm, report) = read_assembly_with_report(&path).expect("read complex assembly");
     assert_eq!(asm.instances.len(), 1);
     assert_eq!(asm.instances[0].name, "PART_A");
-    assert!((asm.instances[0].at[0] - 25.0).abs() < 1e-6);
+    assert!((asm.instances[0].placement.x - 25.0).abs() < 1e-6);
     assert!(report.diagnostic.closed);
     let _ = std::fs::remove_file(&path);
 }

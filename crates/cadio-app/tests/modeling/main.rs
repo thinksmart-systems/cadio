@@ -6,6 +6,7 @@ mod four_edge;
 mod happy_path;
 mod import_assembly;
 mod interop_and_drawing;
+mod linked_step_placements;
 mod mass_properties;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 #[path = "../support/native.rs"]
@@ -20,6 +21,7 @@ mod rollback;
 mod selection;
 mod sketch_arcs_and_projection;
 mod sketch_constraints_persistence;
+mod step_transfer;
 mod sweep;
 mod wave15_parameters_and_sketch;
 mod wave17_assembly_mates;

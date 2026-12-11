@@ -2,13 +2,13 @@
 # New or untouched Rust files must stay <= 1500 lines.
 # Existing files above 1500 lines are recorded here and may only shrink, never grow.
 crates/cadio-app/src/gpu.rs 3176
-crates/cadio-app/src/session/builtin.rs 13178
+crates/cadio-app/src/session/builtin.rs 13166
 crates/cadio-app/src/session/command/tests.rs 3741
 crates/cadio-app/src/session/m4.rs 2461
-crates/cadio-app/src/session/mate_solver.rs 2237
-crates/cadio-app/src/session/mod.rs 8927
+crates/cadio-app/src/session/mate_solver.rs 2225
+crates/cadio-app/src/session/mod.rs 8779
 crates/cadio-app/src/session/sketch_constraints.rs 3547
-crates/cadio-app/tests/agent/command_contract_matrix.rs 4356
+crates/cadio-app/tests/agent/command_contract_matrix.rs 4355
 crates/cadio-app/tests/benchmarks/mechanical_benchmarks.rs 1761
 crates/cadio-app/tests/dsl/design_project.rs 3176
 crates/cadio-app/tests/gpu_display/surface_display_matrix.rs 2087
@@ -17,14 +17,14 @@ crates/cadio-design/src/eval.rs 9025
 crates/cadio-design/src/lift.rs 4686
 crates/cadio-design/src/part.rs 5251
 crates/cadio-design/tests/dsl_feature_matrix.rs 1705
-crates/cadio-exchange/examples/step_corpus_bench.rs 3118
+crates/cadio-exchange/examples/step_corpus_bench.rs 3110
 crates/cadio-exchange/src/dxf.rs 2472
 crates/cadio-exchange/src/pdf.rs 2017
-crates/cadio-exchange/src/step.rs 8752
+crates/cadio-exchange/src/step.rs 8375
 crates/cadio-exchange/src/svg.rs 2737
 crates/cadio-exchange/tests/step_interop_corpus.rs 2647
 crates/cadio-kernel/src/blend.rs 18556
-crates/cadio-kernel/src/boolean.rs 2652
+crates/cadio-kernel/src/boolean.rs 2579
 crates/cadio-kernel/src/cellular_partition.rs 1564
 crates/cadio-kernel/src/classify.rs 1502
 crates/cadio-kernel/src/constraint.rs 5220
@@ -33,7 +33,7 @@ crates/cadio-kernel/src/extrude.rs 1612
 crates/cadio-kernel/src/face_split.rs 1915
 crates/cadio-kernel/src/fuse.rs 7064
 crates/cadio-kernel/src/heal.rs 3556
-crates/cadio-kernel/src/hlr.rs 5872
+crates/cadio-kernel/src/hlr.rs 5870
 crates/cadio-kernel/src/loft.rs 1740
 crates/cadio-kernel/src/mass.rs 2731
 crates/cadio-kernel/src/nurbs_ops.rs 2483
@@ -48,4 +48,4 @@ crates/cadio-kernel/tests/kernel.rs 2312
 crates/cadio-kernel/tests/moments.rs 2096
 crates/cadio-kernel/tests/nurbs_ops.rs 1623
 crates/cadio-kernel/tests/shell.rs 1837
-crates/cadio-model/src/commands.rs 3713
+crates/cadio-model/src/commands.rs 3699

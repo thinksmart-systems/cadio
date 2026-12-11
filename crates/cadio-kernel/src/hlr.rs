@@ -4991,11 +4991,8 @@ fn measure_edge(edge_curve: &CurveDef, basis: &CameraBasis) -> ([f64; 2], f64, V
         _ => 64,
     };
     let samples: Vec<[f64; 2]> = (0..=steps)
-        .map(|i| {
-            basis
-                .project(edge_curve.point_at(i as f64 / steps as f64))
-                .0
-        })
+        .map(|i| edge_curve.point_at(i as f64 / steps as f64))
+        .map(|point| basis.project(point).0)
         .collect();
     let center = match edge_curve {
         CurveDef::Circle { centre, .. } => basis.project(*centre).0,
@@ -5043,30 +5040,31 @@ pub fn remeasure_annotation(
         .ok_or_else(|| DrawingError::UnknownBody {
             name: target.body.clone(),
         })?;
-    let edge = body
-        .edge(entity_id)
-        .ok_or_else(|| DrawingError::DanglingAssociation {
-            body: target.body.clone(),
-            entity: entity_id,
-        })?;
     let curve = body
-        .curve(edge.curve)
+        .edge(entity_id)
+        .and_then(|edge| body.curve(edge.curve))
         .ok_or_else(|| DrawingError::DanglingAssociation {
             body: target.body.clone(),
             entity: entity_id,
         })?;
     let basis = CameraBasis::from_view(view);
-    let (center, radius, samples) = measure_edge(curve, &basis);
-    let diameter = 2.0 * radius;
-
-    Ok(match annotation.geometry {
-        AnnotationGeometry::Diameter { leader_angle, .. } => AnnotationGeometry::Diameter {
-            center_mm: center,
-            radius_mm: radius,
+    if let AnnotationGeometry::Diameter { leader_angle, .. } = annotation.geometry {
+        let CurveDef::Circle { centre, radius, .. } = curve else {
+            return Err(DrawingError::NotMeasurable {
+                what: "a diameter dimension requires a circular model edge",
+            });
+        };
+        let diameter = 2.0 * radius;
+        return Ok(AnnotationGeometry::Diameter {
+            center_mm: basis.project(*centre).0,
+            radius_mm: *radius,
             leader_angle,
             value_mm: diameter,
             label: format!("Ø{diameter:.2}"),
-        },
+        });
+    }
+    let (center, radius, samples) = measure_edge(curve, &basis);
+    Ok(match annotation.geometry {
         AnnotationGeometry::Radius { leader_angle, .. } => AnnotationGeometry::Radius {
             center_mm: center,
             radius_mm: radius,

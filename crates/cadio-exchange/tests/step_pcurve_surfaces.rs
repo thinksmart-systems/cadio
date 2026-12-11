@@ -510,8 +510,11 @@ fn external(text: &str, unit: &str, factor: f64) -> String {
             out.push('\n');
             continue;
         }
-        if line.contains("=SI_UNIT(") {
-            out.push_str(unit);
+        if line.contains("LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.)") {
+            // Keep the length unit's identity so the shape context references the replacement.
+            let id = line.split_once('=').unwrap().0;
+            let (foreign_id, _) = unit.lines().last().unwrap().trim().split_once('=').unwrap();
+            out.push_str(&unit.replace(&format!("{foreign_id}="), &format!("{id}=")));
             out.push('\n');
             continue;
         }

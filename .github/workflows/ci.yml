@@ -203,13 +203,13 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - uses: extractions/setup-just@v2
-      - name: Install headless Linux Vulkan (lavapipe) & Xvfb dependencies
+      - name: Install Linux display and independent STEP reader dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libgtk-4-dev pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
             libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev xvfb
+            libwayland-dev xvfb libocct-data-exchange-dev
       - name: Prefetch Cargo dependencies
         env:
           CARGO_NET_OFFLINE: "false"
@@ -223,3 +223,5 @@ jobs:
           just deterministic-collections naming test-layout source-size arch-check governance-test fmt-check clippy doc-check
           CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked -- --test-threads=1
           CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --lib --test modeling --test benchmarks --offline --locked -- --test-threads=1
+      - name: Transfer exported parts and assemblies with Open CASCADE
+        run: bash scripts/check-step-transfer.sh

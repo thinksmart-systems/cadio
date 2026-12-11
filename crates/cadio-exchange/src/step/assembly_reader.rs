@@ -1,0 +1,313 @@
+//! Read definition geometry and compose assembly usage placements in the source graph.
+use super::*;
+
+impl Part21 {
+    pub(super) fn assembly_with_diagnostic(
+        &self,
+        unit: Unit,
+    ) -> Result<(Assembly, StepSewingDiagnostic), StepError> {
+        let unsupported = |what: String| StepError::Unsupported(what);
+        let mut children_by_parent: BTreeMap<u64, Vec<(u64, u64, String)>> = BTreeMap::new();
+        let mut child_nodes: BTreeSet<u64> = BTreeSet::new();
+        let mut usage_ids = BTreeSet::new();
+        for (number, (name, arguments)) in &self.records {
+            if name != "NEXT_ASSEMBLY_USAGE_OCCURRENCE" {
+                continue;
+            }
+            let items = named(arguments, 4).map_err(|what| {
+                unsupported(format!("NEXT_ASSEMBLY_USAGE_OCCURRENCE #{number}: {what}"))
+            })?;
+            let usage_id = unquoted(named_item(arguments));
+            let parent = reference_of(items[2]).map_err(|what| {
+                unsupported(format!("NEXT_ASSEMBLY_USAGE_OCCURRENCE #{number}: {what}"))
+            })?;
+            let child = reference_of(items[3]).map_err(|what| {
+                unsupported(format!("NEXT_ASSEMBLY_USAGE_OCCURRENCE #{number}: {what}"))
+            })?;
+            if usage_id.is_empty() || !usage_ids.insert((parent, usage_id.clone())) {
+                return Err(unsupported(format!(
+                    "NEXT_ASSEMBLY_USAGE_OCCURRENCE #{number} has an empty or duplicate identifier under its parent"
+                )));
+            }
+            children_by_parent
+                .entry(parent)
+                .or_default()
+                .push((*number, child, usage_id));
+            child_nodes.insert(child);
+        }
+        // A context-dependent shape is an assembly declaration even if its usage was lost.
+        for (number, (kind, args)) in &self.records {
+            if kind != "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" {
+                continue;
+            }
+            let usage = arguments_of(inside(args))
+                .get(1)
+                .and_then(|shape| reference_of(shape).ok())
+                .and_then(|pds| self.records.get(&pds))
+                .filter(|(kind, _)| kind == "PRODUCT_DEFINITION_SHAPE")
+                .and_then(|(_, args)| named(args, 2).ok())
+                .and_then(|items| reference_of(items[1]).ok())
+                .and_then(|usage| self.records.get(&usage));
+            if !matches!(usage, Some((kind, _)) if kind == "NEXT_ASSEMBLY_USAGE_OCCURRENCE") {
+                return Err(unsupported(format!(
+                    "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION #{number} has no assembly usage"
+                )));
+            }
+        }
+        if children_by_parent.is_empty() {
+            return Err(StepError::NoAssembly);
+        }
+
+        // Detect any cycle in the assembly product graph before traversing.
+        let mut visiting: BTreeSet<u64> = BTreeSet::new();
+        let mut visited: BTreeSet<u64> = BTreeSet::new();
+        for &parent in children_by_parent.keys() {
+            detect_assembly_cycle(parent, &children_by_parent, &mut visiting, &mut visited)?;
+        }
+
+        let roots: Vec<u64> = children_by_parent
+            .keys()
+            .copied()
+            .filter(|parent| !child_nodes.contains(parent))
+            .collect();
+        if roots.is_empty() {
+            return Err(unsupported(
+                "cyclic assembly reference: no root product definition exists".to_owned(),
+            ));
+        }
+
+        // A placement's point is a file number too, so it crosses the same unit boundary as every
+        // other coordinate: the model's numbers per file number.
+        let per_file = 1.0 / (millimetres_per(unit) / self.length_unit()?);
+        let mut products = BTreeMap::new();
+        let mut claimed = BTreeSet::new();
+        for pd in child_nodes.iter().copied().chain(roots.iter().copied()) {
+            let product = self.product_identity(pd)?;
+            if !claimed.insert(product.0.clone()) {
+                return Err(unsupported(format!(
+                    "ambiguous source product identity for PRODUCT_DEFINITION #{pd}"
+                )));
+            }
+            products.insert(pd, product);
+        }
+        let mut part_cache: BTreeMap<u64, (Body, StepSewingDiagnostic)> = BTreeMap::new();
+        let mut total_edges = 0usize;
+        let mut paired_edges = 0usize;
+        let mut open_edges = 0usize;
+        let mut all_closed = true;
+        let mut warnings = Vec::new();
+        let mut seen_parts = BTreeSet::new();
+        let mut instances = Vec::new();
+
+        let identity_rot = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let identity_pos = [0.0, 0.0, 0.0];
+
+        struct WalkCtx<'a> {
+            part: &'a Part21,
+            unit: Unit,
+            per_file: f64,
+            children_by_parent: &'a BTreeMap<u64, Vec<(u64, u64, String)>>,
+            products: &'a BTreeMap<u64, (String, String)>,
+            part_cache: &'a mut BTreeMap<u64, (Body, StepSewingDiagnostic)>,
+            total_edges: &'a mut usize,
+            paired_edges: &'a mut usize,
+            open_edges: &'a mut usize,
+            all_closed: &'a mut bool,
+            warnings: &'a mut Vec<String>,
+            seen_parts: &'a mut BTreeSet<u64>,
+            instances: &'a mut Vec<Instance>,
+        }
+
+        fn walk(
+            ctx: &mut WalkCtx<'_>,
+            node_pd: u64,
+            parent_rot: [[f64; 3]; 3],
+            parent_pos: [f64; 3],
+            usage_path: &mut Vec<String>,
+        ) -> Result<(), StepError> {
+            let Some(edges) = ctx.children_by_parent.get(&node_pd) else {
+                return Ok(());
+            };
+            for (usage, child, usage_id) in edges {
+                usage_path.push(usage_id.clone());
+                let (local_pos, local_rot, transform_id) =
+                    ctx.part.transform_of(*usage, ctx.per_file)?;
+                let world_rot = multiply(parent_rot, local_rot);
+                let world_pos = [
+                    parent_pos[0]
+                        + parent_rot[0][0] * local_pos[0]
+                        + parent_rot[0][1] * local_pos[1]
+                        + parent_rot[0][2] * local_pos[2],
+                    parent_pos[1]
+                        + parent_rot[1][0] * local_pos[0]
+                        + parent_rot[1][1] * local_pos[1]
+                        + parent_rot[1][2] * local_pos[2],
+                    parent_pos[2]
+                        + parent_rot[2][0] * local_pos[0]
+                        + parent_rot[2][1] * local_pos[1]
+                        + parent_rot[2][2] * local_pos[2],
+                ];
+                if ctx.children_by_parent.contains_key(child) {
+                    walk(ctx, *child, world_rot, world_pos, usage_path)?;
+                } else {
+                    let (product_id, name) = &ctx.products[child];
+                    let body = {
+                        let shape = ctx.part.definition_shape(*child).ok_or_else(|| {
+                            StepError::Unsupported(format!("PRODUCT_DEFINITION #{child} ({name}) has no supported shape representation"))
+                        })?;
+                        let cache_key = match &shape {
+                            DefinitionShape::Shells(key, _, _) => *key,
+                            DefinitionShape::Wire(key, _) => *key,
+                        };
+                        if let Some((cached, _)) = ctx.part_cache.get(&cache_key) {
+                            cached.clone()
+                        } else {
+                            let (built_body, diag) = match shape {
+                                DefinitionShape::Shells(_, shell_refs, false) => {
+                                    match ctx.part.build_solid_shells(ctx.unit, &shell_refs) {
+                                        Ok(valid_body) => {
+                                            let d = diagnose_body(&valid_body);
+                                            (valid_body, d)
+                                        }
+                                        Err(_) => {
+                                            let mut raw = ctx
+                                                .part
+                                                .build_shells_unchecked(ctx.unit, &shell_refs)?;
+                                            prune_unused_entities(&mut raw);
+                                            let mut d = diagnose_body(&raw);
+                                            if d.open_edges > 0 {
+                                                raw.kind = BodyKind::Sheet;
+                                            }
+                                            d.closed = false;
+                                            (raw, d)
+                                        }
+                                    }
+                                }
+                                DefinitionShape::Shells(_, shell_refs, true) => {
+                                    let mut raw =
+                                        ctx.part.build_shells_unchecked(ctx.unit, &shell_refs)?;
+                                    prune_unused_entities(&mut raw);
+                                    raw.kind = BodyKind::Sheet;
+                                    let mut d = diagnose_body(&raw);
+                                    d.closed = false;
+                                    (raw, d)
+                                }
+                                DefinitionShape::Wire(_, item_refs) => {
+                                    let (raw, import_warnings) = ctx
+                                        .part
+                                        .build_wire_unchecked_with_warnings(ctx.unit, &item_refs)?;
+                                    let mut d = diagnose_body(&raw);
+                                    d.warnings.extend(import_warnings);
+                                    (raw, d)
+                                }
+                            };
+                            if ctx.seen_parts.insert(cache_key) {
+                                *ctx.total_edges += diag.total_edges;
+                                *ctx.paired_edges += diag.paired_edges;
+                                *ctx.open_edges += diag.open_edges;
+                                *ctx.all_closed &= diag.closed;
+                                ctx.warnings.extend(diag.warnings.clone());
+                            }
+                            ctx.part_cache.insert(cache_key, (built_body.clone(), diag));
+                            built_body
+                        }
+                    };
+                    let (spin, tilt, roll) = decompose_euler_zyx(world_rot, transform_id)?;
+                    let [x, y, z] = world_pos;
+                    ctx.instances.push(Instance {
+                        name: name.clone(),
+                        product_id: product_id.clone(),
+                        usage_path: usage_path.clone(),
+                        placement: OccurrencePlacement {
+                            x,
+                            y,
+                            z,
+                            spin,
+                            tilt,
+                            roll,
+                        },
+                        body,
+                    });
+                }
+                usage_path.pop();
+            }
+            Ok(())
+        }
+
+        let mut walk_ctx = WalkCtx {
+            part: self,
+            unit,
+            per_file,
+            children_by_parent: &children_by_parent,
+            products: &products,
+            part_cache: &mut part_cache,
+            total_edges: &mut total_edges,
+            paired_edges: &mut paired_edges,
+            open_edges: &mut open_edges,
+            all_closed: &mut all_closed,
+            warnings: &mut warnings,
+            seen_parts: &mut seen_parts,
+            instances: &mut instances,
+        };
+
+        for root in roots {
+            walk(
+                &mut walk_ctx,
+                root,
+                identity_rot,
+                identity_pos,
+                &mut vec![products[&root].0.clone()],
+            )?;
+        }
+
+        let diagnostic = StepSewingDiagnostic {
+            total_edges,
+            paired_edges,
+            open_edges,
+            closed: all_closed && open_edges == 0 && total_edges > 0,
+            warnings,
+        };
+        // Part 21 record numbers are arbitrary. Stable traversal order also keeps document
+        // occurrence numbers unchanged when an author rewrites the same product graph.
+        instances.sort_by(|a, b| a.usage_path.cmp(&b.usage_path));
+        Ok((Assembly { instances, unit }, diagnostic))
+    }
+
+    /// Resolve product identity through the STEP definition chain. The length prefixes keep
+    /// different identifier tuples distinct even when their text contains a separator.
+    fn product_identity(&self, pd: u64) -> Result<(String, String), StepError> {
+        let read = || -> Option<(String, String)> {
+            let (kind, args) = self.records.get(&pd)?;
+            if kind != "PRODUCT_DEFINITION" {
+                return None;
+            }
+            let definition = unquoted(named_item(args));
+            let formation_ref = reference_of(named(args, 3).ok()?[1]).ok()?;
+            let (kind, args) = self.records.get(&formation_ref)?;
+            if !matches!(
+                kind.as_str(),
+                "PRODUCT_DEFINITION_FORMATION"
+                    | "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE"
+            ) {
+                return None;
+            }
+            let formation = unquoted(named_item(args));
+            let product_ref = reference_of(named(args, 2).ok()?[1]).ok()?;
+            let (kind, args) = self.records.get(&product_ref)?;
+            if kind != "PRODUCT" {
+                return None;
+            }
+            let product = unquoted(named_item(args));
+            let name = unquoted(named(args, 1).ok()?[0]);
+            let identity = [product.as_str(), formation.as_str(), definition.as_str()]
+                .map(|field| format!("{}:{field}", field.len()))
+                .concat();
+            Some((identity, name))
+        };
+        read().ok_or_else(|| {
+            StepError::Unsupported(format!(
+                "PRODUCT_DEFINITION #{pd} has no complete source product identity"
+            ))
+        })
+    }
+}

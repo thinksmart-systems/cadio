@@ -1842,15 +1842,14 @@ fn contract_matrix() -> Vec<ContractSpec> {
                     "datums": ["A"],
                 })
             },
-            // A body the model does not state is what an association may not name.
-            invalid_params: |_| {
+            // The same straight edge can supply a linear dimension, but has no diameter.
+            invalid_params: |c| {
                 json!({
                     "sheet": "sheet1",
                     "view": "front",
-                    "kind": "linear",
-                    "body": "no_such_body",
-                    "start_mm": [-10.0, 0.0],
-                    "end_mm": [10.0, 0.0],
+                    "kind": "diameter",
+                    "body": c.body_id,
+                    "entity_id": c.edge_id,
                 })
             },
             expect_result_keys: &[
