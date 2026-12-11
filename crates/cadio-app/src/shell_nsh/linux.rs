@@ -7,6 +7,11 @@ use nsh_platform_linux::{
 };
 use std::{cell::RefCell, rc::Rc};
 
+struct WorkbenchWindow {
+    window: gtk::ApplicationWindow,
+    view: Rc<AppView>,
+}
+
 pub(super) fn run(root: Root, path: Option<String>) -> glib::ExitCode {
     const APP_ID: &str = "systems.thinksmart.cadio";
     glib::set_prgname(Some(APP_ID));
@@ -15,11 +20,11 @@ pub(super) fn run(root: Root, path: Option<String>) -> glib::ExitCode {
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .register_session(true)
         .build();
-    let shown: Rc<RefCell<Option<(gtk::ApplicationWindow, Rc<AppView>)>>> = Rc::default();
+    let shown = Rc::new(RefCell::new(None::<WorkbenchWindow>));
     let main = shown.clone();
     app.connect_activate(move |app| {
-        if let Some((win, _)) = main.borrow().as_ref() {
-            win.present();
+        if let Some(workbench) = main.borrow().as_ref() {
+            workbench.window.present();
             return;
         }
         let view = AppView::new(AppOptions {
@@ -64,14 +69,17 @@ pub(super) fn run(root: Root, path: Option<String>) -> glib::ExitCode {
         app.set_accels_for_action("window.close", &["<Control>w"]);
         app.connect_query_end(move |_| ask());
         view.load(App::Rust(root.clone()));
-        *main.borrow_mut() = Some((win.clone(), view));
+        *main.borrow_mut() = Some(WorkbenchWindow {
+            window: win.clone(),
+            view,
+        });
         win.present();
     });
     app.connect_open(move |app, files, _| {
         app.activate();
-        if let Some((_, view)) = shown.borrow().as_ref() {
+        if let Some(workbench) = shown.borrow().as_ref() {
             for file in files {
-                view.open_url(&file.uri());
+                workbench.view.open_url(&file.uri());
             }
         }
     });
