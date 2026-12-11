@@ -46,6 +46,8 @@ jobs:
         run: just fmt-check
       - name: Install cargo-deny
         uses: taiki-e/install-action@cargo-deny
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
       - name: Dependency license, ban, and source check
         run: just deny
       - name: Run fast gate (tokens, type, layering, layout, ratchets, specs, --lib)
@@ -186,6 +188,8 @@ jobs:
         env:
           CARGO_NET_OFFLINE: "false"
         run: cargo fetch --locked
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
       - name: Run cadio-design and cadio-app DSL suites
         run: just test-dsl
 
@@ -212,6 +216,8 @@ jobs:
         env:
           CARGO_NET_OFFLINE: "false"
         run: cargo fetch --locked
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
       - name: Run full workspace check (layout, ratchets, fmt, clippy, core+modeling+benchmarks tests, doc)
         run: |
           if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
@@ -219,7 +225,8 @@ jobs:
           fi
           mkdir -p "$HOME/.cache/cadiotmp"
           just deterministic-collections test-layout source-size arch-check governance-test fmt-check clippy doc-check
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked -- --test-threads=1
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo nextest run -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --test-threads=1 --offline --locked
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test --doc -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked
           CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --lib --test modeling --test benchmarks --offline --locked -- --test-threads=1
       - name: Transfer exported parts and assemblies with Open CASCADE
         run: bash scripts/check-step-transfer.sh
