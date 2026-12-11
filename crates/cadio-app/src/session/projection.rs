@@ -1,4 +1,4 @@
-//! Model-space projection and reevaluation of the profile vertices driven by it.
+//! Model-space projection and reevaluation of dependent bodies.
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -412,13 +412,25 @@ impl Session {
         Ok(Recipe::new(recipe.command, next_params))
     }
 
-    pub(super) fn check_projection_deletion(&self, ids: &[String]) -> Result<(), String> {
-        for feature in &self.document.features {
-            if !ids.contains(&feature.id)
-                && let Some(recipe) = &feature.recipe
-                && let Some(link) = profile_projections(recipe)?
-                    .into_iter()
-                    .find(|link| ids.contains(&link.entity))
+    pub(super) fn check_dependency_deletion(&self, ids: &[String]) -> Result<(), String> {
+        for feature in self
+            .features()
+            .iter()
+            .filter(|feature| !ids.contains(&feature.id))
+        {
+            let Some(recipe) = &feature.recipe else {
+                continue;
+            };
+            if recipe.command == cadio_model::commands::BOOLEAN {
+                let params = super::boolean_params(recipe)?;
+                if let Some(input) = super::boolean_inputs(&params)
+                    .find(|id| ids.iter().any(|deleted| deleted == id))
+                {
+                    return Err(format!("boolean `{}` uses `{input}`", feature.id));
+                }
+            } else if let Some(link) = profile_projections(recipe)?
+                .into_iter()
+                .find(|link| ids.contains(&link.entity))
             {
                 return Err(format!(
                     "sketch `{}` projects an edge of `{}`",
@@ -451,7 +463,7 @@ impl Session {
         Ok((recipe, Arc::new(body)))
     }
 
-    /// Stage the source's topology transition and every projected rebuild before the undo step.
+    /// Stage the source's topology transition and all dependent rebuilds before the undo step.
     pub(super) fn commit_body_edit(
         &mut self,
         index: usize,
@@ -460,26 +472,25 @@ impl Session {
         update: impl FnOnce(&mut Feature),
     ) -> Result<Feature, String> {
         let body = Arc::new(body);
-        let dependents =
-            self.projected_dependents(index, Some(body.clone()), None, journal, None)?;
+        let dependents = self.dependent_bodies(index, Some(body.clone()), None, journal, None)?;
         self.checkpoint();
         self.replace_feature_body(index, body, journal);
         update(&mut self.document.features[index]);
-        self.apply_projected_dependents(dependents);
+        self.apply_dependent_changes(dependents);
         self.invalidate_caches();
         Ok(self.document.features[index].clone())
     }
 
-    pub(super) fn projected_dependents(
+    pub(super) fn dependent_bodies(
         &self,
         source: usize,
         body: Option<Arc<Body>>,
         placement: Option<Placement>,
         journal: Option<&TopologyJournal>,
         recipe: Option<&Recipe>,
-    ) -> Result<ProjectedRebuild, String> {
-        if !self.has_projected_profiles() {
-            return Ok(ProjectedRebuild::default());
+    ) -> Result<DependentRebuild, String> {
+        if !self.has_dependent_bodies() {
+            return Ok(DependentRebuild::default());
         }
         let mut staged = self.clone_document();
         if let Some(body) = body {
@@ -499,35 +510,35 @@ impl Session {
                 .insert(feature.id.clone(), placement.to_occurrence_placement());
             staged.resolve_mates();
         }
-        self.evaluate_projected_changes(&mut staged)
+        self.evaluate_dependencies(&mut staged)
     }
 
-    pub(super) fn projected_dependents_after_mates(
+    pub(super) fn dependent_bodies_after_mates(
         &self,
         solved: &cadio_model::mate::SolvedMateTree,
-    ) -> Result<ProjectedRebuild, String> {
-        if !self.has_projected_profiles() {
-            return Ok(ProjectedRebuild::default());
+    ) -> Result<DependentRebuild, String> {
+        if !self.has_dependent_bodies() {
+            return Ok(DependentRebuild::default());
         }
         let mut staged = self.clone_document();
         staged.apply_solved_placements(solved);
-        self.evaluate_projected_changes(&mut staged)
+        self.evaluate_dependencies(&mut staged)
     }
 
-    fn has_projected_profiles(&self) -> bool {
+    fn has_dependent_bodies(&self) -> bool {
         self.features()
             .iter()
-            .any(|feature| feature.recipe.as_ref().is_some_and(has_projections))
+            .any(|feature| feature.recipe.as_ref().is_some_and(has_body_dependencies))
     }
 
-    pub(super) fn evaluate_projected_changes(
+    pub(super) fn evaluate_dependencies(
         &self,
         staged: &mut Session,
-    ) -> Result<ProjectedRebuild, String> {
-        if !self.has_projected_profiles() {
-            return Ok(ProjectedRebuild::default());
+    ) -> Result<DependentRebuild, String> {
+        if !self.has_dependent_bodies() {
+            return Ok(DependentRebuild::default());
         }
-        // The rollback bar limits display. Later profiles still need valid rebuilt bodies.
+        // The rollback bar limits display. Later dependents still need valid rebuilt bodies.
         let rollback = staged.rollback;
         staged.rollback = staged.features().len();
         let edits = self.features().iter().zip(staged.features()).enumerate();
@@ -542,7 +553,7 @@ impl Session {
                 replaced.then_some(index)
             })
             .collect();
-        let mut rebuild = ProjectionEvaluation {
+        let mut rebuild = DependencyEvaluation {
             indices: staged
                 .features()
                 .iter()
@@ -557,10 +568,10 @@ impl Session {
                 .collect(),
             changed: BTreeMap::new(),
             visiting: BTreeSet::new(),
-            updates: ProjectedRebuild::default(),
+            updates: DependentRebuild::default(),
         };
         for (index, feature) in self.features().iter().enumerate() {
-            if feature.recipe.as_ref().is_some_and(has_projections) {
+            if feature.recipe.as_ref().is_some_and(has_body_dependencies) {
                 rebuild.evaluate(staged, index)?;
             }
         }
@@ -568,18 +579,25 @@ impl Session {
         Ok(rebuild.updates)
     }
 
-    pub(super) fn apply_projected_dependents(&mut self, updates: ProjectedRebuild) {
-        self.apply_projected_bodies(updates);
+    pub(super) fn apply_dependent_changes(&mut self, updates: DependentRebuild) {
+        self.install_dependent_bodies(updates);
         if !self.document.mates.is_empty() {
             self.resolve_mates();
         }
     }
 
-    pub(super) fn apply_projected_bodies(&mut self, updates: ProjectedRebuild) {
+    pub(super) fn install_dependent_bodies(&mut self, updates: DependentRebuild) {
         for (index, recipe, body) in updates.profiles {
             self.replace_profile_body(index, recipe, body);
         }
-        for (index, body) in updates.aliases {
+        for (index, body) in updates.bodies {
+            if self.document.features[index]
+                .recipe
+                .as_ref()
+                .is_some_and(|recipe| recipe.command == cadio_model::commands::BOOLEAN)
+            {
+                self.document.features[index].size = Self::body_extent(&body) as f32;
+            }
             self.replace_feature_body(index, body, None);
         }
         self.refresh_occurrence_bodies();
@@ -612,21 +630,21 @@ impl Session {
 }
 
 #[derive(Default)]
-pub(super) struct ProjectedRebuild {
+pub(super) struct DependentRebuild {
     profiles: Vec<(usize, Recipe, Arc<Body>)>,
-    aliases: Vec<(usize, Arc<Body>)>,
+    bodies: Vec<(usize, Arc<Body>)>,
 }
 
-struct ProjectionEvaluation {
+struct DependencyEvaluation {
     indices: BTreeMap<String, usize>,
     edited: BTreeSet<usize>,
     moved: BTreeSet<usize>,
     changed: BTreeMap<usize, bool>,
     visiting: BTreeSet<usize>,
-    updates: ProjectedRebuild,
+    updates: DependentRebuild,
 }
 
-impl ProjectionEvaluation {
+impl DependencyEvaluation {
     fn evaluate(&mut self, staged: &mut Session, index: usize) -> Result<bool, String> {
         if let Some(changed) = self.changed.get(&index) {
             return Ok(*changed);
@@ -638,9 +656,31 @@ impl ProjectionEvaluation {
             return Ok(changed || edited);
         };
         if !self.visiting.insert(index) {
-            return Err(format!("cyclic projection dependency at `{}`", feature.id));
+            return Err(format!("cyclic body dependency at `{}`", feature.id));
         }
-        if let Some(source) = source_definition(&feature, &recipe) {
+        if recipe.command == cadio_model::commands::BOOLEAN {
+            let params = super::boolean_params(&recipe)?;
+            let mut inputs_changed = false;
+            for input in super::boolean_inputs(&params) {
+                inputs_changed |= self.evaluate(staged, self.source_index(input)?)?;
+            }
+            if inputs_changed && !edited {
+                let body = Session::with_four_edge(
+                    Session::with_top_fillet(
+                        staged.boolean_body(&params),
+                        feature.fillet,
+                        feature.top_fillet,
+                    ),
+                    &recipe,
+                    feature.four_edge,
+                )
+                .map_err(|e| format!("rebuild boolean `{}`: {e}", feature.id))?;
+                let body = Arc::new(body);
+                staged.replace_feature_body(index, body.clone(), None);
+                self.updates.bodies.push((index, body));
+            }
+            changed |= inputs_changed;
+        } else if let Some(source) = source_definition(&feature, &recipe) {
             let source = self.source_index(&source)?;
             let source_changed = self.evaluate(staged, source)?;
             changed |= source_changed;
@@ -654,7 +694,7 @@ impl ProjectionEvaluation {
                     Arc::new(staged.reflected_body(&recipe)?)
                 };
                 staged.replace_feature_body(index, body.clone(), None);
-                self.updates.aliases.push((index, body));
+                self.updates.bodies.push((index, body));
             }
         } else {
             let mut driven = false;
@@ -681,7 +721,7 @@ impl ProjectionEvaluation {
         self.indices
             .get(id)
             .copied()
-            .ok_or_else(|| format!("projection source `{id}` is missing"))
+            .ok_or_else(|| format!("dependency `{id}` is missing"))
     }
 }
 
@@ -697,6 +737,10 @@ fn source_definition(feature: &Feature, recipe: &Recipe) -> Option<String> {
     } else {
         None
     }
+}
+
+fn has_body_dependencies(recipe: &Recipe) -> bool {
+    recipe.command == cadio_model::commands::BOOLEAN || has_projections(recipe)
 }
 
 pub(super) fn has_projections(recipe: &Recipe) -> bool {

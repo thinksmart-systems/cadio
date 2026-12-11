@@ -122,37 +122,25 @@ fn partial_revolves_remain_solids_after_edit_save_and_reopen() {
     let root = std::env::temp_dir().join(format!("cadio-partial-revolve-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let tmp = TempDir(root);
-    let plan = tmp.0.join("plan.json");
     let saved = tmp.0.join("turn.cadio");
     let quarter = tmp.0.join("quarter.step");
     let half = tmp.0.join("half.step");
-    let run = |steps: Value| {
-        fs::write(
-            &plan,
-            json!({"allow_paths":[tmp.0], "steps":steps}).to_string(),
-        )
-        .unwrap();
-        let result = Command::new(env!("CARGO_BIN_EXE_cadio"))
-            .args(["run", plan.to_str().unwrap()])
-            .env("CADIO_DATA_HOME", &tmp.0)
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stdout)
-        );
-    };
-    run(json!([
-        {"id":"doc.revolve","params":{"inner":1,"outer":3,"height":4,"axis":"z","angle":90}},
-        {"id":"doc.export_step","params":{"id":"f1","path":quarter}},
-        {"id":"doc.set_params","params":{"id":"f1","params":{"angle":-180}}},
-        {"id":"doc.save","params":{"path":saved}}
-    ]));
-    run(json!([
-        {"id":"doc.open","params":{"path":saved}},
-        {"id":"doc.export_step","params":{"id":"f1","path":half}}
-    ]));
+    run_plan(
+        &tmp.0,
+        json!([
+            {"id":"doc.revolve","params":{"inner":1,"outer":3,"height":4,"axis":"z","angle":90}},
+            {"id":"doc.export_step","params":{"id":"f1","path":quarter}},
+            {"id":"doc.set_params","params":{"id":"f1","params":{"angle":-180}}},
+            {"id":"doc.save","params":{"path":saved}}
+        ]),
+    );
+    run_plan(
+        &tmp.0,
+        json!([
+            {"id":"doc.open","params":{"path":saved}},
+            {"id":"doc.export_step","params":{"id":"f1","path":half}}
+        ]),
+    );
     for (file, volume) in [
         (quarter, 8.0 * std::f64::consts::PI),
         (half, 16.0 * std::f64::consts::PI),
@@ -176,4 +164,108 @@ fn partial_revolves_remain_solids_after_edit_save_and_reopen() {
             );
         }
     }
+}
+
+#[test]
+fn boolean_uses_the_placed_tool() {
+    let tmp = super::support::TempDirGuard::new("boolean-placed");
+    let separated = tmp.path("no-cut.step");
+    let notched = tmp.path("notched.step");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.create_body","params":{"width":20,"height":10,"below":1,"above":1}},
+            {"id":"doc.create_body","params":{"width":4,"height":2,"below":1,"above":1}},
+            {"id":"doc.place","params":{"id":"f1","x":5}},
+            {"id":"doc.place","params":{"id":"f2","x":17}},
+            {"id":"doc.boolean","params":{"a":"f1","b":"f2","operation":"difference"}},
+            {"id":"doc.export_step","params":{"id":"f3","path":separated}},
+            {"id":"doc.place","params":{"id":"f2","x":14.5,"spin":90}},
+            {"id":"doc.export_step","params":{"id":"f3","path":notched}}
+        ]),
+    );
+    assert_boolean_step(&separated, 6, 400.0, 5.0);
+    // The rotated tool overlaps by 1.5 × 4 × 2 mm at x = 14.25 mm.
+    assert_boolean_step(&notched, 10, 388.0, (400.0 * 5.0 - 12.0 * 14.25) / 388.0);
+}
+
+#[test]
+fn boolean_rebuilds_when_an_operand_changes_and_reopens() {
+    let tmp = super::support::TempDirGuard::new("boolean-rebuild");
+    let before = tmp.path("before.step");
+    let after = tmp.path("after.step");
+    let reopened = tmp.path("reopened.step");
+    let saved = tmp.path("boolean.cadio");
+
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.create_body","params":{"width":20,"height":10,"below":1,"above":1}},
+            {"id":"doc.create_body","params":{"width":4,"height":4,"below":1,"above":1}},
+            {"id":"doc.place","params":{"id":"f2","x":0}},
+            {"id":"doc.boolean","params":{"a":"f1","b":"f2","operation":"difference"}},
+            {"id":"doc.export_step","params":{"id":"f3","path":before}},
+            {"id":"doc.set_params","params":{"id":"f1","params":{"height":15}}},
+            {"id":"doc.export_step","params":{"id":"f3","path":after}},
+            {"id":"doc.save","params":{"path":saved}}
+        ]),
+    );
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":saved}},
+            {"id":"doc.export_step","params":{"id":"f3","path":reopened}}
+        ]),
+    );
+    assert_boolean_step(&before, 10, 368.0, 0.0);
+    for file in [after, reopened] {
+        assert_boolean_step(&file, 10, 568.0, 0.0);
+    }
+}
+
+fn run_plan(dir: &Path, steps: Value) {
+    let plan = dir.join("plan.json");
+    fs::write(
+        &plan,
+        json!({"allow_paths":[dir],"steps":steps}).to_string(),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_cadio"))
+        .args(["run", plan.to_str().unwrap()])
+        .env("CADIO_DATA_HOME", dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn assert_boolean_step(file: &Path, faces: usize, volume: f64, center_x: f64) {
+    if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
+        let status = Command::new(reader)
+            .arg(file)
+            .args([
+                faces.to_string(),
+                volume.to_string(),
+                center_x.to_string(),
+                "0".to_owned(),
+                "0".to_owned(),
+            ])
+            .status()
+            .expect("run independent STEP reader");
+        assert!(
+            status.success(),
+            "incorrect Boolean solid in {}",
+            file.display()
+        );
+    }
+    let (body, _) = cadio_exchange::read_step(file).unwrap();
+    cadio_kernel::validate::validate(&body).unwrap();
+    assert_eq!(body.face_count(), faces);
+    assert!((cadio_kernel::mass::volume(&body) - volume).abs() < 1e-8);
+    let center = cadio_kernel::mass::centroid(&body).unwrap();
+    assert!((center.x - center_x).abs() < 1e-8);
 }

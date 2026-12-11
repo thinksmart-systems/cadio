@@ -42,7 +42,7 @@ pub fn fillet_vertical_edges(
             what: "a fillet needs a positive radius",
         });
     }
-    let (profile, sweep) = profile_of(body)?;
+    let (profile, sweep) = verified_sweep_profile(body)?;
     let corners = corners_of(&profile)?;
 
     // Which corner each selected edge names: the seam at corner i stands at the point
@@ -101,6 +101,21 @@ pub fn fillet_vertical_edges(
         ));
     }
 
+    let rounded = round(&profile, &corners, &picked, radius)?;
+    // The body it came from says how deep it is and which way it was swept; the rounded
+    // profile is swept the same way.
+    extrude_on(
+        &rounded,
+        sweep.plane,
+        Limit::offset(sweep.below),
+        Limit::offset(sweep.above),
+        body.tolerance,
+    )
+}
+
+/// Recover a straight-edged profile only when its sweep reproduces the evaluated body.
+pub(crate) fn verified_sweep_profile(body: &Body) -> Result<(Profile, Sweep), KernelError> {
+    let (profile, sweep) = profile_of(body)?;
     // The reconstruction must be the *same* body, or the profile was read from the wrong
     // faces. Counts alone are not enough — a four-sided prism has a box's 6 / 12 / 8 — so
     // the vertices are compared too.
@@ -122,16 +137,7 @@ pub fn fillet_vertical_edges(
         ));
     }
 
-    let rounded = round(&profile, &corners, &picked, radius)?;
-    // The body it came from says how deep it is and which way it was swept; the rounded
-    // profile is swept the same way.
-    extrude_on(
-        &rounded,
-        sweep.plane,
-        Limit::offset(sweep.below),
-        Limit::offset(sweep.above),
-        body.tolerance,
-    )
+    Ok((profile, sweep))
 }
 
 /// The profile a prism was swept from, and how far it runs below and above the plane.

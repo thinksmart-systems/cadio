@@ -259,12 +259,14 @@ const RECIPE_PARAMS: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// The outline a feature was swept from, and how deep.
-struct Outline {
-    profile: cadio_model::Profile,
-    plane_name: String,
-    below: f64,
-    above: f64,
+fn boolean_params(recipe: &Recipe) -> Result<cadio_model::commands::BooleanParams, String> {
+    serde_json::from_value(recipe.params.clone()).map_err(|e| e.to_string())
+}
+
+fn boolean_inputs(params: &cadio_model::commands::BooleanParams) -> impl Iterator<Item = &str> {
+    [params.a.as_str(), params.b.as_str()]
+        .into_iter()
+        .chain(params.tools.iter().map(String::as_str))
 }
 
 /// A point inside a face, taken from the middle of its largest triangle.
@@ -417,14 +419,6 @@ fn same_surface(
 /// A feature states geometry unless its record says otherwise.
 fn default_geometry() -> bool {
     true
-}
-
-fn operation_name(operation: cadio_kernel::capability::BooleanOperation) -> &'static str {
-    match operation {
-        cadio_kernel::capability::BooleanOperation::Union => "union",
-        cadio_kernel::capability::BooleanOperation::Intersection => "intersection",
-        cadio_kernel::capability::BooleanOperation::Removal => "difference",
-    }
 }
 
 /// Everything a drawn outline is defined by: its points, its holes, its size and its depth.
@@ -2989,22 +2983,11 @@ impl Session {
         }
     }
 
-    /// Combine two prisms by combining their outlines.
-    ///
-    /// Both bodies must be prisms of the same depth on the same plane; the result is a new
-    /// body whose outline is the combined one. The sources are suppressed rather than
-    /// deleted, so the history shows what was combined, and the result records the outline
-    /// it produced — editing a source afterwards does not recombine (that needs a live
-    /// boolean feature, which is stated as deferred in ADR 0017).
+    /// Combine current bodies in document coordinates and retain their input identities.
     pub fn boolean(&mut self, a: &str, b: &str, operation: &str) -> Result<&Feature, String> {
         self.boolean_with(a, b, operation, None, &[])
     }
 
-    /// Combine bodies with an optional pre-boolean fuzzy alignment and extra tool bodies.
-    ///
-    /// A fuzzy tolerance only means something to the general cell decomposition, so a pair that
-    /// states one is routed there rather than to the analytic two-solid path; the extra tools are
-    /// the kernel's own multi-body boolean, in the order the caller named them.
     pub fn boolean_with(
         &mut self,
         a: &str,
@@ -3013,139 +2996,87 @@ impl Session {
         fuzzy_tolerance: Option<f64>,
         tools: &[String],
     ) -> Result<&Feature, String> {
-        // One vocabulary, in the model: the canonical word is what the kernel is asked for, and
-        // an alias or a typo meets the model's sentence.
-        cadio_model::commands::validate_record(
-            cadio_model::commands::BOOLEAN,
-            &serde_json::json!({
-                "a": a,
-                "b": b,
-                "operation": operation,
-                "fuzzy_tolerance": fuzzy_tolerance,
-                "tools": tools,
-            }),
-        )?;
-        let operation = match cadio_model::commands::boolean_word(operation)? {
-            "union" => cadio_kernel::capability::BooleanOperation::Union,
-            "intersection" => cadio_kernel::capability::BooleanOperation::Intersection,
-            _ => cadio_kernel::capability::BooleanOperation::Removal,
-        };
-        // A click combines two outlines when both operands carry drawn outlines (preserving the
-        // same-plane / same-depth refusal); non-outline bodies fall through to solid boolean
-        // (`combine_bodies` -> `general_fuse` fallback).
-        if !self.statement_record {
-            if tools.is_empty()
-                && fuzzy_tolerance.is_none()
-                && self.outline_of(a).is_ok()
-                && self.outline_of(b).is_ok()
-            {
-                return self.boolean_outlines(a, b, operation);
-            }
-            return self.boolean_bodies_with(a, b, operation, fuzzy_tolerance, tools);
-        }
-        // A statement names the bodies its own statements built, so its boolean is the closure
-        // the design's own build uses: the viewport then holds the body the check measured, and
-        // a pair the kernel refuses is a pair the viewport does not show either.
-        self.boolean_bodies_with(a, b, operation, fuzzy_tolerance, tools)
-    }
+        use cadio_model::commands::{BOOLEAN, BooleanParams, boolean_word, validate_record};
 
-    /// The clicked part's boolean: two outlines on one plane and depth, combined into pieces.
-    fn boolean_outlines(
-        &mut self,
-        a: &str,
-        b: &str,
-        operation: cadio_kernel::capability::BooleanOperation,
-    ) -> Result<&Feature, String> {
-        let first = self.outline_of(a)?;
-        let second = self.outline_of(b)?;
-        if first.plane_name != second.plane_name
-            || (first.below - second.below).abs() > 1e-9
-            || (first.above - second.above).abs() > 1e-9
-        {
-            return Err(format!(
-                "`{a}` and `{b}` are not prisms on the same plane and depth (`{}`, {} deep, \
-                 against `{}`, {} deep), so their outlines cannot be combined",
-                first.plane_name,
-                first.below + first.above,
-                second.plane_name,
-                second.below + second.above
-            ));
-        }
-        // One operation can leave more than one outline — a subtraction that cuts a plate
-        // in two, a union of two boxes that do not touch — so each piece becomes its own
-        // body rather than being forced into one profile.
-        let pieces = cadio_kernel::combine_pieces(
-            &first.profile,
-            &second.profile,
-            operation,
-            cadio_model::Tolerance::default(),
-        )
-        .map_err(|error| error.to_string())?;
-        let outline_points = |loop_: &[cadio_model::Segment]| -> Vec<serde_json::Value> {
-            loop_
+        let params = BooleanParams {
+            a: self.resolve_feature_alias(a).to_owned(),
+            b: self.resolve_feature_alias(b).to_owned(),
+            operation: boolean_word(operation)?.to_owned(),
+            fuzzy_tolerance,
+            tools: tools
                 .iter()
-                .map(|segment| {
-                    let start = segment.start();
-                    serde_json::json!([start.x, start.y])
-                })
-                .collect()
+                .map(|id| self.resolve_feature_alias(id).to_owned())
+                .collect(),
         };
-        let mut recipes = Vec::with_capacity(pieces.len());
-        for (index, piece) in pieces.iter().enumerate() {
-            let loops = piece.loops();
-            let extent = piece.bounds();
-            let mut params = serde_json::json!({
-                "points": outline_points(&loops[0]),
-                "width": (extent.1[0] - extent.0[0]).max(0.1),
-                "height": (extent.1[1] - extent.0[1]).max(0.1),
-                "below": first.below,
-                "above": first.above,
-                "plane": first.plane_name,
-                "name": if pieces.len() == 1 {
-                    format!("{a} {} {b}", operation_name(operation))
-                } else {
-                    format!("{a} {} {b} ({})", operation_name(operation), index + 1)
-                },
-            });
-            if loops.len() > 1 {
-                params["holes"] = serde_json::Value::Array(
-                    loops[1..]
-                        .iter()
-                        .map(|hole| serde_json::Value::Array(outline_points(hole)))
-                        .collect(),
-                );
-            }
-            recipes.push(Recipe::new(cadio_model::commands::CREATE_PROFILE, params));
-        }
-
-        // One checkpoint for the whole operation: every piece is added and both sources
-        // are suppressed between the same pair of states, so one undo puts the model back.
-        let bodies = recipes
+        let recipe = Recipe::new(
+            BOOLEAN,
+            serde_json::to_value(&params).map_err(|e| e.to_string())?,
+        );
+        validate_record(BOOLEAN, &recipe.params)?;
+        let inputs: Vec<_> = boolean_inputs(&params).collect();
+        if inputs
             .iter()
-            .map(Self::build)
-            .collect::<Result<Vec<_>, _>>()?;
-        self.checkpoint();
-        let mut made = Vec::with_capacity(recipes.len());
-        for (recipe, body) in recipes.into_iter().zip(bodies) {
-            made.push(self.push_feature(recipe, body, None));
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            != inputs.len()
+        {
+            return Err("a boolean needs distinct input bodies".to_owned());
         }
-        for source in [a, b] {
-            if let Some(feature) = self
-                .document
-                .features
-                .iter_mut()
-                .find(|feature| feature.id == source)
-            {
+        let first = self.operand(&params.a)?;
+        let (body, journal) = self.evaluate_boolean(&first, &params)?;
+        self.checkpoint();
+        let id = self.push_feature(recipe, body, Some(format!("{a} {} {b}", params.operation)));
+        let made = self
+            .document
+            .features
+            .last()
+            .expect("pushed boolean result");
+        self.brep_scope.link_derived_feature(
+            &params.a,
+            &id,
+            &first,
+            made.body.as_deref().expect("boolean result has a body"),
+            journal.as_ref(),
+        );
+        for feature in &mut self.document.features {
+            if inputs.contains(&feature.id.as_str()) {
                 feature.suppressed = true;
             }
         }
-        let first_made = made.first().cloned().unwrap_or_default();
-        self.document
+        Ok(self
+            .document
             .features
+            .last()
+            .expect("pushed boolean result"))
+    }
+
+    fn boolean_body(
+        &self,
+        params: &cadio_model::commands::BooleanParams,
+    ) -> Result<cadio_model::Body, String> {
+        let first = self.operand(&params.a)?;
+        self.evaluate_boolean(&first, params).map(|(body, _)| body)
+    }
+
+    fn evaluate_boolean(
+        &self,
+        first: &cadio_model::Body,
+        params: &cadio_model::commands::BooleanParams,
+    ) -> Result<(cadio_model::Body, Option<cadio_model::TopologyJournal>), String> {
+        use cadio_kernel::capability::BooleanOperation;
+
+        let operation = match params.operation.as_str() {
+            "union" => BooleanOperation::Union,
+            "intersection" => BooleanOperation::Intersection,
+            _ => BooleanOperation::Removal,
+        };
+        let second = self.operand(&params.b)?;
+        let tools = params
+            .tools
             .iter()
-            .position(|feature| feature.id == first_made)
-            .map(|index| &self.document.features[index])
-            .ok_or_else(|| "the combined body vanished".to_owned())
+            .map(|id| self.operand(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::combine_solids_with_bodies(first, &second, &tools, operation, params.fuzzy_tolerance)
     }
 
     /// Combine two solids via the specialized analytic path, falling back to `general_fuse`
@@ -3156,6 +3087,11 @@ impl Session {
         operation: cadio_kernel::capability::BooleanOperation,
     ) -> Result<(cadio_model::Body, Option<cadio_model::TopologyJournal>), String> {
         let tol = cadio_model::Tolerance::default();
+        if let Some(body) =
+            cadio_kernel::profiles::combine_matching_prisms(first, second, operation, tol)
+        {
+            return Ok((body, None));
+        }
         match cadio_kernel::solid_boolean::combine_bodies(first, second, operation, tol) {
             Ok(body) => Ok((body, None)),
             Err(unsupported @ cadio_kernel::KernelError::Unsupported { .. }) => {
@@ -3211,176 +3147,18 @@ impl Session {
             .map_err(|error| error.to_string())
     }
 
-    /// Combine the bodies the statements built, with the kernel's boolean of solids.
-    ///
-    /// The kernel states which pairs it combines and which it refuses; a pair outside the closure
-    /// is reported in its words rather than approximated here. A stated fuzzy tolerance or a set
-    /// of tool bodies is the general decomposition's work, not the analytic pair's.
-    fn boolean_bodies_with(
-        &mut self,
-        a: &str,
-        b: &str,
-        operation: cadio_kernel::capability::BooleanOperation,
-        fuzzy_tolerance: Option<f64>,
-        tools: &[String],
-    ) -> Result<&Feature, String> {
-        let (first, first_recipe) = self.operand(a)?;
-        let (second, second_recipe) = self.operand(b)?;
-        let mut tool_bodies = Vec::with_capacity(tools.len());
-        let mut tool_recipes = Vec::with_capacity(tools.len());
-        for tool in tools {
-            let (body, recipe) = self.operand(tool)?;
-            tool_bodies.push(body);
-            tool_recipes.push(recipe);
-        }
-        let (body, journal) = Self::combine_solids_with_bodies(
-            &first,
-            &second,
-            &tool_bodies,
-            operation,
-            fuzzy_tolerance,
-        )?;
-        // The record this feature rebuilds from is the window's own body boolean, which carries
-        // every operand's recipe: a later edit rebuilds the set without a session.
-        let nested = |recipe: &Recipe| serde_json::json!({ "command": recipe.command, "params": recipe.params });
-        let word = match operation {
-            cadio_kernel::capability::BooleanOperation::Union => "union",
-            cadio_kernel::capability::BooleanOperation::Intersection => "intersection",
-            cadio_kernel::capability::BooleanOperation::Removal => "removal",
-        };
-        let mut params = serde_json::json!({
-            "a": nested(&first_recipe),
-            "b": nested(&second_recipe),
-            "operation": word,
-        });
-        if let Some(fuzzy) = fuzzy_tolerance {
-            params["fuzzy_tolerance"] = serde_json::json!(fuzzy);
-        }
-        if !tool_recipes.is_empty() {
-            params["tools"] =
-                serde_json::json!(tool_recipes.iter().map(nested).collect::<Vec<_>>());
-        }
-        let recipe = Recipe::new("doc.combine", params);
-        self.checkpoint();
-        let made = self.push_feature(
-            recipe,
-            body,
-            Some(format!("{a} {} {b}", operation_name(operation))),
-        );
-        let a_resolved = self.resolve_feature_alias(a).to_owned();
-        if let Some(made_body) = self
-            .document
-            .features
-            .iter()
-            .find(|feature| feature.id == made)
-            .and_then(|feature| feature.body.clone())
-        {
-            self.brep_scope.link_derived_feature(
-                &a_resolved,
-                &made,
-                &first,
-                made_body.as_ref(),
-                journal.as_ref(),
-            );
-        }
-        // One body survives, as after a boolean of outlines: the parts combined into it are
-        // suppressed, so the viewport holds the solid the check measures rather than the pieces.
-        for source in std::iter::once(a)
-            .chain(std::iter::once(b))
-            .chain(tools.iter().map(String::as_str))
-        {
-            let resolved = self.resolve_feature_alias(source).to_owned();
-            if let Some(feature) = self
-                .document
-                .features
-                .iter_mut()
-                .find(|feature| feature.id == resolved)
-            {
-                feature.suppressed = true;
-            }
-        }
-        self.document
-            .features
-            .iter()
-            .position(|feature| feature.id == made)
-            .map(|index| &self.document.features[index])
-            .ok_or_else(|| "the combined body vanished".to_owned())
-    }
-
-    /// A feature's body and the recipe that rebuilds it, for a boolean of two solids.
-    fn operand(&self, id: &str) -> Result<(std::sync::Arc<cadio_model::Body>, Recipe), String> {
-        let resolved_id = self.resolve_feature_alias(id);
+    /// Read an operand's evaluated solid in document coordinates.
+    fn operand(&self, id: &str) -> Result<std::sync::Arc<cadio_model::Body>, String> {
         let feature = self
-            .document
-            .features
-            .iter()
-            .find(|feature| feature.id == resolved_id)
+            .document_feature(self.resolve_feature_alias(id))
             .ok_or_else(|| format!("no feature `{id}`"))?;
-        let raw_body = feature
+        let body = feature
             .body
-            .clone()
+            .as_ref()
             .ok_or_else(|| format!("`{id}` has no body to combine"))?;
-        let body = match feature.placement.apply_body(raw_body.as_ref()) {
-            std::borrow::Cow::Borrowed(_) => raw_body,
+        Ok(match feature.placement.apply_body(body) {
+            std::borrow::Cow::Borrowed(_) => body.clone(),
             std::borrow::Cow::Owned(placed) => std::sync::Arc::new(placed),
-        };
-        let recipe = feature
-            .recipe
-            .clone()
-            .ok_or_else(|| format!("`{id}` is fixture geometry and cannot be combined"))?;
-        Ok((body, recipe))
-    }
-
-    /// The outline and sweep a feature was built from, when it is a prism of one loop.
-    fn outline_of(&self, id: &str) -> Result<Outline, String> {
-        let feature = self
-            .document
-            .features
-            .iter()
-            .find(|feature| feature.id == id)
-            .ok_or_else(|| format!("no feature `{id}`"))?;
-        let Some(body) = feature.body.as_ref() else {
-            return Err(format!("`{id}` has no body to combine"));
-        };
-        let Some(sweep) = body.sweep else {
-            return Err(format!(
-                "`{id}` was not swept from an outline, so it cannot be combined"
-            ));
-        };
-        let Some(recipe) = feature.recipe.as_ref() else {
-            return Err(format!("`{id}` is fixture geometry and has no outline"));
-        };
-        let plane_name = recipe
-            .params
-            .get("plane")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("xy")
-            .to_owned();
-        // The outline is rebuilt from the recipe rather than read back from the body: the
-        // recipe is what the feature means, and reading it back would guess.
-        let profile = match recipe.command.as_str() {
-            cadio_model::commands::CREATE_PROFILE => Self::profile_from_recipe(recipe)?,
-            cadio_model::commands::CREATE_BODY => {
-                let value = |key: &str, default: f64| -> f64 {
-                    recipe
-                        .params
-                        .get(key)
-                        .and_then(serde_json::Value::as_f64)
-                        .unwrap_or(default)
-                };
-                cadio_model::Profile::rectangle(value("width", 2.0), value("height", 3.0))
-            }
-            other => {
-                return Err(format!(
-                    "`{id}` was built by `{other}`, whose outline is not a straight-segment                      loop this closure combines"
-                ));
-            }
-        };
-        Ok(Outline {
-            profile,
-            plane_name,
-            below: sweep.below,
-            above: sweep.above,
         })
     }
 
@@ -3581,12 +3359,15 @@ impl Session {
                 .unwrap_or(0.0)
                 .abs()
                 > 1e-9;
-        let placement =
-            if self.statement_record || is_face_profile || projection::has_projections(&recipe) {
-                Placement::default()
-            } else {
-                self.next_placement(Self::body_extent(&body))
-            };
+        let placement = if self.statement_record
+            || is_face_profile
+            || recipe.command == cadio_model::commands::BOOLEAN
+            || projection::has_projections(&recipe)
+        {
+            Placement::default()
+        } else {
+            self.next_placement(Self::body_extent(&body))
+        };
         let id = self.take_id();
         let name = name.unwrap_or_else(|| {
             // A design statement is named by its part: the source wrote `base/wall`, and a row
@@ -4246,76 +4027,9 @@ impl Session {
         }
     }
 
-    /// Cut a hole through a box feature.
-    ///
-    /// The feature's recipe becomes the cut, so the hole rebuilds with its
-    /// parameters like any other shape, and replaying a document reproduces it.
-    /// Union, subtract or intersect two bodies whose faces are planes.
-    ///
-    /// The sources are suppressed rather than deleted, as everywhere else, and the result
-    /// carries both recipes so a saved document replays it.
+    /// Union, subtract, or intersect the named solid features.
     pub fn combine_bodies(&mut self, a: &str, b: &str, operation: &str) -> Result<Feature, String> {
-        let recipe_of = |session: &Session, id: &str| -> Result<Recipe, String> {
-            let feature = session
-                .document
-                .features
-                .iter()
-                .find(|feature| feature.id == id)
-                .ok_or_else(|| format!("no feature `{id}`"))?;
-            feature
-                .recipe
-                .clone()
-                .ok_or_else(|| format!("`{id}` is fixture geometry and cannot be combined"))
-        };
-        if a == b {
-            return Err("a body cannot be combined with itself".to_owned());
-        }
-        let word = match operation {
-            "union" | "removal" | "intersection" => operation,
-            other => return Err(format!("`{other}` is not a boolean operation")),
-        };
-        let params = serde_json::json!({
-            "a": serde_json::to_value(&recipe_of(self, a)?).map_err(|e| e.to_string())?,
-            "b": serde_json::to_value(&recipe_of(self, b)?).map_err(|e| e.to_string())?,
-            "operation": word,
-        });
-        let recipe = Recipe::new("doc.combine", params);
-        let parent_body = self
-            .document
-            .features
-            .iter()
-            .find(|feature| feature.id == a)
-            .and_then(|feature| feature.body.clone());
-        let body = self.build_recipe(&recipe)?;
-        self.checkpoint();
-        let id = self.push_feature(recipe, body, Some(format!("{a} {word} {b}")));
-        if let (Some(parent), Some(made_body)) = (
-            parent_body.as_deref(),
-            self.document
-                .features
-                .iter()
-                .find(|feature| feature.id == id)
-                .and_then(|feature| feature.body.clone()),
-        ) {
-            self.brep_scope
-                .link_derived_feature(a, &id, parent, made_body.as_ref(), None);
-        }
-        for source in [a, b] {
-            if let Some(feature) = self
-                .document
-                .features
-                .iter_mut()
-                .find(|feature| feature.id == source)
-            {
-                feature.suppressed = true;
-            }
-        }
-        self.document
-            .features
-            .iter()
-            .find(|feature| feature.id == id)
-            .cloned()
-            .ok_or_else(|| "the combined body vanished".to_owned())
+        self.boolean(a, b, operation).cloned()
     }
 
     /// Read a body out of a STEP file, keeping the path so a rebuild re-reads it.
@@ -4535,7 +4249,7 @@ impl Session {
                 }
                 let body = match feature.body.clone() {
                     Some(body) => body,
-                    None => std::sync::Arc::new(Self::build(&recipe)?),
+                    None => std::sync::Arc::new(session.build_recipe(&recipe)?),
                 };
                 Ok((recipe, body))
             };
@@ -4676,7 +4390,7 @@ impl Session {
         })
     }
 
-    /// Move a feature and refresh the projected profiles affected by its placement.
+    /// Move a feature and refresh the dependents affected by its placement.
     pub fn place_feature(&mut self, id: &str, placement: Placement) -> Result<Feature, String> {
         let resolved_id = self.resolve_feature_alias(id).to_owned();
         let index = self
@@ -4686,7 +4400,7 @@ impl Session {
             .position(|feature| feature.id == resolved_id)
             .ok_or_else(|| format!("no feature `{id}`"))?;
         let normalised = placement.normalised();
-        let dependents = self.projected_dependents(
+        let dependents = self.dependent_bodies(
             index,
             self.document.features[index].body.clone(),
             Some(normalised),
@@ -4698,7 +4412,7 @@ impl Session {
             .base_placements
             .insert(resolved_id, normalised.to_occurrence_placement());
         links::apply_local_placement(&mut self.document.features[index], normalised);
-        self.apply_projected_dependents(dependents);
+        self.apply_dependent_changes(dependents);
         self.invalidate_scene_cache();
         Ok(self.document.features[index].clone())
     }
@@ -5245,7 +4959,7 @@ impl Session {
             cadio_model::commands::SHELL,
             &serde_json::to_value(&params).map_err(|error| error.to_string())?,
         )?;
-        let (body, _) = self.operand(target)?;
+        let body = self.operand(target)?;
         let (hollow, journal) = cadio_kernel::shell::shell_journalled(
             &body,
             &params,
@@ -5629,7 +5343,7 @@ impl Session {
         mates: Vec<cadio_model::mate::AssemblyMate>,
         solved: cadio_model::mate::SolvedMateTree,
     ) -> Result<(), String> {
-        let dependents = self.projected_dependents_after_mates(&solved)?;
+        let dependents = self.dependent_bodies_after_mates(&solved)?;
         self.checkpoint();
         for (id, placement) in base {
             self.document.base_placements.entry(id).or_insert(placement);
@@ -5637,7 +5351,7 @@ impl Session {
         self.document.mates = mates;
         self.apply_solved_placements(&solved);
         self.document.solved_mates = (!self.document.mates.is_empty()).then_some(solved);
-        self.apply_projected_bodies(dependents);
+        self.install_dependent_bodies(dependents);
         self.invalidate_caches();
         Ok(())
     }
@@ -5933,7 +5647,7 @@ impl Session {
             );
             links::rebind_mates(&mut staged, &definitions_before);
             staged.resolve_mates();
-            if let Err(reason) = self.evaluate_projected_changes(&mut staged) {
+            if let Err(reason) = self.evaluate_dependencies(&mut staged) {
                 failures.push(LinkReloadFailure {
                     definition: link_id.clone(),
                     path: link.path.as_str().to_owned(),
@@ -6440,6 +6154,18 @@ impl Session {
     }
 
     fn build_recipe(&self, recipe: &Recipe) -> Result<cadio_model::Body, String> {
+        if recipe.command == cadio_model::commands::BOOLEAN {
+            return self.boolean_body(&boolean_params(recipe)?);
+        }
+        if recipe.command == "doc.cut" {
+            let operand = |field: &str| -> Result<cadio_model::Body, String> {
+                let source = serde_json::from_value(recipe.params[field].clone())
+                    .map_err(|e| format!("cut `{field}`: {e}"))?;
+                self.build_recipe(&source)
+            };
+            return cadio_kernel::cut(&operand("target")?, &operand("tool")?)
+                .map_err(|e| e.to_string());
+        }
         let datum_planes = self.datum_planes_map();
         let datum_axes = self.datum_axes_map();
         let unavailable = self.unavailable_datums_map();
@@ -6595,119 +6321,6 @@ impl Session {
                 .find(|i| i.product_id == id)
                 .map(|i| i.body)
                 .ok_or_else(|| format!("{path}: missing STEP product {id}"));
-        }
-
-        // A body boolean carries the two recipes it was made from, so it rebuilds without a
-        // session, exactly like `doc.cut`.
-        if recipe.command == "doc.combine" {
-            let recipe_of = |key: &str| -> Result<Recipe, String> {
-                let value = recipe.params.get(key).ok_or_else(|| {
-                    format!("a combine needs `{key}`, and this record does not carry it")
-                })?;
-                let object = value
-                    .as_object()
-                    .ok_or_else(|| format!("`{key}` is not a recipe"))?;
-                let command = object
-                    .get("command")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| format!("`{key}` names no command"))?
-                    .to_owned();
-                let params = object
-                    .get("params")
-                    .cloned()
-                    .unwrap_or(serde_json::Value::Null);
-                Ok(Recipe { command, params })
-            };
-            let word = recipe
-                .params
-                .get("operation")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("union");
-            let operation = match word {
-                "union" => cadio_kernel::capability::BooleanOperation::Union,
-                "removal" => cadio_kernel::capability::BooleanOperation::Removal,
-                "intersection" => cadio_kernel::capability::BooleanOperation::Intersection,
-                other => return Err(format!("`{other}` is not a boolean operation")),
-            };
-            let a = Self::build_with_datums(
-                &recipe_of("a")?,
-                datum_planes,
-                datum_axes,
-                unavailable_datums,
-            )?;
-            let b = Self::build_with_datums(
-                &recipe_of("b")?,
-                datum_planes,
-                datum_axes,
-                unavailable_datums,
-            )?;
-            let fuzzy_tolerance = recipe
-                .params
-                .get("fuzzy_tolerance")
-                .and_then(serde_json::Value::as_f64);
-            let mut tools = Vec::new();
-            if let Some(list) = recipe
-                .params
-                .get("tools")
-                .and_then(serde_json::Value::as_array)
-            {
-                for tool in list {
-                    let command = tool
-                        .get("command")
-                        .and_then(serde_json::Value::as_str)
-                        .ok_or_else(|| "a combine tool names no command".to_owned())?
-                        .to_owned();
-                    let params = tool
-                        .get("params")
-                        .cloned()
-                        .unwrap_or(serde_json::Value::Null);
-                    let body = Self::build_with_datums(
-                        &Recipe { command, params },
-                        datum_planes,
-                        datum_axes,
-                        unavailable_datums,
-                    )?;
-                    tools.push(std::sync::Arc::new(body));
-                }
-            }
-            return Self::combine_solids_with_bodies(&a, &b, &tools, operation, fuzzy_tolerance)
-                .map(|(body, _)| body);
-        }
-
-        // A cut carries the two recipes it was made from, so it rebuilds without a session:
-        // `{"target": {"command": …, "params": …}, "tool": {…}}`.
-        if recipe.command == "doc.cut" {
-            let recipe_of = |key: &str| -> Result<Recipe, String> {
-                let value = recipe.params.get(key).ok_or_else(|| {
-                    format!("a cut needs `{key}`, and this record does not carry it")
-                })?;
-                let object = value
-                    .as_object()
-                    .ok_or_else(|| format!("`{key}` is not a recipe"))?;
-                let command = object
-                    .get("command")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| format!("`{key}` names no command"))?
-                    .to_owned();
-                let params = object
-                    .get("params")
-                    .cloned()
-                    .unwrap_or(serde_json::Value::Null);
-                Ok(Recipe { command, params })
-            };
-            let target = Self::build_with_datums(
-                &recipe_of("target")?,
-                datum_planes,
-                datum_axes,
-                unavailable_datums,
-            )?;
-            let tool = Self::build_with_datums(
-                &recipe_of("tool")?,
-                datum_planes,
-                datum_axes,
-                unavailable_datums,
-            )?;
-            return cadio_kernel::cut(&target, &tool).map_err(|error| error.to_string());
         }
 
         match recipe.command.as_str() {
@@ -7256,7 +6869,7 @@ impl Session {
                 ));
             }
         }
-        self.check_projection_deletion(ids)?;
+        self.check_dependency_deletion(ids)?;
         self.checkpoint();
         let mut removed = Vec::new();
         for id in ids {
@@ -7565,7 +7178,7 @@ impl Session {
                 mate.id
             ));
         }
-        self.check_projection_deletion(&[id.to_owned()])?;
+        self.check_dependency_deletion(&[id.to_owned()])?;
         self.checkpoint();
         let removed = self.document.features.remove(index);
         self.document.base_placements.remove(&removed.id);
@@ -7741,8 +7354,7 @@ impl Session {
                 source
             }
         };
-        let dependents =
-            self.projected_dependents(index, body.clone(), None, None, Some(&recipe))?;
+        let dependents = self.dependent_bodies(index, body.clone(), None, None, Some(&recipe))?;
         self.checkpoint();
         let size = body
             .as_deref()
@@ -7756,7 +7368,7 @@ impl Session {
         feature.recipe = Some(recipe);
         feature.size = size;
         feature.name = name;
-        self.apply_projected_dependents(dependents);
+        self.apply_dependent_changes(dependents);
         self.invalidate_caches();
         Ok(self.document.features[index].clone())
     }

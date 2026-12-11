@@ -1312,7 +1312,7 @@ fn a_fillet_can_name_the_edges_it_rounds() {
 }
 
 #[test]
-fn two_bodies_combine_by_their_outlines_and_the_sources_are_kept() {
+fn two_placed_bodies_combine_and_the_sources_are_kept() {
     let mut driver = Driver::new();
 
     // A 4 x 2 box and a bar cut into its right side, both ten deep on xy. Both are drawn
@@ -1328,6 +1328,10 @@ fn two_bodies_combine_by_their_outlines_and_the_sources_are_kept() {
     );
     assert_eq!(driver.session().features().len(), 2);
 
+    answer(
+        &mut driver,
+        r#"{"id":"doc.place","params":{"id":"f2","x":0}}"#,
+    );
     let combined = answer(
         &mut driver,
         r#"{"id":"doc.boolean","params":{"a":"f1","b":"f2","operation":"difference"}}"#,
@@ -1352,6 +1356,18 @@ fn two_bodies_combine_by_their_outlines_and_the_sources_are_kept() {
         .filter(|feature| !feature.suppressed)
         .count();
     assert_eq!(visible, 1, "one body is left in the model");
+
+    let deleted = answer(
+        &mut driver,
+        r#"{"id":"doc.delete_feature","params":{"id":"f2"}}"#,
+    );
+    assert_eq!(deleted["ok"], false, "{deleted}");
+    assert!(
+        deleted["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("boolean `f3` uses `f2`")
+    );
 
     // Reading the saved records builds the same body: one surface, written by the window.
     let written = saved_records(&mut driver, "combined");
@@ -1379,25 +1395,24 @@ fn two_bodies_combine_by_their_outlines_and_the_sources_are_kept() {
         body.face_count()
     );
 
-    // A combination the closure cannot state is refused in words.
+    // Coincident placed operands form one copy of their shared volume.
     let mut third = Driver::new();
+    for _ in 0..2 {
+        answer(
+            &mut third,
+            r#"{"id":"doc.create_profile","params":{"points":[[0.0,0.0],[4.0,0.0],[4.0,2.0],[0.0,2.0]],"below":5.0,"above":5.0}}"#,
+        );
+    }
     answer(
         &mut third,
-        r#"{"id":"doc.create_profile","params":{"points":[[0.0,0.0],[4.0,0.0],[4.0,2.0],[0.0,2.0]],"below":5.0,"above":5.0}}"#,
+        r#"{"id":"doc.place","params":{"id":"f2","x":0}}"#,
     );
-    answer(
-        &mut third,
-        r#"{"id":"doc.create_profile","params":{"points":[[0.0,0.0],[4.0,0.0],[4.0,2.0],[0.0,2.0]],"below":5.0,"above":5.0}}"#,
-    );
-    let refused = answer(
+    let union = answer(
         &mut third,
         r#"{"id":"doc.boolean","params":{"a":"f1","b":"f2","operation":"union"}}"#,
     );
-    assert_eq!(refused["ok"], json!(false), "{refused}");
-    assert!(
-        refused.to_string().contains("share part of their boundary"),
-        "{refused}"
-    );
+    assert_eq!(union["ok"], true, "{union}");
+    assert!((union["result"]["volume"].as_f64().unwrap() - 80.0).abs() < 1e-9);
 }
 
 #[test]
@@ -1463,6 +1478,10 @@ fn a_pocket_is_a_hole_in_the_outline_not_a_refusal() {
         &mut driver,
         r#"{"id":"doc.create_profile","params":{"points":[[3.0,4.0],[7.0,4.0],[7.0,6.0],[3.0,6.0]],"below":1.0,"above":1.0}}"#,
     );
+    answer(
+        &mut driver,
+        r#"{"id":"doc.place","params":{"id":"f2","x":0}}"#,
+    );
     let combined = answer(
         &mut driver,
         r#"{"id":"doc.boolean","params":{"a":"f1","b":"f2","operation":"difference"}}"#,
@@ -1499,15 +1518,6 @@ fn a_pocket_is_a_hole_in_the_outline_not_a_refusal() {
         "{}",
         cadio_kernel::mass::volume(body)
     );
-
-    // The recipe records the hole, so the document rebuilds into the same body.
-    let recorded = feature
-        .recipe
-        .as_ref()
-        .and_then(|recipe| recipe.params.get("holes"))
-        .cloned()
-        .expect("the hole is in the recipe");
-    assert_eq!(recorded.as_array().map(Vec::len), Some(1));
 
     // And it exports: the annulus is bridged and clipped, so a pocket is now a file, not a
     // refusal.
@@ -1566,8 +1576,7 @@ fn a_drawn_outline_refuses_what_makes_it_not_a_region() {
         "{flat}"
     );
 
-    // Two bodies that are not on the same plane cannot be combined, and the refusal says
-    // which two and why.
+    // Valid orthogonal sketches can still form intersecting solids.
     answer(
         &mut driver,
         &format!(
@@ -1580,20 +1589,22 @@ fn a_drawn_outline_refuses_what_makes_it_not_a_region() {
             r#"{{"id":"doc.create_profile","params":{{"points":{square},"below":1.0,"above":1.0,"plane":"xz"}}}}"#
         ),
     );
+    answer(
+        &mut driver,
+        r#"{"id":"doc.place","params":{"id":"f2","x":0}}"#,
+    );
     let mixed = answer(
         &mut driver,
         r#"{"id":"doc.boolean","params":{"a":"f1","b":"f2","operation":"union"}}"#,
     );
-    assert_eq!(mixed["ok"], json!(false), "{mixed}");
-    let words = mixed.to_string();
-    assert!(words.contains("`f1`") && words.contains("`f2`"), "{words}");
-    assert!(words.contains("xy") && words.contains("xz"), "{words}");
+    assert_eq!(mixed["ok"], true, "{mixed}");
+    assert!((mixed["result"]["volume"].as_f64().unwrap() - 60.0).abs() < 1e-9);
 }
 
 #[test]
-fn a_combination_that_leaves_two_islands_makes_two_bodies() {
+fn a_combination_that_leaves_two_islands_keeps_both_shells() {
     let mut driver = Driver::new();
-    // A plate cut clean through: two islands, not one body with a hole.
+    // A plate cut clean through leaves two closed shells.
     answer(
         &mut driver,
         r#"{"id":"doc.create_profile","params":{"points":[[0.0,0.0],[10.0,0.0],[10.0,10.0],[0.0,10.0]],"below":1.0,"above":1.0}}"#,
@@ -1602,6 +1613,10 @@ fn a_combination_that_leaves_two_islands_makes_two_bodies() {
         &mut driver,
         r#"{"id":"doc.create_profile","params":{"points":[[-1.0,4.0],[11.0,4.0],[11.0,6.0],[-1.0,6.0]],"below":1.0,"above":1.0}}"#,
     );
+    answer(
+        &mut driver,
+        r#"{"id":"doc.place","params":{"id":"f2","x":0}}"#,
+    );
     let combined = answer(
         &mut driver,
         r#"{"id":"doc.boolean","params":{"a":"f1","b":"f2","operation":"difference"}}"#,
@@ -1609,26 +1624,11 @@ fn a_combination_that_leaves_two_islands_makes_two_bodies() {
     assert_eq!(combined["ok"], json!(true), "{combined}");
 
     let features = driver.session().features().to_vec();
-    assert_eq!(features.len(), 4, "two sources and two islands");
-    let islands: Vec<_> = features[2..].to_vec();
-    assert_eq!(islands.len(), 2);
-    for island in &islands {
-        let body = island.body.as_ref().expect("built");
-        // Each island is 10 x 4 of area, two deep.
-        assert!(
-            (cadio_kernel::mass::volume(body) - 80.0).abs() < 1e-9,
-            "{}",
-            cadio_kernel::mass::volume(body)
-        );
-        assert!(
-            island
-                .recipe
-                .as_ref()
-                .and_then(|recipe| recipe.params.get("holes"))
-                .is_none(),
-            "an island is not a hole"
-        );
-    }
+    assert_eq!(features.len(), 3, "two sources and the live result");
+    let body = features[2].body.as_ref().expect("built");
+    assert_eq!(body.shells.len(), 2);
+    assert!((cadio_kernel::mass::volume(body) - 160.0).abs() < 1e-7);
+    cadio_kernel::validate::validate(body).expect("both pieces are valid");
 
     // Still one edit: one undo brings the two sources back and takes both islands away.
     answer(&mut driver, r#"{"id":"doc.undo","params":{}}"#);
@@ -1694,6 +1694,10 @@ fn a_boolean_result_is_filletable_on_the_edges_a_whole_body_rounds() {
         &mut driver,
         r#"{"id":"doc.create_profile","params":{"points":[[3.0,0.5],[5.0,0.5],[5.0,1.5],[3.0,1.5]],"below":5.0,"above":5.0}}"#,
     );
+    answer(
+        &mut driver,
+        r#"{"id":"doc.place","params":{"id":"f2","x":0}}"#,
+    );
     let combined = answer(
         &mut driver,
         r#"{"id":"doc.boolean","params":{"a":"f1","b":"f2","operation":"difference"}}"#,
@@ -1751,11 +1755,7 @@ fn a_boolean_result_is_filletable_on_the_edges_a_whole_body_rounds() {
 
 #[test]
 fn a_resized_outline_is_combined_at_the_size_it_shows() {
-    // The size rows and a boolean have to read the outline the same way: a body whose
-    // width row says 8 is eight wide, and a subtraction on it must work in those eight
-    // units rather than the four the points were drawn at. Both go through one
-    // `profile_from_recipe`; this test is what keeps them there.
-
+    // The boolean consumes the evaluated outline, including the width override.
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -1771,6 +1771,10 @@ fn a_resized_outline_is_combined_at_the_size_it_shows() {
     answer(
         &mut driver,
         r#"{"id":"doc.create_profile","params":{"points":[[3.0,0.5],[5.0,0.5],[5.0,1.5],[3.0,1.5]],"below":5.0,"above":5.0}}"#,
+    );
+    answer(
+        &mut driver,
+        r#"{"id":"doc.place","params":{"id":"f2","x":0}}"#,
     );
     let combined = answer(
         &mut driver,
@@ -1794,10 +1798,10 @@ fn a_resized_outline_is_combined_at_the_size_it_shows() {
         "and not on the size the points were drawn at"
     );
 
-    // The same after a row edit: widen the result to 16 and the body follows its rows.
+    // Widen the source to 16; the tool keeps its own size and position.
     let widened = answer(
         &mut driver,
-        r#"{"id":"doc.set_params","params":{"id":"f3","params":{"width":16.0}}}"#,
+        r#"{"id":"doc.set_params","params":{"id":"f1","params":{"width":16.0}}}"#,
     );
     assert_eq!(widened["ok"], json!(true), "{widened}");
     let body = driver
@@ -1807,7 +1811,7 @@ fn a_resized_outline_is_combined_at_the_size_it_shows() {
         .and_then(|feature| feature.body.clone())
         .expect("built");
     let volume = cadio_kernel::mass::volume(&body);
-    assert!((volume - 280.0).abs() < 1e-9, "16 x 2 less 2 x 1: {volume}");
+    assert!((volume - 300.0).abs() < 1e-9, "16 x 2 less 2 x 1: {volume}");
 }
 
 #[test]
@@ -2572,7 +2576,6 @@ fn an_occurrence_chain_that_returns_to_itself_is_refused() {
 fn two_bodies_of_planar_faces_are_combined_from_a_command() {
     // Reachable, not only callable from a kernel test: the union and the intersection of two
     // boxes meet at a 5 × 5 × 6 corner and the volumes are exact.
-
     let build = |driver: &mut Driver| {
         answer(
             driver,
@@ -2582,6 +2585,7 @@ fn two_bodies_of_planar_faces_are_combined_from_a_command() {
             driver,
             r#"{"id":"doc.create_profile","params":{"points":[[5.0,5.0],[15.0,5.0],[15.0,15.0],[5.0,15.0]],"below":1.0,"above":9.0}}"#,
         );
+        answer(driver, r#"{"id":"doc.place","params":{"id":"f2","x":0}}"#);
     };
 
     let mut union = Driver::new();
@@ -2624,7 +2628,6 @@ fn two_bodies_of_planar_faces_are_combined_from_a_command() {
 fn combining_two_bodies_names_the_missing_one() {
     // With one body named and the other missing, the refusal says which half is missing rather
     // than picking a body the caller did not mean.
-
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -2633,6 +2636,11 @@ fn combining_two_bodies_names_the_missing_one() {
     answer(
         &mut driver,
         r#"{"id":"doc.create_profile","params":{"points":[[5.0,5.0],[15.0,5.0],[15.0,15.0],[5.0,15.0]],"below":1.0,"above":9.0}}"#,
+    );
+
+    answer(
+        &mut driver,
+        r#"{"id":"doc.place","params":{"id":"f2","x":0}}"#,
     );
 
     let only_one = answer(
@@ -3030,11 +3038,7 @@ fn a_reopened_document_re_reads_its_imported_file_and_refuses_a_missing_one() {
 }
 
 #[test]
-fn an_imported_body_is_rebuilt_from_its_file_when_a_boolean_reads_it() {
-    // A boolean reads its inputs through `build`, which is the path `doc.import_step`'s branch
-    // lives on: with the file gone the boolean refuses and names it, so the branch is gated and
-    // not only exercised by a fresh import.
-
+fn a_boolean_reads_the_imported_body_in_the_open_document() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -3063,29 +3067,15 @@ fn an_imported_body_is_rebuilt_from_its_file_when_a_boolean_reads_it() {
         r#"{"id":"doc.create_profile","params":{"points":[[5.0,4.0],[15.0,4.0],[15.0,14.0],[5.0,14.0]],"below":1.0,"above":9.0}}"#,
     );
 
-    // The union reads the imported body through `build` while the file is there.
+    // The session owns the evaluated import. A live Boolean can consume it even if the
+    // file becomes unavailable after import.
+    let _ = std::fs::remove_file(&step);
     let union = answer(
         &mut driver,
         r#"{"id":"doc.combine","params":{"a":"f2","b":"f3","operation":"union"}}"#,
     );
-    assert_eq!(union["ok"], json!(true), "{union}");
-
-    // Undo, remove the file, and ask again: the rebuild refuses with the path.
-    let undone = answer(&mut driver, r#"{"id":"doc.undo","params":{}}"#);
-    assert_eq!(undone["ok"], json!(true), "{undone}");
-    let _ = std::fs::remove_file(&step);
-    let refused = answer(
-        &mut driver,
-        r#"{"id":"doc.combine","params":{"a":"f2","b":"f3","operation":"union"}}"#,
-    );
-    assert_eq!(refused["ok"], json!(false), "{refused}");
-    assert!(
-        refused["error"]["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("cadio-build-"),
-        "{refused}"
-    );
+    assert_eq!(union["ok"], true, "{union}");
+    assert!((union["result"]["volume"].as_f64().unwrap() - 3000.0).abs() < 1e-9);
 }
 
 #[test]

@@ -32,17 +32,16 @@ exact, where it stops, and what a document keeps of it.
   boundaries, and a boundary with a hole inside it is a third. A **result** with a hole is
   kept: the recorded outline carries its holes, so subtracting an island out of the middle
   of a plate is a pocket, not a refusal.
-- **Two bodies on different planes or at different depths** are refused: their outlines say
-  nothing about each other.
+- **Two bodies on different planes or at different depths** use the solid Boolean: their
+  outlines only describe their own sweeps.
 
-## What the document keeps, and what it does not
+## What the document keeps
 
-The result records the outline it produced, as a `doc.create_profile` recipe, so it reopens
-and rebuilds exactly. What it does **not** record is the operation: editing a source body
-afterwards does not recombine the result. A live boolean feature — one whose recipe names its
-two inputs and rebuilds when either changes — is deferred, and it is the next step here, not
-a hidden behaviour. Until then the honest statement is: the sources are suppressed, the
-result is a new body, and the history shows what was combined.
+A document Boolean names its input features and evaluates their current bodies and placements.
+For matching straight-edged prisms, the kernel combines their profiles in a shared plane and
+sweeps the result. The solid Boolean handles pairs outside this profile closure. The result
+retains its feature identity when an input changes, with one shell per connected piece
+([ADR 0030](0030-what-a-boolean-returns.md)).
 
 ## Exchange, and where it stops
 

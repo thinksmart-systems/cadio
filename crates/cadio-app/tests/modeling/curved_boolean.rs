@@ -27,6 +27,8 @@ fn a_curved_tool_removes_from_a_plate_through_the_window() {
         json!({ "radius": 3.0, "height": 20.0 }),
     )
     .expect("a tool");
+    cx.call("doc.place", json!({ "id": "f2", "x": 0 }))
+        .expect("place tool over plate");
 
     // Through the ribbon, not by naming the command: two bodies picked, then the tile a person presses.
     // The tile fills its two operands from the selection, so this is the path a click takes.
@@ -87,6 +89,8 @@ fn a_pair_of_curved_bodies_is_built_and_both_readers_see_the_same_body() {
         json!({ "radius": 3.0, "height": 20.0 }),
     )
     .expect("a tool");
+    cx.call("doc.place", json!({ "id": "f2", "x": 0 }))
+        .expect("place tool over plate");
 
     // The plate is ten thick and the cylinder passes through it, so the part both hold is the cylinder's
     // own segment: `π r² t = π·9·10 = 282.7433`.
