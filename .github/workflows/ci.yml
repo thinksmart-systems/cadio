@@ -188,7 +188,8 @@ jobs:
 
   step-transfer:
     name: Independent Open CASCADE STEP transfer
-    runs-on: ubuntu-latest
+    # Keep the independent reader on the same LTS baseline as Linux packaging.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-ci
