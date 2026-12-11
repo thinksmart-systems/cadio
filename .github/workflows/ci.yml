@@ -225,8 +225,7 @@ jobs:
           fi
           mkdir -p "$HOME/.cache/cadiotmp"
           just deterministic-collections naming test-layout source-size arch-check governance-test fmt-check clippy doc-check
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo nextest run -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design -E 'not binary(scale)' --offline --locked
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo nextest run -p cadio-design --test scale --test-threads=1 --offline --locked
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo nextest run -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --test-threads=1 --offline --locked
           CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test --doc -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked
           CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --lib --test modeling --test benchmarks --offline --locked -- --test-threads=1
       - name: Transfer exported parts and assemblies with Open CASCADE
