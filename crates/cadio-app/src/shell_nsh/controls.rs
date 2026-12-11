@@ -832,18 +832,29 @@ fn properties(w: Window) -> View {
                     ));
                 }
                 if id == "doc.fillet" {
-                    let base = w.read(|s| s.task.as_ref().unwrap().params.clone());
-                    let mut chordal = base.clone();
-                    chordal["radius"] = json!(0);
-                    chordal["chordal_width"] = json!(1.0);
-                    chordal.as_object_mut().unwrap().remove("overflow_mode");
-                    let mut trim = base;
-                    trim.as_object_mut().unwrap().remove("chordal_width");
-                    trim["overflow_mode"] = json!("trim_at_keep_edge");
-                    if trim["radius"].as_f64().unwrap_or(0.) <= 0. {
-                        trim["radius"] = json!(1.);
-                    }
-                    panel = panel.child(
+                    let fillet = computed(move || {
+                        w.changed.get();
+                        w.read(|s| {
+                            s.task
+                                .as_ref()
+                                .filter(|task| task.command == "doc.fillet")
+                                .map(|task| task.params.clone())
+                        })
+                    });
+                    panel = panel.child(dynamic(move || {
+                        let Some(base) = fillet.get() else {
+                            return view();
+                        };
+                        let mut chordal = base.clone();
+                        chordal["radius"] = json!(0);
+                        chordal["chordal_width"] = json!(1.0);
+                        chordal.as_object_mut().unwrap().remove("overflow_mode");
+                        let mut trim = base;
+                        trim.as_object_mut().unwrap().remove("chordal_width");
+                        trim["overflow_mode"] = json!("trim_at_keep_edge");
+                        if trim["radius"].as_f64().unwrap_or(0.) <= 0. {
+                            trim["radius"] = json!(1.);
+                        }
                         row()
                             .child(button(
                                 w,
@@ -858,8 +869,8 @@ fn properties(w: Window) -> View {
                                 "Trim at keep edge",
                                 "ui.task",
                                 json!({"command":id,"params":trim}),
-                            )),
-                    );
+                            ))
+                    }));
                 }
                 for f in fields {
                     let key = f.key;
@@ -913,17 +924,19 @@ fn properties(w: Window) -> View {
                             );
                         continue;
                     }
-                    let value = w.read(|s| {
-                        s.task
-                            .as_ref()
-                            .and_then(|task| task.params.get(&key))
-                            .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
-                            .unwrap_or_default()
+                    let field = key.clone();
+                    let value = computed(move || {
+                        w.changed.get();
+                        w.read(|s| {
+                            s.task
+                                .as_ref()
+                                .map_or_else(String::new, |task| task.input_value(&field))
+                        })
                     });
                     panel = panel.child(text(f.label).text_color(color!(t, dim))).child(
                         input()
                             .test_id(&format!("task:field:{key}"))
-                            .default_value(value)
+                            .value(move || value.get())
                             .h(px(t.control_height))
                             .text_color(color!(t, ink))
                             .bg(color!(t, chip))

@@ -528,6 +528,87 @@ fn variable_fillet_can_pick_a_body_edge_after_opening_the_task() {
 }
 
 #[test]
+fn ordinary_fillet_uses_the_latest_vertical_edge_and_drops_it_when_retargeted() {
+    use cadio_viewer::{EntityId, Pick, PickKind, SceneCurve};
+
+    for retarget_body in [false, true] {
+        let mut bench = Workbench::new();
+        bench.call("doc.create_body", json!({})).unwrap();
+        bench.session_mut().view_mut().set_viewport(800., 600.);
+        bench.call("view.fit", json!({})).unwrap();
+        bench
+            .call("select.filter", json!({"filter":"edges"}))
+            .unwrap();
+        let session = bench.session();
+        let view = session.view();
+        let body = session.features()[0].body.as_ref().unwrap();
+        let vertical = cadio_kernel::fillet::vertical_edges(body);
+        let first_index = body.edges.iter().position(|e| e.id == vertical[0]).unwrap();
+        let (point, vertical_index) = session.scene()[0]
+            .edges
+            .iter()
+            .find_map(|edge| {
+                let SceneCurve::Line { from, to } = *edge else {
+                    return None;
+                };
+                let point = view
+                    .camera()
+                    .project((from + to) * 0.5, view.viewport())?
+                    .screen;
+                let picked = session.pick_at(point.x, point.y)?;
+                let id = body.edges.get(picked.index)?.id;
+                let index = vertical.iter().position(|&edge| edge == id)?;
+                (index != 0).then_some((point, index))
+            })
+            .expect("a visible vertical edge other than the initial edge");
+        bench.session_mut().view_mut().selection_mut().apply_box(
+            vec![Pick {
+                entity: EntityId::new("f1"),
+                kind: PickKind::Edge,
+                index: first_index,
+                depth: 0.,
+            }],
+            false,
+        );
+        assert_eq!(bench.session().selected_vertical_edges("f1"), Some(vec![0]));
+        bench
+            .call(
+                "ui.task",
+                json!({"command":"doc.fillet","params":{"radius":1.}}),
+            )
+            .unwrap();
+        if retarget_body {
+            bench.call("doc.create_body", json!({"width":22.})).unwrap();
+            bench
+                .call("select.filter", json!({"filter":"both"}))
+                .unwrap();
+            bench.call("select.entity", json!({"entity":"f2"})).unwrap();
+        } else {
+            bench
+                .call(
+                    "select.at",
+                    json!({"x":point.x,"y":point.y,"additive":false}),
+                )
+                .unwrap();
+            assert_eq!(
+                bench.session().selected_vertical_edges("f1"),
+                Some(vec![vertical_index])
+            );
+        }
+        assert!(bench.task_preview_scene().is_some());
+        bench.call("ui.task_commit", json!({})).unwrap();
+        let params = &bench.session().program().last().unwrap().params;
+        if retarget_body {
+            assert_eq!(params["id"], "f2");
+            assert!(params["edges"].is_null());
+        } else {
+            assert_eq!(params["id"], "f1");
+            assert_eq!(params["edges"], json!([vertical_index]));
+        }
+    }
+}
+
+#[test]
 fn the_selected_plane_and_offset_are_real_edits_with_reversible_sketch_steps() {
     let mut w = Workbench::new();
     w.call("sketch.begin", json!({})).unwrap();

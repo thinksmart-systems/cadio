@@ -63,6 +63,7 @@ pub(super) struct Task {
     pub active_slot: Option<String>,
     live_preview: bool,
     invalid_fields: std::collections::BTreeSet<String>,
+    number_drafts: std::collections::BTreeMap<String, String>,
 }
 
 pub struct Workbench {
@@ -953,13 +954,7 @@ impl Workbench {
                     selected_edges,
                 );
                 if let Some(obj) = overrides {
-                    let edge_fields: &[&str] = match target.id {
-                        cadio_model::commands::FILLET => &["edges", "edge_ids", "seed_edge"],
-                        cadio_model::commands::FILLET_VARIABLE => {
-                            &task::VARIABLE_FILLET_EDGE_FIELDS
-                        }
-                        _ => &[],
-                    };
+                    let edge_fields = task::fillet_edge_fields(target.id);
                     if !edge_fields.is_empty()
                         && (obj.contains_key("id") && obj.get("id") != values.get("id")
                             || edge_fields.iter().any(|key| obj.contains_key(*key)))
@@ -994,6 +989,7 @@ impl Workbench {
                     active_slot,
                     live_preview,
                     invalid_fields: Default::default(),
+                    number_drafts: Default::default(),
                     command: command.clone(),
                     params: values,
                 });
@@ -1022,8 +1018,11 @@ impl Workbench {
                     f.key == key
                         && matches!(f.kind, crate::session::params::TaskFieldKind::Number { .. })
                 });
+                task.number_drafts.remove(&key);
+                let mut number_draft = None;
                 let raw = if is_number && let Some(text) = value.0.as_str() {
                     if let Some(n) = text.trim().parse::<f64>().ok().filter(|n| n.is_finite()) {
+                        number_draft = Some((n, text.to_owned()));
                         json!(n)
                     } else {
                         task.invalid_fields.insert(key.clone());
@@ -1041,6 +1040,11 @@ impl Workbench {
                     &key,
                     raw,
                 );
+                if let Some((number, text)) = number_draft
+                    && task.params[&key].as_f64() == Some(number)
+                {
+                    task.number_drafts.insert(key.clone(), text);
+                }
                 let command = task.command.clone();
                 if task.live_preview {
                     let value = task.params.get(&key).cloned().unwrap_or(Value::Null);

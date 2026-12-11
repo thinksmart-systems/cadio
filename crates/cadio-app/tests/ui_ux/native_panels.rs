@@ -230,6 +230,60 @@ fn a_pending_body_input_shows_parameter_updates_without_remounting() {
 }
 
 #[test]
+fn a_generic_task_input_tracks_gizmo_edits_and_preserves_typed_numbers() {
+    use super::native_gestures::Mounted;
+
+    let mut app = Mounted::new(Workbench::new());
+    app.call("ui.task", json!({"command":"doc.create_body"}))
+        .unwrap();
+    let above = "task:field:above";
+    let node = app.node(above);
+    app.call("ui.task_param", json!({"key":"above","value":"10."}))
+        .unwrap();
+    assert_eq!(app.input_value(above), "10.");
+    app.call("ui.gizmo_set", json!({"handle":"gizmo:above","value":12.5}))
+        .unwrap();
+    assert_eq!(app.node(above), node);
+    assert_eq!(app.input_value(above), "12.5");
+    app.press("task:commit").unwrap();
+    assert_eq!(
+        app.state
+            .borrow()
+            .session()
+            .program()
+            .last()
+            .unwrap()
+            .params["above"],
+        12.5
+    );
+}
+
+#[test]
+fn fillet_mode_controls_keep_the_latest_task_target_and_radius() {
+    use super::native_gestures::Mounted;
+
+    let mut app = Mounted::new(Workbench::new());
+    app.call("doc.create_body", json!({})).unwrap();
+    app.call("doc.create_body", json!({"width":22.})).unwrap();
+    app.call(
+        "ui.task",
+        json!({"command":"doc.fillet","params":{"id":"f1","radius":1.}}),
+    )
+    .unwrap();
+    app.call("select.entity", json!({"entity":"f2"})).unwrap();
+    app.call("ui.task_param", json!({"key":"radius","value":2.25}))
+        .unwrap();
+
+    let control = "task:fillet:mode:trim_at_keep_edge";
+    let handle = app.handle(control);
+    let params = &handle.params.unwrap()["params"];
+    assert_eq!(params["id"], "f2");
+    assert_eq!(params["radius"], 2.25);
+    app.press(control).unwrap();
+    assert_eq!(app.input_value("task:field:radius"), "2.25");
+}
+
+#[test]
 fn inspector_edits_the_feature_and_history_returns_to_its_tip() {
     use nsh_core::prelude::*;
     use nsh_ui_nsh::{AgentCoreHarness, AgentStep};

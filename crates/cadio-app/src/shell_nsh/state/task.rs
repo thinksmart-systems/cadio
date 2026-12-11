@@ -4,7 +4,26 @@ use crate::session::params::{TaskFieldKind, task_fields};
 use crate::typed_tasks::preview_tone;
 use cadio_viewer::SceneEntity;
 
-pub(super) const VARIABLE_FILLET_EDGE_FIELDS: [&str; 4] = ["edge", "edge_id", "edges", "edge_ids"];
+pub(super) fn fillet_edge_fields(command: &str) -> &'static [&'static str] {
+    match command {
+        cadio_model::commands::FILLET => &["edges", "edge_ids", "seed_edge"],
+        cadio_model::commands::FILLET_VARIABLE => &["edge", "edge_id", "edges", "edge_ids"],
+        _ => &[],
+    }
+}
+
+impl Task {
+    pub(in crate::shell_nsh) fn input_value(&self, key: &str) -> String {
+        if let Some(text) = self.number_drafts.get(key) {
+            return text.clone();
+        }
+        match self.params.get(key) {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(text)) => text.clone(),
+            Some(value) => value.to_string(),
+        }
+    }
+}
 
 impl Workbench {
     pub(in crate::shell_nsh) fn task_owns_pending(&self) -> bool {
@@ -78,15 +97,38 @@ impl Workbench {
         let list = task_fields(&self.registry, &task.command, &task.params)
             .iter()
             .any(|f| f.key == slot && matches!(f.kind, TaskFieldKind::EntityList));
-        let fillet_edges = (task.command == cadio_model::commands::FILLET_VARIABLE && slot == "id")
-            .then(|| self.session().selected_body_edges(id));
+        let selectors = fillet_edge_fields(&task.command);
+        let retarget = task.params["id"].as_str() != Some(id);
+        let fillet_edges = (slot == "id" && !selectors.is_empty()).then(|| {
+            // General blend modes address body edges. Plain fillet addresses
+            // the legacy vertical-edge list.
+            let general = task.command == cadio_model::commands::FILLET_VARIABLE
+                || task.params["continuity"] == "g2"
+                || task.params["tangent_chain"] == true
+                || !task.params["chordal_width"].is_null()
+                || !task.params["overflow_mode"].is_null()
+                || (!retarget
+                    && (!task.params["keep_edges"].is_null()
+                        || !task.params["keep_edge_ids"].is_null()));
+            if general {
+                self.session().selected_body_edges(id)
+            } else {
+                self.session()
+                    .selected_vertical_edges(id)
+                    .unwrap_or_default()
+            }
+        });
         let task = self.task.as_mut().unwrap();
         if let Some(edges) = fillet_edges
-            && (!edges.is_empty() || task.params["id"].as_str() != Some(id))
+            && (!edges.is_empty() || retarget)
         {
             let params = task.params.as_object_mut().unwrap();
-            for field in VARIABLE_FILLET_EDGE_FIELDS {
+            for &field in selectors {
                 params.remove(field);
+            }
+            if retarget {
+                params.remove("keep_edges");
+                params.remove("keep_edge_ids");
             }
             if !edges.is_empty() {
                 params.insert("edges".into(), json!(edges));
