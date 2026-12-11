@@ -10,13 +10,12 @@
 //!    at `1280x720` with zero overflow/overlap, plus task cards (`ui.begin_chamfer` modes,
 //!    `ui.begin_loft` tangents, `doc.fillet` mode chips, `doc.extrude_to_limit` limit chips).
 
-use cadio_app::Shell;
-use cadio_app::handles;
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use crate::workbench::*;
 use cadio_app::session::{
-    CommandError, HandleInfo, ParamCheck, Registry, Session, UiSnapshot, builtin, program,
+    CommandError, ParamCheck, Registry, Session, UiSnapshot, builtin, program,
 };
-use gpui_kit::TestAppContext;
-use gpui_kit::test::TestWindowExt as _;
+
 use serde_json::{Value, json};
 
 fn strict_registry() -> Registry {
@@ -44,41 +43,20 @@ fn feature_volume(session: &Session, id: &str) -> f64 {
     cadio_kernel::mass::volume(body)
 }
 
-fn open_window(
-    cx: &mut TestAppContext,
-    width: f32,
-    height: f32,
-) -> (gpui_kit::Entity<Shell>, &mut gpui_kit::VisualTestContext) {
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        gpui_kit::init(cx);
-        cadio_app::init(cx);
-        Shell::with_dark_and_recovery(true, false, window, cx)
-    });
-    cx.simulate_resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)));
-    cx.update(|window, cx| window.render_frame(cx));
-    (view, cx)
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn open_window(width: f32, height: f32) -> (State, Mounted) {
+    let ui = Mounted::sized(Workbench::new(), width, height);
+    (ui.state.clone(), ui)
 }
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn shell_call(
-    visual: &mut gpui_kit::VisualTestContext,
-    view: &gpui_kit::Entity<Shell>,
+    ui: &mut Mounted,
+    _state: &State,
     id: &str,
-    params: Value,
-) -> Result<Value, String> {
-    let res = visual.update(|_, cx| {
-        view.update(cx, |shell, cx| {
-            shell
-                .call(id, params, cx)
-                .map(|o| o.result)
-                .map_err(|e| format!("{e:?}"))
-        })
-    });
-    visual.update(|window, cx| window.render_frame(cx));
-    res
-}
-
-fn snapshot(visual: &mut gpui_kit::VisualTestContext) -> Vec<HandleInfo> {
-    visual.update(|_, cx| handles::snapshot(cx))
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    ui.call(id, params).map_err(|e| e.to_string())
 }
 
 #[test]
@@ -466,10 +444,11 @@ fn wave27_chamfer_fillet_tritangent_and_loft_session_contracts() {
     );
 }
 
-#[gpui_kit::test]
-fn wave27_ribbon_tiles_and_task_cards_at_1280x720(cx: &mut TestAppContext) {
-    let (view, visual) = open_window(cx, 1280.0, 720.0);
-    let all = snapshot(visual);
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn wave27_ribbon_tiles_and_task_cards_at_1280x720() {
+    let (view, ref mut visual) = open_window(1280.0, 720.0);
+    let all = visual.handles();
     for expected in [
         "toolbar:doc.extrude_to_limit",
         "toolbar:doc.fillet_tritangent",
@@ -506,8 +485,10 @@ fn wave27_ribbon_tiles_and_task_cards_at_1280x720(cx: &mut TestAppContext) {
         json!({ "name": "toolbar:doc.extrude_to_limit" }),
     )
     .expect("open extrude_to_limit task");
-    let h_ext = snapshot(visual);
-    assert!(h_ext.iter().any(|h| h.name == "task:extrude_limit:next"));
+    assert!(
+        visual.has("task:field:limit"),
+        "extrusion limit editor is mounted"
+    );
     shell_call(visual, &view, "ui.task_cancel", json!({})).expect("cancel extrude_to_limit");
 
     // Open doc.fillet task card and verify Wave 27 mode chips exist.
@@ -518,13 +499,14 @@ fn wave27_ribbon_tiles_and_task_cards_at_1280x720(cx: &mut TestAppContext) {
         json!({ "command": "doc.fillet", "params": { "id": box_id, "radius": 1.5 } }),
     )
     .expect("open fillet task");
-    let h_fil = snapshot(visual);
-    assert!(h_fil.iter().any(|h| h.name == "task:fillet:mode:chordal"));
-    assert!(
-        h_fil
-            .iter()
-            .any(|h| h.name == "task:fillet:mode:trim_at_keep_edge")
-    );
+    visual
+        .press("task:fillet:mode:chordal")
+        .expect("select chordal width");
+    assert!(visual.has("task:field:chordal_width"));
+    visual
+        .press("task:fillet:mode:trim_at_keep_edge")
+        .expect("select trim at keep edge");
+    assert!(visual.has("task:field:overflow_mode"));
     shell_call(visual, &view, "ui.task_cancel", json!({})).expect("cancel fillet");
 
     // Open ui.begin_chamfer, switch to Asymmetric mode via task card chip, set D1/D2, commit.
@@ -535,14 +517,8 @@ fn wave27_ribbon_tiles_and_task_cards_at_1280x720(cx: &mut TestAppContext) {
         json!({ "name": "toolbar:ui.begin_chamfer" }),
     )
     .expect("open chamfer task");
-    shell_call(
-        visual,
-        &view,
-        "system.press",
-        json!({ "name": "task:chamfer:mode:asymmetric" }),
-    )
-    .expect("switch to asymmetric mode");
-    let h_ch = snapshot(visual);
+    visual.submit("task:chamfer:mode:input", "asymmetric");
+    let h_ch = visual.handles();
     assert!(h_ch.iter().any(|h| h.name == "task:chamfer:distance_a"));
     assert!(h_ch.iter().any(|h| h.name == "task:chamfer:distance_b"));
     shell_call(

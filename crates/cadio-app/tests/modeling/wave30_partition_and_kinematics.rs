@@ -411,3 +411,59 @@ fn cadio_design_partition_and_advanced_fillets_eval_lift_and_replay() {
         chordal_doc.program[1].params
     );
 }
+
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn mounted_sweep_scrubs_and_plays_without_editing_the_assembly() {
+    use crate::native::Mounted;
+    use cadio_app::shell_nsh::state::Workbench;
+    let mut ui = Mounted::new(Workbench::new());
+    for name in ["rail", "carriage"] {
+        ui.call(
+            "doc.create_body",
+            json!({"name":name,"width":10.,"height":10.,"below":2.,"above":2.}),
+        )
+        .unwrap();
+    }
+    ui.call("doc.mate",json!({"id":"slide","parent":{"entity":"f1","origin":[0,0,0],"normal":[0,0,1],"ref_axis":[1,0,0]},
+        "child":{"entity":"f2","origin":[0,0,0],"normal":[0,0,1],"ref_axis":[1,0,0]},"kind":{"kind":"concentric"} })).unwrap();
+    let before = ui.call("observe.document", json!({})).unwrap();
+    ui.press("inspector:sweep:preset").unwrap();
+    ui.press("inspector:sweep:preset").unwrap();
+    ui.press("inspector:sweep:run").unwrap();
+    assert!(ui.has("inspector:sweep:scrubber"));
+    let at = |ui: &mut Mounted, name| ui.press(name).unwrap()["result"].clone();
+    assert_eq!(at(&mut ui, "inspector:sweep:next")["index"], 1);
+    let center = at(&mut ui, "inspector:sweep:next");
+    assert_eq!(center["index"], 2);
+    assert!(center["collisions"].as_u64().unwrap() > 0);
+    let started = at(&mut ui, "inspector:sweep:play");
+    assert_eq!(started["playing"], true);
+    let first = format!("Waypoint {} / 5", started["index"].as_u64().unwrap() + 1);
+    assert!(ui.text_count(&first) > 0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while ui.text_count(&first) > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        ui.frame();
+    }
+    assert_eq!(
+        ui.text_count(&first),
+        0,
+        "the playback timer advanced the displayed pose"
+    );
+    assert_eq!(at(&mut ui, "inspector:sweep:play")["playing"], false);
+    let h = ui.handle("inspector:sweep:scrubber");
+    let n = ui.node("inspector:sweep:scrubber");
+    ui.touch(n, nsh_core::TouchPhase::Start, h.x + h.width - 1., h.y + 2.);
+    ui.touch(n, nsh_core::TouchPhase::End, h.x + h.width - 1., h.y + 2.);
+    assert_eq!(at(&mut ui, "inspector:sweep:prev")["index"], 3);
+    assert_eq!(
+        ui.call("ui.escape", json!({})).unwrap()["escaped"],
+        "kinematic_sweep"
+    );
+    assert!(!ui.has("inspector:sweep:scrubber"));
+    let after = ui.call("observe.document", json!({})).unwrap();
+    for k in ["revision", "undo_depth", "features", "dirty"] {
+        assert_eq!(before[k], after[k], "{k}");
+    }
+}

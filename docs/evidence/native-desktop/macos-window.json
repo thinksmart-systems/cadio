@@ -1,0 +1,171 @@
+{
+  "window": {
+    "backend": "native-gpu",
+    "background": [
+      20,
+      22,
+      26,
+      255
+    ],
+    "bore": [
+      20,
+      22,
+      26,
+      255
+    ],
+    "cap": [
+      185,
+      186,
+      189,
+      255
+    ],
+    "hudInkSamples": 65,
+    "productWindow": true,
+    "viewportPoints": [
+      213,
+      136,
+      978,
+      653
+    ]
+  },
+  "metal": {
+    "appKitEvents": true,
+    "backend": "native-gpu",
+    "background": [
+      20,
+      22,
+      26,
+      255
+    ],
+    "bore": [
+      20,
+      22,
+      26,
+      255
+    ],
+    "cap": [
+      185,
+      186,
+      189,
+      255
+    ],
+    "clearedAtBore": true,
+    "hudInkSamples": 37,
+    "pixelRatio": 2,
+    "resizedBore": [
+      20,
+      22,
+      26,
+      255
+    ],
+    "resizedCap": [
+      185,
+      186,
+      189,
+      255
+    ],
+    "resizedViewportPoints": [
+      213,
+      136,
+      882,
+      581
+    ],
+    "selected": [
+      {
+        "depth": 0,
+        "entity": "f1",
+        "index": 1,
+        "kind": "face"
+      }
+    ],
+    "selectedCap": [
+      153,
+      165,
+      215,
+      255
+    ],
+    "viewportIOSurfaceVerified": true,
+    "viewportPixels": [
+      426,
+      272,
+      1956,
+      1306
+    ],
+    "viewportPoints": [
+      213,
+      136,
+      978,
+      653
+    ]
+  },
+  "software": {
+    "appKitEvents": true,
+    "backend": "software",
+    "background": [
+      20,
+      22,
+      26,
+      255
+    ],
+    "bore": [
+      20,
+      22,
+      26,
+      255
+    ],
+    "cap": [
+      121,
+      127,
+      139,
+      255
+    ],
+    "clearedAtBore": true,
+    "hudInkSamples": 58,
+    "pixelRatio": 2,
+    "resizedBore": [
+      20,
+      22,
+      26,
+      255
+    ],
+    "resizedCap": [
+      120,
+      127,
+      139,
+      255
+    ],
+    "resizedViewportPoints": [
+      213,
+      136,
+      880,
+      579
+    ],
+    "selected": [
+      {
+        "depth": 42.28792953491211,
+        "entity": "f1",
+        "index": 1,
+        "kind": "face"
+      }
+    ],
+    "selectedCap": [
+      46,
+      97,
+      195,
+      255
+    ],
+    "viewportIOSurfaceVerified": false,
+    "viewportPixels": [
+      426,
+      272,
+      1956,
+      1306
+    ],
+    "viewportPoints": [
+      213,
+      136,
+      978,
+      653
+    ]
+  }
+}

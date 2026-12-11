@@ -1,0 +1,131 @@
+use cadio_app::session::program::save;
+use cadio_app::shell_nsh::state::Workbench;
+use serde_json::json;
+use std::path::PathBuf;
+
+struct Proposal(PathBuf);
+impl Proposal {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(format!(
+                "cadio-review-{}-{}.cadio",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            )))
+    }
+    fn write(&self, name: &str) {
+        let mut b = Workbench::new();
+        b.call("doc.create_body", json!({"name":name})).unwrap();
+        std::fs::write(&self.0, save(b.session()).to_text()).unwrap();
+    }
+}
+impl Drop for Proposal {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[test]
+fn an_accept_can_only_apply_the_reviewed_proposal_and_revision_in_one_undo_step() {
+    let tmp = super::tab_contract::TempDirGuard::new("native-review");
+    cadio_app::session::program::with_data_dir(&tmp.0, || {
+        let path = Proposal::new();
+        path.write("reviewed");
+        let mut b = Workbench::new();
+        let base = save(b.session()).to_text();
+        let rev = b.session().revision();
+        let undo = b.session().undo_depth();
+        let review = b.call("doc.patch", json!({"path":path.0})).unwrap().result;
+        assert!(review["volume_delta"].as_f64().unwrap() > 0.);
+        path.write("unreviewed");
+        let refusal = b.call("ui.patch_accept", json!({})).unwrap_err();
+        assert!(
+            refusal.to_string().contains("changed since review"),
+            "{refusal}"
+        );
+        assert_eq!(b.session().revision(), rev);
+        assert_eq!(b.session().undo_depth(), undo);
+        assert_eq!(save(b.session()).to_text(), base);
+        assert_eq!(
+            b.call("ui.patch_reject", json!({})).unwrap().result["rejected"],
+            true
+        );
+        b.call("doc.patch", json!({"path":path.0})).unwrap();
+        assert_eq!(
+            b.call("ui.patch_accept", json!({})).unwrap().result["applied"],
+            true
+        );
+        assert_eq!(b.session().features()[0].name, "unreviewed");
+        assert_eq!(b.session().undo_depth(), undo + 1);
+        b.call("doc.undo", json!({})).unwrap();
+        assert_eq!(save(b.session()).to_text(), base);
+    });
+}
+
+#[test]
+fn native_patch_reject_and_escape_leave_intervening_edits_and_selection_untouched() {
+    let path = Proposal::new();
+    path.write("proposed");
+    let mut b = Workbench::new();
+    b.call("doc.patch", json!({"path":path.0})).unwrap();
+    let edit = b
+        .call("doc.create_body", json!({"name":"my edit"}))
+        .unwrap()
+        .result;
+    b.call("select.entity", json!({"entity":edit["id"]}))
+        .unwrap();
+    let rev = b.session().revision();
+    let undo = b.session().undo_depth();
+    let picks = b.session().view().selection().picks().to_vec();
+    assert!(b.call("ui.patch_accept", json!({})).is_err());
+    assert_eq!(
+        b.call("ui.escape", json!({})).unwrap().result["escaped"],
+        "patch"
+    );
+    assert_eq!(b.session().revision(), rev);
+    assert_eq!(b.session().undo_depth(), undo);
+    assert_eq!(b.session().view().selection().picks(), picks);
+    assert_eq!(
+        b.call("ui.patch_reject", json!({})).unwrap().result["rejected"],
+        false
+    );
+}
+
+#[test]
+fn the_mounted_review_panel_accepts_one_change_and_returns_to_saved_comparison() {
+    let tmp = super::tab_contract::TempDirGuard::new("native-review");
+    cadio_app::session::program::with_data_dir(&tmp.0, || {
+        use nsh_core::prelude::*;
+        use nsh_ui_nsh::{AgentCoreHarness, AgentSnapshotOptions, AgentStep};
+        let path = Proposal::new();
+        path.write("added by patch");
+        let file = path.0.clone();
+        let (mut h, b) = AgentCoreHarness::mount_with(move || {
+            let mut b = Workbench::new();
+            let delta = b.call("doc.compare", json!({"path":file})).unwrap().result;
+            assert_eq!(delta["removed"].as_array().unwrap().len(), 1);
+            assert!(delta["added"].as_array().unwrap().is_empty());
+            b.call("doc.patch", json!({"path":file})).unwrap();
+            let b = std::rc::Rc::new(std::cell::RefCell::new(b));
+            (
+                cadio_app::shell_nsh::workbench(b.clone(), signal(0u64), view()),
+                b,
+            )
+        });
+        let label = |h: &mut AgentCoreHarness, name: &str| {
+            h.snapshot(AgentSnapshotOptions::default())
+                .into_iter()
+                .any(|c| c.label.as_deref() == Some(name))
+        };
+        assert!(label(&mut h, "Reject"));
+        let reply = h.act(&[AgentStep::new("cadio.patch:accept", "press")]);
+        assert!(reply[0].ok, "{reply:?}");
+        assert_eq!(b.borrow().session().features()[0].name, "added by patch");
+        assert_eq!(b.borrow().session().undo_depth(), 1);
+        assert!(!label(&mut h, "Accept"));
+        assert!(label(&mut h, "Compare…"));
+        assert!(label(&mut h, "Review patch…"));
+    });
+}

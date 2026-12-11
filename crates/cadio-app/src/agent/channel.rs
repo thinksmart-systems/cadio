@@ -210,6 +210,12 @@ pub struct Connection {
 }
 
 impl Connection {
+    /// A shutdown handle for a window that stops listening while a client is idle.
+    #[cfg(feature = "nsh")]
+    pub(crate) fn socket_handle(&self) -> std::io::Result<UnixStream> {
+        self.stream.try_clone()
+    }
+
     /// The next thing the client said, if anything.
     pub fn next_request(&mut self) -> Option<std::io::Result<Next>> {
         let mut line = Vec::new();
@@ -351,6 +357,10 @@ pub fn run_dir() -> std::io::Result<PathBuf> {
     }
     if let Some(dir) = std::env::var_os("XDG_CACHE_HOME") {
         return Ok(PathBuf::from(dir).join("cadio").join("run"));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        return Ok(PathBuf::from(home).join("Library/Caches/Cadio/run"));
     }
     Err(std::io::Error::other(
         "no XDG_RUNTIME_DIR and no XDG_CACHE_HOME: the agent channel has nowhere to live and will \

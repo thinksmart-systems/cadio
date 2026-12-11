@@ -9,3 +9,20 @@ mod run_program_and_patch;
 mod rust_dsl_workbench;
 mod wave16_rust_dsl_live;
 mod wave19_rust_dsl_editor;
+
+#[path = "../support/native.rs"]
+mod native;
+
+fn mounted() -> native::Mounted {
+    native::Mounted::sized(cadio_app::shell_nsh::state::Workbench::new(), 1440., 900.)
+}
+
+// fs::copy can preserve the fixture's old modification time on macOS. A second run in
+// the same Cargo target directory must recompile the original source after a test edited it.
+fn write_fresh_source(source: &std::path::Path, copy: &std::path::Path) {
+    std::fs::write(
+        copy.join("src/lib.rs"),
+        std::fs::read(source.join("src/lib.rs")).unwrap(),
+    )
+    .expect("a fresh copy of the fixture source");
+}

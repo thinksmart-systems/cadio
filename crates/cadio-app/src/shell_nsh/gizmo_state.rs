@@ -1,0 +1,372 @@
+//! Per-tab manipulation previews. A drag applies its captured row once on release.
+use super::*;
+use crate::manipulator::{self as m, GizmoDrag, GizmoHandle, GizmoMode, ProjectedGizmo};
+use cadio_viewer::{Point2, SceneEntity};
+#[derive(Default)]
+pub(in crate::shell_nsh) struct GizmoState {
+    pub(in crate::shell_nsh) mode: GizmoMode,
+    pub(in crate::shell_nsh) inline: Option<(String, String)>,
+    pub(in crate::shell_nsh) hover: Option<String>,
+    pub(in crate::shell_nsh) drag: Option<GizmoDrag>,
+    pub(super) face: bool,
+    preview: Option<Vec<SceneEntity>>,
+    generation: u64,
+    revision: u64,
+    error: Option<CommandError>,
+}
+impl Workbench {
+    pub(in crate::shell_nsh) fn gizmo(&self) -> &GizmoState {
+        &self.tabs[self.active].gizmo
+    }
+    pub(in crate::shell_nsh) fn gizmo_preview_scene(&self) -> Option<&[SceneEntity]> {
+        self.gizmo().preview.as_deref()
+    }
+    pub(in crate::shell_nsh) fn gizmo_generation(&self) -> u64 {
+        self.gizmo().generation
+    }
+    fn handles_for(&self, scene: &[SceneEntity]) -> Vec<GizmoHandle> {
+        if self.sketch_open() || self.picker || self.drawing().is_open() {
+            return vec![];
+        }
+        let s = self.session();
+        let id = s.selected_feature_ids();
+        let feature = (id.len() == 1)
+            .then(|| s.features().iter().find(|f| f.id == id[0]))
+            .flatten();
+        let mut handles = m::handles(
+            s,
+            &self.registry,
+            scene,
+            self.gizmo().mode,
+            self.task.as_ref().map(|t| (t.command.as_str(), &t.params)),
+            feature,
+            self.gizmo().face,
+        );
+        if self.task.is_some() {
+            for h in &mut handles {
+                if h.row.command == "doc.set_pending_param" {
+                    h.row.command = "ui.task_param";
+                }
+            }
+        }
+        handles
+    }
+    pub(in crate::shell_nsh) fn current_handles(&self) -> Vec<GizmoHandle> {
+        if self.session().view().selection().picks().is_empty()
+            && self.task.is_none()
+            && self.session().pending().is_none()
+        {
+            return vec![];
+        }
+        if let Some(s) = self
+            .gizmo_preview_scene()
+            .or_else(|| self.task_preview_scene())
+        {
+            self.handles_for(s)
+        } else {
+            self.handles_for(&self.session().scene())
+        }
+    }
+    pub(in crate::shell_nsh) fn gizmo_primitives(
+        &self,
+        scene: &[SceneEntity],
+    ) -> Vec<crate::gpu::GizmoPrimitive> {
+        let view = self.session().view();
+        m::primitives(
+            &self.handles_for(scene),
+            view.camera(),
+            view.viewport(),
+            &crate::theme::tokens(self.dark),
+            self.gizmo().drag.as_ref(),
+            self.gizmo().hover.as_deref(),
+        )
+    }
+    pub(in crate::shell_nsh) fn begin_ring_at(&mut self, point: [f32; 2]) -> bool {
+        if self.gizmo().mode != GizmoMode::Rotate {
+            return false;
+        }
+        let p = Point2::new(point[0], point[1]);
+        let v = self.session().view();
+        if let Some(hit) = m::ring_under(self.current_handles(), v.camera(), v.viewport(), p) {
+            self.begin_gizmo(&hit.name, p).is_ok()
+        } else {
+            false
+        }
+    }
+    pub(in crate::shell_nsh) fn projected_gizmos(&self) -> Vec<ProjectedGizmo> {
+        let v = self.session().view();
+        self.current_handles()
+            .into_iter()
+            .filter_map(|h| m::project_handle(h, v.camera(), v.viewport()))
+            .collect()
+    }
+    pub(super) fn gizmo_command(
+        &mut self,
+        id: &str,
+        params: &Value,
+        policy: Option<&Policy>,
+    ) -> Option<Result<CallOutcome, CommandError>> {
+        if !matches!(id, "ui.gizmo_mode" | "ui.gizmo_set" | "ui.gizmo_drag") {
+            return None;
+        }
+        Some(self.run_gizmo(id, params, policy))
+    }
+    fn run_gizmo(
+        &mut self,
+        id: &str,
+        params: &Value,
+        policy: Option<&Policy>,
+    ) -> Result<CallOutcome, CommandError> {
+        let ui = self.command_snapshot();
+        let tab = &mut self.tabs[self.active];
+        let mut out = self
+            .registry
+            .call(id, params.clone(), &mut tab.session, &ui)?;
+        if id == "ui.gizmo_mode" {
+            let mode = params["mode"]
+                .as_str()
+                .and_then(GizmoMode::parse)
+                .unwrap_or(match tab.gizmo.mode {
+                    GizmoMode::Dimension => GizmoMode::Move,
+                    GizmoMode::Move => GizmoMode::Rotate,
+                    GizmoMode::Rotate => GizmoMode::Off,
+                    GizmoMode::Off => GizmoMode::Dimension,
+                });
+            self.cancel_gizmo();
+            self.tabs[self.active].gizmo.mode = mode;
+            out.result = json!({"mode":mode.as_str()});
+            return Ok(out);
+        }
+        let name = params["handle"].as_str().unwrap_or_default();
+        let h = self.find_gizmo(name)?;
+        let next = if id == "ui.gizmo_drag" {
+            let mut v = h.row.value + params["delta"].as_f64().unwrap() as f32 * h.scale;
+            if params["snap"] == true {
+                let step = if h.is_rotate { 15. } else { 1. };
+                v = (v / step).round() * step;
+            }
+            v
+        } else {
+            params["value"].as_f64().unwrap() as f32
+        }
+        .clamp(h.row.min, h.row.max);
+        self.cancel_gizmo();
+        self.commit_gizmo(&h, next, policy)?;
+        out.result = json!({"applied":true,"handle":name,"value":next});
+        Ok(out)
+    }
+    fn find_gizmo(&self, name: &str) -> Result<GizmoHandle, CommandError> {
+        self.current_handles()
+            .into_iter()
+            .find(|h| h.name == name)
+            .ok_or_else(|| refusal(format!("no active gizmo handle is named `{name}`")))
+    }
+    fn commit_gizmo(
+        &mut self,
+        h: &GizmoHandle,
+        next: f32,
+        policy: Option<&Policy>,
+    ) -> Result<(), CommandError> {
+        if (next - h.row.value).abs() > 1e-6
+            || (!h.is_session_edit && h.name != "gizmo:face_offset")
+        {
+            self.dispatch(h.row.command, h.row.parameters(next), policy)?;
+        }
+        Ok(())
+    }
+    pub(in crate::shell_nsh) fn begin_gizmo(
+        &mut self,
+        name: &str,
+        p: Point2,
+    ) -> Result<(), CommandError> {
+        let h = self.find_gizmo(name)?;
+        let v = self.session().view();
+        let g = m::begin_drag(h, v.camera(), v.viewport(), p);
+        self.cancel_gizmo();
+        let revision = self.session().revision();
+        let tab = &mut self.tabs[self.active];
+        tab.gizmo.revision = revision;
+        tab.gizmo.drag = Some(g);
+        Ok(())
+    }
+    pub(in crate::shell_nsh) fn move_gizmo(
+        &mut self,
+        p: Point2,
+        coarse: bool,
+    ) -> Result<(), CommandError> {
+        let ui = self.command_snapshot();
+        let tab = &mut self.tabs[self.active];
+        let Some(d) = tab.gizmo.drag.as_mut() else {
+            return Ok(());
+        };
+        if tab.gizmo.revision != tab.session.revision() {
+            self.cancel_gizmo();
+            return Err(refusal("model changed during manipulation"));
+        }
+        let v = tab.session.view();
+        let Some(next) = m::drag_value(d, v.camera(), v.viewport(), p, coarse) else {
+            return Ok(());
+        };
+        if (next - d.current_value).abs() < 1e-5 && tab.gizmo.error.is_none() {
+            return Ok(());
+        }
+        let h = &d.handle;
+        let mut scratch = tab.session.clone_document();
+        let result = (|| -> Result<(), CommandError> {
+            if h.row.command == "doc.set_pending_param"
+                || (h.row.command == "ui.task_param" && tab.session.pending().is_some())
+            {
+                let pending = tab
+                    .session
+                    .pending()
+                    .ok_or_else(|| refusal("preview closed during drag"))?;
+                let mut values = pending.params.clone();
+                crate::session::params::set_task_param(
+                    &self.registry,
+                    &pending.command,
+                    &mut values,
+                    &h.row.key,
+                    json!(next),
+                );
+                scratch
+                    .begin_command(&pending.command, values)
+                    .map_err(refusal)?;
+                if let Some(e) = scratch.pending().and_then(|p| p.error.as_ref()) {
+                    return Err(refusal(e.clone()));
+                }
+            } else if h.row.command == "ui.task_param" {
+                let task = self
+                    .task
+                    .as_ref()
+                    .ok_or_else(|| refusal("task closed during drag"))?;
+                let mut values = task.params.clone();
+                crate::session::params::set_task_param(
+                    &self.registry,
+                    &task.command,
+                    &mut values,
+                    &h.row.key,
+                    json!(next),
+                );
+                self.registry
+                    .call(&task.command, values, &mut scratch, &ui)?;
+            } else {
+                self.registry
+                    .call(h.row.command, h.row.parameters(next), &mut scratch, &ui)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            tab.gizmo.error = Some(e.clone());
+            tab.gizmo.preview = None;
+            tab.gizmo.generation = tab.gizmo.generation.wrapping_add(1);
+            return Err(e);
+        }
+        tab.gizmo.error = None;
+        d.current_value = next;
+        tab.gizmo.preview = Some(scratch.scene());
+        tab.gizmo.generation = tab.gizmo.generation.wrapping_add(1);
+        Ok(())
+    }
+    pub(in crate::shell_nsh) fn end_gizmo(&mut self) -> Result<(), CommandError> {
+        let tab = &mut self.tabs[self.active];
+        let Some(d) = tab.gizmo.drag.take() else {
+            return Ok(());
+        };
+        tab.gizmo.preview = None;
+        tab.gizmo.generation = tab.gizmo.generation.wrapping_add(1);
+        if tab.gizmo.revision != tab.session.revision() {
+            return Err(refusal("model changed during manipulation"));
+        }
+        if let Some(e) = tab.gizmo.error.take() {
+            return Err(e);
+        }
+        if d.moved {
+            if (d.current_value - d.handle.row.value).abs() > 1e-6 {
+                self.call(
+                    d.handle.row.command,
+                    d.handle.row.parameters(d.current_value),
+                )?;
+            }
+        } else {
+            tab.gizmo.inline = Some((d.handle.name, d.handle.row.value.to_string()));
+        }
+        Ok(())
+    }
+    pub(in crate::shell_nsh) fn cancel_gizmo(&mut self) -> bool {
+        let g = &mut self.tabs[self.active].gizmo;
+        let active =
+            g.drag.take().is_some() | g.inline.take().is_some() | g.preview.take().is_some();
+        g.hover = None;
+        g.error = None;
+        if active {
+            g.generation = g.generation.wrapping_add(1);
+        }
+        active
+    }
+    pub(in crate::shell_nsh) fn type_gizmo(&mut self, value: &str) {
+        if let Some((_, buf)) = &mut self.tabs[self.active].gizmo.inline {
+            *buf = value.into();
+        }
+    }
+    pub(in crate::shell_nsh) fn hover_gizmo(&mut self, name: Option<String>) {
+        self.tabs[self.active].gizmo.hover = name;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_visible_rotation_tube_picks_from_its_arc_previews_a_sweep_and_commits_once() {
+        let mut w = Workbench::new();
+        let entity = w
+            .call(
+                "doc.create_body",
+                json!({"width":8.,"height":5.,"above":4.,"below":1.}),
+            )
+            .unwrap()
+            .result["id"]
+            .clone();
+        w.call("select.entity", json!({"entity":entity})).unwrap();
+        w.session_mut().view_mut().set_viewport(800., 600.);
+        w.call("ui.gizmo_mode", json!({"mode":"rotate"})).unwrap();
+        let handles = w.current_handles();
+        let spin = handles
+            .iter()
+            .find(|h| h.name == "gizmo:rotate:spin")
+            .unwrap();
+        let camera = *w.session().view().camera();
+        let vp = w.session().view().viewport();
+        let (u, v) = m::ring_basis(spin.axis);
+        let radius = m::world_per_px_at(&camera, vp, spin.origin).unwrap() * m::RING_RADIUS_PX;
+        let point = |a: f32| {
+            camera
+                .project(spin.origin + (u * a.cos() + v * a.sin()) * radius, vp)
+                .unwrap()
+                .screen
+        };
+        let angle = (1..63)
+            .map(|i| i as f32 * std::f32::consts::TAU / 64.)
+            .find(|a| {
+                let p = point(*a);
+                let badge = m::project_handle(spin.clone(), &camera, vp).unwrap().tip;
+                (p.x - badge.x).hypot(p.y - badge.y) > 24.
+                    && m::ring_under(handles.clone(), &camera, vp, p)
+                        .is_some_and(|h| h.name == spin.name)
+            })
+            .unwrap();
+        let start = point(angle);
+        let end = point(angle + 16_f32.to_radians());
+        let undo = w.session().undo_depth();
+        assert!(w.begin_ring_at([start.x, start.y]));
+        w.move_gizmo(end, true).unwrap();
+        assert_eq!(w.session().features()[0].placement.spin, 0.);
+        assert!(w.gizmo_preview_scene().is_some());
+        let mesh = w.gizmo_primitives(w.gizmo_preview_scene().unwrap());
+        assert!(mesh.iter().any(|p|p.active && matches!(p.kind,crate::gpu::GizmoMeshKind::Ring{sweep:Some((_,arc)),..} if (arc.to_degrees()-15.).abs()<0.01)));
+        w.end_gizmo().unwrap();
+        assert_eq!(w.session().features()[0].placement.spin, 15.);
+        assert_eq!(w.session().undo_depth(), undo + 1);
+        assert!(w.gizmo_preview_scene().is_none());
+    }
+}

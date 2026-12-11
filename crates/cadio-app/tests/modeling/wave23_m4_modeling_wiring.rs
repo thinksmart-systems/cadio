@@ -14,17 +14,17 @@
 //! 6. Interactive `task:chamfer`, `task:draft`, and `task:loft` cards: mutual exclusivity, refusal
 //!    retention, `Escape`/cancel dismissal, and 1-step atomic undo/redo.
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use crate::workbench::*;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use cadio_app::Shell;
 use cadio_app::agent::{Host, Request, policy::path_properties, policy::scoped_commands};
-use cadio_app::handles;
-use cadio_app::session::{
-    CommandError, HandleInfo, ParamCheck, Registry, Session, UiSnapshot, builtin,
-};
-use gpui_kit::TestAppContext;
-use gpui_kit::test::TestWindowExt as _;
+
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use cadio_app::session::HandleInfo;
+use cadio_app::session::{CommandError, ParamCheck, Registry, Session, UiSnapshot, builtin};
+
 use serde_json::{Value, json};
 
 struct TempDirGuard(PathBuf);
@@ -70,59 +70,16 @@ fn call_session(
         .map(|o| o.result)
 }
 
-fn open_shell_window(
-    cx: &mut TestAppContext,
-    width: f32,
-    height: f32,
-    scale: f32,
-    dark: bool,
-) -> (gpui_kit::WindowHandle<Shell>, gpui_kit::VisualTestContext) {
-    let handle = cx.open_window(
-        gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
-        |window, cx| {
-            gpui_kit::init(cx);
-            cadio_app::init(cx);
-            let mut shell = Shell::with_dark(dark, window, cx);
-            shell.set_frame_pump(false);
-            shell.report_scale(scale);
-            shell
-        },
-    );
-    let mut visual = gpui_kit::VisualTestContext::from_window(handle.into(), cx);
-    visual.update(|window, cx| window.render_frame(cx));
-    (handle, visual)
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn open_shell_window(width: f32, height: f32, scale: f32, dark: bool) -> (State, Mounted) {
+    let mut ui = Mounted::scaled(Workbench::new(), width, height, scale);
+    if !dark {
+        ui.call("ui.toggle_theme", serde_json::json!({})).unwrap();
+    }
+    (ui.state.clone(), ui)
 }
 
-fn call_shell(
-    visual: &mut gpui_kit::VisualTestContext,
-    handle: &gpui_kit::WindowHandle<Shell>,
-    id: &str,
-    params: Value,
-) -> Result<Value, Value> {
-    let out = handle
-        .update(visual, |shell, _, cx| {
-            shell
-                .call(id, params, cx)
-                .map(|outcome| outcome.result)
-                .map_err(|error| error.to_json())
-        })
-        .expect("shell update");
-    visual.update(|window, cx| window.render_frame(cx));
-    out
-}
-
-fn press_shell(
-    visual: &mut gpui_kit::VisualTestContext,
-    handle: &gpui_kit::WindowHandle<Shell>,
-    name: &str,
-) -> Result<Value, Value> {
-    call_shell(visual, handle, "system.press", json!({ "name": name }))
-}
-
-fn snapshot(visual: &mut gpui_kit::VisualTestContext) -> Vec<HandleInfo> {
-    visual.update(|_, cx| handles::snapshot(cx))
-}
-
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn find_handle(all: &[HandleInfo], name: &str) -> HandleInfo {
     all.iter()
         .find(|h| h.name == name)
@@ -130,10 +87,12 @@ fn find_handle(all: &[HandleInfo], name: &str) -> HandleInfo {
         .clone()
 }
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn has_handle(all: &[HandleInfo], name: &str) -> bool {
     all.iter().any(|h| h.name == name)
 }
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn boxes_overlap(a: &HandleInfo, b: &HandleInfo) -> bool {
     a.x < b.x + b.width - 0.5
         && a.x + a.width > b.x + 0.5
@@ -577,8 +536,9 @@ fn loft_curve_sweep_and_general_fuse_fallback() {
     assert_eq!(session.features().len(), count_with_fuse);
 }
 
-#[gpui_kit::test]
-fn wave23_ribbon_m4_tiles_fit_multi_resolution_and_themes(cx: &mut TestAppContext) {
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn wave23_ribbon_m4_tiles_fit_multi_resolution_and_themes() {
     let configs = [
         ("1280x720-1x-dark", 1280.0, 720.0, 1.0, true),
         ("1440x900-1x-light", 1440.0, 900.0, 1.0, false),
@@ -586,15 +546,15 @@ fn wave23_ribbon_m4_tiles_fit_multi_resolution_and_themes(cx: &mut TestAppContex
     ];
 
     for (label, width, height, scale, dark) in configs {
-        let (_handle, mut visual) = open_shell_window(cx, width, height, scale, dark);
-        let all = snapshot(&mut visual);
+        let (_handle, mut visual) = open_shell_window(width, height, scale, dark);
+        let all = visual.handles();
 
         let appbar = find_handle(&all, "appbar:brand");
         let viewport = find_handle(&all, "viewport");
         let history = find_handle(&all, "history");
         assert!(
             appbar.y < viewport.y && (viewport.y - 136.0).abs() <= 0.5,
-            "[{label}] expected 126 px top chrome (viewport.y == 136.0): {viewport:?}"
+            "[{label}] expected 136 px top chrome (viewport.y == 136.0): {viewport:?}"
         );
         assert!(
             (height - history.y - 66.0).abs() <= 1.0,
@@ -648,145 +608,140 @@ fn wave23_ribbon_m4_tiles_fit_multi_resolution_and_themes(cx: &mut TestAppContex
     }
 }
 
-#[gpui_kit::test]
-fn wave23_interactive_chamfer_draft_and_loft_task_cards(cx: &mut TestAppContext) {
-    let (handle, mut visual) = open_shell_window(cx, 1280.0, 720.0, 1.0, true);
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn wave23_interactive_chamfer_draft_and_loft_task_cards() {
+    let (handle, mut visual) = open_shell_window(1280.0, 720.0, 1.0, true);
 
-    let box1 = call_shell(
-        &mut visual,
-        &handle,
-        cadio_model::commands::CREATE_BODY,
-        json!({ "width": 20.0, "height": 14.0, "below": 6.0, "above": 6.0 }),
-    )
-    .expect("create body");
+    let box1 = visual
+        .call(
+            cadio_model::commands::CREATE_BODY,
+            json!({ "width": 20.0, "height": 14.0, "below": 6.0, "above": 6.0 }),
+        )
+        .expect("create body");
     let body_id = box1["id"].as_str().unwrap().to_owned();
-    call_shell(
-        &mut visual,
-        &handle,
-        "select.entity",
-        json!({ "entity": body_id }),
-    )
-    .expect("select body");
+    visual
+        .call("select.entity", json!({ "entity": body_id }))
+        .expect("select body");
 
     // 1. Mutual exclusivity across mirror -> chamfer -> draft -> loft -> Escape dismissal.
-    press_shell(&mut visual, &handle, "toolbar:ui.begin_mirror").expect("open mirror");
-    assert!(has_handle(&snapshot(&mut visual), "task:mirror"));
+    visual
+        .press("toolbar:ui.begin_mirror")
+        .expect("open mirror");
+    assert!(has_handle(&visual.handles(), "task:mirror"));
 
-    press_shell(&mut visual, &handle, "toolbar:ui.begin_chamfer").expect("open chamfer");
-    let csnap = snapshot(&mut visual);
+    visual
+        .press("toolbar:ui.begin_chamfer")
+        .expect("open chamfer");
+    let csnap = visual.handles();
     assert!(has_handle(&csnap, "task:chamfer"));
     assert!(!has_handle(&csnap, "task:mirror"));
     assert!(has_handle(&csnap, "task:chamfer:tangent_chain"));
-    assert!(has_handle(&csnap, "task:chamfer:distance_inc"));
+    assert!(has_handle(&csnap, "task:chamfer:distance"));
 
     // Confirm chamfer with empty edges -> refusal kept visible, card remains mounted!
-    let _ = press_shell(&mut visual, &handle, "task:chamfer:confirm");
-    let refusal_snap = snapshot(&mut visual);
+    let _ = visual.press("task:chamfer:confirm");
+    let refusal_snap = visual.handles();
     assert!(
         has_handle(&refusal_snap, "task:chamfer"),
         "task:chamfer must stay open on refusal"
     );
 
     // Step edge + commit chamfer in 1 atomic undoable step.
-    press_shell(&mut visual, &handle, "task:chamfer:edge_inc").expect("pick edge");
-    press_shell(&mut visual, &handle, "task:chamfer:tangent_chain").expect("enable tangent chain");
-    press_shell(&mut visual, &handle, "task:chamfer:confirm").expect("commit chamfer");
-    assert!(!has_handle(&snapshot(&mut visual), "task:chamfer"));
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert!(shell.session().features()[0].face_count() > Some(6));
-        })
-        .unwrap();
-    call_shell(&mut visual, &handle, "doc.undo", json!({})).expect("undo chamfer");
-    handle
-        .update(&mut visual, |shell, _, _| {
-            assert_eq!(shell.session().features()[0].face_count(), Some(6));
-        })
-        .unwrap();
+    visual.submit("task:chamfer:edges:input", "[0]");
+    visual.submit("task:chamfer:tangent_chain:input", "true");
+    visual
+        .press("task:chamfer:confirm")
+        .expect("commit chamfer");
+    assert!(!has_handle(&visual.handles(), "task:chamfer"));
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert!(shell.session().features()[0].face_count() > Some(6));
+    };
+    visual.call("doc.undo", json!({})).expect("undo chamfer");
+    {
+        let shell = &mut *handle.borrow_mut();
+        assert_eq!(shell.session().features()[0].face_count(), Some(6));
+    };
 
     // 2. Open task:draft via Ribbon -> Escape cancels cleanly -> reopen, pick face & commit.
-    press_shell(&mut visual, &handle, "toolbar:ui.begin_draft").expect("open draft");
-    assert!(has_handle(&snapshot(&mut visual), "task:draft"));
-    call_shell(&mut visual, &handle, "ui.escape", json!({})).expect("escape draft");
-    assert!(!has_handle(&snapshot(&mut visual), "task:draft"));
+    visual.press("toolbar:ui.begin_draft").expect("open draft");
+    assert!(has_handle(&visual.handles(), "task:draft"));
+    visual.call("ui.escape", json!({})).expect("escape draft");
+    assert!(!has_handle(&visual.handles(), "task:draft"));
 
-    press_shell(&mut visual, &handle, "toolbar:ui.begin_draft").expect("reopen draft");
-    call_shell(
-        &mut visual,
-        &handle,
-        "ui.begin_draft",
-        json!({ "faces": [2], "neutral_plane": "xy", "pull_direction": "z", "angle_degrees": 4.0 }),
-    )
+    visual
+        .press("toolbar:ui.begin_draft")
+        .expect("reopen draft");
+    visual.call("ui.begin_draft",json!({ "faces": [2], "neutral_plane": "xy", "pull_direction": "z", "angle_degrees": 4.0 }))
     .expect("configure draft");
-    press_shell(&mut visual, &handle, "task:draft:confirm").expect("commit draft");
-    assert!(!has_handle(&snapshot(&mut visual), "task:draft"));
-    let faces_after_draft = handle
-        .update(&mut visual, |shell, _, _| {
-            shell.session().features()[0].face_count()
-        })
-        .unwrap();
+    visual.press("task:draft:confirm").expect("commit draft");
+    assert!(!has_handle(&visual.handles(), "task:draft"));
+    let faces_after_draft = {
+        let shell = &mut *handle.borrow_mut();
+        shell.session().features()[0].face_count()
+    };
     assert!(faces_after_draft >= Some(6));
-    call_shell(&mut visual, &handle, "doc.undo", json!({})).expect("undo draft");
+    visual.call("doc.undo", json!({})).expect("undo draft");
 
     // 3. Create two offset profiles and open task:loft -> refusal with <2 sections -> add -> commit + undo.
-    call_shell(
-        &mut visual,
-        &handle,
-        cadio_model::commands::DATUM_PLANE,
-        json!({ "name": "loft_p2", "plane": "xy", "offset": 16.0 }),
-    )
-    .expect("datum plane");
-    let p1 = call_shell(
-        &mut visual,
-        &handle,
-        cadio_model::commands::CREATE_PROFILE,
-        json!({
-            "plane": "xy",
-            "points": [[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]],
-            "below": 1.0,
-            "above": 1.0
-        }),
-    )
-    .expect("profile 1");
-    let p2 = call_shell(
-        &mut visual,
-        &handle,
-        cadio_model::commands::CREATE_PROFILE,
-        json!({
-            "plane": "loft_p2",
-            "points": [[2.0, 1.0], [8.0, 1.0], [8.0, 7.0], [2.0, 7.0]],
-            "below": 1.0,
-            "above": 1.0
-        }),
-    )
-    .expect("profile 2");
-    call_shell(&mut visual, &handle, "select.clear", json!({})).expect("clear sel");
+    visual
+        .call(
+            cadio_model::commands::DATUM_PLANE,
+            json!({ "name": "loft_p2", "plane": "xy", "offset": 16.0 }),
+        )
+        .expect("datum plane");
+    let p1 = visual
+        .call(
+            cadio_model::commands::CREATE_PROFILE,
+            json!({
+                "plane": "xy",
+                "points": [[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]],
+                "below": 1.0,
+                "above": 1.0
+            }),
+        )
+        .expect("profile 1");
+    let p2 = visual
+        .call(
+            cadio_model::commands::CREATE_PROFILE,
+            json!({
+                "plane": "loft_p2",
+                "points": [[2.0, 1.0], [8.0, 1.0], [8.0, 7.0], [2.0, 7.0]],
+                "below": 1.0,
+                "above": 1.0
+            }),
+        )
+        .expect("profile 2");
+    visual.call("select.clear", json!({})).expect("clear sel");
 
-    press_shell(&mut visual, &handle, "toolbar:ui.begin_loft").expect("open loft");
-    assert!(has_handle(&snapshot(&mut visual), "task:loft"));
+    visual.press("toolbar:ui.begin_loft").expect("open loft");
+    assert!(has_handle(&visual.handles(), "task:loft"));
     // Commit with 0 sections -> refuses and keeps task:loft open.
-    let _ = press_shell(&mut visual, &handle, "task:loft:confirm");
-    assert!(has_handle(&snapshot(&mut visual), "task:loft"));
+    let _ = visual.press("task:loft:confirm");
+    assert!(has_handle(&visual.handles(), "task:loft"));
 
-    let before_loft_count = handle
-        .update(&mut visual, |shell, _, _| shell.session().features().len())
-        .unwrap();
-    call_shell(
-        &mut visual,
-        &handle,
-        "ui.begin_loft",
-        json!({ "sections": [p1["id"].as_str().unwrap(), p2["id"].as_str().unwrap()] }),
-    )
-    .expect("set loft sections");
-    press_shell(&mut visual, &handle, "task:loft:confirm").expect("commit loft");
-    assert!(!has_handle(&snapshot(&mut visual), "task:loft"));
-    let after_loft_count = handle
-        .update(&mut visual, |shell, _, _| shell.session().features().len())
-        .unwrap();
+    let before_loft_count = {
+        let shell = &mut *handle.borrow_mut();
+        shell.session().features().len()
+    };
+    visual
+        .call(
+            "ui.begin_loft",
+            json!({ "sections": [p1["id"].as_str().unwrap(), p2["id"].as_str().unwrap()] }),
+        )
+        .expect("set loft sections");
+    visual.press("task:loft:confirm").expect("commit loft");
+    assert!(!has_handle(&visual.handles(), "task:loft"));
+    let after_loft_count = {
+        let shell = &mut *handle.borrow_mut();
+        shell.session().features().len()
+    };
     assert_eq!(after_loft_count, before_loft_count + 1);
-    call_shell(&mut visual, &handle, "doc.undo", json!({})).expect("undo loft");
-    let after_undo_count = handle
-        .update(&mut visual, |shell, _, _| shell.session().features().len())
-        .unwrap();
+    visual.call("doc.undo", json!({})).expect("undo loft");
+    let after_undo_count = {
+        let shell = &mut *handle.borrow_mut();
+        shell.session().features().len()
+    };
     assert_eq!(after_undo_count, before_loft_count);
 }

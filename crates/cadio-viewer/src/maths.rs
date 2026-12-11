@@ -115,6 +115,22 @@ impl Bounds {
         Self { min, max }
     }
 
+    /// The smallest axis-aligned box containing both bounds.
+    pub fn union(self, b: Self) -> Self {
+        Self::new(
+            Vec3::new(
+                self.min.x.min(b.min.x),
+                self.min.y.min(b.min.y),
+                self.min.z.min(b.min.z),
+            ),
+            Vec3::new(
+                self.max.x.max(b.max.x),
+                self.max.y.max(b.max.y),
+                self.max.z.max(b.max.z),
+            ),
+        )
+    }
+
     pub fn center(self) -> Vec3 {
         (self.min + self.max) * 0.5
     }

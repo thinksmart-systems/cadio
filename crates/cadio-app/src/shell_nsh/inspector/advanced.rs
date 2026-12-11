@@ -1,0 +1,209 @@
+//! Diagnostics follow one body and revision in the active document.
+use super::{Window, button, pane};
+use crate::session::{HealResult, RecognizedFeaturesInfo, Session};
+use nsh_core::prelude::*;
+use serde_json::{Value, json};
+
+#[derive(Default)]
+pub(in crate::shell_nsh) struct Reports {
+    recognized: Option<(u64, RecognizedFeaturesInfo)>,
+    healed: Option<(u64, HealResult)>,
+    generation: u64,
+}
+
+impl Reports {
+    pub(in crate::shell_nsh) fn record(
+        &mut self,
+        session: &Session,
+        id: &str,
+        params: &Value,
+        result: &Value,
+    ) {
+        let rev = session.revision();
+        match id {
+            "observe.recognize_features" => {
+                self.recognized = serde_json::from_value(result.clone())
+                    .ok()
+                    .map(|r| (rev, r));
+            }
+            "doc.heal" => {
+                self.healed = serde_json::from_value(result.clone())
+                    .ok()
+                    .map(|r| (rev, r));
+            }
+            "doc.defeature" => {
+                let Some(target) = params["id"].as_str() else {
+                    return;
+                };
+                if !self
+                    .recognized
+                    .as_ref()
+                    .is_some_and(|(_, r)| r.id == target)
+                {
+                    return;
+                }
+                self.recognized = session
+                    .recognize_features_report(Some(target), None, None)
+                    .ok()
+                    .map(|r| (rev, r));
+            }
+            _ => return,
+        }
+        self.generation = self.generation.wrapping_add(1);
+    }
+}
+
+pub(in crate::shell_nsh) fn panel(w: Window) -> impl IntoElement {
+    let report_change = computed(move || {
+        w.changed.get();
+        w.read(|s| s.reports().generation)
+    });
+    dynamic(move || {
+        w.command_context.get();
+        report_change.get();
+        let data = w.read(|w| {
+            let s = w.session();
+            let reports = w.reports();
+            let bodies = s.computed_features();
+            let f = s
+                .selected_feature_id()
+                .and_then(|id| {
+                    bodies
+                        .iter()
+                        .find(|f| f.id == id && !f.suppressed && f.body.is_some())
+                })
+                .or_else(|| {
+                    bodies
+                        .iter()
+                        .rev()
+                        .find(|f| !f.suppressed && f.body.is_some())
+                })?;
+            let open = crate::session::body_open_edges(f.body.as_deref()?);
+            Some((
+                f.id.clone(),
+                open,
+                reports
+                    .recognized
+                    .as_ref()
+                    .filter(|(rev, r)| *rev == s.revision() && r.id == f.id)
+                    .map(|(_, r)| r.clone()),
+                reports
+                    .healed
+                    .as_ref()
+                    .filter(|(rev, r)| *rev == s.revision() && r.id == f.id)
+                    .map(|(_, r)| r.clone()),
+            ))
+        });
+        let Some((id, open, recognized, healed)) = data else {
+            return view();
+        };
+        let t = w.colors();
+        let label = |s: String| {
+            text(s)
+                .text_size(px(t.text_caption))
+                .text_color(color!(t, ink))
+        };
+        let col = || view().flex().flex_col().gap(px(3.)).min_w(px(0.));
+        let mut section = col().child(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .h(px(18.))
+                .gap(px(4.))
+                .child(
+                    text("RECOGNIZED FEATURES")
+                        .flex_1()
+                        .text_size(px(t.text_micro))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color!(t, muted)),
+                )
+                .child(
+                    button(
+                        w,
+                        "inspector:recognized_features:detect",
+                        "Detect",
+                        "observe.recognize_features",
+                        json!({"id":id}),
+                    )
+                    .h(px(18.))
+                    .px(px(5.))
+                    .border(px(1.))
+                    .border_color(color!(t, accent))
+                    .bg(color!(t, accent_soft)),
+                ),
+        );
+        if recognized.is_none() {
+            section = section.child(label("Detect features on the boundary of this body".into()));
+        }
+        if let Some(info) = recognized {
+            if info.features.is_empty() {
+                section = section.child(label("No features recognized".into()));
+            }
+            for item in info.features {
+                let i = item.index;
+                let row = col()
+                    .child(label(format!(
+                        "{} · {} faces",
+                        item.label,
+                        item.faces.len()
+                    )))
+                    .child(label(item.summary))
+                    .child(button(
+                        w,
+                        format!("inspector:recognized_features:remove:{i}"),
+                        "Remove",
+                        "doc.defeature",
+                        json!({"id":id,"mode":"faces","faces":item.faces}),
+                    ));
+                section = section.child(pane(
+                    w,
+                    format!("inspector:recognized_features:item:{i}"),
+                    row,
+                ));
+            }
+        }
+        let mut panel = col().child(pane(w, "inspector:recognized_features", section));
+        if open > 0 {
+            panel = panel
+                .child(label(format!("Open boundary · {open} open edges")))
+                .child(button(
+                    w,
+                    "inspector:heal",
+                    "Heal",
+                    "doc.heal",
+                    json!({"id":id}),
+                ));
+        }
+        if let Some(r) = healed {
+            let mut rows = col()
+                .child(label(format!(
+                    "Heal report · {}",
+                    if r.closed_after { "Closed" } else { "Open" }
+                )))
+                .child(label(format!(
+                    "Sewn {} · collapsed {} · PCurves {} · flipped {}",
+                    r.sewn_edges, r.collapsed_micro_edges, r.resynced_pcurves, r.flipped_faces
+                )))
+                .child(label(format!(
+                    "Tolerance increase {:.3e}",
+                    r.max_tolerance_inflation
+                )));
+            for (name, rule) in r.rule_stats {
+                rows = rows.child(pane(
+                    w,
+                    format!("inspector:heal:rule:{name}"),
+                    col().child(label(format!(
+                        "{name} · {} checked, {} fixed, {} remaining",
+                        rule.checked, rule.fixed, rule.remaining
+                    ))),
+                ));
+            }
+            for note in r.notes {
+                rows = rows.child(label(note));
+            }
+            panel = panel.child(pane(w, "inspector:heal:report", rows));
+        }
+        panel
+    })
+}

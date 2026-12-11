@@ -416,6 +416,21 @@ pub fn rename_entry(text: &str, from: &str, to: &str) -> Result<String, Manifest
     Ok(edited)
 }
 
+/// Cargo manifest for a standalone design that resolves the SDK at its installed location.
+pub fn project_cargo_manifest(package: &str, crates_root: &std::path::Path) -> String {
+    let literal = |name: &str| {
+        serde_json::to_string(&crates_root.join(name).to_string_lossy())
+            .expect("a path string serializes")
+    };
+    format!(
+        "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [workspace]\n\n[dependencies]\ncadio-design = {{ path = {design} }}\n\
+             cadio-model = {{ path = {model} }}\nserde_json = \"1\"\n",
+        design = literal("crates/cadio-design"),
+        model = literal("crates/cadio-model"),
+    )
+}
+
 pub fn manifest_template(name: &str) -> String {
     format!(
         "[project]\n\

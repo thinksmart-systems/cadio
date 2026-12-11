@@ -1,0 +1,144 @@
+{
+  "baseline_commit": "6fc459fb5d32d053525dcd7e36b2198fd96b9d54",
+  "native_archive_sha256": "79cbf0de1d01d3ca5d8669b110f5d8d0bfeb621ac293261ee521d67cc59374d8",
+  "samples": [
+    {
+      "profile": "release",
+      "host": "macOS-27.2.1-arm64-arm-64bit",
+      "renderer": "legacy",
+      "fixture": "assembly-50.cadio",
+      "viewport": {
+        "x": 213.0,
+        "y": 136.0,
+        "width": 978.0,
+        "height": 653.0
+      },
+      "idle": {
+        "model_pixel_changes": 0,
+        "render_calls": 57,
+        "seconds": 1
+      },
+      "orbit_to_captured_pixel_change": {
+        "n": 60,
+        "p50_ms": 55.92,
+        "p95_ms": 69.79
+      },
+      "method": "Serial agent commands; central model pixels; includes ScreenCaptureKit callback latency."
+    },
+    {
+      "profile": "release",
+      "host": "macOS-27.2.1-arm64-arm-64bit",
+      "renderer": "legacy",
+      "fixture": "flanged_coupling.cadio",
+      "viewport": {
+        "x": 213.0,
+        "y": 136.0,
+        "width": 978.0,
+        "height": 653.0
+      },
+      "idle": {
+        "model_pixel_changes": 0,
+        "render_calls": 54,
+        "seconds": 1
+      },
+      "orbit_to_captured_pixel_change": {
+        "n": 60,
+        "p50_ms": 56.1,
+        "p95_ms": 74.53
+      },
+      "method": "Serial agent commands; central model pixels; includes ScreenCaptureKit callback latency."
+    },
+    {
+      "profile": "release",
+      "host": "macOS-27.2.1-arm64-arm-64bit",
+      "renderer": "legacy",
+      "fixture": "nema17_bracket.cadio",
+      "viewport": {
+        "x": 213.0,
+        "y": 136.0,
+        "width": 978.0,
+        "height": 653.0
+      },
+      "idle": {
+        "model_pixel_changes": 0,
+        "render_calls": 64,
+        "seconds": 1
+      },
+      "orbit_to_captured_pixel_change": {
+        "n": 60,
+        "p50_ms": 63.03,
+        "p95_ms": 77.28
+      },
+      "method": "Serial agent commands; central model pixels; includes ScreenCaptureKit callback latency."
+    },
+    {
+      "profile": "release",
+      "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "renderer": "nsh",
+      "fixture": "assembly-50.cadio",
+      "viewport": {
+        "x": 213.0,
+        "y": 136.0,
+        "width": 978.0,
+        "height": 698.0
+      },
+      "idle": {
+        "model_pixel_changes": 1,
+        "render_calls": 0,
+        "seconds": 1
+      },
+      "orbit_to_captured_pixel_change": {
+        "n": 60,
+        "p50_ms": 22.67,
+        "p95_ms": 33.16
+      },
+      "method": "Serial agent commands; central model pixels; includes ScreenCaptureKit callback latency."
+    },
+    {
+      "profile": "release",
+      "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "renderer": "nsh",
+      "fixture": "flanged_coupling.cadio",
+      "viewport": {
+        "x": 213.0,
+        "y": 136.0,
+        "width": 978.0,
+        "height": 698.0
+      },
+      "idle": {
+        "model_pixel_changes": 1,
+        "render_calls": 0,
+        "seconds": 1
+      },
+      "orbit_to_captured_pixel_change": {
+        "n": 60,
+        "p50_ms": 18.65,
+        "p95_ms": 35.69
+      },
+      "method": "Serial agent commands; central model pixels; includes ScreenCaptureKit callback latency."
+    },
+    {
+      "profile": "release",
+      "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "renderer": "nsh",
+      "fixture": "nema17_bracket.cadio",
+      "viewport": {
+        "x": 213.0,
+        "y": 136.0,
+        "width": 978.0,
+        "height": 698.0
+      },
+      "idle": {
+        "model_pixel_changes": 1,
+        "render_calls": 0,
+        "seconds": 1
+      },
+      "orbit_to_captured_pixel_change": {
+        "n": 60,
+        "p50_ms": 18.5,
+        "p95_ms": 33.7
+      },
+      "method": "Serial agent commands; central model pixels; includes ScreenCaptureKit callback latency."
+    }
+  ]
+}

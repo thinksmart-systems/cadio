@@ -1,0 +1,666 @@
+//! Native presentation of the shared command table. Menus sit above the window
+//! independently of the scrolling tool strip so that rows remain clickable.
+use super::*;
+use crate::{
+    icons::{CadioIcon, resolve_semantic_svg, ribbon_tile_icon},
+    ribbon::{self, RibbonItem, RibbonMenu, RibbonSlot, RibbonTab},
+    theme::Tokens,
+};
+use std::collections::BTreeSet;
+
+/// A layout measurement already includes the scroll offset at the instant
+/// it was requested. Retain its content coordinate so scrolling alone can
+/// update Cadio's window-coordinate handles without remeasuring every tile.
+#[derive(Clone, Default)]
+pub(super) struct ScrollGeometry {
+    offset: std::rc::Rc<std::cell::Cell<f32>>,
+    content_x: std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<String, f32>>>,
+}
+impl ScrollGeometry {
+    pub(super) fn offset(&self) -> f32 {
+        self.offset.get()
+    }
+    pub(super) fn measure(&self, name: &str, page_x: f32, at: f32) -> f32 {
+        let x = page_x + at;
+        self.content_x.borrow_mut().insert(name.into(), x);
+        x - self.offset.get()
+    }
+    pub(super) fn remove(&self, name: &str) {
+        self.content_x.borrow_mut().remove(name);
+    }
+    pub(super) fn scroll(&self, w: Window, offset: f32) {
+        self.offset.set(offset);
+        w.state.with(|s| {
+            let mut s = s.borrow_mut();
+            for (name, x) in self.content_x.borrow().iter() {
+                if let Some(h) = s.handles.get_mut(name) {
+                    h.x = x - offset;
+                }
+            }
+        });
+    }
+}
+
+pub(in crate::shell_nsh) fn glyph(t: &Tokens, icon: CadioIcon, chosen: bool, size: f32) -> View {
+    let markup = match icon.semantic_svg() {
+        Some(template) => resolve_semantic_svg(template, t, chosen),
+        None => {
+            let c = if chosen { t.accent_ink } else { t.ink };
+            icon.svg().replace(
+                "currentColor",
+                &format!(
+                    "#{:02x}{:02x}{:02x}",
+                    (c.r * 255.).round() as u8,
+                    (c.g * 255.).round() as u8,
+                    (c.b * 255.).round() as u8
+                ),
+            )
+        }
+    };
+    view()
+        .w(px(size))
+        .h(px(size))
+        .flex_shrink_0()
+        .pointer_events(nsh_core::PointerEvents::None)
+        .child(
+            svg(nsh_core::element::ImageSrc::svg_markup(&markup))
+                .w_full()
+                .h_full(),
+        )
+}
+
+pub(super) fn button_icon(name: &str, id: &str, p: &Value) -> Option<CadioIcon> {
+    Some(match name {
+        _ if name.starts_with("appbar:tab:close:") => CadioIcon::Close,
+        "history:start" => CadioIcon::ChevronsLeft,
+        "history:back" => CadioIcon::ChevronLeft,
+        "history:forward" => CadioIcon::ChevronRight,
+        "history:finish" => CadioIcon::ChevronsRight,
+        "status:filter" => CadioIcon::SelectPointer,
+        "appbar:theme" => CadioIcon::Sun,
+        "appbar:switcher" => CadioIcon::Menu,
+        "appbar:palette" => CadioIcon::Search,
+        "appbar:open" => CadioIcon::FolderOpen,
+        "appbar:save" => CadioIcon::Save,
+        "appbar:undo" => CadioIcon::Undo,
+        "appbar:redo" => CadioIcon::Redo,
+        "appbar:new_tab" => CadioIcon::Plus,
+        _ if name.starts_with("tree:vis:") => {
+            if p["hidden"] == Value::Bool(true) {
+                CadioIcon::Eye
+            } else {
+                CadioIcon::EyeOff
+            }
+        }
+        "nav:fit" => CadioIcon::ZoomFit,
+        "nav:normal_to" => CadioIcon::NormalTo,
+        "nav:section" => CadioIcon::SectionPlane,
+        "nav:measure" => CadioIcon::Measure,
+        "nav:grid" => CadioIcon::ViewGrid,
+        "nav:box_select" => CadioIcon::BoxSelect,
+        "nav:gizmo" => CadioIcon::AxisTriad,
+        "nav:explode" => CadioIcon::ExplodeView,
+        _ if name.starts_with("sketch:tool:") => ribbon_tile_icon(id, p),
+        _ => return None,
+    })
+}
+
+fn current(s: &Workbench, id: &str, value: &str) -> bool {
+    let v = s.session().view();
+    match id {
+        "ui.task" => s.task.as_ref().is_some_and(|t| t.command == value),
+        "view.style" => v.display().label() == value,
+        "view.material" => v.material().label() == value,
+        "view.toggle_grid" => v.grid(),
+        "view.projection" => v.camera().projection() == cadio_viewer::Projection::Orthographic,
+        "view.section" => v.section().enabled,
+        "view.explode" => v.explode() > 0.,
+        "view.named" => {
+            use cadio_viewer::NamedView::*;
+            let axis = match value {
+                "iso" => Iso,
+                "front" => Front,
+                "right" => Right,
+                "top" => Top,
+                _ => return false,
+            };
+            let mut c = cadio_viewer::CameraState::default();
+            c.set_named_view(axis);
+            let dy = (v.camera().yaw() - c.yaw()).rem_euclid(std::f32::consts::TAU);
+            dy.min(std::f32::consts::TAU - dy) < 1e-3
+                && (v.camera().pitch() - c.pitch()).abs() < 1e-3
+        }
+        "select.filter" => {
+            use cadio_viewer::PickFilter::*;
+            matches!(
+                (v.selection().filter(), value),
+                (Both, "both") | (Faces, "faces") | (Edges, "edges")
+            )
+        }
+        "sketch.begin" => s.sketch_open(),
+        "ui.drawing_view" => s.drawing().is_open(),
+        "ui.toggle_agent" => s.agent_open,
+        "ui.toggle_bom" => s.panels().bom,
+        "ui.toggle_measure" => s.panels().measure,
+        "ui.toggle_text" => s.panels().source,
+        "ui.toggle_diff" => s.review().open,
+        _ => false,
+    }
+}
+
+pub(super) fn menu_button(w: Window, menu: RibbonMenu, name: &str, label: &str) -> View {
+    let t = w.colors();
+    let action = move || {
+        w.workbench_event(|s| {
+            s.toggle_ribbon_menu(menu);
+            Ok(())
+        });
+        Ok(())
+    };
+    let parts = use_button_parts(ButtonPartsConfig::new(
+        format!("cadio.{name}"),
+        label,
+        action,
+    ));
+    let open = computed(move || {
+        w.changed.get();
+        w.read(|s| s.ribbon_menu == Some(menu))
+    });
+    let mut body = row()
+        .flex_shrink_0()
+        .h(px(if menu == RibbonMenu::Export {
+            24.
+        } else {
+            t.tile_height
+        }))
+        .px(px(4.))
+        .rounded(px(t.radius_control))
+        .bg(move || {
+            if open.get() {
+                color!(t, accent_soft)
+            } else if menu == RibbonMenu::Export {
+                color!(t, app_bar)
+            } else {
+                color!(t, card)
+            }
+        })
+        .hover(move |v| v.bg(color!(t, hover)));
+    if menu == RibbonMenu::Export {
+        body = body
+            .w(px(34.))
+            .gap(px(1.))
+            .justify_center()
+            .child(glyph(&t, CadioIcon::ExportStep, false, 15.))
+            .child(glyph(&t, CadioIcon::ChevronDown, false, 10.))
+            .tooltip(tooltip_text(t, "Export".into()));
+    } else {
+        body = body.child(
+            text(label.to_owned())
+                .text_size(px(t.text_ui))
+                .text_color(color!(t, ink)),
+        );
+    }
+    let control = parts.bind_trigger(body);
+    // The published action for these two presentation handles is system.press.
+    named(
+        w,
+        name.into(),
+        Some("system.press".into()),
+        Some(json!({"name":name})),
+        control,
+    )
+}
+
+fn tile(w: Window, item: RibbonItem, tier: Tier) -> Option<View> {
+    let info: ribbon::ResolvedTile = w.read(|s| {
+        ribbon::resolve_item(&s.registry, s.session(), item, |id, v| current(s, id, v))
+    })?;
+    Some(resolved(w, info, tier, false))
+}
+
+fn resolved(w: Window, info: ribbon::ResolvedTile, tier: Tier, contextual: bool) -> View {
+    let t = w.colors();
+    let id = info.target;
+    let command = info.glyph_id;
+    let active_value = if id == "ui.task" {
+        command.to_owned()
+    } else {
+        info.params
+            .as_object()
+            .and_then(|o| o.values().next())
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let active = computed(move || {
+        w.changed.get();
+        if contextual {
+            info.chosen
+        } else {
+            w.read(|s| current(s, id, &active_value))
+        }
+    });
+    let enabled = computed(move || {
+        w.command_context.get();
+        if contextual {
+            info.available
+        } else {
+            w.read(|s| s.command_available(command))
+        }
+    });
+    let params = info.params.clone();
+    let parts = use_button_parts(
+        ButtonPartsConfig::new(format!("cadio.{}", info.name), info.label, move || {
+            if !enabled.get_untracked() {
+                return Err("command is unavailable".into());
+            }
+            w.run(id, params.clone())
+        })
+        .disabled_fn(move || !enabled.get()),
+    );
+    let hero = matches!(tier, Tier::Hero);
+    let menu = matches!(tier, Tier::Menu);
+    let body = if hero {
+        col()
+            .items_center()
+            .justify_center()
+            .min_w(px(t.tile_width))
+            .h(px(t.tile_height))
+            .gap(px(2.))
+            .px(px(4.))
+    } else {
+        row()
+            .h(px(if menu { 25. } else { t.tile_compact_height }))
+            .gap(px(4.))
+            .px(px(4.))
+    };
+    let icon = ribbon_tile_icon(command, &info.glyph_params);
+    let body = body
+        .flex_shrink_0()
+        .rounded(px(t.radius_control))
+        .bg(move || {
+            if active.get() {
+                color!(t, accent_soft)
+            } else {
+                color!(t, card)
+            }
+        })
+        .border(px(1.))
+        .border_color(move || {
+            if active.get() {
+                color!(t, accent)
+            } else {
+                color!(t, card)
+            }
+        })
+        .hover(move |v| v.bg(color!(t, hover)))
+        .child(dynamic(move || {
+            let chosen = active.get();
+            let enabled = enabled.get();
+            glyph(&t, icon, chosen, if hero { 24. } else { 16. }).opacity(if enabled {
+                1.
+            } else {
+                0.42
+            })
+        }))
+        .child(
+            text(info.label)
+                .text_color(move || {
+                    if active.get() {
+                        color!(t, accent_ink)
+                    } else if enabled.get() {
+                        color!(t, dim)
+                    } else {
+                        color!(t, muted)
+                    }
+                })
+                .text_size(px(t.text_caption)),
+        );
+    named(
+        w,
+        info.name,
+        Some(id.into()),
+        Some(info.params),
+        parts.bind_trigger(body),
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Tier {
+    Hero,
+    Compact,
+    Menu,
+}
+
+fn slot(w: Window, slot: RibbonSlot, placed: &mut BTreeSet<&'static str>) -> Option<View> {
+    let mut add = |it: RibbonItem, tier| {
+        let (RibbonItem::Command(id) | RibbonItem::Trigger(id) | RibbonItem::Preset(id, _)) = it;
+        placed.insert(id);
+        tile(w, it, tier)
+    };
+    match slot {
+        RibbonSlot::Hero(it) => add(it, Tier::Hero),
+        RibbonSlot::SplitHero {
+            primary,
+            menu,
+            caret_name,
+        } => Some(
+            row()
+                .child(add(primary, Tier::Hero)?)
+                .child(menu_button(w, menu, caret_name, "▾")),
+        ),
+        RibbonSlot::Stack(pair) => {
+            let mut tiles = pair
+                .into_iter()
+                .flatten()
+                .filter_map(|it| add(it, Tier::Compact))
+                .peekable();
+            tiles.peek()?;
+            Some(tiles.fold(col().gap(px(2.)).flex_shrink_0(), View::child))
+        }
+    }
+}
+
+fn group(
+    w: Window,
+    key: &str,
+    label: &str,
+    slots: impl Iterator<Item = RibbonSlot>,
+    placed: &mut BTreeSet<&'static str>,
+) -> Option<View> {
+    let mut slots = slots.filter_map(|s| slot(w, s, placed)).peekable();
+    slots.peek()?;
+    let strip = slots.fold(row().items_start().gap(px(4.)).flex_shrink_0(), View::child);
+    Some(section_container(w, key, label, strip))
+}
+fn section_container(w: Window, key: &str, label: &str, strip: View) -> View {
+    let t = w.colors();
+    pane(
+        w,
+        format!("ribbon:section:{key}"),
+        col()
+            .items_center()
+            .justify_between()
+            .flex_shrink_0()
+            .h(px(t.ribbon_tiles_height - 6.))
+            .px(px(6.))
+            .bg(color!(t, card))
+            .child(strip)
+            .child(
+                text(label.to_owned())
+                    .text_size(px(t.text_micro))
+                    .text_color(color!(t, muted)),
+            ),
+    )
+}
+
+pub(super) fn render(w: Window) -> View {
+    let t = w.colors();
+    let active = w.read(|s| match s.ribbon.as_str() {
+        "View" => RibbonTab::View,
+        "Inspect" => RibbonTab::Inspect,
+        "Sketch" => RibbonTab::Sketch,
+        "Drawing" => RibbonTab::Drawing,
+        _ => RibbonTab::Model,
+    });
+    let mut tabs = row()
+        .h(px(t.tabs_height + 1.))
+        .w_full()
+        .gap(px(4.))
+        .px(px(8.))
+        .border_b(px(1.))
+        .border_color(color!(t, rule))
+        .flex_shrink_0()
+        .bg(color!(t, status));
+    let mut pages = (0..ribbon::TABS.len())
+        .map(RibbonTab::from_base_index)
+        .collect::<Vec<_>>();
+    if w.read(|s| s.sketch_open()) {
+        pages.push(RibbonTab::Sketch);
+    }
+    if w.read(|s| s.drawing().is_open()) {
+        pages.push(RibbonTab::Drawing);
+    }
+    for tab in pages {
+        let label = tab.label();
+        let chosen = active == tab;
+        let name = format!("ribbon:tab:{label}");
+        let p = json!({"tab":label});
+        let parts = use_button_parts(ButtonPartsConfig::new(
+            format!("cadio.{name}"),
+            label,
+            move || w.run("ui.tab", json!({"tab":label})),
+        ));
+        let v = col()
+            .justify_between()
+            .h(px(t.tabs_height))
+            .min_w(px(match tab {
+                RibbonTab::Model => 64.,
+                RibbonTab::View => 52.,
+                RibbonTab::Inspect => 62.,
+                RibbonTab::Sketch => 64.,
+                RibbonTab::Drawing => 70.,
+            }))
+            .flex_shrink_0()
+            .bg(if chosen {
+                color!(t, card)
+            } else {
+                color!(t, status)
+            })
+            .hover(move |v| v.bg(color!(t, hover)))
+            .child(
+                row().flex_1().justify_center().px(px(12.)).child(
+                    text(label)
+                        .text_size(px(t.text_ui))
+                        .font_weight(
+                            if chosen || matches!(tab, RibbonTab::Sketch | RibbonTab::Drawing) {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            },
+                        )
+                        .text_color(color!(t, ink)),
+                ),
+            )
+            .child(view().w_full().h(px(2.)).bg(if chosen {
+                color!(t, accent)
+            } else {
+                color!(t, status)
+            }));
+        tabs = tabs.child(named(
+            w,
+            name,
+            Some("ui.tab".into()),
+            Some(p),
+            parts.bind_trigger(v),
+        ));
+    }
+    let selection = computed(move || {
+        w.changed.get();
+        w.read(|s| (s.active_tab_id(), s.session().selected_feature_ids()))
+    });
+    let sketch = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            if active == RibbonTab::Sketch {
+                s.sketch_draft().map(|d| d.ribbon(s.sketch_grid_snap))
+            } else {
+                None
+            }
+        })
+    });
+    let drawing = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            if active == RibbonTab::Drawing {
+                Some(s.drawing().ribbon())
+            } else {
+                None
+            }
+        })
+    });
+    let geometry = ScrollGeometry::default();
+    let sampled = geometry.clone();
+    let sections = dynamic(move || {
+        provide_context(sampled.clone());
+        selection.get();
+        let mut placed = BTreeSet::new();
+        if active == RibbonTab::Model {
+            placed.extend(ribbon::MODEL_PLACED_OFF_RIBBON.iter().copied());
+        }
+        let mut sections = row()
+            .items_start()
+            .h(px(t.ribbon_tiles_height))
+            .gap(px(4.))
+            .px(px(4.));
+        let mut separated = false;
+        let mut add = |strip: View, section: View| {
+            let strip = if separated {
+                strip.child(
+                    view()
+                        .w(px(1.))
+                        .h(px(t.ribbon_tiles_height - 8.))
+                        .mt(px(4.))
+                        .bg(color!(t, rule))
+                        .flex_shrink_0(),
+                )
+            } else {
+                separated = true;
+                strip
+            };
+            strip.child(section)
+        };
+        let contextual = if let Some(state) = sketch.get() {
+            w.read(|s| ribbon::sketch_sections(&s.registry, s.session(), &state))
+        } else if let Some((zoom, section)) = drawing.get() {
+            w.read(|s| ribbon::drawing_sections(&s.registry, s.session(), zoom, section))
+        } else {
+            Vec::new()
+        };
+        for section in contextual {
+            let mut strip = row().gap(px(4.)).items_start();
+            for slot in section.slots {
+                strip = strip.child(match slot {
+                    ribbon::ContextualSlot::Hero(tile) => resolved(w, tile, Tier::Hero, true),
+                    ribbon::ContextualSlot::Stack(items) => {
+                        items.into_iter().fold(col().gap(px(2.)), |c, t| {
+                            c.child(resolved(w, t, Tier::Compact, true))
+                        })
+                    }
+                });
+            }
+            sections = add(
+                sections,
+                section_container(w, section.key, section.label, strip),
+            );
+        }
+        for g in ribbon::tab_sections(active) {
+            if let Some(v) = group(w, g.key, g.label, g.slots.iter().copied(), &mut placed) {
+                sections = add(sections, v);
+            }
+        }
+        for (g, items) in w.read(|s| ribbon::collect_overflow_items(&s.registry, active, &placed)) {
+            let slots = items.chunks(2).map(|it| {
+                if it.len() == 1 {
+                    RibbonSlot::Hero(it[0])
+                } else {
+                    RibbonSlot::Stack([Some(it[0]), Some(it[1])])
+                }
+            });
+            if let Some(v) = group(w, &format!("{g:?}"), g.label(), slots, &mut placed) {
+                sections = add(sections, v);
+            }
+        }
+        sections
+    });
+    col()
+        .flex_shrink_0()
+        .w_full()
+        .bg(color!(t, card))
+        .border_b(px(1.))
+        .border_color(color!(t, card_border))
+        .child(tabs)
+        .child(
+            view().py(px(4.)).child(
+                scroll()
+                    .horizontal()
+                    .test_id("ribbon:scroll")
+                    .on_scroll(move |event: &ScrollEvent| geometry.scroll(w, event.offset.x.0))
+                    .w_full()
+                    .h(px(t.ribbon_tiles_height))
+                    .child(sections),
+            ),
+        )
+}
+
+pub(super) fn menu_overlay(w: Window) -> impl IntoElement {
+    let active = computed(move || {
+        w.changed.get();
+        w.read(|s| s.ribbon_menu)
+    });
+    dynamic(move || {
+        let Some(menu) = active.get() else {
+            return view().hidden();
+        };
+        let t = w.colors();
+        let (handle, list) = match menu {
+            RibbonMenu::Export => ("appbar:export", ribbon::EXPORT_MENU_ITEMS),
+            RibbonMenu::Boolean => ("toolbar:dropdown:boolean", ribbon::BOOLEAN_MENU_ITEMS),
+        };
+        let (x, y) = w.read(|s| {
+            s.handles
+                .get(handle)
+                .map(|h| (h.x, h.y + h.height + 2.))
+                .unwrap_or((
+                    8.,
+                    t.app_bar_height + t.tabs_height + t.ribbon_tiles_height + 10.,
+                ))
+        });
+        let card = list
+            .iter()
+            .filter_map(|&id| {
+                tile(
+                    w,
+                    if id == cadio_model::commands::PARTITION {
+                        RibbonItem::Trigger(id)
+                    } else {
+                        RibbonItem::Command(id)
+                    },
+                    Tier::Menu,
+                )
+            })
+            .fold(
+                col()
+                    .absolute()
+                    .left(px(x.max(0.)))
+                    .top(px(y))
+                    .w(px(168.))
+                    .p(px(3.))
+                    .rounded(px(t.radius_card))
+                    .border_1()
+                    .border_color(color!(t, card_border))
+                    .bg(color!(t, card)),
+                View::child,
+            );
+        view()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .w_full()
+            .h_full()
+            .z_index(30)
+            .child(
+                view()
+                    .absolute()
+                    .w_full()
+                    .h_full()
+                    .on_press(move |_: &PressEvent| {
+                        w.workbench_event(|s| {
+                            s.ribbon_menu = None;
+                            Ok(())
+                        })
+                    }),
+            )
+            .child(pane(w, format!("ribbon:menu:{}", menu.as_str()), card))
+    })
+}

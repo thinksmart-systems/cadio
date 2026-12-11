@@ -100,13 +100,7 @@ impl LiftedDesign {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "design".to_owned());
         let package = sanitize_package(&stem);
-        let cargo_toml = format!(
-            "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
-             [workspace]\n\n[dependencies]\ncadio-design = {{ path = \"{design}\" }}\n\
-             cadio-model = {{ path = \"{model}\" }}\nserde_json = \"1\"\n",
-            design = crates_root.join("crates/cadio-design").display(),
-            model = crates_root.join("crates/cadio-model").display(),
-        );
+        let cargo_toml = crate::manifest::project_cargo_manifest(&package, crates_root);
         let bin_source = self.design_bin.replace("__PACKAGE__", &package);
 
         let files = [

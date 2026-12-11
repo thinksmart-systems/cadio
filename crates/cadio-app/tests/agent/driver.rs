@@ -10,10 +10,9 @@ fn answer(driver: &mut Driver, request: &str) -> Value {
     serde_json::from_str(&driver.request(request)).expect("a response is JSON")
 }
 
-#[gpui_kit::test]
-fn a_request_is_answered_with_a_result(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_request_is_answered_with_a_result() {
     // The driver shares no state with a window, and needs none.
-    let _ = cx;
     let mut driver = Driver::new();
     let response = answer(&mut driver, r#"{"id":"doc.fixture_add_body","params":{}}"#);
     assert_eq!(response["ok"], json!(true));
@@ -21,9 +20,8 @@ fn a_request_is_answered_with_a_result(cx: &mut gpui_kit::TestAppContext) {
     assert_eq!(driver.session().features().len(), 1);
 }
 
-#[gpui_kit::test]
-fn an_unknown_verb_is_described_not_ignored(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn an_unknown_verb_is_described_not_ignored() {
     let mut driver = Driver::new();
     let response = answer(&mut driver, r#"{"id":"doc.does_not_exist"}"#);
     assert_eq!(response["ok"], json!(false));
@@ -37,18 +35,16 @@ fn an_unknown_verb_is_described_not_ignored(cx: &mut gpui_kit::TestAppContext) {
     );
 }
 
-#[gpui_kit::test]
-fn a_malformed_request_is_described(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_malformed_request_is_described() {
     let mut driver = Driver::new();
     let response = answer(&mut driver, r#"{"id": 42}"#);
     assert_eq!(response["ok"], json!(false));
     assert_eq!(response["error"]["kind"], json!("invalid_request"));
 }
 
-#[gpui_kit::test]
-fn a_wrong_parameter_changes_nothing(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_wrong_parameter_changes_nothing() {
     let mut driver = Driver::new();
     answer(&mut driver, r#"{"id":"doc.begin_body","params":{}}"#);
     let before = driver.session().revision();
@@ -74,9 +70,8 @@ fn a_wrong_parameter_changes_nothing(cx: &mut gpui_kit::TestAppContext) {
     );
 }
 
-#[gpui_kit::test]
-fn a_driver_is_stricter_about_unknown_parameters_than_a_person(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_driver_is_stricter_about_unknown_parameters_than_a_person() {
     let mut driver = Driver::new();
     let response = answer(
         &mut driver,
@@ -91,9 +86,8 @@ fn a_driver_is_stricter_about_unknown_parameters_than_a_person(cx: &mut gpui_kit
     );
 }
 
-#[gpui_kit::test]
-fn a_script_replays_to_the_same_document_from_nothing(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_script_replays_to_the_same_document_from_nothing() {
     let plan: Plan = serde_json::from_value(json!({
         "steps": [
             { "id": "doc.begin_body", "params": {} },
@@ -125,9 +119,8 @@ fn a_script_replays_to_the_same_document_from_nothing(cx: &mut gpui_kit::TestApp
     );
 }
 
-#[gpui_kit::test]
-fn a_failing_step_stops_the_run_and_says_where(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_failing_step_stops_the_run_and_says_where() {
     let plan: Plan = serde_json::from_value(json!({
         "steps": [
             { "id": "doc.fixture_add_body", "params": {} },

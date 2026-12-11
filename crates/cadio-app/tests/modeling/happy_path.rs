@@ -14,9 +14,8 @@ fn scratch(name: &str) -> String {
     dir.join(name).to_string_lossy().into_owned()
 }
 
-#[gpui_kit::test]
-fn a_new_document_is_empty_and_says_so(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_new_document_is_empty_and_says_so() {
     let mut driver = Driver::new();
     answer(&mut driver, r#"{"id":"doc.create_cylinder","params":{}}"#);
     assert_eq!(driver.session().features().len(), 1);
@@ -42,9 +41,8 @@ fn a_new_document_is_empty_and_says_so(cx: &mut gpui_kit::TestAppContext) {
     assert_eq!(fresh["result"]["dirty"], json!(false));
 }
 
-#[gpui_kit::test]
-fn a_document_survives_save_and_reopen_with_the_bodies_it_had(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_document_survives_save_and_reopen_with_the_bodies_it_had() {
     let path = scratch("part.cadio");
     let mut driver = Driver::new();
     answer(
@@ -100,9 +98,8 @@ fn a_document_survives_save_and_reopen_with_the_bodies_it_had(cx: &mut gpui_kit:
     );
 }
 
-#[gpui_kit::test]
-fn saving_again_after_opening_writes_the_same_document(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn saving_again_after_opening_writes_the_same_document() {
     let path = scratch("round-trip.cadio");
     let again = scratch("round-trip-again.cadio");
     let mut driver = Driver::new();
@@ -130,9 +127,8 @@ fn saving_again_after_opening_writes_the_same_document(cx: &mut gpui_kit::TestAp
     );
 }
 
-#[gpui_kit::test]
-fn opening_a_file_that_is_not_a_document_says_what_is_wrong(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn opening_a_file_that_is_not_a_document_says_what_is_wrong() {
     let path = scratch("not-a-document.cadio");
     std::fs::write(&path, "hello\n").expect("write");
     let mut driver = Driver::new();
@@ -162,11 +158,8 @@ fn saved_records(driver: &mut Driver, tag: &str) -> String {
     std::fs::read_to_string(&path).expect("a saved document")
 }
 
-#[gpui_kit::test]
-fn a_document_saved_as_records_reads_back_into_the_same_kind_of_document(
-    cx: &mut gpui_kit::TestAppContext,
-) {
-    let _ = cx;
+#[test]
+fn a_document_saved_as_records_reads_back_into_the_same_kind_of_document() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -205,9 +198,8 @@ fn a_document_saved_as_records_reads_back_into_the_same_kind_of_document(
     assert!(volume > 0.0, "the read document measures");
 }
 
-#[gpui_kit::test]
-fn a_record_that_is_wrong_names_itself_and_leaves_nothing(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_record_that_is_wrong_names_itself_and_leaves_nothing() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -642,9 +634,8 @@ fn opening_a_document_refuses_while_changes_are_unsaved() {
     assert_eq!(driver.session().features().len(), 1, "the opened document");
 }
 
-#[gpui_kit::test]
-fn a_slot_is_a_record_and_measures_exactly(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_slot_is_a_record_and_measures_exactly() {
     let mut driver = Driver::new();
     let response = answer(
         &mut driver,
@@ -689,9 +680,8 @@ fn a_slot_is_a_record_and_measures_exactly(cx: &mut gpui_kit::TestAppContext) {
     );
 }
 
-#[gpui_kit::test]
-fn the_unit_belongs_to_the_document(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn the_unit_belongs_to_the_document() {
     let mut driver = Driver::new();
 
     // A document written in centimetres says so, to a caller and to the window.
@@ -727,9 +717,8 @@ fn the_unit_belongs_to_the_document(cx: &mut gpui_kit::TestAppContext) {
     assert!(refused.to_string().contains("is not a unit"), "{refused}");
 }
 
-#[gpui_kit::test]
-fn a_body_can_be_turned_about_three_axes(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_body_can_be_turned_about_three_axes() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -774,11 +763,11 @@ fn a_body_can_be_turned_about_three_axes(cx: &mut gpui_kit::TestAppContext) {
     assert_eq!(placement["roll"], json!(-90.0), "{observed}");
 }
 
-#[gpui_kit::test]
-fn a_fillet_that_would_exactly_meet_is_refused_by_name(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_fillet_that_would_exactly_meet_is_refused_by_name() {
     // A 4 mm wide body with r = 2 is a fully rounded end: the two fillets touch. The answer
     // has to be the named refusal a person can act on, not "a segment of zero length".
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -807,9 +796,8 @@ fn a_fillet_that_would_exactly_meet_is_refused_by_name(cx: &mut gpui_kit::TestAp
     assert_eq!(body.face_count(), 10, "four flats, four fillets, two caps");
 }
 
-#[gpui_kit::test]
-fn a_drawn_profile_becomes_a_solid_and_its_records_rebuild_it(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_drawn_profile_becomes_a_solid_and_its_records_rebuild_it() {
     // An L: the simplest outline the command surface could not express before, because
     // there was no command for an arbitrary profile at all.
     let points = "[[0.0,0.0],[20.0,0.0],[20.0,6.0],[6.0,6.0],[6.0,12.0],[0.0,12.0]]";
@@ -878,9 +866,8 @@ fn a_drawn_profile_becomes_a_solid_and_its_records_rebuild_it(cx: &mut gpui_kit:
     assert!(two.to_string().contains("bounds no area"), "{two}");
 }
 
-#[gpui_kit::test]
-fn a_body_of_revolution_is_built_and_turned_in_the_document(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_body_of_revolution_is_built_and_turned_in_the_document() {
     let mut driver = Driver::new();
 
     // A ring between r = 1 and r = 3, four tall, about z.
@@ -971,11 +958,8 @@ fn a_body_of_revolution_is_built_and_turned_in_the_document(cx: &mut gpui_kit::T
     assert!(wrong.to_string().contains("no parameter `axis`"), "{wrong}");
 }
 
-#[gpui_kit::test]
-fn a_fillet_refuses_a_body_swept_along_y_instead_of_rebuilding_it(
-    cx: &mut gpui_kit::TestAppContext,
-) {
-    let _ = cx;
+#[test]
+fn a_fillet_refuses_a_body_swept_along_y_instead_of_rebuilding_it() {
     let mut driver = Driver::new();
 
     // A slot on xz is swept along y. Its side walls face ±z, so a fillet that reads "the
@@ -1021,9 +1005,8 @@ fn a_fillet_refuses_a_body_swept_along_y_instead_of_rebuilding_it(
     );
 }
 
-#[gpui_kit::test]
-fn a_profile_can_be_drawn_on_another_plane(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_profile_can_be_drawn_on_another_plane() {
     let mut driver = Driver::new();
 
     // A slot drawn on xz runs along y, so the body is one unit deep in y and its own
@@ -1114,9 +1097,8 @@ fn a_profile_can_be_drawn_on_another_plane(cx: &mut gpui_kit::TestAppContext) {
     assert!(refused.to_string().contains("not a plane"), "{refused}");
 }
 
-#[gpui_kit::test]
-fn several_bodies_can_be_deleted_as_one_edit(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn several_bodies_can_be_deleted_as_one_edit() {
     let mut driver = Driver::new();
     for _ in 0..3 {
         answer(
@@ -1167,9 +1149,8 @@ fn several_bodies_can_be_deleted_as_one_edit(cx: &mut gpui_kit::TestAppContext) 
     assert!(refused.to_string().contains("no feature"), "{refused}");
 }
 
-#[gpui_kit::test]
-fn a_document_remembers_how_its_window_was_arranged(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_document_remembers_how_its_window_was_arranged() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -1214,9 +1195,8 @@ fn a_document_remembers_how_its_window_was_arranged(cx: &mut gpui_kit::TestAppCo
     assert_eq!(driver.session().layout(), None);
 }
 
-#[gpui_kit::test]
-fn a_fillet_is_part_of_the_document_and_survives_an_edit(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_fillet_is_part_of_the_document_and_survives_an_edit() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -1290,9 +1270,8 @@ fn a_fillet_is_part_of_the_document_and_survives_an_edit(cx: &mut gpui_kit::Test
     assert_eq!(body.face_count(), 6, "a plain box again");
 }
 
-#[gpui_kit::test]
-fn a_fillet_is_a_record_the_document_keeps(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_fillet_is_a_record_the_document_keeps() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -1307,9 +1286,8 @@ fn a_fillet_is_a_record_the_document_keeps(cx: &mut gpui_kit::TestAppContext) {
     assert_eq!(body.face_count(), 10);
 }
 
-#[gpui_kit::test]
-fn a_fillet_can_name_the_edges_it_rounds(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_fillet_can_name_the_edges_it_rounds() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -1333,11 +1311,8 @@ fn a_fillet_can_name_the_edges_it_rounds(cx: &mut gpui_kit::TestAppContext) {
     );
 }
 
-#[gpui_kit::test]
-fn two_bodies_combine_by_their_outlines_and_the_sources_are_kept(
-    cx: &mut gpui_kit::TestAppContext,
-) {
-    let _ = cx;
+#[test]
+fn two_bodies_combine_by_their_outlines_and_the_sources_are_kept() {
     let mut driver = Driver::new();
 
     // A 4 x 2 box and a bar cut into its right side, both ten deep on xy. Both are drawn
@@ -1425,9 +1400,8 @@ fn two_bodies_combine_by_their_outlines_and_the_sources_are_kept(
     );
 }
 
-#[gpui_kit::test]
-fn a_body_can_be_written_out_as_stl(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_body_can_be_written_out_as_stl() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -1476,9 +1450,8 @@ fn a_body_can_be_written_out_as_stl(cx: &mut gpui_kit::TestAppContext) {
     let _ = std::fs::remove_file(&target);
 }
 
-#[gpui_kit::test]
-fn a_pocket_is_a_hole_in_the_outline_not_a_refusal(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_pocket_is_a_hole_in_the_outline_not_a_refusal() {
     let mut driver = Driver::new();
     // A 10 x 10 plate, two deep, with a bar cut out of its middle: the cut leaves an
     // island, so the result is an outline with a hole.
@@ -1561,9 +1534,8 @@ fn a_pocket_is_a_hole_in_the_outline_not_a_refusal(cx: &mut gpui_kit::TestAppCon
     let _ = std::fs::remove_file(&target);
 }
 
-#[gpui_kit::test]
-fn a_drawn_outline_refuses_what_makes_it_not_a_region(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_drawn_outline_refuses_what_makes_it_not_a_region() {
     let mut driver = Driver::new();
     let square = "[[0.0,0.0],[4.0,0.0],[4.0,4.0],[0.0,4.0]]";
 
@@ -1618,9 +1590,8 @@ fn a_drawn_outline_refuses_what_makes_it_not_a_region(cx: &mut gpui_kit::TestApp
     assert!(words.contains("xy") && words.contains("xz"), "{words}");
 }
 
-#[gpui_kit::test]
-fn a_combination_that_leaves_two_islands_makes_two_bodies(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_combination_that_leaves_two_islands_makes_two_bodies() {
     let mut driver = Driver::new();
     // A plate cut clean through: two islands, not one body with a hole.
     answer(
@@ -1675,9 +1646,8 @@ fn a_combination_that_leaves_two_islands_makes_two_bodies(cx: &mut gpui_kit::Tes
     assert_eq!(visible, 2, "both sources are back");
 }
 
-#[gpui_kit::test]
-fn a_drawn_outline_has_a_size_the_panel_can_edit(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_drawn_outline_has_a_size_the_panel_can_edit() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -1713,11 +1683,8 @@ fn a_drawn_outline_has_a_size_the_panel_can_edit(cx: &mut gpui_kit::TestAppConte
     let _ = extent;
 }
 
-#[gpui_kit::test]
-fn a_boolean_result_is_filletable_on_the_edges_a_whole_body_rounds(
-    cx: &mut gpui_kit::TestAppContext,
-) {
-    let _ = cx;
+#[test]
+fn a_boolean_result_is_filletable_on_the_edges_a_whole_body_rounds() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -1782,13 +1749,13 @@ fn a_boolean_result_is_filletable_on_the_edges_a_whole_body_rounds(
     );
 }
 
-#[gpui_kit::test]
-fn a_resized_outline_is_combined_at_the_size_it_shows(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_resized_outline_is_combined_at_the_size_it_shows() {
     // The size rows and a boolean have to read the outline the same way: a body whose
     // width row says 8 is eight wide, and a subtraction on it must work in those eight
     // units rather than the four the points were drawn at. Both go through one
     // `profile_from_recipe`; this test is what keeps them there.
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -1843,11 +1810,11 @@ fn a_resized_outline_is_combined_at_the_size_it_shows(cx: &mut gpui_kit::TestApp
     assert!((volume - 280.0).abs() < 1e-9, "16 x 2 less 2 x 1: {volume}");
 }
 
-#[gpui_kit::test]
-fn the_open_document_is_compared_with_a_saved_one_by_identity(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn the_open_document_is_compared_with_a_saved_one_by_identity() {
     // The identity half of version review: save a version, change one number, and read
     // back which record changed, in which parameter, from what to what.
-    let _ = cx;
+
     let mut driver = Driver::new();
     let built = answer(
         &mut driver,
@@ -1941,13 +1908,11 @@ fn the_open_document_is_compared_with_a_saved_one_by_identity(cx: &mut gpui_kit:
     let _ = std::fs::remove_file(&target);
 }
 
-#[gpui_kit::test]
-fn comparing_documents_in_different_units_is_refused_not_converted(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+#[test]
+fn comparing_documents_in_different_units_is_refused_not_converted() {
     // 25 mm and 25 in are the same digits and different parts. A comparison that converted
     // silently would produce a number nothing else in the document agrees with.
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -1987,11 +1952,11 @@ fn comparing_documents_in_different_units_is_refused_not_converted(
     let _ = std::fs::remove_file(&target);
 }
 
-#[gpui_kit::test]
-fn a_part_placed_three_times_is_one_bill_line(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_part_placed_three_times_is_one_bill_line() {
     // The bill of materials is read from the structure: three occurrences of one part are
     // one line with a quantity of three, not three lines a person has to add up.
-    let _ = cx;
+
     let mut driver = Driver::new();
     let built = answer(
         &mut driver,
@@ -2023,11 +1988,11 @@ fn a_part_placed_three_times_is_one_bill_line(cx: &mut gpui_kit::TestAppContext)
     assert!((volume - 6000.0).abs() < 1e-9, "three of 2000: {volume}");
 }
 
-#[gpui_kit::test]
-fn editing_the_part_changes_the_bill_without_touching_the_bill(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn editing_the_part_changes_the_bill_without_touching_the_bill() {
     // The rung's real test: a bill of materials computed from the structure changes when
     // the part changes, and nothing in the bill was edited.
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -2058,9 +2023,8 @@ fn editing_the_part_changes_the_bill_without_touching_the_bill(cx: &mut gpui_kit
     assert_eq!(after["result"][0]["quantity"], json!(3), "{after}");
 }
 
-#[gpui_kit::test]
-fn an_occurrence_refuses_what_it_cannot_state(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn an_occurrence_refuses_what_it_cannot_state() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -2121,10 +2085,10 @@ fn an_occurrence_refuses_what_it_cannot_state(cx: &mut gpui_kit::TestAppContext)
     );
 }
 
-#[gpui_kit::test]
-fn a_volume_the_kernel_cannot_difference_is_refused_in_words(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_volume_the_kernel_cannot_difference_is_refused_in_words() {
     // A zero that means "I do not know" is the one number a reviewer must never be handed.
-    let _ = cx;
+
     let mut driver = Driver::new();
     let built = answer(
         &mut driver,
@@ -2175,13 +2139,13 @@ fn a_volume_the_kernel_cannot_difference_is_refused_in_words(cx: &mut gpui_kit::
     let _ = std::fs::remove_file(&target);
 }
 
-#[gpui_kit::test]
-fn a_version_that_grew_reports_the_material_it_gained(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_version_that_grew_reports_the_material_it_gained() {
     // A diamond scaled about its own centre shares no boundary with its previous version, so
     // the outline boolean answers and the comparison reports the added volume exactly. The
     // rectangles above cannot: their edges lie on the same lines. Both readings are honest,
     // and which one a person gets is decided by the geometry, not by a fallback.
-    let _ = cx;
+
     let mut driver = Driver::new();
     let built = answer(
         &mut driver,
@@ -2229,11 +2193,11 @@ fn a_version_that_grew_reports_the_material_it_gained(cx: &mut gpui_kit::TestApp
     let _ = std::fs::remove_file(&target);
 }
 
-#[gpui_kit::test]
-fn a_body_leaves_the_application_as_step_and_comes_back_exact(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_body_leaves_the_application_as_step_and_comes_back_exact() {
     // The export is only worth having if the file states the same solid: the test reads the
     // file back through the same reader a person would and compares the measurements.
-    let _ = cx;
+
     let mut driver = Driver::new();
     let built = answer(
         &mut driver,
@@ -2285,9 +2249,8 @@ fn a_body_leaves_the_application_as_step_and_comes_back_exact(cx: &mut gpui_kit:
     );
 }
 
-#[gpui_kit::test]
-fn a_body_leaves_as_binary_stl_with_the_same_triangles(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_body_leaves_as_binary_stl_with_the_same_triangles() {
     let mut driver = Driver::new();
     let built = answer(
         &mut driver,
@@ -2330,10 +2293,10 @@ fn a_body_leaves_as_binary_stl_with_the_same_triangles(cx: &mut gpui_kit::TestAp
     let _ = std::fs::remove_file(&target);
 }
 
-#[gpui_kit::test]
-fn a_cylinder_is_cut_out_of_a_plate_through_the_command_surface(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_cylinder_is_cut_out_of_a_plate_through_the_command_surface() {
     // The general removal is reachable, and its refusals are the kernel's own words.
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -2379,11 +2342,8 @@ fn a_cylinder_is_cut_out_of_a_plate_through_the_command_surface(cx: &mut gpui_ki
     assert_eq!(alive, vec![false, false], "one undo restores both");
 }
 
-#[gpui_kit::test]
-fn a_cut_refuses_a_tool_that_is_not_a_cylinder_in_the_kernels_words(
-    cx: &mut gpui_kit::TestAppContext,
-) {
-    let _ = cx;
+#[test]
+fn a_cut_refuses_a_tool_that_is_not_a_cylinder_in_the_kernels_words() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -2407,11 +2367,11 @@ fn a_cut_refuses_a_tool_that_is_not_a_cylinder_in_the_kernels_words(
     );
 }
 
-#[gpui_kit::test]
-fn a_body_written_as_step_can_be_read_back_into_the_document(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_body_written_as_step_can_be_read_back_into_the_document() {
     // The other half of A1: the same reader a person's file goes through, reached from a
     // command, and the body it produces is the one that was written.
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -2453,13 +2413,11 @@ fn a_body_written_as_step_can_be_read_back_into_the_document(cx: &mut gpui_kit::
     assert!(message.contains("cadio-import-"), "{message}");
 }
 
-#[gpui_kit::test]
-fn an_imported_file_with_a_surface_outside_the_subset_is_refused_by_name(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+#[test]
+fn an_imported_file_with_a_surface_outside_the_subset_is_refused_by_name() {
     // A hyperbola is outside the subset. (A B-spline surface, a torus, and a parabola were
     // earlier examples here until later waves taught the reader to read them.)
-    let _ = cx;
+
     let mut driver = Driver::new();
     let target = std::env::temp_dir().join(format!("cadio-hyperbola-{}.step", std::process::id()));
     let text = "ISO-10303-21;\nHEADER;\n\
@@ -2486,13 +2444,11 @@ fn an_imported_file_with_a_surface_outside_the_subset_is_refused_by_name(
     let _ = std::fs::remove_file(&target);
 }
 
-#[gpui_kit::test]
-fn importing_a_file_from_another_unit_is_refused_rather_than_converted(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+#[test]
+fn importing_a_file_from_another_unit_is_refused_rather_than_converted() {
     // 20 mm and 20 cm are the same digits and different parts. The reader has no conversion,
     // so it says which unit the file is in rather than guessing.
-    let _ = cx;
+
     let mut centimetres = Driver::new();
     answer(
         &mut centimetres,
@@ -2527,11 +2483,11 @@ fn importing_a_file_from_another_unit_is_refused_rather_than_converted(
     let _ = std::fs::remove_file(&target);
 }
 
-#[gpui_kit::test]
-fn an_assembly_of_assemblies_is_one_line_of_parts(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn an_assembly_of_assemblies_is_one_line_of_parts() {
     // Two sub-assemblies of three parts each are six parts, on the line for the part: the
     // bill resolves the chain rather than reporting the sub-assemblies as if they were parts.
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -2569,9 +2525,8 @@ fn an_assembly_of_assemblies_is_one_line_of_parts(cx: &mut gpui_kit::TestAppCont
     assert_eq!(bill["result"][0]["quantity"], json!(10), "{bill}");
 }
 
-#[gpui_kit::test]
-fn an_occurrence_chain_that_returns_to_itself_is_refused(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn an_occurrence_chain_that_returns_to_itself_is_refused() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -2613,11 +2568,11 @@ fn an_occurrence_chain_that_returns_to_itself_is_refused(cx: &mut gpui_kit::Test
     );
 }
 
-#[gpui_kit::test]
-fn two_bodies_of_planar_faces_are_combined_from_a_command(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn two_bodies_of_planar_faces_are_combined_from_a_command() {
     // Reachable, not only callable from a kernel test: the union and the intersection of two
     // boxes meet at a 5 × 5 × 6 corner and the volumes are exact.
-    let _ = cx;
+
     let build = |driver: &mut Driver| {
         answer(
             driver,
@@ -2665,11 +2620,11 @@ fn two_bodies_of_planar_faces_are_combined_from_a_command(cx: &mut gpui_kit::Tes
     assert_eq!(alive, vec![false, false], "one undo restores both");
 }
 
-#[gpui_kit::test]
-fn combining_two_bodies_names_the_missing_one(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn combining_two_bodies_names_the_missing_one() {
     // With one body named and the other missing, the refusal says which half is missing rather
     // than picking a body the caller did not mean.
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -2702,11 +2657,11 @@ fn combining_two_bodies_names_the_missing_one(cx: &mut gpui_kit::TestAppContext)
     assert!((volume - 1850.0).abs() <= 1e-9, "the two boxes: {volume}");
 }
 
-#[gpui_kit::test]
-fn the_documented_refusals_are_the_ones_the_surfaces_print(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn the_documented_refusals_are_the_ones_the_surfaces_print() {
     // The architecture note says a test breaks if the quoted refusals drift. This is that test:
     // every sentence in the note's block is produced here by the code that owns it.
-    let _ = cx;
+
     let note = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../docs/architecture.md"
@@ -3006,13 +2961,11 @@ fn the_documented_refusals_are_the_ones_the_surfaces_print(cx: &mut gpui_kit::Te
     let _ = std::fs::remove_file(&path);
 }
 
-#[gpui_kit::test]
-fn a_reopened_document_re_reads_its_imported_file_and_refuses_a_missing_one(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+#[test]
+fn a_reopened_document_re_reads_its_imported_file_and_refuses_a_missing_one() {
     // The recipe records the path, so replay re-reads it: delete the file and reopening the
     // document refuses, naming the path. Without the rebuild branch this test cannot pass.
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -3076,14 +3029,12 @@ fn a_reopened_document_re_reads_its_imported_file_and_refuses_a_missing_one(
     let _ = std::fs::remove_file(&document);
 }
 
-#[gpui_kit::test]
-fn an_imported_body_is_rebuilt_from_its_file_when_a_boolean_reads_it(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+#[test]
+fn an_imported_body_is_rebuilt_from_its_file_when_a_boolean_reads_it() {
     // A boolean reads its inputs through `build`, which is the path `doc.import_step`'s branch
     // lives on: with the file gone the boolean refuses and names it, so the branch is gated and
     // not only exercised by a fresh import.
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -3137,12 +3088,12 @@ fn an_imported_body_is_rebuilt_from_its_file_when_a_boolean_reads_it(
     );
 }
 
-#[gpui_kit::test]
-fn a_drawn_outline_can_bulge_into_an_arc(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_drawn_outline_can_bulge_into_an_arc() {
     // A 20 x 10 rectangle whose top edge is a semicircle of radius 10: the body is the
     // rectangle plus half a disc, ten deep. Every number here is a closed form, so the arc
     // is checked by mass properties rather than by looking like a curve.
-    let _ = cx;
+
     let mut driver = Driver::new();
     let made = answer(
         &mut driver,
@@ -3171,9 +3122,8 @@ fn a_drawn_outline_can_bulge_into_an_arc(cx: &mut gpui_kit::TestAppContext) {
     cadio_kernel::validate::validate(&body).expect("one closed manifold");
 }
 
-#[gpui_kit::test]
-fn an_arc_that_names_no_circle_is_refused_in_words(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn an_arc_that_names_no_circle_is_refused_in_words() {
     let mut driver = Driver::new();
 
     // Three points on one line: no circle passes through them.
@@ -3209,9 +3159,8 @@ fn an_arc_that_names_no_circle_is_refused_in_words(cx: &mut gpui_kit::TestAppCon
     );
 }
 
-#[gpui_kit::test]
-fn an_outline_record_bulges_a_segment(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn an_outline_record_bulges_a_segment() {
     let mut driver = Driver::new();
     let ran = answer(
         &mut driver,
@@ -3258,9 +3207,8 @@ fn an_outline_record_bulges_a_segment(cx: &mut gpui_kit::TestAppContext) {
     assert!(written.contains("arcs"), "{written}");
 }
 
-#[gpui_kit::test]
-fn an_arc_through_no_point_of_the_outline_is_refused(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn an_arc_through_no_point_of_the_outline_is_refused() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -3277,12 +3225,12 @@ fn an_arc_through_no_point_of_the_outline_is_refused(cx: &mut gpui_kit::TestAppC
     );
 }
 
-#[gpui_kit::test]
-fn an_outline_with_an_arc_is_not_stretched_unevenly(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn an_outline_with_an_arc_is_not_stretched_unevenly() {
     // The width and height rows scale a straight outline; an arc under an uneven scale
     // would be an ellipse, which a profile of lines and arcs cannot carry. The row is
     // refused in words instead of quietly becoming something else.
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -3319,9 +3267,8 @@ fn an_outline_with_an_arc_is_not_stretched_unevenly(cx: &mut gpui_kit::TestAppCo
     );
 }
 
-#[gpui_kit::test]
-fn a_dimension_pulls_one_segment_and_refuses_the_second(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_dimension_pulls_one_segment_and_refuses_the_second() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -3375,9 +3322,8 @@ fn a_dimension_pulls_one_segment_and_refuses_the_second(cx: &mut gpui_kit::TestA
     );
 }
 
-#[gpui_kit::test]
-fn a_radius_pulls_a_half_turn_arc_and_nothing_else(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_radius_pulls_a_half_turn_arc_and_nothing_else() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -3434,9 +3380,8 @@ fn a_radius_pulls_a_half_turn_arc_and_nothing_else(cx: &mut gpui_kit::TestAppCon
     );
 }
 
-#[gpui_kit::test]
-fn a_dimension_record_pulls_the_same_segment(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_dimension_record_pulls_the_same_segment() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -3456,9 +3401,8 @@ fn a_dimension_record_pulls_the_same_segment(cx: &mut gpui_kit::TestAppContext) 
     );
 }
 
-#[gpui_kit::test]
-fn the_outline_report_says_what_the_outline_is(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn the_outline_report_says_what_the_outline_is() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -3504,12 +3448,12 @@ fn the_outline_report_says_what_the_outline_is(cx: &mut gpui_kit::TestAppContext
     );
 }
 
-#[gpui_kit::test]
-fn a_radius_of_two_pulled_to_five(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_radius_of_two_pulled_to_five() {
     // The case the slice names: a semicircular top of radius 2 pulled to 5. Both ends move out
     // from the chord's midpoint and the bulge follows, so the region is the trapezoid under the
     // new chord plus half a disc of radius 5.
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -3542,11 +3486,11 @@ fn a_radius_of_two_pulled_to_five(cx: &mut gpui_kit::TestAppContext) {
         .expect("still one closed manifold");
 }
 
-#[gpui_kit::test]
-fn a_radius_on_an_arc_that_is_not_half_a_turn_is_refused(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_radius_on_an_arc_that_is_not_half_a_turn_is_refused() {
     // For any arc other than a half turn, the radius is one of three unknowns: the radius
     // cannot be pulled without also deciding where the bulge goes. The refusal names the arc.
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -3571,11 +3515,11 @@ fn a_radius_on_an_arc_that_is_not_half_a_turn_is_refused(cx: &mut gpui_kit::Test
     println!("REFUSAL: {message}");
 }
 
-#[gpui_kit::test]
-fn a_top_edge_can_be_rounded_from_the_command_surface(cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_top_edge_can_be_rounded_from_the_command_surface() {
     // The blend, through the document: a drawn prism's top edge is rounded, the volume falls by
     // the quarter cylinder, and the change is one undo step.
-    let _ = cx;
+
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -3617,9 +3561,8 @@ fn a_top_edge_can_be_rounded_from_the_command_surface(cx: &mut gpui_kit::TestApp
 /// A change too fine for any grid the kernel builds is refused **at the window**, not answered as
 /// "added nothing": the refusal is a word in the answer, which is the only thing standing between
 /// a reviewer and a zero that means "I do not know".
-#[gpui_kit::test]
-fn a_change_finer_than_a_cell_is_refused_by_the_comparison(cx: &mut gpui_kit::TestAppContext) {
-    let _ = cx;
+#[test]
+fn a_change_finer_than_a_cell_is_refused_by_the_comparison() {
     // Two versions of one part, a ten-millionth of a radius apart: the saved one is where the
     // comparison reads from, the open one is what it compares.
     let path = scratch("finer-than-a-cell.cadio");

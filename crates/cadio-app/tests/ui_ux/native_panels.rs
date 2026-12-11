@@ -1,0 +1,437 @@
+use cadio_app::shell_nsh::state::Workbench;
+use serde_json::json;
+
+#[test]
+fn isolate_dock_and_context_controls_share_the_active_document() {
+    let mut w = Workbench::new();
+    w.call("doc.create_body", json!({})).unwrap();
+    w.call("doc.create_cylinder", json!({})).unwrap();
+    let before = w.session().revision();
+    assert_eq!(
+        w.call("ui.isolate", json!({"id":"f1"})).unwrap().result["isolated"],
+        "f1"
+    );
+    assert_eq!(w.session().scene().iter().filter(|e| e.visible).count(), 1);
+    w.call("ui.unisolate", json!({})).unwrap();
+    assert_eq!(w.session().scene().iter().filter(|e| e.visible).count(), 2);
+    assert_eq!(w.session().revision(), before);
+    assert_eq!(
+        w.call("ui.tab", json!({"tab":"view"})).unwrap().result["tab"],
+        "View"
+    );
+    assert_eq!(
+        w.call("ui.right_dock_split", json!({})).unwrap().result["split"],
+        true
+    );
+    assert_eq!(
+        w.call("ui.right_dock_split", json!({})).unwrap().result["split"],
+        false
+    );
+    assert_eq!(
+        w.call("ui.provenance_toggle", json!({})).unwrap().result["collapsed"],
+        false
+    );
+    assert_eq!(
+        w.call("ui.metrics_toggle", json!({})).unwrap().result["collapsed"],
+        true
+    );
+    assert_eq!(
+        w.call("ui.tree_menu", json!({"id":"f2"})).unwrap().result["id"],
+        "f2"
+    );
+    assert!(w.call("ui.tree_menu", json!({"id":"missing"})).is_err());
+}
+
+#[test]
+fn refusal_locates_the_actual_body_and_retries_the_same_command() {
+    let mut w = Workbench::new();
+    w.call(
+        "doc.create_body",
+        json!({"id":"f1","width":20.,"height":20.,"above":5.,"below":5.}),
+    )
+    .unwrap();
+    let rev = w.session().revision();
+    w.call("doc.fillet", json!({"id":"f1","radius":12.}))
+        .unwrap_err();
+    w.call("observe.state", json!({})).ok();
+    assert_eq!(
+        w.call("ui.refusal_recover", json!({"action":"locate"}))
+            .unwrap()
+            .result["applied"],
+        true
+    );
+    assert_eq!(w.session().selected_feature_id(), Some("f1"));
+    assert_eq!(w.session().revision(), rev);
+    assert_eq!(
+        w.call("ui.refusal_recover", json!({"action":"reduce_50"}))
+            .unwrap()
+            .result["applied"],
+        true
+    );
+    assert!(w.session().revision() > rev);
+    assert_eq!(
+        w.call("ui.dismiss_refusal", json!({})).unwrap().result["dismissed"],
+        false
+    );
+}
+
+#[test]
+fn a_prefilled_task_needs_a_body_but_does_not_need_a_viewport_pick() {
+    let mut w = Workbench::new();
+    let chamfer = json!({"command":"doc.chamfer","params":{"id":"f1","edges":[0],"distance":1.}});
+    assert!(
+        w.call("ui.task", chamfer.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("add a body first")
+    );
+    w.call("doc.create_body", json!({})).unwrap();
+    w.call("select.clear", json!({})).unwrap();
+    for id in [json!(null), json!(""), json!(["f1"])] {
+        assert!(
+            w.call(
+                "ui.task",
+                json!({"command":"doc.chamfer","params":{"id":id}})
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("select one body")
+        );
+    }
+    let undo = w.session().undo_depth();
+    w.call("ui.task", chamfer).unwrap();
+    assert!(w.task_preview_scene().is_some());
+    w.call("ui.task_commit", json!({})).unwrap();
+    assert_eq!(w.session().undo_depth(), undo + 1);
+
+    w.call("select.clear", json!({})).unwrap();
+    assert!(
+        w.call(
+            "ui.task",
+            json!({"command":"doc.delete_features","params":{"ids":[]}})
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("select at least one body")
+    );
+    w.call(
+        "ui.task",
+        json!({"command":"doc.delete_features","params":{"ids":["f1"]}}),
+    )
+    .unwrap();
+    w.call("ui.task_commit", json!({})).unwrap();
+    assert!(w.session().features().is_empty());
+}
+
+#[test]
+fn a_prefilled_task_target_does_not_inherit_edges_from_another_body() {
+    use cadio_viewer::{EntityId, Pick, PickKind};
+
+    let mut w = Workbench::new();
+    w.call("doc.create_body", json!({})).unwrap();
+    w.call("doc.create_body", json!({})).unwrap();
+    let body = w.session().features()[0].body.as_ref().unwrap();
+    let vertical = cadio_kernel::fillet::vertical_edges(body)[0];
+    let index = body
+        .edges
+        .iter()
+        .position(|edge| edge.id == vertical)
+        .unwrap();
+    w.session_mut().view_mut().selection_mut().apply_box(
+        vec![Pick {
+            entity: EntityId::new("f1"),
+            kind: PickKind::Edge,
+            index,
+            depth: 0.,
+        }],
+        false,
+    );
+    assert!(w.session().selected_vertical_edges("f1").is_some());
+    w.call(
+        "ui.task",
+        json!({"command":"doc.fillet","params":{"id":"f2","radius":1.}}),
+    )
+    .unwrap();
+    w.call("ui.task_commit", json!({})).unwrap();
+    let params = &w.session().program().last().unwrap().params;
+    assert_eq!(params["id"], "f2");
+    assert!(params["edges"].is_null());
+}
+
+#[test]
+fn a_refusal_can_open_the_prefilled_task_without_selecting_the_body() {
+    use super::native_gestures::Mounted;
+
+    let mut app = Mounted::new(Workbench::new());
+    app.call("doc.create_body", json!({})).unwrap();
+    app.call("select.clear", json!({})).unwrap();
+    app.call(
+        "doc.chamfer",
+        json!({"id":"f1","edges":[0],"distance":1000.}),
+    )
+    .unwrap_err();
+
+    assert!(app.handle("outcome:refusal:open_task").enabled);
+    app.press("outcome:refusal:open_task").unwrap();
+    app.call("ui.task_param", json!({"key":"distance","value":1.}))
+        .unwrap();
+    app.press("task:commit").unwrap();
+}
+
+#[test]
+fn mounted_typed_task_inputs_show_the_current_picks_and_submit_in_place() {
+    use super::native_gestures::Mounted;
+
+    let mut app = Mounted::new(Workbench::new());
+    for width in [20., 30.] {
+        app.call("doc.create_body", json!({"width":width})).unwrap();
+    }
+    app.call("select.face", json!({"entity":"f1","index":2}))
+        .unwrap();
+    app.call("ui.begin_push_pull", json!({})).unwrap();
+    let target = "task:push_pull:id:input";
+    let faces = "task:push_pull:faces:input";
+    let distance = "task:push_pull:distance:input";
+    let target_node = app.node(target);
+    let distance_node = app.node(distance);
+    assert_eq!(app.input_value(target), "f1");
+    assert_eq!(app.input_value(faces), "[2]");
+
+    app.call("select.face", json!({"entity":"f2","index":3}))
+        .unwrap();
+    assert_eq!(app.node(target), target_node);
+    assert_eq!(app.node(distance), distance_node);
+    assert_eq!(app.input_value(target), "f2");
+    assert_eq!(app.input_value(faces), "[3]");
+    app.submit(distance, "2.5");
+    assert_eq!(app.input_value(distance), "2.5");
+
+    let result = app.press("task:push_pull:confirm").unwrap();
+    assert_eq!(result["result"]["id"], "f2");
+    assert_eq!(result["result"]["faces"], json!([3]));
+    assert_eq!(result["result"]["distance"], 2.5);
+}
+
+#[test]
+fn a_pending_body_input_shows_parameter_updates_without_remounting() {
+    use super::native_gestures::Mounted;
+
+    let mut app = Mounted::new(Workbench::new());
+    app.call("doc.begin_body", json!({})).unwrap();
+    let width = "param:width:input";
+    let node = app.node(width);
+    app.call("doc.set_pending_param", json!({"key":"width","value":27.}))
+        .unwrap();
+    assert_eq!(app.node(width), node);
+    assert_eq!(app.input_value(width), "27");
+    app.submit(width, "29");
+    assert_eq!(app.input_value(width), "29");
+    app.press("panel:commit").unwrap();
+}
+
+#[test]
+fn a_generic_task_input_tracks_gizmo_edits_and_preserves_typed_numbers() {
+    use super::native_gestures::Mounted;
+
+    let mut app = Mounted::new(Workbench::new());
+    app.call("ui.task", json!({"command":"doc.create_body"}))
+        .unwrap();
+    let above = "task:field:above";
+    let node = app.node(above);
+    app.call("ui.task_param", json!({"key":"above","value":"10."}))
+        .unwrap();
+    assert_eq!(app.input_value(above), "10.");
+    app.call("ui.gizmo_set", json!({"handle":"gizmo:above","value":12.5}))
+        .unwrap();
+    assert_eq!(app.node(above), node);
+    assert_eq!(app.input_value(above), "12.5");
+    app.press("task:commit").unwrap();
+    assert_eq!(
+        app.state
+            .borrow()
+            .session()
+            .program()
+            .last()
+            .unwrap()
+            .params["above"],
+        12.5
+    );
+}
+
+#[test]
+fn fillet_mode_controls_keep_the_latest_task_target_and_radius() {
+    use super::native_gestures::Mounted;
+
+    let mut app = Mounted::new(Workbench::new());
+    app.call("doc.create_body", json!({})).unwrap();
+    app.call("doc.create_body", json!({"width":22.})).unwrap();
+    app.call(
+        "ui.task",
+        json!({"command":"doc.fillet","params":{"id":"f1","radius":1.}}),
+    )
+    .unwrap();
+    app.call("select.entity", json!({"entity":"f2"})).unwrap();
+    app.call("ui.task_param", json!({"key":"radius","value":2.25}))
+        .unwrap();
+
+    let control = "task:fillet:mode:trim_at_keep_edge";
+    let handle = app.handle(control);
+    let params = &handle.params.unwrap()["params"];
+    assert_eq!(params["id"], "f2");
+    assert_eq!(params["radius"], 2.25);
+    app.press(control).unwrap();
+    assert_eq!(app.input_value("task:field:radius"), "2.25");
+}
+
+#[test]
+fn partition_uses_the_selected_bodies_and_exposes_the_list_for_editing() {
+    use super::native_gestures::Mounted;
+
+    let mut app = Mounted::new(Workbench::new());
+    for _ in 0..2 {
+        app.call(
+            "doc.create_body",
+            json!({"width":10.,"height":10.,"below":5.,"above":5.}),
+        )
+        .unwrap();
+    }
+    app.call("doc.place", json!({"id":"f2","x":5.,"y":0.,"z":0.}))
+        .unwrap();
+    app.call("select.entity", json!({"entity":"f1"})).unwrap();
+    app.call("select.entity", json!({"entity":"f2","additive":true}))
+        .unwrap();
+    let undo = app.state.borrow().session().undo_depth();
+    app.call("ui.task", json!({"command":"doc.partition"}))
+        .unwrap();
+    assert!(app.has("task:slot:bodies"));
+    app.press("task:commit").unwrap();
+    let state = app.state.borrow();
+    assert_eq!(state.session().undo_depth(), undo + 1);
+    assert_eq!(
+        state.session().program().last().unwrap().params["bodies"],
+        json!(["f1", "f2"])
+    );
+    drop(state);
+    app.call("doc.undo", json!({})).unwrap();
+
+    app.call(
+        "ui.task",
+        json!({"command":"doc.partition","params":{"bodies":["f2","f1"]}}),
+    )
+    .unwrap();
+    app.press("task:commit").unwrap();
+    assert_eq!(
+        app.state
+            .borrow()
+            .session()
+            .program()
+            .last()
+            .unwrap()
+            .params["bodies"],
+        json!(["f2", "f1"])
+    );
+}
+
+#[test]
+fn inspector_edits_the_feature_and_history_returns_to_its_tip() {
+    use nsh_core::prelude::*;
+    use nsh_ui_nsh::{AgentCoreHarness, AgentStep};
+    let (mut h, state) = AgentCoreHarness::mount_with(|| {
+        let mut w = Workbench::new();
+        w.call(
+            "doc.create_body",
+            json!({"width":6.0,"height":4.0,"above":1.0,"below":1.0}),
+        )
+        .unwrap();
+        w.call("select.entity", json!({"entity":"f1"})).unwrap();
+        let state = std::rc::Rc::new(std::cell::RefCell::new(w));
+        (
+            cadio_app::shell_nsh::workbench(state.clone(), signal(0), view()),
+            state,
+        )
+    });
+    let prior = state.borrow().session().revision();
+    for name in ["param:width:increase", "history:start", "history:finish"] {
+        let r = h.act(&[AgentStep::new(format!("cadio.{name}"), "press")]);
+        assert!(r[0].ok, "{name}: {r:?}");
+        if name == "history:start" {
+            assert_eq!(state.borrow().session().rollback(), 0);
+        }
+    }
+    assert!(state.borrow().session().revision() > prior);
+    let w = state.borrow();
+    let f = w.session().document_feature("f1").unwrap();
+    assert!(f.recipe.as_ref().unwrap().params["width"].as_f64().unwrap() > 6.0);
+    assert_eq!(w.session().rollback(), 1);
+}
+
+#[test]
+fn native_feature_double_click_restores_the_timeline_and_focuses_the_real_edit_control() {
+    use crate::native_gestures::Mounted;
+    use nsh_core::{EventKind, EventPayload, PressEvent};
+    let mut ui = Mounted::new(Workbench::new());
+    ui.call(
+        "doc.create_profile",
+        json!({"points":[[0,0],[10,0],[10,6],[0,6]],"above":4.}),
+    )
+    .unwrap();
+    ui.call("doc.create_body", json!({"width":12.})).unwrap();
+    let (revision, undo) = {
+        let w = ui.state.borrow();
+        (w.session().revision(), w.session().undo_depth())
+    };
+    let press = |ui: &mut Mounted, name: &str, clicks| {
+        let node = ui.node(name);
+        ui.core_mut().component_event(
+            node,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent {
+                clicks,
+                ..Default::default()
+            }),
+        );
+        ui.commit();
+    };
+    press(&mut ui, "history:f1", 1);
+    assert_eq!(ui.state.borrow().session().rollback(), 1);
+    press(&mut ui, "history:f1", 2);
+    assert_eq!(ui.state.borrow().session().rollback(), 2);
+    assert_eq!(
+        ui.call("observe.sketch", json!({})).unwrap()["edit_target"],
+        "f1"
+    );
+    ui.call("sketch.cancel", json!({})).unwrap();
+    assert_eq!(ui.state.borrow().session().revision(), revision, "ui.call");
+    ui.call("ui.source_mode", json!({"mode":"rust"})).unwrap();
+    assert_eq!(ui.state.borrow().session().revision(), revision, "ui.call");
+    press(&mut ui, "history:f2", 1);
+    press(&mut ui, "history:f2", 2);
+    assert_eq!(ui.state.borrow().session().revision(), revision, "press");
+    assert_eq!(
+        ui.state.borrow().session().selected_feature_id(),
+        Some("f2")
+    );
+    assert_eq!(ui.last_focus, Some(ui.node("param:width:input")));
+    ui.last_focus = None;
+    press(&mut ui, "tree:feature:f2", 2);
+    assert_eq!(ui.state.borrow().session().revision(), revision, "press");
+    assert_eq!(ui.last_focus, Some(ui.node("param:width:input")));
+    ui.submit("param:width:input", "16");
+    let width = |ui: &Mounted| {
+        ui.state
+            .borrow()
+            .session()
+            .document_feature("f2")
+            .unwrap()
+            .recipe
+            .as_ref()
+            .unwrap()
+            .params["width"]
+            .as_f64()
+            .unwrap()
+    };
+    assert_eq!(width(&ui), 16.);
+    assert_eq!(ui.state.borrow().session().undo_depth(), undo + 1);
+    ui.call("doc.undo", json!({})).unwrap();
+    assert_eq!(width(&ui), 12.);
+}

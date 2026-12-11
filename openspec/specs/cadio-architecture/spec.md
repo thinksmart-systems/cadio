@@ -730,3 +730,12 @@ geometry, a bill of materials, or a written file rather than on a response shape
   reloads after its file changes, a production sheet resolves to DXF, SVG and vector PDF with every
   view and an associative dimension, and a closed sketched loop extrudes into a solid whose volume
   matches the loop's own polygon area less its bevel
+
+### Requirement: Native presentation ownership
+
+The cadio-app host SHALL own the window toolkit, GPU integration and installed application resources. Model, kernel, viewer, design, exchange and document session logic SHALL remain independent of native host types.
+
+#### Scenario: A session runs without a window
+
+- **WHEN** an agent opens a document or runs a plan headlessly
+- **THEN** the existing program, registry and output contracts remain available without initializing a desktop runtime

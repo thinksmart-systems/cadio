@@ -1,0 +1,56 @@
+# cadio-document 2
+! id document
+! name Assembly50
+! units mm
++ h1 doc.create_body {"width":8,"height":6,"above":2,"below":1} -> {"target":["f1"],"created":["f1"]}
++ h2 doc.set_hidden {"id":"f1","hidden":true} -> {"target":["f1"]}
++ h3 doc.occurrence {"definition":"f1","quantity":1,"x":0,"y":0,"z":0} -> {"target":["f2"],"created":["f2"]}
++ h4 doc.occurrence {"definition":"f1","quantity":1,"x":12,"y":0,"z":2} -> {"target":["f3"],"created":["f3"]}
++ h5 doc.occurrence {"definition":"f1","quantity":1,"x":24,"y":0,"z":4} -> {"target":["f4"],"created":["f4"]}
++ h6 doc.occurrence {"definition":"f1","quantity":1,"x":36,"y":0,"z":0} -> {"target":["f5"],"created":["f5"]}
++ h7 doc.occurrence {"definition":"f1","quantity":1,"x":48,"y":0,"z":2} -> {"target":["f6"],"created":["f6"]}
++ h8 doc.occurrence {"definition":"f1","quantity":1,"x":60,"y":0,"z":4} -> {"target":["f7"],"created":["f7"]}
++ h9 doc.occurrence {"definition":"f1","quantity":1,"x":72,"y":0,"z":0} -> {"target":["f8"],"created":["f8"]}
++ h10 doc.occurrence {"definition":"f1","quantity":1,"x":84,"y":0,"z":2} -> {"target":["f9"],"created":["f9"]}
++ h11 doc.occurrence {"definition":"f1","quantity":1,"x":96,"y":0,"z":4} -> {"target":["f10"],"created":["f10"]}
++ h12 doc.occurrence {"definition":"f1","quantity":1,"x":108,"y":0,"z":0} -> {"target":["f11"],"created":["f11"]}
++ h13 doc.occurrence {"definition":"f1","quantity":1,"x":0,"y":10,"z":2} -> {"target":["f12"],"created":["f12"]}
++ h14 doc.occurrence {"definition":"f1","quantity":1,"x":12,"y":10,"z":4} -> {"target":["f13"],"created":["f13"]}
++ h15 doc.occurrence {"definition":"f1","quantity":1,"x":24,"y":10,"z":0} -> {"target":["f14"],"created":["f14"]}
++ h16 doc.occurrence {"definition":"f1","quantity":1,"x":36,"y":10,"z":2} -> {"target":["f15"],"created":["f15"]}
++ h17 doc.occurrence {"definition":"f1","quantity":1,"x":48,"y":10,"z":4} -> {"target":["f16"],"created":["f16"]}
++ h18 doc.occurrence {"definition":"f1","quantity":1,"x":60,"y":10,"z":0} -> {"target":["f17"],"created":["f17"]}
++ h19 doc.occurrence {"definition":"f1","quantity":1,"x":72,"y":10,"z":2} -> {"target":["f18"],"created":["f18"]}
++ h20 doc.occurrence {"definition":"f1","quantity":1,"x":84,"y":10,"z":4} -> {"target":["f19"],"created":["f19"]}
++ h21 doc.occurrence {"definition":"f1","quantity":1,"x":96,"y":10,"z":0} -> {"target":["f20"],"created":["f20"]}
++ h22 doc.occurrence {"definition":"f1","quantity":1,"x":108,"y":10,"z":2} -> {"target":["f21"],"created":["f21"]}
++ h23 doc.occurrence {"definition":"f1","quantity":1,"x":0,"y":20,"z":4} -> {"target":["f22"],"created":["f22"]}
++ h24 doc.occurrence {"definition":"f1","quantity":1,"x":12,"y":20,"z":0} -> {"target":["f23"],"created":["f23"]}
++ h25 doc.occurrence {"definition":"f1","quantity":1,"x":24,"y":20,"z":2} -> {"target":["f24"],"created":["f24"]}
++ h26 doc.occurrence {"definition":"f1","quantity":1,"x":36,"y":20,"z":4} -> {"target":["f25"],"created":["f25"]}
++ h27 doc.occurrence {"definition":"f1","quantity":1,"x":48,"y":20,"z":0} -> {"target":["f26"],"created":["f26"]}
++ h28 doc.occurrence {"definition":"f1","quantity":1,"x":60,"y":20,"z":2} -> {"target":["f27"],"created":["f27"]}
++ h29 doc.occurrence {"definition":"f1","quantity":1,"x":72,"y":20,"z":4} -> {"target":["f28"],"created":["f28"]}
++ h30 doc.occurrence {"definition":"f1","quantity":1,"x":84,"y":20,"z":0} -> {"target":["f29"],"created":["f29"]}
++ h31 doc.occurrence {"definition":"f1","quantity":1,"x":96,"y":20,"z":2} -> {"target":["f30"],"created":["f30"]}
++ h32 doc.occurrence {"definition":"f1","quantity":1,"x":108,"y":20,"z":4} -> {"target":["f31"],"created":["f31"]}
++ h33 doc.occurrence {"definition":"f1","quantity":1,"x":0,"y":30,"z":0} -> {"target":["f32"],"created":["f32"]}
++ h34 doc.occurrence {"definition":"f1","quantity":1,"x":12,"y":30,"z":2} -> {"target":["f33"],"created":["f33"]}
++ h35 doc.occurrence {"definition":"f1","quantity":1,"x":24,"y":30,"z":4} -> {"target":["f34"],"created":["f34"]}
++ h36 doc.occurrence {"definition":"f1","quantity":1,"x":36,"y":30,"z":0} -> {"target":["f35"],"created":["f35"]}
++ h37 doc.occurrence {"definition":"f1","quantity":1,"x":48,"y":30,"z":2} -> {"target":["f36"],"created":["f36"]}
++ h38 doc.occurrence {"definition":"f1","quantity":1,"x":60,"y":30,"z":4} -> {"target":["f37"],"created":["f37"]}
++ h39 doc.occurrence {"definition":"f1","quantity":1,"x":72,"y":30,"z":0} -> {"target":["f38"],"created":["f38"]}
++ h40 doc.occurrence {"definition":"f1","quantity":1,"x":84,"y":30,"z":2} -> {"target":["f39"],"created":["f39"]}
++ h41 doc.occurrence {"definition":"f1","quantity":1,"x":96,"y":30,"z":4} -> {"target":["f40"],"created":["f40"]}
++ h42 doc.occurrence {"definition":"f1","quantity":1,"x":108,"y":30,"z":0} -> {"target":["f41"],"created":["f41"]}
++ h43 doc.occurrence {"definition":"f1","quantity":1,"x":0,"y":40,"z":2} -> {"target":["f42"],"created":["f42"]}
++ h44 doc.occurrence {"definition":"f1","quantity":1,"x":12,"y":40,"z":4} -> {"target":["f43"],"created":["f43"]}
++ h45 doc.occurrence {"definition":"f1","quantity":1,"x":24,"y":40,"z":0} -> {"target":["f44"],"created":["f44"]}
++ h46 doc.occurrence {"definition":"f1","quantity":1,"x":36,"y":40,"z":2} -> {"target":["f45"],"created":["f45"]}
++ h47 doc.occurrence {"definition":"f1","quantity":1,"x":48,"y":40,"z":4} -> {"target":["f46"],"created":["f46"]}
++ h48 doc.occurrence {"definition":"f1","quantity":1,"x":60,"y":40,"z":0} -> {"target":["f47"],"created":["f47"]}
++ h49 doc.occurrence {"definition":"f1","quantity":1,"x":72,"y":40,"z":2} -> {"target":["f48"],"created":["f48"]}
++ h50 doc.occurrence {"definition":"f1","quantity":1,"x":84,"y":40,"z":4} -> {"target":["f49"],"created":["f49"]}
++ h51 doc.occurrence {"definition":"f1","quantity":1,"x":96,"y":40,"z":0} -> {"target":["f50"],"created":["f50"]}
++ h52 doc.occurrence {"definition":"f1","quantity":1,"x":108,"y":40,"z":2} -> {"target":["f51"],"created":["f51"]}

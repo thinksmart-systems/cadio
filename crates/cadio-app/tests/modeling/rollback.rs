@@ -1,10 +1,9 @@
 //! The rollback bar changes what the model is built from, not the document:
 //! the rolled-back features stay, stay undoable, and reappear at no cost.
 
-use gpui_kit::TestAppContext;
+use crate::workbench::*;
 use serde_json::json;
 
-use cadio_app::Shell;
 use cadio_viewer::Viewport;
 
 fn viewport() -> Viewport {
@@ -12,68 +11,60 @@ fn viewport() -> Viewport {
 }
 
 /// A shell holding `bodies` bodies, in a window that has measured a viewport.
-macro_rules! shell_with {
-    ($context:expr, $bodies:expr) => {{
-        let (view, cx) = $context.add_window_view(|window, cx| {
-            gpui_kit::init(cx);
-            cadio_app::init(cx);
-            Shell::new(window, cx)
-        });
-        cx.update(|_, cx| {
-            view.update(cx, |shell, cx| {
-                shell.report_viewport(viewport());
-                for _ in 0..$bodies {
-                    shell
-                        .call("doc.fixture_add_body", json!({}), cx)
-                        .expect("a body exists");
-                }
-            })
-        });
-        (view, cx)
-    }};
+fn bodies(count: usize) -> Mounted {
+    let mut ui = Mounted::new(Workbench::new());
+    for _ in 0..count {
+        ui.call("doc.fixture_add_body", json!({})).unwrap();
+    }
+    ui.state
+        .borrow_mut()
+        .session_mut()
+        .view_mut()
+        .set_viewport(1000., 700.);
+    ui
 }
-
-fn document(
-    cx: &mut gpui_kit::VisualTestContext,
-    view: &gpui_kit::Entity<Shell>,
-) -> serde_json::Value {
-    cx.update(|_, cx| {
-        view.update(cx, |shell, cx| {
+fn document(_cx: &mut Mounted, view: &State) -> serde_json::Value {
+    {
+        {
+            let shell = &mut *view.borrow_mut();
             shell
-                .call("observe.document", json!({}), cx)
+                .call("observe.document", json!({}))
                 .expect("observation succeeds")
                 .result
-        })
-    })
+        }
+    }
 }
 
-fn painted(cx: &mut gpui_kit::VisualTestContext, view: &gpui_kit::Entity<Shell>) -> usize {
-    cx.update(|_, cx| {
-        view.update(cx, |shell, _| {
+fn painted(_cx: &mut Mounted, view: &State) -> usize {
+    {
+        {
+            let shell = &mut *view.borrow_mut();
             shell
                 .frame(viewport())
                 .expect("a viewport holding bodies is paintable")
                 .items
                 .len()
-        })
-    })
+        }
+    }
 }
 
-#[gpui_kit::test]
-fn rolling_back_leaves_the_document_alone(cx: &mut TestAppContext) {
-    let (view, cx) = shell_with!(cx, 3);
+#[test]
+fn rolling_back_leaves_the_document_alone() {
+    let cx = &mut bodies(3);
+    let view = cx.state.clone();
     let before = document(cx, &view);
     let items = painted(cx, &view);
     assert_eq!(items, 3);
 
-    let rolled = cx.update(|_, cx| {
-        view.update(cx, |shell, cx| {
+    let rolled = {
+        {
+            let shell = &mut *view.borrow_mut();
             shell
-                .call("doc.rollback", json!({ "index": 1 }), cx)
+                .call("doc.rollback", json!({ "index": 1 }))
                 .expect("the bar moves")
                 .result
-        })
-    });
+        }
+    };
     assert_eq!(rolled["changed"], json!(true));
     assert_eq!(rolled["rollback"], json!(1));
     assert_eq!(rolled["features"], json!(3));
@@ -90,43 +81,43 @@ fn rolling_back_leaves_the_document_alone(cx: &mut TestAppContext) {
     assert_eq!(after["rollback"], json!(1));
 
     // Undo steps still walk the whole document, bar or no bar.
-    cx.update(|_, cx| {
-        view.update(cx, |shell, cx| {
-            shell.call("doc.undo", json!({}), cx).expect("undo runs");
-            shell.call("doc.redo", json!({}), cx).expect("redo runs");
-        })
-    });
+    {
+        let shell = &mut *view.borrow_mut();
+        shell.call("doc.undo", json!({})).expect("undo runs");
+        shell.call("doc.redo", json!({})).expect("redo runs");
+    };
     assert_eq!(document(cx, &view)["rollback"], json!(1));
     assert_eq!(painted(cx, &view), 1);
 }
 
-#[gpui_kit::test]
-fn the_bar_cannot_go_past_the_end_or_nowhere(cx: &mut TestAppContext) {
-    let (view, cx) = shell_with!(cx, 2);
-    cx.update(|_, cx| {
-        view.update(cx, |shell, cx| {
-            let past = shell.call("doc.rollback", json!({ "index": 3 }), cx);
-            let error = past.expect_err("three is past two");
-            assert_eq!(error.to_json()["kind"], json!("invalid_params"));
+#[test]
+fn the_bar_cannot_go_past_the_end_or_nowhere() {
+    let cx = &mut bodies(2);
+    let view = cx.state.clone();
+    {
+        let shell = &mut *view.borrow_mut();
+        let past = shell.call("doc.rollback", json!({ "index": 3 }));
+        let error = past.expect_err("three is past two");
+        assert_eq!(error.to_json()["kind"], json!("invalid_params"));
 
-            let same = shell
-                .call("doc.rollback", json!({ "index": 2 }), cx)
-                .expect("the whole model is a legal position")
-                .result;
-            assert_eq!(same["changed"], json!(false), "already there");
+        let same = shell
+            .call("doc.rollback", json!({ "index": 2 }))
+            .expect("the whole model is a legal position")
+            .result;
+        assert_eq!(same["changed"], json!(false), "already there");
 
-            let empty = shell
-                .call("doc.rollback", json!({ "index": 0 }), cx)
-                .expect("an empty model is a legal position")
-                .result;
-            assert_eq!(empty["rollback"], json!(0));
-        })
-    });
-    let items = cx.update(|_, cx| {
-        view.update(cx, |shell, _| {
+        let empty = shell
+            .call("doc.rollback", json!({ "index": 0 }))
+            .expect("an empty model is a legal position")
+            .result;
+        assert_eq!(empty["rollback"], json!(0));
+    };
+    let items = {
+        {
+            let shell = &mut *view.borrow_mut();
             shell.frame(viewport()).map(|frame| frame.items.len())
-        })
-    });
+        }
+    };
     assert_eq!(
         items,
         Some(0),
@@ -134,31 +125,33 @@ fn the_bar_cannot_go_past_the_end_or_nowhere(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui_kit::test]
-fn a_new_body_lands_past_the_bar(cx: &mut TestAppContext) {
-    let (view, cx) = shell_with!(cx, 1);
-    cx.update(|_, cx| {
-        view.update(cx, |shell, cx| {
-            shell
-                .call("doc.rollback", json!({ "index": 0 }), cx)
-                .expect("roll all the way back");
-            shell
-                .call("doc.fixture_add_body", json!({}), cx)
-                .expect("a body still appends");
-        })
-    });
+#[test]
+fn a_new_body_lands_past_the_bar() {
+    let cx = &mut bodies(1);
+    let view = cx.state.clone();
+    {
+        let shell = &mut *view.borrow_mut();
+        shell
+            .call("doc.rollback", json!({ "index": 0 }))
+            .expect("roll all the way back");
+        shell
+            .call("doc.fixture_add_body", json!({}))
+            .expect("a body still appends");
+    };
     let state = document(cx, &view);
     assert_eq!(state["features"].as_array().map(Vec::len), Some(2));
     assert_eq!(state["rollback"], json!(2), "the new feature is visible");
     assert_eq!(painted(cx, &view), 2);
 }
 
-#[gpui_kit::test]
-fn a_rolled_back_body_cannot_stay_selected(cx: &mut TestAppContext) {
-    let (view, cx) = shell_with!(cx, 2);
+#[test]
+fn a_rolled_back_body_cannot_stay_selected() {
+    let cx = &mut bodies(2);
+    let view = cx.state.clone();
     // Pick a face of the second body, using the geometry the viewport painted.
-    let target = cx.update(|_, cx| {
-        view.update(cx, |shell, cx| {
+    let target = {
+        {
+            let shell = &mut *view.borrow_mut();
             let frame = shell.frame(viewport()).expect("paintable");
             let item = frame
                 .items
@@ -173,34 +166,30 @@ fn a_rolled_back_body_cannot_stay_selected(cx: &mut TestAppContext) {
             let x = points.iter().map(|point| point.x).sum::<f32>() / points.len() as f32;
             let y = points.iter().map(|point| point.y).sum::<f32>() / points.len() as f32;
             let picked = shell
-                .call(
-                    "select.at",
-                    json!({ "x": x, "y": y, "additive": false }),
-                    cx,
-                )
+                .call("select.at", json!({ "x": x, "y": y, "additive": false }))
                 .expect("a click lands on the body")
                 .result;
             assert_eq!(picked["picks"][0]["entity"], json!("f2"));
             (x, y)
-        })
-    });
+        }
+    };
     let _ = target;
 
-    cx.update(|_, cx| {
-        view.update(cx, |shell, cx| {
+    {
+        let shell = &mut *view.borrow_mut();
+        shell
+            .call("doc.rollback", json!({ "index": 1 }))
+            .expect("the bar moves");
+    };
+    let selection = {
+        {
+            let shell = &mut *view.borrow_mut();
             shell
-                .call("doc.rollback", json!({ "index": 1 }), cx)
-                .expect("the bar moves");
-        })
-    });
-    let selection = cx.update(|_, cx| {
-        view.update(cx, |shell, cx| {
-            shell
-                .call("observe.ui", json!({}), cx)
+                .call("observe.ui", json!({}))
                 .expect("observation succeeds")
                 .result
-        })
-    });
+        }
+    };
     assert_eq!(
         selection["selection"],
         json!([]),
@@ -209,28 +198,17 @@ fn a_rolled_back_body_cannot_stay_selected(cx: &mut TestAppContext) {
     assert!(selection["preselect"].is_null());
 }
 
-#[gpui_kit::test]
-fn clicking_a_feature_in_the_timeline_moves_the_bar(cx: &mut TestAppContext) {
-    use gpui_kit::test::TestWindowExt as _;
-
-    let (view, cx) = shell_with!(cx, 3);
-    cx.update(|window, cx| window.render_frame(cx));
+#[test]
+fn clicking_a_feature_in_the_timeline_moves_the_bar() {
+    let cx = &mut bodies(3);
+    let view = cx.state.clone();
+    cx.frame();
     assert_eq!(painted(cx, &view), 3);
 
     // A person clicks the chip where it was painted; the handle is the same
     // name an agent would use.
-    let chip = cx.update(|_, cx| {
-        cadio_app::handles::snapshot(cx)
-            .into_iter()
-            .find(|handle| handle.name == "history:f2")
-            .expect("the second feature is on the timeline")
-    });
-    let centre = gpui_kit::point(
-        gpui_kit::px(chip.x + chip.width / 2.0),
-        gpui_kit::px(chip.y + chip.height / 2.0),
-    );
-    cx.simulate_click(centre, gpui_kit::Modifiers::default());
-    cx.update(|window, cx| window.render_frame(cx));
+    cx.click("history:f2");
+    cx.frame();
 
     let state = document(cx, &view);
     assert_eq!(

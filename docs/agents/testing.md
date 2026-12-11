@@ -6,7 +6,7 @@ Cadio relies on layered automated verification anchored in the typed `Session` /
 
 All `crates/cadio-app/tests/` integration tests live in **6 domain suites** (each with `main.rs` + domain submodules):
 
-- `crates/cadio-app/tests/ui_ux/` — GPUI shell layout invariants, real-click parity (`click_parity.rs`), E2E user journeys (`user_journeys.rs`), and interaction waves.
+- `crates/cadio-app/tests/ui_ux/` — native workbench, real mounted nsh controls and pointer gestures, layout invariants, real-click parity and end-to-end user journeys.
 - `crates/cadio-app/tests/gpu_display/` — Tessellation display fidelity, all `SurfaceDef` variants (`surface_display_matrix.rs`), culling, shading, and headless `view.capture`.
 - `crates/cadio-app/tests/agent/` — Full registry command contract matrix (`command_contract_matrix.rs`), 4-channel equivalence (`channel_equivalence.rs`), desktop co-edit safety (`agent_window_coedit.rs`), MCP, driver, and doc citations.
 - `crates/cadio-app/tests/dsl/` — Live Rust DSL evaluation, bidirectional UI <-> DSL round-trip & diagnostics (`dsl_roundtrip_and_diagnostics.rs`), and end-to-end engineering golden parts (`dsl_golden_corpus.rs`).
@@ -19,7 +19,7 @@ Do **not** create loose top-level `crates/cadio-app/tests/*.rs` binaries; add mo
 
 | What you changed | Required tests to add / update | Required `just` / verification commands |
 | --- | --- | --- |
-| UI chrome, controls, overlays, hit-testing, or layout (`crates/cadio-app/src/shell/**`) | Add/update real mouse click checks (`click_parity.rs`) alongside `system.press`, plus E2E journeys and `1280x720` / `2560x1440` Dark/Light invariants (`user_journeys.rs`). Ensure `.on_click` + propagation guards prevent overlay bleed-through. | `just ui-tokens && just ui-type && just ui-layering && just test-ui` |
+| UI chrome, controls, overlays, hit-testing, or layout (`crates/cadio-app/src/shell_nsh/**`) | Exercise mounted NSH press and responder events alongside `system.press` in the `ui_ux` suite. Use `native_chrome.rs` for layouts and the shipped-window probes under `scripts/tests/` for OS input and compositor pixels. Check that overlays consume pointer input. | `just ui-tokens && just ui-type && just ui-layering && just test-ui` |
 | Surface display, edge sampling, viewport, or display tessellation (`session/display.rs`, `cadio-viewer`, `cadio-kernel/src/tessellate.rs`) | Add coverage to `tests/gpu_display/surface_display_matrix.rs` verifying mesh closure/orientation, curved edge sampling, and headless `view.capture` output. | `just test-ui` |
 | Session commands, schemas, undo, or Agent/MCP/window channels | Add explicit entries to `tests/agent/command_contract_matrix.rs` (schema, valid call, undo/N-A class, invalid/refusal zero-partial-mutation); update `channel_equivalence.rs` / `agent_window_coedit.rs` if channel semantics changed; sync tool counts in `docs/agent-workflow.md`, `docs/roadmap.md`, and `skills/cadio/SKILL.md`. | `just test-agent && just agent-demo` and `CADIO_BIN="$CARGO_TARGET_DIR/debug/cadio" python3 scripts/agent-e2e-audit.py` |
 | Rust DSL builders, units/intervals, compile-time guards, or UI <-> DSL editing (`cadio-design`, `cadio-app` DSL) | Cover new primitives/ops in `crates/cadio-design/tests/dsl_feature_matrix.rs` (analytical mass/bounds + closure + pcurves), negative type rules in `crates/cadio-design/tests/compile_fail.rs` + `tests/ui/`, round-trip/diagnostics in `dsl_roundtrip_and_diagnostics.rs`, and major workflows in `dsl_golden_corpus.rs`. | `just test-dsl` |

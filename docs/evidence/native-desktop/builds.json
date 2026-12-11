@@ -1,0 +1,7 @@
+{
+  "desktop_baseline": "ec7b1be6acc4ef533c7f7209ff4cf40b7c407e9e",
+  "branch_base": "6ca5b73eafa3866f0a8e46e84c0cf706bf162bd9",
+  "source_inputs_sha256": "5c6ced4973b44d1794c1cbb44fcd62ff5126eb04b5e2426e347fe0cae555b927",
+  "macos_archive_sha256": "79cbf0de1d01d3ca5d8669b110f5d8d0bfeb621ac293261ee521d67cc59374d8",
+  "linux_archive_sha256": "12de0a04b3f663d80127e1e33fb77836f78303a26467192bf4a146d66e510935"
+}

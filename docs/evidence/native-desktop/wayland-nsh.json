@@ -1,0 +1,107 @@
+{
+  "api": "agent to compositor pixel change",
+  "requested_period_ms": 1500,
+  "renderer": "nsh",
+  "fixture": "24x24x6 radius-5 through hole",
+  "hole_cap_outside": [
+    [
+      20,
+      22,
+      26
+    ],
+    [
+      185,
+      186,
+      189
+    ],
+    [
+      20,
+      22,
+      26
+    ]
+  ],
+  "viewport": [
+    900,
+    600
+  ],
+  "orbit_ms": [
+    67.6,
+    79.4,
+    84.0,
+    109.7,
+    70.9,
+    79.4,
+    105.5,
+    58.3,
+    110.3,
+    97.5,
+    145.3,
+    96.9,
+    59.3,
+    86.0,
+    98.8,
+    87.5,
+    77.9,
+    76.8,
+    62.5,
+    83.9,
+    90.7,
+    66.2,
+    68.2,
+    136.0
+  ],
+  "orbit_median_ms": 83.95,
+  "orbit_p95_ms": 136.0,
+  "orbit_interval_median_ms": 1502.9,
+  "resize_interval_median_ms": 1503.1,
+  "capture_only_median_ms": 18.35,
+  "native_encoding_median_ms": 0.17,
+  "native_encoded_frames_during_orbit": 71,
+  "resize_ms": [
+    82.0,
+    62.5,
+    71.7,
+    74.2,
+    79.5,
+    69.1,
+    58.8,
+    61.7,
+    77.2,
+    61.5,
+    74.4,
+    62.0,
+    85.3,
+    64.3,
+    66.7,
+    64.1,
+    56.7,
+    67.1,
+    60.4,
+    138.0
+  ],
+  "resize_median_ms": 66.9,
+  "resize_p95_ms": 85.3,
+  "inspector_only_gpu_frames": 0,
+  "idle_five_second_windows": [
+    {
+      "s": 5.02,
+      "app_cpu_percent": 0.0,
+      "compositor_cpu_percent": 0.0,
+      "viewport_frame_gaps": 0
+    },
+    {
+      "s": 5.01,
+      "app_cpu_percent": 0.0,
+      "compositor_cpu_percent": 0.0,
+      "viewport_frame_gaps": 0
+    },
+    {
+      "s": 5.01,
+      "app_cpu_percent": 0.0,
+      "compositor_cpu_percent": 0.0,
+      "viewport_frame_gaps": 0
+    }
+  ],
+  "app_idle_cpu_ms_by_thread_name": {},
+  "host": "Wayland"
+}

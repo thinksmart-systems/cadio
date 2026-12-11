@@ -8,24 +8,26 @@
 //!    mutation of `Session`.
 //! 3. Ribbon `File` group `3MF`, `DXF`, `SVG` controls (`toolbar:doc.export_3mf`,
 //!    `toolbar:doc.export_dxf`, `toolbar:doc.export_svg`) rendered cleanly across `1280×720`,
-//!    `1440×900`, and `3840×2160` without overlapping or exceeding `112 px` top / `66 px` bottom
+//!    `1440×900`, and `3840×2160` without overlapping or exceeding `136 px` top / `66 px` bottom
 //!    chrome or using `IconName`.
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use crate::workbench::*;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use cadio_app::Shell;
 use cadio_app::agent::policy::{path_properties, scoped_commands};
 use cadio_app::agent::{self, Channel, Host, Request, Response};
-use cadio_app::handles;
-use cadio_app::session::{HandleInfo, ParamCheck, Registry, Session, UiSnapshot, builtin};
+
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+use cadio_app::session::HandleInfo;
+use cadio_app::session::{ParamCheck, Registry, Session, UiSnapshot, builtin};
 use cadio_exchange::{
     DxfEntity, LAYER_HIDDEN, LAYER_SILHOUETTE, LAYER_VISIBLE, ThreeMfUnit, read_3mf, read_dxf,
 };
 use cadio_kernel::{is_closed, mesh_volume};
 use cadio_model::Unit;
-use gpui_kit::TestAppContext;
-use gpui_kit::test::TestWindowExt as _;
+
 use serde_json::{Value, json};
 
 struct TempDirGuard {
@@ -38,10 +40,10 @@ impl TempDirGuard {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir =
-            std::env::temp_dir().join(format!("cadio-wave18-{tag}-{}-{nanos}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
+        // A macOS TMPDIR can exceed sockaddr_un::sun_path before the channel name is appended.
+        // Keep the private socket owner short, and only remove a directory we created.
+        let dir = Path::new("/tmp").join(format!("cw18-{tag}-{}-{nanos:x}", std::process::id()));
+        std::fs::create_dir(&dir).expect("create isolated temp dir");
         Self { dir }
     }
 
@@ -112,57 +114,16 @@ fn call_chan(
     )
 }
 
-fn open_shell_window(
-    cx: &mut TestAppContext,
-    width: f32,
-    height: f32,
-    scale: f32,
-    dark: bool,
-) -> (gpui_kit::WindowHandle<Shell>, gpui_kit::VisualTestContext) {
-    let handle = cx.open_window(
-        gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
-        |window, cx| {
-            gpui_kit::init(cx);
-            cadio_app::init(cx);
-            let mut shell = Shell::with_dark(dark, window, cx);
-            shell.set_frame_pump(false);
-            shell.report_scale(scale);
-            shell
-        },
-    );
-    let mut visual = gpui_kit::VisualTestContext::from_window(handle.into(), cx);
-    let focus = handle
-        .update(&mut visual, |shell, _, _| shell.focus_handle())
-        .expect("shell focus");
-    visual.update(|window, cx| {
-        window.focus(&focus, cx);
-        window.render_frame(cx);
-    });
-    (handle, visual)
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+fn open_shell_window(width: f32, height: f32, scale: f32, dark: bool) -> (State, Mounted) {
+    let mut ui = Mounted::scaled(Workbench::new(), width, height, scale);
+    if !dark {
+        ui.call("ui.toggle_theme", serde_json::json!({})).unwrap();
+    }
+    (ui.state.clone(), ui)
 }
 
-fn call_win(
-    visual: &mut gpui_kit::VisualTestContext,
-    handle: &gpui_kit::WindowHandle<Shell>,
-    id: &str,
-    params: Value,
-) -> Result<Value, Value> {
-    let out = handle
-        .update(visual, |shell, _, cx| {
-            shell
-                .call(id, params, cx)
-                .map(|outcome| outcome.result)
-                .map_err(|error| error.to_json())
-        })
-        .expect("shell update");
-    visual.update(|window, cx| window.render_frame(cx));
-    out
-}
-
-fn snapshot(visual: &mut gpui_kit::VisualTestContext) -> Vec<HandleInfo> {
-    visual.update(|_, cx| handles::snapshot(cx))
-}
-
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn find_handle(handles: &[HandleInfo], name: &str) -> HandleInfo {
     handles
         .iter()
@@ -171,6 +132,7 @@ fn find_handle(handles: &[HandleInfo], name: &str) -> HandleInfo {
         .unwrap_or_else(|| panic!("missing handle `{name}`"))
 }
 
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 fn boxes_overlap(a: &HandleInfo, b: &HandleInfo) -> bool {
     const EPS: f32 = 0.5;
     let a_right = a.x + a.width;
@@ -763,10 +725,9 @@ fn wave18_refusals_and_agent_channel_path_policy_have_no_side_effects() {
     assert!(res["segment_count"].as_u64().unwrap() > 0);
 }
 
-#[gpui_kit::test]
-fn wave18_ribbon_file_export_controls_and_chrome_geometry_across_resolutions(
-    cx: &mut TestAppContext,
-) {
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn wave18_ribbon_file_export_controls_and_chrome_geometry_across_resolutions() {
     let tmp = TempDirGuard::new("ribbon");
     let cases = [
         (1280.0_f32, 720.0_f32, 1.0_f32, "1280x720-1x"),
@@ -775,13 +736,13 @@ fn wave18_ribbon_file_export_controls_and_chrome_geometry_across_resolutions(
     ];
 
     for (width, height, scale, label) in cases {
-        let (handle, mut visual) = open_shell_window(cx, width, height, scale, true);
-        let all = snapshot(&mut visual);
+        let (_handle, mut visual) = open_shell_window(width, height, scale, true);
+        let all = visual.handles();
 
         let viewport = find_handle(&all, "viewport");
         assert!(
             (viewport.y - 136.0).abs() <= 0.5,
-            "[{label}] top chrome 126 px -> viewport.y == 136.0, got {}",
+            "[{label}] top chrome 136 px -> viewport.y == 136.0, got {}",
             viewport.y
         );
         let history = find_handle(&all, "history");
@@ -807,14 +768,10 @@ fn wave18_ribbon_file_export_controls_and_chrome_geometry_across_resolutions(
             }
         }
 
-        call_win(
-            &mut visual,
-            &handle,
-            "system.press",
-            json!({ "name": "appbar:export" }),
-        )
-        .expect("open Export popover");
-        let export_all = snapshot(&mut visual);
+        visual
+            .call("system.press", json!({ "name": "appbar:export" }))
+            .expect("open Export popover");
+        let export_all = visual.handles();
         let export_menu = find_handle(&export_all, "ribbon:menu:export");
         let export_handles = [
             find_handle(&export_all, "toolbar:doc.export_3mf"),
@@ -840,39 +797,36 @@ fn wave18_ribbon_file_export_controls_and_chrome_geometry_across_resolutions(
                 h.name
             );
         }
-        call_win(&mut visual, &handle, "ui.escape", json!({})).expect("close Export popover");
+        visual
+            .call("ui.escape", json!({}))
+            .expect("close Export popover");
 
         // Pressing each Export popover button on a saved document produces the respective file.
         if label == "1280x720-1x" {
-            call_win(
-                &mut visual,
-                &handle,
-                "doc.create_body",
-                json!({ "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }),
-            )
-            .expect("create body");
+            visual
+                .call(
+                    "doc.create_body",
+                    json!({ "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }),
+                )
+                .expect("create body");
             let doc_path = tmp.path("ribbon_model.cadio");
-            call_win(
-                &mut visual,
-                &handle,
-                "doc.save",
-                json!({ "path": doc_path.display().to_string() }),
-            )
-            .expect("save doc");
+            visual
+                .call(
+                    "doc.save",
+                    json!({ "path": doc_path.display().to_string() }),
+                )
+                .expect("save doc");
 
             for (btn, ext) in [
                 ("toolbar:doc.export_3mf", "3mf"),
                 ("toolbar:doc.export_dxf", "dxf"),
                 ("toolbar:doc.export_svg", "svg"),
             ] {
-                call_win(
-                    &mut visual,
-                    &handle,
-                    "system.press",
-                    json!({ "name": "appbar:export" }),
-                )
-                .expect("open Export popover");
-                call_win(&mut visual, &handle, "system.press", json!({ "name": btn }))
+                visual
+                    .call("system.press", json!({ "name": "appbar:export" }))
+                    .expect("open Export popover");
+                visual
+                    .call("system.press", json!({ "name": btn }))
                     .unwrap_or_else(|e| panic!("press {btn} failed: {e:?}"));
                 let expected = doc_path.with_extension(ext);
                 assert!(

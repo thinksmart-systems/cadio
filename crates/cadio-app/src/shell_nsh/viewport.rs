@@ -1,0 +1,1079 @@
+//! A single GPU source lives as long as the viewport. The engine publishes immutable
+//! geometry and camera state; the render thread alone owns the mesh and attachments.
+use std::{
+    borrow::Cow,
+    cell::RefCell,
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use cadio_viewer::{CameraState, EntityId, PickFilter, PickKind, SceneEntity, Viewport};
+use nsh_core::{PointerEvents, element::NativeEvent, prelude::*};
+use nsh_gpu::{GpuFrame, GpuRenderer, renderer_source};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{
+    Shared,
+    input::{Button, Motion, Pointer, Release, pick_pixel},
+    state::Workbench,
+};
+use crate::{
+    gpu,
+    session::{DisplayStyle, HandleInfo, MaterialPreset, Source},
+};
+
+mod diagnostics;
+use diagnostics::Diagnostics;
+
+struct Geometry {
+    key: u64,
+    scene: Vec<SceneEntity>,
+    ids: Vec<EntityId>,
+}
+
+#[derive(Clone, PartialEq)]
+struct CameraView {
+    tab: u64,
+    scene: u64,
+    review: u64,
+    previews: [u64; 4],
+    camera: CameraState,
+    bounds: [f32; 2],
+    plane: [f32; 4],
+    filter: PickFilter,
+}
+
+struct Snapshot {
+    paint_revision: u64,
+    epoch: u64,
+    geometry: Arc<Geometry>,
+    view: CameraView,
+    highlights: Vec<gpu::Highlight>,
+    gizmos: Vec<gpu::GizmoPrimitive>,
+    display: DisplayStyle,
+    material: MaterialPreset,
+    dark: bool,
+}
+
+impl Snapshot {
+    fn new(wb: &super::state::Workbench, bounds: [f32; 2], old: Option<&Self>) -> Self {
+        let session = wb.session();
+        let dark = wb.dark;
+        let tab = wb.active_tab_id();
+        let review = wb.review();
+        let v = session.view();
+        let key = session.scene_key();
+        let previews = [
+            wb.source_generation(),
+            wb.task_generation(),
+            wb.gizmo_generation(),
+            wb.sweep_generation(),
+        ];
+        let geometry = old
+            .filter(|s| {
+                s.geometry.key == key
+                    && s.view.tab == tab
+                    && s.view.review == review.generation
+                    && s.view.previews == previews
+            })
+            .map(|s| s.geometry.clone())
+            .unwrap_or_else(|| {
+                let scene = displayed_scene(wb).into_owned();
+                let ids = scene
+                    .iter()
+                    .filter(|e| gpu::drawn(e))
+                    .map(|e| e.id.clone())
+                    .collect();
+                Arc::new(Geometry { key, scene, ids })
+            });
+        let view = CameraView {
+            tab,
+            scene: key,
+            review: review.generation,
+            previews,
+            camera: *v.camera(),
+            bounds,
+            plane: v.section().clip_plane_equation(),
+            filter: v.selection().filter(),
+        };
+        let epoch = old.map_or(1, |s| s.epoch + u64::from(s.view != view));
+        let selection = v.selection();
+        let t = crate::theme::tokens(dark);
+        let diagnostics = Diagnostics::read(wb, geometry.ids.iter());
+        let mut highlights = Vec::new();
+        for (i, id) in geometry.ids.iter().enumerate() {
+            if let Some((c, alpha)) = diagnostics.tint(&id.to_string(), &t) {
+                highlights.push(gpu::Highlight {
+                    kind: gpu::HighlightKind::Entity,
+                    entity: i as u32,
+                    index: 0,
+                    rgba: gpu::linear(c.r, c.g, c.b, alpha),
+                });
+            }
+        }
+        highlights.extend(
+            selection
+                .preselect()
+                .into_iter()
+                .map(|p| (p, true))
+                .chain(selection.picks().iter().map(|p| (p, false)))
+                .filter_map(|(p, hover)| {
+                    let entity = geometry.ids.iter().position(|id| id == &p.entity)? as u32;
+                    let (kind, alpha) = match p.kind {
+                        PickKind::Face => {
+                            (gpu::HighlightKind::Face, if hover { 0.26 } else { 0.38 })
+                        }
+                        PickKind::Edge => {
+                            (gpu::HighlightKind::Edge, if hover { 0.90 } else { 0.95 })
+                        }
+                    };
+                    let c = crate::theme::tokens(dark).accent;
+                    Some(gpu::Highlight {
+                        kind,
+                        entity,
+                        index: p.index as u32,
+                        rgba: gpu::linear(c.r, c.g, c.b, alpha),
+                    })
+                })
+                .take(gpu::MAX_HIGHLIGHTS),
+        );
+        for (i, id) in geometry.ids.iter().enumerate() {
+            let id = id.to_string();
+            let tint = source_tint(wb, &id, &t)
+                .or_else(|| review.pending.as_ref().and_then(|p| patch_tint(p, &id, &t)));
+            if let Some((c, alpha)) = tint {
+                highlights.push(gpu::Highlight {
+                    kind: gpu::HighlightKind::Entity,
+                    entity: i as u32,
+                    index: 0,
+                    rgba: gpu::linear(c.r, c.g, c.b, alpha),
+                });
+            }
+        }
+        highlights.truncate(gpu::MAX_HIGHLIGHTS);
+        let gizmos = wb.gizmo_primitives(&geometry.scene);
+        let paint_revision = old.map_or(1, |s| {
+            s.paint_revision.wrapping_add(u64::from(
+                s.view != view
+                    || s.highlights != highlights
+                    || s.gizmos != gizmos
+                    || s.dark != dark
+                    || s.display != v.display()
+                    || s.material != v.material(),
+            ))
+        });
+        Self {
+            paint_revision,
+            gizmos,
+            epoch,
+            geometry,
+            view,
+            highlights,
+            display: v.display(),
+            material: v.material(),
+            dark,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct PickRequest {
+    epoch: u64,
+    serial: u64,
+    point: [f32; 2],
+    click: bool,
+    additive: bool,
+}
+
+struct Mailbox {
+    snapshot: Arc<Snapshot>,
+    clicks: Vec<PickRequest>,
+    hover: Option<PickRequest>,
+    serial: u64,
+}
+
+type SharedFrame = Arc<Mutex<Mailbox>>;
+
+struct ModelRenderer {
+    shared: SharedFrame,
+    renderer: Option<gpu::Renderer>,
+    mesh: Option<(Arc<Geometry>, usize, usize, gpu::Mesh)>,
+    first: bool,
+}
+
+impl GpuRenderer for ModelRenderer {
+    fn render(&mut self, frame: &mut GpuFrame<'_>) {
+        crate::trace::frame_gap();
+        let _encode = crate::trace::Guard::new(crate::trace::start(), "native viewport encode");
+        let (snapshot, requests) = {
+            let mut mailbox = self.shared.lock().unwrap();
+            let mut requests = std::mem::take(&mut mailbox.clicks);
+            requests.extend(mailbox.hover.take());
+            (mailbox.snapshot.clone(), requests)
+        };
+        let (width, height) = (frame.width(), frame.height());
+        let renderer = self.renderer.get_or_insert_with(|| {
+            gpu::Renderer::on_device(frame.device(), frame.queue(), width, height)
+        });
+        if renderer.size() != (width, height) {
+            renderer.resize(width, height);
+        }
+        let camera = &snapshot.view.camera;
+        let vp = Viewport::new(width as f32, height as f32);
+        let Some(matrix) = camera.view_projection(vp) else {
+            return;
+        };
+        let geometry = &snapshot.geometry;
+        let density = gpu::Renderer::density(&geometry.scene, camera, vp);
+        let edges = gpu::Renderer::edge_density(&geometry.scene, camera, vp);
+        if self
+            .mesh
+            .as_ref()
+            .is_none_or(|(g, d, e, _)| !Arc::ptr_eq(g, geometry) || *d != density || *e != edges)
+        {
+            self.mesh = Some((
+                geometry.clone(),
+                density,
+                edges,
+                renderer.upload(&geometry.scene, camera, vp),
+            ));
+        }
+        let mesh = &self.mesh.as_ref().expect("uploaded mesh").3;
+        let eye = camera.eye();
+        let style = snapshot.display;
+        renderer.set_line_scale(frame.scale());
+        renderer.set_camera_eye([eye.x, eye.y, eye.z]);
+        renderer.set_material(match snapshot.material {
+            MaterialPreset::Clay => gpu::MaterialPreset::Clay,
+            MaterialPreset::Slate => gpu::MaterialPreset::Slate,
+            MaterialPreset::Aluminum => gpu::MaterialPreset::Aluminum,
+            MaterialPreset::Acrylic => gpu::MaterialPreset::Acrylic,
+        });
+        renderer.set_parts(style.paints_faces(), style.paints_edges());
+        renderer.set_ghost(style.see_through());
+        let t = crate::theme::tokens(snapshot.dark);
+        let edge = if style.paints_faces() {
+            t.body_edge
+        } else {
+            t.ink
+        };
+        let byte = |x: f32| (255. * x).round() as u8;
+        renderer.set_edge_colour((byte(edge.r), byte(edge.g), byte(edge.b)));
+        renderer.set_section_plane(snapshot.view.plane);
+        renderer.set_ground_shadow(
+            style.paints_faces() && !style.see_through() && snapshot.view.plane == [0.; 4],
+        );
+        renderer.set_highlights(&snapshot.highlights);
+        renderer.set_gizmos(&snapshot.gizmos);
+        let target = frame.target().clone();
+        let format = frame.format();
+        renderer.encode_display(mesh, matrix, &target, format, frame.encoder());
+        if self.first {
+            frame.emit("ready", json!({"width":width,"height":height,"entities":geometry.ids.len(),"format":format!("{format:?}")}));
+            self.first = false;
+        }
+        for request in requests.into_iter().filter(|r| r.epoch == snapshot.epoch) {
+            let pixel = pick_pixel(request.point, snapshot.view.bounds, [width, height]);
+            let hit = pixel
+                .filter(|_| snapshot.view.filter.allows(PickKind::Face))
+                .and_then(|[x, y]| renderer.pick(mesh, matrix, x, y))
+                .and_then(|(i, f)| geometry.ids.get(i as usize).map(|id| (id.to_string(), f)));
+            frame.emit("pick", json!({"request":request,"hit":hit}));
+        }
+    }
+}
+
+fn command(state: &Shared, changed: Signal<u64>, id: &str, params: Value) {
+    if let Err(e) = state.borrow_mut().call(id, params) {
+        eprintln!("{id}: {e}");
+    }
+    changed.update(|n| *n = n.wrapping_add(1));
+}
+
+#[derive(Clone)]
+struct Interaction {
+    state: Shared,
+    frame: SharedFrame,
+    changed: Signal<u64>,
+    wake: Signal<u64>,
+    ready: Signal<bool>,
+}
+
+impl Interaction {
+    fn pick(&self, point: [f32; 2], click: bool, shift: bool) {
+        if self.state.borrow().sketch_open() {
+            command(
+                &self.state,
+                self.changed,
+                if click { "sketch.add" } else { "sketch.hover" },
+                json!({"x":point[0],"y":point[1],"shift":shift}),
+            );
+            return;
+        }
+        if !self.ready.get_untracked() {
+            command(
+                &self.state,
+                self.changed,
+                if click { "select.at" } else { "select.hover" },
+                if click {
+                    json!({"x":point[0],"y":point[1],"additive":shift})
+                } else {
+                    json!({"x":point[0],"y":point[1]})
+                },
+            );
+            return;
+        }
+        {
+            let mut m = self.frame.lock().unwrap();
+            m.serial = m.serial.wrapping_add(1);
+            let r = PickRequest {
+                point,
+                click,
+                additive: shift,
+                epoch: m.snapshot.epoch,
+                serial: m.serial,
+            };
+            if click {
+                m.hover = None;
+                m.clicks.push(r);
+            } else {
+                m.hover = Some(r);
+            }
+        }
+        self.wake.update(|n| *n = n.wrapping_add(1));
+    }
+
+    fn result(&self, event: &NativeEvent) {
+        if event.name.as_ref() == "ready" {
+            if std::env::var_os("CADIO_TRACE_VIEW").is_some() {
+                eprintln!("CADIO_VIEWPORT native-gpu {}", event.data);
+            }
+            self.ready.set(true);
+            return;
+        }
+        if event.name.as_ref() != "pick" {
+            return;
+        }
+        let Ok(request) = serde_json::from_value::<PickRequest>(event.data["request"].clone())
+        else {
+            return;
+        };
+        let view = {
+            let m = self.frame.lock().unwrap();
+            if m.snapshot.epoch != request.epoch || (!request.click && request.serial != m.serial) {
+                return;
+            }
+            m.snapshot.view.clone()
+        };
+        let [x, y] = request.point;
+        let wb = self.state.borrow();
+        let s = wb.session();
+        if wb.active_tab_id() != view.tab
+            || s.scene_key() != view.scene
+            || wb.review().generation != view.review
+            || [
+                wb.source_generation(),
+                wb.task_generation(),
+                wb.gizmo_generation(),
+                wb.sweep_generation(),
+            ] != view.previews
+            || *s.view().camera() != view.camera
+            || s.view().selection().filter() != view.filter
+            || s.view().section().clip_plane_equation() != view.plane
+        {
+            return;
+        }
+        let hit = serde_json::from_value::<Option<(String, u32)>>(event.data["hit"].clone())
+            .unwrap_or_default();
+        let edge = view.filter.allows(PickKind::Edge)
+            && s.pick_at(x, y).is_some_and(|p| p.kind == PickKind::Edge);
+        if request.click && std::env::var_os("CADIO_TRACE_VIEW").is_some() {
+            eprintln!("CADIO_VIEWPORT id-pick {:?} edge={edge}", hit);
+        }
+        drop(wb);
+        match hit {
+            Some((entity, index)) if !edge => {
+                let (id, params) = if request.click {
+                    (
+                        "select.face",
+                        json!({ "entity":entity,"index":index,"additive":request.additive }),
+                    )
+                } else {
+                    ("select.hover_face", json!({"entity":entity,"index":index}))
+                };
+                command(&self.state, self.changed, id, params);
+            }
+            None if !edge => command(
+                &self.state,
+                self.changed,
+                if request.click {
+                    "select.entity"
+                } else {
+                    "select.hover_entity"
+                },
+                json!({"entity":null,"additive":request.additive}),
+            ),
+            _ if request.click => command(
+                &self.state,
+                self.changed,
+                "select.at",
+                json!({"x":x,"y":y,"additive":request.additive}),
+            ),
+            _ => command(
+                &self.state,
+                self.changed,
+                "select.hover",
+                json!({"x":x,"y":y}),
+            ),
+        }
+    }
+}
+
+pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement {
+    let ready = signal(false);
+    let software = std::env::var("CADIO_SOFTWARE_RENDERING").as_deref() == Ok("1");
+    let fallback = signal(software);
+    let traced_software = std::cell::Cell::new(false);
+    nsh_core::element::set_timeout(Duration::from_secs(3), move || {
+        if !ready.get_untracked() {
+            fallback.set(true);
+        }
+    });
+    let wake = signal(0_u64);
+    let bounds = signal([0.0_f32; 2]);
+    let first = {
+        let wb = state.borrow();
+        Snapshot::new(&wb, [0.; 2], None)
+    };
+    let frame = Arc::new(Mutex::new(Mailbox {
+        snapshot: Arc::new(first),
+        clicks: vec![],
+        hover: None,
+        serial: 0,
+    }));
+    let source = renderer_source({
+        let frame = frame.clone();
+        move || ModelRenderer {
+            shared: frame.clone(),
+            renderer: None,
+            mesh: None,
+            first: true,
+        }
+    });
+    let controller = Interaction {
+        state: state.clone(),
+        frame: frame.clone(),
+        changed,
+        wake,
+        ready,
+    };
+    let theme_state = state.clone();
+    let dark = computed(move || {
+        changed.get();
+        theme_state.borrow().dark
+    });
+    let colors = move || crate::theme::tokens(dark.get());
+    let caption_state = state.clone();
+    let caption = computed(move || {
+        changed.get();
+        geometry_caption(caption_state.borrow().session())
+    });
+    let pointer = Rc::new(RefCell::new(Pointer::default()));
+    let marquee = signal(None::<([f32; 2], [f32; 2])>);
+    let surface = element_ref();
+    let size_state = state.clone();
+    let press_state = state.clone();
+    let input = controller.clone();
+    let up_pointer = pointer.clone();
+    let move_pointer = pointer.clone();
+    let move_input = controller.clone();
+    let events = controller.clone();
+    let wheel_state = state.clone();
+    let old_frame = frame.clone();
+    let publish = state.clone();
+    let down = pointer.clone();
+    let leave = controller.clone();
+    let pinch = state.clone();
+    let gpu = if software {
+        gpu_view()
+    } else {
+        gpu_view().source(source)
+    };
+    let keys = state.clone();
+    let focus_state = state.clone();
+    // UI commands and agent reads wake the workbench, but only changes in the painted CAD
+    // scene invalidate a GPU frame. Pointer picks have their own serial and still wake it.
+    let paint_revision = computed(move || {
+        changed.get();
+        let size = bounds.get();
+        let mut wb = publish.borrow_mut();
+        if size[0] > 0. && size[1] > 0. {
+            wb.resize_viewport(size[0], size[1]);
+        }
+        let old = old_frame.lock().unwrap().snapshot.clone();
+        let next = Snapshot::new(&wb, size, Some(&old));
+        let revision = next.paint_revision;
+        old_frame.lock().unwrap().snapshot = Arc::new(next);
+        revision
+    });
+    let gpu = gpu
+        .test_id("viewport")
+        .focusable(move || {
+            changed.get();
+            focus_state.borrow().sketch_open()
+        })
+        .on_key_down(move |e: &nsh_core::KeyEvent| {
+            if !e.modifiers.ctrl
+                && !e.modifiers.cmd
+                && !e.modifiers.alt
+                && keys.borrow_mut().sketch_character(e.key.as_str())
+            {
+                changed.update(|n| *n = n.wrapping_add(1));
+            }
+        })
+        .absolute()
+        .left(px(0.))
+        .top(px(0.))
+        .right(px(0.))
+        .bottom(px(0.))
+        .element_ref(&surface)
+        .prop("revision", move || json!(paint_revision.get()));
+    let gpu = gpu.prop("pointer", move || json!(wake.get()));
+    let gpu = gpu.on_layout(move |b: &nsh_core::geometry::Bounds<Points>| {
+        bounds.set([b.size.width.0, b.size.height.0]);
+        let state = size_state.clone();
+        spawn(async move {
+            if let Some(measured) = surface.measure().await {
+                let handle = HandleInfo {
+                    name: "viewport".into(),
+                    x: measured.page.x.0,
+                    y: measured.page.y.0,
+                    width: measured.frame.size.width.0,
+                    height: measured.frame.size.height.0,
+                    enabled: false,
+                    command: None,
+                    params: None,
+                };
+                state.borrow_mut().handles.insert("viewport".into(), handle);
+            }
+        });
+    });
+    let gpu = gpu.on_press_down(move |e: &PressEvent| {
+        let point = [e.position.x.0, e.position.y.0];
+        let (sketch_open, box_mode) = {
+            let state = press_state.borrow();
+            (state.sketch_open(), state.panels().marquee)
+        };
+        if sketch_open {
+            surface.focus();
+        }
+        let vertex = press_state.borrow().sketch_vertex_at(point);
+        if !box_mode && vertex.is_none() && press_state.borrow_mut().begin_ring_at(point) {
+            changed.update(|n| *n = n.wrapping_add(1));
+            return;
+        }
+        let marquee = (!sketch_open && (box_mode || e.modifiers.shift || e.modifiers.alt))
+            .then_some(e.modifiers.shift);
+        down.borrow_mut().down(point, marquee, vertex);
+    });
+    let gpu = gpu.on_mouse_move(move |e: &MouseEvent| {
+        let p = [e.position.x.0, e.position.y.0];
+        if move_input.state.borrow().gizmo().drag.is_some() {
+            if let Err(e) = move_input
+                .state
+                .borrow_mut()
+                .move_gizmo(cadio_viewer::Point2::new(p[0], p[1]), e.modifiers.shift)
+            {
+                eprintln!("gizmo drag: {e}");
+            }
+            changed.update(|n| *n = n.wrapping_add(1));
+            return;
+        }
+        let button = match e.pressed_button {
+            Some(MouseButton::Left) => Some(Button::Left),
+            Some(MouseButton::Middle) => Some(Button::Middle),
+            _ => None,
+        };
+        let motion = move_pointer.borrow_mut().moved(p, button);
+        match motion {
+            Some(Motion::Vertex(index, point)) => {
+                if let Err(e) = move_input
+                    .state
+                    .borrow_mut()
+                    .move_sketch_vertex_at(index, point)
+                {
+                    eprintln!("sketch drag: {e}");
+                }
+                changed.update(|n| *n = n.wrapping_add(1));
+            }
+            Some(Motion::Pan([dx, dy])) => command(
+                &move_input.state,
+                changed,
+                "view.pan",
+                json!({"dx":dx,"dy":dy}),
+            ),
+            Some(Motion::Orbit([dx, dy])) => command(
+                &move_input.state,
+                changed,
+                "view.orbit",
+                json!({"yaw":-dx*0.01,"pitch":-dy*0.01}),
+            ),
+            Some(Motion::Marquee(start, end)) => marquee.set(Some((start, end))),
+            None if e.pressed_button.is_none() => move_input.pick(p, false, e.modifiers.shift),
+            _ => {}
+        }
+    });
+    let gpu = gpu.on_mouse_leave(move |_: &MouseEvent| {
+        leave.state.borrow_mut().end_sketch_vertex_drag();
+        *pointer.borrow_mut() = Pointer::default();
+        marquee.set(None);
+        let mut m = leave.frame.lock().unwrap();
+        m.serial = m.serial.wrapping_add(1);
+        m.hover = None;
+        drop(m);
+        if leave
+            .state
+            .borrow()
+            .session()
+            .view()
+            .selection()
+            .preselect()
+            .is_some()
+        {
+            command(
+                &leave.state,
+                changed,
+                "select.hover_entity",
+                json!({"entity":null}),
+            );
+        }
+    });
+    let gpu = gpu.on_press_up(move |e: &PressEvent| {
+        marquee.set(None);
+        if input.state.borrow().gizmo().drag.is_some() {
+            if let Err(e) = input.state.borrow_mut().end_gizmo() {
+                eprintln!("gizmo release: {e}");
+            }
+            changed.update(|n| *n = n.wrapping_add(1));
+            return;
+        }
+        let release = up_pointer
+            .borrow_mut()
+            .up([e.position.x.0, e.position.y.0], e.modifiers.shift);
+        match release {
+            Some(Release::Pick(p, additive)) => input.pick(p, true, additive),
+            Some(Release::Vertex(index, point)) => {
+                let mut state = input.state.borrow_mut();
+                if let Err(e) = state.move_sketch_vertex_at(index, point) {
+                    eprintln!("sketch release: {e}");
+                }
+                state.end_sketch_vertex_drag();
+                drop(state);
+                changed.update(|n| *n = n.wrapping_add(1));
+            }
+            Some(Release::Box([x0, y0], [x1, y1], additive)) => command(
+                &input.state,
+                changed,
+                "select.box",
+                json!({"x0":x0,"y0":y0,"x1":x1,"y1":y1,"additive":additive}),
+            ),
+            None => {}
+        }
+    });
+    let gpu = gpu.on_wheel(move |e: &WheelEvent| {
+        let lines = match e.delta {
+            WheelDelta::Lines(p) => p.y,
+            WheelDelta::Points(p) => p.y.0 / 40.,
+        };
+        if lines != 0. {
+            command(
+                &wheel_state,
+                changed,
+                "view.zoom",
+                json!({"factor":(-lines*0.12).exp(),"x":e.position.x.0,"y":e.position.y.0}),
+            );
+        }
+    });
+    let gpu = gpu.on_pinch(move |e: &PinchEvent| {
+        if e.delta.0 != 0.0 {
+            command(
+                &pinch,
+                changed,
+                "view.zoom",
+                json!({"factor":1./(1.+e.delta.0).max(0.01),"x":e.position.x.0,"y":e.position.y.0}),
+            );
+        }
+    });
+    let gpu = gpu.on_native_event(move |e: &NativeEvent| events.result(e));
+    let overlay_state = state.clone();
+    let under = canvas(move || {
+        changed.get();
+        let size = bounds.get();
+        let wb = state.borrow();
+        let s = wb.session();
+        let t = colors();
+        let camera = s.view().camera();
+        let vp = Viewport::new(size[0], size[1]);
+        let mut paint = Painter::new();
+        if s.view().grid() {
+            let grid = cadio_viewer::ground_grid(camera, vp);
+            for (major, color) in [
+                (false, color!(t, grid_minor)),
+                (true, color!(t, grid_major)),
+            ] {
+                paint = paint.begin_path().stroke_color(color);
+                for ([a, b], _) in grid.iter().filter(|(_, m)| *m == major) {
+                    paint = paint.move_to(a.x, a.y).line_to(b.x, b.y);
+                }
+                paint = paint.stroke();
+            }
+        }
+        if fallback.get() && !ready.get() {
+            paint = software_model(paint, &wb, vp, dark.get());
+            paint = super::gizmo::paint(paint, &wb);
+            if size[0] > 0.
+                && size[1] > 0.
+                && !traced_software.replace(true)
+                && std::env::var_os("CADIO_TRACE_VIEW").is_some()
+            {
+                eprintln!("CADIO_VIEWPORT software {}x{}", size[0], size[1]);
+            }
+        }
+        paint
+    })
+    .absolute()
+    .left(px(0.))
+    .top(px(0.))
+    .right(px(0.))
+    .bottom(px(0.))
+    .pointer_events(PointerEvents::None);
+    let marker = canvas(move || {
+        changed.get();
+        let wb = overlay_state.borrow();
+        let [w, h] = bounds.get();
+        let mut p = Painter::new();
+        if let Some(patch) = wb.review().pending.as_ref() {
+            p = p
+                .begin_path()
+                .line_dash(&[px(4.), px(3.)])
+                .stroke_color(color!(colors(), axis_x));
+            for wire in &patch.removed_wireframes {
+                let mut start = true;
+                for v in wire {
+                    if let Some(projected) = wb
+                        .session()
+                        .view()
+                        .camera()
+                        .project(*v, Viewport::new(w, h))
+                    {
+                        let a = projected.screen;
+                        p = if start {
+                            p.move_to(a.x, a.y)
+                        } else {
+                            p.line_to(a.x, a.y)
+                        };
+                        start = false;
+                    } else {
+                        start = true;
+                    }
+                }
+            }
+            p = p.stroke().line_dash(&[]);
+        }
+        if let Some(([x, y], [u, v])) = marquee.get() {
+            p.begin_path()
+                .stroke_color(color!(colors(), accent))
+                .move_to(x, y)
+                .line_to(u, y)
+                .line_to(u, v)
+                .line_to(x, v)
+                .close_path()
+                .stroke()
+        } else {
+            p
+        }
+    })
+    .absolute()
+    .left(px(0.))
+    .top(px(0.))
+    .right(px(0.))
+    .bottom(px(0.))
+    .pointer_events(PointerEvents::None);
+    view()
+        .flex_1()
+        .relative()
+        .overflow_hidden()
+        .bg(move || color!(colors(), viewport))
+        .child(under)
+        .child(gpu)
+        .child(marker)
+        .child(
+            view()
+                .absolute()
+                .left(px(6.))
+                .bottom(px(6.))
+                .pointer_events(PointerEvents::None)
+                .child(
+                    text(move || {
+                        if ready.get() {
+                            caption.get()
+                        } else if fallback.get() {
+                            format!("{} · Software", caption.get())
+                        } else {
+                            "Starting graphics…".into()
+                        }
+                    })
+                    .text_size(px(colors().text_micro))
+                    .text_color(move || color!(colors(), muted)),
+                ),
+        )
+}
+
+fn geometry_caption(session: &crate::session::Session) -> String {
+    if let Some(pending) = session.pending() {
+        return match pending.error.as_deref() {
+            Some(error) => format!("cannot build: {error}"),
+            None => {
+                let size = pending
+                    .params
+                    .get("above")
+                    .or_else(|| pending.params.get("height"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or_default();
+                format!("preview · {size:.2} · not in the document yet")
+            }
+        };
+    }
+    let count = session.features().len();
+    if count == 0 {
+        return "empty document · nothing built yet".into();
+    }
+    let bodies = if count == 1 { "body" } else { "bodies" };
+    match session.source() {
+        Source::Empty => format!("no geometry yet · {count} {bodies}"),
+        Source::Kernel => format!("kernel geometry · {count} {bodies}"),
+        Source::Fixture => format!("fixture geometry · {count} {bodies} · not a modelled solid"),
+        Source::Mixed => format!("kernel + fixture · {count} {bodies}"),
+    }
+}
+
+fn source_tint(
+    wb: &Workbench,
+    id: &str,
+    t: &crate::theme::Tokens,
+) -> Option<(nsh_core::Rgba, f32)> {
+    let (affected, refused) = wb.source_tints();
+    if affected.iter().any(|entity| entity == id) {
+        Some((
+            if refused {
+                color!(t, axis_x)
+            } else {
+                color!(t, ok)
+            },
+            0.38,
+        ))
+    } else if wb.source_hover_ids().iter().any(|entity| entity == id) {
+        Some((color!(t, accent), 0.32))
+    } else {
+        None
+    }
+}
+
+fn patch_tint(
+    patch: &crate::review::PendingPatchReview,
+    id: &str,
+    t: &crate::theme::Tokens,
+) -> Option<(nsh_core::Rgba, f32)> {
+    if id.starts_with(crate::review::PATCH_ADDED_PREFIX) {
+        Some((color!(t, ok), 0.34))
+    } else if id.starts_with(crate::review::PATCH_MODIFIED_PREFIX) {
+        Some((color!(t, warning), 0.34))
+    } else if patch.removed_ids.iter().any(|removed| removed == id) {
+        Some((color!(t, axis_x), 0.28))
+    } else {
+        None
+    }
+}
+
+/// Both presenters must display the same non-mutating preview.
+pub(super) fn displayed_scene(wb: &Workbench) -> Cow<'_, [SceneEntity]> {
+    let mut scene = wb
+        .source_preview_scene()
+        .or_else(|| wb.gizmo_preview_scene())
+        .or_else(|| wb.task_preview_scene())
+        .or_else(|| wb.sweep_scene())
+        .map(Cow::Borrowed)
+        .unwrap_or_else(|| Cow::Owned(wb.session().scene()));
+    if let Some(patch) = &wb.review().pending {
+        patch.project(scene.to_mut());
+    }
+    scene
+}
+
+fn software_model(mut paint: Painter, wb: &Workbench, vp: Viewport, dark: bool) -> Painter {
+    let v = wb.session().view();
+    let style = v.display();
+    let patch = wb.review().pending.as_ref();
+    let scene = displayed_scene(wb);
+    let diagnostics = Diagnostics::read(wb, scene.iter().filter(|e| gpu::drawn(e)).map(|e| &e.id));
+    let frame = if style.paints_faces() {
+        cadio_viewer::Frame::build(&scene, v.camera(), vp)
+    } else {
+        cadio_viewer::Frame::wireframe(&scene, v.camera(), vp)
+    };
+    let Some(frame) = frame else {
+        return paint;
+    };
+    let t = crate::theme::tokens(dark);
+    for mut item in frame.items {
+        let id = item.entity.to_string();
+        let diff = source_tint(wb, &id, &t)
+            .or_else(|| patch.and_then(|p| patch_tint(p, &id, &t)))
+            .map(|(c, _)| c);
+        let tint = |kind, index| {
+            let matches = |p: &cadio_viewer::Pick| {
+                p.entity == item.entity && p.kind == kind && p.index == index
+            };
+            if let Some((c, _)) = diagnostics.tint(&id, &t) {
+                Some(c)
+            } else if v.selection().picks().iter().any(matches) {
+                Some(color!(t, accent))
+            } else if v.selection().preselect().is_some_and(matches) {
+                Some(color!(t, accent_ink))
+            } else {
+                diff
+            }
+        };
+        if style.paints_faces() {
+            item.faces.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+            // A planar model face can contain hundreds of adjacent polygons. A
+            // separate antialiased fill on each leaves dark internal seams. Fill
+            // consecutive pieces of the same face and shade as one compound path;
+            // boundaries of holes remain boundaries and painter order is preserved.
+            for group in item.faces.chunk_by(|a, b| {
+                a.face_index == b.face_index && (a.shade * 255.).round() == (b.shade * 255.).round()
+            }) {
+                let first = &group[0];
+                let base = tint(PickKind::Face, first.face_index).unwrap_or(color!(t, body_face));
+                let color = nsh_core::Rgba {
+                    r: base.r * first.shade,
+                    g: base.g * first.shade,
+                    b: base.b * first.shade,
+                    a: if style.see_through() { 0.36 } else { base.a },
+                };
+                paint = paint.begin_path().fill_color(color);
+                for face in group {
+                    if let Some((a, rest)) = face.points.split_first() {
+                        paint = paint.move_to(a.x, a.y);
+                        for p in rest {
+                            paint = paint.line_to(p.x, p.y);
+                        }
+                        paint = paint.close_path();
+                    }
+                }
+                paint = paint.fill();
+            }
+        }
+        if style.paints_edges() {
+            for edge in item.edges {
+                let ink =
+                    tint(PickKind::Edge, edge.edge_index).unwrap_or(if style.paints_faces() {
+                        color!(t, body_edge)
+                    } else {
+                        color!(t, ink)
+                    });
+                paint = paint.begin_path().stroke_color(ink);
+                if let Some((a, rest)) = edge.points.split_first() {
+                    paint = paint.move_to(a.x, a.y);
+                    for p in rest {
+                        paint = paint.line_to(p.x, p.y);
+                    }
+                    paint = paint.stroke();
+                }
+            }
+        }
+    }
+    paint
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell_nsh::state::Workbench;
+
+    #[test]
+    fn dragging_a_slot_dimension_displays_the_drag_geometry_over_the_task_preview() {
+        let mut wb = Workbench::new();
+        wb.resize_viewport(800., 600.);
+        let camera = wb.session_mut().view_mut().camera_mut();
+        *camera = CameraState::new(cadio_viewer::Vec3::ZERO, 50.);
+        camera.set_named_view(cadio_viewer::NamedView::Iso);
+        wb.call(
+            "ui.task",
+            json!({"command":"doc.create_slot","params":{"length":15.,"width":4.,"height":3.}}),
+        )
+        .unwrap();
+        assert!(wb.task_preview_scene().is_some());
+        let handle = wb
+            .projected_gizmos()
+            .into_iter()
+            .find(|p| p.handle.name == "gizmo:length")
+            .unwrap();
+        wb.begin_gizmo(&handle.handle.name, handle.tip).unwrap();
+        let point = cadio_viewer::Point2::new(
+            handle.tip.x + handle.screen_dir.x * 36.,
+            handle.tip.y + handle.screen_dir.y * 36.,
+        );
+        wb.move_gizmo(point, false).unwrap();
+
+        let drag = wb.gizmo().drag.as_ref().unwrap();
+        assert_ne!(drag.current_value, drag.start_value);
+        assert!(std::ptr::eq(
+            displayed_scene(&wb).as_ref(),
+            wb.gizmo_preview_scene().unwrap()
+        ));
+        assert_eq!(wb.session().undo_depth(), 0);
+        assert!(wb.session().features().is_empty());
+
+        wb.call("doc.create_body", json!({})).unwrap();
+        assert!(wb.gizmo_preview_scene().is_none());
+        assert_eq!(displayed_scene(&wb).len(), 2);
+    }
+
+    #[test]
+    fn only_geometry_changes_replace_the_scene_and_only_view_changes_invalidate_picks() {
+        let mut wb = Workbench::new();
+        wb.call(
+            "doc.create_body",
+            json!({"width":12.,"height":10.,"above":2.,"below":1.}),
+        )
+        .unwrap();
+        let size = [800., 600.];
+        let first = Snapshot::new(&wb, size, None);
+        assert_eq!(first.geometry.ids.len(), 1);
+        wb.call("ui.toggle_agent", json!({})).unwrap();
+        let same_model = Snapshot::new(&wb, size, Some(&first));
+        assert_eq!(
+            same_model.paint_revision, first.paint_revision,
+            "opening a panel must not schedule a GPU model frame"
+        );
+        wb.call("select.face", json!({"entity":"f1","index":0}))
+            .unwrap();
+        let selected = Snapshot::new(&wb, size, Some(&first));
+        assert!(Arc::ptr_eq(&first.geometry, &selected.geometry));
+        assert_eq!(first.epoch, selected.epoch);
+        assert!(!selected.highlights.is_empty());
+        wb.call("view.orbit", json!({"yaw":0.1,"pitch":0.2}))
+            .unwrap();
+        let orbited = Snapshot::new(&wb, size, Some(&selected));
+        assert!(Arc::ptr_eq(&selected.geometry, &orbited.geometry));
+        assert_ne!(orbited.epoch, selected.epoch);
+        wb.call("doc.undo", json!({})).unwrap();
+        let undone = Snapshot::new(&wb, size, Some(&orbited));
+        assert!(undone.geometry.ids.is_empty());
+        assert!(!Arc::ptr_eq(&undone.geometry, &orbited.geometry));
+        assert_ne!(undone.epoch, orbited.epoch);
+    }
+}

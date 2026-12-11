@@ -1,72 +1,208 @@
-name: Release Packaging
+name: Native desktop distribution
 
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["docs/**", "openspec/**", "**.md"]
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel
+        required: true
+        type: choice
+        options: [stable, beta]
+      publish:
+        description: Sign, notarize and publish the qualified native desktop
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: native-distribution-${{ inputs.channel || (github.ref == 'refs/heads/main' && 'beta') || 'stable' }}
+  cancel-in-progress: false
+
 jobs:
-  package:
-    name: Package ${{ matrix.target }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            archive: tar.gz
-            bin: cadio
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            archive: tar.gz
-            bin: cadio
-    runs-on: ${{ matrix.os }}
+  release-settings:
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.select.outputs.channel }}
+      publish: ${{ steps.select.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+      - name: Exercise publication and interrupted retries offline
+        run: python3 scripts/tests/test_release_publish.py
+      - id: select
+        env:
+          REQUEST_CHANNEL: ${{ inputs.channel }}
+          REQUEST_PUBLISH: ${{ inputs.publish }}
+          SIGNING_CONFIGURED: ${{ secrets.CADIO_DEVELOPER_ID_P12 != '' }}
+        run: |
+          set -eu
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            if [ "$GITHUB_REF" = refs/heads/main ]; then channel=beta; else channel=stable; fi
+            publish=$SIGNING_CONFIGURED
+          else
+            channel=$REQUEST_CHANNEL
+            publish=$REQUEST_PUBLISH
+          fi
+          if [ "$publish" = true ] && [ "$channel" = beta ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "Publish the rolling beta from main." >&2; exit 2
+          fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Building $channel; public signing and publication: $publish"
 
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
+  qualify:
+    uses: ./.github/workflows/native-desktop.yml
+
+  package:
+    needs: [release-settings, qualify]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Determine version
+        env:
+          CHANNEL: ${{ needs.release-settings.outputs.channel }}
+          PUBLISH: ${{ needs.release-settings.outputs.publish }}
+        run: |
+          set -eu
+          version=$(cargo metadata --no-deps --format-version=1 --locked | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="cadio-app"))')
+          if [ "$CHANNEL" = beta ]; then
+            version="$version-beta.$GITHUB_RUN_NUMBER"
+          elif [ "$PUBLISH" = true ] && [ "$GITHUB_REF" != "refs/tags/v$version" ]; then
+            echo "Select tag v$version for a public stable release" >&2; exit 2
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Import Apple distribution credentials
+        if: needs.release-settings.outputs.publish == 'true'
+        env:
+          CERT: ${{ secrets.CADIO_DEVELOPER_ID_P12 }}
+          PASSWORD: ${{ secrets.CADIO_DEVELOPER_ID_PASSWORD }}
+          KEY: ${{ secrets.CADIO_NOTARY_KEY_P8 }}
+          KEY_ID: ${{ secrets.CADIO_NOTARY_KEY_ID }}
+          ISSUER: ${{ secrets.CADIO_NOTARY_ISSUER }}
+        run: |
+          set -eu
+          umask 077
+          : "${CERT:?}" "${PASSWORD:?}" "${KEY:?}" "${KEY_ID:?}" "${ISSUER:?}"
+          chain="$RUNNER_TEMP/cadio.keychain-db"
+          pass=$(openssl rand -hex 32)
+          security create-keychain -p "$pass" "$chain"
+          security unlock-keychain -p "$pass" "$chain"
+          security set-keychain-settings -lut 21600 "$chain"
+          printf '%s' "$CERT" | base64 -D > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$chain" -P "$PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$chain" >/dev/null
+          security list-keychains -d user -s "$chain" login.keychain-db
+          identity=$(security find-identity -v -p codesigning "$chain" | awk '/Developer ID Application/ {print $2; exit}')
+          : "${identity:?missing Developer ID Application identity}"
+          printf '%s' "$KEY" > "$RUNNER_TEMP/key.p8"
+          xcrun notarytool store-credentials cadio-release --keychain "$chain" --key "$RUNNER_TEMP/key.p8" --key-id "$KEY_ID" --issuer "$ISSUER"
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/key.p8"
+          printf 'CADIO_SIGN_IDENTITY=%s\nCADIO_NOTARY_PROFILE=cadio-release\nCADIO_SIGN_KEYCHAIN=%s\n' "$identity" "$chain" >> "$GITHUB_ENV"
+      - name: Build and verify
+        env:
+          CHANNEL: ${{ needs.release-settings.outputs.channel }}
+          PUBLISH: ${{ needs.release-settings.outputs.publish }}
+        run: |
+          set -eu
+          set --
+          if [ "$PUBLISH" = true ]; then set -- --public; fi
+          python3 scripts/package-macos.py --out dist/native --version "$VERSION" --channel "$CHANNEL" "$@"
+          cp scripts/install.sh dist/native/install.sh
+          (cd dist/native && shasum -a 256 install.sh >> checksums.txt)
+          python3 scripts/tests/test_installer.py
+          if [ "$PUBLISH" = true ]; then
+            ditto -x -k dist/native/*.zip "$RUNNER_TEMP/staged"
+            scripts/check-installed-cadio.sh "$RUNNER_TEMP/staged/Cadio.app"
+          else
+            scripts/check-installed-cadio.sh dist/native/Cadio.app
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-macos-distribution
+          path: |
+            dist/native/*.json
+            dist/native/install.sh
+            dist/native/*.zip
+            dist/native/checksums.txt
+          if-no-files-found: error
+      - name: Remove Apple credentials
+        if: always() && needs.release-settings.outputs.publish == 'true'
+        run: |
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/key.p8"
+          if [ -f "$RUNNER_TEMP/cadio.keychain-db" ]; then security delete-keychain "$RUNNER_TEMP/cadio.keychain-db"; fi
+
+  package-linux:
+    needs: [release-settings, qualify]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Install GTK development packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 \
-            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev
-
-      - name: Build cadio-app release binary
-        run: cargo build --release --locked --target ${{ matrix.target }} -p cadio-app
-
-      - name: Assemble release bundle
-        shell: bash
+          sudo apt-get install -y --no-install-recommends desktop-file-utils shared-mime-info libgtk-4-dev libfontconfig1-dev
+      - name: Assemble and exercise the GTK package
+        env:
+          CHANNEL: ${{ needs.release-settings.outputs.channel }}
         run: |
-          BUNDLE="cadio-${GITHUB_REF_NAME}-${{ matrix.target }}"
-          mkdir -p "dist/${BUNDLE}/examples" "dist/${BUNDLE}/skills"
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/${BUNDLE}/"
-          cp -R examples/gallery "dist/${BUNDLE}/examples/gallery"
-          cp -R examples/benchmarks "dist/${BUNDLE}/examples/benchmarks"
-          cp -R skills/cadio "dist/${BUNDLE}/skills/cadio"
-          cp README.md LICENSE NOTICE THIRD-PARTY-NOTICES.md "dist/${BUNDLE}/"
-          cp examples/README.md "dist/${BUNDLE}/examples/README.md"
-          test -f "dist/${BUNDLE}/LICENSE"
-          test -f "dist/${BUNDLE}/NOTICE"
-          test -f "dist/${BUNDLE}/THIRD-PARTY-NOTICES.md"
-          if [ "${{ matrix.archive }}" = "tar.gz" ]; then
-            tar -C dist -czf "dist/${BUNDLE}.tar.gz" "${BUNDLE}"
-          else
-            (cd dist && 7z a -tzip "${BUNDLE}.zip" "${BUNDLE}")
-          fi
-
-      - name: Upload packaged release artifact
-        uses: actions/upload-artifact@v4
+          set -eu
+          version=$(cargo metadata --no-deps --format-version=1 --locked | jq -er '.packages[]|select(.name=="cadio-app")|.version')
+          if [ "$CHANNEL" = beta ]; then version="$version-beta.$GITHUB_RUN_NUMBER"; fi
+          python3 scripts/package-linux.py --version "$version" --channel "$CHANNEL" --out dist/native
+          python3 scripts/tests/test_linux_installer.py
+          python3 scripts/tests/test_linux_desktop.py
+          scripts/check-installed-cadio.sh dist/native/Cadio
+      - uses: actions/upload-artifact@v4
         with:
-          name: cadio-${{ matrix.target }}
+          name: native-linux-distribution
           path: |
-            dist/*.tar.gz
-            dist/*.zip
+            dist/native/*.json
+            dist/native/*.tar.gz
+            dist/native/checksums.txt
           if-no-files-found: error
+
+  publish:
+    needs: [release-settings, package, package-linux]
+    if: needs.release-settings.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*-distribution
+          path: inputs
+      - name: Publish verified artifact and channel metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.release-settings.outputs.channel }}
+        run: |
+          set -eu
+          mkdir dist
+          file=latest.json
+          if [ "$CHANNEL" = beta ]; then file=beta.json; fi
+          for os in linux macos; do
+            (cd "inputs/native-$os-distribution" && shasum -c checksums.txt)
+          done
+          mac=inputs/native-macos-distribution
+          linux=inputs/native-linux-distribution
+          jq -es --arg channel "$CHANNEL" '
+            if (length==2 and (all(.product=="cadio" and .schema_version==1 and .channel==$channel))
+                and .[0].version==.[1].version and (.[0].targets|all(.notarized==true))
+                and (.[0].targets|keys==["aarch64-apple-darwin"])
+                and (.[1].targets|keys==["x86_64-unknown-linux-gnu"]))
+            then .[0] + {targets:(.[0].targets + .[1].targets)}
+            else error("Mismatching release manifests") end' "$mac/$file" "$linux/$file" >"dist/$file"
+          cp "$mac"/*.zip "$mac/install.sh" "$linux"/*.tar.gz dist/
+          cat "$mac/checksums.txt" "$linux/checksums.txt" >dist/checksums.txt
+          python3 scripts/publish-release.py dist --repo "$GITHUB_REPOSITORY" --channel "$CHANNEL" --sha "$(git rev-parse HEAD)"

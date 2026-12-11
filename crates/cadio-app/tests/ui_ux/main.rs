@@ -1,29 +1,45 @@
-mod appbar_tabs;
-mod click_parity;
-mod entry_points;
-mod fluid_modeling;
 mod gallery;
-mod keys;
-mod layout;
-mod press;
-mod shell_handles;
-mod shell_ux_wave1;
-mod shell_ux_wave10;
-mod shell_ux_wave11;
-mod shell_ux_wave12;
-mod shell_ux_wave13;
-mod shell_ux_wave2;
-mod shell_ux_wave3;
-mod shell_ux_wave4;
-mod shell_ux_wave5;
-mod shell_ux_wave6;
-mod shell_ux_wave7;
-mod shell_ux_wave8;
-mod shell_ux_wave9;
-mod unified_inspector_dock;
-mod user_journeys;
-mod wave26_ribbon_and_icons;
-mod wave26_ribbon_p0;
-mod wave33_l5_desktop_ui;
-mod wave38_drawing_and_links;
-mod wave39_sketch_closure;
+
+#[cfg(feature = "nsh")]
+mod native_workbench;
+
+mod sketch_contract;
+mod tab_contract;
+
+#[cfg(feature = "nsh")]
+mod native_drawing;
+
+#[cfg(feature = "nsh")]
+mod native_rebuild;
+
+#[cfg(feature = "nsh")]
+mod native_recovery;
+
+#[cfg(feature = "nsh")]
+mod native_review;
+
+#[cfg(feature = "nsh")]
+mod native_source;
+
+#[cfg(feature = "nsh")]
+mod native_panels;
+
+#[cfg(feature = "nsh")]
+mod native_gizmo;
+
+#[cfg(feature = "nsh")]
+mod native_gestures;
+
+#[cfg(feature = "nsh")]
+mod native_design;
+
+#[cfg(feature = "nsh")]
+mod icon_contact_sheet;
+
+#[cfg(feature = "nsh")]
+mod native_chrome;
+#[cfg(feature = "nsh")]
+mod native_drawing_links;
+
+#[cfg(feature = "nsh")]
+mod native_assembly_browser;

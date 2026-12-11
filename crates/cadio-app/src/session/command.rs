@@ -6,7 +6,7 @@
 
 use schemars::{JsonSchema, schema_for};
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::{Session, UiSnapshot};
 
@@ -187,6 +187,23 @@ pub struct Command {
 }
 
 impl Command {
+    /// Whether an operator can invoke the command without entering additional parameters.
+    pub fn runs_from_selection(&self) -> bool {
+        if !self.requires_params() {
+            return true;
+        }
+        let Some(sel_key) = self.selection_param else {
+            return false;
+        };
+        let schema = self.params_schema();
+        schema
+            .get("required")
+            .and_then(Value::as_array)
+            .is_some_and(|required| {
+                !required.is_empty() && required.iter().all(|item| item.as_str() == Some(sel_key))
+            })
+    }
+
     /// Whether the command can run against this session right now.
     pub fn available(&self, session: &super::Session) -> bool {
         self.unavailable_reason(session).is_none()
@@ -194,10 +211,34 @@ impl Command {
 
     /// Why the command cannot run against this session right now, if any.
     pub fn unavailable_reason(&self, session: &super::Session) -> Option<&'static str> {
+        self.unavailable_reason_with_params(session, None)
+    }
+
+    /// An explicit task target satisfies the selection requirement. The card
+    /// still lets the command validate that the named target can be edited.
+    pub(crate) fn unavailable_reason_with_params(
+        &self,
+        session: &super::Session,
+        overrides: Option<&Map<String, Value>>,
+    ) -> Option<&'static str> {
         // A command that names one body is available only when exactly one is selected: with
         // two selected its tile has no id to send, and falling back to "the last feature" would
         // act on a body nobody picked. A command that reads the whole selection says so.
-        if self.selection_param.is_some() {
+        if let Some(key) = self.selection_param
+            && !overrides
+                .and_then(|values| values.get(key))
+                .is_some_and(|value| {
+                    let names_body =
+                        |id: &Value| id.as_str().is_some_and(|id| !id.trim().is_empty());
+                    if self.selection_is_array() {
+                        value
+                            .as_array()
+                            .is_some_and(|ids| !ids.is_empty() && ids.iter().all(names_body))
+                    } else {
+                        names_body(value)
+                    }
+                })
+        {
             let selected = session.selected_feature_ids().len();
             if selected == 0 {
                 return Some(if self.multi_selection {

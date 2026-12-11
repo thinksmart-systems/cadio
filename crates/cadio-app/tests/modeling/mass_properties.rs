@@ -8,8 +8,8 @@ fn answer(driver: &mut Driver, request: &str) -> Value {
     serde_json::from_str(&driver.request(request)).expect("a response is JSON")
 }
 
-#[gpui_kit::test]
-fn a_part_says_where_it_balances_and_how_it_resists_turning(_cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn a_part_says_where_it_balances_and_how_it_resists_turning() {
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -40,10 +40,8 @@ fn a_part_says_where_it_balances_and_how_it_resists_turning(_cx: &mut gpui_kit::
     );
 }
 
-#[gpui_kit::test]
-fn a_curved_part_says_where_it_balances_and_how_far_the_chords_push_it(
-    _cx: &mut gpui_kit::TestAppContext,
-) {
+#[test]
+fn a_curved_part_says_where_it_balances_and_how_far_the_chords_push_it() {
     // This test used to assert the opposite: a cylinder had no polyhedral decomposition, so no centroid was
     // claimed. It has a *mesh*, and a curved part now answers through it — the number is real and its chord
     // error is the thing worth stating.

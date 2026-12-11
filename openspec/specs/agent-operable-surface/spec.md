@@ -325,3 +325,17 @@ deleted entity identifier that resolves to `unresolved`.
 - **THEN** the session dispatches to `cadio_kernel::blend::fillet_edges_g2` or `fillet_edges_variable_with_continuity(..., BlendContinuity::G2Curvature, ...)`, produces a validated body distinct from `G1`, and replays deterministically
 - **AND** legacy `.cadio` records omitting `"continuity"` continue to validate and replay identically
 - **AND** combining `"continuity": "g2"` with `chordal_width` or `overflow_mode` is refused explicitly at validation time
+
+### Requirement: Native window command equivalence
+
+The native window SHALL run named controls, user clicks, keyboard commands and authenticated window requests against its active Session and existing registry.
+
+#### Scenario: A client edits the visible document
+
+- **WHEN** a client sends an allowed edit with the current revision to an idle listening window
+- **THEN** the edit updates that window once and enters the same undo history and journal as the equivalent local command
+
+#### Scenario: A stale request follows a local edit
+
+- **WHEN** a client sends a mutation naming an obsolete revision
+- **THEN** the existing refusal is returned without changing the document

@@ -312,7 +312,7 @@ fn editing_the_fixture_project_flips_its_finding() {
         let _ = std::fs::copy(&workspace_lock, dir.join("Cargo.lock"));
     }
     std::fs::copy(fixture.join("Cadio.toml"), dir.join("Cadio.toml")).expect("a project file");
-    std::fs::copy(fixture.join("src/lib.rs"), dir.join("src/lib.rs")).expect("a source");
+    super::write_fresh_source(&fixture, &dir);
     let builder = std::fs::read_to_string(fixture.join("src/bin/design.rs"))
         .expect("the fixture builder")
         .replace("ereader_design::frame()", "ereader_design_edit::frame()");
@@ -445,7 +445,7 @@ fn buildable_copy(tag: &str, fixture: &str) -> std::path::PathBuf {
         let _ = std::fs::copy(&workspace_lock, dir.join("Cargo.lock"));
     }
     std::fs::copy(source.join("Cadio.toml"), dir.join("Cadio.toml")).expect("a project file");
-    std::fs::copy(source.join("src/lib.rs"), dir.join("src/lib.rs")).expect("a source");
+    super::write_fresh_source(&source, &dir);
     let builder = std::fs::read_to_string(source.join("src/bin/design.rs"))
         .expect("the fixture builder")
         .replace(

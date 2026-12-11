@@ -658,14 +658,8 @@ pub struct TaskField {
 }
 
 const BOOLEAN_WORDS: &[&str] = &["false", "true"];
-const COMBINE_OPERATIONS: &[&str] = &["union", "removal", "intersection"];
-const BOOLEAN_OPERATIONS: &[&str] = &["union", "difference", "intersection"];
-const PLANES: &[&str] = &["xy", "xz", "yz"];
-const DIMENSION_KINDS: &[&str] = &["length", "radius"];
-const UNITS: &[&str] = &["mm", "cm", "m", "in"];
-const NAMED_VIEWS: &[&str] = &["front", "top", "right", "iso"];
-const DISPLAY_STYLES: &[&str] = &["shaded", "shaded_edges", "wireframe", "see_through"];
-const PICK_FILTERS: &[&str] = &["faces", "edges", "both"];
+mod choices;
+use choices::{closed_choices, default_choice_word};
 
 fn schema_required(schema: &Value) -> Vec<&str> {
     schema
@@ -695,42 +689,6 @@ fn entity_slot(key: &str) -> Option<usize> {
         "id" | "definition" | "target" | "a" | "on" => Some(0),
         "b" | "tool" => Some(1),
         _ => None,
-    }
-}
-
-fn closed_choices(command_id: &str, key: &str) -> Option<&'static [&'static str]> {
-    match (command_id, key) {
-        (_, "open") => Some(cadio_model::commands::OPEN_FACES),
-        ("doc.combine", "operation") => Some(COMBINE_OPERATIONS),
-        (_, "operation") => Some(BOOLEAN_OPERATIONS),
-        (_, "axis") => Some(AXES),
-        (_, "plane") => Some(PLANES),
-        (_, "kind") => Some(DIMENSION_KINDS),
-        (_, "unit") => Some(UNITS),
-        ("view.named", "name") => Some(NAMED_VIEWS),
-        ("view.style", "style") => Some(DISPLAY_STYLES),
-        (_, "filter") => Some(PICK_FILTERS),
-        _ => None,
-    }
-}
-
-fn default_choice_word(
-    command_id: &str,
-    key: &str,
-    choices: &'static [&'static str],
-) -> &'static str {
-    match (command_id, key) {
-        (_, "open") => "top",
-        ("doc.combine", "operation") => "removal",
-        (_, "operation") => "difference",
-        (_, "axis") => "z",
-        (_, "plane") => "xy",
-        (_, "kind") => "length",
-        (_, "unit") => "mm",
-        ("view.named", "name") => "front",
-        ("view.style", "style") => "shaded_edges",
-        (_, "filter") => "both",
-        _ => choices[0],
     }
 }
 
@@ -792,11 +750,18 @@ fn default_task_value(
                 }
             ));
         }
+        "r0" if command_id == cadio_model::commands::FILLET_VARIABLE => {
+            return Some(serde_json::json!(1.0));
+        }
+        "r1" if command_id == cadio_model::commands::FILLET_VARIABLE => {
+            return Some(serde_json::json!(2.0));
+        }
         "declared" => return Some(serde_json::json!(0.0)),
         "tolerance" => return Some(serde_json::json!(0.05)),
         "quantity" => return Some(serde_json::json!(1)),
         "index" => return Some(serde_json::json!(feature_count)),
-        "angle" => return Some(serde_json::json!(360.0)),
+        "angle" if !schema_is_nullable(property) => return Some(serde_json::json!(360.0)),
+        "overflow_mode" if command_id == cadio_model::commands::FILLET => return None,
         "inner" => return Some(serde_json::json!(1.0)),
         "outer" => return Some(serde_json::json!(3.0)),
         "height" if !schema_has_type(property, "integer") => return Some(serde_json::json!(30.0)),
@@ -880,11 +845,16 @@ pub fn seed_task_params(
 
     for (key, property) in properties {
         let is_required = required.contains(&key.as_str());
-        if key == "ids" && schema_has_type(property, "array") {
+        if matches!(key.as_str(), "ids" | "bodies") && schema_has_type(property, "array") {
             map.insert(key.clone(), serde_json::json!(selected_ids));
             continue;
         }
-        if command.id == cadio_model::commands::FILLET && key == "edges" {
+        if key == "edges"
+            && matches!(
+                command.id,
+                cadio_model::commands::FILLET | cadio_model::commands::FILLET_VARIABLE
+            )
+        {
             if let Some(ref edges) = selected_edges {
                 map.insert(key.clone(), serde_json::json!(edges));
             }
@@ -972,9 +942,9 @@ pub fn task_fields(registry: &Registry, command_id: &str, params: &Value) -> Vec
         let is_required = required.contains(&key.as_str());
         let label = property_label(key, property);
 
-        // Closed vocabularies are checked before scalar types because enum fields like
-        // `view.named.name` emit `$ref` rather than `"type": "string"`.
-        let kind = if key == "ids" && schema_has_type(property, "array") {
+        // Enum fields such as `view.named.name` use `$ref` and need a choice control.
+        let kind = if matches!(key.as_str(), "ids" | "bodies") && schema_has_type(property, "array")
+        {
             TaskFieldKind::EntityList
         } else if let Some(slot) = entity_slot(key) {
             TaskFieldKind::Entity {
@@ -1072,7 +1042,13 @@ pub fn set_task_param(
         return;
     };
     let is_required = schema_required(&schema).contains(&key);
-
+    if command_id == cadio_model::commands::FILLET
+        && key == "overflow_mode"
+        && raw.as_str() == Some("none")
+    {
+        map.remove(key);
+        return;
+    }
     if schema_has_type(property, "integer") {
         let non_negative = property
             .get("minimum")
@@ -1347,7 +1323,18 @@ mod tests {
         assert_eq!(parsed_fillet.edges, Some(vec![0, 2]));
         let fillet_fields = task_fields(&reg, cadio_model::commands::FILLET, &fillet_with_edges);
         let fillet_keys: Vec<&str> = fillet_fields.iter().map(|f| f.key.as_str()).collect();
-        assert_eq!(fillet_keys, ["id", "tangent_chain", "radius"]);
+        assert_eq!(
+            fillet_keys,
+            ["id", "tangent_chain", "radius", "overflow_mode"]
+        );
+        let TaskFieldKind::Choice { row, .. } = &fillet_fields[3].kind else {
+            panic!("fillet overflow policy needs a choice control")
+        };
+        assert_eq!(
+            row.choices,
+            Some(["none", "trim_at_keep_edge", "roll_over_keep_edge"].as_slice())
+        );
+        assert_eq!(row.word.as_deref(), Some("none"));
 
         // 3. doc.fit
         let fit_cmd = reg.get(cadio_model::commands::FIT).unwrap();

@@ -9,61 +9,13 @@
 //!    parameter/dependency errors, and kernel refusals (impossible fillet, negative depth, invalid
 //!    boolean).
 
-use cadio_app::Shell;
 use cadio_app::agent::{Host, Request, Response};
-use cadio_design::{
-    AstOwnership, append_feature, eval_rust_dsl, remove_feature, replace_literal_at,
-    rewrite_ast_binding,
-};
+use cadio_design::{AstOwnership, eval_rust_dsl, rewrite_ast_binding};
+use cadio_design::{append_feature, remove_feature, replace_literal_at};
 use cadio_kernel::mass::{area, volume};
 use cadio_kernel::validate::validate;
 use cadio_kernel::{is_closed, tessellate};
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
-
-fn open_shell_window(
-    cx: &mut TestAppContext,
-) -> (gpui_kit::WindowHandle<Shell>, VisualTestContext) {
-    let handle = cx.open_window(
-        gpui_kit::size(gpui_kit::px(1440.0), gpui_kit::px(900.0)),
-        |window, cx| {
-            gpui_kit::init(cx);
-            cadio_app::init(cx);
-            let mut shell = Shell::with_dark(true, window, cx);
-            shell.set_frame_pump(false);
-            shell.report_scale(1.0);
-            shell
-        },
-    );
-    let mut visual = VisualTestContext::from_window(handle.into(), cx);
-    let focus = handle
-        .update(&mut visual, |shell, _, _| shell.focus_handle())
-        .expect("shell focus");
-    visual.update(|window, cx| {
-        window.focus(&focus, cx);
-        window.render_frame(cx);
-    });
-    (handle, visual)
-}
-
-fn call_shell(
-    visual: &mut VisualTestContext,
-    handle: &gpui_kit::WindowHandle<Shell>,
-    id: &str,
-    params: Value,
-) -> Result<Value, Value> {
-    let out = handle
-        .update(visual, |shell, _, cx| {
-            shell
-                .call(id, params, cx)
-                .map(|outcome| outcome.result)
-                .map_err(|error| error.to_json())
-        })
-        .expect("shell update");
-    visual.update(|window, cx| window.render_frame(cx));
-    out
-}
 
 fn host_call(host: &mut Host, id: &str, params: Value) -> Response {
     host.call(Request {
@@ -141,55 +93,43 @@ pub fn mount_plate() -> Part {
 }
 "#;
 
-#[gpui_kit::test]
-fn ui_to_dsl_roundtrip_preserves_comments_blank_lines_ids_and_single_step_undo(
-    cx: &mut TestAppContext,
-) {
-    let (handle, mut visual) = open_shell_window(cx);
+#[test]
+fn ui_to_dsl_roundtrip_preserves_comments_blank_lines_ids_and_single_step_undo() {
+    let mut app = super::mounted();
 
     // 1. Load initial commented parametric DSL
-    let applied = call_shell(
-        &mut visual,
-        &handle,
-        "doc.apply_rust_dsl",
-        json!({ "source": COMMENTED_PARAMETRIC_SOURCE }),
-    )
-    .expect("apply initial DSL");
+    let applied = app
+        .call(
+            "doc.apply_rust_dsl",
+            json!({ "source": COMMENTED_PARAMETRIC_SOURCE }),
+        )
+        .expect("apply initial DSL");
     assert_eq!(applied["records"], json!(3));
 
     let (init_closed, init_vol, init_area) = eval_body_metrics(COMMENTED_PARAMETRIC_SOURCE);
     assert!(init_closed);
-    let rep0 = call_shell(&mut visual, &handle, "observe.report", json!({})).expect("rep0");
+    let rep0 = app.call("observe.report", json!({})).expect("rep0");
     assert!((rep0["volume"].as_f64().unwrap() - init_vol).abs() < 1e-2);
     assert!((rep0["area"].as_f64().unwrap() - init_area).abs() < 1e-2);
 
     // 2. UI parameter scrub on `let plate_w = 40.0;` (line 7, nth 0) -> 50.0 (derived plate_h -> 25.0)
-    call_shell(
-        &mut visual,
-        &handle,
-        "ui.source_mode",
-        json!({ "mode": "rust" }),
-    )
-    .expect("rust mode");
-    let preview = call_shell(
-        &mut visual,
-        &handle,
-        "ui.source_scrub",
-        json!({ "line": 7, "nth": 0, "value": 45.0, "commit": false }),
-    )
-    .expect("preview scrub");
+    app.call("ui.source_mode", json!({ "mode": "rust" }))
+        .expect("rust mode");
+    let preview = app
+        .call(
+            "ui.source_scrub",
+            json!({ "line": 7, "nth": 0, "value": 45.0, "commit": false }),
+        )
+        .expect("preview scrub");
     assert_eq!(preview["committed"], json!(false));
 
-    let commit = call_shell(
-        &mut visual,
-        &handle,
-        "ui.source_scrub",
-        json!({ "value": 50.0, "commit": true }),
-    )
-    .expect("commit scrub");
+    let commit = app
+        .call("ui.source_scrub", json!({ "value": 50.0, "commit": true }))
+        .expect("commit scrub");
     assert_eq!(commit["committed"], json!(true));
 
-    let dsl_after_param = call_shell(&mut visual, &handle, "observe.rust_dsl", json!({}))
+    let dsl_after_param = app
+        .call("observe.rust_dsl", json!({}))
         .expect("observe after param");
     let src_after_param = dsl_after_param["source"].as_str().unwrap();
     assert!(src_after_param.contains("let plate_w = 50.0;"));
@@ -203,25 +143,23 @@ fn ui_to_dsl_roundtrip_preserves_comments_blank_lines_ids_and_single_step_undo(
 
     let (p_closed, p_vol, p_area) = eval_body_metrics(src_after_param);
     assert!(p_closed);
-    let rep_param = call_shell(&mut visual, &handle, "observe.report", json!({})).expect("rep");
+    let rep_param = app.call("observe.report", json!({})).expect("rep");
     assert!((rep_param["volume"].as_f64().unwrap() - p_vol).abs() < 1e-2);
     assert!((rep_param["area"].as_f64().unwrap() - p_area).abs() < 1e-2);
 
     // Single-step Undo reverts BOTH B-Rep/session state AND DSL source!
-    call_shell(&mut visual, &handle, "doc.undo", json!({})).expect("undo param change");
-    let rep_undo = call_shell(&mut visual, &handle, "observe.report", json!({})).expect("rep undo");
+    app.call("doc.undo", json!({})).expect("undo param change");
+    let rep_undo = app.call("observe.report", json!({})).expect("rep undo");
     assert!((rep_undo["volume"].as_f64().unwrap() - init_vol).abs() < 1e-2);
-    let dsl_undo =
-        call_shell(&mut visual, &handle, "observe.rust_dsl", json!({})).expect("dsl undo");
+    let dsl_undo = app.call("observe.rust_dsl", json!({})).expect("dsl undo");
     assert_eq!(
         dsl_undo["source"].as_str().unwrap(),
         COMMENTED_PARAMETRIC_SOURCE
     );
 
     // Redo restores the 50.0 parameter edit & DSL source
-    call_shell(&mut visual, &handle, "doc.redo", json!({})).expect("redo param change");
-    let dsl_redo =
-        call_shell(&mut visual, &handle, "observe.rust_dsl", json!({})).expect("dsl redo");
+    app.call("doc.redo", json!({})).expect("redo param change");
+    let dsl_redo = app.call("observe.rust_dsl", json!({})).expect("dsl redo");
     assert_eq!(dsl_redo["source"].as_str().unwrap(), src_after_param);
 
     // 3. Feature literal edit via `replace_literal_at` (boss_tab width 10.0 -> 14.0)
@@ -234,16 +172,14 @@ fn ui_to_dsl_roundtrip_preserves_comments_blank_lines_ids_and_single_step_undo(
         "14.0",
     )
     .expect("replace literal");
-    call_shell(
-        &mut visual,
-        &handle,
+    app.call(
         "doc.apply_rust_dsl",
         json!({ "source": edited_feature_src }),
     )
     .expect("apply feature literal edit");
     let (ef_closed, ef_vol, _) = eval_body_metrics(&edited_feature_src);
     assert!(ef_closed);
-    let rep_ef = call_shell(&mut visual, &handle, "observe.report", json!({})).expect("rep ef");
+    let rep_ef = app.call("observe.report", json!({})).expect("rep ef");
     assert!((rep_ef["volume"].as_f64().unwrap() - ef_vol).abs() < 1e-2);
 
     // 4. Feature add via `append_feature`
@@ -254,30 +190,25 @@ fn ui_to_dsl_roundtrip_preserves_comments_blank_lines_ids_and_single_step_undo(
         "cadio_design::body_command(6.0, 6.0, 1.0, 3.0)",
     )
     .expect("append feature");
-    call_shell(
-        &mut visual,
-        &handle,
-        "doc.apply_rust_dsl",
-        json!({ "source": added_src }),
-    )
-    .expect("apply added feature");
+    app.call("doc.apply_rust_dsl", json!({ "source": added_src }))
+        .expect("apply added feature");
     assert!(added_src.contains("// Header comment: Mounting Plate Fixture"));
     assert!(added_src.contains(".feature(\"aux_lug\""));
     let (add_closed, add_vol, _) = eval_body_metrics(&added_src);
     assert!(add_closed);
-    let rep_add = call_shell(&mut visual, &handle, "observe.report", json!({})).expect("rep add");
+    let rep_add = app.call("observe.report", json!({})).expect("rep add");
     assert!((rep_add["volume"].as_f64().unwrap() - add_vol).abs() < 1e-2);
 
     // 1-step Undo removes `aux_lug` from both B-Rep and DSL source
-    call_shell(&mut visual, &handle, "doc.undo", json!({})).expect("undo add");
-    let dsl_after_undo_add =
-        call_shell(&mut visual, &handle, "observe.rust_dsl", json!({})).expect("dsl undo add");
+    app.call("doc.undo", json!({})).expect("undo add");
+    let dsl_after_undo_add = app
+        .call("observe.rust_dsl", json!({}))
+        .expect("dsl undo add");
     assert_eq!(
         dsl_after_undo_add["source"].as_str().unwrap(),
         edited_feature_src
     );
-    let rep_undo_add =
-        call_shell(&mut visual, &handle, "observe.report", json!({})).expect("rep undo add");
+    let rep_undo_add = app.call("observe.report", json!({})).expect("rep undo add");
     assert!((rep_undo_add["volume"].as_f64().unwrap() - ef_vol).abs() < 1e-2);
 
     // 5. Feature delete via `remove_feature`
@@ -287,16 +218,11 @@ fn ui_to_dsl_roundtrip_preserves_comments_blank_lines_ids_and_single_step_undo(
     assert!(deleted_src.contains("// Header comment: Mounting Plate Fixture"));
     assert!(deleted_src.contains(".box_(\"base_body\""));
     assert!(deleted_src.contains(".cut_hole_at(\"center_bore\""));
-    call_shell(
-        &mut visual,
-        &handle,
-        "doc.apply_rust_dsl",
-        json!({ "source": deleted_src }),
-    )
-    .expect("apply deleted feature");
+    app.call("doc.apply_rust_dsl", json!({ "source": deleted_src }))
+        .expect("apply deleted feature");
     let (del_closed, del_vol, _) = eval_body_metrics(&deleted_src);
     assert!(del_closed);
-    let rep_del = call_shell(&mut visual, &handle, "observe.report", json!({})).expect("rep del");
+    let rep_del = app.call("observe.report", json!({})).expect("rep del");
     assert!((rep_del["volume"].as_f64().unwrap() - del_vol).abs() < 1e-2);
 
     // 6. Feature reorder: swap `boss_tab` and `base_body` order in source (with bore still targeting base_body)
@@ -306,14 +232,9 @@ fn ui_to_dsl_roundtrip_preserves_comments_blank_lines_ids_and_single_step_undo(
             "        // Secondary boss tab\n        .box_(\"boss_tab\", 14.0, 10.0, 0.5, 6.0)\n        // Base solid extrusion\n        .box_(\"base_body\", plate_w, plate_h, 2.0, 4.0)",
         );
     assert_ne!(reordered_src, edited_feature_src);
-    call_shell(
-        &mut visual,
-        &handle,
-        "doc.apply_rust_dsl",
-        json!({ "source": reordered_src }),
-    )
-    .expect("apply reordered features");
-    let doc_state = call_shell(&mut visual, &handle, "observe.document", json!({})).expect("doc");
+    app.call("doc.apply_rust_dsl", json!({ "source": reordered_src }))
+        .expect("apply reordered features");
+    let doc_state = app.call("observe.document", json!({})).expect("doc");
     let ids: Vec<&str> = doc_state["features"]
         .as_array()
         .unwrap()
@@ -323,13 +244,16 @@ fn ui_to_dsl_roundtrip_preserves_comments_blank_lines_ids_and_single_step_undo(
     assert_eq!(ids, vec!["mount_plate/boss_tab", "mount_plate/base_body"]);
 
     // 7. Feature suppress (`doc.set_suppressed`) & single-step `doc.undo` restoring BOTH B-Rep and DSL source
-    let pre_suppress_dsl = call_shell(&mut visual, &handle, "observe.rust_dsl", json!({}))
+    let pre_suppress_dsl = app
+        .call("observe.rust_dsl", json!({}))
         .expect("pre suppress dsl")["source"]
         .as_str()
         .unwrap()
         .to_owned();
-    let active_vol = |v: &mut _, h: &_| -> f64 {
-        let doc = call_shell(v, h, "observe.document", json!({})).expect("observe.document");
+    let active_vol = |app: &mut super::native::Mounted| -> f64 {
+        let doc = app
+            .call("observe.document", json!({}))
+            .expect("observe.document");
         doc["features"]
             .as_array()
             .unwrap()
@@ -338,16 +262,14 @@ fn ui_to_dsl_roundtrip_preserves_comments_blank_lines_ids_and_single_step_undo(
             .filter_map(|f| f["volume"].as_f64())
             .sum()
     };
-    let pre_suppress_vol = active_vol(&mut visual, &handle);
+    let pre_suppress_vol = active_vol(&mut app);
 
-    call_shell(
-        &mut visual,
-        &handle,
+    app.call(
         "doc.set_suppressed",
         json!({ "id": "mount_plate/boss_tab", "suppressed": true }),
     )
     .expect("suppress boss_tab");
-    let sup_doc = call_shell(&mut visual, &handle, "observe.document", json!({})).expect("sup doc");
+    let sup_doc = app.call("observe.document", json!({})).expect("sup doc");
     let boss_suppressed = sup_doc["features"]
         .as_array()
         .unwrap()
@@ -356,14 +278,15 @@ fn ui_to_dsl_roundtrip_preserves_comments_blank_lines_ids_and_single_step_undo(
         .and_then(|f| f["suppressed"].as_bool())
         .unwrap_or(false);
     assert!(boss_suppressed, "boss_tab must be marked suppressed");
-    let sup_vol = active_vol(&mut visual, &handle);
+    let sup_vol = active_vol(&mut app);
     assert!(sup_vol < pre_suppress_vol - 100.0);
 
     // 1-step Undo brings back `boss_tab` AND restores the exact commented Rust DSL source!
-    call_shell(&mut visual, &handle, "doc.undo", json!({})).expect("undo suppress");
-    let undo_sup_vol = active_vol(&mut visual, &handle);
+    app.call("doc.undo", json!({})).expect("undo suppress");
+    let undo_sup_vol = active_vol(&mut app);
     assert!((undo_sup_vol - pre_suppress_vol).abs() < 1e-2);
-    let undo_sup_dsl = call_shell(&mut visual, &handle, "observe.rust_dsl", json!({}))
+    let undo_sup_dsl = app
+        .call("observe.rust_dsl", json!({}))
         .expect("undo sup dsl")["source"]
         .as_str()
         .unwrap()

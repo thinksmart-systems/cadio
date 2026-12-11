@@ -12,7 +12,16 @@ description = "Cadio desktop application shell"
 name = "cadio"
 path = "src/main.rs"
 
+[features]
+default = ["nsh"]
+nsh = ["dep:async-channel", "dep:nsh-base", "dep:nsh-core", "dep:nsh-gpu", "dep:nsh-ui-nsh", "dep:nsh-platform-macos", "dep:nsh-platform-linux"]
+
 [dependencies]
+async-channel = { version = "2", optional = true }
+nsh-base = { version = "=0.9.0", default-features = false, features = ["editor"], optional = true }
+nsh-core = { version = "=0.9.0", optional = true }
+nsh-gpu = { version = "=0.9.0", optional = true }
+nsh-ui-nsh = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", rev = "d9cc17cb7e055905690adda2e0b184ad31d5eb04", default-features = false, optional = true }
 cadio-model.workspace = true
 cadio-kernel.workspace = true
 cadio-viewer.workspace = true
@@ -22,18 +31,19 @@ image = "0.25"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
 wgpu = "29.0.4"
-smallvec = "1"
-gpui-kit.workspace = true
-gpui-platform.workspace = true
 schemars.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# Command schemas declare UI field order. The native workbench retains it.
+serde_json = { workspace = true, features = ["preserve_order"] }
 
-[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
-gpui-platform = { workspace = true, features = ["wayland", "x11"] }
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "=0.9.0", default-features = false, features = ["shader", "svg"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "=0.9.0", default-features = false, features = ["shader", "svg"], optional = true }
 
 [dev-dependencies]
-gpui-kit = { workspace = true, features = ["test-support"] }
+resvg = { version = "0.48.1", default-features = false }
 cadio-design.workspace = true
 
 [lints]
@@ -42,3 +52,11 @@ workspace = true
 [package.metadata.cargo-machete]
 # `gpui-platform` is unified with `gpui-kit` to enable Linux/FreeBSD `wayland`/`x11` features.
 ignored = ["gpui-platform"]
+
+[[example]]
+name = "native_viewport_probe"
+required-features = ["nsh"]
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+dispatch2 = "0.3.1"
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CALayer"] }

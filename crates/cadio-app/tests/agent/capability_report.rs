@@ -22,8 +22,8 @@ fn matrix_refusals() -> Vec<String> {
         .collect()
 }
 
-#[gpui_kit::test]
-fn the_report_quotes_the_matrix_word_for_word(_cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn the_report_quotes_the_matrix_word_for_word() {
     let mut driver = Driver::new();
     let report = answer(&mut driver, r#"{"id":"observe.report","params":{}}"#);
     let refusals: Vec<String> = report["result"]["refusals"]
@@ -62,8 +62,8 @@ fn the_report_quotes_the_matrix_word_for_word(_cx: &mut gpui_kit::TestAppContext
 /// A tile for a capability the kernel has not built would be a control that always refuses, and
 /// this project does not ship those: the capability is stated in the report, not offered in the
 /// ribbon. If someone adds the tile without the kernel, this fails before a person meets it.
-#[gpui_kit::test]
-fn no_control_offers_a_capability_the_matrix_refuses(_cx: &mut gpui_kit::TestAppContext) {
+#[test]
+fn no_control_offers_a_capability_the_matrix_refuses() {
     let mut driver = Driver::new();
     let list = answer(&mut driver, r#"{"id":"system.commands","params":{}}"#);
     let commands = list["result"]["commands"]

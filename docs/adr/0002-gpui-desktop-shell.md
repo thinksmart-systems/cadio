@@ -2,8 +2,7 @@
 
 ## Status
 
-Proposed. Blocks the first shell tracer; the viewport subsection is provisional
-until its spike reports measurements.
+Superseded by [ADR 0040](0040-native-desktop-and-gpu-presentation.md) for the product window. This decision records the original GPUI host used by historical tests.
 
 ## Context
 

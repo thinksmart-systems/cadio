@@ -1,5 +1,6 @@
 mod body;
 mod bore;
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 mod curved_boolean;
 mod four_edge;
 mod happy_path;
@@ -7,11 +8,17 @@ mod import_assembly;
 mod interop_and_drawing;
 mod linked_step_placements;
 mod mass_properties;
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[path = "../support/native.rs"]
+mod native;
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 mod pending;
 mod program;
 mod projected_sketch;
 mod rebuild_scheduler;
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 mod rollback;
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 mod selection;
 mod sketch_arcs_and_projection;
 mod sketch_constraints_persistence;
@@ -35,3 +42,5 @@ mod wave30_partition_and_kinematics;
 mod wave31_tnp_reattach;
 mod wave34_signature_anchors;
 mod wave37_external_subassemblies;
+#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+mod workbench;

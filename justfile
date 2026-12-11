@@ -118,21 +118,21 @@ deterministic-collections:
 
 # Feature code may not name a colour; every colour comes from theme tokens.
 ui-tokens:
-    @! grep -rnE 'rgb\(0x|rgba?\([0-9]|#[0-9a-fA-F]{6}\b' crates/cadio-app/src \
+    @! grep -rnE 'rgba?\(0x|rgba?\([0-9]|#[0-9a-fA-F]{6}\b|Rgba::new\([[:space:]]*[0-9]' crates/cadio-app/src \
         --include='*.rs' --exclude='theme.rs' \
         | grep -v '^\s*//' \
         || (echo "ui-tokens: a colour literal escaped the theme module" && exit 1)
 
 # Every label comes from the type scale, not from a number at the call site.
 ui-type:
-    @! grep -rnE 'text_size\(px\([0-9]' crates/cadio-app/src --include='*.rs' --exclude='theme.rs' \
+    @! grep -rnE '(text_size|font_size)\((px\()?([0-9]|[.][0-9])' crates/cadio-app/src --include='*.rs' --exclude='theme.rs' \
         | grep -v '^\s*//' \
         || (echo "ui-type: a text size escaped the type scale" && exit 1)
 
 # No core crate and no session module may depend on a windowing toolkit.
 ui-layering:
-    @! grep -rnE '\bgpui|winit|wgpu|raw.window' crates/cadio-model crates/cadio-kernel \
-        crates/cadio-exchange crates/cadio-viewer crates/cadio-app/src/session \
+    @! grep -rnE '\bgpui|winit|wgpu|raw.window|nsh[-_](core|gpu|engine|platform|ui|base)' crates/cadio-model crates/cadio-kernel \
+        crates/cadio-exchange crates/cadio-viewer crates/cadio-design crates/cadio-app/src/session \
         --include='*.rs' --include='Cargo.toml' \
         || (echo "ui-layering: a core crate names a windowing toolkit" && exit 1)
     @! grep -rln '\bwgpu' crates --include='*.rs' --include='Cargo.toml' \

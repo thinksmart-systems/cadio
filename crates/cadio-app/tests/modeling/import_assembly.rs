@@ -15,10 +15,8 @@ fn answer(driver: &mut Driver, request: &str) -> Value {
     serde_json::from_str(&driver.request(request)).expect("a response is JSON")
 }
 
-#[gpui_kit::test]
-fn an_assembly_becomes_a_definition_and_the_occurrences_the_file_places(
-    _cx: &mut gpui_kit::TestAppContext,
-) {
+#[test]
+fn an_assembly_becomes_a_definition_and_the_occurrences_the_file_places() {
     let mut driver = Driver::new();
     let path = fixture();
     let made = answer(
@@ -98,10 +96,8 @@ fn an_assembly_becomes_a_definition_and_the_occurrences_the_file_places(
     assert!((total - 4000.0).abs() < 1e-6, "two of 2000: {total}");
 }
 
-#[gpui_kit::test]
-fn a_file_that_is_not_an_assembly_is_refused_in_the_readers_words(
-    _cx: &mut gpui_kit::TestAppContext,
-) {
+#[test]
+fn a_file_that_is_not_an_assembly_is_refused_in_the_readers_words() {
     let path = fixture().with_file_name("trimmed-bspline-cap.step");
 
     let mut driver = Driver::new();

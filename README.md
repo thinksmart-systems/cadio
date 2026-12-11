@@ -1,14 +1,16 @@
 # Cadio
 
-**Cadio** is an independent, deterministic, Rust-native CAD stack uniting a pure-Rust B-Rep/NURBS geometric kernel, multi-format CAD exchange, live bidirectional Rust DSL + Document Program authoring, an agent-native command surface, and a GPUI/wgpu desktop workbench.
+**Cadio** is an independent, deterministic, Rust-native CAD stack uniting a pure-Rust B-Rep/NURBS geometric kernel, multi-format CAD exchange, live bidirectional Rust DSL + Document Program authoring, an agent-native command surface, and a nsh 0.9.0/wgpu desktop workbench.
 
 The goal is functional independence from legacy C++ CAD stacks through exact mathematical invariants, exact topology-first modeling, and inspectable, diffable engineering artifacts—without vendor runtimes or opaque binary project files.
+
+The [native desktop migration](docs/native-desktop.md) documents the nsh 0.9.0 build, macOS and Linux installation, update channels, and release qualification.
 
 ## Verified Baseline (`main`)
 
 - **Pure safe Rust workspace (`unsafe_code = "deny"`)**: `~251k` source LOC across 6 crates (`cadio-model`, `cadio-kernel`, `cadio-exchange`, `cadio-viewer`, `cadio-design`, `cadio-app`) with `1,887` `#[test]` functions across the workspace.
 - **264 typed commands across 4 equivalent channels**: Every modeling, assembly, inspection, export, and UI action executes through one closed-schema command registry exposed identically over:
-  1. **Desktop UI** (`cadio` / `just ui`, GPUI + `wgpu` viewport)
+  1. **Desktop UI** (`cadio` / `just ui`, nsh 0.9.0 + embedded `wgpu` viewport)
   2. **Headless CLI** (`cadio run <plan.json | document.cadio> [--base <document.cadio>]`)
   3. **Unix Socket** (`cadio agent serve` / `cadio agent call <id> '<json>'`)
   4. **MCP** (`cadio mcp`, JSON-RPC over stdio)
@@ -35,7 +37,7 @@ cargo run -q -p cadio-app --offline --locked -- run examples/benchmarks/nema17_b
 just test-fast
 
 # Domain integration suites
-just test-ui       # GPUI shell layout, real-click parity, gallery, and GPU display
+just test-ui       # native shell layout, real-click parity, gallery, and GPU display
 just test-agent    # 264-command contract matrix, 4-channel equivalence, MCP, co-edit safety
 just test-dsl      # cadio-design DSL matrix, compile-fail guards, round-trip, golden corpus
 
@@ -55,7 +57,7 @@ See [examples/README.md](examples/README.md) for the interactive Start Surface g
 | [`cadio-exchange`](crates/cadio-exchange) | ~19.5k | Pure-Rust format codecs and diagnostics: STEP AP214/AP242, STL, 3MF, DXF R12, SVG 1.1, glTF 2.0, Vector PDF 1.4 |
 | [`cadio-viewer`](crates/cadio-viewer) | ~2.6k | Host-neutral display preparation, camera navigation, selection/picking, section/explode, HLR drawing sheets |
 | [`cadio-design`](crates/cadio-design) | ~25.6k | Typed Rust DSL front end, Document Program lifting/lowering, Strict AST Ownership, unit/rule checking, project builder |
-| [`cadio-app`](crates/cadio-app) | ~96.8k | Desktop host (`cadio` binary): GPUI + `wgpu` shell, 264-command registry, headless CLI, Unix socket server, and MCP bridge |
+| [`cadio-app`](crates/cadio-app) | ~96.8k | Desktop host (`cadio` binary): nsh 0.9.0 with an embedded `wgpu` viewport, 264-command registry, headless CLI, Unix socket server, and MCP bridge |
 
 Dependency direction flows strictly downward toward `cadio-model` (`cadio-model` has no workspace dependencies; core crates never depend on UI toolkits). See [docs/architecture.md](docs/architecture.md) for ownership boundaries and frame/performance measurements.
 
