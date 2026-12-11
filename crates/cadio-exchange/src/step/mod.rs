@@ -42,6 +42,7 @@
 
 mod assembly;
 mod assembly_reader;
+mod import_scope;
 mod parameters;
 mod part21_build;
 mod part21_geom;
@@ -687,17 +688,7 @@ pub fn write_surface(path: &Path, surface: &cadio_model::NurbsSurface) -> Result
 /// rest of this subset uses.
 pub fn read_surface(path: &Path) -> Result<SurfaceDef, StepError> {
     let text = read_step_text(path)?;
-    let mut part = Part21::default();
-    for (line, statement) in statements(&text) {
-        if statement.is_empty() {
-            continue;
-        }
-        if statement.starts_with('#') {
-            part.entity(&statement, line)?;
-        } else {
-            part.header(&statement, line)?;
-        }
-    }
+    let part = Part21::read(&text)?;
     let Some((number, entity)) = part.surfaces.first().cloned() else {
         return Err(StepError::Unsupported(
             "the file states no surface this subset reads".to_owned(),

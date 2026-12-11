@@ -51,7 +51,7 @@ impl Part21 {
             let (mut body, import_warnings) =
                 self.build_shells_unchecked_with_warnings(unit, &self.surface_models)?;
             body.kind = BodyKind::Sheet;
-            let mut diag = diagnose_body(&body);
+            let mut diag = self.diagnose(&body);
             diag.warnings.extend(import_warnings);
             diag.closed = false;
             if let Err(err) = cadio_kernel::validate::validate(&body) {
@@ -77,7 +77,7 @@ impl Part21 {
                 let (mut body, import_warnings) =
                     self.build_shells_unchecked_with_warnings(unit, &direct_shells)?;
                 body.kind = BodyKind::Sheet;
-                let mut diag = diagnose_body(&body);
+                let mut diag = self.diagnose(&body);
                 diag.warnings.extend(import_warnings);
                 diag.closed = false;
                 if let Err(err) = cadio_kernel::validate::validate(&body) {
@@ -90,7 +90,7 @@ impl Part21 {
         if self.solids.is_empty() && !self.wire_items.is_empty() {
             let (body, import_warnings) =
                 self.build_wire_unchecked_with_warnings(unit, &self.wire_items)?;
-            let mut diag = diagnose_body(&body);
+            let mut diag = self.diagnose(&body);
             diag.warnings.extend(import_warnings);
             if let Err(err) = cadio_kernel::validate::validate(&body) {
                 diag.warnings
@@ -101,7 +101,7 @@ impl Part21 {
         if self.solids.is_empty() && !self.tessellated_solid_ids.is_empty() {
             let (mut body, import_warnings) =
                 self.build_tessellated_unchecked_with_warnings(unit)?;
-            let mut diag = diagnose_body(&body);
+            let mut diag = self.diagnose(&body);
             diag.warnings.extend(import_warnings);
             if diag.open_edges > 0 {
                 body.kind = BodyKind::Sheet;
@@ -111,7 +111,7 @@ impl Part21 {
         }
         let (mut body, import_warnings) =
             self.build_shells_unchecked_with_warnings(unit, &self.solids)?;
-        let mut diag = diagnose_body(&body);
+        let mut diag = self.diagnose(&body);
         diag.warnings.extend(import_warnings);
         if diag.open_edges > 0 {
             body.kind = BodyKind::Sheet;

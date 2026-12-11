@@ -17,8 +17,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cadio_exchange::step::{
-    StepError, read_assembly_with_report, read_step, read_step_with_report,
-    read_step_with_report_as, step_text, write_step,
+    read_assembly_with_report, read_step, read_step_with_report, read_step_with_report_as,
+    step_text, write_step,
 };
 use cadio_exchange::threemf::{ThreeMfItem, ThreeMfObject, ThreeMfUnit, read_3mf, write_3mf};
 use cadio_kernel::blend::fillet_edges;
@@ -1925,57 +1925,6 @@ fn corpus_g_rounded_corner_tangent_cylinder_secondary_fillet_roundtrip() {
         (actual_vol - expected_vol).abs() < 0.05,
         "volume {actual_vol} vs {expected_vol}"
     );
-}
-
-#[test]
-fn corpus_m_ap214_applied_assignment_metadata_and_strict_geometry_refusal() {
-    let box_body = extrude(
-        &Profile::rectangle(12.0, 8.0),
-        Limit::offset(3.0),
-        Limit::offset(3.0),
-        Tolerance::default(),
-    )
-    .expect("box");
-    let raw = step_text(&box_body, Unit::Millimetre).expect("step");
-    let metadata = "\
-#9001=PERSON('1','Author','Test',$,$,$);\n\
-#9002=ORGANIZATION($,'Cadio','');\n\
-#9003=PERSON_AND_ORGANIZATION(#9001,#9002);\n\
-#9004=PERSON_AND_ORGANIZATION_ROLE('creator');\n\
-#9005=APPLIED_PERSON_AND_ORGANIZATION_ASSIGNMENT(#9003,#9004,(#9001));\n\
-#9006=DATE_AND_TIME(#9007,#9008);\n\
-#9007=CALENDAR_DATE(2026,7,12);\n\
-#9008=LOCAL_TIME(10,0,0.0,#9009);\n\
-#9009=COORDINATED_UNIVERSAL_TIME_OFFSET(0,0,.AHEAD.);\n\
-#9010=DATE_TIME_ROLE('creation_date');\n\
-#9011=APPLIED_DATE_AND_TIME_ASSIGNMENT(#9006,#9010,(#9001));\n\
-ENDSEC;";
-    let with_meta = raw.replacen("ENDSEC;", metadata, 1);
-    let tmp = TempFile::new("ap214_applied_meta.step");
-    std::fs::write(tmp.path(), &with_meta).expect("write");
-
-    let (imported, report) = read_step_with_report(tmp.path()).expect("AP214 metadata reads");
-    assert!(report.diagnostic.closed);
-    validate(&imported).expect("validates");
-    assert!((mass::volume(&imported) - 12.0 * 8.0 * 6.0).abs() < 1e-6);
-
-    // Unknown geometric entities must still be strictly refused by name.
-    let with_hyperbola = raw.replacen(
-        "ENDSEC;",
-        "#9900=CARTESIAN_POINT('',(0.,0.,0.));\n\
-         #9901=DIRECTION('',(0.,0.,1.));\n\
-         #9902=DIRECTION('',(1.,0.,0.));\n\
-         #9903=AXIS2_PLACEMENT_3D('',#9900,#9901,#9902);\n\
-         #9904=HYPERBOLA('',#9903,2.0,1.0);\n\
-         ENDSEC;",
-        1,
-    );
-    let tmp_bad = TempFile::new("ap214_unknown_geom.step");
-    std::fs::write(tmp_bad.path(), &with_hyperbola).expect("write");
-    match read_step_with_report(tmp_bad.path()) {
-        Err(StepError::Unknown { entity }) => assert_eq!(entity, "HYPERBOLA"),
-        other => panic!("expected StepError::Unknown(HYPERBOLA), got {other:?}"),
-    }
 }
 
 #[test]

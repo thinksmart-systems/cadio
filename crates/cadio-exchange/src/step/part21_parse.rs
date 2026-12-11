@@ -217,6 +217,7 @@ pub(super) struct Part21 {
     /// Every entity as it was written, so the assembly pass can read the product chain without the
     /// typed parsers having to know about it.
     pub(super) records: BTreeMap<u64, (String, String)>,
+    pub(super) omitted: Vec<String>,
     /// Complex `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION` id -> `ITEM_DEFINED_TRANSFORMATION` id.
     pub(super) complex_transforms: BTreeMap<u64, u64>,
     /// AP242 `COORDINATES_LIST` id -> 3D point list (1-based indexed in faces).
@@ -231,19 +232,7 @@ pub(super) struct Part21 {
 impl Part21 {
     /// Stage 1: parse Part 21 `HEADER` and `DATA`, including complex instances, and validate `SI_UNIT`.
     pub(super) fn parse(text: &str) -> Result<Self, StepError> {
-        let mut part = Self::default();
-        for (line, statement) in statements(text) {
-            if statement.is_empty() {
-                continue;
-            }
-            if statement.starts_with('#') {
-                part.entity(&statement, line)?;
-            } else {
-                part.header(&statement, line)?;
-            }
-        }
-        // The unit is validated once here and used at build time: millimetres, another SI prefix
-        // of the metre, or a conversion such as the inch are all lengths this reader states.
+        let part = Self::read(text)?;
         part.length_unit()?;
         Ok(part)
     }
@@ -304,9 +293,13 @@ impl Part21 {
     }
 
     /// Read one entity (simple or complex instance), refusing a name outside the subset by that name.
-    pub(super) fn entity(&mut self, statement: &str, line: usize) -> Result<(), StepError> {
+    pub(super) fn entity(
+        &mut self,
+        instance: ParsedInstance,
+        line: usize,
+    ) -> Result<(), StepError> {
         let malformed = |what: String| StepError::Malformed { line, what };
-        let (number, entity, arguments) = match instance_of(statement, line)? {
+        let (number, entity, arguments) = match instance {
             ParsedInstance::Simple {
                 number,
                 entity,

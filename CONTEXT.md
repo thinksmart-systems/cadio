@@ -45,11 +45,11 @@ first — before it becomes a body. It is interface state until it closes, so on
 is one undo step, and a refused outline stays on screen with its reason (ADR 0016).
 _Avoid_: calling a sketch a constraint solver, or a drawn profile a second kind of profile
 
-**Revolve**: A profile turned a full turn about an axis, so a straight segment sweeps a
+**Revolve**: A profile swept about an axis, so a straight segment sweeps a
 plane annulus, a cylinder or a cone. Cadio's closure is a profile of straight segments on a
-plane through a world axis, strictly to one side of it; the body is exact (Pappus for the
+plane through a world axis, strictly to one side of it. A partial sweep has planar end caps. The body is exact (Pappus for the
 volume) and has no reference measurement behind it (ADR 0015).
-_Avoid_: calling a partial turn a revolve, or a revolve an extrusion with a round profile
+_Avoid_: calling a revolve an extrusion with a round profile
 
 **Occurrence**: A part seen in a position: a reference to a definition, a placement and a
 quantity, recorded as a document command so it replays and diffs like anything else. It

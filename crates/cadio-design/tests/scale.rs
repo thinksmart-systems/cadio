@@ -24,6 +24,7 @@ fn polygon(sides: usize, radius: f64) -> CreateProfileParams {
         })
         .collect();
     CreateProfileParams {
+        projections: Vec::new(),
         points,
         arcs: Vec::new(),
         dimensions: Vec::new(),

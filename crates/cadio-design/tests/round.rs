@@ -26,6 +26,7 @@ fn context() -> Context {
 /// A circle of `radius` drawn as two half-turn arcs, swept from `below` to `above`.
 fn disc(centre_x: f64, radius: f64, below: f64, above: f64) -> CreateProfileParams {
     CreateProfileParams {
+        projections: Vec::new(),
         points: vec![[centre_x + radius, 0.0], [centre_x - radius, 0.0]],
         arcs: vec![
             ProfileArc {

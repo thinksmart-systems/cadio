@@ -2,14 +2,11 @@
 //! and tolerance / GD&T annotated engineering drawing tests (`SVG`, `PDF`, `DXF`, and desktop UI).
 
 use std::f64::consts::PI;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use cadio_app::Shell;
 use cadio_app::handles;
-use cadio_app::session::{
-    CommandError, HandleInfo, ParamCheck, Placement, Registry, Session, UiSnapshot, body_is_closed,
-    builtin,
-};
+use cadio_app::session::{CommandError, HandleInfo, Placement, Session, body_is_closed};
 use cadio_exchange::dxf::{
     DxfEntity, LAYER_DIMENSIONS, LAYER_GDT, dxf_engineering_drawing_annotated_text, read_dxf_str,
     write_dxf_engineering_drawing_annotated,
@@ -29,50 +26,9 @@ use cadio_kernel::{Limit, extrude, mass};
 use cadio_model::{Body, Profile, Tolerance, Unit};
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
-use serde_json::{Value, json};
+use serde_json::json;
 
-struct TempDirGuard(PathBuf);
-
-impl TempDirGuard {
-    fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "cadio-interop-drawing-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or_default()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn strict_registry() -> Registry {
-    Registry::new(builtin()).with_mode(ParamCheck::Strict)
-}
-
-fn call_session(
-    registry: &Registry,
-    session: &mut Session,
-    id: &str,
-    params: Value,
-) -> Result<Value, CommandError> {
-    registry
-        .call(id, params, session, &UiSnapshot::default())
-        .map(|o| o.result)
-}
+use super::support::{TempDirGuard, call_session, strict_registry};
 
 /// Write a independent 6-face STEP box (40 x 30 x 10) with an unshared split edge and
 /// a 0.004 mm micro-gap seam so `doc.import_step` diagnoses open boundaries and `doc.heal`
@@ -188,6 +144,111 @@ fn write_dirty_micro_gap_box_step(path: &Path) {
     }
     assert!(replaced);
     std::fs::write(path, out_lines.join("\n") + "\n").expect("write dirty step");
+}
+
+#[test]
+fn step_import_keeps_a_solid_with_unsupported_attributes_but_refuses_unsupported_edge_geometry() {
+    let registry = strict_registry();
+    let tmp = TempDirGuard::new("step-dependencies");
+    let path = tmp.path("part.step");
+    let body = extrude(
+        &Profile::rectangle(40.0, 24.0),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        Tolerance::default(),
+    )
+    .unwrap();
+    let step = step_text(&body, Unit::Millimetre).unwrap();
+    let edge = step
+        .lines()
+        .find(|line| line.contains("=EDGE_CURVE("))
+        .unwrap();
+    let curve = edge.split('#').nth(3).unwrap().split(',').next().unwrap();
+    let extra = "#9000=NAME_ATTRIBUTE('operator''s note #9001',#9001);\n\
+                 #9001=TEXT_LITERAL('spare label');\n\
+                 #9002=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));\n";
+    let representation = step
+        .lines()
+        .find(|line| line.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION("))
+        .unwrap();
+    let generic = representation
+        .replace("ADVANCED_BREP_SHAPE_REPRESENTATION", "SHAPE_REPRESENTATION")
+        .replacen(",(", ",(#9001,", 1);
+    let decorated = step
+        .replace(representation, &generic)
+        .replace("ENDSEC;\nEND-ISO", &format!("{extra}ENDSEC;\nEND-ISO"));
+    std::fs::write(&path, &decorated).unwrap();
+
+    let mut session = Session::new();
+    let report = call_session(
+        &registry,
+        &mut session,
+        "doc.import_step",
+        json!({"path":path}),
+    )
+    .expect("optional attributes do not prevent delivery of the solid");
+    assert_eq!(report["faces"], 6);
+    assert!((report["volume"].as_f64().unwrap() - 9600.0).abs() < 1e-8);
+    assert_eq!(report["closed"], true);
+    assert!(report["warnings"].to_string().contains("NAME_ATTRIBUTE"));
+
+    let damaged = decorated.replace(&format!("#{curve},"), "#9001,");
+    std::fs::write(&path, damaged).unwrap();
+    let mut empty = Session::new();
+    let error = call_session(
+        &registry,
+        &mut empty,
+        "doc.import_step",
+        json!({"path":path}),
+    )
+    .expect_err("unsupported geometry referred to by a solid must be refused");
+    assert!(error.to_string().contains("TEXT_LITERAL"));
+    assert!(empty.features().is_empty());
+}
+
+#[test]
+fn step_import_refuses_unsupported_geometry_alongside_a_supported_solid() {
+    let registry = strict_registry();
+    let tmp = TempDirGuard::new("step-mixed-solids");
+    let path = tmp.path("mixed.step");
+    let body = extrude(
+        &Profile::rectangle(40.0, 24.0),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        Tolerance::default(),
+    )
+    .unwrap();
+    let step = step_text(&body, Unit::Millimetre).unwrap();
+    let shell = step
+        .lines()
+        .find(|line| line.contains("=CLOSED_SHELL("))
+        .unwrap()
+        .split('=')
+        .next()
+        .unwrap();
+    let rep = step
+        .lines()
+        .find(|line| line.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION("))
+        .unwrap();
+    let mixed = rep
+        .replace("ADVANCED_BREP_SHAPE_REPRESENTATION", "SHAPE_REPRESENTATION")
+        .replacen(",(", ",(#9001,", 1);
+    let step = step.replace(rep, &mixed).replace(
+        "ENDSEC;\nEND-ISO",
+        &format!("#9001=FACETED_BREP('also part of the shape',{shell});\nENDSEC;\nEND-ISO"),
+    );
+    std::fs::write(&path, step).unwrap();
+
+    let mut session = Session::new();
+    let error = call_session(
+        &registry,
+        &mut session,
+        "doc.import_step",
+        json!({"path":path}),
+    )
+    .expect_err("import must not return only part of the shape");
+    assert!(error.to_string().contains("FACETED_BREP"), "{error}");
+    assert!(session.features().is_empty());
 }
 
 #[test]

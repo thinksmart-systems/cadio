@@ -2572,7 +2572,7 @@ fn a_body_of_revolution_is_made_and_turned_from_the_panel(cx: &mut gpui_kit::Tes
     cx.update(|window, cx| window.render_frame(cx));
     let focus = cx.update(|_, cx| view.read(cx).focus_handle());
     cx.update(|window, cx| window.focus(&focus, cx));
-    cx.simulate_keystrokes("9");
+    cx.simulate_keystrokes("0");
     cx.simulate_keystrokes("enter");
     cx.update(|window, cx| window.render_frame(cx));
     let (outcome, task) = cx.update(|_, cx| {
@@ -2583,7 +2583,7 @@ fn a_body_of_revolution_is_made_and_turned_from_the_panel(cx: &mut gpui_kit::Tes
         )
     });
     let combined = format!("{outcome} {task}");
-    assert!(combined.contains("full turn"), "{combined}");
+    assert!(combined.contains("angle"), "{combined}");
     let angle_kept = cx.update(|_, cx| {
         view.read(cx).session().features()[0]
             .recipe

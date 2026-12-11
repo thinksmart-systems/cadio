@@ -982,6 +982,15 @@ impl SketchSpline {
     }
 }
 
+/// A source B-Rep edge whose projected endpoints can drive outline vertices.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileProjection {
+    pub entity: String,
+    pub edge: u64,
+    pub vertices: [Option<usize>; 2],
+}
+
 /// Associative reference geometry projected from a 3D edge onto a sketch plane.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -991,8 +1000,8 @@ pub struct ProjectedEdgeLink {
     pub id: Option<String>,
     /// Source 3D body or feature entity identity.
     pub entity: String,
-    /// Zero-based edge index on the source 3D entity.
-    pub edge: usize,
+    /// Persistent B-Rep edge identity on the source feature.
+    pub edge: u64,
     /// Sampled 2D polyline points along the projected edge in sketch coordinates.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<Point2>,
@@ -1006,7 +1015,7 @@ impl ProjectedEdgeLink {
     pub fn new(
         id: Option<String>,
         entity: impl Into<String>,
-        edge: usize,
+        edge: u64,
         points: Vec<Point2>,
         segments: Vec<Segment>,
     ) -> Result<Self, String> {

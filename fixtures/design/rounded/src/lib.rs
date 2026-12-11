@@ -71,6 +71,7 @@ fn outline(radius: f64) -> Vec<Step> {
 fn profile(radius: f64) -> Command {
     let steps = outline(radius);
     Command::CreateProfile(CreateProfileParams {
+        projections: Vec::new(),
         points: steps.iter().map(|(start, _)| *start).collect(),
         arcs: steps
             .iter()

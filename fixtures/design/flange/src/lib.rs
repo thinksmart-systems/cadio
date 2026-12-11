@@ -9,10 +9,10 @@ use cadio_model::commands::{
     BooleanParams, Command, CreateBodyParams, CreateProfileParams, ProfileArc,
 };
 
-/// A circle of `radius` about the vertical line through the origin, its plane `at` a height and
-/// swept from `below` to `above` that plane.
+/// A disk of `radius` on the plane `at`, swept from `below` to `above`.
 fn disc(radius: f64, at: f64, below: f64, above: f64) -> Command {
     Command::CreateProfile(CreateProfileParams {
+        projections: Vec::new(),
         points: vec![[radius, 0.0], [-radius, 0.0]],
         arcs: vec![
             ProfileArc {
