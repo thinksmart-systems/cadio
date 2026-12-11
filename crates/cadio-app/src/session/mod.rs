@@ -5920,23 +5920,37 @@ impl Session {
                 unchanged.push(link_id.clone());
                 continue;
             }
-            // The faces this file's definitions are addressed by before it changes, in body order:
-            // a mate names a face by index and the anchor records its geometry, so both are what
-            // find the face again on the body the reload built. The first refresh opens the undo
-            // step; the rest of the reload joins it, so refreshing five files is one step.
-            if reloaded.is_empty() {
-                self.checkpoint();
-            }
-            let definitions_before = links::definition_faces(self, link_id);
+            // Validate each replacement, including mate anchors and projections, before
+            // opening the undo step shared by all successfully reloaded files.
+            let mut staged = self.clone_document();
+            let definitions_before = links::definition_faces(&staged, link_id);
             links::apply_loaded(
-                self,
+                &mut staged,
                 link_id,
                 &link.clone().with_digest(digest.as_deref()),
                 &loaded,
                 mount,
                 &placed,
             );
-            links::rebind_mates(self, &definitions_before);
+            links::rebind_mates(&mut staged, &definitions_before);
+            staged.resolve_mates();
+            if let Err(reason) = self.evaluate_projected_changes(&mut staged) {
+                failures.push(LinkReloadFailure {
+                    definition: link_id.clone(),
+                    path: link.path.as_str().to_owned(),
+                    reason,
+                });
+                continue;
+            }
+            staged.refresh_occurrence_bodies();
+            if reloaded.is_empty() {
+                self.checkpoint();
+            }
+            staged.document.authored_rust_source = None;
+            staged.document.ast_bindings = None;
+            self.document = staged.document;
+            self.brep_scope = staged.brep_scope;
+            self.rollback = staged.rollback;
             reloaded.push(LinkReloaded {
                 definition: link_id.clone(),
                 path: link.path.as_str().to_owned(),
@@ -5944,8 +5958,6 @@ impl Session {
             });
         }
         if !reloaded.is_empty() {
-            self.refresh_occurrences();
-            self.resolve_mates();
             self.invalidate_caches();
         }
         Ok(LinkReloadReport {

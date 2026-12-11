@@ -499,7 +499,7 @@ impl Session {
                 .insert(feature.id.clone(), placement.to_occurrence_placement());
             staged.resolve_mates();
         }
-        self.evaluate_projected_changes(staged, placement.is_none().then_some(source))
+        self.evaluate_projected_changes(&mut staged)
     }
 
     pub(super) fn projected_dependents_after_mates(
@@ -511,7 +511,7 @@ impl Session {
         }
         let mut staged = self.clone_document();
         staged.apply_solved_placements(solved);
-        self.evaluate_projected_changes(staged, None)
+        self.evaluate_projected_changes(&mut staged)
     }
 
     fn has_projected_profiles(&self) -> bool {
@@ -520,13 +520,28 @@ impl Session {
             .any(|feature| feature.recipe.as_ref().is_some_and(has_projections))
     }
 
-    fn evaluate_projected_changes(
+    pub(super) fn evaluate_projected_changes(
         &self,
-        mut staged: Session,
-        edited: Option<usize>,
+        staged: &mut Session,
     ) -> Result<ProjectedRebuild, String> {
+        if !self.has_projected_profiles() {
+            return Ok(ProjectedRebuild::default());
+        }
         // The rollback bar limits display. Later profiles still need valid rebuilt bodies.
+        let rollback = staged.rollback;
         staged.rollback = staged.features().len();
+        let edits = self.features().iter().zip(staged.features()).enumerate();
+        let edited = edits
+            .clone()
+            .filter_map(|(index, (before, after))| {
+                let replaced = match (&before.body, &after.body) {
+                    (Some(before), Some(after)) => !Arc::ptr_eq(before, after),
+                    (None, None) => false,
+                    _ => true,
+                };
+                replaced.then_some(index)
+            })
+            .collect();
         let mut rebuild = ProjectionEvaluation {
             indices: staged
                 .features()
@@ -535,11 +550,7 @@ impl Session {
                 .map(|(i, f)| (f.id.clone(), i))
                 .collect(),
             edited,
-            moved: self
-                .features()
-                .iter()
-                .zip(staged.features())
-                .enumerate()
+            moved: edits
                 .filter_map(|(i, (before, after))| {
                     (before.placement != after.placement).then_some(i)
                 })
@@ -550,9 +561,10 @@ impl Session {
         };
         for (index, feature) in self.features().iter().enumerate() {
             if feature.recipe.as_ref().is_some_and(has_projections) {
-                rebuild.evaluate(&mut staged, index)?;
+                rebuild.evaluate(staged, index)?;
             }
         }
+        staged.rollback = rollback;
         Ok(rebuild.updates)
     }
 
@@ -607,7 +619,7 @@ pub(super) struct ProjectedRebuild {
 
 struct ProjectionEvaluation {
     indices: BTreeMap<String, usize>,
-    edited: Option<usize>,
+    edited: BTreeSet<usize>,
     moved: BTreeSet<usize>,
     changed: BTreeMap<usize, bool>,
     visiting: BTreeSet<usize>,
@@ -620,7 +632,7 @@ impl ProjectionEvaluation {
             return Ok(*changed);
         }
         let feature = staged.document.features[index].clone();
-        let edited = self.edited == Some(index);
+        let edited = self.edited.contains(&index);
         let mut changed = self.moved.contains(&index);
         let Some(recipe) = feature.recipe.clone() else {
             return Ok(changed || edited);

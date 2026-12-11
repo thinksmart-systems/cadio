@@ -2,7 +2,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    ParsedInstance, Part21, StepError, StepSewingDiagnostic, diagnose_body, instance_of, statements,
+    ParsedInstance, Part21, StepError, StepSewingDiagnostic, diagnose_body, instance_of, named,
+    statements,
 };
 use cadio_model::Body;
 
@@ -68,20 +69,28 @@ fn shape_dependencies(entities: &BTreeMap<u64, &ParsedInstance>) -> BTreeSet<u64
         .filter(|entity| entity.is_shape_root(carries_solid))
         .map(|e| e.number())
         .collect();
-    // A generic shape representation can also carry a solid and its representation context.
-    let shape_roots: BTreeSet<_> = pending.iter().copied().collect();
-    pending.extend(entities.values().filter_map(|entity| {
+    pending.extend(entities.values().filter_map(|instance| {
         let ParsedInstance::Simple {
             number,
             entity,
             arguments,
-        } = entity
+        } = instance
         else {
             return None;
         };
-        (entity == "SHAPE_REPRESENTATION"
-            && entity_refs(arguments).any(|id| shape_roots.contains(&id)))
-        .then_some(*number)
+        if entity != "SHAPE_REPRESENTATION" {
+            return None;
+        }
+        let items = named(arguments, 2).ok()?;
+        // A placement-only representation may be a parent assembly or a drawing.
+        // Its frame is reached through the actual transformation when used by a shape.
+        entity_refs(items[0])
+            .any(|id| {
+                entities.get(&id).is_none_or(|item| {
+                    !item.is_presentation_item() && !item.has_kind("AXIS2_PLACEMENT_3D")
+                })
+            })
+            .then_some(*number)
     }));
     let mut required = BTreeSet::new();
     while let Some(number) = pending.pop() {
@@ -91,13 +100,19 @@ fn shape_dependencies(entities: &BTreeMap<u64, &ParsedInstance>) -> BTreeSet<u64
             match instance {
                 ParsedInstance::Simple {
                     entity, arguments, ..
-                } if matches!(
-                    entity.as_str(),
-                    "SHAPE_REPRESENTATION" | "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"
-                ) =>
-                {
-                    // The shape payloads are already roots. A generic representation also
-                    // carries its context and can list independent presentation items.
+                } if entity == "SHAPE_REPRESENTATION" => {
+                    if let Ok(items) = named(arguments, 2) {
+                        pending.extend(entity_refs(items[0]).filter(|id| {
+                            entities
+                                .get(id)
+                                .is_none_or(|item| !item.is_presentation_item())
+                        }));
+                        pending.extend(entity_refs(items[1]));
+                    }
+                }
+                ParsedInstance::Simple {
+                    entity, arguments, ..
+                } if entity == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION" => {
                     pending.extend(entity_refs(arguments).last());
                 }
                 ParsedInstance::Simple { arguments, .. } => pending.extend(entity_refs(arguments)),
@@ -146,6 +161,27 @@ impl ParsedInstance {
         match self {
             Self::Simple { entity, .. } => entity == kind,
             Self::Complex { parts, .. } => parts.iter().any(|(name, _)| name == kind),
+        }
+    }
+
+    fn is_presentation_item(&self) -> bool {
+        let is_presentation = |kind: &str| {
+            matches!(
+                kind,
+                "COMPOSITE_TEXT"
+                    | "COMPOSITE_TEXT_WITH_EXTENT"
+                    | "TEXT_LITERAL"
+                    | "TEXT_LITERAL_WITH_EXTENT"
+                    | "DRAUGHTING_CALLOUT"
+                    | "LEADER_DIRECTED_CALLOUT"
+                    | "ANNOTATION_CURVE_OCCURRENCE"
+                    | "ANNOTATION_TEXT_OCCURRENCE"
+                    | "ANNOTATION_FILL_AREA_OCCURRENCE"
+            )
+        };
+        match self {
+            Self::Simple { entity, .. } => is_presentation(entity),
+            Self::Complex { parts, .. } => parts.iter().any(|(kind, _)| is_presentation(kind)),
         }
     }
 
