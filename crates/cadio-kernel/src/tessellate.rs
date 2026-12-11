@@ -42,24 +42,23 @@ impl Triangle {
 }
 
 /// The triangle mesh of a body, at a tolerance.
-///
-/// Every surface the model carries is meshed: planes (with or without holes), cylinders
-/// and cones. The one refusal left is a hole that cannot be bridged to its face's boundary
-/// without crossing it — a hole that is not inside the face — which nothing a person can
-/// draw produces.
+#[tracing::instrument(level = "debug", skip_all)]
 pub fn tessellate(body: &Body, tolerance: Tolerance) -> Result<Vec<Triangle>, KernelError> {
     let mut triangles = Vec::new();
     for (_, face) in tessellate_faces(body, tolerance)? {
         triangles.extend(face);
     }
+    debug_assert!(
+        triangles.iter().all(|t| [t.a, t.b, t.c]
+            .iter()
+            .all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite())),
+        "tessellate produced non-finite vertex"
+    );
     Ok(triangles)
 }
 
 /// The mesh of every face, in the body's own order, each with the face it belongs to.
-///
-/// A wall is the material between two faces, so measuring it needs to know which face a
-/// triangle came from: a distance between triangles of one face measures a triangulation, not
-/// a wall.
+#[tracing::instrument(level = "debug", skip_all)]
 pub fn tessellate_faces(
     body: &Body,
     tolerance: Tolerance,

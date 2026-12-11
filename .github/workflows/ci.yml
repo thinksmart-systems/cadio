@@ -31,6 +31,8 @@ jobs:
           node-version: "22"
       - name: Install OpenSpec CLI (if not preinstalled)
         run: command -v openspec >/dev/null || npm install -g @fission-ai/openspec
+      - name: Install Quint CLI (if not preinstalled)
+        run: command -v quint >/dev/null || npm install -g @informalsystems/quint
       - name: Install headless Linux GPUI / Vulkan dependencies
         run: |
           sudo apt-get update
@@ -46,10 +48,16 @@ jobs:
         run: just fmt-check
       - name: Install cargo-deny
         uses: taiki-e/install-action@cargo-deny
+      - name: Install cargo-machete
+        uses: taiki-e/install-action@cargo-machete
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
       - name: Dependency license, ban, and source check
         run: just deny
+      - name: Unused dependency check
+        run: just unused-deps
+      - name: Quint formal specification check
+        run: just formal-check
       - name: Run fast gate (tokens, type, layering, layout, ratchets, specs, --lib)
         run: just test-fast
 

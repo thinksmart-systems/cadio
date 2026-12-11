@@ -9,8 +9,6 @@ publish.workspace = true
 description = "Engineering visualization and interaction for Cadio"
 
 [dependencies]
-cadio-model.workspace = true
-cadio-kernel.workspace = true
 
 [lints]
 workspace = true

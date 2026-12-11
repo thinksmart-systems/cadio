@@ -155,9 +155,9 @@ governance-test:
 deny:
     cargo deny --offline check licenses bans sources
 
-# Detect unused dependencies across the workspace via cargo-machete.
+# Detect unused dependencies across workspace crates via cargo-machete.
 unused-deps:
-    cargo machete
+    cargo machete crates
 
 # Install repository git hooks from .githooks/.
 hooks-install:

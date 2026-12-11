@@ -1,0 +1,1030 @@
+use super::*;
+
+impl Part21 {
+    pub(super) fn length_unit(&self) -> Result<f64, StepError> {
+        if let Some(measure) = self.conversion {
+            let (value, base) = self.measures.get(&measure).copied().ok_or_else(|| {
+                StepError::Unsupported(format!(
+                    "CONVERSION_BASED_UNIT names measure #{measure}, which the file does not state"
+                ))
+            })?;
+            let base_millimetres = self.unit_scales.get(&base).copied().ok_or_else(|| {
+                StepError::Unsupported(format!(
+                    "the conversion factor for unit #{measure} is stated in unit #{base}, which the \
+                     file does not define"
+                ))
+            })?;
+            let millimetres = value * base_millimetres;
+            if !(millimetres.is_finite() && millimetres > 0.0) {
+                return Err(StepError::Unsupported(format!(
+                    "CONVERSION_BASED_UNIT states {value} of unit #{base}, and {millimetres} \
+                     millimetres is not a usable length"
+                )));
+            }
+            return Ok(millimetres);
+        }
+        if let Some((prefix, name)) = &self.si_unit {
+            return si_millimetres(prefix, name);
+        }
+        Err(StepError::Unsupported(
+            "the file states no length unit, so the length of its numbers is unknown".to_owned(),
+        ))
+    }
+
+    /// One `SI_UNIT` as a length: its prefix says how many millimetres one unit is.
+    pub(super) fn si_unit_part(
+        &mut self,
+        number: Option<u64>,
+        arguments: &str,
+        line: usize,
+    ) -> Result<(), StepError> {
+        let malformed = |what: String| StepError::Malformed { line, what };
+        let items = arguments_of(inside(arguments));
+        let [prefix, name] = match items[..] {
+            [prefix, name] => [prefix, name],
+            _ => {
+                return Err(malformed(
+                    "SI_UNIT is not a prefix and a unit name".to_owned(),
+                ));
+            }
+        };
+        if matches!(name, ".RADIAN." | ".STERADIAN.") {
+            return Ok(());
+        }
+        let millimetres = si_millimetres(prefix, name)?;
+        self.si_unit = Some((prefix.to_owned(), name.to_owned()));
+        if let Some(number) = number {
+            self.unit_scales.insert(number, millimetres);
+        }
+        Ok(())
+    }
+
+    /// A `CONVERSION_BASED_UNIT`, whose factor is a `MEASURE_WITH_UNIT` stated elsewhere.
+    pub(super) fn conversion_unit(
+        &mut self,
+        number: Option<u64>,
+        arguments: &str,
+        line: usize,
+    ) -> Result<(), StepError> {
+        let malformed = |what: String| StepError::Malformed { line, what };
+        // `('name',#conversion_factor)`: one argument after the entity's own name.
+        let items = named(arguments, 1).map_err(malformed)?;
+        let measure = reference_of(items[0]).map_err(malformed)?;
+        self.conversion = Some(measure);
+        if let Some(number) = number {
+            self.conversion_units.insert(number, measure);
+        }
+        Ok(())
+    }
+
+    /// A `MEASURE_WITH_UNIT`: a value and the unit the value is counted in.
+    pub(super) fn measure(
+        &mut self,
+        number: u64,
+        arguments: &str,
+        line: usize,
+    ) -> Result<(), StepError> {
+        let malformed = |what: String| StepError::Malformed { line, what };
+        let items = arguments_of(inside(arguments));
+        let [value, unit] = match items[..] {
+            [value, unit] => [value, unit],
+            _ => {
+                return Err(malformed(
+                    "MEASURE_WITH_UNIT is not a value and a unit".to_owned(),
+                ));
+            }
+        };
+        let value = measure_value_of(value).map_err(malformed)?;
+        // A conversion factor is a ratio: zero or negative would invert or erase a solid, and a
+        // number that is not finite is not a unit.
+        if !(value.is_finite() && value > 0.0) {
+            return Err(StepError::Unsupported(format!(
+                "MEASURE_WITH_UNIT #{number} states the conversion factor {value}, and a factor must \
+                 be positive and finite"
+            )));
+        }
+        let unit = reference_of(unit).map_err(malformed)?;
+        self.measures.insert(number, (value, unit));
+        Ok(())
+    }
+
+    pub(super) fn missing(reference: u64, kind: &str) -> StepError {
+        StepError::Unsupported(format!("the file does not define {kind} #{reference}"))
+    }
+
+    pub(super) fn point_at(&self, reference: u64, scale: f64) -> Result<Point3, StepError> {
+        let point = self
+            .points
+            .get(&reference)
+            .ok_or_else(|| Self::missing(reference, "point"))?;
+        Ok(Point3::new(
+            point.x / scale,
+            point.y / scale,
+            point.z / scale,
+        ))
+    }
+
+    /// The whole of a curve, for a surface that is generated by one: no trim, because a surface is
+    /// unbounded and the face trims it.
+    pub(super) fn generator_of(&self, reference: u64, scale: f64) -> Result<CurveDef, StepError> {
+        let curve = self
+            .curves
+            .iter()
+            .find(|(number, _)| *number == reference)
+            .map(|(_, curve)| curve)
+            .ok_or_else(|| Self::missing(reference, "curve"))?;
+        match curve.clone() {
+            CurveEntity::Alias { inner } => self.generator_of(inner, scale),
+            CurveEntity::Nurbs {
+                degree,
+                control,
+                weights,
+                multiplicities,
+                knots,
+            } => self.spline(
+                degree,
+                &control,
+                weights.as_deref(),
+                &multiplicities,
+                &knots,
+                scale,
+            ),
+            CurveEntity::Ellipse {
+                placement,
+                major,
+                minor,
+            } => {
+                let (centre, normal, x_axis) = self.frame_at(placement, scale)?;
+                Ok(CurveDef::Ellipse {
+                    centre,
+                    normal,
+                    x_axis,
+                    major: major / scale,
+                    minor: minor / scale,
+                    start: 0.0,
+                    span: std::f64::consts::TAU,
+                })
+            }
+            CurveEntity::Circle { placement, radius } => {
+                let (centre, normal) = self.placement_at(placement, scale)?;
+                Ok(CurveDef::Circle {
+                    centre,
+                    normal,
+                    radius: radius / scale,
+                    start: 0.0,
+                    span: std::f64::consts::TAU,
+                })
+            }
+            CurveEntity::Line { point, vector } => {
+                let origin = self.point_at(point, scale)?;
+                let (direction, magnitude) = self
+                    .vectors
+                    .get(&vector)
+                    .copied()
+                    .ok_or_else(|| Self::missing(vector, "vector"))?;
+                Ok(CurveDef::Line {
+                    origin,
+                    direction: self.axis_at(direction)?,
+                    length: magnitude / scale,
+                })
+            }
+            CurveEntity::Parabola {
+                placement,
+                focal_dist,
+            } => {
+                // Infer parameter range from faces using surfaces that reference this generator.
+                let t_range =
+                    self.infer_parabola_generator_range(reference, placement, focal_dist, scale)?;
+                self.parabola_nurbs(reference, placement, focal_dist, None, Some(t_range), scale)
+            }
+            CurveEntity::Polyline { points } => self.polyline_nurbs(reference, &points, scale),
+            CurveEntity::CompositeCurve { segments } => {
+                self.composite_curve_nurbs(reference, &segments, scale)
+            }
+            // A generator this reader cannot state as a whole curve is refused by the surface that
+            // wanted it, and the words name the curve rather than the surface alone.
+            CurveEntity::Trimmed { .. } => Err(StepError::Unsupported(format!(
+                "CURVE #{reference} is a trimmed curve, and a surface generator is a whole curve"
+            ))),
+        }
+    }
+
+    /// The curve `B_SPLINE_CURVE_WITH_KNOTS` states, with the file's unit applied to its control points.
+    ///
+    /// The curve validates itself before it is returned: a malformed spline — a knot count that does not match
+    /// its degree and control points, a weight that is not positive — is a refusal with the file's numbers in
+    /// it, not a value that panics on its first evaluation.
+    pub(super) fn spline(
+        &self,
+        degree: usize,
+        control: &[u64],
+        weights: Option<&[f64]>,
+        multiplicities: &[usize],
+        knots: &[f64],
+        scale: f64,
+    ) -> Result<CurveDef, StepError> {
+        let mut points = Vec::with_capacity(control.len());
+        for number in control {
+            // Through the same conversion every other point reference uses: the file's numbers are in the
+            // file's unit, and `scale` is the factor between that unit and the millimetre the model states.
+            points.push(self.point_at(*number, scale)?);
+        }
+        let expanded = expand_knots(multiplicities, knots);
+        let weights_vec = match weights {
+            Some(w) => {
+                if w.len() != points.len() {
+                    return Err(StepError::Unsupported(format!(
+                        "RATIONAL_B_SPLINE_CURVE: {} weights do not match {} control points",
+                        w.len(),
+                        points.len()
+                    )));
+                }
+                w.to_vec()
+            }
+            None => vec![1.0; points.len()],
+        };
+        cadio_model::NurbsCurve::new(degree, points, weights_vec, expanded)
+            .map(CurveDef::Nurbs)
+            .map_err(|error| StepError::Unsupported(format!("B_SPLINE_CURVE_WITH_KNOTS: {error}")))
+    }
+
+    /// Infer `[t0, t1]` for an untrimmed `PARABOLA` used as a surface generator from face vertices.
+    pub(super) fn infer_parabola_generator_range(
+        &self,
+        curve_ref: u64,
+        placement: u64,
+        focal_dist: f64,
+        scale: f64,
+    ) -> Result<(f64, f64), StepError> {
+        let (origin, normal, x_axis) = self.frame_at(placement, scale)?;
+        let y_axis = normal.cross(x_axis);
+        let f = focal_dist / scale;
+        if !(f.is_finite() && f > 0.0) {
+            return Err(StepError::Unsupported(format!(
+                "PARABOLA #{curve_ref} has invalid focal distance {focal_dist}"
+            )));
+        }
+        let matching_surfaces: BTreeSet<u64> = self
+            .surfaces
+            .iter()
+            .filter_map(|(sid, s)| match s {
+                SurfaceEntity::Extrusion { generator, .. }
+                | SurfaceEntity::Revolution { generator, .. }
+                    if *generator == curve_ref =>
+                {
+                    Some(*sid)
+                }
+                _ => None,
+            })
+            .collect();
+        let mut t_min = f64::INFINITY;
+        let mut t_max = f64::NEG_INFINITY;
+        for face in self.faces.values() {
+            if !matching_surfaces.contains(&face.surface) {
+                continue;
+            }
+            for bound_ref in &face.bounds {
+                let Some(bound) = self.bounds.get(bound_ref) else {
+                    continue;
+                };
+                let Some(oriented_refs) = self.loops.get(&bound.loop_of_coedges) else {
+                    continue;
+                };
+                for oriented_ref in oriented_refs {
+                    let Some((edge_ref, _)) = self.oriented.get(oriented_ref).copied() else {
+                        continue;
+                    };
+                    let Some(edge) = self.edges.iter().find(|e| e.number == edge_ref) else {
+                        continue;
+                    };
+                    for v_ref in edge.vertices {
+                        let Some((_, pt_ref)) = self.vertices.iter().find(|(v, _)| *v == v_ref)
+                        else {
+                            continue;
+                        };
+                        if let Ok(pt) = self.point_at(*pt_ref, scale) {
+                            let t = (pt - origin).dot(y_axis) / (2.0 * f);
+                            t_min = t_min.min(t);
+                            t_max = t_max.max(t);
+                        }
+                    }
+                }
+            }
+        }
+        if t_min.is_finite() && t_max.is_finite() && (t_max - t_min).abs() > 1e-12 {
+            Ok((t_min, t_max))
+        } else {
+            Ok((-1.0, 1.0))
+        }
+    }
+
+    /// Exact degree-2 polynomial Bezier `CurveDef::Nurbs` for a bounded `PARABOLA`.
+    pub(super) fn parabola_nurbs(
+        &self,
+        number: u64,
+        placement: u64,
+        focal_dist: f64,
+        trim_points: Option<(Point3, Point3)>,
+        t_range: Option<(f64, f64)>,
+        scale: f64,
+    ) -> Result<CurveDef, StepError> {
+        let (origin, normal, x_axis) = self.frame_at(placement, scale)?;
+        let y_axis = normal.cross(x_axis);
+        let f = focal_dist / scale;
+        if !(f.is_finite() && f > 0.0) {
+            return Err(StepError::Unsupported(format!(
+                "PARABOLA #{number} has invalid focal distance {focal_dist}"
+            )));
+        }
+        let (t0, t1) = if let Some((a, b)) = t_range {
+            (a, b)
+        } else if let Some((from, to)) = trim_points {
+            let y0 = (from - origin).dot(y_axis);
+            let y1 = (to - origin).dot(y_axis);
+            (y0 / (2.0 * f), y1 / (2.0 * f))
+        } else {
+            return Err(StepError::Unsupported(format!(
+                "PARABOLA #{number} is unbounded and has no trim"
+            )));
+        };
+        if (t1 - t0).abs() <= 1e-12 {
+            return Err(StepError::Unsupported(format!(
+                "PARABOLA #{number} has a degenerate zero-length trim"
+            )));
+        }
+        let p = |t: f64| origin + x_axis * (f * t * t) + y_axis * (2.0 * f * t);
+        let dp = |t: f64| x_axis * (2.0 * f * t) + y_axis * (2.0 * f);
+        let c0 = p(t0);
+        let c1 = c0 + dp(t0) * ((t1 - t0) * 0.5);
+        let c2 = p(t1);
+        cadio_model::NurbsCurve::new(
+            2,
+            vec![c0, c1, c2],
+            vec![1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        )
+        .map(CurveDef::Nurbs)
+        .map_err(|error| StepError::Unsupported(format!("PARABOLA #{number}: {error}")))
+    }
+
+    /// Exact degree-1 clamped `CurveDef::Nurbs` for a `POLYLINE`.
+    pub(super) fn polyline_nurbs(
+        &self,
+        number: u64,
+        point_refs: &[u64],
+        scale: f64,
+    ) -> Result<CurveDef, StepError> {
+        let mut pts = Vec::with_capacity(point_refs.len());
+        for &pt_ref in point_refs {
+            let pt = self.point_at(pt_ref, scale)?;
+            if pts
+                .last()
+                .is_none_or(|prev: &Point3| prev.distance(pt) > 1e-12)
+            {
+                pts.push(pt);
+            }
+        }
+        if pts.len() < 2 {
+            return Err(StepError::Unsupported(format!(
+                "POLYLINE #{number} must have at least 2 distinct points"
+            )));
+        }
+        let n = pts.len();
+        let weights = vec![1.0; n];
+        let mut knots = Vec::with_capacity(n + 2);
+        knots.push(0.0);
+        knots.push(0.0);
+        for i in 1..(n - 1) {
+            knots.push(i as f64 / (n - 1) as f64);
+        }
+        knots.push(1.0);
+        knots.push(1.0);
+        cadio_model::NurbsCurve::new(1, pts, weights, knots)
+            .map(CurveDef::Nurbs)
+            .map_err(|error| StepError::Unsupported(format!("POLYLINE #{number}: {error}")))
+    }
+
+    /// Convert a `COMPOSITE_CURVE` of `COMPOSITE_CURVE_SEGMENT`s into a single clamped `CurveDef::Nurbs`.
+    pub(super) fn composite_curve_nurbs(
+        &self,
+        number: u64,
+        segment_refs: &[u64],
+        scale: f64,
+    ) -> Result<CurveDef, StepError> {
+        if segment_refs.is_empty() {
+            return Err(StepError::Unsupported(format!(
+                "COMPOSITE_CURVE #{number} has no segments"
+            )));
+        }
+        let mut segments = Vec::with_capacity(segment_refs.len());
+        for &seg_ref in segment_refs {
+            let (same_sense, parent_ref) = self
+                .composite_segments
+                .get(&seg_ref)
+                .copied()
+                .ok_or_else(|| Self::missing(seg_ref, "COMPOSITE_CURVE_SEGMENT"))?;
+            let mut nc = self.curve_ref_to_nurbs(parent_ref, scale)?;
+            if !same_sense {
+                nc = nurbs_reverse(&nc);
+            }
+            segments.push(nc);
+        }
+        let merged = nurbs_concat(&segments)
+            .map_err(|e| StepError::Unsupported(format!("COMPOSITE_CURVE #{number}: {e}")))?;
+        Ok(CurveDef::Nurbs(merged))
+    }
+
+    pub(super) fn curve_ref_to_nurbs(
+        &self,
+        curve_ref: u64,
+        scale: f64,
+    ) -> Result<cadio_model::NurbsCurve, StepError> {
+        let mut current = curve_ref;
+        for _ in 0..8 {
+            if let Some(CurveEntity::Alias { inner }) = self.curve_entity(current) {
+                current = *inner;
+            } else {
+                break;
+            }
+        }
+        let entity = self
+            .curve_entity(current)
+            .cloned()
+            .ok_or_else(|| Self::missing(current, "curve"))?;
+        match entity {
+            CurveEntity::Nurbs {
+                degree,
+                control,
+                weights,
+                multiplicities,
+                knots,
+            } => {
+                let CurveDef::Nurbs(nc) = self.spline(
+                    degree,
+                    &control,
+                    weights.as_deref(),
+                    &multiplicities,
+                    &knots,
+                    scale,
+                )?
+                else {
+                    unreachable!();
+                };
+                Ok(nc)
+            }
+            CurveEntity::Polyline { points } => {
+                let CurveDef::Nurbs(nc) = self.polyline_nurbs(current, &points, scale)? else {
+                    unreachable!();
+                };
+                Ok(nc)
+            }
+            CurveEntity::CompositeCurve { segments } => {
+                let CurveDef::Nurbs(nc) = self.composite_curve_nurbs(current, &segments, scale)?
+                else {
+                    unreachable!();
+                };
+                Ok(nc)
+            }
+            CurveEntity::Line { point, vector } => {
+                let origin = self.point_at(point, scale)?;
+                let (dir_ref, mag) = self
+                    .vectors
+                    .get(&vector)
+                    .copied()
+                    .ok_or_else(|| Self::missing(vector, "vector"))?;
+                let dir = self.axis_at(dir_ref)?;
+                let end = origin + dir * (mag / scale);
+                cadio_model::NurbsCurve::new(
+                    1,
+                    vec![origin, end],
+                    vec![1.0, 1.0],
+                    vec![0.0, 0.0, 1.0, 1.0],
+                )
+                .map_err(|e| StepError::Unsupported(format!("LINE #{current}: {e}")))
+            }
+            CurveEntity::Trimmed {
+                basis,
+                trims,
+                trim_points,
+                sense,
+            } => {
+                let def =
+                    self.resolve_trimmed_curve(current, basis, trims, trim_points, sense, scale)?;
+                curve_def_to_nurbs(&def)
+                    .map_err(|e| StepError::Unsupported(format!("TRIMMED_CURVE #{current}: {e}")))
+            }
+            other => {
+                let def = match other {
+                    CurveEntity::Circle { placement, radius } => {
+                        let (centre, normal, x_axis) = self.frame_at(placement, scale)?;
+                        let r = radius / scale;
+                        let pt = centre + x_axis * r;
+                        CurveDef::arc_between(centre, normal, r, pt, pt, true)
+                    }
+                    CurveEntity::Ellipse {
+                        placement,
+                        major,
+                        minor,
+                    } => {
+                        let (centre, normal, x_axis) = self.frame_at(placement, scale)?;
+                        CurveDef::Ellipse {
+                            centre,
+                            normal,
+                            x_axis,
+                            major: major / scale,
+                            minor: minor / scale,
+                            start: 0.0,
+                            span: std::f64::consts::TAU,
+                        }
+                    }
+                    _ => {
+                        return Err(StepError::Unsupported(format!(
+                            "COMPOSITE_CURVE_SEGMENT curve #{current} is unsupported"
+                        )));
+                    }
+                };
+                curve_def_to_nurbs(&def)
+                    .map_err(|e| StepError::Unsupported(format!("CURVE #{current}: {e}")))
+            }
+        }
+    }
+
+    pub(super) fn resolve_trimmed_curve(
+        &self,
+        item_ref: u64,
+        basis: u64,
+        trims: [Option<f64>; 2],
+        trim_points: [Option<u64>; 2],
+        sense: bool,
+        scale: f64,
+    ) -> Result<CurveDef, StepError> {
+        let mut inner = basis;
+        for _ in 0..8 {
+            if let Some(CurveEntity::Alias { inner: next }) = self.curve_entity(inner) {
+                inner = *next;
+            } else {
+                break;
+            }
+        }
+        let Some(basis_curve) = self.curve_entity(inner).cloned() else {
+            return Err(Self::missing(inner, "trimmed basis curve"));
+        };
+        let p0 = trim_points[0]
+            .map(|r| self.point_at(r, scale))
+            .transpose()?;
+        let p1 = trim_points[1]
+            .map(|r| self.point_at(r, scale))
+            .transpose()?;
+        match basis_curve {
+            CurveEntity::Line { point, vector } => {
+                let origin = self.point_at(point, scale)?;
+                let (dir_ref, mag) = self
+                    .vectors
+                    .get(&vector)
+                    .copied()
+                    .ok_or_else(|| Self::missing(vector, "vector"))?;
+                let dir = self.axis_at(dir_ref)?;
+                let step_scale = mag / scale;
+                let from = p0.unwrap_or_else(|| {
+                    let t = trims[0].unwrap_or(0.0);
+                    origin + dir * (t * step_scale)
+                });
+                let to = p1.unwrap_or_else(|| {
+                    let t = trims[1].unwrap_or(1.0);
+                    origin + dir * (t * step_scale)
+                });
+                let (from, to) = if sense { (from, to) } else { (to, from) };
+                let line_dir = (to - from).normalized().unwrap_or(dir);
+                Ok(CurveDef::Line {
+                    origin: from,
+                    direction: line_dir,
+                    length: from.distance(to),
+                })
+            }
+            CurveEntity::Circle { placement, radius } => {
+                let (centre, normal, x_axis) = self.frame_at(placement, scale)?;
+                let radius = radius / scale;
+                let y_axis = normal.cross(x_axis);
+                let angle_scale = self.angle_scale();
+                let from = p0.unwrap_or_else(|| {
+                    let t = trims[0].map(|v| v * angle_scale).unwrap_or(0.0);
+                    centre + (x_axis * t.cos() + y_axis * t.sin()) * radius
+                });
+                let to = p1.unwrap_or_else(|| {
+                    let t = trims[1]
+                        .map(|v| v * angle_scale)
+                        .unwrap_or(std::f64::consts::TAU);
+                    centre + (x_axis * t.cos() + y_axis * t.sin()) * radius
+                });
+                Ok(CurveDef::arc_between(
+                    centre, normal, radius, from, to, sense,
+                ))
+            }
+            CurveEntity::Ellipse {
+                placement,
+                major,
+                minor,
+            } => {
+                let (centre, normal, x_axis) = self.frame_at(placement, scale)?;
+                let (major, minor) = (major / scale, minor / scale);
+                let y_axis = normal.cross(x_axis);
+                let angle_scale = self.angle_scale();
+                let angle = |pt: Point3| {
+                    let off = pt - centre;
+                    (y_axis.dot(off) / minor).atan2(x_axis.dot(off) / major)
+                };
+                let t0 = trims[0]
+                    .map(|v| v * angle_scale)
+                    .or_else(|| p0.map(angle))
+                    .unwrap_or(0.0);
+                let t1 = trims[1]
+                    .map(|v| v * angle_scale)
+                    .or_else(|| p1.map(angle))
+                    .unwrap_or(std::f64::consts::TAU);
+                let mut span = if sense { t1 - t0 } else { t0 - t1 };
+                if span.abs() <= 1e-9 {
+                    span = std::f64::consts::TAU;
+                }
+                while span <= 0.0 {
+                    span += std::f64::consts::TAU;
+                }
+                let start_angle = if sense { t0 } else { t1 };
+                Ok(CurveDef::Ellipse {
+                    centre,
+                    normal,
+                    x_axis,
+                    major,
+                    minor,
+                    start: start_angle,
+                    span,
+                })
+            }
+            CurveEntity::Parabola {
+                placement,
+                focal_dist,
+            } => {
+                let (origin, normal, x_axis) = self.frame_at(placement, scale)?;
+                let y_axis = normal.cross(x_axis);
+                let f = focal_dist / scale;
+                let t0 = if let Some(pt) = p0 {
+                    (pt - origin).dot(y_axis) / (2.0 * f)
+                } else if let Some(v) = trims[0] {
+                    (v / scale) / (2.0 * f)
+                } else {
+                    return Err(StepError::Unsupported(format!(
+                        "TRIMMED_CURVE #{item_ref} on PARABOLA #{inner} has no start trim"
+                    )));
+                };
+                let t1 = if let Some(pt) = p1 {
+                    (pt - origin).dot(y_axis) / (2.0 * f)
+                } else if let Some(v) = trims[1] {
+                    (v / scale) / (2.0 * f)
+                } else {
+                    return Err(StepError::Unsupported(format!(
+                        "TRIMMED_CURVE #{item_ref} on PARABOLA #{inner} has no end trim"
+                    )));
+                };
+                let (t0, t1) = if sense { (t0, t1) } else { (t1, t0) };
+                self.parabola_nurbs(inner, placement, focal_dist, None, Some((t0, t1)), scale)
+            }
+            CurveEntity::Nurbs {
+                degree,
+                control,
+                weights,
+                multiplicities,
+                knots,
+            } => self.spline(
+                degree,
+                &control,
+                weights.as_deref(),
+                &multiplicities,
+                &knots,
+                scale,
+            ),
+            CurveEntity::Polyline { points } => self.polyline_nurbs(inner, &points, scale),
+            CurveEntity::CompositeCurve { segments } => {
+                self.composite_curve_nurbs(inner, &segments, scale)
+            }
+            _ => Err(StepError::Unsupported(format!(
+                "TRIMMED_CURVE #{item_ref}: unsupported trimmed basis curve"
+            ))),
+        }
+    }
+
+    pub(super) fn axis_at(&self, reference: u64) -> Result<Vector3, StepError> {
+        self.directions
+            .get(&reference)
+            .copied()
+            .ok_or_else(|| Self::missing(reference, "direction"))
+    }
+
+    /// The unit direction a `VECTOR` states, or the direction of a bare `DIRECTION` reference.
+    pub(super) fn vector_direction(&self, reference: u64) -> Result<Vector3, StepError> {
+        let direction = match self.vectors.get(&reference).copied() {
+            Some((direction, magnitude)) => {
+                if !(magnitude.is_finite() && magnitude != 0.0) {
+                    return Err(StepError::Unsupported(format!(
+                        "VECTOR #{reference} states the magnitude {magnitude}, so its sweep has no \
+                         direction"
+                    )));
+                }
+                self.axis_at(direction)?
+            }
+            None => self.axis_at(reference)?,
+        };
+        direction.normalized().ok_or_else(|| {
+            StepError::Unsupported(format!(
+                "the sweep direction #{reference} has no length, so it names no direction"
+            ))
+        })
+    }
+
+    /// A placement's origin and axis, in the document's unit.
+    /// The frame a placement states: where it is, which way is up, and which way is right.
+    ///
+    /// An ellipse needs the third one: its major axis is a direction *in* the plane, and without it the
+    /// shape would be read as an ellipse of unknown orientation — which is a different curve.
+    pub(super) fn frame_at(
+        &self,
+        reference: u64,
+        scale: f64,
+    ) -> Result<(Point3, Vector3, Vector3), StepError> {
+        let placement = self
+            .placements
+            .get(&reference)
+            .ok_or_else(|| Self::missing(reference, "placement"))?;
+        let origin_ref = placement[0].ok_or_else(|| Self::missing(reference, "placement point"))?;
+        let normal = match placement[1] {
+            Some(id) => self.axis_at(id)?.normalized().ok_or_else(|| {
+                StepError::Unsupported(format!(
+                    "AXIS2_PLACEMENT_3D #{reference} has a zero-length axis"
+                ))
+            })?,
+            None => Vector3::new(0.0, 0.0, 1.0),
+        };
+        let x_axis = match placement[2] {
+            Some(id) => {
+                let stated = self.axis_at(id)?;
+                // STEP states a reference direction; the reader projects it into the plane, because a file may
+                // state one that is not quite perpendicular and the basis must still be a basis.
+                (stated - normal * normal.dot(stated)).normalized().ok_or_else(|| {
+                    StepError::Unsupported(format!(
+                        "AXIS2_PLACEMENT_3D #{reference} states x along its own normal, so it has no basis"
+                    ))
+                })?
+            }
+            None => default_ref_direction(normal),
+        };
+        Ok((self.point_at(origin_ref, scale)?, normal, x_axis))
+    }
+
+    pub(super) fn placement_at(
+        &self,
+        reference: u64,
+        scale: f64,
+    ) -> Result<(Point3, Vector3), StepError> {
+        let placement = self
+            .placements
+            .get(&reference)
+            .ok_or_else(|| Self::missing(reference, "placement"))?;
+        let origin_ref = placement[0].ok_or_else(|| Self::missing(reference, "placement point"))?;
+        let axis = match placement[1] {
+            Some(id) => self.axis_at(id)?,
+            None => Vector3::new(0.0, 0.0, 1.0),
+        };
+        Ok((self.point_at(origin_ref, scale)?, axis))
+    }
+
+    /// An `AXIS1_PLACEMENT`'s point and direction, in the document's unit.
+    pub(super) fn axis1_at(
+        &self,
+        reference: u64,
+        scale: f64,
+    ) -> Result<(Point3, Vector3), StepError> {
+        let placement = self
+            .axis1_placements
+            .get(&reference)
+            .ok_or_else(|| Self::missing(reference, "axis placement"))?;
+        Ok((
+            self.point_at(placement[0], scale)?,
+            self.axis_at(placement[1])?,
+        ))
+    }
+
+    /// A 2D placement's point and reference direction, the frame a parameter-plane curve states.
+    pub(super) fn frame2_at(&self, reference: u64) -> Result<(Point2, Vector2), StepError> {
+        let placement = self
+            .placements2
+            .get(&reference)
+            .ok_or_else(|| Self::missing(reference, "2D placement"))?;
+        let point = self
+            .points
+            .get(&placement[0])
+            .ok_or_else(|| Self::missing(placement[0], "point"))?;
+        let direction = self
+            .directions
+            .get(&placement[1])
+            .ok_or_else(|| Self::missing(placement[1], "direction"))?;
+        let stated = Vector2::new(direction.x, direction.y);
+        let length = (stated.x * stated.x + stated.y * stated.y).sqrt();
+        if !(length.is_finite() && length > 1e-12) {
+            return Err(StepError::Unsupported(format!(
+                "AXIS2_PLACEMENT_2D #{reference} states a reference direction with no length"
+            )));
+        }
+        Ok((
+            Point2::new(point.x, point.y),
+            Vector2::new(stated.x / length, stated.y / length),
+        ))
+    }
+
+    /// One curve entity by the number the file gives it.
+    pub(super) fn curve_entity(&self, number: u64) -> Option<&CurveEntity> {
+        self.curves
+            .iter()
+            .find(|(found, _)| *found == number)
+            .map(|(_, curve)| curve)
+    }
+
+    /// The pcurve a `PCURVE` states for a surface, read into the model's own parameter plane.
+    ///
+    /// The curve is **checked, not trusted**: one that does not reproduce the edge's curve on that
+    /// surface is answered as absent rather than stored, so a file whose pcurve is stated for a
+    /// different trim still reads a valid body (docs/adr/0037).
+    pub(super) fn pcurve_of(
+        &self,
+        number: u64,
+        surface_ref: (u64, &SurfaceDef),
+        curve: &CurveDef,
+        same_sense: bool,
+        scale: f64,
+        tolerance: f64,
+    ) -> Result<Option<PCurve>, StepError> {
+        let (surface_number, surface) = surface_ref;
+        let [stated_surface, definition] = match self.pcurves.get(&number).copied() {
+            Some(pair) => pair,
+            None => return Ok(None),
+        };
+        if stated_surface != surface_number {
+            return Ok(None);
+        }
+        let Some(items) = self.definitions.get(&definition) else {
+            return Ok(None);
+        };
+        let Some(item) = items.first().copied() else {
+            return Ok(None);
+        };
+        // A trimmed curve states its run between two of its basis's parameters; anything else is the
+        // run of the whole basis curve.
+        let mut basis = item;
+        let mut trim = None;
+        for _ in 0..8 {
+            match self.curve_entity(basis) {
+                Some(CurveEntity::Trimmed {
+                    basis: inner,
+                    trims: [Some(t0), Some(t1)],
+                    sense,
+                    ..
+                }) => {
+                    trim = Some(([*t0, *t1], *sense));
+                    basis = *inner;
+                }
+                Some(CurveEntity::Trimmed { .. }) => return Ok(None),
+                Some(_) => break,
+                None => return Ok(None),
+            }
+        }
+        let candidate = match self.curve_entity(basis).cloned() {
+            Some(CurveEntity::Line { point, vector }) => {
+                let Some(point) = self.points.get(&point) else {
+                    return Ok(None);
+                };
+                let Some((reference, magnitude)) = self.vectors.get(&vector).copied() else {
+                    return Ok(None);
+                };
+                // A DIRECTION is not promised to be unit length, so the run is measured along the
+                // unit direction and the vector's magnitude is the basis parameter's span.
+                let Some(direction) = self.directions.get(&reference).and_then(|direction| {
+                    let length = (direction.x * direction.x + direction.y * direction.y).sqrt();
+                    (length.is_finite() && length > 1e-12)
+                        .then(|| Vector2::new(direction.x / length, direction.y / length))
+                }) else {
+                    return Ok(None);
+                };
+                let (from_parameter, to_parameter) = match trim {
+                    Some(([low, high], sense)) => {
+                        let span = if sense {
+                            high - low
+                        } else {
+                            -(high - low).abs()
+                        };
+                        (low, low + span)
+                    }
+                    None => (0.0, magnitude),
+                };
+                let at = |parameter: f64| {
+                    Point2::new(
+                        point.x + direction.x * parameter,
+                        point.y + direction.y * parameter,
+                    )
+                };
+                PCurve::Line2 {
+                    from: parameters::from_file(surface, at(from_parameter), scale)?,
+                    to: parameters::from_file(surface, at(to_parameter), scale)?,
+                }
+            }
+            Some(CurveEntity::Circle { placement, radius }) => {
+                let (centre, x_axis) = match self.frame2_at(placement) {
+                    Ok(frame) => frame,
+                    Err(_) => return Ok(None),
+                };
+                let factor = match parameters::isotropic_factor(surface, scale) {
+                    Ok(factor) => factor,
+                    Err(_) => return Ok(None),
+                };
+                let base = x_axis.y.atan2(x_axis.x);
+                let (start, span) = run_of(trim);
+                PCurve::Circle2 {
+                    centre: Point2::new(centre.x / factor, centre.y / factor),
+                    radius: radius / factor,
+                    start: base + start,
+                    span,
+                }
+            }
+            Some(CurveEntity::Ellipse {
+                placement,
+                major,
+                minor,
+            }) => {
+                let (centre, x_axis) = match self.frame2_at(placement) {
+                    Ok(frame) => frame,
+                    Err(_) => return Ok(None),
+                };
+                let factor = match parameters::isotropic_factor(surface, scale) {
+                    Ok(factor) => factor,
+                    Err(_) => return Ok(None),
+                };
+                let (start, span) = run_of(trim);
+                PCurve::Ellipse2 {
+                    centre: Point2::new(centre.x / factor, centre.y / factor),
+                    x_axis,
+                    major: major / factor,
+                    minor: minor / factor,
+                    start,
+                    span,
+                }
+            }
+            Some(CurveEntity::Nurbs {
+                degree,
+                control,
+                weights,
+                multiplicities,
+                knots,
+            }) => {
+                // A spliced sub-interval of a spline is not a spline this reader can reparameterise,
+                // so a trimmed one is answered as absent rather than as a different curve.
+                if trim.is_some() {
+                    return Ok(None);
+                }
+                let mut points = Vec::with_capacity(control.len());
+                for number in &control {
+                    let Some(point) = self.points.get(number) else {
+                        return Ok(None);
+                    };
+                    points.push(parameters::from_file(
+                        surface,
+                        Point2::new(point.x, point.y),
+                        scale,
+                    )?);
+                }
+                // The weights belong to the 2D curve's own complex instance, which the file shares
+                // with its `RATIONAL_B_SPLINE_CURVE` — not to the PCURVE that references it.
+                let weights = match weights {
+                    Some(stated) if stated.len() == points.len() => stated,
+                    Some(_) => return Ok(None),
+                    None => vec![1.0; points.len()],
+                };
+                match cadio_model::NurbsCurve2::new(
+                    degree,
+                    points,
+                    weights,
+                    expand_knots(&multiplicities, &knots),
+                ) {
+                    Ok(spline) => PCurve::Nurbs2(spline),
+                    Err(_) => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        let candidate = if same_sense {
+            candidate
+        } else {
+            reverse_pcurve(&candidate)
+        };
+        if cadio_kernel::pcurve::agrees(surface, curve, &candidate, tolerance) {
+            Ok(Some(candidate))
+        } else {
+            Ok(None)
+        }
+    }
+}
