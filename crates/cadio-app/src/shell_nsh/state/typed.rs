@@ -12,7 +12,7 @@ impl Host for (&mut Workbench, Option<&Policy>) {
         self.0.dispatch(id, params, self.1)
     }
     fn clear_other_tasks(&mut self) {
-        self.0.dismiss();
+        self.0.dismiss_for_task();
     }
 }
 

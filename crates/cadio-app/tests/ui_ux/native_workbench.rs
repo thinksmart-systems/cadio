@@ -62,6 +62,52 @@ fn only_the_owner_publishes_pending_body_controls() {
 }
 
 #[test]
+fn a_new_task_replaces_the_standalone_body_preview() {
+    let mut bench = Workbench::new();
+    for (command, params, pending_command, cancel) in [
+        (
+            "ui.task",
+            json!({"command":"doc.create_body"}),
+            Some("doc.create_body"),
+            "ui.task_cancel",
+        ),
+        (
+            "ui.task",
+            json!({"command":"doc.create_cylinder"}),
+            Some("doc.create_cylinder"),
+            "ui.task_cancel",
+        ),
+        (
+            "ui.task",
+            json!({"command":"doc.create_slot"}),
+            None,
+            "ui.task_cancel",
+        ),
+        ("ui.begin_mirror", json!({}), None, "ui.begin_mirror"),
+    ] {
+        bench.call("doc.begin_body", json!({})).unwrap();
+        assert!(bench.session().pending().is_some());
+        assert!(bench.call("ui.task", json!({"command":"ui.task"})).is_err());
+        assert!(bench.session().pending().is_some());
+
+        bench.call(command, params).unwrap();
+        assert_eq!(
+            bench.session().pending().map(|p| p.command.as_str()),
+            pending_command
+        );
+        let params = if cancel == "ui.task_cancel" {
+            json!({})
+        } else {
+            json!({"cancel":true})
+        };
+        bench.call(cancel, params).unwrap();
+        assert!(bench.session().pending().is_none());
+        assert!(bench.session().features().is_empty());
+        assert_eq!(bench.session().undo_depth(), 0);
+    }
+}
+
+#[test]
 fn direct_pending_body_commands_release_the_owning_task() {
     let mut bench = Workbench::new();
     for command in ["doc.commit_body", "doc.cancel_body"] {

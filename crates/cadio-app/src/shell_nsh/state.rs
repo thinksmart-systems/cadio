@@ -511,6 +511,11 @@ impl Workbench {
         self.query.clear();
     }
 
+    fn dismiss_for_task(&mut self) {
+        self.dismiss();
+        self.session_mut().cancel_pending();
+    }
+
     /// The one dispatch operation used by native controls, keyboard and agent calls.
     pub fn call(&mut self, id: &str, params: Value) -> Result<CallOutcome, CommandError> {
         self.call_with_policy(id, params, None)
@@ -968,8 +973,9 @@ impl Workbench {
                 if self.task.is_some()
                     || self.typed.active().is_some()
                     || self.mate_preview.is_some()
+                    || self.session().pending().is_some()
                 {
-                    self.dismiss();
+                    self.dismiss_for_task();
                 }
                 // These constructors already expose a preview in Session::scene(). The
                 // geometry and edited numbers come from the same kernel that commits the body.
