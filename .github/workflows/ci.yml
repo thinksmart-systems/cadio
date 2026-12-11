@@ -8,9 +8,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_NET_OFFLINE: "true"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
   CADIO_JOBS: "4"
   CARGO_TARGET_DIR: ${{ github.workspace }}/target
 
@@ -20,62 +27,60 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-ci
         with:
-          toolchain: 1.99.1
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+          components: rustfmt
       - uses: extractions/setup-just@v2
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install OpenSpec CLI (if not preinstalled)
-        run: command -v openspec >/dev/null || npm install -g @fission-ai/openspec
-      - name: Install Quint CLI (if not preinstalled)
-        run: command -v quint >/dev/null || npm install -g @informalsystems/quint
-      - name: Install headless Linux GTK / Vulkan dependencies
+      - name: Install OpenSpec and Quint
+        run: npm install -g @fission-ai/openspec @informalsystems/quint
+      - uses: taiki-e/install-action@cargo-deny
+      - uses: taiki-e/install-action@cargo-machete
+      - name: Check format, architecture, dependencies, and specifications
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-4-dev pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
-            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev xvfb
-      - name: Prefetch Cargo dependencies
-        env:
-          CARGO_NET_OFFLINE: "false"
-        run: cargo fetch --locked
-      - name: Format check
-        run: just fmt-check
-      - name: Install cargo-deny
-        uses: taiki-e/install-action@cargo-deny
-      - name: Install cargo-machete
-        uses: taiki-e/install-action@cargo-machete
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
-      - name: Dependency license, ban, and source check
-        run: just deny
-      - name: Unused dependency check
-        run: just unused-deps
-      - name: Quint formal specification check
-        run: just formal-check
-      - name: Run fast gate (tokens, type, layering, layout, ratchets, specs, --lib)
-        run: just test-fast
+          just fmt-check deterministic-collections ui-tokens ui-type ui-layering test-layout \
+            source-size arch-check governance-test spec-check deny unused-deps formal-check
 
   macos-check:
     name: macOS Workspace Check (cargo check --workspace)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-ci
+      - run: cargo check --workspace --locked
+
+  workspace-check:
+    name: Workspace Clippy & Docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-ci
         with:
-          toolchain: 1.99.1
-      - uses: Swatinem/rust-cache@v2
-      - name: Prefetch Cargo dependencies
-        env:
-          CARGO_NET_OFFLINE: "false"
-        run: cargo fetch --locked
-      - name: Check workspace on macOS
-        run: cargo check --workspace --locked
+          components: clippy
+          system: desktop
+      - uses: extractions/setup-just@v2
+      - run: just clippy doc-check
+      - name: Run core and DSL doctests
+        run: cargo test --locked --doc -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design
+
+  core-tests:
+    name: Core and design tests (${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-ci
+        with:
+          nextest: "true"
+      - name: Run core and design tests
+        run: |
+          cargo nextest run --locked --cargo-profile ci -p cadio-model -p cadio-kernel \
+            -p cadio-exchange -p cadio-viewer -p cadio-design --partition slice:${{ matrix.shard }}/4
 
   gpu-display:
     name: GPU Display (gpu_display)
@@ -83,160 +88,115 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-ci
         with:
-          toolchain: 1.99.1
-      - uses: Swatinem/rust-cache@v2
-      - uses: extractions/setup-just@v2
-      - name: Install headless Linux Vulkan (lavapipe) & Xvfb dependencies
-        # GTK / wgpu tests run headlessly on Linux via Xvfb + Mesa lavapipe software Vulkan.
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-4-dev pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
-            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev xvfb
-      - name: Prefetch Cargo dependencies
-        env:
-          CARGO_NET_OFFLINE: "false"
-        run: cargo fetch --locked
+          system: desktop
       - name: Run GPU display integration suite
         run: |
-          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
-            export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-          fi
-          mkdir -p "$HOME/.cache/cadiotmp"
-          CADIO_REQUIRE_GPU=1 CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --test gpu_display --offline --locked -- --test-threads=1
+          CADIO_REQUIRE_GPU=1 CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a \
+            cargo test --locked -p cadio-app --test gpu_display -- --test-threads=1
 
   ui-ux:
-    name: UI & UX (ui_ux)
+    name: UI & UX (${{ matrix.batch }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Separate runners keep the two libtest batches isolated under lavapipe.
+          - batch: ui_ux
+            filter: "--skip wave"
+          - batch: waves
+            filter: "wave"
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-ci
         with:
-          toolchain: 1.99.1
-      - uses: Swatinem/rust-cache@v2
-      - uses: extractions/setup-just@v2
-      - name: Install headless Linux Vulkan (lavapipe) & Xvfb dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-4-dev pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
-            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev xvfb
-      - name: Prefetch Cargo dependencies
-        env:
-          CARGO_NET_OFFLINE: "false"
-        run: cargo fetch --locked
+          system: desktop
       - name: Run UI & UX integration suite
+        env:
+          CADIO_UI_FILTER: ${{ matrix.filter }}
         run: |
-          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
-            export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-          fi
-          mkdir -p "$HOME/.cache/cadiotmp"
-          # Split into two process invocations so Mesa lavapipe releases offscreen
-          # software-Vulkan memory pools between batches on 7 GB CI runners.
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --test ui_ux --offline --locked -- --test-threads=1 --skip wave
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --test ui_ux --offline --locked -- --test-threads=1 wave
+          read -r -a filter <<< "$CADIO_UI_FILTER"
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a \
+            cargo test --locked -p cadio-app --test ui_ux -- --test-threads=1 "${filter[@]}"
 
   agent-and-demo:
     name: Agent, MCP & Worked Demo (just test-agent + just agent-demo)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-ci
         with:
-          toolchain: 1.99.1
-      - uses: Swatinem/rust-cache@v2
+          system: desktop
       - uses: extractions/setup-just@v2
-      - name: Install headless Linux Vulkan (lavapipe) & Xvfb dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-4-dev pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
-            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev xvfb python3
-      - name: Prefetch Cargo dependencies
-        env:
-          CARGO_NET_OFFLINE: "false"
-        run: cargo fetch --locked
       - name: Run agent, MCP, driver, and citation suites
-        run: |
-          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
-            export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-          fi
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --test agent --offline --locked -- --test-threads=1
+        run: xvfb-run -a just test-agent
       - name: Run worked agent workflow demo
-        run: |
-          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
-            export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-          fi
-          xvfb-run -a just agent-demo
+        run: xvfb-run -a just agent-demo
 
   dsl-suite:
-    name: Rust DSL & Golden Corpus (just test-dsl)
+    name: Desktop DSL & Golden Corpus (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-ci
         with:
-          toolchain: 1.99.1
-      - uses: Swatinem/rust-cache@v2
-      - uses: extractions/setup-just@v2
-      - name: Install Linux build dependencies
+          system: desktop
+          nextest: "true"
+      - name: Run cadio-app DSL tests
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-4-dev pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
-            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev xvfb
-      - name: Prefetch Cargo dependencies
-        env:
-          CARGO_NET_OFFLINE: "false"
-        run: cargo fetch --locked
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
-      - name: Run cadio-design and cadio-app DSL suites
-        run: |
-          just test-dsl
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --test dsl --offline --locked -- --test-threads=1
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo nextest run --locked -p cadio-app \
+            --test dsl --partition slice:${{ matrix.shard }}/3 --test-threads=1
 
-  workspace-check:
-    name: Workspace Clippy, Docs & Core/Modeling Suites
-    needs: [fast-gate]
+  app-modeling:
+    name: App ${{ matrix.suite }} tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: unit
+            selector: --lib
+          - suite: modeling
+            selector: --test modeling
+          - suite: benchmarks
+            selector: --test benchmarks
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-ci
+        with:
+          system: desktop
+      - name: Run app suite with the optimized test kernel
+        env:
+          CADIO_APP_SELECTOR: ${{ matrix.selector }}
+        run: |
+          read -r -a selector <<< "$CADIO_APP_SELECTOR"
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a \
+            cargo test --locked --profile ci -p cadio-app "${selector[@]}" -- --test-threads=1
+
+  step-transfer:
+    name: Independent Open CASCADE STEP transfer
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/setup-ci
         with:
-          toolchain: 1.99.1
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - uses: extractions/setup-just@v2
-      - name: Install Linux display and independent STEP reader dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-4-dev pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
-            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev xvfb libocct-data-exchange-dev
-      - name: Prefetch Cargo dependencies
+          system: step
+      - run: bash scripts/check-step-transfer.sh
+
+  required:
+    name: CI required
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [fast-gate, macos-check, workspace-check, core-tests, gpu-display, ui-ux, agent-and-demo, dsl-suite, app-modeling, step-transfer]
+    steps:
+      - name: Require every job to pass
         env:
-          CARGO_NET_OFFLINE: "false"
-        run: cargo fetch --locked
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
-      - name: Run full workspace check (layout, ratchets, fmt, clippy, core+modeling+benchmarks tests, doc)
-        run: |
-          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
-            export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-          fi
-          mkdir -p "$HOME/.cache/cadiotmp"
-          just deterministic-collections test-layout source-size arch-check governance-test fmt-check clippy doc-check
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo nextest run -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --test-threads=1 --offline --locked
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test --doc -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test -p cadio-app --lib --test modeling --test benchmarks --offline --locked -- --test-threads=1
-      - name: Transfer exported parts and assemblies with Open CASCADE
-        run: bash scripts/check-step-transfer.sh
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<< "$JOB_RESULTS"
