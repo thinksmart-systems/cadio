@@ -149,8 +149,13 @@ fn a_plate_face_can_run_against_its_plane_as_in_a_step_import() {
         {
             *normal = *normal * -1.;
             face.sense = face.sense.flipped();
+            for coedge in face.loops.iter_mut().flat_map(|l| &mut l.coedges) {
+                coedge.pcurve = None;
+            }
         }
     }
+    cadio_kernel::pcurve::fill_pcurves(&mut target);
+    validate::validate(&target).expect("a closed plate with equivalent reversed planes");
     let cut = cut(&target, &tool_at(15., 2., 8.)).unwrap();
     assert_eq!(cut.face_count(), 7);
     assert!((mass::volume(&cut) - (1600. - PI * 16. / 15_f64.to_radians().cos())).abs() < 1e-8);
