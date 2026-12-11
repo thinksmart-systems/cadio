@@ -45,7 +45,14 @@ struct Tab {
     panels: Panels,
     drawing: super::drawing::DrawingWorkbench,
     id: u64,
+    document_generation: u64,
     session: Session,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SaveTarget {
+    tab: u64,
+    document_generation: u64,
 }
 
 #[derive(Clone)]
@@ -76,7 +83,7 @@ pub struct Workbench {
     pub(super) status: String,
     pub(super) dark: bool,
     pub(super) picker: bool,
-    pub(super) save_picker: Option<u64>,
+    pub(super) save_picker: Option<SaveTarget>,
     pub(super) sketch_grid_snap: bool,
     sketch_auto_constrain: bool,
     pending_close: Option<u64>,
@@ -147,6 +154,7 @@ impl Workbench {
                 panels: Default::default(),
                 drawing: Default::default(),
                 id: 1,
+                document_generation: 0,
                 session: Session::new(),
             }],
             active: 0,
@@ -266,6 +274,9 @@ impl Workbench {
 
     pub(super) fn sketch_open(&self) -> bool {
         self.tabs[self.active].sketch.is_some()
+    }
+    pub(super) fn has_sketch_drafts(&self) -> bool {
+        self.tabs.iter().any(|tab| tab.sketch.is_some())
     }
     pub(super) fn sketch_draft(&self) -> Option<&sketch::Draft> {
         self.tabs[self.active].sketch.as_ref()
@@ -417,6 +428,7 @@ impl Workbench {
             panels: Default::default(),
             drawing: Default::default(),
             id: self.next_id,
+            document_generation: 0,
             session,
         });
         self.next_id += 1;
@@ -457,12 +469,15 @@ impl Workbench {
             && s.redo_depth() == 0
             && s.pending().is_none()
             && self.task.is_none()
+            && !self.sketch_open()
             && self.panels().source_draft.is_none()
             && !self.source().rust_dirty;
         if fresh {
-            self.tabs[self.active].rebuild = None;
-            self.tabs[self.active].reports = Default::default();
-            self.tabs[self.active].session = candidate;
+            let tab = &mut self.tabs[self.active];
+            tab.rebuild = None;
+            tab.reports = Default::default();
+            tab.session = candidate;
+            tab.document_generation += 1;
             self.dismiss();
         } else {
             self.add_tab(candidate);
@@ -1170,6 +1185,16 @@ impl Workbench {
                 "doc.new" | "doc.open" | "doc.load_text" | "doc.apply_patch" | "doc.apply_rust_dsl"
             )
         {
+            if matches!(id, "doc.new" | "doc.open") {
+                self.dismiss();
+                let tab = &mut self.tabs[self.active];
+                tab.document_generation += 1;
+                tab.sketch = None;
+                tab.reports = Default::default();
+                if let Some(rebuild) = &mut tab.rebuild {
+                    rebuild.scheduler.cancel();
+                }
+            }
             self.dismiss_review();
             self.reset_source();
         }

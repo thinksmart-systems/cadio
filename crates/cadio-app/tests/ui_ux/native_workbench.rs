@@ -75,6 +75,66 @@ fn failed_open_preserves_dirty_tab_and_reopening_focuses_existing_document() {
 }
 
 #[test]
+fn opening_a_file_preserves_the_sketch_in_an_untitled_tab() {
+    let tmp = super::tab_contract::TempDirGuard::new("open-during-sketch");
+    cadio_app::session::program::with_data_dir(&tmp.0, || {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/gallery/l_bracket.cadio");
+        let mut bench = Workbench::new();
+        let original_view = *bench.session().view().camera();
+        bench
+            .call("sketch.begin", json!({"plane":"xy","tool":"line"}))
+            .unwrap();
+        bench.call("sketch.input", json!({"value":"0,0"})).unwrap();
+
+        let opened = bench.open_path(&file).unwrap().result;
+        assert_eq!(opened["count"], 2);
+        assert_eq!(opened["active"], 1);
+        assert!(bench.call("observe.sketch", json!({})).unwrap().result["point_count"].is_null());
+
+        bench.call("ui.switch_tab", json!({"index":0})).unwrap();
+        assert!(bench.session().path().is_none());
+        for xy in ["10,0", "10,5", "0,5"] {
+            bench.call("sketch.input", json!({"value":xy})).unwrap();
+        }
+        bench.call("sketch.close", json!({})).unwrap();
+        assert_eq!(bench.session().features().len(), 1);
+        assert_eq!(*bench.session().view().camera(), original_view);
+    });
+}
+
+#[test]
+fn replacing_a_document_clears_its_draft_and_cancels_its_rebuild() {
+    let mut bench = Workbench::new();
+    bench
+        .call("sketch.begin", json!({"plane":"xy","tool":"line"}))
+        .unwrap();
+    bench.call("sketch.input", json!({"value":"0,0"})).unwrap();
+    assert!(
+        bench
+            .call(
+                "doc.open",
+                json!({"path":"/no/such/cadio-nsh-fixture.cadio"})
+            )
+            .is_err()
+    );
+    assert_eq!(
+        bench.call("observe.sketch", json!({})).unwrap().result["point_count"],
+        1
+    );
+
+    bench
+        .call("ui.rebuild_async", json!({"delay_ms":100}))
+        .unwrap();
+    bench.call("doc.new", json!({})).unwrap();
+    assert!(bench.call("observe.sketch", json!({})).unwrap().result["point_count"].is_null());
+    assert_eq!(
+        bench.call("observe.ui", json!({})).unwrap().result["rebuild"]["phase"],
+        "cancelled"
+    );
+}
+
+#[test]
 fn mounted_ribbon_uses_published_controls_and_the_same_cylinder_command_as_the_registry() {
     use nsh_core::prelude::*;
     use nsh_ui_nsh::{AgentCoreHarness, AgentStep};

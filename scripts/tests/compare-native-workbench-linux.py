@@ -14,6 +14,18 @@ from PIL import Image, ImageDraw
 from native_linux_display import LinuxDisplay
 
 
+def flange_frame_ready(frame, selected):
+    # The isometric Bolted Flange render at 1440 × 900 places the shaded
+    # collar here. The arrow test ends before the separate Outer R badge.
+    red, green, blue = frame.getpixel((740, 410))[:3]
+    if min(red, green, blue) < 145:
+        return False
+    shaft = frame.crop((894, 553, 950, 598)).convert("RGB")
+    red_pixels = sum(r >= 100 and r - g >= 35 and r - b >= 35
+                     for r, g, b in shaft.getdata())
+    return red_pixels >= 24 if selected else red_pixels == 0
+
+
 def await_window(display, process):
     for _ in range(120):
         if process.poll() is not None:
@@ -82,9 +94,17 @@ def capture(binary, fixture, output, legacy):
             display.move(x + 8, y + 8)
             box = (x, y, x + width, y + height)
 
-            def shot(scenario):
+            def shot(scenario, selected=False):
                 time.sleep(1)
-                display.image().crop(box).save(output / f"{name}-{scenario}.png")
+                deadline = time.monotonic() + 8
+                while True:
+                    frame = display.image().crop(box)
+                    if fixture.name != "bolted_flange.cadio" or flange_frame_ready(frame, selected):
+                        frame.save(output / f"{name}-{scenario}.png")
+                        return
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(f"{name} did not present the expected {scenario} CAD frame")
+                    time.sleep(0.1)
 
             with (output / f"{name}-handles.json").open("w") as data:
                 json.dump(call("observe.handles")["handles"], data, indent=2)
@@ -92,7 +112,7 @@ def capture(binary, fixture, output, legacy):
             call("select.next")
             if not call("observe.ui")["selection"]:
                 raise RuntimeError("the selection comparison did not pick a feature")
-            shot("dark-selected")
+            shot("dark-selected", selected=True)
             call("select.clear")
             call("ui.toggle_theme")
             shot("light-model")
@@ -117,7 +137,8 @@ def compare_boxes(output):
         "ribbon:tab:Model", "toolbar:doc.create_body", "ribbon:section:Create",
         "card:browser", "tree:bodies", "tree:feature:f1", "tree:detail:f1", "viewport",
         "viewport:compass", "viewport:nav", "panel:properties", "panel:add_body",
-        "panel:begin_body", "history", "history:f1", "status:mode",
+        "panel:begin_body", "history", "history:f1", "status:revision", "status:undo",
+        "status:filter", "status:mode",
     )
     rows = {
         anchor: {

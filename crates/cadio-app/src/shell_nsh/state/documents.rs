@@ -23,7 +23,11 @@ impl Workbench {
             && params.as_object().is_some_and(|p| p.is_empty())
             && self.session().path().is_none()
         {
-            self.save_picker = Some(self.active_tab_id());
+            let tab = &self.tabs[self.active];
+            self.save_picker = Some(SaveTarget {
+                tab: tab.id,
+                document_generation: tab.document_generation,
+            });
             return Ok(done(json!({"choose_path":true})));
         }
         if id == "ui.close_tab" {
@@ -43,16 +47,22 @@ impl Workbench {
         self.call_with_policy(id, params, policy)
     }
 
-    /// A path chosen for one document can never save another tab.
+    /// A path chosen for one document can never save a replacement.
     pub(in crate::shell_nsh) fn save_at(
         &mut self,
-        tab: u64,
+        target: SaveTarget,
         path: &Path,
     ) -> Result<(), CommandError> {
-        let index =
-            self.tabs.iter().position(|t| t.id == tab).ok_or_else(|| {
-                refusal("the document was closed before the save dialog returned")
-            })?;
+        let index = self
+            .tabs
+            .iter()
+            .position(|tab| tab.id == target.tab)
+            .ok_or_else(|| refusal("the document was closed before the save dialog returned"))?;
+        if self.tabs[index].document_generation != target.document_generation {
+            return Err(refusal(
+                "the document was replaced before the save dialog returned",
+            ));
+        }
         if index == self.active {
             self.call("doc.save", json!({"path":path}))?;
         } else {
@@ -62,7 +72,7 @@ impl Workbench {
                 &mut self.tabs[index].session,
                 &UiSnapshot::default(),
             )?;
-            self.clear_saved_recovery(tab);
+            self.clear_saved_recovery(target.tab);
         }
         Ok(())
     }
@@ -93,5 +103,25 @@ mod tests {
                 .is_err()
         );
         assert!(w.save_picker.is_none());
+    }
+
+    #[test]
+    fn save_dialog_cannot_write_a_replacement_document_in_the_same_tab() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery/l_bracket.cadio");
+        let path =
+            std::env::temp_dir().join(format!("cadio-stale-save-{}.cadio", std::process::id()));
+        let mut w = Workbench::new();
+        w.press_control("doc.save", json!({}), None).unwrap();
+        let original = w.save_picker.take().expect("document requested a file");
+        let opened = w.open_path(&fixture).unwrap();
+        assert_eq!(opened.result["created"], false);
+        let saved = w.save_at(original, &path);
+        let written = path.exists();
+        if written {
+            std::fs::remove_file(path).unwrap();
+        }
+        assert!(saved.is_err());
+        assert!(!written);
     }
 }

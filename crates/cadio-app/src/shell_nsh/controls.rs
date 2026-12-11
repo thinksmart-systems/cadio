@@ -128,6 +128,7 @@ pub(super) fn button(
     let close_tab = name.starts_with("appbar:tab:close:");
     let nav = name.starts_with("nav:");
     let history = name.starts_with("history:");
+    let status_filter = name == "status:filter";
     let visibility = name.starts_with("tree:vis:");
     let icon = if name == "appbar:theme" && !w.read(|s| s.dark) {
         Some(crate::icons::CadioIcon::Moon)
@@ -158,7 +159,7 @@ pub(super) fn button(
     if let Some(icon) = icon {
         let size = if close_tab {
             12.
-        } else if name == "appbar:new_tab" || nav || history {
+        } else if name == "appbar:new_tab" || nav || history || status_filter {
             13.
         } else {
             15.
@@ -227,6 +228,8 @@ pub(super) fn button(
             })
             .text_size(px(if compact_caption {
                 t.text_micro
+            } else if status_filter {
+                t.text_caption
             } else {
                 t.text_ui
             }));
@@ -1046,8 +1049,8 @@ pub fn workbench(
     desktop_menu(w, updater);
     effect(move || {
         changed.get();
-        let tab = w.state.with(|s| s.borrow_mut().save_picker.take());
-        if let Some(tab) = tab {
+        let target = w.state.with(|s| s.borrow_mut().save_picker.take());
+        if let Some(target) = target {
             spawn(async move {
                 use nsh_core::file_dialog::{FileFilter, SaveDialog};
                 match pick_save_path(
@@ -1059,7 +1062,7 @@ pub fn workbench(
                 {
                     Ok(Some(path)) => w.state.with(|s| {
                         let mut s = s.borrow_mut();
-                        if let Err(e) = s.save_at(tab, &path) {
+                        if let Err(e) = s.save_at(target, &path) {
                             s.status = e.to_string();
                         }
                     }),

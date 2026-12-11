@@ -7,7 +7,7 @@ use std::rc::Rc;
 pub(super) fn guard(workbench: &Workbench) -> bool {
     workbench.tabs().tabs.iter().any(|t| t.dirty)
         || workbench.task.is_some()
-        || workbench.sketch_draft().is_some()
+        || workbench.has_sketch_drafts()
 }
 
 pub(super) fn close_handler(state: Shared, changed: Signal<u64>) -> Rc<dyn Fn()> {

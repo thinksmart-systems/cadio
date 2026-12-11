@@ -2,6 +2,7 @@
 //! the command bar, the palette, a test and a remote caller.
 
 mod patch;
+mod sketch_pointer;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -25,6 +26,8 @@ use cadio_viewer::{NamedView, PickFilter, Projection};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub(crate) use sketch_pointer::SketchAddParams;
+use sketch_pointer::{SketchAddInfo, SketchHoverInfo};
 
 use super::command::{Requirement, command};
 use super::mate_solver::{KinematicSweepOutcome, ObserveKinematicSweepParams};
@@ -1767,29 +1770,6 @@ pub struct SketchDepthParams {
 
 fn default_sketch_depth() -> f64 {
     10.0
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SketchAddParams {
-    /// The click position in viewport pixels, which the shell turns into a point on the
-    /// plane it is drawing on.
-    pub x: f64,
-    pub y: f64,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct SketchAddInfo {
-    pub open: bool,
-    /// The click that was added, echoed back for the caller.
-    pub add: [f64; 2],
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct SketchHoverInfo {
-    pub open: bool,
-    /// The viewport coordinates hovered on the active sketch plane.
-    pub hover: [f64; 2],
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

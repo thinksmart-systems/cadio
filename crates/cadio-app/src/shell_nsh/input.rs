@@ -35,16 +35,21 @@ pub(crate) enum Release {
 pub(crate) struct Pointer {
     down: Option<[f32; 2]>,
     last: Option<[f32; 2]>,
-    marquee: bool,
+    marquee_additive: Option<bool>,
     dragged: bool,
     vertex: Option<usize>,
 }
 
 impl Pointer {
-    pub(crate) fn down(&mut self, p: [f32; 2], marquee: bool, vertex: Option<usize>) {
+    pub(crate) fn down(
+        &mut self,
+        p: [f32; 2],
+        marquee_additive: Option<bool>,
+        vertex: Option<usize>,
+    ) {
         self.down = Some(p);
         self.last = Some(p);
-        self.marquee = marquee;
+        self.marquee_additive = marquee_additive;
         self.vertex = vertex;
         self.dragged = false;
     }
@@ -67,7 +72,7 @@ impl Pointer {
         self.dragged = true;
         Some(if let Some(index) = self.vertex {
             Motion::Vertex(index, p)
-        } else if self.marquee {
+        } else if self.marquee_additive.is_some() {
             Motion::Marquee(start, p)
         } else {
             Motion::Orbit([p[0] - from[0], p[1] - from[1]])
@@ -80,7 +85,7 @@ impl Pointer {
             Some(Release::Pick(p, additive))
         } else if let Some(index) = self.vertex {
             Some(Release::Vertex(index, p))
-        } else if self.marquee {
+        } else if let Some(additive) = self.marquee_additive {
             Some(Release::Box(start, p, additive))
         } else {
             None
@@ -95,14 +100,14 @@ mod tests {
     #[test]
     fn drag_across_a_click_threshold_does_not_commit_a_pick_or_jitter_on_press() {
         let mut pointer = Pointer::default();
-        pointer.down([20., 30.], false, None);
+        pointer.down([20., 30.], None, None);
         assert_eq!(pointer.moved([21., 31.], Some(Button::Left)), None);
         assert_eq!(
             pointer.moved([27., 31.], Some(Button::Left)),
             Some(Motion::Orbit([7., 1.]))
         );
         assert_eq!(pointer.up([27., 31.], false), None);
-        pointer.down([42., 15.], false, None);
+        pointer.down([42., 15.], None, None);
         assert_eq!(
             pointer.up([42., 15.], true),
             Some(Release::Pick([42., 15.], true))
@@ -112,13 +117,13 @@ mod tests {
     #[test]
     fn dragging_a_sketch_vertex_suppresses_orbit_but_stationary_clicks_still_close_profiles() {
         let mut pointer = Pointer::default();
-        pointer.down([20., 30.], false, Some(2));
+        pointer.down([20., 30.], None, Some(2));
         assert_eq!(pointer.moved([22., 31.], Some(Button::Left)), None);
         assert_eq!(
             pointer.up([22., 31.], false),
             Some(Release::Pick([22., 31.], false))
         );
-        pointer.down([20., 30.], true, Some(2));
+        pointer.down([20., 30.], Some(true), Some(2));
         assert_eq!(
             pointer.moved([28., 34.], Some(Button::Left)),
             Some(Motion::Vertex(2, [28., 34.]))
@@ -126,6 +131,20 @@ mod tests {
         assert_eq!(
             pointer.up([31., 36.], false),
             Some(Release::Vertex(2, [31., 36.]))
+        );
+    }
+
+    #[test]
+    fn marquee_uses_shift_at_press_even_when_shift_is_released_first() {
+        let mut pointer = Pointer::default();
+        pointer.down([20., 30.], Some(true), None);
+        assert_eq!(
+            pointer.moved([42., 57.], Some(Button::Left)),
+            Some(Motion::Marquee([20., 30.], [42., 57.]))
+        );
+        assert_eq!(
+            pointer.up([45., 60.], false),
+            Some(Release::Box([20., 30.], [45., 60.], true))
         );
     }
 

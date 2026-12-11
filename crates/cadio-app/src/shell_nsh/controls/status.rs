@@ -128,11 +128,6 @@ pub(super) fn strip(
                     .child(separated())
                     .child(pane(
                         w,
-                        "status:revision",
-                        view().child(label(format!("r{rev}"))),
-                    ))
-                    .child(pane(
-                        w,
                         "status:undo",
                         field()
                             .child(ribbon::glyph(&t, crate::icons::CadioIcon::Undo, false, 12.))

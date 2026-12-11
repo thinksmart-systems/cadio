@@ -4,6 +4,56 @@ mod native;
 pub(super) use native::Mounted;
 
 #[test]
+fn shift_locks_a_sketch_segment_during_hover_and_click() {
+    use cadio_app::shell_nsh::state::Workbench;
+    use nsh_core::{
+        EventKind, EventPayload, MouseEvent, PressEvent, keymap::Modifiers, prelude::*,
+    };
+    use serde_json::json;
+
+    let mut app = Mounted::new(Workbench::new());
+    app.call("sketch.begin", json!({"plane":"xy","tool":"line"}))
+        .unwrap();
+    app.call("sketch.input", json!({"value":"0,0"})).unwrap();
+    let viewport = app.handle("viewport");
+    let (x, y) = (viewport.width / 2. + 60., viewport.height / 2. + 25.);
+    let local = point(px(x), px(y));
+    let page = point(px(viewport.x + x), px(viewport.y + y));
+    let modifiers = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let node = app.node("viewport");
+    app.core_mut().component_event(
+        node,
+        EventKind::MouseMove,
+        &EventPayload::Mouse(MouseEvent::new(local, page, modifiers, None)),
+    );
+    app.commit();
+    let hover = app.call("observe.sketch", json!({})).unwrap();
+    for kind in [EventKind::PressDown, EventKind::PressUp] {
+        let node = app.node("viewport");
+        app.core_mut().component_event(
+            node,
+            kind,
+            &EventPayload::Press(PressEvent {
+                position: local,
+                page_position: page,
+                modifiers,
+                clicks: 1,
+                ..Default::default()
+            }),
+        );
+        app.commit();
+    }
+    let sketch = app.call("observe.sketch", json!({})).unwrap();
+    assert_eq!(hover["snap"], "horizontal");
+    assert_eq!(sketch["point_count"], 2);
+    assert_ne!(sketch["vertices"][1][0], sketch["vertices"][0][0]);
+    assert_eq!(sketch["vertices"][1][1], sketch["vertices"][0][1]);
+}
+
+#[test]
 fn middle_motion_pans_from_the_previous_hover_and_releasing_outside_leaves_clicks_usable() {
     use cadio_app::shell_nsh::state::Workbench;
     use nsh_core::{EventKind, EventPayload, MouseButton, MouseEvent, prelude::*};

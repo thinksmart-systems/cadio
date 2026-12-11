@@ -302,13 +302,13 @@ struct Interaction {
 }
 
 impl Interaction {
-    fn pick(&self, point: [f32; 2], click: bool, additive: bool) {
+    fn pick(&self, point: [f32; 2], click: bool, shift: bool) {
         if self.state.borrow().sketch_open() {
             command(
                 &self.state,
                 self.changed,
                 if click { "sketch.add" } else { "sketch.hover" },
-                json!({"x":point[0],"y":point[1]}),
+                json!({"x":point[0],"y":point[1],"shift":shift}),
             );
             return;
         }
@@ -318,7 +318,7 @@ impl Interaction {
                 self.changed,
                 if click { "select.at" } else { "select.hover" },
                 if click {
-                    json!({"x":point[0],"y":point[1],"additive":additive})
+                    json!({"x":point[0],"y":point[1],"additive":shift})
                 } else {
                     json!({"x":point[0],"y":point[1]})
                 },
@@ -331,7 +331,7 @@ impl Interaction {
             let r = PickRequest {
                 point,
                 click,
-                additive,
+                additive: shift,
                 epoch: m.snapshot.epoch,
                 serial: m.serial,
             };
@@ -562,15 +562,20 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
     });
     let gpu = gpu.on_press_down(move |e: &PressEvent| {
         let point = [e.position.x.0, e.position.y.0];
-        if press_state.borrow().sketch_open() {
+        let (sketch_open, box_mode) = {
+            let state = press_state.borrow();
+            (state.sketch_open(), state.panels().marquee)
+        };
+        if sketch_open {
             surface.focus();
         }
         let vertex = press_state.borrow().sketch_vertex_at(point);
-        if vertex.is_none() && press_state.borrow_mut().begin_ring_at(point) {
+        if !box_mode && vertex.is_none() && press_state.borrow_mut().begin_ring_at(point) {
             changed.update(|n| *n = n.wrapping_add(1));
             return;
         }
-        let marquee = press_state.borrow().panels().marquee || e.modifiers.shift || e.modifiers.alt;
+        let marquee = (!sketch_open && (box_mode || e.modifiers.shift || e.modifiers.alt))
+            .then_some(e.modifiers.shift);
         down.borrow_mut().down(point, marquee, vertex);
     });
     let gpu = gpu.on_mouse_move(move |e: &MouseEvent| {
@@ -616,7 +621,7 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
                 json!({"yaw":-dx*0.01,"pitch":-dy*0.01}),
             ),
             Some(Motion::Marquee(start, end)) => marquee.set(Some((start, end))),
-            None if e.pressed_button.is_none() => move_input.pick(p, false, false),
+            None if e.pressed_button.is_none() => move_input.pick(p, false, e.modifiers.shift),
             _ => {}
         }
     });

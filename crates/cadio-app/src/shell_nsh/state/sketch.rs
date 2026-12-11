@@ -788,10 +788,8 @@ impl Workbench {
                 ));
             }
             "sketch.add" | "sketch.hover" => {
-                let p = cadio_viewer::Point2::new(
-                    params["x"].as_f64().unwrap_or_default() as f32,
-                    params["y"].as_f64().unwrap_or_default() as f32,
-                );
+                let super::builtin::SketchAddParams { x, y, shift } = super::parsed(params)?;
+                let p = cadio_viewer::Point2::new(x as f32, y as f32);
                 if id == "sketch.add"
                     && draft.freeform.closed
                     && draft.tool == "line"
@@ -894,7 +892,7 @@ impl Workbench {
                     draft.freeform.armed
                         || draft.tool != "line"
                         || (draft.freeform.closed && !draft.freeform.construction),
-                    params["shift"].as_bool().unwrap_or(false),
+                    shift,
                     self.sketch_grid_snap,
                     &ends,
                     &mids,

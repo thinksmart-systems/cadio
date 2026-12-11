@@ -16,10 +16,17 @@ Compared the GPUI release binary from `6fc459fb5d32d053525dcd7e36b2198fd96b9d54`
 | Navigation strip | 589, 798, 226, 30 | 589, 798, 226, 30 |
 | Inspector | 1196, 136, 244, 698 | 1196, 136, 244, 698 |
 | History strip | 0, 834, 1440, 38 | 0, 834, 1440, 38 |
+| Status revision | 127, 877, 18, 18 | 127, 878, 18, 18 |
+| Status undo | 272, 877, 31, 18 | 273, 878, 31, 18 |
+| Status selection filter | 316, 877, 185, 18 | 317, 878, 186, 18 |
 
-Bounds are reported as window-relative x, y, width and height in logical pixels at 1×. Of the 26 measured handles, 20 matched exactly and 25 matched within one logical pixel on each coordinate. The GPUI feature-row handle includes the trailing 20-pixel visibility control. The nsh row measures the selection target and publishes the visibility control separately. The [mounted layout regression](../../crates/cadio-app/tests/ui_ux/native_chrome.rs) exercises the same file and guards these workbench anchors. It also checks layout at multiple window sizes, document tabs in both themes and the single undo step after a dimension drag.
+Bounds are reported as window-relative x, y, width and height in logical pixels at 1×. Of the 29 measured handles, 20 matched exactly and 28 matched within one logical pixel on each coordinate. The GPUI feature-row handle includes the trailing 20-pixel visibility control. The nsh row measures the selection target and publishes the visibility control separately. The [mounted layout regression](../../crates/cadio-app/tests/ui_ux/native_chrome.rs) exercises the same file and guards these workbench anchors. It also checks layout at multiple window sizes, document tabs in both themes and the single undo step after a dimension drag.
 
 The workbench retains the native keyboard editor and the separate visibility hit target in the browser. The Inspector includes editable parameters, read-only binding expressions and document units. Bolted Flange exposes three binding expressions without a selection, which changes the positions of the lower Inspector sections in this comparison. The viewport uses nsh's premultiplied sRGB contract, with a colour-order test on each of the negotiated formats. Text rasterization, focus treatment and platform window decorations depend on the host. See [native desktop qualification](native-desktop.md) for graphics, installation and performance.
+
+The first selected screenshot caught the label overlay after selection and the prior GPU frame before it showed the red Outer R arrow, blue Height arrow and selected edge. A repeat with the same packaged executable showed all three. The capture script now checks the shaded model and the Outer R shaft pixels before accepting a Bolted Flange frame. The Height label still uses different placement. GPUI offsets it along the projected arrow direction and clamps it to the viewport. The nsh overlay uses a fixed offset from the arrow tip.
+
+The nsh application bar adds Documents and Project… beside the tabs. The status strip shows updater information and renders its selection filter with a caption-size label. The duplicate revision was removed. GPUI displayed sketch point count and rebuild progress with a Stop control in the status strip. Those fields are absent from the nsh strip.
 
 To repeat the comparison on Linux with both executables:
 
