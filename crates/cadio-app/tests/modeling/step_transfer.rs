@@ -645,7 +645,8 @@ fn imported_mitered_cylinder_and_cone_sector_keep_mass_under_rigid_placement() {
         (&fixture, center),
         (&moved, [17.6281298003, -26.4814579324, 48.3206560189]),
     ] {
-        let result = Driver::new()
+        let mut driver = Driver::new();
+        let result = driver
             .call("doc.import_step", json!({"path":path}))
             .unwrap()
             .result;
@@ -657,17 +658,28 @@ fn imported_mitered_cylinder_and_cone_sector_keep_mass_under_rigid_placement() {
             (result["area"].as_f64().unwrap() - area).abs() < 1e-6,
             "{path:?}: {result}"
         );
+        let exported = tmp
+            .0
+            .join(path.file_name().unwrap())
+            .with_extension("out.step");
+        driver
+            .call(
+                "doc.export_step",
+                json!({"id":result["id"], "path":exported}),
+            )
+            .unwrap();
+        assert_product_solid(&exported);
         if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
             assert!(
                 Command::new(reader)
-                    .arg(path)
+                    .arg(&exported)
                     .arg("5")
                     .arg(volume.to_string())
                     .args(expected_center.map(|v| v.to_string()))
                     .status()
                     .unwrap()
                     .success(),
-                "independent transfer: {path:?}"
+                "independent transfer: {exported:?}"
             );
         }
     }
