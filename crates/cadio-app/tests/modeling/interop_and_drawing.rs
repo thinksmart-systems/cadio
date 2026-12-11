@@ -1095,6 +1095,34 @@ fn a_projected_outline_follows_a_mated_child_when_its_parent_moves() {
     )
     .unwrap();
     expect_link(&session);
+    call_session(
+        &registry,
+        &mut session,
+        "doc.mate",
+        json!({
+            "id":"slide",
+            "parent":{"entity":"f1","origin":[0.0,0.0,0.0],"normal":[1.0,0.0,0.0],"ref_axis":[0.0,1.0,0.0]},
+            "child":{"entity":"f2","origin":[0.0,0.0,0.0],"normal":[1.0,0.0,0.0],"ref_axis":[0.0,1.0,0.0]},
+            "kind":{"kind":"slider","offset":20.0}
+        }),
+    )
+    .unwrap();
+    let before = session.features()[1].placement.x;
+    for commit in [false, true] {
+        call_session(
+            &registry,
+            &mut session,
+            "doc.drag_dof",
+            json!({"target":"slide","value":24.0,"commit":commit}),
+        )
+        .unwrap();
+        let delta = if commit { 4.0 } else { 0.0 };
+        assert!((session.features()[1].placement.x - before - delta).abs() < 1e-8);
+        expect_link(&session);
+    }
+    call_session(&registry, &mut session, "doc.undo", json!({})).unwrap();
+    assert!((session.features()[1].placement.x - before).abs() < 1e-8);
+    expect_link(&session);
 }
 
 #[test]

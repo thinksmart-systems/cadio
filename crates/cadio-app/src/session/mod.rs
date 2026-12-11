@@ -5431,6 +5431,13 @@ impl Session {
     /// An occurrence shows the part rather than a copy of it, and a mirrored feature reflects
     /// its upstream source, so any parameter or shape edit updates both downstream in order.
     fn refresh_occurrences(&mut self) {
+        self.refresh_occurrence_bodies();
+        if !self.document.mates.is_empty() {
+            self.resolve_mates();
+        }
+    }
+
+    fn refresh_occurrence_bodies(&mut self) {
         for index in 0..self.document.features.len() {
             let Some(recipe) = self.document.features[index].recipe.clone() else {
                 continue;
@@ -5456,9 +5463,6 @@ impl Session {
             if let Some((_, body)) = bodies.iter().find(|(id, _)| *id == occurrence.definition) {
                 feature.body = Some(body.clone());
             }
-        }
-        if !self.document.mates.is_empty() {
-            self.resolve_mates();
         }
     }
 
@@ -5567,16 +5571,7 @@ impl Session {
             .mate(&mate.id)
             .cloned()
             .ok_or_else(|| format!("solved mate `{}` missing from mate tree", mate.id))?;
-        let dependents = self.projected_dependents_after_mates(&solved)?;
-        self.checkpoint();
-        for (id, placement) in base {
-            self.document.base_placements.entry(id).or_insert(placement);
-        }
-        self.document.mates = candidate;
-        self.apply_solved_placements(&solved);
-        self.document.solved_mates = Some(solved);
-        self.apply_projected_dependents(dependents);
-        self.invalidate_scene_cache();
+        self.commit_mate_solution(base, candidate, solved)?;
         Ok(info)
     }
 
@@ -5601,24 +5596,7 @@ impl Session {
         let outcome = mate_solver::solve_assembly_mates(&base, &remaining)
             .map_err(|error| error.to_string())?;
         let solved = outcome.to_solved_mate_tree();
-        let dependents = self.projected_dependents_after_mates(&solved)?;
-        self.checkpoint();
-        for (occ_id, placement) in base {
-            self.document
-                .base_placements
-                .entry(occ_id)
-                .or_insert(placement);
-        }
-        self.document.mates = remaining;
-        self.apply_solved_placements(&solved);
-        self.document.solved_mates = if self.document.mates.is_empty() {
-            None
-        } else {
-            Some(solved)
-        };
-        self.apply_projected_dependents(dependents);
-        self.invalidate_scene_cache();
-        Ok(())
+        self.commit_mate_solution(base, remaining, solved)
     }
 
     /// Update a scalar mate's value (`distance`, `angle`, `revolute`, or `slider`) and re-solve
@@ -5642,20 +5620,27 @@ impl Session {
             .mate(id)
             .cloned()
             .ok_or_else(|| format!("solved mate `{id}` missing from mate tree"))?;
+        self.commit_mate_solution(base, candidate, solved)?;
+        Ok(info)
+    }
+
+    fn commit_mate_solution(
+        &mut self,
+        base: std::collections::BTreeMap<String, cadio_model::OccurrencePlacement>,
+        mates: Vec<cadio_model::mate::AssemblyMate>,
+        solved: cadio_model::mate::SolvedMateTree,
+    ) -> Result<(), String> {
         let dependents = self.projected_dependents_after_mates(&solved)?;
         self.checkpoint();
-        for (occ_id, placement) in base {
-            self.document
-                .base_placements
-                .entry(occ_id)
-                .or_insert(placement);
+        for (id, placement) in base {
+            self.document.base_placements.entry(id).or_insert(placement);
         }
-        self.document.mates = candidate;
+        self.document.mates = mates;
         self.apply_solved_placements(&solved);
-        self.document.solved_mates = Some(solved);
-        self.apply_projected_dependents(dependents);
-        self.invalidate_scene_cache();
-        Ok(info)
+        self.document.solved_mates = (!self.document.mates.is_empty()).then_some(solved);
+        self.apply_projected_bodies(dependents);
+        self.invalidate_caches();
+        Ok(())
     }
 
     /// Solve a candidate scalar mate value without mutating `Session`, revision, or undo history.
@@ -5755,43 +5740,22 @@ impl Session {
         .map_err(|error| error.to_string())?;
 
         if params.commit {
-            self.checkpoint();
-            for (occ_id, placement) in base {
-                self.document
-                    .base_placements
-                    .entry(occ_id)
-                    .or_insert(placement);
-            }
-            if let Some(scalar) = eff_value {
-                if target_is_mate {
-                    let _ = cadio_model::mate::apply_mate_value(
-                        &mut self.document.mates,
-                        &params.target,
-                        scalar,
-                    );
-                } else if target_has_scalar_mate
-                    && let Some(mate_id) = active_mates
-                        .iter()
-                        .find(|m| {
-                            m.child.entity == params.target && m.kind.scalar_value().is_some()
-                        })
-                        .map(|m| m.id.clone())
-                {
-                    let _ = cadio_model::mate::apply_mate_value(
-                        &mut self.document.mates,
-                        &mate_id,
-                        scalar,
-                    );
-                }
-            }
-            let solved = outcome.to_solved_mate_tree();
-            self.apply_solved_placements(&solved);
-            self.document.solved_mates = if self.document.mates.is_empty() {
-                None
+            let mut candidate = self.document.mates.clone();
+            let scalar_mate = if target_is_mate {
+                Some(params.target.as_str())
+            } else if target_has_scalar_mate {
+                active_mates
+                    .iter()
+                    .find(|m| m.child.entity == params.target && m.kind.scalar_value().is_some())
+                    .map(|m| m.id.as_str())
             } else {
-                Some(solved)
+                None
             };
-            self.invalidate_scene_cache();
+            if let Some((id, value)) = scalar_mate.zip(eff_value) {
+                cadio_model::mate::apply_mate_value(&mut candidate, id, value)
+                    .map_err(|error| error.to_string())?;
+            }
+            self.commit_mate_solution(base, candidate, outcome.to_solved_mate_tree())?;
         }
         Ok(outcome)
     }

@@ -557,13 +557,20 @@ impl Session {
     }
 
     pub(super) fn apply_projected_dependents(&mut self, updates: ProjectedRebuild) {
+        self.apply_projected_bodies(updates);
+        if !self.document.mates.is_empty() {
+            self.resolve_mates();
+        }
+    }
+
+    pub(super) fn apply_projected_bodies(&mut self, updates: ProjectedRebuild) {
         for (index, recipe, body) in updates.profiles {
             self.replace_profile_body(index, recipe, body);
         }
-        self.refresh_occurrences();
         for (index, body) in updates.aliases {
             self.replace_feature_body(index, body, None);
         }
+        self.refresh_occurrence_bodies();
     }
 
     pub(super) fn replace_profile_body(&mut self, index: usize, recipe: Recipe, body: Arc<Body>) {
