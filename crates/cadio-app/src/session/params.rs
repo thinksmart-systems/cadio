@@ -845,7 +845,7 @@ pub fn seed_task_params(
 
     for (key, property) in properties {
         let is_required = required.contains(&key.as_str());
-        if key == "ids" && schema_has_type(property, "array") {
+        if matches!(key.as_str(), "ids" | "bodies") && schema_has_type(property, "array") {
             map.insert(key.clone(), serde_json::json!(selected_ids));
             continue;
         }
@@ -942,9 +942,9 @@ pub fn task_fields(registry: &Registry, command_id: &str, params: &Value) -> Vec
         let is_required = required.contains(&key.as_str());
         let label = property_label(key, property);
 
-        // Closed vocabularies are checked before scalar types because enum fields like
-        // `view.named.name` emit `$ref` rather than `"type": "string"`.
-        let kind = if key == "ids" && schema_has_type(property, "array") {
+        // Enum fields such as `view.named.name` use `$ref` and need a choice control.
+        let kind = if matches!(key.as_str(), "ids" | "bodies") && schema_has_type(property, "array")
+        {
             TaskFieldKind::EntityList
         } else if let Some(slot) = entity_slot(key) {
             TaskFieldKind::Entity {

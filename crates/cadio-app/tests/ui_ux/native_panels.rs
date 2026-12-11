@@ -284,6 +284,55 @@ fn fillet_mode_controls_keep_the_latest_task_target_and_radius() {
 }
 
 #[test]
+fn partition_uses_the_selected_bodies_and_exposes_the_list_for_editing() {
+    use super::native_gestures::Mounted;
+
+    let mut app = Mounted::new(Workbench::new());
+    for _ in 0..2 {
+        app.call(
+            "doc.create_body",
+            json!({"width":10.,"height":10.,"below":5.,"above":5.}),
+        )
+        .unwrap();
+    }
+    app.call("doc.place", json!({"id":"f2","x":5.,"y":0.,"z":0.}))
+        .unwrap();
+    app.call("select.entity", json!({"entity":"f1"})).unwrap();
+    app.call("select.entity", json!({"entity":"f2","additive":true}))
+        .unwrap();
+    let undo = app.state.borrow().session().undo_depth();
+    app.call("ui.task", json!({"command":"doc.partition"}))
+        .unwrap();
+    assert!(app.has("task:slot:bodies"));
+    app.press("task:commit").unwrap();
+    let state = app.state.borrow();
+    assert_eq!(state.session().undo_depth(), undo + 1);
+    assert_eq!(
+        state.session().program().last().unwrap().params["bodies"],
+        json!(["f1", "f2"])
+    );
+    drop(state);
+    app.call("doc.undo", json!({})).unwrap();
+
+    app.call(
+        "ui.task",
+        json!({"command":"doc.partition","params":{"bodies":["f2","f1"]}}),
+    )
+    .unwrap();
+    app.press("task:commit").unwrap();
+    assert_eq!(
+        app.state
+            .borrow()
+            .session()
+            .program()
+            .last()
+            .unwrap()
+            .params["bodies"],
+        json!(["f2", "f1"])
+    );
+}
+
+#[test]
 fn inspector_edits_the_feature_and_history_returns_to_its_tip() {
     use nsh_core::prelude::*;
     use nsh_ui_nsh::{AgentCoreHarness, AgentStep};
