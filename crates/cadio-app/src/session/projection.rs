@@ -241,6 +241,7 @@ impl Session {
         &self,
         recipe: &mut Recipe,
         before: usize,
+        placement: Placement,
     ) -> Result<(), String> {
         let projections = profile_projections(recipe)?;
         if projections.is_empty() {
@@ -259,7 +260,7 @@ impl Session {
             .params
             .get("plane")
             .and_then(serde_json::Value::as_str);
-        let plane = cadio_model::commands::plane(plane_name)?;
+        let plane = placement.apply_plane(cadio_model::commands::plane(plane_name)?);
         let mut points = Self::pairs_of(recipe.params.get("points"));
         let mut claimed = BTreeSet::new();
         for projection in projections {
@@ -298,31 +299,57 @@ impl Session {
         recipe: Recipe,
         constraints: &[super::sketch_constraints::SketchConstraint],
     ) -> Result<Recipe, String> {
-        use super::sketch_constraints;
-        if constraints.is_empty() {
+        use super::sketch_constraints::{self, ConstraintKind, SketchConstraint};
+
+        let has_projections = has_projections(&recipe);
+        if constraints.is_empty() && !has_projections {
             return Ok(recipe);
         }
         let (points, arcs) = Self::recipe_profile_geometry(&recipe);
-        for constraint in constraints {
+        let projected: BTreeSet<_> = profile_projections(&recipe)?
+            .into_iter()
+            .flat_map(|projection| projection.vertices.into_iter().flatten())
+            .collect();
+        let mut active_constraints = constraints.to_vec();
+        if !projected.is_empty() {
+            for dimension in Self::outline_dimensions(&recipe)? {
+                let a = dimension.segment;
+                if a >= points.len() {
+                    return Err(format!("segment {a} of `{id}` is out of bounds"));
+                }
+                let b = (a + 1) % points.len();
+                let moved = match dimension.kind.as_str() {
+                    "length" => [Some(b), None],
+                    "radius" => [Some(a), Some(b)],
+                    kind => return Err(format!("unsupported outline dimension `{kind}`")),
+                };
+                if let Some(vertex) = moved.into_iter().flatten().find(|v| projected.contains(v)) {
+                    return Err(format!("a dimension cannot move projected vertex {vertex}"));
+                }
+                let value = dimension.value;
+                let kind = if dimension.kind == "length" {
+                    ConstraintKind::Distance { a, b, value }
+                } else {
+                    ConstraintKind::Radius { arc: a, value }
+                };
+                active_constraints.push(SketchConstraint::new(kind));
+            }
+        }
+        if active_constraints.is_empty() {
+            return Ok(recipe);
+        }
+        for constraint in &active_constraints {
             sketch_constraints::validate_persisted_constraint(constraint.kind, &points, &arcs)?;
         }
-
-        let mut active_constraints = constraints.to_vec();
-        let projections = profile_projections(&recipe)?;
-        for index in projections
-            .iter()
-            .flat_map(|projection| projection.vertices.into_iter().flatten())
-        {
+        for &index in &projected {
             let position = points
                 .get(index)
                 .ok_or_else(|| format!("projected profile vertex {index} is out of bounds"))?;
-            active_constraints.push(sketch_constraints::SketchConstraint::new(
-                sketch_constraints::ConstraintKind::Fixed {
-                    vertex: index,
-                    x: position.x,
-                    y: position.y,
-                },
-            ));
+            active_constraints.push(SketchConstraint::new(ConstraintKind::Fixed {
+                vertex: index,
+                x: position.x,
+                y: position.y,
+            }));
         }
         let mut solved_points = points;
         let mut solved_arcs = arcs;
@@ -373,10 +400,10 @@ impl Session {
             );
         }
         let (natural_width, natural_height) = Self::span_of(&solved_points);
-        if params_obj.contains_key("width") && projections.is_empty() {
+        if params_obj.contains_key("width") && !has_projections {
             params_obj.insert("width".to_owned(), serde_json::Value::from(natural_width));
         }
-        if params_obj.contains_key("height") && projections.is_empty() {
+        if params_obj.contains_key("height") && !has_projections {
             params_obj.insert("height".to_owned(), serde_json::Value::from(natural_height));
         }
 
@@ -398,6 +425,28 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn rebuild_projected_profile(
+        &self,
+        index: usize,
+        mut recipe: Recipe,
+        placement: Placement,
+    ) -> Result<(Recipe, Arc<Body>), String> {
+        let feature = &self.document.features[index];
+        self.resolve_profile_projections(&mut recipe, index, placement)?;
+        let recipe =
+            Self::solve_profile_constraints(&feature.id, recipe, &feature.sketch_constraints)?;
+        let body = Self::with_four_edge(
+            Self::with_top_fillet(
+                self.build_recipe(&recipe),
+                feature.fillet.clone(),
+                feature.top_fillet,
+            ),
+            &recipe,
+            feature.four_edge,
+        )?;
+        Ok((recipe, Arc::new(body)))
     }
 
     pub(super) fn projected_dependents(
@@ -485,7 +534,7 @@ impl ProjectionEvaluation {
             return Ok(*changed);
         }
         let feature = staged.document.features[index].clone();
-        let Some(mut recipe) = feature.recipe.clone() else {
+        let Some(recipe) = feature.recipe.clone() else {
             return Ok(false);
         };
         if !self.visiting.insert(index) {
@@ -512,21 +561,8 @@ impl ProjectionEvaluation {
                 changed |= self.evaluate(staged, self.source_index(&projection.entity)?)?;
             }
             if changed {
-                staged.resolve_profile_projections(&mut recipe, index)?;
-                let recipe = Session::solve_profile_constraints(
-                    &feature.id,
-                    recipe,
-                    &feature.sketch_constraints,
-                )?;
-                let body = Arc::new(Session::with_four_edge(
-                    Session::with_top_fillet(
-                        staged.build_recipe(&recipe),
-                        feature.fillet,
-                        feature.top_fillet,
-                    ),
-                    &recipe,
-                    feature.four_edge,
-                )?);
+                let (recipe, body) =
+                    staged.rebuild_projected_profile(index, recipe, feature.placement)?;
                 staged.replace_profile_body(index, recipe.clone(), body.clone());
                 self.updates.profiles.push((index, recipe, body));
             }

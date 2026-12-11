@@ -644,6 +644,15 @@ impl Placement {
         cadio_model::Point3::new(x + self.x, y + self.y, z + self.z)
     }
 
+    pub(crate) fn apply_plane(&self, plane: cadio_model::Plane) -> cadio_model::Plane {
+        let origin = self.apply(plane.origin);
+        cadio_model::Plane::new(
+            origin,
+            self.apply(plane.origin + plane.normal) - origin,
+            self.apply(plane.origin + plane.x_axis) - origin,
+        )
+    }
+
     /// Convert to the engineering model's canonical occurrence placement.
     pub fn to_occurrence_placement(self) -> cadio_model::OccurrencePlacement {
         cadio_model::OccurrencePlacement {
@@ -2502,22 +2511,7 @@ impl Session {
                         through: [through[0], through[1]],
                     })
                     .collect();
-                let dimensions = recipe
-                    .params
-                    .get("dimensions")
-                    .and_then(serde_json::Value::as_array)
-                    .map(|list| {
-                        list.iter()
-                            .filter_map(|entry| {
-                                Some(SketchDimension {
-                                    segment: entry.get("segment")?.as_u64()? as usize,
-                                    kind: entry.get("kind")?.as_str()?.to_owned(),
-                                    value: entry.get("value")?.as_f64()?,
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let dimensions = Self::outline_dimensions(recipe).ok()?;
                 Some(SketchReport {
                     id: feature.id.clone(),
                     name: feature.name.clone(),
@@ -2618,25 +2612,10 @@ impl Session {
                 vec![segment, (segment + 1) % count]
             }
         };
-        let carried: Vec<(usize, String, f64)> = recipe
-            .params
-            .get("dimensions")
-            .and_then(serde_json::Value::as_array)
-            .map(|list| {
-                list.iter()
-                    .filter_map(|entry| {
-                        Some((
-                            entry.get("segment")?.as_u64()? as usize,
-                            entry.get("kind")?.as_str()?.to_owned(),
-                            entry.get("value")?.as_f64()?,
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let already: Vec<usize> = carried
+        let mut dimensions = Self::outline_dimensions(&recipe)?;
+        let already: Vec<_> = dimensions
             .iter()
-            .flat_map(|(segment, kind, _)| moved_by(*segment, kind))
+            .flat_map(|dimension| moved_by(dimension.segment, &dimension.kind))
             .collect();
         if moved_by(segment, kind)
             .iter()
@@ -2701,42 +2680,42 @@ impl Session {
             }
         }
 
-        let mut dimensions: Vec<serde_json::Value> = carried
-            .iter()
-            .map(|(segment, kind, value)| {
-                serde_json::json!({ "segment": segment, "kind": kind, "value": value })
-            })
-            .collect();
-        dimensions.push(serde_json::json!({
-            "segment": segment,
-            "kind": kind,
-            "value": value,
-        }));
-        // The size rows follow the dimension: they say how big the outline is, and a
-        // dimension has just changed that. Leaving the old size in place would scale the
-        // points straight back to it, which is a dimension that silently does nothing.
-        let (across, up) = Self::span_of(
-            &points
-                .iter()
-                .map(|point| cadio_model::Point2::new(point[0], point[1]))
-                .collect::<Vec<_>>(),
-        );
-        let params = serde_json::json!({
-            "points": points
-                .iter()
-                .map(|point| serde_json::json!([point[0], point[1]]))
-                .collect::<Vec<_>>(),
-            "width": across,
-            "height": up,
+        dimensions.push(SketchDimension {
+            segment,
+            kind: kind.to_owned(),
+            value,
+        });
+        let mut params = serde_json::json!({
+            "points": points,
             "arcs": arcs
                 .iter()
                 .map(|(after, through)| {
-                    serde_json::json!({ "after": after, "through": [through[0], through[1]] })
+                    serde_json::json!({ "after": after, "through": through })
                 })
                 .collect::<Vec<_>>(),
             "dimensions": dimensions,
         });
+        // Explicit size scales the outline. Only free outlines carry that scale.
+        if !projection::has_projections(&recipe) {
+            let (across, up) = Self::span_of(
+                &points
+                    .iter()
+                    .map(|point| cadio_model::Point2::new(point[0], point[1]))
+                    .collect::<Vec<_>>(),
+            );
+            params["width"] = serde_json::json!(across);
+            params["height"] = serde_json::json!(up);
+        }
         self.set_feature_params(id, params)
+    }
+
+    fn outline_dimensions(recipe: &Recipe) -> Result<Vec<SketchDimension>, String> {
+        recipe
+            .params
+            .get("dimensions")
+            .map_or(Ok(Vec::new()), |value| {
+                serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+            })
     }
 
     /// The points a `doc.create_profile` recipe names, in the document's unit.
@@ -3451,7 +3430,11 @@ impl Session {
     /// one undo step.
     fn create_from(&mut self, recipe: Recipe, name: Option<String>) -> Result<&Feature, String> {
         let mut recipe = recipe;
-        self.resolve_profile_projections(&mut recipe, self.computed_features().len())?;
+        let index = self.computed_features().len();
+        self.resolve_profile_projections(&mut recipe, index, Placement::default())?;
+        if projection::has_projections(&recipe) {
+            recipe = Self::solve_profile_constraints("new outline", recipe, &[])?;
+        }
         let body = self.build_recipe(&recipe)?;
         self.checkpoint();
         let id = self.push_feature(recipe, body, name);
@@ -3599,11 +3582,12 @@ impl Session {
                 .unwrap_or(0.0)
                 .abs()
                 > 1e-9;
-        let placement = if self.statement_record || is_face_profile {
-            Placement::default()
-        } else {
-            self.next_placement(Self::body_extent(&body))
-        };
+        let placement =
+            if self.statement_record || is_face_profile || projection::has_projections(&recipe) {
+                Placement::default()
+            } else {
+                self.next_placement(Self::body_extent(&body))
+            };
         let id = self.take_id();
         let name = name.unwrap_or_else(|| {
             // A design statement is named by its part: the source wrote `base/wall`, and a row
@@ -4724,7 +4708,18 @@ impl Session {
             .position(|feature| feature.id == resolved_id)
             .ok_or_else(|| format!("no feature `{id}`"))?;
         let normalised = placement.normalised();
-        let dependents = match &self.document.features[index].body {
+        let feature = &self.document.features[index];
+        let rebuilt = feature
+            .recipe
+            .as_ref()
+            .filter(|recipe| projection::has_projections(recipe))
+            .map(|recipe| self.rebuild_projected_profile(index, recipe.clone(), normalised))
+            .transpose()?;
+        let body = rebuilt
+            .as_ref()
+            .map(|(_, body)| body)
+            .or(feature.body.as_ref());
+        let dependents = match body {
             Some(body) => self.projected_dependents(index, body.clone(), normalised)?,
             None => projection::ProjectedRebuild::default(),
         };
@@ -4732,6 +4727,9 @@ impl Session {
         self.document
             .base_placements
             .insert(resolved_id, normalised.to_occurrence_placement());
+        if let Some((recipe, body)) = rebuilt {
+            self.replace_profile_body(index, recipe, body);
+        }
         links::apply_local_placement(&mut self.document.features[index], normalised);
         self.apply_projected_dependents(dependents);
         self.invalidate_scene_cache();
@@ -6987,7 +6985,11 @@ impl Session {
         }
 
         let mut next_recipe = Recipe::new(recipe.command.clone(), merged);
-        self.resolve_profile_projections(&mut next_recipe, index)?;
+        self.resolve_profile_projections(
+            &mut next_recipe,
+            index,
+            self.document.features[index].placement,
+        )?;
         if projection::has_projections(&next_recipe) {
             next_recipe = Self::solve_profile_constraints(
                 id,

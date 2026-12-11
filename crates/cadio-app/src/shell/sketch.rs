@@ -1992,6 +1992,7 @@ impl Shell {
         )
         .ok_or_else(|| "invalid sketch plane".to_owned())?;
         sketch.auto_constrain = self.sketch_auto_constrain;
+        sketch.plane = feature.placement.apply_plane(sketch.plane);
         for link in self.session.saved_projection_links(recipe, sketch.plane)? {
             sketch.add_projection_link(link);
         }

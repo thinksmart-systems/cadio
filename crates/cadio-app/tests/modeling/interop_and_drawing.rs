@@ -877,7 +877,44 @@ fn an_outline_follows_its_projected_edge_after_a_source_edit_and_reopen() {
     )
     .unwrap();
 
-    projected_triangle(&registry, &mut session, "f1");
+    let edge_index = projected_triangle(&registry, &mut session, "f1");
+
+    let expect_projected_endpoints = |session: &mut Session| {
+        let result = call_session(
+            &registry,
+            session,
+            "sketch.project_edge",
+            json!({"entity":"f1","edge":edge_index}),
+        )
+        .unwrap();
+        let endpoints: [cadio_model::Point2; 2] =
+            serde_json::from_value(result["link"]["points"].clone()).unwrap();
+        let outline = &session.features()[1];
+        for endpoint in endpoints {
+            assert!(
+                outline
+                    .body
+                    .as_ref()
+                    .unwrap()
+                    .vertices
+                    .iter()
+                    .any(|vertex| {
+                        let point = outline.placement.apply(vertex.point);
+                        endpoint.distance(cadio_model::Point2::new(point.x, point.y)) < 1e-8
+                    }),
+                "outline missed projected endpoint {endpoint:?}"
+            );
+        }
+    };
+    expect_projected_endpoints(&mut session);
+    call_session(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({"id":"f2","x":3.0}),
+    )
+    .unwrap();
+    expect_projected_endpoints(&mut session);
 
     let edit = |session: &mut Session, width| {
         call_session(
@@ -901,6 +938,7 @@ fn an_outline_follows_its_projected_edge_after_a_source_edit_and_reopen() {
     expect_prism(&reopened, 150.0);
     edit(&mut reopened, 24.0);
     expect_prism(&reopened, 120.0);
+    expect_projected_endpoints(&mut reopened);
     let revision = reopened.revision();
     let error = call_session(
         &registry,
@@ -943,8 +981,8 @@ fn an_outline_follows_its_projected_edge_after_a_source_edit_and_reopen() {
     }
 }
 
-fn projected_triangle(registry: &Registry, session: &mut Session, source: &str) -> Value {
-    let (link, [a, b]) = (0..12)
+fn projected_triangle(registry: &Registry, session: &mut Session, source: &str) -> usize {
+    let (edge_index, link, [a, b]) = (0..12)
         .find_map(|edge| {
             let result = call_session(
                 registry,
@@ -956,7 +994,7 @@ fn projected_triangle(registry: &Registry, session: &mut Session, source: &str) 
             let points: [cadio_model::Point2; 2] =
                 serde_json::from_value(result["link"]["points"].clone()).ok()?;
             ((points[0].distance(points[1]) - 20.0).abs() < 1e-9)
-                .then(|| (result["link"].clone(), points))
+                .then(|| (edge, result["link"].clone(), points))
         })
         .expect("headless projection of a 20 mm edge");
     let normal = [(a.y - b.y) / 20.0, (b.x - a.x) / 20.0];
@@ -983,7 +1021,55 @@ fn projected_triangle(registry: &Registry, session: &mut Session, source: &str) 
     )
     .unwrap();
 
-    outline
+    edge_index
+}
+
+#[test]
+fn a_projected_outline_keeps_dimensions_on_its_free_geometry() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({"width":20.0,"height":10.0,"below":1.0,"above":1.0}),
+    )
+    .unwrap();
+    projected_triangle(&registry, &mut session, "f1");
+
+    call_session(
+        &registry,
+        &mut session,
+        "doc.dimension",
+        json!({"id":"f2","segment":1,"kind":"length","value":22.0}),
+    )
+    .unwrap();
+    let expect_length = |session: &Session| {
+        let profile = session.sketch_edit_data("f2").unwrap();
+        let [[x1, y1], [x2, y2]] = [profile.points[1], profile.points[2]];
+        assert!(((x1 - x2).hypot(y1 - y2) - 22.0).abs() < 1e-6);
+    };
+    expect_length(&session);
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_params",
+        json!({"id":"f1","params":{"width":24.0}}),
+    )
+    .unwrap();
+    expect_length(&session);
+
+    let revision = session.revision();
+    let error = call_session(
+        &registry,
+        &mut session,
+        "doc.dimension",
+        json!({"id":"f2","segment":0,"kind":"length","value":21.0}),
+    )
+    .expect_err("a dimension cannot move a projected endpoint");
+    assert!(error.to_string().contains("projected vertex"), "{error}");
+    assert_eq!(session.revision(), revision);
+    expect_length(&session);
 }
 
 #[test]
