@@ -153,6 +153,8 @@ pub enum SourceError {
     Escapes { path: String },
     /// The path is not a path a document can hold (a NUL byte).
     Malformed { path: String },
+    /// A link definition cannot use the separator reserved for its member identities.
+    BadDefinition { definition: String },
     /// The file is outside the project the document belongs to.
     OutsideProject { path: String },
     /// The file's extension is not one a linked component can be read from.
@@ -183,6 +185,10 @@ impl fmt::Display for SourceError {
             SourceError::Malformed { path } => {
                 write!(formatter, "`{path}` is not a path a document can hold")
             }
+            SourceError::BadDefinition { definition } => write!(
+                formatter,
+                "`{definition}` is not a definition identity: use letters, digits, `-`, `_` or `.`"
+            ),
             SourceError::OutsideProject { path } => write!(
                 formatter,
                 "`{path}` is outside this project: a linked component is read from a file beside \
@@ -354,12 +360,21 @@ impl DocumentLink {
     }
 
     pub fn validate(&self) -> Result<(), SourceError> {
-        if self.definition.trim().is_empty() {
-            return Err(SourceError::Malformed {
-                path: self.definition.clone(),
+        Self::validate_definition(&self.definition)?;
+        self.source.validate()
+    }
+
+    pub(crate) fn validate_definition(definition: &str) -> Result<(), SourceError> {
+        if definition.is_empty()
+            || !definition
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+        {
+            return Err(SourceError::BadDefinition {
+                definition: definition.to_owned(),
             });
         }
-        self.source.validate()
+        Ok(())
     }
 }
 

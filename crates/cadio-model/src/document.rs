@@ -759,7 +759,7 @@ impl Document {
                             line: number,
                             reason: "a link declaration is written <definition> <json>",
                         })?;
-                        if !is_valid_anchor_feature_id(definition) {
+                        if DocumentLink::validate_definition(definition).is_err() {
                             return Err(DocumentError::InvalidValue {
                                 what: "link definition",
                                 line: number,

@@ -57,6 +57,12 @@ An occurrence in a linked assembly SHALL contribute its quantity once per level 
 - **THEN** reloading or reopening preserves one definition, its total quantity and both world placements
 - **AND** a declared occurrence without its placement relationship is refused before the session changes
 
+#### Scenario: Link identity preserves a distinct member namespace
+
+- **WHEN** a caller supplies a link definition containing the slash reserved for member identities
+- **THEN** the command refuses it before modifying the document
+- **AND** independently named links continue to save, reopen, and reload with separate membership and quantities
+
 ### Requirement: Circular geometry for associative diameter dimensions
 
 A model-associated diameter SHALL report the diameter of a circular model edge in model units, independently of view foreshortening. Creation and remeasurement SHALL refuse an edge whose geometry cannot establish a circle. A failed command SHALL leave the sheet unchanged.

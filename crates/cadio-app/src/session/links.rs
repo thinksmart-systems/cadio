@@ -155,6 +155,7 @@ impl LoadedFile {
     /// mate or dimension on a numbered member must never move to another part.
     pub(super) fn check_members(&self, session: &Session, anchor: &Feature) -> Result<(), String> {
         let previous = parts_of(anchor).unwrap_or_default();
+        // Link definition identities are flat. Only their members use the slash separator.
         let namespace = format!("{}/", anchor.id);
         let same_definitions = session
             .features()

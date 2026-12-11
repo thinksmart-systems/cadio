@@ -1213,3 +1213,67 @@ fn step_imports_share_repeated_products_and_preserve_other_products_and_frames()
         );
     }
 }
+
+#[test]
+fn link_definition_rejects_the_member_separator_before_save_or_reload() {
+    let tmp = TempDirGuard::new("link-ownership");
+    let registry = strict_registry();
+    let kit = tmp.path("kit.cadio");
+    let spare = tmp.path("spare.cadio");
+    write_placed_pin(&registry, &kit, 5., 3, 0.);
+    write_placed_pin(&registry, &spare, 8., 2, 0.);
+    let root = tmp.path("root.cadio");
+    let mut session = Session::new();
+    save_before_linking(&registry, &mut session, &root);
+    for (id, path) in [("kit", "kit.cadio"), ("kit-spare", "spare.cadio")] {
+        dispatch(
+            &registry,
+            &mut session,
+            "doc.link_component",
+            json!({"definition":id,"path":path,"place":true}),
+        );
+    }
+    let revision = session.revision();
+    let why = refuse(
+        &registry,
+        &mut session,
+        "doc.link_component",
+        json!({"definition":"kit/spare","path":"spare.cadio","place":true}),
+    );
+    assert!(why.contains("definition identity"), "{why}");
+    assert_eq!(session.revision(), revision);
+    save_before_linking(&registry, &mut session, &root);
+    let mut reopened = Session::new();
+    dispatch(&registry, &mut reopened, "doc.open", json!({"path":root}));
+
+    write_placed_pin(&registry, &kit, 11., 4, 0.);
+    let result = dispatch(
+        &registry,
+        &mut reopened,
+        "doc.reload_links",
+        json!({"definition":"kit"}),
+    );
+    assert_eq!(result["reloaded"][0]["definition"], "kit");
+    assert_eq!(result["reloaded"].as_array().unwrap().len(), 1);
+
+    let links = reopened.linked_components();
+    assert_eq!(links.len(), 2);
+    for (link, id, count) in [(&links[0], "kit", 4), (&links[1], "kit-spare", 2)] {
+        assert_eq!(link.definition, id);
+        assert_eq!(link.parts, [format!("{id}/f1")]);
+        assert_eq!(link.quantity, count);
+    }
+    let bill = dispatch(&registry, &mut reopened, "observe.bom", json!({}));
+    let quantities: std::collections::BTreeMap<_, _> = bill
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["definition"].as_str().unwrap(),
+                row["quantity"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(quantities, [("kit/f1", 4), ("kit-spare/f1", 2)].into());
+}
