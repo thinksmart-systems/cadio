@@ -192,6 +192,19 @@ impl Draft {
     fn info(&self) -> Value {
         json!({"open":true,"plane":self.plane_name,"at":self.offset,"tool":self.tool,"depth":self.depth,"points":self.points.len(),"face":self.face})
     }
+    fn select_tool(&mut self, tool: &str) {
+        tool.clone_into(&mut self.tool);
+        self.anchor = None;
+        self.snap = None;
+        self.freeform.slot_end = None;
+        self.freeform.last = None;
+        self.freeform.armed = false;
+        self.freeform.through = None;
+        if self.freeform.editing.take().is_some() {
+            self.freeform.typed.clear();
+        }
+    }
+
     fn add(&mut self, p: Point2) -> Result<(), CommandError> {
         if self.tool == "slot" {
             self.slot_point(p)?;
@@ -732,14 +745,13 @@ impl Workbench {
                 return Ok(done(out));
             }
             "sketch.arc" => {
-                draft.tool = "line".into();
+                draft.select_tool("line");
                 draft.freeform.armed = true;
             }
             "sketch.construction" => {
                 let p: crate::session::builtin::SketchConstructionParams = super::parsed(params)?;
                 draft.freeform.construction = p.enabled.unwrap_or(!draft.freeform.construction);
-                draft.freeform.last = None;
-                draft.tool = "line".into();
+                draft.select_tool("line");
                 return Ok(done(json!({"enabled":draft.freeform.construction})));
             }
             "sketch.add_spline" => {
@@ -955,9 +967,7 @@ impl Workbench {
                 }
             }
             "sketch.tool" => {
-                draft.freeform.slot_end = None;
-                draft.tool = tool_name(out.result["tool"].as_str().unwrap_or("line"))?.into();
-                draft.anchor = None;
+                draft.select_tool(tool_name(out.result["tool"].as_str().unwrap_or("line"))?);
             }
             "sketch.set_depth" => {
                 let d = out.result["depth"].as_f64().unwrap_or_default();

@@ -831,3 +831,49 @@ fn construction_rectangles_and_circles_do_not_replace_or_extrude_an_existing_con
     w.call("sketch.close", json!({})).unwrap();
     assert!((w.session().features()[0].volume().unwrap() - 60.).abs() < 1e-6);
 }
+
+#[test]
+fn switching_sketch_tools_discards_an_unfinished_arc() {
+    use super::native_gestures::Mounted;
+
+    for through in [None, Some("4,3")] {
+        let mut app = Mounted::new(Workbench::new());
+        app.call("sketch.begin", json!({"plane":"xy","tool":"line"}))
+            .unwrap();
+        app.call("sketch.input", json!({"value":"0,0"})).unwrap();
+        app.press("sketch:arc").unwrap();
+        if let Some(through) = through {
+            app.call("sketch.input", json!({"value":through})).unwrap();
+        }
+
+        app.press("sketch:tool:line").unwrap();
+        app.call("sketch.input", json!({"value":"10,0"})).unwrap();
+        let draft = app.call("observe.sketch", json!({})).unwrap();
+        assert_eq!(draft["vertices"], json!([[0., 0.], [10., 0.]]));
+        assert_eq!(draft["arcs"], json!([]));
+
+        app.press("sketch:arc").unwrap();
+        app.call("sketch.input", json!({"value":"12,2"})).unwrap();
+        app.call("sketch.input", json!({"value":"10,4"})).unwrap();
+        let draft = app.call("observe.sketch", json!({})).unwrap();
+        assert_eq!(draft["arcs"], json!([{"segment":1,"through":[12.,2.]}]));
+    }
+}
+
+#[test]
+fn construction_mode_discards_an_unfinished_arc() {
+    let mut bench = Workbench::new();
+    bench.call("sketch.begin", json!({"plane":"xy"})).unwrap();
+    bench.call("sketch.input", json!({"value":"0,0"})).unwrap();
+    bench.call("sketch.arc", json!({})).unwrap();
+    bench.call("sketch.input", json!({"value":"4,3"})).unwrap();
+    for enabled in [true, false] {
+        bench
+            .call("sketch.construction", json!({"enabled":enabled}))
+            .unwrap();
+    }
+    bench.call("sketch.input", json!({"value":"10,0"})).unwrap();
+    let draft = bench.call("observe.sketch", json!({})).unwrap().result;
+    assert_eq!(draft["vertices"], json!([[0., 0.], [10., 0.]]));
+    assert_eq!(draft["arcs"], json!([]));
+}
