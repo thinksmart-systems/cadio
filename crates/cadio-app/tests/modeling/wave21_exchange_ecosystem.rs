@@ -17,11 +17,9 @@ use std::path::PathBuf;
 use cadio_app::agent::policy::{path_properties, scoped_commands};
 use cadio_app::agent::{Host, Request};
 use cadio_app::session::{ParamCheck, Registry, Session, UiSnapshot, builtin};
-use cadio_exchange::{
-    StepExportAssembly, StepPartSpec, read_glb_summary, step_text, write_step_assembly,
-};
+use cadio_exchange::{read_glb_summary, step_text};
 use cadio_kernel::{Limit, extrude};
-use cadio_model::{OccurrencePlacement, Profile, Tolerance, Unit};
+use cadio_model::{Profile, Tolerance, Unit};
 use serde_json::{Value, json};
 
 struct TempDirGuard {
@@ -653,17 +651,27 @@ fn wave21_import_step_diagnostics_metadata_color_and_open_shell() {
     )
     .expect("box");
     let styled_path = tmp.path("styled_part.step");
-    let asm = StepExportAssembly {
-        name: "housing_assembly".to_owned(),
-        unit: Unit::Millimetre,
-        parts: vec![StepPartSpec {
-            name: "housing_bracket".to_owned(),
-            body: box_.clone(),
-            color_rgb: Some([0.25, 0.5, 0.75]),
-            placements: vec![OccurrencePlacement::at_origin()],
-        }],
-    };
-    write_step_assembly(&styled_path, &asm).expect("write styled STEP");
+    let part = step_text(&box_, Unit::Millimetre).unwrap().replace(
+        "PRODUCT('part','part'",
+        "PRODUCT('housing','housing_bracket'",
+    );
+    let solid = part
+        .lines()
+        .find_map(|line| line.split_once("=MANIFOLD_SOLID_BREP(").map(|(id, _)| id))
+        .unwrap();
+    let styles = format!(
+        "#9001=COLOUR_RGB('',0.25,0.5,0.75);
+#9002=FILL_AREA_STYLE_COLOUR('',#9001);
+#9003=FILL_AREA_STYLE('',(#9002));
+#9004=SURFACE_STYLE_FILL_AREA(#9003);
+#9005=SURFACE_SIDE_STYLE('',(#9004));
+#9006=SURFACE_STYLE_USAGE(.BOTH.,#9005);
+#9007=PRESENTATION_STYLE_ASSIGNMENT((#9006));
+#9008=STYLED_ITEM('',(#9007),{solid});
+ENDSEC;
+END-ISO"
+    );
+    std::fs::write(&styled_path, part.replace("ENDSEC;\nEND-ISO", &styles)).unwrap();
 
     let imported = registry
         .call(
@@ -676,7 +684,7 @@ fn wave21_import_step_diagnostics_metadata_color_and_open_shell() {
         .result;
     assert_eq!(imported["faces"], json!(6));
     assert!((imported["volume"].as_f64().unwrap() - 2000.0).abs() < 1e-6);
-    assert_eq!(imported["part_name"], json!("housing_assembly"));
+    assert_eq!(imported["part_name"], json!("housing_bracket"));
     assert_eq!(imported["color_rgb"], json!([0.25, 0.5, 0.75]));
     assert_eq!(imported["closed"], json!(true));
     assert_eq!(imported["open_edges"], json!(0));
