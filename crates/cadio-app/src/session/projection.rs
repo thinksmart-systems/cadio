@@ -441,6 +441,21 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn rebuild_boolean(
+        &self,
+        recipe: &Recipe,
+        params: &cadio_model::commands::BooleanParams,
+    ) -> Result<Body, String> {
+        if recipe.has_direct_edit {
+            return Err(
+                "the Boolean result has a direct edit and cannot be rebuilt without losing it"
+                    .to_owned(),
+            );
+        }
+        let first = self.operand(&params.a)?;
+        self.evaluate_boolean(&first, params).map(|(body, _)| body)
+    }
+
     pub(super) fn rebuild_projected_profile(
         &self,
         index: usize,
@@ -667,7 +682,7 @@ impl DependencyEvaluation {
             if inputs_changed && !edited {
                 let body = Session::with_four_edge(
                     Session::with_top_fillet(
-                        staged.boolean_body(&params),
+                        staged.rebuild_boolean(&recipe, &params),
                         feature.fillet,
                         feature.top_fillet,
                     ),

@@ -41,7 +41,8 @@ A document Boolean names its input features and evaluates their current bodies a
 For matching straight-edged prisms, the kernel combines their profiles in a shared plane and
 sweeps the result. The solid Boolean handles pairs outside this profile closure. The result
 retains its feature identity when an input changes, with one shell per connected piece
-([ADR 0030](0030-what-a-boolean-returns.md)).
+([ADR 0030](0030-what-a-boolean-returns.md)). If rebuilding would discard a direct edit
+to the result, the document rejects the input change before committing it.
 
 ## Exchange, and where it stops
 

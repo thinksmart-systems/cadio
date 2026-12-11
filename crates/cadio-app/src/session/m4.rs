@@ -663,10 +663,7 @@ pub(super) fn build_sweep_standalone(
         .source
         .as_ref()
         .ok_or_else(|| "a sweep needs `source`, and this record does not carry it".to_owned())?;
-    let source_recipe = Recipe {
-        command: source.command.clone(),
-        params: source.params.clone(),
-    };
+    let source_recipe = Recipe::new(source.command.clone(), source.params.clone());
     let profile = Session::profile_from_recipe(&source_recipe)?;
     let source_plane = resolve_plane_in_maps(
         datum_planes,
@@ -1720,10 +1717,7 @@ impl Session {
         let (profile, default_plane, source_id, embedded_source) = if let Some(source) =
             &normalized.source
         {
-            let source_recipe = Recipe {
-                command: source.command.clone(),
-                params: source.params.clone(),
-            };
+            let source_recipe = Recipe::new(source.command.clone(), source.params.clone());
             let profile = Self::profile_from_recipe(&source_recipe)
                 .map_err(|error| format!("sweep `source` is not a valid outline: {error}"))?;
             let base_plane =

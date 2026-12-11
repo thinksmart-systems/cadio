@@ -964,3 +964,74 @@ fn wave24_interactive_push_pull_recognized_features_and_conditional_heal() {
         "inspector:heal:report surfaces healing metrics and closed_after"
     );
 }
+
+#[test]
+fn an_operand_edit_cannot_discard_a_direct_edit_to_the_boolean_result() {
+    let tmp = TempDirGuard::new("edited-boolean");
+    let path = tmp.path("edited-boolean.cadio");
+    let mut host = Host::new();
+    let call = |host: &mut Host, id: &str, params: Value| {
+        host.call(Request {
+            id: id.to_owned(),
+            params,
+            token: String::new(),
+            if_revision: None,
+            allow_paths: vec![path.parent().unwrap().to_path_buf()],
+        })
+    };
+    for (command, params) in [
+        (
+            "doc.create_body",
+            json!({"width":20,"height":10,"below":1,"above":1}),
+        ),
+        (
+            "doc.create_body",
+            json!({"width":4,"height":4,"below":1,"above":1}),
+        ),
+        ("doc.place", json!({"id":"f2","x":14})),
+        (
+            "doc.boolean",
+            json!({"a":"f1","b":"f2","operation":"difference"}),
+        ),
+    ] {
+        let reply = call(&mut host, command, params);
+        assert!(reply.ok, "{command}: {reply:?}");
+    }
+    let (_, top) = top_planar_face(host.session(), "f3");
+    let edit = call(
+        &mut host,
+        "doc.offset_faces",
+        json!({"id":"f3","faces":[top],"distance":1}),
+    );
+    assert!(edit.ok, "{edit:?}");
+    for reopened in [false, true] {
+        if reopened {
+            assert!(call(&mut host, "doc.save", json!({"path":path})).ok);
+            assert!(call(&mut host, "doc.open", json!({"path":path})).ok);
+        }
+        let revision = host.session().revision();
+        let plate = host.session().document_feature("f1").unwrap().clone();
+        let tool = host.session().document_feature("f2").unwrap().clone();
+        for (command, params) in [
+            ("doc.place", json!({"id":"f2","x":8})),
+            ("doc.set_params", json!({"id":"f1","params":{"height":15}})),
+        ] {
+            let refused = call(&mut host, command, params);
+            assert!(
+                !refused.ok,
+                "{command} discarded the direct edit: {refused:?}"
+            );
+            assert!(
+                refused.error.unwrap()["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("direct edit")
+            );
+            assert_eq!(host.session().revision(), revision);
+            assert_eq!(host.session().document_feature("f1"), Some(&plate));
+            assert_eq!(host.session().document_feature("f2"), Some(&tool));
+            let result = host.session().document_feature("f3").unwrap();
+            assert!((result.volume().unwrap() - 600.0).abs() < 1e-8);
+        }
+    }
+}

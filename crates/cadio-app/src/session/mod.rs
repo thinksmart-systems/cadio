@@ -727,6 +727,9 @@ pub struct BomRow {
 pub struct Recipe {
     pub command: String,
     pub params: serde_json::Value,
+    /// A direct edit to a Boolean result makes rebuilding that recipe destructive.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    has_direct_edit: bool,
 }
 
 impl Recipe {
@@ -734,6 +737,7 @@ impl Recipe {
         Self {
             command: command.into(),
             params,
+            has_direct_edit: false,
         }
     }
 }
@@ -3048,14 +3052,6 @@ impl Session {
             .features
             .last()
             .expect("pushed boolean result"))
-    }
-
-    fn boolean_body(
-        &self,
-        params: &cadio_model::commands::BooleanParams,
-    ) -> Result<cadio_model::Body, String> {
-        let first = self.operand(&params.a)?;
-        self.evaluate_boolean(&first, params).map(|(body, _)| body)
     }
 
     fn evaluate_boolean(
@@ -6155,7 +6151,7 @@ impl Session {
 
     fn build_recipe(&self, recipe: &Recipe) -> Result<cadio_model::Body, String> {
         if recipe.command == cadio_model::commands::BOOLEAN {
-            return self.boolean_body(&boolean_params(recipe)?);
+            return self.rebuild_boolean(recipe, &boolean_params(recipe)?);
         }
         if recipe.command == "doc.cut" {
             let operand = |field: &str| -> Result<cadio_model::Body, String> {
