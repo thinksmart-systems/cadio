@@ -807,3 +807,34 @@ fn section_and_auxiliary_views_share_one_resolved_sheet() {
     assert_eq!(Unit::Millimetre.as_str(), "mm");
     let _ = FeatureId::new("bore").expect("feature id");
 }
+
+#[test]
+fn sheet_resolution_rejects_a_diameter_on_a_straight_edge() {
+    let tol = Tolerance::default();
+    let plate = plate_with_bore(4.0, tol);
+    let straight = plate
+        .edges
+        .iter()
+        .find(|edge| matches!(plate.curve(edge.curve), Some(CurveDef::Line { .. })))
+        .expect("straight outer edge");
+    let diameter = DrawingAnnotation::new(AnnotationGeometry::Diameter {
+        center_mm: [0.0, 0.0],
+        radius_mm: 4.0,
+        value_mm: 8.0,
+        leader_angle: 0.0,
+        label: "Ø8.00".to_owned(),
+    })
+    .following(AssociativeTarget::entity("plate", straight.id));
+    let sheet = DrawingSheet::new(SheetSize::A4)
+        .with_view(
+            "top",
+            DrawingViewSpec::Orthographic {
+                view: StandardView::Top,
+                placement: Placement::new([0.0, 0.0], 1.0),
+            },
+        )
+        .with_annotations("top", [diameter]);
+    let refusal = resolve_drawing_sheet(&sheet, &[("plate", &plate)], TitleBlock::default(), tol)
+        .expect_err("an existing diameter cannot be published on a straight edge");
+    assert!(refusal.to_string().contains("circular"), "{refusal}");
+}

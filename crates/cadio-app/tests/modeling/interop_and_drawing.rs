@@ -627,3 +627,178 @@ fn desktop_drawing_view_renders_with_title_block_and_section_in_dark_and_light_t
         assert!(canvas.width > 400.0 && canvas.height > 300.0);
     }
 }
+
+#[test]
+fn drawing_diameter_requires_a_circular_edge_without_changing_the_sheet_on_refusal() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    let plate = call_session(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({"width": 24.0, "height": 16.0, "below": 2.0, "above": 2.0}),
+    )
+    .expect("plate")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_drawing_sheet",
+        json!({"name":"sheet","size":"a4"}),
+    )
+    .expect("sheet");
+    call_session(
+        &registry,
+        &mut session,
+        "doc.add_drawing_view",
+        json!({"sheet":"sheet","view":"aux","kind":"auxiliary","view_direction_mm":[1.0,2.0,3.0]}),
+    )
+    .expect("oblique view");
+    let diameter = json!({"sheet":"sheet","view":"aux","body":plate,"kind":"diameter"});
+    let revision = session.revision();
+    let undo_depth = session.undo_depth();
+    let before = session.drawing_sheet("sheet").unwrap().clone();
+    let body = session.features()[0].body.as_ref().unwrap();
+    let edge_id = body.edges[0].id.value(); // All edges of this rectangular plate are straight.
+    let mut explicit = diameter.clone();
+    explicit["entity_id"] = json!(edge_id);
+    for request in [explicit, diameter.clone()] {
+        let err = call_session(
+            &registry,
+            &mut session,
+            "doc.add_drawing_annotation",
+            request,
+        )
+        .expect_err("a straight edge has no diameter");
+        assert!(
+            matches!(err, CommandError::Refused(ref why) if why.contains("circular")),
+            "{err}"
+        );
+        assert_eq!(session.revision(), revision);
+        assert_eq!(session.undo_depth(), undo_depth);
+        assert_eq!(session.drawing_sheet("sheet").unwrap(), &before);
+    }
+
+    call_session(
+        &registry,
+        &mut session,
+        "doc.cut_hole",
+        json!({"id":plate,"radius":4.0}),
+    )
+    .expect("bore of diameter eight");
+    let stated = call_session(
+        &registry,
+        &mut session,
+        "doc.add_drawing_annotation",
+        diameter,
+    )
+    .expect("the bore supplies a circular rim");
+    assert_eq!(
+        stated["value_mm"],
+        json!(8.0),
+        "the model diameter stays true in an oblique view"
+    );
+
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_params",
+        json!({"id":plate,"params":{"radius":6.0}}),
+    )
+    .expect("widen the bore");
+    let sheet = session
+        .resolve_drawing_sheet("sheet", false)
+        .expect("resolved sheet");
+    assert!(matches!(
+        sheet.sheet.views[0].annotations[0].geometry,
+        cadio_model::drawing::AnnotationGeometry::Diameter { value_mm: 12.0, .. }
+    ));
+    let tmp = TempDirGuard::new("diameter");
+    let path = tmp.path("sheet.svg");
+    call_session(
+        &registry,
+        &mut session,
+        "doc.export_drawing_sheet",
+        json!({"sheet":"sheet","path":path}),
+    )
+    .expect("export the resized sheet");
+    let svg = std::fs::read_to_string(path).expect("exported SVG");
+    assert!(svg.contains("Ø12.00"), "missing resized bore diameter");
+}
+
+#[test]
+fn saved_drawing_reopens_with_its_views_and_live_dimensions() {
+    let registry = strict_registry();
+    let tmp = TempDirGuard::new("drawing-reopen");
+    let saved = tmp.path("drawing.cadio");
+    let baseline = tmp.path("before.svg");
+    let reopened = tmp.path("after.svg");
+    let edited = tmp.path("edited.svg");
+    let mut session = Session::new();
+    let export = |session: &mut Session, path: &std::path::Path| {
+        call_session(
+            &registry,
+            session,
+            "doc.export_drawing_sheet",
+            json!({"sheet":"fabrication","path":path}),
+        )
+    };
+    for (id, params) in [
+        (
+            "doc.create_body",
+            json!({"width":40,"height":24,"below":5,"above":5}),
+        ),
+        ("doc.cut_hole", json!({"id":"f1","radius":4})),
+        (
+            "doc.create_drawing_sheet",
+            json!({"name":"fabrication","size":"a3","scale":1.25}),
+        ),
+        (
+            "doc.add_drawing_view",
+            json!({"sheet":"fabrication","view":"top","kind":"orthographic","direction":"top","origin_mm":[20,40]}),
+        ),
+        (
+            "doc.add_drawing_view",
+            json!({"sheet":"fabrication","view":"aux","kind":"auxiliary","view_direction_mm":[1,2,3],"origin_mm":[160,100]}),
+        ),
+        (
+            "doc.add_drawing_annotation",
+            json!({"sheet":"fabrication","view":"aux","kind":"diameter","body":"f1","tolerance":"symmetric","plus_minus":0.1,"datums":["A"]}),
+        ),
+        (
+            "doc.set_title_block",
+            json!({"title":"Bored plate","part_number":"PL-04","revision":"C"}),
+        ),
+    ] {
+        call_session(&registry, &mut session, id, params)
+            .unwrap_or_else(|err| panic!("{id}: {err}"));
+    }
+    let before = export(&mut session, &baseline).expect("export before saving");
+    assert_eq!(before["views"], json!(["aux", "top"]));
+    assert_eq!(before["annotations"], 1);
+    let source = std::fs::read_to_string(&baseline).unwrap();
+    for text in ["Ø8.00", "Bored plate", "PL-04"] {
+        assert!(source.contains(text), "{text} missing from the drawing");
+    }
+    call_session(&registry, &mut session, "doc.save", json!({"path":saved})).unwrap();
+
+    let mut fresh = Session::new();
+    call_session(&registry, &mut fresh, "doc.open", json!({"path":saved})).unwrap();
+    let after = export(&mut fresh, &reopened).expect("export the reopened sheet");
+    assert_eq!(after["views"], before["views"]);
+    assert_eq!(after["annotations"], before["annotations"]);
+    assert_eq!(after["size_mm"], before["size_mm"]);
+    assert_eq!(std::fs::read_to_string(reopened).unwrap(), source);
+
+    call_session(
+        &registry,
+        &mut fresh,
+        "doc.set_params",
+        json!({"id":"f1","params":{"radius":6}}),
+    )
+    .unwrap();
+    export(&mut fresh, &edited).expect("export after editing the reopened model");
+    assert!(std::fs::read_to_string(edited).unwrap().contains("Ø12.00"));
+}

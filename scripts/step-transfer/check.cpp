@@ -1,0 +1,61 @@
+// Standalone QA oracle for normal product transfer through the Open CASCADE STEP reader.
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
+#include <STEPControl_Reader.hxx>
+#include <TopExp_Explorer.hxx>
+
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <iostream>
+#include <string>
+#include <vector>
+
+int main(int argc, char** argv) {
+    if (argc < 4 || (argc - 4) % 3 != 0) {
+        std::cerr << "usage: check-step-transfer file.step expected_faces expected_volume_mm3 [center_x center_y center_z ...]\n";
+        return 2;
+    }
+    STEPControl_Reader reader;
+    if (reader.ReadFile(argv[1]) != IFSelect_RetDone) {
+        std::cerr << "Cannot read " << argv[1] << '\n';
+        return 1;
+    }
+    const int roots = reader.NbRootsForTransfer();
+    const int transferred = reader.TransferRoots();
+    const TopoDS_Shape shape = reader.OneShape();
+    if (roots != 1 || transferred != 1 || shape.IsNull()) {
+        std::cerr << argv[1] << " offered " << roots << " roots and transferred " << transferred << '\n';
+        return 1;
+    }
+    std::vector<gp_Pnt> centers;
+    for (int i = 4; i < argc; i += 3)
+        centers.emplace_back(std::stod(argv[i]), std::stod(argv[i + 1]), std::stod(argv[i + 2]));
+    const int expected_solids = argc == 4 ? 1 : static_cast<int>(centers.size());
+    int solids = 0, faces = 0;
+    for (TopExp_Explorer it(shape, TopAbs_SOLID); it.More(); it.Next()) {
+        ++solids;
+        if (argc == 4) continue;
+        GProp_GProps solid;
+        BRepGProp::VolumeProperties(it.Current(), solid);
+        const auto p = solid.CentreOfMass();
+        const auto match = std::find_if(centers.begin(), centers.end(),
+            [&](const gp_Pnt& expected) { return expected.Distance(p) < 1e-6; });
+        if (match == centers.end()) {
+            std::cerr << "Unexpected solid center: " << p.X() << ' ' << p.Y() << ' ' << p.Z() << '\n';
+            return 1;
+        }
+        centers.erase(match);
+    }
+    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) ++faces;
+    const bool valid = BRepCheck_Analyzer(shape).IsValid();
+    GProp_GProps mass;
+    BRepGProp::VolumeProperties(shape, mass);
+    const double volume = mass.Mass();
+    std::cout << std::setprecision(15) << argv[1] << " roots=" << roots << " transferred=" << transferred
+              << " solids=" << solids << " faces=" << faces << " valid=" << valid
+              << " volume_mm3=" << volume << '\n';
+    return (valid && centers.empty() && solids == expected_solids && faces == std::stoi(argv[2])
+            && std::abs(volume - std::stod(argv[3])) <= 1e-5) ? 0 : 1;
+}

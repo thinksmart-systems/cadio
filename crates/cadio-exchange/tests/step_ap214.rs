@@ -170,9 +170,9 @@ fn styled_multi_part_ap214_assembly_round_trips_names_colors_and_placements() {
 
     assert!((mass::volume(&back.instances[0].body) - mass::volume(&plate)).abs() < 1e-6);
     assert!((mass::volume(&back.instances[2].body) - mass::volume(&pin)).abs() < 1e-6);
-    assert!((back.instances[1].at[0] - 40.0).abs() < 1e-9);
-    assert!((back.instances[1].spin - 45.0).abs() < 1e-6);
-    assert!((back.instances[2].at[1] - 25.0).abs() < 1e-9);
+    assert!((back.instances[1].placement.x - 40.0).abs() < 1e-9);
+    assert!((back.instances[1].placement.spin - 45.0).abs() < 1e-6);
+    assert!((back.instances[2].placement.y - 25.0).abs() < 1e-9);
 
     assert!(report.diagnostic.closed);
     assert_eq!(report.diagnostic.open_edges, 0);

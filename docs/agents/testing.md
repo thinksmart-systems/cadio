@@ -31,3 +31,7 @@ Do **not** create loose top-level `crates/cadio-app/tests/*.rs` binaries; add mo
 2. **Avoid circular oracles.** Verify behavior against independent mathematical ground truth, real pointer click vs command equivalence, cross-channel parity, compile-time type rejection (`trybuild`), or multi-format pipeline closure (DSL -> B-Rep -> STEP/3MF -> HLR/PDF -> `view.capture`).
 3. **Isolate runtime state.** Pass `CADIO_DATA_HOME=$(mktemp -d)` when exercising recovery snapshots, recent files, or agent sockets; run `cadio-app` integration targets single-threaded (`--test-threads=1`) per `justfile`.
 4. **Check in layers.** Iterate quickly with `just test-fast`, validate affected domains with `just test-ui` / `just test-agent` / `just test-dsl`, and finish cross-crate or contract work with `just check` and `just agent-demo`.
+
+## Independent STEP transfer
+
+Run `scripts/check-step-transfer.sh` to open CLI exports of a plain plate and a bored plate with the Open CASCADE STEP reader. It also checks that the double taper and grooved pulley each transfer as one valid solid with the expected volume, and verifies the world center of every solid in a three-level STEP assembly. The check requires CMake, a C++ compiler and Open CASCADE development headers and libraries. The Linux workspace CI job runs it. The reader is a test dependency only.

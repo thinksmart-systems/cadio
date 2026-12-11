@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use cadio_exchange::step::{
-    StepAssemblyChild, StepAssemblyNode, StepExportAssembly, StepImportReport, StepNestedAssembly,
-    StepPartSpec, read_assembly_with_report, read_step_with_report, write_step,
+    StepAssemblyChild, StepAssemblyNode, StepError, StepExportAssembly, StepImportReport,
+    StepNestedAssembly, StepPartSpec, read_assembly_with_report, read_step_with_report, write_step,
     write_step_assembly, write_step_nested_assembly,
 };
 use cadio_kernel::blend::{chamfer_edges, fillet_edges};
@@ -557,23 +557,15 @@ fn body_kind_label(kind: BodyKind) -> &'static str {
 
 fn import_step_bodies(path: &Path) -> Result<(Vec<Body>, StepImportReport, bool), String> {
     match read_assembly_with_report(path) {
-        Ok((assembly, report)) if !assembly.instances.is_empty() => {
+        Ok((assembly, report)) => {
             let bodies = assembly.instances.into_iter().map(|i| i.body).collect();
             Ok((bodies, report, true))
         }
-        Ok((_, _)) => {
+        Err(StepError::NoAssembly) => {
             let (body, report) = read_step_with_report(path).map_err(|e| e.to_string())?;
             Ok((vec![body], report, false))
         }
-        Err(err) => {
-            let msg = err.to_string();
-            if msg.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE") {
-                let (body, report) = read_step_with_report(path).map_err(|e| e.to_string())?;
-                Ok((vec![body], report, false))
-            } else {
-                Err(msg)
-            }
-        }
+        Err(err) => Err(err.to_string()),
     }
 }
 

@@ -813,7 +813,7 @@ impl RigidTransform {
     }
 
     fn to_placement(self) -> OccurrencePlacement {
-        let (spin, tilt, roll) = extract_euler(self.rot);
+        let (spin, tilt, roll) = OccurrencePlacement::angles_from_rotation_matrix(self.rot);
         OccurrencePlacement {
             x: clean_zero(self.trans[0]),
             y: clean_zero(self.trans[1]),
@@ -843,21 +843,6 @@ fn rotation_matrix(spin_deg: f64, tilt_deg: f64, roll_deg: f64) -> [[f64; 3]; 3]
         [cb * sa, cb * ca, -sb],
         [-sg * ca + cg * sb * sa, sg * sa + cg * sb * ca, cg * cb],
     ]
-}
-
-/// Extract `(spin, tilt, roll)` in degrees from `R = Ry(roll) * Rx(tilt) * Rz(spin)`,
-/// handling `tilt = ±90°` gimbal lock cleanly.
-fn extract_euler(r: [[f64; 3]; 3]) -> (f64, f64, f64) {
-    let sb = (-r[1][2]).clamp(-1.0, 1.0);
-    let tilt = sb.asin();
-    let (spin, roll) = if r[1][2] <= -(1.0 - 1e-9) {
-        (r[2][0].atan2(r[0][0]), 0.0)
-    } else if r[1][2] >= 1.0 - 1e-9 {
-        ((-r[0][1]).atan2(r[0][0]), 0.0)
-    } else {
-        (r[1][0].atan2(r[1][1]), r[0][2].atan2(r[2][2]))
-    };
-    (spin.to_degrees(), tilt.to_degrees(), roll.to_degrees())
 }
 
 fn mat_mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {

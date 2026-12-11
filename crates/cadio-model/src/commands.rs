@@ -1285,15 +1285,8 @@ impl LinkComponentParams {
         link.file_kind().map_err(|error| error.to_string())?;
         link.validate().map_err(|error| error.to_string())?;
         if let Some(definition) = &self.definition {
-            if definition.trim().is_empty() {
-                return Err("link_component `definition` is present and names nothing".to_owned());
-            }
-            if !is_valid_definition_identity(definition) {
-                return Err(format!(
-                    "`{definition}` is not a definition identity: a definition is letters, digits, \
-                     `-`, `_` and `.`"
-                ));
-            }
+            crate::DocumentLink::validate_definition(definition)
+                .map_err(|error| error.to_string())?;
         }
         if !(1..=9999).contains(&self.quantity) {
             return Err(crate::OccurrenceError::BadQuantity {
@@ -1317,13 +1310,6 @@ impl LinkComponentParams {
         }
         Ok(())
     }
-}
-
-fn is_valid_definition_identity(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
 }
 
 /// Reload every external link whose file changed (`doc.reload_links`), and report what happened.
