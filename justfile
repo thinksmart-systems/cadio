@@ -26,7 +26,7 @@ clippy:
 test:
     @mkdir -p "$TMPDIR"
     if command -v cargo-nextest >/dev/null 2>&1; then \
-        {{cargo}} nextest run -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked; \
+        {{cargo}} nextest run -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked && \
         {{cargo}} test --doc -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked; \
     else \
         {{cargo}} test -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked; \
@@ -100,7 +100,7 @@ test-agent:
 test-dsl:
     @mkdir -p "$TMPDIR"
     if command -v cargo-nextest >/dev/null 2>&1; then \
-        {{cargo}} nextest run -p cadio-design --offline --locked; \
+        {{cargo}} nextest run -p cadio-design --offline --locked && \
         {{cargo}} test --doc -p cadio-design --offline --locked; \
     else \
         {{cargo}} test -p cadio-design --offline --locked; \
