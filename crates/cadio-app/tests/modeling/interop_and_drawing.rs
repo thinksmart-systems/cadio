@@ -982,13 +982,22 @@ fn an_outline_follows_its_projected_edge_after_a_source_edit_and_reopen() {
 }
 
 fn projected_triangle(registry: &Registry, session: &mut Session, source: &str) -> usize {
+    projected_triangle_on(registry, session, source, None)
+}
+
+fn projected_triangle_on(
+    registry: &Registry,
+    session: &mut Session,
+    source: &str,
+    plane: Option<&str>,
+) -> usize {
     let (edge_index, link, [a, b]) = (0..12)
         .find_map(|edge| {
             let result = call_session(
                 registry,
                 session,
                 "sketch.project_edge",
-                json!({"entity":source,"edge":edge}),
+                json!({"entity":source,"edge":edge,"plane":plane}),
             )
             .ok()?;
             let points: [cadio_model::Point2; 2] =
@@ -1005,6 +1014,7 @@ fn projected_triangle(registry: &Registry, session: &mut Session, source: &str) 
         "doc.create_profile",
         json!({
             "points": [[a.x,a.y],[b.x,b.y],tip],
+            "plane": plane,
             "projections": [{"entity":source,"edge":link["edge"],"vertices":[0,1]}],
             "below": 1.0, "above": 1.0
         }),
@@ -1022,6 +1032,95 @@ fn projected_triangle(registry: &Registry, session: &mut Session, source: &str) 
     .unwrap();
 
     edge_index
+}
+
+#[test]
+fn a_projected_outline_follows_an_occurrence_rebind() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    for width in [20, 24] {
+        call_session(
+            &registry,
+            &mut session,
+            "doc.create_body",
+            json!({"width":width,"height":10.0,"below":1.0,"above":1.0}),
+        )
+        .unwrap();
+    }
+    call_session(
+        &registry,
+        &mut session,
+        "doc.occurrence",
+        json!({"definition":"f1"}),
+    )
+    .unwrap();
+    projected_triangle(&registry, &mut session, "f3");
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_params",
+        json!({"id":"f3","params":{"definition":"f2"}}),
+    )
+    .unwrap();
+    assert!((session.features()[3].volume().unwrap() - 120.0).abs() < 1e-8);
+
+    let revision = session.revision();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_params",
+        json!({"id":"f3","params":{"definition":"f4"}}),
+    )
+    .expect_err("an occurrence cannot show the profile that projects it");
+    assert_eq!(session.revision(), revision);
+    assert_eq!(session.features()[2].occurrence().unwrap().definition, "f2");
+}
+
+#[test]
+fn a_projected_outline_uses_a_named_datum_plane() {
+    let registry = strict_registry();
+    let tmp = TempDirGuard::new("projected-datum");
+    let saved = tmp.path("workplane.cadio");
+    let mut session = Session::new();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({"width":20.0,"height":10.0,"below":1.0,"above":1.0}),
+    )
+    .unwrap();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_datum_plane",
+        json!({"name":"Workplane","plane":"xy","origin":[0.0,0.0,3.0]}),
+    )
+    .unwrap();
+    projected_triangle_on(&registry, &mut session, "f1", Some("Workplane"));
+    call_session(&registry, &mut session, "doc.save", json!({"path":saved})).unwrap();
+
+    let mut reopened = Session::new();
+    call_session(&registry, &mut reopened, "doc.open", json!({"path":saved})).unwrap();
+    call_session(
+        &registry,
+        &mut reopened,
+        "doc.set_params",
+        json!({"id":"f1","params":{"width":24.0}}),
+    )
+    .unwrap();
+    let feature = &reopened.features()[2];
+    assert!((feature.volume().unwrap() - 120.0).abs() < 1e-8);
+    assert!(
+        feature
+            .body
+            .as_ref()
+            .unwrap()
+            .vertices
+            .iter()
+            .all(|vertex| {
+                (vertex.point.z - 2.0).abs() < 1e-8 || (vertex.point.z - 4.0).abs() < 1e-8
+            })
+    );
 }
 
 #[test]

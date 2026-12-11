@@ -1973,26 +1973,25 @@ pub fn solve_mixed_system2(
         })
         .collect();
 
-    // Warm-start with bounded Gauss-Seidel passes when constraints are present so large
-    // concentric shifts (e.g. translating an unpinned circle) or pinned vertex drags land in
-    // the intended branch before exact nonlinear Levenberg-Marquardt convergence.
+    // Warm-start the nonlinear solve without moving external anchors.
     let mut last_finite_pts = points.to_vec();
     let mut last_finite_arcs = arcs.to_vec();
     if !constraints.is_empty() {
         for _ in 0..16 {
             let err = max_constraint_residual(points, arcs, constraints);
-            if !err.is_finite() {
-                had_non_finite = true;
+            if !err.is_finite() || err < EARLY_STOP_TOL {
+                had_non_finite |= !err.is_finite();
                 break;
             }
-            if err < EARLY_STOP_TOL {
-                break;
-            }
-            for constraint in constraints {
+            let movable = |constraint: &&SketchConstraint| {
+                !matches!(constraint.kind, ConstraintKind::Fixed { vertex, .. }
+                    if anchored_vertices.contains(&vertex))
+            };
+            for constraint in constraints.iter().filter(movable) {
                 project_constraint(constraint, points, arcs, &weights);
             }
             if constraints.len() > 1 {
-                for constraint in constraints.iter().rev() {
+                for constraint in constraints.iter().rev().filter(movable) {
                     project_constraint(constraint, points, arcs, &weights);
                 }
             }
@@ -2356,7 +2355,7 @@ pub fn solve_mixed_system2(
             && sp.y.is_finite()
         {
             let snap_zero = |v: f64| if v.abs() <= 1e-12 { 0.0 } else { clean_zero(v) };
-            if anchored_vertices.contains(&idx) && (sp.x - pt.x).hypot(sp.y - pt.y) < 1e-9 {
+            if anchored_vertices.contains(&idx) {
                 *pt = Point2::new(clean_zero(pt.x), clean_zero(pt.y));
             } else {
                 *pt = Point2::new(snap_zero(sp.x), snap_zero(sp.y));

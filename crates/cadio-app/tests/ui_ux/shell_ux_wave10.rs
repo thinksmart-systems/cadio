@@ -609,6 +609,80 @@ fn sketch_project_edges_snapping_exclusion_and_errors(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn sketch_constraints_keep_projected_endpoints_when_editing(cx: &mut TestAppContext) {
+    let (view, cx) = shell(cx);
+    call(
+        cx,
+        &view,
+        "doc.create_body",
+        json!({"width":20.0,"height":10.0,"below":1.0,"above":1.0}),
+    )
+    .unwrap();
+    call(cx, &view, "sketch.begin", json!({"plane":"xy"})).unwrap();
+    let (link, [a, b]) = (0..12)
+        .find_map(|edge| {
+            let answer = call(
+                cx,
+                &view,
+                "sketch.project_edge",
+                json!({"entity":"f1","edge":edge}),
+            )
+            .ok()?;
+            let endpoints: [Point2; 2] =
+                serde_json::from_value(answer["link"]["points"].clone()).ok()?;
+            ((endpoints[0].distance(endpoints[1]) - 20.0).abs() < 1e-9)
+                .then(|| (answer["link"].clone(), endpoints))
+        })
+        .expect("a projected horizontal edge");
+    call(cx, &view, "sketch.cancel", json!({})).unwrap();
+    call(
+        cx,
+        &view,
+        "doc.create_profile",
+        json!({
+            "points": [[a.x,a.y],[b.x,b.y],[b.x,b.y+4.0]],
+            "projections": [{"entity":"f1","edge":link["edge"],"vertices":[0,1]}],
+            "below": 1.0,
+            "above": 1.0
+        }),
+    )
+    .unwrap();
+    call(cx, &view, "sketch.edit", json!({"id":"f2"})).unwrap();
+    call(
+        cx,
+        &view,
+        "sketch.constrain",
+        json!({"kind":"distance","points":[1,2],"value":7.0}),
+    )
+    .unwrap();
+    let point = |cx: &mut gpui_kit::VisualTestContext, index| {
+        cx.update(|_, cx| view.read(cx).sketch_point_at(index).unwrap())
+    };
+    assert!(point(cx, 0).distance(a) < 1e-8);
+    assert!(point(cx, 1).distance(b) < 1e-8);
+    assert!((point(cx, 2).distance(b) - 7.0).abs() < 1e-6);
+    assert!(
+        call(
+            cx,
+            &view,
+            "sketch.move_vertex",
+            json!({"index":1,"x":b.x,"y":b.y+2.0})
+        )
+        .is_err()
+    );
+    call(cx, &view, "sketch.close", json!({})).unwrap();
+    let saved = cx.update(|_, cx| {
+        view.read(cx).session().features()[1]
+            .recipe
+            .as_ref()
+            .unwrap()
+            .params["projections"]
+            .clone()
+    });
+    assert_eq!(saved[0]["vertices"], json!([0, 1]));
+}
+
+#[gpui_kit::test]
 fn sketch_constraints_solver_glyphs_dof_status_hud_and_persistence(cx: &mut TestAppContext) {
     let (view, cx) = shell(cx);
     call(cx, &view, "sketch.begin", json!({ "plane": "xy" })).expect("begin sketch");

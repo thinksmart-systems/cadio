@@ -262,7 +262,7 @@ impl Session {
             .params
             .get("plane")
             .and_then(serde_json::Value::as_str);
-        let plane = placement.apply_plane(cadio_model::commands::plane(plane_name)?);
+        let plane = placement.apply_plane(self.resolve_plane_word(plane_name)?);
         let mut points = Self::pairs_of(recipe.params.get("points"));
         let mut claimed = BTreeSet::new();
         for projection in projections {
@@ -462,9 +462,10 @@ impl Session {
         let body = Arc::new(body);
         let dependents = self.projected_dependents(
             index,
-            body.clone(),
+            Some(body.clone()),
             self.document.features[index].placement,
             journal,
+            None,
         )?;
         self.checkpoint();
         self.replace_feature_body(index, body, journal);
@@ -477,9 +478,10 @@ impl Session {
     pub(super) fn projected_dependents(
         &self,
         source: usize,
-        body: Arc<Body>,
+        body: Option<Arc<Body>>,
         placement: Placement,
         journal: Option<&TopologyJournal>,
+        recipe: Option<&Recipe>,
     ) -> Result<ProjectedRebuild, String> {
         let profiles: Vec<_> = self
             .features()
@@ -496,8 +498,16 @@ impl Session {
         // The rollback bar only limits what the user sees. Future authored features
         // still need current bodies when the bar is restored.
         staged.rollback = staged.features().len();
-        staged.replace_feature_body(source, body, journal);
-        staged.document.features[source].placement = placement;
+        if let Some(body) = body {
+            staged.replace_feature_body(source, body, journal);
+        } else {
+            staged.document.features[source].body = None;
+        }
+        let feature = &mut staged.document.features[source];
+        feature.placement = placement;
+        if let Some(recipe) = recipe {
+            feature.recipe = Some(recipe.clone());
+        }
         let mut rebuild = ProjectionEvaluation {
             indices: staged
                 .features()
@@ -505,7 +515,8 @@ impl Session {
                 .enumerate()
                 .map(|(i, f)| (f.id.clone(), i))
                 .collect(),
-            changed: BTreeMap::from([(source, true)]),
+            edited: source,
+            changed: BTreeMap::new(),
             visiting: BTreeSet::new(),
             updates: ProjectedRebuild::default(),
         };
@@ -530,7 +541,7 @@ impl Session {
         self.document.features[index].recipe = Some(recipe);
     }
 
-    fn replace_feature_body(
+    pub(super) fn replace_feature_body(
         &mut self,
         index: usize,
         body: Arc<Body>,
@@ -559,6 +570,7 @@ pub(super) struct ProjectedRebuild {
 
 struct ProjectionEvaluation {
     indices: BTreeMap<String, usize>,
+    edited: usize,
     changed: BTreeMap<usize, bool>,
     visiting: BTreeSet<usize>,
     updates: ProjectedRebuild,
@@ -570,8 +582,9 @@ impl ProjectionEvaluation {
             return Ok(*changed);
         }
         let feature = staged.document.features[index].clone();
+        let edited = index == self.edited;
         let Some(recipe) = feature.recipe.clone() else {
-            return Ok(false);
+            return Ok(edited);
         };
         if !self.visiting.insert(index) {
             return Err(format!("cyclic projection dependency at `{}`", feature.id));
@@ -580,7 +593,7 @@ impl ProjectionEvaluation {
         if let Some(source) = source_definition(&feature, &recipe) {
             let source = self.source_index(&source)?;
             changed = self.evaluate(staged, source)?;
-            if changed {
+            if changed && !edited {
                 let body = if feature.occurrence().is_some() {
                     staged.document.features[source]
                         .body
@@ -596,7 +609,7 @@ impl ProjectionEvaluation {
             for projection in profile_projections(&recipe)? {
                 changed |= self.evaluate(staged, self.source_index(&projection.entity)?)?;
             }
-            if changed {
+            if changed && !edited {
                 let (recipe, body) =
                     staged.rebuild_projected_profile(index, recipe, feature.placement)?;
                 staged.replace_profile_body(index, recipe.clone(), body.clone());
@@ -604,8 +617,8 @@ impl ProjectionEvaluation {
             }
         }
         self.visiting.remove(&index);
-        self.changed.insert(index, changed);
-        Ok(changed)
+        self.changed.insert(index, changed || edited);
+        Ok(changed || edited)
     }
 
     fn source_index(&self, id: &str) -> Result<usize, String> {

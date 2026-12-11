@@ -5943,11 +5943,8 @@ pub fn builtin() -> Vec<Command> {
                 // The same sketch `sketch.begin` starts, with the Arc control armed, so the
                 // second click of the outline is a bulge. It is in the palette so a person
                 // who wants a rounded shape has one entry that gets there.
-                if let Some(plane_word) = params.plane.as_deref() {
-                    cadio_model::commands::plane(Some(plane_word))
-                        .map_err(CommandError::InvalidParams)?;
-                }
-                let _ = ctx;
+                ctx.session.resolve_plane_word(params.plane.as_deref())
+                    .map_err(CommandError::InvalidParams)?;
                 Ok(SketchInfo {
                     open: true,
                     plane: params.plane.unwrap_or_else(|| "xy".to_owned()),
@@ -5987,7 +5984,7 @@ pub fn builtin() -> Vec<Command> {
                         Some(format!("{}/face/{}", target.entity, target.face_index)),
                     )
                 } else if let Some(plane_word) = params.plane.as_deref() {
-                    cadio_model::commands::plane(Some(plane_word))
+                    ctx.session.resolve_plane_word(Some(plane_word))
                         .map_err(CommandError::InvalidParams)?;
                     (plane_word.to_owned(), 0.0, None)
                 } else if params.on_face != Some(false)
@@ -7009,7 +7006,7 @@ pub fn builtin() -> Vec<Command> {
             Group::Document,
             None,
             |ctx, params| {
-                let plane = cadio_model::commands::plane(params.plane.as_deref())
+                let plane = ctx.session.resolve_plane_word(params.plane.as_deref())
                     .map_err(CommandError::InvalidParams)?;
                 let link = ctx.session.project_edge(&params.entity, params.edge, plane)
                     .map_err(CommandError::Refused)?;

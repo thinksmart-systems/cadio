@@ -192,14 +192,6 @@ pub(super) fn circle_profile(
     Ok((pts, arcs))
 }
 
-pub(super) fn canonical_plane(plane_name: &str, offset: f64) -> Option<cadio_model::Plane> {
-    let canon = cadio_model::commands::plane(Some(plane_name)).ok()?;
-    Some(cadio_model::Plane {
-        origin: canon.origin + canon.normal * offset,
-        ..canon
-    })
-}
-
 pub(super) fn clean_sketch_zero(value: f64) -> f64 {
     if value == 0.0 { 0.0 } else { value }
 }
@@ -720,16 +712,16 @@ pub(super) struct Sketch {
 
 impl Sketch {
     pub(super) fn new(
-        plane_name: String,
+        (plane_name, mut plane): (String, cadio_model::Plane),
         plane_offset: f64,
         depth: f32,
         grid_snap: bool,
         tool: SketchTool,
         face_host: Option<SketchFaceHost>,
         previous_camera: Option<CameraState>,
-    ) -> Option<Self> {
-        let plane = canonical_plane(&plane_name, plane_offset)?;
-        Some(Self {
+    ) -> Self {
+        plane.origin = plane.origin + plane.normal * plane_offset;
+        Self {
             plane,
             plane_name,
             plane_offset,
@@ -770,7 +762,7 @@ impl Sketch {
             editing_constraint: None,
             typed_replace: false,
             previous_camera,
-        })
+        }
     }
 
     pub(super) fn lift(&self, point: cadio_model::Point2) -> Vec3 {
@@ -803,11 +795,12 @@ impl Sketch {
     }
 
     pub(super) fn re_solve(&mut self, pinned: Option<usize>) {
+        let anchors = self.projected_vertices();
         self.solve_report = sketch_constraints::solve_constraints(
             &mut self.points,
             &mut self.arcs,
             &self.constraints,
-            &[],
+            &anchors,
             pinned,
         );
     }
@@ -922,7 +915,7 @@ impl Sketch {
             &mut trial_pts,
             &mut trial_arcs,
             &trial_constraints,
-            &[],
+            &self.projected_vertices(),
             None,
         );
         if matches!(report.status, ConstraintStatus::OverConstrained) {
@@ -1869,15 +1862,18 @@ impl Shell {
             .as_ref()
             .and_then(|s| s.previous_camera)
             .unwrap_or_else(|| *self.session.view().camera());
-        self.sketch = Sketch::new(
-            plane_name,
+        let Ok(plane) = self.session.resolve_plane_word(Some(&plane_name)) else {
+            return;
+        };
+        self.sketch = Some(Sketch::new(
+            (plane_name, plane),
             plane_offset,
             depth,
             self.sketch_grid_snap,
             tool,
             face_host,
             Some(prev_camera),
-        );
+        ));
         if let Some(sketch) = self.sketch.as_mut() {
             sketch.auto_constrain = self.sketch_auto_constrain;
             if arc_first {
@@ -1981,16 +1977,16 @@ impl Shell {
             holes,
             dimensions,
         };
+        let plane = self.session.resolve_plane_word(Some(&plane_name))?;
         let mut sketch = Sketch::new(
-            plane_name,
+            (plane_name, plane),
             at,
             depth,
             self.sketch_grid_snap,
             SketchTool::Line,
             None,
             Some(prev_camera),
-        )
-        .ok_or_else(|| "invalid sketch plane".to_owned())?;
+        );
         sketch.auto_constrain = self.sketch_auto_constrain;
         sketch.plane = feature.placement.apply_plane(sketch.plane);
         for link in self.session.saved_projection_links(recipe, sketch.plane)? {
@@ -2099,8 +2095,7 @@ impl Shell {
         if !sketch.points.is_empty() || !sketch.tool_anchors.is_empty() {
             return Err("cannot switch plane after points have been placed".to_owned());
         }
-        let next = canonical_plane(plane_name, 0.0)
-            .ok_or_else(|| format!("`{plane_name}` is not a plane; write xy, xz or yz"))?;
+        let next = self.session.resolve_plane_word(Some(plane_name))?;
         sketch.plane_name = plane_name.to_owned();
         sketch.plane = next;
         sketch.plane_offset = 0.0;
@@ -3344,6 +3339,9 @@ impl Shell {
         if !x.is_finite() || !y.is_finite() {
             return Err("vertex coordinates must be finite".to_owned());
         }
+        if sketch.projected_vertices().contains(&index) {
+            return Err(format!("vertex {index} is driven by a projected edge"));
+        }
         sketch.push_undo_snapshot();
         sketch.points[index] = cadio_model::Point2::new(clean_sketch_zero(x), clean_sketch_zero(y));
         sketch.re_solve(Some(index));
@@ -4381,11 +4379,12 @@ impl Shell {
         {
             opts.tolerance = tol;
         }
+        let anchors = sketch.projected_vertices();
         let report = sketch_constraints::solve_constraints_with_options(
             &mut sketch.points,
             &mut sketch.arcs,
             &sketch.constraints,
-            &[],
+            &anchors,
             None,
             &opts,
         );

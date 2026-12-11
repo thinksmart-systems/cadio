@@ -5,6 +5,15 @@ use super::{ProjectedEdgeRef, Sketch};
 use crate::Shell;
 
 impl Sketch {
+    // Bind before solving or dragging. An explicit contour edit can replace points,
+    // but the numerical solver must never turn an anchored point into a free one.
+    pub(in crate::shell) fn projected_vertices(&self) -> Vec<usize> {
+        crate::session::projection::profile_anchors(&self.points, &self.projected_edge_links)
+            .into_iter()
+            .flat_map(|reference| reference.vertices.into_iter().flatten())
+            .collect()
+    }
+
     pub(super) fn add_projection_link(&mut self, link: cadio_model::ProjectedEdgeLink) {
         let points = link.points.clone();
         if self.remember_projection_link(link) {

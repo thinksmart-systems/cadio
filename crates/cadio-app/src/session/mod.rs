@@ -4700,7 +4700,9 @@ impl Session {
             .map(|(_, body)| body)
             .or(feature.body.as_ref());
         let dependents = match body {
-            Some(body) => self.projected_dependents(index, body.clone(), normalised, None)?,
+            Some(body) => {
+                self.projected_dependents(index, Some(body.clone()), normalised, None, None)?
+            }
             None => projection::ProjectedRebuild::default(),
         };
         self.checkpoint();
@@ -7725,6 +7727,7 @@ impl Session {
         for (key, value) in object {
             recipe_object.insert(key.clone(), value.clone());
         }
+        recipe_object.insert("definition".to_owned(), serde_json::json!(definition));
         if !recipe_object.contains_key("quantity") {
             recipe_object.insert("quantity".to_owned(), serde_json::json!(1));
         }
@@ -7748,17 +7751,28 @@ impl Session {
                 source
             }
         };
+        let dependents = self.projected_dependents(
+            index,
+            body.clone(),
+            self.document.features[index].placement,
+            None,
+            Some(&recipe),
+        )?;
         self.checkpoint();
         let size = body
-            .as_ref()
-            .map(|body| Self::body_extent(body) as f32)
-            .unwrap_or_default();
+            .as_deref()
+            .map_or(0.0, |body| Self::body_extent(body) as f32);
+        if let Some(body) = body {
+            self.replace_feature_body(index, body, None);
+        } else {
+            self.document.features[index].body = None;
+        }
         let feature = &mut self.document.features[index];
         feature.recipe = Some(recipe);
-        feature.body = body;
         feature.size = size;
         feature.name = name;
-        self.refresh_occurrences();
+        self.apply_projected_dependents(dependents);
+        self.invalidate_caches();
         Ok(self.document.features[index].clone())
     }
 
