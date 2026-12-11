@@ -36,6 +36,9 @@ impl DrawingWorkbench {
     pub(super) fn is_open(&self) -> bool {
         self.open
     }
+    pub(super) fn close(&mut self) {
+        self.open = false;
+    }
     pub(super) fn command(&mut self, session: &Session, params: &Value, result: &mut Value) {
         self.view.update(&mut self.open, session, params, result);
     }

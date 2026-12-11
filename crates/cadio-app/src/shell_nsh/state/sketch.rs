@@ -724,6 +724,7 @@ impl Workbench {
             if let Some(d) = tab.sketch.as_mut() {
                 d.solve(None);
             }
+            tab.drawing.close();
             self.dismiss();
             return Ok(out);
         }

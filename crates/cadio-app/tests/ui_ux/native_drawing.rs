@@ -35,6 +35,30 @@ fn the_drawing_projects_the_active_body_without_moving_its_model_camera() {
 }
 
 #[test]
+fn entering_a_sketch_reveals_its_viewport_from_the_drawing_workspace() {
+    use super::native_gestures::Mounted;
+
+    let mut app = Mounted::new(Workbench::new());
+    app.call("doc.create_profile", json!({"points":[[0,0],[8,0],[8,6]]}))
+        .unwrap();
+    for (command, params) in [
+        ("sketch.begin", json!({"on_face":false})),
+        ("sketch.rounded", json!({})),
+        ("sketch.edit", json!({"id":"f1"})),
+    ] {
+        app.call("ui.drawing_view", json!({"open":true})).unwrap();
+        assert!(app.has("drawing:close"));
+        assert!(app.call("sketch.edit", json!({"id":"missing"})).is_err());
+        assert!(app.has("drawing:close"));
+
+        app.call(command, params).unwrap();
+        assert!(!app.has("drawing:close"));
+        assert!(app.has("viewport"));
+        app.call("sketch.cancel", json!({})).unwrap();
+    }
+}
+
+#[test]
 fn the_mounted_drawing_toolbar_exports_the_document_sheet_and_returns_to_model() {
     use nsh_core::prelude::*;
     use nsh_ui_nsh::{AgentCoreHarness, AgentStep};
