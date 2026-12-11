@@ -1965,12 +1965,12 @@ fn fit_branch(
             let mut filtered = Vec::with_capacity(points.len());
             filtered.push(points[0]);
             for &sample in &points[1..points.len() - 1] {
-                if sample.point.distance(filtered.last().unwrap().point) > min_gap {
+                if sample.point.distance(filtered[filtered.len() - 1].point) > min_gap {
                     filtered.push(sample);
                 }
             }
             while filtered.len() > 1
-                && last.point.distance(filtered.last().unwrap().point) <= min_gap
+                && last.point.distance(filtered[filtered.len() - 1].point) <= min_gap
             {
                 filtered.pop();
             }

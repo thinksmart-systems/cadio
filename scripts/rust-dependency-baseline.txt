@@ -11,4 +11,4 @@ cadio-design|cadio-exchange cadio-kernel cadio-model
 cadio-exchange|cadio-kernel cadio-model
 cadio-kernel|cadio-model
 cadio-model|
-cadio-viewer|cadio-kernel cadio-model
+cadio-viewer|

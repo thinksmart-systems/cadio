@@ -815,6 +815,7 @@ version = "0.1.0"
 dependencies = [
  "cadio-kernel",
  "cadio-model",
+ "tracing",
 ]
 
 [[package]]
@@ -841,10 +842,6 @@ dependencies = [
 [[package]]
 name = "cadio-viewer"
 version = "0.1.0"
-dependencies = [
- "cadio-kernel",
- "cadio-model",
-]
 
 [[package]]
 name = "calloop"

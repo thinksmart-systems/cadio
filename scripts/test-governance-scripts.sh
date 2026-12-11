@@ -122,7 +122,7 @@ write_stub_crate() {
 write_stub_crate cadio-model
 write_stub_crate cadio-kernel cadio-model
 write_stub_crate cadio-exchange cadio-kernel cadio-model
-write_stub_crate cadio-viewer cadio-kernel cadio-model
+write_stub_crate cadio-viewer
 write_stub_crate cadio-design cadio-exchange cadio-kernel cadio-model
 write_stub_crate cadio-app cadio-design cadio-exchange cadio-kernel cadio-model cadio-viewer
 
@@ -134,7 +134,7 @@ git -C "$ARCH_REPO" commit -q -m "initial architecture baseline"
 assert_pass "arch: clean synthetic workspace" "$ARCH_REPO/scripts/check-rust-architecture.sh"
 
 # 3a. Adding a forbidden edge (cadio-viewer -> cadio-exchange) must fail.
-write_stub_crate cadio-viewer cadio-exchange cadio-kernel cadio-model
+write_stub_crate cadio-viewer cadio-exchange
 (cd "$ARCH_REPO" && cargo update --workspace --offline >/dev/null 2>&1)
 assert_fail_contains \
     "arch: forbidden edge cadio-viewer -> cadio-exchange" \
@@ -143,7 +143,7 @@ assert_fail_contains \
 
 # 3b. Attempting to expand the baseline to allow cadio-viewer -> cadio-exchange must still fail.
 awk -F '|' '
-    $1 == "cadio-viewer" { print "cadio-viewer|cadio-exchange cadio-kernel cadio-model"; next }
+    $1 == "cadio-viewer" { print "cadio-viewer|cadio-exchange"; next }
     { print }
 ' "$ARCH_REPO/scripts/rust-dependency-baseline.txt" > "$ARCH_REPO/scripts/rust-dependency-baseline.txt.tmp"
 mv "$ARCH_REPO/scripts/rust-dependency-baseline.txt.tmp" "$ARCH_REPO/scripts/rust-dependency-baseline.txt"

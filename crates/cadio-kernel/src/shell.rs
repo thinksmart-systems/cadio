@@ -154,7 +154,7 @@ fn shell_multi_shell_body(
         }
         let sub_body = extract_shell_subbody(body, shell_item);
         let sub_out = shell_single_shell_body(&sub_body, &sub_open, wall, tolerance, refuse)?;
-        combined.append_body_shell(&sub_out, false);
+        combined.append_body_shell(&sub_out, false)?;
     }
     let mut out = combined.finish(BodyKind::Solid);
     pcurve::fill_pcurves(&mut out);
@@ -692,12 +692,9 @@ pub fn thicken_sheet(
         let is_closed_edge = v0 == v1;
         if is_closed_edge {
             // Closed circular rim (e.g. spherical cap or cylinder rim).
-            let wall_surf = build_closed_rim_surface(
-                sheet.curve(orig_edge.curve).unwrap(),
-                &off_curves[edge_id],
-                thickness,
-                tolerance,
-            )?;
+            let orig_curve = req_curve(sheet, orig_edge.curve)?;
+            let wall_surf =
+                build_closed_rim_surface(orig_curve, &off_curves[edge_id], thickness, tolerance)?;
             let loops = vec![
                 Loop {
                     internal: false,
@@ -720,28 +717,28 @@ pub fn thicken_sheet(
             ];
             let wall_sense = orient_rim_wall_sense(
                 &wall_surf,
-                sheet.curve(orig_edge.curve).unwrap(),
+                orig_curve,
                 &off_curves[edge_id],
                 adj_face,
                 sheet_coedge_sense,
                 sheet,
-            );
+            )?;
             b.add_face(wall_surf, wall_sense, loops, None);
         } else {
             // Open edge: 4-coedge quad loop.
+            let p_b0 = req_vertex(sheet, v0)?;
+            let p_b1 = req_vertex(sheet, v1)?;
             let se0 = *side_edges.entry(v0).or_insert_with(|| {
-                let bv = base_v_map[&v0];
-                let ov = off_v_map[&v0];
-                let p_b = sheet.vertex(v0).unwrap().point;
-                let p_o = new_vertex_pts[&v0];
-                b.add_edge(CurveDef::line(p_b, p_o), [bv, ov])
+                b.add_edge(
+                    CurveDef::line(p_b0, new_vertex_pts[&v0]),
+                    [base_v_map[&v0], off_v_map[&v0]],
+                )
             });
             let se1 = *side_edges.entry(v1).or_insert_with(|| {
-                let bv = base_v_map[&v1];
-                let ov = off_v_map[&v1];
-                let p_b = sheet.vertex(v1).unwrap().point;
-                let p_o = new_vertex_pts[&v1];
-                b.add_edge(CurveDef::line(p_b, p_o), [bv, ov])
+                b.add_edge(
+                    CurveDef::line(p_b1, new_vertex_pts[&v1]),
+                    [base_v_map[&v1], off_v_map[&v1]],
+                )
             });
 
             // Build coedge chain:
@@ -797,19 +794,19 @@ pub fn thicken_sheet(
                 ]
             };
 
-            let c0 = sheet.curve(orig_edge.curve).unwrap();
+            let c0 = req_curve(sheet, orig_edge.curve)?;
             let c1 = &off_curves[edge_id];
             let (wall_surf, wall_dom) = build_open_rim_surface(
                 c0,
                 c1,
-                sheet.vertex(v0).unwrap().point,
-                sheet.vertex(v1).unwrap().point,
+                p_b0,
+                p_b1,
                 new_vertex_pts[&v0],
                 new_vertex_pts[&v1],
                 tolerance,
             )?;
             let wall_sense =
-                orient_rim_wall_sense(&wall_surf, c0, c1, adj_face, sheet_coedge_sense, sheet);
+                orient_rim_wall_sense(&wall_surf, c0, c1, adj_face, sheet_coedge_sense, sheet)?;
             b.add_face(
                 wall_surf,
                 wall_sense,
@@ -1015,8 +1012,8 @@ fn closed_hollow_shell(
     let (inner, _) = offset_solid_mapped(body, -wall, tolerance)?;
     if inner_stays_inside_body(body, &inner, &BTreeSet::new(), tolerance) {
         let mut b = SolidAssembler::new(tolerance);
-        b.append_body_shell(body, false);
-        b.append_body_shell(&inner, true);
+        b.append_body_shell(body, false)?;
+        b.append_body_shell(&inner, true)?;
         let mut out = b.finish(BodyKind::Solid);
         pcurve::fill_pcurves(&mut out);
         if validate(&out).is_ok() {
@@ -1195,8 +1192,8 @@ fn concave_planar_shell(
             });
         }
         // Check that edge did not flip direction relative to original edge.
-        let orig_p0 = body.vertex(edge.vertices[0]).unwrap().point;
-        let orig_p1 = body.vertex(edge.vertices[1]).unwrap().point;
+        let orig_p0 = req_vertex(body, edge.vertices[0])?;
+        let orig_p1 = req_vertex(body, edge.vertices[1])?;
         if (p1 - p0).dot(orig_p1 - orig_p0) <= 0.0 {
             return Err(KernelError::Degenerate {
                 what: "wall is thicker than the body somewhere: edge inverted",
@@ -1331,12 +1328,11 @@ fn assemble_curved_shell(
             continue;
         }
         for vid in edge.vertices {
-            out_v_map.entry(vid).or_insert_with(|| {
-                let pt = body.vertex(vid).unwrap().point;
-                b.add_vertex(pt)
-            });
+            if let std::collections::btree_map::Entry::Vacant(e) = out_v_map.entry(vid) {
+                e.insert(b.add_vertex(req_vertex(body, vid)?));
+            }
         }
-        let orig_curve = body.curve(edge.curve).unwrap().clone();
+        let orig_curve = req_curve(body, edge.curve)?.clone();
         let oe = b.add_edge(
             orig_curve,
             [out_v_map[&edge.vertices[0]], out_v_map[&edge.vertices[1]]],
@@ -1349,12 +1345,11 @@ fn assemble_curved_shell(
             continue;
         }
         for vid in in_edge.vertices {
-            in_v_map.entry(vid).or_insert_with(|| {
-                let pt = inner.vertex(vid).unwrap().point;
-                b.add_vertex(pt)
-            });
+            if let std::collections::btree_map::Entry::Vacant(e) = in_v_map.entry(vid) {
+                e.insert(b.add_vertex(req_vertex(inner, vid)?));
+            }
         }
-        let in_curve = inner.curve(in_edge.curve).unwrap().clone();
+        let in_curve = req_curve(inner, in_edge.curve)?.clone();
         let ie = b.add_edge(
             in_curve,
             [
@@ -1370,7 +1365,7 @@ fn assemble_curved_shell(
         if open_set.contains(&face.id) {
             continue;
         }
-        let surf = body.surface(face.surface).unwrap().clone();
+        let surf = req_surface(body, face.surface)?.clone();
         let loops = remap_loops(&face.loops, &out_e_map, false);
         b.add_face(surf, face.sense, loops, face.domain);
     }
@@ -1378,7 +1373,7 @@ fn assemble_curved_shell(
         if inner_open_set.contains(&in_face.id) {
             continue;
         }
-        let in_surf = inner.surface(in_face.surface).unwrap().clone();
+        let in_surf = req_surface(inner, in_face.surface)?.clone();
         let in_loops = remap_loops(&in_face.loops, &in_e_map, true);
         b.add_face(in_surf, flip_sense(in_face.sense), in_loops, in_face.domain);
     }
@@ -1427,7 +1422,10 @@ fn assemble_curved_shell(
                 let rim_plane = match body.surface(face.surface) {
                     Some(SurfaceDef::Plane { origin, normal }) => Some((*origin, *normal)),
                     Some(SurfaceDef::Sphere { .. }) if rim_coedges_outer.len() == 1 => {
-                        match body.curve(body.edge(face.loops[0].coedges[0].edge).unwrap().curve) {
+                        match body
+                            .edge(face.loops[0].coedges[0].edge)
+                            .and_then(|e| body.curve(e.curve))
+                        {
                             Some(CurveDef::Circle { centre, normal, .. }) => {
                                 Some((*centre, *normal))
                             }
@@ -1471,10 +1469,11 @@ fn assemble_curved_shell(
                 Some(SurfaceDef::Plane { origin, normal }) => SurfaceDef::plane(*origin, *normal),
                 _ => {
                     // Equator circle plane for hemisphere.
-                    let e0 = body.edge(face.loops[0].coedges[0].edge).unwrap();
-                    let CurveDef::Circle { centre, normal, .. } = body.curve(e0.curve).unwrap()
-                    else {
-                        unreachable!()
+                    let e0 = req_edge(body, face.loops[0].coedges[0].edge)?;
+                    let CurveDef::Circle { centre, normal, .. } = req_curve(body, e0.curve)? else {
+                        return Err(KernelError::Degenerate {
+                            what: "expected circle rim",
+                        });
                     };
                     SurfaceDef::plane(*centre, *normal)
                 }
@@ -1488,9 +1487,11 @@ fn assemble_curved_shell(
                 Some(SurfaceDef::Plane { .. }) => face.sense,
                 _ => {
                     // Orient hemisphere equator rim outward (toward the removed hemisphere).
-                    let e0 = body.edge(face.loops[0].coedges[0].edge).unwrap();
-                    let CurveDef::Circle { span, .. } = body.curve(e0.curve).unwrap() else {
-                        unreachable!()
+                    let e0 = req_edge(body, face.loops[0].coedges[0].edge)?;
+                    let CurveDef::Circle { span, .. } = req_curve(body, e0.curve)? else {
+                        return Err(KernelError::Degenerate {
+                            what: "expected circle rim",
+                        });
                     };
                     let rem_sense = face.loops[0].coedges[0].sense;
                     if (rem_sense == Sense::Forward) == (*span >= 0.0) {
@@ -1538,24 +1539,35 @@ fn assemble_curved_shell(
                 }
                 bridged_edges.insert(coedge.edge);
 
-                let orig_edge = body.edge(coedge.edge).unwrap();
+                let orig_edge = req_edge(body, coedge.edge)?;
                 let Some(&in_eid) = map.edge_map.get(&coedge.edge) else {
                     continue;
                 };
-                let in_edge = inner.edge(in_eid).unwrap();
+                let in_edge = req_edge(inner, in_eid)?;
                 let out_e = out_e_map[&coedge.edge];
                 let in_e = in_e_map[&in_eid];
 
                 let [v0, v1] = orig_edge.vertices;
                 let [iv0, iv1] = in_edge.vertices;
+                let c0 = req_curve(body, orig_edge.curve)?;
+                let c1 = req_curve(inner, in_edge.curve)?;
+                let kept_face_id = adj_faces
+                    .iter()
+                    .copied()
+                    .find(|fid| !open_set.contains(fid))
+                    .ok_or(KernelError::Degenerate {
+                        what: "missing kept adjacent face",
+                    })?;
+                let kept_face = find_face(body, kept_face_id).ok_or(KernelError::Degenerate {
+                    what: "missing kept face",
+                })?;
+                let kept_sense =
+                    find_coedge_sense(kept_face, coedge.edge).ok_or(KernelError::Degenerate {
+                        what: "missing kept coedge sense",
+                    })?;
 
                 if v0 == v1 {
-                    let wall_surf = build_closed_rim_surface(
-                        body.curve(orig_edge.curve).unwrap(),
-                        inner.curve(in_edge.curve).unwrap(),
-                        -wall,
-                        tolerance,
-                    )?;
+                    let wall_surf = build_closed_rim_surface(c0, c1, -wall, tolerance)?;
                     let loops = vec![
                         Loop {
                             internal: false,
@@ -1576,102 +1588,46 @@ fn assemble_curved_shell(
                             }],
                         },
                     ];
-                    let kept_face_id = adj_faces
-                        .iter()
-                        .copied()
-                        .find(|fid| !open_set.contains(fid))
-                        .unwrap();
-                    let kept_face = find_face(body, kept_face_id).unwrap();
-                    let kept_sense = find_coedge_sense(kept_face, coedge.edge).unwrap();
-                    let wall_sense = orient_rim_wall_sense(
-                        &wall_surf,
-                        body.curve(orig_edge.curve).unwrap(),
-                        inner.curve(in_edge.curve).unwrap(),
-                        kept_face,
-                        kept_sense,
-                        body,
-                    );
+                    let wall_sense =
+                        orient_rim_wall_sense(&wall_surf, c0, c1, kept_face, kept_sense, body)?;
                     b.add_face(wall_surf, wall_sense, loops, None);
                 } else {
+                    let p_o0 = req_vertex(body, v0)?;
+                    let p_o1 = req_vertex(body, v1)?;
+                    let p_i0 = req_vertex(inner, iv0)?;
+                    let p_i1 = req_vertex(inner, iv1)?;
                     let se0 = *side_edges.entry(v0).or_insert_with(|| {
-                        let p_o = body.vertex(v0).unwrap().point;
-                        let p_i = inner.vertex(iv0).unwrap().point;
-                        b.add_edge(CurveDef::line(p_o, p_i), [out_v_map[&v0], in_v_map[&iv0]])
+                        b.add_edge(CurveDef::line(p_o0, p_i0), [out_v_map[&v0], in_v_map[&iv0]])
                     });
                     let se1 = *side_edges.entry(v1).or_insert_with(|| {
-                        let p_o = body.vertex(v1).unwrap().point;
-                        let p_i = inner.vertex(iv1).unwrap().point;
-                        b.add_edge(CurveDef::line(p_o, p_i), [out_v_map[&v1], in_v_map[&iv1]])
+                        b.add_edge(CurveDef::line(p_o1, p_i1), [out_v_map[&v1], in_v_map[&iv1]])
                     });
 
+                    let co = |edge, sense| Coedge {
+                        edge,
+                        sense,
+                        pcurve: None,
+                    };
                     let coedges = if coedge.sense == Sense::Forward {
                         vec![
-                            Coedge {
-                                edge: out_e,
-                                sense: Sense::Forward,
-                                pcurve: None,
-                            },
-                            Coedge {
-                                edge: se1,
-                                sense: Sense::Forward,
-                                pcurve: None,
-                            },
-                            Coedge {
-                                edge: in_e,
-                                sense: Sense::Reversed,
-                                pcurve: None,
-                            },
-                            Coedge {
-                                edge: se0,
-                                sense: Sense::Reversed,
-                                pcurve: None,
-                            },
+                            co(out_e, Sense::Forward),
+                            co(se1, Sense::Forward),
+                            co(in_e, Sense::Reversed),
+                            co(se0, Sense::Reversed),
                         ]
                     } else {
                         vec![
-                            Coedge {
-                                edge: out_e,
-                                sense: Sense::Reversed,
-                                pcurve: None,
-                            },
-                            Coedge {
-                                edge: se0,
-                                sense: Sense::Forward,
-                                pcurve: None,
-                            },
-                            Coedge {
-                                edge: in_e,
-                                sense: Sense::Forward,
-                                pcurve: None,
-                            },
-                            Coedge {
-                                edge: se1,
-                                sense: Sense::Reversed,
-                                pcurve: None,
-                            },
+                            co(out_e, Sense::Reversed),
+                            co(se0, Sense::Forward),
+                            co(in_e, Sense::Forward),
+                            co(se1, Sense::Reversed),
                         ]
                     };
 
-                    let c0 = body.curve(orig_edge.curve).unwrap();
-                    let c1 = inner.curve(in_edge.curve).unwrap();
-                    let (wall_surf, wall_dom) = build_open_rim_surface(
-                        c0,
-                        c1,
-                        body.vertex(v0).unwrap().point,
-                        body.vertex(v1).unwrap().point,
-                        inner.vertex(iv0).unwrap().point,
-                        inner.vertex(iv1).unwrap().point,
-                        tolerance,
-                    )?;
-                    let kept_face_id = adj_faces
-                        .iter()
-                        .copied()
-                        .find(|fid| !open_set.contains(fid))
-                        .unwrap();
-                    let kept_face = find_face(body, kept_face_id).unwrap();
-                    let kept_sense = find_coedge_sense(kept_face, coedge.edge).unwrap();
+                    let (wall_surf, wall_dom) =
+                        build_open_rim_surface(c0, c1, p_o0, p_o1, p_i0, p_i1, tolerance)?;
                     let wall_sense =
-                        orient_rim_wall_sense(&wall_surf, c0, c1, kept_face, kept_sense, body);
+                        orient_rim_wall_sense(&wall_surf, c0, c1, kept_face, kept_sense, body)?;
                     b.add_face(
                         wall_surf,
                         wall_sense,
@@ -2640,7 +2596,7 @@ fn compute_offset_vertex(
             })
         });
         if uses_v {
-            let old_s = body.surface(face.surface).unwrap();
+            let old_s = req_surface(body, face.surface)?;
             let new_s = &face_offsets[idx].1;
             incident.push((idx, face, old_s, new_s));
         }
@@ -2676,7 +2632,9 @@ fn compute_offset_vertex(
             matches!(s, SurfaceDef::Torus { centre: c, axis: a, .. } if c.distance(*centre) <= 1e-9 && a.dot(*axis).abs() > 1.0 - 1e-9)
         })
     {
-        let ax = axis.normalized().unwrap();
+        let ax = axis
+            .normalized()
+            .ok_or(KernelError::Degenerate { what: "zero torus axis" })?;
         let off = vertex.point - *centre;
         let radial_vec = off - ax * off.dot(ax);
         let r_hat = radial_vec
@@ -2744,7 +2702,9 @@ fn compute_offset_vertex(
                     axis,
                     radius,
                 } => {
-                    let ax = axis.normalized().unwrap();
+                    let ax = axis.normalized().ok_or(KernelError::Degenerate {
+                        what: "zero cylinder axis",
+                    })?;
                     if ax.dot(p_norm).abs() > 1.0 - 1e-6 {
                         let proj = vertex.point - *c_orig;
                         let rad = (proj - ax * proj.dot(ax))
@@ -2755,7 +2715,9 @@ fn compute_offset_vertex(
                     }
                 }
                 SurfaceDef::Cone { apex, axis, slope } => {
-                    let ax = axis.normalized().unwrap();
+                    let ax = axis.normalized().ok_or(KernelError::Degenerate {
+                        what: "zero cone axis",
+                    })?;
                     if ax.dot(p_norm).abs() > 1.0 - 1e-6 {
                         let proj = vertex.point - *apex;
                         let rad = (proj - ax * proj.dot(ax))
@@ -3008,12 +2970,8 @@ fn edge_adjacent_offset_surfaces<'a>(
             .loops
             .iter()
             .any(|l| l.coedges.iter().any(|c| c.edge == edge_id));
-        if has_edge {
-            out.push((
-                face.sense,
-                body.surface(face.surface).unwrap(),
-                &face_offsets[idx].1,
-            ));
+        if has_edge && let Some(surf) = body.surface(face.surface) {
+            out.push((face.sense, surf, &face_offsets[idx].1));
         }
     }
     out
@@ -3551,7 +3509,7 @@ fn orient_rim_wall_sense(
     adj_face: &Face,
     adj_coedge_sense: Sense,
     body: &Body,
-) -> Sense {
+) -> Result<Sense, KernelError> {
     let p0 = c0.point_at(0.5);
     let p1 = c1.point_at(0.5);
     let mid = Point3::new(
@@ -3572,15 +3530,33 @@ fn orient_rim_wall_sense(
     } else {
         raw_t * -1.0
     };
-    let adj_surf = body.surface(adj_face.surface).unwrap();
+    let adj_surf = req_surface(body, adj_face.surface)?;
     let sheet_n = surface_normal_at(adj_surf, adj_face.sense, p0);
     let local_outward = tangent.cross(sheet_n);
 
-    if surf_n.dot(local_outward) >= 0.0 {
+    Ok(if surf_n.dot(local_outward) >= 0.0 {
         Sense::Forward
     } else {
         Sense::Reversed
-    }
+    })
+}
+
+fn deg(what: &'static str) -> KernelError {
+    KernelError::Degenerate { what }
+}
+fn req_vertex(body: &Body, id: EntityId) -> Result<Point3, KernelError> {
+    body.vertex(id)
+        .map(|v| v.point)
+        .ok_or_else(|| deg("missing vertex"))
+}
+fn req_edge(body: &Body, id: EntityId) -> Result<&Edge, KernelError> {
+    body.edge(id).ok_or_else(|| deg("missing edge"))
+}
+fn req_curve(body: &Body, r: CurveRef) -> Result<&CurveDef, KernelError> {
+    body.curve(r).ok_or_else(|| deg("missing curve"))
+}
+fn req_surface(body: &Body, r: SurfaceRef) -> Result<&SurfaceDef, KernelError> {
+    body.surface(r).ok_or_else(|| deg("missing surface"))
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -3678,14 +3654,14 @@ impl SolidAssembler {
         });
     }
 
-    fn append_body_shell(&mut self, body: &Body, flip_faces: bool) {
+    fn append_body_shell(&mut self, body: &Body, flip_faces: bool) -> Result<(), KernelError> {
         let mut v_map = BTreeMap::new();
         for v in &body.vertices {
             v_map.insert(v.id, self.add_vertex(v.point));
         }
         let mut e_map = BTreeMap::new();
         for e in &body.edges {
-            let curve = body.curve(e.curve).unwrap().clone();
+            let curve = req_curve(body, e.curve)?.clone();
             e_map.insert(
                 e.id,
                 self.add_edge(curve, [v_map[&e.vertices[0]], v_map[&e.vertices[1]]]),
@@ -3694,7 +3670,7 @@ impl SolidAssembler {
         for shell in &body.shells {
             let mut shell_faces = Vec::new();
             for face in &shell.faces {
-                let surf = body.surface(face.surface).unwrap().clone();
+                let surf = req_surface(body, face.surface)?.clone();
                 let s_ref = SurfaceRef(self.surfaces.len());
                 self.surfaces.push(surf);
                 let loops = remap_loops(&face.loops, &e_map, flip_faces);
@@ -3715,6 +3691,7 @@ impl SolidAssembler {
                 self.shells.push(Shell { faces: shell_faces });
             }
         }
+        Ok(())
     }
 
     fn flush_shell(&mut self) {

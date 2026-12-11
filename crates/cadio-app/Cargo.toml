@@ -38,3 +38,7 @@ cadio-design.workspace = true
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+# `gpui-platform` is unified with `gpui-kit` to enable Linux/FreeBSD `wayland`/`x11` features.
+ignored = ["gpui-platform"]

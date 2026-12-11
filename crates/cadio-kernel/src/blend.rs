@@ -114,6 +114,7 @@ impl Shape {
 /// be a three-face corner, one half of a chain, or one edge of a three-edge corner; anything else is
 /// refused by name. The blend face is a plane, its two trim lines are exact, and the body it returns
 /// passes [`crate::validate::validate`].
+#[tracing::instrument(level = "debug", skip_all)]
 pub fn chamfer_edges(
     body: &Body,
     edges: &[EntityId],
@@ -185,12 +186,9 @@ pub fn chamfer_edges_distance_angle(
 }
 
 /// Fillet the named edges at `radius`: the surface a ball of that radius sweeps as it rolls along
-/// the edge tangent to both faces.
-///
-/// A convex edge loses material and a concave one gains it, and both are the same arithmetic with
-/// the ball's centre on opposite sides of the faces. Straight edges between planes, chains,
-/// three-edge corners and a circular plane–cylinder rim are inside the closure; the rest is refused
-/// by name rather than approximated.
+/// the edge tangent to both faces. Straight edges between planes, chains, three-edge corners, and
+/// circular plane–cylinder rims are inside the closure; the rest is refused by name.
+#[tracing::instrument(level = "debug", skip_all)]
 pub fn fillet_edges(
     body: &Body,
     edges: &[EntityId],
@@ -201,9 +199,6 @@ pub fn fillet_edges(
 }
 
 /// Fillet between two faces (`face_a` and `face_b`) at `radius`.
-///
-/// Delegates to [`fillet_face_to_face`] so both shared-edge pairs and face-to-face
-/// rolling-ball bridge topologies are handled uniformly.
 pub fn fillet_faces(
     body: &Body,
     face_a: EntityId,
@@ -215,12 +210,9 @@ pub fn fillet_faces(
 }
 
 /// Face-to-face rolling-ball fillet closure between `face_a` and `face_b` at `radius`.
-///
-/// When `face_a` and `face_b` share sharp edge(s), delegates to [`fillet_edges`].
-/// When they are separated by a chamfer or bridge face, solves the rolling-ball center spine via
-/// surface–surface intersection of signed offset surfaces, trims `face_a` and `face_b` along the
-/// contact rails, retires the bridge face, and closes the solid watertightly. Disjoint, parallel,
-/// or unsupported multi-face configurations are explicitly refused via `KernelError::unsupported`.
+/// Delegates shared-edge pairs to [`fillet_edges`]; solves offset-surface intersection for
+/// chamfer/bridge faces and refuses unsupported configurations via `KernelError::unsupported`.
+#[tracing::instrument(level = "debug", skip_all)]
 pub fn fillet_face_to_face(
     body: &Body,
     face_a: EntityId,
@@ -15833,13 +15825,13 @@ fn blend_tangent_variable_chain_with_continuity(
                                 (bot_10, bot_01, vb1_info, vb0_info)
                             };
                             let (top_mid, top_wrap, a_start_info, a_end_info) =
-                                if end_v_of(bot_mid.last().unwrap()) == Some(b_end_info.1)
-                                    && start_v_of(&top_10[0]) == Some(va1_info.1)
+                                if bot_mid.last().and_then(end_v_of) == Some(b_end_info.1)
+                                    && top_10.first().and_then(start_v_of) == Some(va1_info.1)
                                     && bot_01_is_mid
                                 {
                                     (top_10, top_01, va0_info, va1_info)
                                 } else if !bot_01_is_mid
-                                    && start_v_of(&top_01[0]) == Some(va0_info.1)
+                                    && top_01.first().and_then(start_v_of) == Some(va0_info.1)
                                 {
                                     (top_01, top_10, va1_info, va0_info)
                                 } else {
@@ -17196,8 +17188,9 @@ fn assemble_variable_miter_pair(
         for l in &mut face.loops {
             let mut out_c = Vec::with_capacity(l.coedges.len());
             for c in &l.coedges {
-                if c.edge == old_e {
-                    let old_edge = body.edge(old_e).unwrap();
+                if c.edge == old_e
+                    && let Some(old_edge) = body.edge(old_e)
+                {
                     let (old_s, _) = directed(old_edge, c.sense);
                     let starts_at_far = old_s == old_far_v;
                     let target_start_pt = if starts_at_far { far_pt } else { near_pt };
@@ -17637,14 +17630,18 @@ fn morph_corner_strip_far_end(
             out.curves[cref.0] = line_between(pa, pb);
         }
     }
-    let corner_e =
-        corner_arc_eid
-            .and_then(|id| out.edge(id).cloned())
-            .ok_or(KernelError::Degenerate {
-                what: "corner arc missing",
-            })?;
-    let ca_pt = out.vertex(corner_e.vertices[0]).unwrap().point;
-    let cb_pt = out.vertex(corner_e.vertices[1]).unwrap().point;
+    let err = |what| KernelError::Degenerate { what };
+    let corner_e = corner_arc_eid
+        .and_then(|id| out.edge(id).cloned())
+        .ok_or_else(|| err("corner arc missing"))?;
+    let ca_pt = out
+        .vertex(corner_e.vertices[0])
+        .ok_or_else(|| err("corner arc vertex missing"))?
+        .point;
+    let cb_pt = out
+        .vertex(corner_e.vertices[1])
+        .ok_or_else(|| err("corner arc vertex missing"))?
+        .point;
     let (ca, cb) = if ca_pt.distance(new_qa) <= ca_pt.distance(new_qb) {
         (ca_pt, cb_pt)
     } else {
