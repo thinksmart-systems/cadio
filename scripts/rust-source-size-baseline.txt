@@ -2,12 +2,12 @@
 # New or untouched Rust files must stay <= 1500 lines.
 # Existing files above 1500 lines are recorded here and may only shrink, never grow.
 crates/cadio-app/src/gpu.rs 3600
-crates/cadio-app/src/session/builtin.rs 13224
+crates/cadio-app/src/session/builtin.rs 13212
 crates/cadio-app/src/session/command/tests.rs 3741
 crates/cadio-app/src/session/m4.rs 2461
 crates/cadio-app/src/session/mate_solver.rs 2225
 crates/cadio-app/src/session/measure.rs 1580
-crates/cadio-app/src/session/mod.rs 8787
+crates/cadio-app/src/session/mod.rs 8786
 crates/cadio-app/src/session/params.rs 1513
 crates/cadio-app/src/session/sketch_constraints.rs 3547
 crates/cadio-app/src/shell/canvas.rs 3439
@@ -33,7 +33,7 @@ crates/cadio-design/tests/dsl_feature_matrix.rs 1705
 crates/cadio-exchange/examples/step_corpus_bench.rs 3110
 crates/cadio-exchange/src/dxf.rs 2472
 crates/cadio-exchange/src/pdf.rs 2017
-crates/cadio-exchange/src/step.rs 8457
+crates/cadio-exchange/src/step.rs 8375
 crates/cadio-exchange/src/svg.rs 2737
 crates/cadio-exchange/tests/step_interop_corpus.rs 2647
 crates/cadio-kernel/src/blend.rs 18556

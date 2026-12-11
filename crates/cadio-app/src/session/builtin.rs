@@ -10192,20 +10192,13 @@ pub fn builtin() -> Vec<Command> {
                 );
                 ctx.session
                     .create_drawing_sheet(&params.name, size, placement)?;
-                let name = params.name.trim().to_owned();
-                let sheet = ctx
-                    .session
-                    .drawing_sheet(&name)
-                    .ok_or_else(|| {
-                        CommandError::Refused(format!(
-                            "the sheet `{name}` was not stated on this document"
-                        ))
-                    })?
-                    .clone();
-                Ok(describe_drawing_sheet(&name, &sheet))
+                let name = params.name.trim();
+                let sheet = ctx.session.drawing_sheet(name).expect("the stated sheet");
+                Ok(describe_drawing_sheet(name, sheet))
             },
         )
-        .off_tile(),
+        .off_tile()
+        .recorded(),
         command::<cadio_model::commands::AddDrawingViewParams, DrawingSheetInfo>(
             cadio_model::commands::ADD_DRAWING_VIEW,
             "State an orthographic, isometric, section, detail or auxiliary view on a drawing sheet",
@@ -10214,20 +10207,13 @@ pub fn builtin() -> Vec<Command> {
             None,
             |ctx, params| {
                 ctx.session.add_drawing_view(&params)?;
-                let name = params.sheet.trim().to_owned();
-                let sheet = ctx
-                    .session
-                    .drawing_sheet(&name)
-                    .ok_or_else(|| {
-                        CommandError::Refused(format!(
-                            "the sheet `{name}` was not stated on this document"
-                        ))
-                    })?
-                    .clone();
-                Ok(describe_drawing_sheet(&name, &sheet))
+                let name = params.sheet.trim();
+                let sheet = ctx.session.drawing_sheet(name).expect("the stated sheet");
+                Ok(describe_drawing_sheet(name, sheet))
             },
         )
-        .off_tile(),
+        .off_tile()
+        .recorded(),
         command::<cadio_model::commands::AddDrawingAnnotationParams, DrawingAnnotationInfo>(
             cadio_model::commands::ADD_DRAWING_ANNOTATION,
             "State an associative, toleranced dimension or datum on a drawing view",
@@ -10279,7 +10265,8 @@ pub fn builtin() -> Vec<Command> {
                 })
             },
         )
-        .off_tile(),
+        .off_tile()
+        .recorded(),
         command::<cadio_model::commands::ExportDrawingSheetParams, ExportDrawingSheetInfo>(
             cadio_model::commands::EXPORT_DRAWING_SHEET,
             "Resolve a production drawing sheet and write it out as DXF, SVG or vector PDF",
@@ -10324,7 +10311,8 @@ pub fn builtin() -> Vec<Command> {
                 Ok(TitleBlockInfo::from(tb))
             },
         )
-        .off_tile(),
+        .off_tile()
+        .recorded(),
         command::<BeginMirrorParams, BeginMirrorInfo>(
             "ui.begin_mirror",
             "Open, update, commit, or cancel the interactive Mirror task card",

@@ -14,4 +14,5 @@ cmake -S scripts/step-transfer -B "$build" "${args[@]}"
 cmake --build "$build"
 export CADIO_STEP_READER="$build/check-step-transfer"
 cargo test --locked -p cadio-app --test modeling step_transfer::single_part_export -- --exact --nocapture
+cargo test --locked -p cadio-exchange --test step_revolved_solids -- --nocapture
 cargo test --locked -p cadio-exchange --test step_ap242 three_level_nested_assembly_round_trips_with_composed_world_transforms -- --exact --nocapture

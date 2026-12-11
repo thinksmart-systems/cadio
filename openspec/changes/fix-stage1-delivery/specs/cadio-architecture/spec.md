@@ -21,6 +21,11 @@ A successful single-part STEP export SHALL associate the product definition with
 - **THEN** their exported product definitions have distinct stable identifiers and read back with the same display name
 - **AND** repeated placements of one part share its definition identifier
 
+#### Scenario: An independent reader transfers multi-taper revolved parts
+
+- **WHEN** STEP exports a double taper or a grooved pulley formed by revolving a closed profile that includes widening and narrowing sections
+- **THEN** an independent STEP reader transfers one root containing one valid solid with the expected face count and analytical volume
+
 ### Requirement: Quantity and rigid placement across linked assemblies
 
 An occurrence in a linked assembly SHALL contribute its quantity once per level to the bill of materials. The reported placement SHALL transform local coordinates through each enclosing placement in order. Reopening or reloading a link SHALL preserve this relationship.

@@ -4031,7 +4031,6 @@ impl Session {
             replayed.document.active_configuration = doc.active_configuration;
             replayed.document.evaluated_parameters = eval_params.clone();
             replayed.document.evaluated_bindings = eval_bindings.clone();
-            replayed.document.title_block = self.document.title_block.clone();
             self.apply_document_state(replayed.document, doc.program, replayed.brep_scope);
         } else {
             self.checkpoint();

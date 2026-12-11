@@ -41,6 +41,7 @@
 //! derived from the extent only when a file states none.
 
 mod assembly_reader;
+mod parameters;
 mod product;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1442,90 +1443,6 @@ fn curve_reference(
     };
     Ok(reference)
 }
-/// The numbers a STEP pcurve states for a point of a surface's parameter plane.
-///
-/// A plane's parameters and a swept surface's `v` carry length, so the file's unit applies; an angle
-/// does not; and a generator's own parameter is remapped through the generator's domain, which the
-/// reader and the writer compute the same way from the curve they both hold. Doing it through one
-/// pair of functions is what keeps an angle from being divided by a length scale.
-fn parameters_to_file(
-    surface: &SurfaceDef,
-    point: Point2,
-    scale: f64,
-) -> Result<Point2, StepError> {
-    Ok(match surface {
-        SurfaceDef::Plane { .. } => Point2::new(point.x * scale, point.y * scale),
-        SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. } => {
-            Point2::new(point.x, point.y * scale)
-        }
-        SurfaceDef::Sphere { .. } | SurfaceDef::Torus { .. } | SurfaceDef::Nurbs(_) => point,
-        SurfaceDef::Extrusion { generator, .. } => {
-            let [low, high] = generator_domain(generator, scale)?;
-            Point2::new(low + point.x * (high - low), point.y * scale)
-        }
-        SurfaceDef::Revolution { generator, .. } => {
-            let [low, high] = generator_domain(generator, scale)?;
-            Point2::new(point.x, low + point.y * (high - low))
-        }
-        SurfaceDef::Offset { base, .. } => return parameters_to_file(base, point, scale),
-    })
-}
-
-/// The model's point for a pair a pcurve states, the inverse of [`parameters_to_file`].
-fn parameters_from_file(
-    surface: &SurfaceDef,
-    point: Point2,
-    scale: f64,
-) -> Result<Point2, StepError> {
-    Ok(match surface {
-        SurfaceDef::Plane { .. } => Point2::new(point.x / scale, point.y / scale),
-        SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. } => {
-            Point2::new(point.x, point.y / scale)
-        }
-        SurfaceDef::Sphere { .. } | SurfaceDef::Torus { .. } | SurfaceDef::Nurbs(_) => point,
-        SurfaceDef::Extrusion { generator, .. } => {
-            let [low, high] = generator_domain(generator, scale)?;
-            Point2::new((point.x - low) / (high - low), point.y / scale)
-        }
-        SurfaceDef::Revolution { generator, .. } => {
-            let [low, high] = generator_domain(generator, scale)?;
-            Point2::new(point.x, (point.y - low) / (high - low))
-        }
-        SurfaceDef::Offset { base, .. } => return parameters_from_file(base, point, scale),
-    })
-}
-
-/// The domain a generator's own parameter runs over, in the numbers the file states.
-fn generator_domain(generator: &CurveDef, scale: f64) -> Result<[f64; 2], StepError> {
-    match generator {
-        CurveDef::Line { length, .. } => Ok([0.0, length * scale]),
-        // A written circle and ellipse are whole curves, whose parameter is one turn of arc.
-        CurveDef::Circle { .. } | CurveDef::Ellipse { .. } => Ok([0.0, std::f64::consts::TAU]),
-        CurveDef::Nurbs(spline) => Ok(spline.domain()),
-        CurveDef::CylinderSeam { .. } => Err(StepError::Unsupported(
-            "a pcurve on a surface swept along a quartic seam is not written: the file states the \
-             seam as a fitted spline, whose parameter is not the seam's"
-                .to_owned(),
-        )),
-    }
-}
-
-/// The one factor that turns a surface's parameter plane into a plane of equal units, which a
-/// circle or an ellipse needs: a plane's two axes are both length, a sphere's and a torus's both
-/// angle, and a cylinder's are one of each.
-fn isotropic_factor(surface: &SurfaceDef, scale: f64) -> Result<f64, StepError> {
-    match surface {
-        SurfaceDef::Plane { .. } => Ok(scale),
-        SurfaceDef::Sphere { .. } | SurfaceDef::Torus { .. } => Ok(1.0),
-        _ => Err(StepError::Unsupported(
-            "a circular pcurve on a surface whose two parameters are an angle and a length is not \
-             written: STEP's parameter plane is not a plane of equal units there, so a circle in it \
-             states no shape this model names"
-                .to_owned(),
-        )),
-    }
-}
-
 /// One pcurve's 2D curve, written as the entity the reader resolves.
 fn pcurve_reference(
     entities: &mut Entities,
@@ -1535,8 +1452,8 @@ fn pcurve_reference(
 ) -> Result<u64, StepError> {
     match pcurve {
         PCurve::Line2 { from, to } => {
-            let from = parameters_to_file(surface, *from, scale)?;
-            let to = parameters_to_file(surface, *to, scale)?;
+            let from = parameters::to_file(surface, *from, scale)?;
+            let to = parameters::to_file(surface, *to, scale)?;
             let point = entities.point2(from);
             let delta = Vector2::new(to.x - from.x, to.y - from.y);
             let direction = entities.direction2(delta, "LINE")?;
@@ -1550,7 +1467,7 @@ fn pcurve_reference(
             start,
             span,
         } => {
-            let factor = isotropic_factor(surface, scale)?;
+            let factor = parameters::isotropic_factor(surface, scale)?;
             let centre = Point2::new(centre.x * factor, centre.y * factor);
             let placement = entities.placement2(centre, Vector2::new(1.0, 0.0), "CIRCLE")?;
             let circle = entities.add(
@@ -1567,7 +1484,7 @@ fn pcurve_reference(
             start,
             span,
         } => {
-            let factor = isotropic_factor(surface, scale)?;
+            let factor = parameters::isotropic_factor(surface, scale)?;
             let centre = Point2::new(centre.x * factor, centre.y * factor);
             let placement = entities.placement2(centre, *x_axis, "ELLIPSE")?;
             let ellipse = entities.add(
@@ -1583,7 +1500,7 @@ fn pcurve_reference(
         PCurve::Nurbs2(spline) => {
             let mut controls = Vec::with_capacity(spline.control.len());
             for point in &spline.control {
-                let point = parameters_to_file(surface, *point, scale)?;
+                let point = parameters::to_file(surface, *point, scale)?;
                 controls.push(format!("#{}", entities.point2(point)));
             }
             let (knots, multiplicities) = compress(&spline.knots);
@@ -2171,12 +2088,13 @@ fn surface_reference(
             )
         }
         SurfaceDef::Cone { apex, axis, slope } => {
-            // The apex is where the radius is zero, so it is the placement point and the
-            // placement radius is zero; the slope is the semi-angle.
+            // Keep the apex as the zero-radius placement, with the axis pointing
+            // toward increasing radius. The pcurves use the same frame.
+            let axis = if slope < 0.0 { axis * -1.0 } else { axis };
             let placement = entities.placement(apex, axis, "CONICAL_SURFACE", scale)?;
             entities.add(
                 "CONICAL_SURFACE",
-                format!("'',#{placement},{},{}", real(0.0), real(slope.atan())),
+                format!("'',#{placement},{},{}", real(0.0), real(slope.abs().atan())),
             )
         }
         SurfaceDef::Offset { base, distance } => {
@@ -4440,8 +4358,8 @@ impl Part21 {
                     )
                 };
                 PCurve::Line2 {
-                    from: parameters_from_file(surface, at(from_parameter), scale)?,
-                    to: parameters_from_file(surface, at(to_parameter), scale)?,
+                    from: parameters::from_file(surface, at(from_parameter), scale)?,
+                    to: parameters::from_file(surface, at(to_parameter), scale)?,
                 }
             }
             Some(CurveEntity::Circle { placement, radius }) => {
@@ -4449,7 +4367,7 @@ impl Part21 {
                     Ok(frame) => frame,
                     Err(_) => return Ok(None),
                 };
-                let factor = match isotropic_factor(surface, scale) {
+                let factor = match parameters::isotropic_factor(surface, scale) {
                     Ok(factor) => factor,
                     Err(_) => return Ok(None),
                 };
@@ -4471,7 +4389,7 @@ impl Part21 {
                     Ok(frame) => frame,
                     Err(_) => return Ok(None),
                 };
-                let factor = match isotropic_factor(surface, scale) {
+                let factor = match parameters::isotropic_factor(surface, scale) {
                     Ok(factor) => factor,
                     Err(_) => return Ok(None),
                 };
@@ -4502,7 +4420,7 @@ impl Part21 {
                     let Some(point) = self.points.get(number) else {
                         return Ok(None);
                     };
-                    points.push(parameters_from_file(
+                    points.push(parameters::from_file(
                         surface,
                         Point2::new(point.x, point.y),
                         scale,
