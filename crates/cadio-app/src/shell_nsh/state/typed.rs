@@ -162,4 +162,50 @@ impl Workbench {
         self.typed_command("ui.mate_wizard", params, policy)?;
         Ok(())
     }
+
+    pub(super) fn sync_typed_selection(
+        &mut self,
+        policy: Option<&Policy>,
+    ) -> Result<(), CommandError> {
+        let (command, current_id, field) = if let Some(task) = &self.typed.chamfer_task {
+            ("ui.begin_chamfer", task.id.as_deref(), "edges")
+        } else if let Some(task) = &self.typed.draft_task {
+            ("ui.begin_draft", task.id.as_deref(), "faces")
+        } else if let Some(task) = &self.typed.push_pull_task {
+            ("ui.begin_push_pull", task.id.as_deref(), "faces")
+        } else {
+            return Ok(());
+        };
+        let session = self.session();
+        let Some(id) = session.selected_feature_id() else {
+            return Ok(());
+        };
+        if !session
+            .computed_features()
+            .iter()
+            .any(|f| f.id == id && f.body.is_some() && !f.suppressed)
+        {
+            return Ok(());
+        }
+        let indices = if field == "edges" {
+            session.selected_body_edges(id)
+        } else {
+            session.selected_body_faces(id)
+        };
+        // A body-only selection can retarget the card. On the same body it leaves
+        // explicit subentity options intact until a new compatible pick replaces them.
+        if indices.is_empty() && current_id == Some(id) {
+            return Ok(());
+        }
+
+        let mut params = json!({"id": id});
+        if field == "edges"
+            && let Some(seed) = indices.first()
+        {
+            params["seed_edge"] = json!(seed);
+        }
+        params[field] = json!(indices);
+        self.typed_command(command, params, policy)?;
+        Ok(())
+    }
 }

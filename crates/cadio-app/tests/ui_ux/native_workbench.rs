@@ -774,6 +774,108 @@ fn specialized_cards_merge_options_stay_open_after_refusal_and_cancel_without_mo
 }
 
 #[test]
+fn picking_faces_after_opening_push_pull_or_draft_retargets_the_preview_and_apply() {
+    for command in ["ui.begin_push_pull", "ui.begin_draft"] {
+        let mut bench = Workbench::new();
+        for width in [20., 30.] {
+            bench
+                .call(
+                    "doc.create_body",
+                    json!({"width":width,"height":14.,"below":6.,"above":6.}),
+                )
+                .unwrap();
+        }
+        bench.call("select.clear", json!({})).unwrap();
+        let before = bench.session().undo_depth();
+        bench.call(command, json!({})).unwrap();
+        assert!(bench.task_preview_scene().is_none());
+
+        bench
+            .call("select.face", json!({"entity":"f1","index":2}))
+            .unwrap();
+        assert!(bench.task_preview_scene().is_some(), "{command}");
+        bench
+            .call("select.face", json!({"entity":"f2","index":3}))
+            .unwrap();
+        let preview = bench.task_preview_scene().expect(command).to_vec();
+        assert_eq!(bench.session().undo_depth(), before);
+
+        let result = bench.call(command, json!({"commit":true})).unwrap().result;
+        assert_eq!(result["id"], "f2");
+        assert_eq!(result["faces"], json!([3]));
+        assert_eq!(bench.session().undo_depth(), before + 1);
+        let scene = bench.session().scene();
+        assert_eq!(preview.len(), scene.len());
+        for (preview, committed) in preview.iter().zip(scene) {
+            assert_eq!(preview.id, committed.id);
+            assert_eq!(preview.faces, committed.faces);
+        }
+    }
+}
+
+#[test]
+fn picking_an_edge_on_a_second_body_retargets_chamfer_and_replaces_its_seed() {
+    use cadio_viewer::SceneCurve;
+
+    let mut bench = Workbench::new();
+    for width in [20., 30.] {
+        bench
+            .call(
+                "doc.create_body",
+                json!({"width":width,"height":14.,"below":6.,"above":6.}),
+            )
+            .unwrap();
+    }
+    bench.session_mut().view_mut().set_viewport(800., 600.);
+    bench.call("view.fit", json!({})).unwrap();
+    bench
+        .call(
+            "ui.begin_chamfer",
+            json!({"id":"f1","edges":[0],"seed_edge":0,"face_a":0,"distance":1.}),
+        )
+        .unwrap();
+    bench
+        .call("select.filter", json!({"filter":"edges"}))
+        .unwrap();
+    let session = bench.session();
+    let view = session.view();
+    let (point, index) = session.scene()[1]
+        .edges
+        .iter()
+        .find_map(|edge| {
+            let SceneCurve::Line { from, to } = *edge else {
+                return None;
+            };
+            let point = view
+                .camera()
+                .project((from + to) * 0.5, view.viewport())?
+                .screen;
+            let picked = session.pick_at(point.x, point.y)?;
+            (picked.entity.to_string() == "f2").then_some((point, picked.index))
+        })
+        .expect("visible edge belonging to the second body");
+    let before = bench.session().undo_depth();
+
+    bench
+        .call(
+            "select.at",
+            json!({"x":point.x,"y":point.y,"additive":false}),
+        )
+        .unwrap();
+    assert!(bench.task_preview_scene().is_some());
+    assert_eq!(bench.session().undo_depth(), before);
+    let result = bench
+        .call("ui.begin_chamfer", json!({"commit":true}))
+        .unwrap()
+        .result;
+    assert_eq!(result["id"], "f2");
+    assert_eq!(result["edges"], json!([index]));
+    assert_eq!(result["seed_edge"], index);
+    assert!(result["face_a"].is_null());
+    assert_eq!(bench.session().undo_depth(), before + 1);
+}
+
+#[test]
 fn edited_profiles_keep_identity_attachment_and_asymmetric_depth_with_persistent_constraints() {
     let mut w = Workbench::new();
     w.call(

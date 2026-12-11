@@ -1255,6 +1255,7 @@ impl Workbench {
             if matches!(id, "select.face" | "select.at") {
                 self.typed_pick(policy)?;
             }
+            self.sync_typed_selection(policy)?;
             self.sync_task_slot();
         }
         result

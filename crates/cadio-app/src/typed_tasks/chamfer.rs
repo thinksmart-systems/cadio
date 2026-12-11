@@ -82,6 +82,7 @@ impl TypedTasks {
                 if state.id.as_deref() != Some(id.as_str()) {
                     state.edges = host.session().selected_body_edges(&id);
                     state.seed_edge = None;
+                    state.face_a = None;
                 }
                 state.id = Some(id);
             }
