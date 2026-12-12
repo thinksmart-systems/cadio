@@ -166,39 +166,74 @@ const HISTORY_CHIP_MAX: f32 = 148.;
 const CARD_PADDING: f32 = 6.;
 const GAP: f32 = 6.;
 
+/// Shared neutral tones reused across dark and light presentations.
+mod neutral {
+    pub const WHITE: u32 = 0xffffff;
+    pub const SLATE_950: u32 = 0x171d29;
+    pub const SLATE_900: u32 = 0x232b3a;
+    pub const SLATE_600: u32 = 0x5d6878;
+    pub const SLATE_500: u32 = 0x6d7684;
+    pub const SLATE_450: u32 = 0x7c8799;
+    pub const SLATE_400: u32 = 0x8b95a7;
+    pub const SLATE_300: u32 = 0x9aa3b0;
+    pub const COOL_200: u32 = 0xe2e7ee;
+    pub const COOL_100: u32 = 0xeff2f7;
+}
+
+/// Canonical dark-mode neutral ladder (deduplicated from 1-channel-apart grays).
+mod dark_palette {
+    pub const VIEWPORT: u32 = 0x14161a;
+    pub const RECESS: u32 = 0x1a1d22;
+    pub const SURFACE: u32 = 0x22252b;
+    pub const ELEVATED: u32 = 0x2c3038;
+    pub const BORDER: u32 = 0x343943;
+    pub const ICON_DARK: u32 = 0x363f4e;
+    pub const ICON_FILL: u32 = 0x4a5568;
+}
+
+/// Canonical light-mode neutral ladder:
+/// - Whites: `#ffffff` (card/on_accent) + `#f4f6f9` (soft chrome/headers)
+/// - Cool grays: `#eff2f7` (surface/canvas) + `#e2e7ee` (border/grid) + `#d4dce8` (major grid/fill)
+mod light_palette {
+    pub const SURFACE_SOFT: u32 = 0xf4f6f9;
+    pub const GRID_MAJOR: u32 = 0xd4dce8;
+    pub const BODY_FACE: u32 = 0xc3cddc;
+    pub const ICON_DARK: u32 = 0xb4c0d2;
+}
+
 fn dark() -> Tokens {
     Tokens {
-        app_bar: rgb(0x171d29),
-        app_bar_alt: rgb(0x232b3a),
-        app_bar_ink: rgb(0xdde3ec),
-        app_bar_dim: rgb(0x8b95a7),
+        app_bar: rgb(neutral::SLATE_950),
+        app_bar_alt: rgb(neutral::SLATE_900),
+        app_bar_ink: rgb(neutral::COOL_200),
+        app_bar_dim: rgb(neutral::SLATE_400),
 
-        viewport: rgb(0x14161a),
-        grid_minor: rgb(0x1a1d22),
-        grid_major: rgb(0x21252b),
+        viewport: rgb(dark_palette::VIEWPORT),
+        grid_minor: rgb(dark_palette::RECESS),
+        grid_major: rgb(dark_palette::SURFACE),
 
-        card: rgb(0x22252b),
-        status: rgb(0x1e2126),
-        card_header: rgb(0x262a31),
-        card_border: rgb(0x30343b),
+        card: rgb(dark_palette::SURFACE),
+        status: rgb(dark_palette::RECESS),
+        card_header: rgb(dark_palette::RECESS),
+        card_border: rgb(dark_palette::BORDER),
 
-        ink: rgb(0xe7eaef),
-        dim: rgb(0x9aa3b0),
-        muted: rgb(0x6d7684),
+        ink: rgb(neutral::COOL_100),
+        dim: rgb(neutral::SLATE_300),
+        muted: rgb(neutral::SLATE_500),
 
-        hover: rgb(0x2c3038),
-        pressed: rgb(0x343943),
-        chip: rgb(0x2a2e36),
-        chip_ink: rgb(0x9aa3b0),
+        hover: rgb(dark_palette::ELEVATED),
+        pressed: rgb(dark_palette::BORDER),
+        chip: rgb(dark_palette::ELEVATED),
+        chip_ink: rgb(neutral::SLATE_300),
 
         accent: rgb(0x3b7bfa),
-        on_accent: rgb(0xffffff),
+        on_accent: rgb(neutral::WHITE),
         accent_soft: rgb(0x1e3160),
         accent_ink: rgb(0xbcd3ff),
-        rule: rgb(0x2c3037),
+        rule: rgb(dark_palette::ELEVATED),
 
-        body_face: rgb(0x9aa3b2),
-        body_edge: rgb(0x191d24),
+        body_face: rgb(neutral::SLATE_300),
+        body_edge: rgb(dark_palette::RECESS),
         preview_face: Rgba {
             a: 0.35,
             ..rgb(0x1e3160)
@@ -210,17 +245,17 @@ fn dark() -> Tokens {
         axis_y: rgb(0x3aa757),
         axis_z: rgb(0x3b7bfa),
         icons: IconPalette {
-            base_fill: rgb(0x4a5568),
-            base_light: rgb(0x6e7b8f),
-            base_dark: rgb(0x363f4e),
-            base_stroke: rgb(0xdbe3ef),
+            base_fill: rgb(dark_palette::ICON_FILL),
+            base_light: rgb(neutral::SLATE_500),
+            base_dark: rgb(dark_palette::ICON_DARK),
+            base_stroke: rgb(neutral::COOL_200),
             accent_fill: rgb(0x4b8bff),
             accent_soft: rgb(0x284785),
             accent_stroke: rgb(0x8cb8ff),
             sketch_stroke: rgb(0x46c17c),
             sketch_fill: rgb(0x1f4936),
             constraint_stroke: rgb(0xf07167),
-            guide_stroke: rgb(0x7c8799),
+            guide_stroke: rgb(neutral::SLATE_450),
             danger_stroke: rgb(0xd9534f),
         },
 
@@ -255,37 +290,37 @@ fn dark() -> Tokens {
 
 fn light() -> Tokens {
     Tokens {
-        app_bar: rgb(0xf4f6f9),
-        app_bar_alt: rgb(0xe6eaf1),
-        app_bar_ink: rgb(0x1b2230),
-        app_bar_dim: rgb(0x5d6878),
+        app_bar: rgb(light_palette::SURFACE_SOFT),
+        app_bar_alt: rgb(neutral::COOL_200),
+        app_bar_ink: rgb(neutral::SLATE_950),
+        app_bar_dim: rgb(neutral::SLATE_600),
 
-        viewport: rgb(0xeef1f5),
-        grid_minor: rgb(0xe2e7ee),
-        grid_major: rgb(0xdce2ea),
+        viewport: rgb(neutral::COOL_100),
+        grid_minor: rgb(neutral::COOL_200),
+        grid_major: rgb(light_palette::GRID_MAJOR),
 
-        card: rgb(0xffffff),
-        status: rgb(0xf7f8fa),
-        card_header: rgb(0xf2f4f8),
-        card_border: rgb(0xdee3ea),
+        card: rgb(neutral::WHITE),
+        status: rgb(light_palette::SURFACE_SOFT),
+        card_header: rgb(light_palette::SURFACE_SOFT),
+        card_border: rgb(neutral::COOL_200),
 
-        ink: rgb(0x1b2230),
-        dim: rgb(0x5d6878),
-        muted: rgb(0x8b96a6),
+        ink: rgb(neutral::SLATE_950),
+        dim: rgb(neutral::SLATE_600),
+        muted: rgb(neutral::SLATE_400),
 
-        hover: rgb(0xf0f3f8),
-        pressed: rgb(0xe6ebf3),
-        chip: rgb(0xeff2f7),
-        chip_ink: rgb(0x68737f),
+        hover: rgb(neutral::COOL_100),
+        pressed: rgb(neutral::COOL_200),
+        chip: rgb(neutral::COOL_100),
+        chip_ink: rgb(neutral::SLATE_500),
 
         accent: rgb(0x2f6feb),
-        on_accent: rgb(0xffffff),
+        on_accent: rgb(neutral::WHITE),
         accent_soft: rgb(0xc9dcfc),
         accent_ink: rgb(0x1a4fb8),
-        rule: rgb(0xe7ebf1),
+        rule: rgb(neutral::COOL_200),
 
-        body_face: rgb(0xc3cddc),
-        body_edge: rgb(0x6a7484),
+        body_face: rgb(light_palette::BODY_FACE),
+        body_edge: rgb(neutral::SLATE_500),
         preview_face: rgb(0xc4d9fb),
 
         warning: rgb(0xb5762a),
@@ -294,17 +329,17 @@ fn light() -> Tokens {
         axis_y: rgb(0x3aa757),
         axis_z: rgb(0x2f6feb),
         icons: IconPalette {
-            base_fill: rgb(0xd4dce8),
-            base_light: rgb(0xedf1f7),
-            base_dark: rgb(0xb4c0d2),
-            base_stroke: rgb(0x2b3445),
+            base_fill: rgb(light_palette::GRID_MAJOR),
+            base_light: rgb(neutral::COOL_100),
+            base_dark: rgb(light_palette::ICON_DARK),
+            base_stroke: rgb(neutral::SLATE_900),
             accent_fill: rgb(0x2f6feb),
             accent_soft: rgb(0xbcd4fb),
             accent_stroke: rgb(0x1a4fb8),
             sketch_stroke: rgb(0x1f8e54),
             sketch_fill: rgb(0xd2f1e0),
             constraint_stroke: rgb(0xd64541),
-            guide_stroke: rgb(0x7c8799),
+            guide_stroke: rgb(neutral::SLATE_450),
             danger_stroke: rgb(0xc93b37),
         },
 
