@@ -54,20 +54,20 @@ fn a_curved_tool_removes_from_a_plate_through_the_window() {
         .expect("the tile runs with two bodies selected");
     assert_eq!(made["faces"], json!(7), "six walls and one bore: {made}");
 
-    // The result's own mass, not the document total: the two sources are suppressed, not deleted, and
-    // `observe.report` sums everything the document holds.
     let volume = made["volume"].as_f64().expect("a volume");
     assert!(
         (volume - 1717.2567).abs() < 1e-3,
         "the closed form is 2000 - 90 pi = 1717.2567, and the window answered {volume}"
     );
     let report = cx.call("observe.report", json!({})).expect("a report");
-    assert_eq!(
-        report["bodies"],
-        json!(3),
-        "the plate, the tool and the result: {report}"
+    assert_eq!(report["bodies"], 1, "the stock and cutter are suppressed");
+    assert_eq!(report["faces"], made["faces"]);
+    assert_eq!(report["volume"], made["volume"]);
+    cx.frame();
+    assert!(
+        cx.text_count("1717.257") >= 2,
+        "the inspector and result agree"
     );
-
     let _ = std::fs::remove_dir_all(&dir);
 }
 

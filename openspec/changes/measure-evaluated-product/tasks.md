@@ -1,0 +1,2 @@
+- [x] Measure the current product with the export traversal.
+- [x] Verify the mounted Boolean tool, nested quantities, visibility and suppression against an independent STEP read.

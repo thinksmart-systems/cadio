@@ -72,3 +72,60 @@ impl VolumeTotal {
         self.unavailable.is_empty().then_some(self.sum)
     }
 }
+
+/// Sum finished parts with the same placement multiplicities used by STEP.
+/// Visibility is a view setting. Suppression and rollback change the product.
+pub(super) struct ProductMetrics {
+    pub bodies: usize,
+    pub faces: usize,
+    pub edges: usize,
+    pub vertices: usize,
+    pub volume: VolumeTotal,
+    pub area: Option<f64>,
+}
+
+impl ProductMetrics {
+    pub fn measure(session: &super::Session) -> Result<Self, String> {
+        let mut quantities = BTreeMap::<String, i64>::new();
+        for part in super::links::document_parts(session, "")?.parts {
+            let count = quantities.entry(part.definition).or_default();
+            *count = count
+                .checked_add(part.quantity)
+                .ok_or("too many instances to measure")?;
+        }
+        let mut totals = Self {
+            bodies: 0,
+            faces: 0,
+            edges: 0,
+            vertices: 0,
+            volume: VolumeTotal::default(),
+            area: Some(0.),
+        };
+        for f in session.computed_features() {
+            let Some(q) = quantities.remove(&f.id) else {
+                continue;
+            };
+            totals.volume.add(f, q);
+            totals.area = totals
+                .area
+                .zip(f.area())
+                .map(|(sum, area)| sum + area * q as f64);
+            for (total, n) in [
+                (&mut totals.bodies, 1),
+                (&mut totals.faces, f.face_count().unwrap_or_default()),
+                (&mut totals.edges, f.edge_count().unwrap_or_default()),
+                (&mut totals.vertices, f.vertex_count().unwrap_or_default()),
+            ] {
+                *total = usize::try_from(q)
+                    .ok()
+                    .and_then(|count| count.checked_mul(n))
+                    .and_then(|amount| total.checked_add(amount))
+                    .ok_or("product count overflow")?;
+            }
+        }
+        if let Some(id) = quantities.keys().next() {
+            return Err(format!("missing product definition `{id}`"));
+        }
+        Ok(totals)
+    }
+}

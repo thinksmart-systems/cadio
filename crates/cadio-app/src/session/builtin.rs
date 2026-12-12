@@ -5819,7 +5819,7 @@ pub fn builtin() -> Vec<Command> {
             "Report",
             Group::Observe,
             None,
-            |ctx, _| Ok(report_info(ctx.session)),
+            |ctx, _| report_info(ctx.session).map_err(CommandError::Refused),
         )
         .off_tile(),
         command::<SketchReportParams, SketchReportResult>(
@@ -11562,13 +11562,8 @@ fn apply_rust_dsl_source(
 mod capabilities;
 pub(crate) use capabilities::report_capabilities;
 
-pub(crate) fn report_info(session: &Session) -> ReportInfo {
-    let features = session.features();
-    let bodies = features.iter().filter(|f| f.body.is_some());
-    let mut total = VolumeTotal::default();
-    for body in bodies.clone() {
-        total.add(body, 1);
-    }
+pub(crate) fn report_info(session: &Session) -> Result<ReportInfo, String> {
+    let product = super::mass::ProductMetrics::measure(session)?;
     let matrix = cadio_kernel::matrix();
     let (claims, refusals) = report_capabilities(&matrix);
     let matches_reference = matrix.iter().any(|(_, support)| {
@@ -11600,27 +11595,24 @@ pub(crate) fn report_info(session: &Session) -> ReportInfo {
         }
         (false, false) => "invariant-only: no recorded analytic observations yet".to_owned(),
     };
-    ReportInfo {
+    Ok(ReportInfo {
         source: match session.source() {
             Source::Empty => "empty".to_owned(),
             Source::Kernel => "kernel".to_owned(),
             Source::Fixture => "fixture".to_owned(),
             Source::Mixed => "kernel + fixture".to_owned(),
         },
-        bodies: bodies.clone().count(),
-        faces: features.iter().filter_map(super::Feature::face_count).sum(),
-        edges: features.iter().filter_map(super::Feature::edge_count).sum(),
-        vertices: features
-            .iter()
-            .filter_map(super::Feature::vertex_count)
-            .sum(),
-        volume: total.value(),
-        mass_unavailable: total.unavailable,
-        area: bodies.map(super::Feature::area).sum(),
+        bodies: product.bodies,
+        faces: product.faces,
+        edges: product.edges,
+        vertices: product.vertices,
+        volume: product.volume.value(),
+        mass_unavailable: product.volume.unavailable,
+        area: product.area,
         evidence,
         claims,
         refusals,
-    }
+    })
 }
 
 fn pending_info(session: &Session) -> Option<PendingInfo> {

@@ -183,7 +183,7 @@ fn assembly_import_and_export_transfer_the_same_world_instances() {
 fn assembly_export_multiplies_nested_quantities_and_keeps_same_named_parts_distinct() {
     let tmp = super::support::TempDirGuard::new("step-quantity");
     let output = tmp.path("assembly.step");
-    run_plan(
+    let plan = run_plan(
         &tmp.path(""),
         json!([
             {"id":"doc.create_body","params":{"name":"plate","width":10,"height":10,"below":1,"above":1}},
@@ -191,9 +191,28 @@ fn assembly_export_multiplies_nested_quantities_and_keeps_same_named_parts_disti
             {"id":"doc.occurrence","params":{"definition":"f2","y":20,"spin":90,"quantity":2}},
             {"id":"doc.create_body","params":{"name":"plate","width":4,"height":4,"below":1,"above":1}},
             {"id":"doc.occurrence","params":{"definition":"f4","x":8}},
-            {"id":"doc.export_step","params":{"path":output}}
+            {"id":"observe.report","params":{}},
+            {"id":"doc.export_step","params":{"path":output}},
+            {"id":"doc.set_hidden","params":{"id":"f3","hidden":true}},
+            {"id":"observe.report","params":{}},
+            {"id":"doc.set_suppressed","params":{"id":"f3","suppressed":true}},
+            {"id":"observe.report","params":{}}
         ]),
     );
+    let report = &plan["steps"][5]["result"];
+    assert_eq!(report["bodies"], 5);
+    assert_eq!(report["faces"], 30);
+    assert_eq!(report["edges"], 60);
+    assert_eq!(report["vertices"], 40);
+    assert!((report["volume"].as_f64().unwrap() - 832.).abs() < 1e-8);
+    assert!((report["area"].as_f64().unwrap() - 1184.).abs() < 1e-8);
+    assert_eq!(
+        plan["steps"][8]["result"], *report,
+        "hiding only affects display"
+    );
+    let remaining = &plan["steps"][10]["result"];
+    assert_eq!(remaining["bodies"], 1);
+    assert!((remaining["volume"].as_f64().unwrap() - 32.).abs() < 1e-8);
     let assembly = cadio_exchange::read_assembly(&output).unwrap();
     let mut counts = BTreeMap::new();
     for instance in assembly.instances {
