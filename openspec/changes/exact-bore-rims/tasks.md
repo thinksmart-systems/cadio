@@ -1,0 +1,2 @@
+- [x] Reuse the analytic level circle on both faces of a full perpendicular intersection.
+- [x] Verify the cut and raised cap with the public commands, round trip and independent OCCT reader.
