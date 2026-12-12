@@ -22,7 +22,7 @@ crates/cadio-exchange/src/dxf.rs 2472
 crates/cadio-exchange/src/pdf.rs 2017
 crates/cadio-exchange/src/svg.rs 2737
 crates/cadio-exchange/tests/step_interop_corpus.rs 2593
-crates/cadio-kernel/src/blend.rs 18553
+crates/cadio-kernel/src/blend.rs 18270
 crates/cadio-kernel/src/boolean.rs 2532
 crates/cadio-kernel/src/cellular_partition.rs 1562
 crates/cadio-kernel/src/constraint.rs 5220
