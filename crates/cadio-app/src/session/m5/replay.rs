@@ -1,12 +1,13 @@
 //! A Boolean may replace every face ID. Keep the supporting face of the
-//! stock and resolve its surviving trim before each direct operation.
+//! stock or the cutter and resolve its surviving trim before each operation.
+use super::super::{Recipe, boolean_params};
 use super::{Body, EntityId, Feature, MOVE_FACES, OFFSET_FACES, Sense, Session, Vector3};
-use cadio_model::{Plane, Record, SurfaceDef};
+use cadio_model::{Plane, Point3, Record, SurfaceDef, commands::BooleanParams};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(in crate::session) enum DirectEdit {
-    Planar {
+    Faces {
         targets: Vec<Support>,
         change: Change,
     },
@@ -20,9 +21,82 @@ pub(in crate::session) enum Change {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub(in crate::session) struct Support {
-    id: EntityId,
-    normal: Vector3,
+pub(in crate::session) enum Support {
+    Stock { id: EntityId, normal: Vector3 },
+    Bore { id: EntityId },
+}
+
+pub(in crate::session) struct Cut<'a> {
+    stock: &'a Feature,
+    tool: Option<&'a Feature>,
+}
+
+impl<'a> Cut<'a> {
+    pub(in crate::session) fn new(session: &'a Session, params: &BooleanParams) -> Option<Self> {
+        let stock = session.document_feature(&params.a)?;
+        let tool = if params.tools.is_empty() {
+            session.document_feature(&params.b)
+        } else {
+            None
+        };
+        Some(Self { stock, tool })
+    }
+
+    fn candidates(&self) -> impl Iterator<Item = Support> + '_ {
+        let planes = self
+            .stock
+            .body
+            .as_deref()
+            .into_iter()
+            .flat_map(planes)
+            .map(|(id, plane)| Support::Stock {
+                id,
+                normal: plane.normal,
+            });
+        planes.chain(self.cutter().map(|(id, _)| Support::Bore { id }))
+    }
+
+    // The cutter's exterior cylinder becomes an inward-facing wall.
+    // Its axial origin may slide to a cap when the intersection is trimmed.
+    fn cutter(&self) -> Option<(EntityId, Cylinder)> {
+        let tool = self.tool?;
+        let (id, mut wall) = unique(cylinders(tool.body.as_deref()?, Sense::Forward))?;
+        let point = tool.placement.apply(wall.origin);
+        wall.axis = tool.placement.apply(wall.origin + wall.axis) - point;
+        wall.origin = point;
+        Some((id, wall))
+    }
+}
+
+struct Cylinder {
+    origin: Point3,
+    axis: Vector3,
+    radius: f64,
+}
+
+fn cylinders(body: &Body, sense: Sense) -> impl Iterator<Item = (EntityId, Cylinder)> + '_ {
+    body.shells
+        .iter()
+        .flat_map(|s| &s.faces)
+        .filter(move |f| f.sense == sense)
+        .filter_map(|f| {
+            let SurfaceDef::Cylinder {
+                origin,
+                axis,
+                radius,
+            } = *body.surface(f.surface)?
+            else {
+                return None;
+            };
+            Some((
+                f.id,
+                Cylinder {
+                    origin,
+                    axis,
+                    radius,
+                },
+            ))
+        })
 }
 
 fn planes(body: &Body) -> impl Iterator<Item = (EntityId, Plane)> + '_ {
@@ -53,72 +127,104 @@ fn surviving_face(body: &Body, support: Plane) -> Option<EntityId> {
 }
 
 impl Support {
-    fn plane(self, stock: &Feature, previous: &[DirectEdit]) -> Option<Plane> {
-        let body = stock.body.as_deref()?;
-        let (id, local) =
-            unique(planes(body).filter(|(_, plane)| {
-                (plane.normal - self.normal).length() <= body.tolerance.angular
-            }))?;
-        if id != self.id {
-            return None;
-        }
-        let mut plane = stock.placement.apply_plane(local);
+    fn surviving(self, cut: &Cut<'_>, body: &Body, previous: &[DirectEdit]) -> Option<EntityId> {
+        let mut changes = Vec::new();
         for edit in previous {
-            let DirectEdit::Planar { targets, change } = edit else {
+            let DirectEdit::Faces { targets, change } = edit else {
                 return None;
             };
             if targets.contains(&self) {
-                plane.origin = plane.origin
-                    + match change {
-                        Change::Offset(distance) => plane.normal * *distance,
-                        Change::Move(delta) => *delta,
-                    };
+                changes.push(*change);
             }
         }
-        Some(plane)
+        match self {
+            Self::Stock { id, normal } => {
+                let stock = cut.stock;
+                let source = stock.body.as_deref()?;
+                let (found, local) = unique(planes(source).filter(|(_, plane)| {
+                    (plane.normal - normal).length() <= source.tolerance.angular
+                }))?;
+                if id != found {
+                    return None;
+                }
+                let mut plane = stock.placement.apply_plane(local);
+                for change in changes {
+                    plane.origin = plane.origin
+                        + match change {
+                            Change::Offset(distance) => plane.normal * distance,
+                            Change::Move(delta) => delta,
+                        };
+                }
+                surviving_face(body, plane)
+            }
+            Self::Bore { id } => {
+                let (found, mut wall) = cut.cutter()?;
+                if id != found {
+                    return None;
+                }
+                for change in changes {
+                    match change {
+                        Change::Offset(distance) => wall.radius -= distance,
+                        Change::Move(delta) => wall.origin = wall.origin + delta,
+                    }
+                }
+                let tol = body.tolerance;
+                unique(cylinders(body, Sense::Reversed).filter_map(|(id, c)| {
+                    (wall.axis.cross(c.axis).length() <= tol.angular
+                        && (wall.origin - c.origin).cross(wall.axis).length() <= tol.linear
+                        && (wall.radius - c.radius).abs() <= tol.linear)
+                        .then_some(id)
+                }))
+            }
+        }
     }
 }
 
 impl DirectEdit {
     pub(super) fn capture(
-        stock: &Feature,
+        cut: &Cut<'_>,
         current: &Body,
         previous: &[Self],
         faces: &[EntityId],
         change: Change,
     ) -> Option<Self> {
-        let source = stock.body.as_deref()?;
         let targets = faces
             .iter()
             .map(|&face| {
-                let (_, selected) = planes(current).find(|(id, _)| *id == face)?;
-                let (id, local) = unique(planes(source).filter(|(_, plane)| {
-                    (stock.placement.apply_plane(*plane).normal - selected.normal).length()
-                        <= current.tolerance.angular
-                }))?;
-                let target = Support {
-                    id,
-                    normal: local.normal,
+                let plane = planes(current).find(|(id, _)| *id == face);
+                let support = if let Some((_, selected)) = plane {
+                    let source = cut.stock.body.as_deref()?;
+                    let (id, local) = unique(planes(source).filter(|(_, local)| {
+                        (cut.stock.placement.apply_plane(*local).normal - selected.normal).length()
+                            <= current.tolerance.angular
+                    }))?;
+                    Support::Stock {
+                        id,
+                        normal: local.normal,
+                    }
+                } else {
+                    Support::Bore {
+                        id: cut.cutter()?.0,
+                    }
                 };
-                let plane = target.plane(stock, previous)?;
-                (surviving_face(current, plane)? == face).then_some(target)
+                (support.surviving(cut, current, previous) == Some(face)).then_some(support)
             })
             .collect::<Option<_>>()?;
-        Some(Self::Planar { targets, change })
+        Some(Self::Faces { targets, change })
     }
 
     pub(in crate::session) fn replay(
         &self,
-        stock: &Feature,
+        cut: &Cut<'_>,
         body: &Body,
         previous: &[Self],
     ) -> Result<Body, String> {
-        let Self::Planar { targets, change } = self else {
+        let Self::Faces { targets, change } = self else {
             return Err("cannot rebuild without losing an unsupported direct edit".into());
         };
         let ids = targets
             .iter()
-            .map(|target| target.resolve(stock, body, previous))
+            .map(|target| target.resolve(cut, body, previous))
             .collect::<Result<Vec<_>, _>>()?;
         match change {
             Change::Offset(distance) => cadio_kernel::direct::offset_faces(body, &ids, *distance),
@@ -132,54 +238,68 @@ impl DirectEdit {
 // can already have different faces before this record is dispatched.
 // Store the original support in the record's resolved identities.
 impl Support {
-    fn key(self, stock: &str) -> String {
-        let Vector3 { x, y, z } = self.normal;
-        format!("{stock}/face/{}@{x},{y},{z}", self.id.value())
+    fn key(self, recipe: &Recipe) -> Option<String> {
+        match self {
+            Self::Stock {
+                id,
+                normal: Vector3 { x, y, z },
+            } => Some(format!(
+                "{}/face/{}@{x},{y},{z}",
+                recipe.params["a"].as_str()?,
+                id.value()
+            )),
+            Self::Bore { id } => Some(format!(
+                "{}/face/{}@bore",
+                recipe.params["b"].as_str()?,
+                id.value()
+            )),
+        }
     }
 
     fn resolve(
         self,
-        stock: &Feature,
+        cut: &Cut<'_>,
         body: &Body,
         previous: &[DirectEdit],
     ) -> Result<EntityId, String> {
-        self.plane(stock, previous)
-            .and_then(|plane| surviving_face(body, plane))
-            .ok_or_else(|| {
-                format!(
-                    "direct edit on `{}` face {} has no unique surviving face",
-                    stock.id,
-                    self.id.value()
-                )
-            })
+        self.surviving(cut, body, previous).ok_or_else(|| {
+            let (role, id) = match self {
+                Self::Stock { id, .. } => ("stock", id),
+                Self::Bore { id } => ("tool", id),
+            };
+            format!(
+                "direct edit on {role} face {} has no unique surviving face",
+                id.value()
+            )
+        })
     }
 }
 
 impl Session {
-    pub(in crate::session) fn record_stock_faces(&self, record: &mut Record) {
+    pub(in crate::session) fn record_cut_faces(&self, record: &mut Record) {
         if matches!(record.command.as_str(), OFFSET_FACES | MOVE_FACES)
             && let Some(id) = record.params["id"].as_str()
             && let Some(result) = self.document_feature(self.resolve_feature_alias(id))
             && let Some(recipe) = &result.recipe
-            && let Some(DirectEdit::Planar { targets, .. }) = recipe.direct_edits.last()
-            && let Some(stock) = recipe.params["a"].as_str()
+            && let Some(DirectEdit::Faces { targets, .. }) = recipe.direct_edits.last()
+            && let Some(keys) = targets
+                .iter()
+                .map(|s| s.key(recipe))
+                .collect::<Option<Vec<_>>>()
         {
-            record.resolved.insert(
-                "stock_faces".into(),
-                targets.iter().map(|s| s.key(stock)).collect(),
-            );
+            record.resolved.insert("cut_faces".into(), keys);
         }
     }
 
-    pub(in crate::session) fn resolve_stock_faces(
+    pub(in crate::session) fn resolve_cut_faces(
         &self,
         record: &Record,
     ) -> Result<serde_json::Value, String> {
         let mut params = record.params.clone();
-        let Some(keys) = record.resolved.get("stock_faces") else {
+        let Some(keys) = record.resolved.get("cut_faces") else {
             return Ok(params);
         };
-        let invalid = "invalid direct edit stock reference";
+        let invalid = "invalid direct edit cut reference";
         if !matches!(record.command.as_str(), OFFSET_FACES | MOVE_FACES) {
             return Err(invalid.into());
         }
@@ -192,21 +312,15 @@ impl Session {
             .as_ref()
             .filter(|r| r.is_boolean())
             .ok_or(invalid)?;
-        let stock = self
-            .document_feature(recipe.params["a"].as_str().ok_or(invalid)?)
-            .ok_or(invalid)?;
-        let source = stock.body.as_deref().ok_or(invalid)?;
+        let cut = Cut::new(self, &boolean_params(recipe)?).ok_or(invalid)?;
         let body = result.body.as_deref().ok_or(invalid)?;
         let mut ids = Vec::new();
         for key in keys {
-            let target = planes(source)
-                .map(|(id, plane)| Support {
-                    id,
-                    normal: plane.normal,
-                })
-                .find(|s| s.key(&stock.id) == *key)
-                .ok_or_else(|| format!("direct edit lost stock face `{key}`"))?;
-            ids.push(target.resolve(stock, body, &recipe.direct_edits)?.value());
+            let target = cut
+                .candidates()
+                .find(|s| s.key(recipe).as_ref() == Some(key))
+                .ok_or_else(|| format!("direct edit lost cut face `{key}`"))?;
+            ids.push(target.resolve(&cut, body, &recipe.direct_edits)?.value());
         }
         params["faces"] = serde_json::json!(ids);
         Ok(params)

@@ -20,7 +20,7 @@ use super::{Feature, Session};
 
 mod replay;
 use replay::Change;
-pub(super) use replay::DirectEdit;
+pub(super) use replay::{Cut, DirectEdit};
 
 /// Summary entry for one recognized manufacturing feature returned by `observe.recognize_features`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -304,10 +304,10 @@ impl Session {
             let tracked = if !decorated
                 && matches!(params.operation.as_str(), "difference" | "removal")
                 && let Some((faces, change)) = change
-                && let Some(stock) = self.document_feature(&params.a)
+                && let Some(cut) = Cut::new(self, &params)
                 && let Some(current) = feature.body.as_deref()
             {
-                DirectEdit::capture(stock, current, &recipe.direct_edits, faces, change)
+                DirectEdit::capture(&cut, current, &recipe.direct_edits, faces, change)
             } else {
                 None
             };
