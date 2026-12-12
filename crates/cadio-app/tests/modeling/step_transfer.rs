@@ -824,6 +824,13 @@ fn enclosed_void_survives_save_reopen_and_assembly_placement() {
     }
 }
 
+fn check_assembly_transfer(file: &Path, args: &[&str]) {
+    if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
+        let status = Command::new(reader).arg(file).args(args).status().unwrap();
+        assert!(status.success(), "failed to transfer {}", file.display());
+    }
+}
+
 #[test]
 fn shared_products_keep_their_parents_and_local_placements_after_replay() {
     use cadio_exchange::step::{
@@ -859,24 +866,17 @@ fn shared_products_keep_their_parents_and_local_placements_after_replay() {
             placements: vec![local],
         }],
     });
+    let rotated = At {
+        spin: 90.,
+        ..At::at_origin()
+    };
     let source = StepNestedAssembly {
         name: "Fixture".into(),
         unit: Unit::Millimetre,
         children: vec![
             Child {
                 node: cluster,
-                placements: vec![
-                    At {
-                        x: 10.,
-                        spin: 90.,
-                        ..Default::default()
-                    },
-                    At {
-                        x: 20.,
-                        spin: 90.,
-                        ..Default::default()
-                    },
-                ],
+                placements: vec![At { x: 10., ..rotated }, At { x: 20., ..rotated }],
             },
             Child {
                 node: pin,
@@ -924,37 +924,35 @@ fn shared_products_keep_their_parents_and_local_placements_after_replay() {
                 (branch.placement.x - x).abs() < 1e-9 && (branch.placement.y - 4.).abs() < 1e-9
             );
         }
-        if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
-            assert!(
-                Command::new(reader)
-                    .arg(output)
-                    .args(["18", "24", "0", "0", "0", "10", "4", "0", "20", "4", "0"])
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-        }
+        check_assembly_transfer(
+            &output,
+            &["18", "24", "0", "0", "0", "10", "4", "0", "20", "4", "0"],
+        );
     }
     // Two copies of the fixture must not become one fixture with twice as many pins.
     let linked = tmp.path("linked.step");
+    let edited = tmp.path("edited.step");
     run_plan(
         &tmp.path(""),
         json!([
             {"id":"doc.save","params":{"path":saved}},
-            {"id":"doc.link_component","params":{"path":"source.step","place":true,"quantity":2,"x":100}},
-            {"id":"doc.export_step","params":{"path":linked}}
+            {"id":"doc.link_component","params":{"path":"source.step","definition":"kit","place":true,"quantity":2,"x":100}},
+            {"id":"doc.export_step","params":{"path":linked}},
+            {"id":"doc.set_params","params":{"id":"kit#0","params":{"quantity":1}}},
+            {"id":"doc.export_step","params":{"path":edited}}
         ]),
     );
     let text = fs::read_to_string(&linked).unwrap();
     assert_eq!(text.matches("=NEXT_ASSEMBLY_USAGE_OCCURRENCE(").count(), 6);
-    let linked = cadio_exchange::read_assembly(&linked).unwrap();
-    assert_eq!(linked.instances.len(), 6);
-    let usages: std::collections::BTreeSet<_> = linked
-        .instances
-        .iter()
-        .map(|p| &p.parents[1].usage)
-        .collect();
-    assert_eq!(usages.len(), 2);
+    for (file, expected) in [(linked, [3, 3]), (edited, [2, 3])] {
+        let mut counts = std::collections::BTreeMap::new();
+        for part in cadio_exchange::read_assembly(&file).unwrap().instances {
+            *counts.entry(part.parents[1].usage.clone()).or_insert(0) += 1;
+        }
+        let mut actual: Vec<_> = counts.into_values().collect();
+        actual.sort();
+        assert_eq!(actual, expected);
+    }
 }
 
 #[test]
@@ -980,14 +978,8 @@ fn a_product_can_hold_geometry_alongside_child_usages() {
             .iter()
             .any(|part| part.placement == Default::default())
     );
-    if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
-        assert!(
-            Command::new(reader)
-                .arg(output)
-                .args(["18", "6000", "0", "0", "0", "30", "0", "0", "0", "40", "0"])
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
+    check_assembly_transfer(
+        &output,
+        &["18", "6000", "0", "0", "0", "30", "0", "0", "0", "40", "0"],
+    );
 }

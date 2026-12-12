@@ -51,31 +51,23 @@ pub(super) fn run(
         });
     }
 
-    let mut model = document_parts(ctx.session, "").map_err(CommandError::Refused)?;
+    let model = document_parts(ctx.session, "").map_err(CommandError::Refused)?;
     let mut products = Products::default();
-    let mut instances = 0usize;
-    for part in &mut model.parts {
+    let mut uses = Vec::new();
+    for part in &model.parts {
         // STEP requires a separate usage record and frame for each physical copy.
         // Bound the expansion before allocating for a compact document quantity.
         const MAX_INSTANCES: usize = 100_000;
         let count = usize::try_from(part.quantity)
             .map_err(|_| CommandError::Refused("invalid assembly quantity".into()))?;
-        if count > MAX_INSTANCES - instances {
+        if count > MAX_INSTANCES - uses.len() {
             return Err(CommandError::Refused(format!(
                 "STEP export supports up to {MAX_INSTANCES} placed instances"
             )));
         }
-        instances += count;
-        // Count physical leaves once, then emit the multiplicity at its owning level.
-        for frame in &part.parents {
-            if part.quantity < 1 || frame.quantity < 1 || part.quantity % frame.quantity != 0 {
-                return Err(CommandError::Refused(
-                    "invalid assembly mount quantity".into(),
-                ));
-            }
-            part.quantity /= frame.quantity;
-        }
+        uses.extend((0..part.quantity).map(|i| (part, i)));
     }
+    let instances = uses.len();
     let used: std::collections::BTreeSet<_> = model.parts.iter().map(|p| &p.definition).collect();
     for def in model.definitions {
         if used.contains(&def.id) {
@@ -94,8 +86,7 @@ pub(super) fn run(
             );
         }
     }
-    let mut children =
-        products.children(&model.parts.iter().collect::<Vec<_>>(), 0, At::at_origin())?;
+    let mut children = products.children(uses, 0, At::at_origin())?;
     let mut name = ctx.session.name().to_owned();
     // A single imported root already defines the output coordinate system.
     if let [child] = children.as_slice()
@@ -131,24 +122,33 @@ struct Products {
 impl Products {
     fn children(
         &mut self,
-        parts: &[&LinkedPart],
+        parts: Vec<(&LinkedPart, i64)>,
         depth: usize,
         parent: At,
     ) -> Result<Vec<Child>, CommandError> {
         let mut branches = BTreeMap::new();
         let mut leaves = BTreeMap::new();
-        for &part in parts {
+        for (part, copy) in parts {
             if let Some(frame) = part.parents.get(depth) {
+                // Spread each edited leaf count over its mounts in order. Only
+                // mounts with different contents need separate product definitions.
+                let n = frame.quantity;
+                if n < 1 {
+                    return Err(CommandError::Refused(
+                        "invalid assembly mount quantity".into(),
+                    ));
+                }
                 branches
-                    .entry((&frame.product, &frame.usage))
-                    .or_insert_with(Vec::new)
-                    .push(part);
+                    .entry((&frame.product, &frame.usage, copy % n))
+                    .or_insert_with(|| (frame, Vec::new()))
+                    .1
+                    .push((part, copy / n));
             } else {
                 let local = relative_to(parent, part.placement);
                 leaves
                     .entry(&part.definition)
                     .or_insert_with(Vec::new)
-                    .extend(std::iter::repeat_n(local, part.quantity as usize));
+                    .push(local);
             }
         }
         let mut children = Vec::new();
@@ -161,15 +161,14 @@ impl Products {
                 placements,
             });
         }
-        for group in branches.into_values() {
-            let frame = &group[0].parents[depth];
+        for (frame, group) in branches.into_values() {
             let world =
                 compose_occurrence_placements(parent, frame.placement).to_occurrence_placement();
-            let content = self.children(&group, depth + 1, world)?;
+            let content = self.children(group, depth + 1, world)?;
             let node = self.product(frame, content);
             children.push(Child {
                 node,
-                placements: vec![frame.placement; frame.quantity as usize],
+                placements: vec![frame.placement],
             });
         }
         Ok(children)
