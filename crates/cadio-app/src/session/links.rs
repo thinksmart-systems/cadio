@@ -135,6 +135,12 @@ impl LinkPlacement {
         let world = self.compose(local.placement, local.quantity)?;
         let mut parents = local.parents.clone();
         mount(&mut parents, self.at, "");
+        if let Some(root) = parents.first_mut() {
+            root.quantity = root
+                .quantity
+                .checked_mul(self.quantity)
+                .ok_or("invalid mount quantity")?;
+        }
         Ok(LinkedPart {
             parents,
             quantity: world.quantity,

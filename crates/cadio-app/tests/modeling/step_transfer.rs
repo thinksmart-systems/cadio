@@ -935,6 +935,26 @@ fn shared_products_keep_their_parents_and_local_placements_after_replay() {
             );
         }
     }
+    // Two copies of the fixture must not become one fixture with twice as many pins.
+    let linked = tmp.path("linked.step");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.save","params":{"path":saved}},
+            {"id":"doc.link_component","params":{"path":"source.step","place":true,"quantity":2,"x":100}},
+            {"id":"doc.export_step","params":{"path":linked}}
+        ]),
+    );
+    let text = fs::read_to_string(&linked).unwrap();
+    assert_eq!(text.matches("=NEXT_ASSEMBLY_USAGE_OCCURRENCE(").count(), 6);
+    let linked = cadio_exchange::read_assembly(&linked).unwrap();
+    assert_eq!(linked.instances.len(), 6);
+    let usages: std::collections::BTreeSet<_> = linked
+        .instances
+        .iter()
+        .map(|p| &p.parents[1].usage)
+        .collect();
+    assert_eq!(usages.len(), 2);
 }
 
 #[test]

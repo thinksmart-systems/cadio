@@ -71,6 +71,8 @@ pub struct AssemblyFrame {
     pub product: String,
     pub name: String,
     pub usage: String,
+    /// Copies of the whole product at this mount, included in each leaf's total.
+    pub quantity: i64,
     pub placement: OccurrencePlacement,
 }
 
