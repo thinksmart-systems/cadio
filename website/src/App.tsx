@@ -2,7 +2,7 @@ import { createSignal, For } from 'solid-js'
 import { REPO_URL, t, toggleLocale } from './i18n'
 import { Fit } from './sections/Fit'
 import { Model, type Mode } from './sections/Model'
-import { Workbench } from './sections/PlateWorkbench'
+import { Workbench } from './sections/Workbench'
 import { Local } from './sections/Local'
 import { Arrow, Wordmark } from './ui'
 
