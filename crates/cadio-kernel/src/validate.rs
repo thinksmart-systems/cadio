@@ -155,7 +155,7 @@ fn validate_solid(body: &Body) -> Result<(), ValidationError> {
         .max(1);
     let expected = edges + 2 * shells;
     // The genus has to come out as a whole number of handles, and it cannot be negative.
-    if chi > expected || !(expected - chi).is_multiple_of(2) {
+    if chi > expected || chi.is_multiple_of(2) != expected.is_multiple_of(2) {
         return Err(ValidationError::Euler);
     }
     Ok(())
