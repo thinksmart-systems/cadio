@@ -196,6 +196,27 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
                               float(frame["Y"])+h["y"]+h["height"]/2)
             assert ui["viewport"][1] == 136, ui["viewport"]
             assert abs(float(display.dims(wid)["HEIGHT"])-sum(ui["viewport"][1::2])-66)<1, ui["viewport"]
+            # Check the painted active underline after real mode switches. The
+            # accent changes with the theme, but only one tab has a saturated rule.
+            def highlighted(mode):
+                rects = {h["name"]:h for h in call("observe.handles")["handles"]}
+                frame = display.dims(wid)
+                image = display.image()
+                active = []
+                for name in ("model", "code", "review"):
+                    h = rects.get("workspace:"+name)
+                    if not h: return False
+                    u = round(float(frame["X"])+h["x"]+h["width"]/2)
+                    v = round(float(frame["Y"])+h["y"]+h["height"])
+                    rule = [image.getpixel((u,v-d))[:3] for d in (1,2,3)]
+                    if any(max(rgb)-min(rgb)>90 for rgb in rule):
+                        active.append(name)
+                return active == [mode]
+            wait(lambda:highlighted("model"))
+            for mode in ("code", "review", "model"):
+                click_handle("workspace:"+mode)
+                wait(lambda:highlighted(mode))
+            wait(lambda:call("observe.ui")["viewport"]==ui["viewport"])
             full=display.dims(wid)
             display.resize(wid,930,700)
             wait(lambda:call("observe.ui")["viewport"][2]<650)

@@ -71,7 +71,16 @@ pub(super) fn action(w: Window, name: &'static str, label: &'static str, selecte
 }
 
 pub(super) fn modes(w: Window) -> View {
-    let mode = w.read(Workbench::mode);
+    let mode = computed(move || {
+        w.changed.get();
+        w.read(Workbench::mode)
+    });
+    row()
+        .flex_shrink_0()
+        .child(dynamic(move || mode_buttons(w, mode.get())))
+}
+
+fn mode_buttons(w: Window, mode: Mode) -> View {
     row()
         .flex_shrink_0()
         .child(action(w, "workspace:model", "Model", mode == Mode::Model))
