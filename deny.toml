@@ -12,7 +12,11 @@ all-features = false
 no-default-features = false
 
 [advisories]
-ignore = []
+ignore = [
+    # Existing transitive unmaintained crate via nsh-base; all security vulnerabilities
+    # and any newly introduced unmaintained dependencies remain denied.
+    { id = "RUSTSEC-2026-0543", reason = "chrono transitive via nsh-base; no upstream replacement yet" },
+]
 
 [licenses]
 version = 2

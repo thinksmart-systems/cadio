@@ -88,7 +88,7 @@ impl Presentation {
                     multiview_mask: None,
                 });
                 pipelines.push((format, pipeline));
-                &pipelines.last().unwrap().1
+                &pipelines[pipelines.len() - 1].1
             }
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

@@ -963,8 +963,9 @@ impl Workbench {
                     if !edge_fields.is_empty()
                         && (obj.contains_key("id") && obj.get("id") != values.get("id")
                             || edge_fields.iter().any(|key| obj.contains_key(*key)))
+                        && let Some(map) = values.as_object_mut()
                     {
-                        values.as_object_mut().unwrap().remove("edges");
+                        map.remove("edges");
                     }
                     for (k, v) in obj {
                         values[k] = v.clone();

@@ -17,6 +17,9 @@ if [[ -n "${CADIO_QUALITY_GIT_DIR:-}" ]]; then
     git_command=(git --git-dir="$CADIO_QUALITY_GIT_DIR")
 fi
 base_ref="${CADIO_QUALITY_BASE_REF:-HEAD}"
+if [[ "$base_ref" == "0000000000000000000000000000000000000000" ]]; then
+    base_ref="HEAD"
+fi
 
 cd "$ROOT"
 while IFS= read -r file; do

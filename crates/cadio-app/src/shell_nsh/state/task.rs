@@ -118,11 +118,13 @@ impl Workbench {
                     .unwrap_or_default()
             }
         });
-        let task = self.task.as_mut().unwrap();
+        let Some(task) = self.task.as_mut() else {
+            return;
+        };
         if let Some(edges) = fillet_edges
             && (!edges.is_empty() || retarget)
+            && let Some(params) = task.params.as_object_mut()
         {
-            let params = task.params.as_object_mut().unwrap();
             for &field in selectors {
                 params.remove(field);
             }
@@ -153,8 +155,10 @@ impl Workbench {
             if !fields.contains(&p.key) {
                 return Err(refusal(format!("no selection slot named {}", p.key)));
             }
-            if p.clear {
-                task.params.as_object_mut().unwrap().remove(&p.key);
+            if p.clear
+                && let Some(params) = task.params.as_object_mut()
+            {
+                params.remove(&p.key);
             }
             task.active_slot = Some(p.key);
             let command = task.command.clone();

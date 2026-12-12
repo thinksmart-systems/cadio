@@ -1,3 +1,5 @@
+#![deny(clippy::unwrap_used)]
+
 //! The Cadio desktop application shell.
 //!
 //! A host outside the core dependency graph: it composes the shared model with

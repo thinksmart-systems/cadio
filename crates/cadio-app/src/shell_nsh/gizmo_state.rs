@@ -140,14 +140,20 @@ impl Workbench {
         let name = params["handle"].as_str().unwrap_or_default();
         let h = self.find_gizmo(name)?;
         let next = if id == "ui.gizmo_drag" {
-            let mut v = h.row.value + params["delta"].as_f64().unwrap() as f32 * h.scale;
+            let delta = params["delta"]
+                .as_f64()
+                .ok_or_else(|| refusal("ui.gizmo_drag requires numeric delta"))?
+                as f32;
+            let mut v = h.row.value + delta * h.scale;
             if params["snap"] == true {
                 let step = if h.is_rotate { 15. } else { 1. };
                 v = (v / step).round() * step;
             }
             v
         } else {
-            params["value"].as_f64().unwrap() as f32
+            params["value"]
+                .as_f64()
+                .ok_or_else(|| refusal("ui.gizmo_set requires numeric value"))? as f32
         }
         .clamp(h.row.min, h.row.max);
         self.cancel_gizmo();

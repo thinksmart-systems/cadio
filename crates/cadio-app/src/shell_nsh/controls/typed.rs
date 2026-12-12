@@ -11,10 +11,13 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
             return view();
         };
         let t = w.colors();
-        let (label, schema) = w.read(|s| {
-            let command = s.registry.get(id).unwrap();
-            (command.label, command.params_schema())
-        });
+        let Some((label, schema)) = w.read(|s| {
+            s.registry
+                .get(id)
+                .map(|command| (command.label, command.params_schema()))
+        }) else {
+            return view();
+        };
         let short = id.trim_start_matches("ui.begin_");
         let mut rows = col()
             .gap(px(4.))

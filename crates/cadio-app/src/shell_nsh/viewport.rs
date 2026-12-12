@@ -208,7 +208,7 @@ impl GpuRenderer for ModelRenderer {
         crate::trace::frame_gap();
         let _encode = crate::trace::Guard::new(crate::trace::start(), "native viewport encode");
         let (snapshot, requests) = {
-            let mut mailbox = self.shared.lock().unwrap();
+            let mut mailbox = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             let mut requests = std::mem::take(&mut mailbox.clicks);
             requests.extend(mailbox.hover.take());
             (mailbox.snapshot.clone(), requests)
@@ -326,7 +326,7 @@ impl Interaction {
             return;
         }
         {
-            let mut m = self.frame.lock().unwrap();
+            let mut m = self.frame.lock().unwrap_or_else(|e| e.into_inner());
             m.serial = m.serial.wrapping_add(1);
             let r = PickRequest {
                 point,
@@ -361,7 +361,7 @@ impl Interaction {
             return;
         };
         let view = {
-            let m = self.frame.lock().unwrap();
+            let m = self.frame.lock().unwrap_or_else(|e| e.into_inner());
             if m.snapshot.epoch != request.epoch || (!request.click && request.serial != m.serial) {
                 return;
             }
@@ -512,10 +512,14 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
         if size[0] > 0. && size[1] > 0. {
             wb.resize_viewport(size[0], size[1]);
         }
-        let old = old_frame.lock().unwrap().snapshot.clone();
+        let old = old_frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot
+            .clone();
         let next = Snapshot::new(&wb, size, Some(&old));
         let revision = next.paint_revision;
-        old_frame.lock().unwrap().snapshot = Arc::new(next);
+        old_frame.lock().unwrap_or_else(|e| e.into_inner()).snapshot = Arc::new(next);
         revision
     });
     let gpu = gpu
@@ -629,7 +633,7 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
         leave.state.borrow_mut().end_sketch_vertex_drag();
         *pointer.borrow_mut() = Pointer::default();
         marquee.set(None);
-        let mut m = leave.frame.lock().unwrap();
+        let mut m = leave.frame.lock().unwrap_or_else(|e| e.into_inner());
         m.serial = m.serial.wrapping_add(1);
         m.hover = None;
         drop(m);

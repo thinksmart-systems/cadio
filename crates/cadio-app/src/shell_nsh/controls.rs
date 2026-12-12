@@ -848,9 +848,13 @@ fn properties(w: Window) -> View {
                         let mut chordal = base.clone();
                         chordal["radius"] = json!(0);
                         chordal["chordal_width"] = json!(1.0);
-                        chordal.as_object_mut().unwrap().remove("overflow_mode");
+                        if let Some(map) = chordal.as_object_mut() {
+                            map.remove("overflow_mode");
+                        }
                         let mut trim = base;
-                        trim.as_object_mut().unwrap().remove("chordal_width");
+                        if let Some(map) = trim.as_object_mut() {
+                            map.remove("chordal_width");
+                        }
                         trim["overflow_mode"] = json!("trim_at_keep_edge");
                         if trim["radius"].as_f64().unwrap_or(0.) <= 0. {
                             trim["radius"] = json!(1.);
