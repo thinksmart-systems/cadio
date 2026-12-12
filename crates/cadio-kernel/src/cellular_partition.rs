@@ -290,7 +290,7 @@ fn split_body_shells(body: &Body, tolerance: Tolerance) -> Result<Vec<(Body, f64
             continue;
         }
         let sub = extract_shell_body(body, shell, BodyKind::Solid, tolerance)?;
-        let vol = mass::volume(&sub).abs();
+        let vol = mass::try_volume(&sub)?.abs();
         if vol > min_vol {
             out.push((sub, vol));
         }
@@ -777,17 +777,17 @@ pub fn partition_mixed_bodies(
     let volumes: Vec<CellVolume> = active_solids
         .into_iter()
         .map(|(body, origin)| {
-            let volume = mass::volume(&body).abs();
+            let volume = mass::try_volume(&body)?.abs();
             let cid = id_gen.id();
             journal.created(cid);
-            CellVolume {
+            Ok(CellVolume {
                 id: cid,
                 body,
                 origin,
                 volume,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_, KernelError>>()?;
 
     // 3. Split and classify wires against partitioned solid volumes.
     let mut wire_cells: Vec<CellWire> = Vec::new();

@@ -5,6 +5,7 @@ mod patch;
 mod sketch_pointer;
 mod step_export;
 
+use super::mass::VolumeTotal;
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -208,7 +209,8 @@ pub struct AssemblyInfo {
     /// The features they became, in the file's order.
     pub created: Vec<String>,
     /// The whole set's volume, which is one part's volume times the instances when they are alike.
-    pub volume: f64,
+    pub volume: Option<f64>,
+    pub mass_unavailable: std::collections::BTreeMap<String, String>,
     pub revision: u64,
 }
 
@@ -890,6 +892,8 @@ pub struct ImportStepResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub mass_unavailable: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub area: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub centroid: Option<[f64; 3]>,
@@ -923,6 +927,7 @@ impl ImportStepResult {
             vertices: info.vertices,
             placement: info.placement,
             volume: info.volume,
+            mass_unavailable: info.mass_unavailable,
             area: info.area,
             centroid: info.centroid,
             inertia: info.inertia,
@@ -1321,8 +1326,9 @@ pub struct ReportInfo {
     pub faces: usize,
     pub edges: usize,
     pub vertices: usize,
-    pub volume: f64,
-    pub area: f64,
+    pub volume: Option<f64>,
+    pub mass_unavailable: std::collections::BTreeMap<String, String>,
+    pub area: Option<f64>,
     /// How the kernel's capabilities are demonstrated, in one line.
     pub evidence: String,
     /// What the supported capabilities cover, because a supported capability is a
@@ -2638,11 +2644,11 @@ pub struct PatchReview {
     /// The document's unit.
     pub unit: String,
     /// Aggregate volume of active bodies before the patch.
-    pub volume_before: f64,
+    pub volume_before: Option<f64>,
     /// Aggregate volume of active bodies after the patch.
-    pub volume_after: f64,
+    pub volume_after: Option<f64>,
     /// Change in aggregate volume (`volume_after - volume_before`).
-    pub volume_delta: f64,
+    pub volume_delta: Option<f64>,
     /// Total faces across active bodies before the patch.
     pub faces_before: usize,
     /// Total faces across active bodies after the patch.
@@ -3260,7 +3266,8 @@ pub struct ImportSubassemblyInfo {
     pub occurrences: Vec<String>,
     pub created: Vec<String>,
     pub subassembly: cadio_model::SubassemblyRef,
-    pub volume: f64,
+    pub volume: Option<f64>,
+    pub mass_unavailable: std::collections::BTreeMap<String, String>,
     pub revision: u64,
 }
 
@@ -4249,6 +4256,8 @@ pub struct FeatureInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub mass_unavailable: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub area: Option<f64>,
     /// Where the body balances. Absent for a body with a curved face: a centroid measured on a
     /// mesh would move with the mesh, so the kernel refuses one instead.
@@ -4268,6 +4277,8 @@ pub struct FeatureInfo {
 
 impl FeatureInfo {
     fn of(feature: &super::Feature) -> Self {
+        let measured = feature.measured_volume();
+        let moments = feature.moments();
         Self {
             id: feature.id.clone(),
             name: feature.name.clone(),
@@ -4278,10 +4289,11 @@ impl FeatureInfo {
             faces: feature.face_count(),
             edges: feature.edge_count(),
             vertices: feature.vertex_count(),
-            volume: feature.volume(),
+            volume: measured.as_ref().ok().copied(),
+            mass_unavailable: feature.body.as_ref().and(measured.err()),
             area: feature.area(),
-            centroid: feature.moments().map(|(centre, _)| centre),
-            inertia: feature.moments().map(|(_, inertia)| inertia),
+            centroid: moments.map(|(centre, _)| centre),
+            inertia: moments.map(|(_, inertia)| inertia),
             constraints: feature.sketch_constraints.clone(),
             datum: feature.datum.clone(),
         }
@@ -9884,10 +9896,15 @@ pub fn builtin() -> Vec<Command> {
                 // The instances are what the file placed; the definition is the part they refer to,
                 // counted once by the bill rather than per instance.
                 let placed = made.iter().filter(|f| f.occurrence().is_some());
+                let mut total = VolumeTotal::default();
+                for instance in placed.clone() {
+                    total.add(instance, 1);
+                }
                 Ok(AssemblyInfo {
-                    instances: placed.clone().count(),
+                    instances: placed.count(),
                     created: made.iter().map(|feature| feature.id.clone()).collect(),
-                    volume: placed.filter_map(|feature| feature.volume()).sum(),
+                    volume: total.value(),
+                    mass_unavailable: total.unavailable,
                     revision: ctx.session.revision(),
                 })
             },
@@ -9911,6 +9928,7 @@ pub fn builtin() -> Vec<Command> {
                     created: out.created,
                     subassembly: out.subassembly,
                     volume: out.volume,
+                    mass_unavailable: out.mass_unavailable,
                     revision: ctx.session.revision(),
                 })
             },
@@ -11564,11 +11582,11 @@ pub(crate) use capabilities::report_capabilities;
 
 pub(crate) fn report_info(session: &Session) -> ReportInfo {
     let features = session.features();
-    let bodies = features
-        .iter()
-        .filter(|feature| feature.body.is_some())
-        .count();
-    let sum = |values: Vec<f64>| values.into_iter().sum::<f64>();
+    let bodies = features.iter().filter(|f| f.body.is_some());
+    let mut total = VolumeTotal::default();
+    for body in bodies.clone() {
+        total.add(body, 1);
+    }
     let matrix = cadio_kernel::matrix();
     let (claims, refusals) = report_capabilities(&matrix);
     let matches_reference = matrix.iter().any(|(_, support)| {
@@ -11607,27 +11625,16 @@ pub(crate) fn report_info(session: &Session) -> ReportInfo {
             Source::Fixture => "fixture".to_owned(),
             Source::Mixed => "kernel + fixture".to_owned(),
         },
-        bodies,
-        faces: features
-            .iter()
-            .filter_map(|feature| feature.face_count())
-            .sum(),
-        edges: features
-            .iter()
-            .filter_map(|feature| feature.edge_count())
-            .sum(),
+        bodies: bodies.clone().count(),
+        faces: features.iter().filter_map(super::Feature::face_count).sum(),
+        edges: features.iter().filter_map(super::Feature::edge_count).sum(),
         vertices: features
             .iter()
-            .filter_map(|feature| feature.vertex_count())
+            .filter_map(super::Feature::vertex_count)
             .sum(),
-        volume: sum(features
-            .iter()
-            .filter_map(|feature| feature.volume())
-            .collect()),
-        area: sum(features
-            .iter()
-            .filter_map(|feature| feature.area())
-            .collect()),
+        volume: total.value(),
+        mass_unavailable: total.unavailable,
+        area: bodies.map(super::Feature::area).sum(),
         evidence,
         claims,
         refusals,
@@ -11717,25 +11724,15 @@ fn refused(reason: &str) -> CommandError {
 #[allow(dead_code)]
 fn _ctx_type_is_used(_: &CallCtx<'_>) {}
 
-pub(super) fn active_feature_metrics(features: &[super::Feature]) -> (f64, usize, usize) {
-    let mut volume = 0.0;
-    let mut faces = 0;
-    let mut edges = 0;
-    for feature in features {
-        if feature.suppressed {
-            continue;
-        }
-        if let Some(v) = feature.volume() {
-            volume += v;
-        }
-        if let Some(f) = feature.face_count() {
-            faces += f;
-        }
-        if let Some(e) = feature.edge_count() {
-            edges += e;
-        }
-    }
-    (volume, faces, edges)
+fn active_feature_metrics(features: &[super::Feature]) -> (Option<f64>, usize, usize) {
+    let active = features
+        .iter()
+        .filter(|f| !f.suppressed && f.body.is_some());
+    (
+        active.clone().map(super::Feature::volume).sum(),
+        active.clone().filter_map(super::Feature::face_count).sum(),
+        active.filter_map(super::Feature::edge_count).sum(),
+    )
 }
 
 /// Compare two sessions by feature identity, refusing cross-unit comparison.
@@ -11853,7 +11850,7 @@ pub(super) fn build_patch_review(
         active_feature_metrics(base_session.computed_features());
     let (volume_after, faces_after, edges_after) = after_features
         .map(active_feature_metrics)
-        .unwrap_or((0.0, 0, 0));
+        .unwrap_or((None, 0, 0));
     Ok(PatchReview {
         text: proposed.to_text(),
         digest: proposed.digest().to_string(),
@@ -11862,7 +11859,7 @@ pub(super) fn build_patch_review(
         unit: base_session.unit().as_str().to_owned(),
         volume_before,
         volume_after,
-        volume_delta: volume_after - volume_before,
+        volume_delta: volume_after.zip(volume_before).map(|(a, b)| a - b),
         faces_before,
         faces_after,
         faces_delta: faces_after as isize - faces_before as isize,
