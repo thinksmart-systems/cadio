@@ -314,7 +314,7 @@ pub struct AddDrawingAnnotationParams {
     pub kind: AnnotationKind,
     /// The body it measures, by the name the document gives it. This is what makes it associative.
     pub body: String,
-    /// The topological edge it measures, by id; absent measures the body's whole extent.
+    /// The edge to measure. An implicit diameter requires one unambiguous circular rim or cylinder.
     #[serde(default)]
     pub entity_id: Option<u64>,
     /// For a linear dimension: the axis start, in view millimetres.
