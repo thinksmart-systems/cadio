@@ -38,18 +38,41 @@ fn the_default_workbench_uses_the_original_window_coordinates() {
         }),
     )
     .unwrap();
-    // Measured in the GPUI workbench using the same fixture and client area.
+    let canvas = a.handle("viewport");
+    for name in ["viewport:compass", "viewport:nav"] {
+        let h = a.handle(name);
+        assert!(
+            h.x >= canvas.x
+                && h.x + h.width <= canvas.x + canvas.width
+                && h.y >= canvas.y
+                && h.y + h.height <= canvas.y + canvas.height
+                && h.width >= 80.
+                && h.height >= 22.,
+            "{name} must remain inside the canvas: {h:?}"
+        );
+    }
+    // The title bar has no OS controls in this headless surface.
+    for name in [
+        "appbar:switcher",
+        "appbar:palette",
+        "workspace:model",
+        "workspace:code",
+        "workspace:review",
+    ] {
+        let h = a.handle(name);
+        assert!(
+            h.y >= 0. && h.y + h.height <= 37. && h.width >= 20. && h.height >= 22.,
+            "{h:?}"
+        );
+    }
     for (name, expected) in [
-        ("appbar:open", [113., 4., 24., 24.]),
-        ("appbar:export", [173., 4., 34., 24.]),
-        ("appbar:palette", [1252., 4., 180., 24.]),
         ("ribbon:tab:Model", [8., 32., 64., 26.]),
         ("toolbar:doc.create_body", [85., 63., 54., 48.]),
         ("card:browser", [0., 136., 208., 698.]),
         ("tree:bodies", [6., 194., 196., 22.]),
         ("viewport", [213., 136., 978., 698.]),
         ("viewport:compass", [1091., 142., 88., 106.]),
-        ("viewport:nav", [589., 798., 226., 30.]),
+        ("viewport:nav", [589., 795., 226., 33.]),
         ("panel:properties", [1196., 136., 244., 698.]),
         ("history", [0., 834., 1440., 38.]),
     ] {
@@ -290,12 +313,19 @@ fn five_open_tabs_fit_at_two_resolutions_in_both_themes() {
                             && r.x >= -0.5
                             && r.x + r.width <= w + 0.5
                             && r.y >= -0.5
-                            && r.y + r.height <= 32.5,
+                            && if matches!(r.name.as_str(), "appbar:undo" | "appbar:redo") {
+                                r.y >= 32. && r.y + r.height <= 59.
+                            } else {
+                                r.y + r.height <= 37.5
+                            },
                         "{w}x{h}: {r:?}"
                     );
                     for other in &all[i + 1..] {
                         assert!(
-                            r.x + r.width <= other.x + 0.5 || other.x + other.width <= r.x + 0.5,
+                            r.x + r.width <= other.x + 0.5
+                                || other.x + other.width <= r.x + 0.5
+                                || r.y + r.height <= other.y
+                                || other.y + other.height <= r.y,
                             "{} hits {}",
                             r.name,
                             other.name

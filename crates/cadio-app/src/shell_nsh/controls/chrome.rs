@@ -1,0 +1,295 @@
+//! Document bar, host caption insets and file actions.
+use super::*;
+pub(super) fn app_bar(w: Window) -> View {
+    let t = w.colors();
+    let tabs = computed(move || {
+        w.changed.get();
+        w.read(|s| s.tabs().tabs)
+    });
+    let tab_space = signal(480_f32);
+    let geometry = ribbon::ScrollGeometry::default();
+    let sampled = geometry.clone();
+    let compact = w.read(|s| s.window_width < 1050.);
+    let insets = nsh_core::element::desktop::title_bar();
+    let home = w.read(|s| s.start && !s.recovery_offered());
+    let multiple = w.read(|s| s.tabs().tabs.len() > 1);
+    if home {
+        let auto = w.read(|s| s.follow_system);
+        let dark = w.read(|s| s.dark);
+        let system = workspace::action(
+            w,
+            "workspace:system",
+            if auto { "✓   System" } else { "System" },
+            auto,
+        )
+        .h(px(30.))
+        .w(px(90.))
+        .px(px(8.))
+        .tooltip(tooltip_text(t, "Follow system appearance".into()));
+        let toggle = button(
+            w,
+            "appbar:theme",
+            if dark {
+                "Light appearance"
+            } else {
+                "Dark appearance"
+            },
+            "ui.toggle_theme",
+            json!({}),
+        )
+        .h(px(30.))
+        .w(px(34.))
+        .justify_center()
+        .bg(if auto {
+            color!(t, card)
+        } else {
+            color!(t, chip)
+        });
+        return row()
+            .w_full()
+            .h(px(66.))
+            .flex_shrink_0()
+            .window_drag(true)
+            .pr(px(28. + insets.right.0))
+            .bg(color!(t, card))
+            .child(view().flex_1().h_full().window_drag(true))
+            .child(
+                row()
+                    .border(px(1.))
+                    .border_color(color!(t, rule))
+                    .child(system)
+                    .child(view().h(px(30.)).w(px(1.)).bg(color!(t, rule)))
+                    .child(toggle),
+            );
+    }
+    let mut bar = row()
+        .w_full()
+        .h(px(t.app_bar_height))
+        .flex_shrink_0()
+        .gap(px(if compact { 2. } else { t.gap }))
+        .pl(px(6. + insets.left.0))
+        .pr(px(6. + insets.right.0))
+        .window_drag(true)
+        .border_b(px(1.))
+        .border_color(color!(t, rule))
+        .bg(color!(t, app_bar))
+        .child(
+            row()
+                .px(px(8.))
+                .style_when(compact, |v| v.hidden())
+                .flex_shrink_0()
+                .child(wordmark(w, 92.)),
+        );
+    let theme = || button(w, "appbar:theme", "Theme", "ui.toggle_theme", json!({}));
+    bar = bar.child(view().w(px(1.)).h(px(14.)).bg(color!(t, rule)));
+    // Keep the workspaces anchored as tabs open, until the documents need
+    // the space. The left group includes the host caption inset and wordmark.
+    let tab_room = w.read(|s| s.window_width * 0.5) - 245. - insets.left.0;
+    let centered =
+        !compact && (!multiple || tab_room >= 166. + 76. * w.read(|s| s.tabs().tabs.len()) as f32);
+    if multiple {
+        bar = bar.child(
+            scroll()
+                .horizontal()
+                .flex_1()
+                .min_w(px(0.))
+                .style_when(centered, |v| v.max_w(px(tab_room)))
+                .h(px(24.))
+                .test_id("appbar:tab_scroll")
+                .on_layout(move |b: &Bounds<Points>| tab_space.set(b.size.width.0))
+                .on_scroll(move |e: &ScrollEvent| geometry.scroll(w, e.offset.x.0))
+                .child(dynamic(move || {
+                    provide_context(sampled.clone());
+                    let tabs = tabs.get();
+                    let cap = match tabs.len() {
+                        1..=3 => 168.,
+                        4..=5 => 136.,
+                        count => (720. / count.max(1) as f32).clamp(52., 108.),
+                    };
+                    let available = (tab_space.get() - 134.) / tabs.len().max(1) as f32;
+                    let cap = cap.min(available.max(52.));
+                    let mut list = row().gap(px(4.)).h(px(24.));
+                    for tab in tabs {
+                        list = list.child(document_tab(w, tab, cap));
+                    }
+                    list.child(button(w, "appbar:new_tab", "New", "ui.new_tab", json!({})))
+                        .child(button(
+                            w,
+                            "appbar:switcher",
+                            "Documents",
+                            "ui.switcher",
+                            json!({}),
+                        ))
+                        .child(super::super::design::open(w))
+                })),
+        );
+    } else {
+        bar = bar
+            .child(dynamic(move || {
+                let tab = tabs.get().into_iter().next().expect("active document");
+                button(
+                    w,
+                    "appbar:switcher",
+                    format!("{}{}   ⌄", tab.name, if tab.dirty { " •" } else { "" }),
+                    "ui.switcher",
+                    json!({}),
+                )
+                .max_w(px(if compact { 115. } else { 205. }))
+                .overflow_hidden()
+            }))
+            .child(view().flex_1().min_w_0().window_drag(true).h_full());
+    }
+    let mode = workspace::modes(w);
+    if centered {
+        if multiple {
+            bar = bar.child(view().flex_1().min_w_0().window_drag(true).h_full());
+        }
+        bar = bar.child(
+            view()
+                .absolute()
+                .top(px(0.))
+                .left(move || px(w.read(|s| s.window_width) * 0.5 - 97.5))
+                .child(mode),
+        );
+    } else {
+        bar = bar.child(mode);
+    }
+    bar.child(button(
+        w,
+        "appbar:palette",
+        "Commands",
+        "ui.palette",
+        json!({}),
+    ))
+    .child(button(
+        w,
+        "appbar:agent",
+        "✳   Agent",
+        "ui.toggle_agent",
+        json!({}),
+    ))
+    .child(workspace::action(
+        w,
+        "workspace:system",
+        "Auto",
+        w.read(|s| s.follow_system),
+    ))
+    .child(theme())
+}
+
+pub(super) fn file_tools(w: Window) -> View {
+    row()
+        .child(button(w, "appbar:open", "Open…", "ui.picker", json!({})))
+        .child(button(w, "appbar:save", "Save", "doc.save", json!({})))
+        .child(ribbon::menu_button(
+            w,
+            crate::ribbon::RibbonMenu::Export,
+            "appbar:export",
+            "Export ▾",
+        ))
+}
+
+fn document_tab(w: Window, tab: crate::session::builtin::TabSummaryInfo, cap: f32) -> View {
+    let t = w.colors();
+    let active = tab.active;
+    let index = tab.index;
+    let label = if tab.dirty {
+        format!("{}*", tab.name)
+    } else {
+        tab.name
+    };
+    let name = format!("appbar:tab:{index}");
+    let parts = use_button_parts(ButtonPartsConfig::new(
+        format!("cadio.{name}"),
+        label.clone(),
+        move || w.run("ui.switch_tab", json!({"index":index})),
+    ));
+    let mut title = row()
+        .gap(px(5.))
+        .h(px(22.))
+        .min_w(px(28.))
+        .max_w(px(cap - 21.))
+        .pl(px(if active { 6. } else { 8. }))
+        .pr(px(4.))
+        .overflow_hidden()
+        .tooltip(tooltip_text(t, tab.title));
+    if active {
+        title = title.child(
+            view()
+                .w(px(2.))
+                .h(px(10.))
+                .rounded(px(1.))
+                .bg(color!(t, accent))
+                .flex_shrink_0(),
+        );
+    }
+    title = title.child(
+        text(label)
+            .text_size(px(t.text_caption))
+            .truncate()
+            .text_color(if active {
+                color!(t, app_bar_ink)
+            } else {
+                color!(t, app_bar_dim)
+            }),
+    );
+    row()
+        .min_w(px(52.))
+        .h(px(24.))
+        .flex_shrink_0()
+        .rounded(px(t.radius_control))
+        .border(px(1.))
+        .border_color(if active {
+            color!(t, card_border)
+        } else {
+            color!(t, app_bar)
+        })
+        .bg(if active {
+            color!(t, app_bar_alt)
+        } else {
+            color!(t, app_bar)
+        })
+        .child(named(
+            w,
+            name,
+            Some("ui.switch_tab".into()),
+            Some(json!({"index":index})),
+            parts.bind_trigger(title),
+        ))
+        .child(
+            button(
+                w,
+                format!("appbar:tab:close:{index}"),
+                "Close tab",
+                "ui.close_tab",
+                json!({"index":index}),
+            )
+            .mr(px(3.))
+            .bg(if active {
+                color!(t, app_bar_alt)
+            } else {
+                color!(t, app_bar)
+            }),
+        )
+}
+
+pub(super) fn wordmark(w: Window, width: f32) -> View {
+    let t = w.colors();
+    pane(w, "appbar:brand", {
+        let ink = t.app_bar_ink;
+        let svg_text = include_str!("../../../assets/wordmark.svg").replace(
+            "currentColor",
+            &format!(
+                "rgb({},{},{})",
+                (ink.r * 255.).round() as u8,
+                (ink.g * 255.).round() as u8,
+                (ink.b * 255.).round() as u8
+            ),
+        );
+        view().w(px(width)).h(px(width * 28. / 139.)).child(
+            svg(nsh_core::element::ImageSrc::svg_markup(&svg_text))
+                .w_full()
+                .h_full(),
+        )
+    })
+}

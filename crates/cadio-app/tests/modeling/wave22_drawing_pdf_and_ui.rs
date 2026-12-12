@@ -452,6 +452,7 @@ fn wave22_ribbon_pdf_mirror_pattern_fit_1280x720_and_3840x2160() {
             }
         }
 
+        visual.click("appbar:switcher");
         visual.press("appbar:export").expect("open Export popover");
         let export_all = visual.handles();
         let export_menu = find_handle(&export_all, "ribbon:menu:export");

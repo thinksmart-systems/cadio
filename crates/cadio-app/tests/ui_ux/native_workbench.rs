@@ -277,6 +277,7 @@ fn mounted_ribbon_uses_published_controls_and_the_same_cylinder_command_as_the_r
             .borrow_mut()
             .call("doc.save", json!({"path":doc}))
             .unwrap();
+        press(&mut harness, "cadio.appbar:switcher");
         press(&mut harness, "cadio.appbar:export");
         press(&mut harness, "cadio.toolbar:doc.export_step");
         assert!(
@@ -428,6 +429,7 @@ fn closing_a_dirty_tab_through_a_mounted_control_requires_an_explicit_choice() {
         let r = harness.act(&[AgentStep::new(format!("cadio.{name}"), "press")]);
         assert!(r[0].ok, "{r:?}");
     };
+    press("appbar:switcher");
     press("appbar:tab:close:0");
     press("confirm:cancel");
     assert_eq!(state.borrow().session().features().len(), 1);
