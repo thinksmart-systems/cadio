@@ -40,7 +40,7 @@ fn surface_normal(surface: &SurfaceDef, point: Point3) -> Option<Vector3> {
 /// One point on each face, and whether the face points out of the body there.
 fn outward_report(body: &Body, tolerance: Tolerance) -> Vec<(u64, bool, String)> {
     let prepared = Prepared::of(body, tolerance).expect("a prepared body");
-    let triangles: std::collections::HashMap<EntityId, Vec<cadio_kernel::tessellate::Triangle>> =
+    let triangles: std::collections::BTreeMap<EntityId, Vec<cadio_kernel::tessellate::Triangle>> =
         cadio_kernel::tessellate::tessellate_faces(body, tolerance)
             .expect("a mesh per face")
             .into_iter()
@@ -237,7 +237,7 @@ fn every_face_of_every_built_body_points_outward() {
 
 fn assert_mesh_normals_match_sense(name: &str, body: &Body, tolerance: Tolerance) {
     let meshes = cadio_kernel::tessellate::tessellate_faces(body, tolerance).expect("meshed");
-    let mesh_map: std::collections::HashMap<EntityId, Vec<cadio_kernel::tessellate::Triangle>> =
+    let mesh_map: std::collections::BTreeMap<EntityId, Vec<cadio_kernel::tessellate::Triangle>> =
         meshes.into_iter().collect();
     for face in body.shells.iter().flat_map(|shell| &shell.faces) {
         let Some(surface) = body.surface(face.surface) else {

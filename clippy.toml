@@ -1,3 +1,8 @@
 msrv = "1.99.1"
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "use BTreeMap for K0 deterministic iteration order" },
+    { path = "std::collections::HashSet", reason = "use BTreeSet for K0 deterministic iteration order" },
+]

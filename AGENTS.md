@@ -1,11 +1,12 @@
 # Cadio Agent Guide
 
-## Shared org-wide skills
+## Contributor baseline & org-wide skills
 
-Load these installed ThinkSmart Systems skills before starting work:
+This repository is self-sufficient for standalone clones (`just --list` exposes all gates):
 
-- **`tm`** (`thinksmart-systems/skills`): shared lifecycle (worktree-first, PR + green CI before squash merge), 7-layer verification ladder, Change Impact Gate, `Operated runtime:` reporting, Rust guardrails, and OpenSpec discipline.
-- **`nsh-desktop`**: shared desktop architecture and testing invariants for Cadio's GPUI -> Longbridge NSH + embedded `wgpu` + `nsh-ui-sdk` migration (core/UI crate isolation, isolated macOS/ObjC FFI adapters, thin view layers, headless UI verification).
+- Work on a dedicated branch/worktree (never commit directly to `main`), keep PRs small and single-purpose (`<400 LOC` target), and run `just test-fast` / `just clippy` / `just check` before pushing.
+- Keep tests behavior-driven (avoid trivial/brittle tests), and report checked commands, unchecked items, residual risk, and an explicit `Operated runtime:` line in every PR description.
+- Maintainers with the optional org-scoped `thinksmart-systems/skills` package installed should also load **`tm`** (lifecycle, 7-layer ladder, Rust guardrails, OpenSpec) and **`nsh-desktop`** (Longbridge NSH `0.9.0` + embedded `wgpu` + `nsh-ui-sdk` desktop architecture and testing invariants).
 
 ## Start here
 
