@@ -1,7 +1,7 @@
 //! Document state, undo, and the read-only interface snapshot a command may
 //! observe. No windowing type appears in this module tree on purpose.
 
-use cadio_model::Unit;
+use cadio_model::{Unit, commands::CUT};
 use cadio_viewer::{CameraState, NamedView, Pick, PickFilter, Selection, Viewport};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -737,10 +737,7 @@ pub struct Recipe {
 
 impl Recipe {
     fn is_boolean(&self) -> bool {
-        matches!(
-            self.command.as_str(),
-            cadio_model::commands::BOOLEAN | "doc.cut"
-        )
+        matches!(self.command.as_str(), cadio_model::commands::BOOLEAN | CUT)
     }
 
     pub fn new(command: impl Into<String>, params: serde_json::Value) -> Self {
@@ -3071,7 +3068,7 @@ impl Session {
         use cadio_kernel::capability::BooleanOperation;
 
         let second = self.operand(&params.b)?;
-        if command == "doc.cut" {
+        if command == CUT {
             return cadio_kernel::boolean::cut_journalled(first, &second)
                 .map(|(body, journal)| (body, Some(journal)))
                 .map_err(|e| e.to_string());
@@ -4259,7 +4256,7 @@ impl Session {
             fuzzy_tolerance: None,
             tools: Vec::new(),
         };
-        self.combine_features("doc.cut", &params, format!("{target} cut by {tool}"))
+        self.combine_features(CUT, &params, format!("{target} cut by {tool}"))
             .cloned()
     }
 

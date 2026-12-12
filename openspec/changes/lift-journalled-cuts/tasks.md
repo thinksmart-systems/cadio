@@ -1,0 +1,3 @@
+- [x] Share typed cut operands across the builder, evaluator, lift and body evaluation.
+- [x] Bind each supported face edit during source replay.
+- [x] Verify parameter changes, refusal and STEP geometry after save and reopen.

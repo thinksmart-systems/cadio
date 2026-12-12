@@ -25,7 +25,7 @@ impl Session {
             && recipe.is_boolean()
         {
             let operands = &recipe.params;
-            let params = if recipe.command == "doc.cut" {
+            let params = if recipe.command == cadio_model::commands::CUT {
                 serde_json::json!({"target":operands["a"],"tool":operands["b"]})
             } else {
                 operands.clone()
@@ -669,7 +669,7 @@ pub fn replay_at(
     document: &Document,
     parent: Option<&std::path::Path>,
 ) -> Result<Session, ProgramError> {
-    replay_inner(registry, document, None, parent, None)
+    replay_inner(registry, document, None, parent, None).map(|(session, _)| session)
 }
 
 /// Replay a document that is one file of a project rooted at `project`.
@@ -682,7 +682,7 @@ pub fn replay_in_project(
     parent: Option<&std::path::Path>,
     project: Option<&std::path::Path>,
 ) -> Result<Session, ProgramError> {
-    replay_inner(registry, document, None, parent, project)
+    replay_inner(registry, document, None, parent, project).map(|(session, _)| session)
 }
 
 /// Replay a document into a fresh [`Session`] seeded with optional prior [`super::brep_scope::BRepScope`]
@@ -692,7 +692,19 @@ pub fn replay_with_prior_scope(
     document: &Document,
     prior: Option<&super::brep_scope::BRepScope>,
 ) -> Result<Session, ProgramError> {
-    replay_inner(registry, document, prior, None, None)
+    replay_inner(registry, document, prior, None, None).map(|(session, _)| session)
+}
+
+/// Install a program for further editing, retaining the references bound during replay.
+pub(super) fn replay_editable(
+    registry: &Registry,
+    document: &Document,
+    parent: Option<&std::path::Path>,
+) -> Result<Session, ProgramError> {
+    let (mut session, program) = replay_inner(registry, document, None, parent, None)?;
+    session.set_recording(true);
+    session.set_program(program);
+    Ok(session)
 }
 
 fn replay_inner(
@@ -701,9 +713,9 @@ fn replay_inner(
     prior: Option<&super::brep_scope::BRepScope>,
     link_base: Option<&std::path::Path>,
     project: Option<&std::path::Path>,
-) -> Result<Session, ProgramError> {
+) -> Result<(Session, Vec<cadio_model::Record>), ProgramError> {
     validate(registry, document)?;
-    let resolved = resolve_document(document)?;
+    let mut resolved = resolve_document(document)?;
     let ui = UiSnapshot::default();
     let mut session = prepare_replay_session(&resolved.document);
     // Relative links resolve against the folder the document was opened from, which replay has
@@ -723,12 +735,17 @@ fn replay_inner(
         resolved.bindings,
     );
 
-    for record in &resolved.document.program {
+    for record in &mut resolved.document.program {
         replay_record(registry, &mut session, &ui, record)?;
+        // A source selector can be a face index. Bind it against this edit's own inputs,
+        // before later edits change the result or the index is mistaken for a cell ID.
+        if record.at.is_some() && !record.resolved.contains_key("cut_faces") {
+            session.record_cut_faces(record);
+        }
     }
     // A reader looks at faces, not cells: the join happens once, at the end of a replay.
     session.merge_display_faces();
-    Ok(session)
+    Ok((session, resolved.document.program))
 }
 
 #[cfg(test)]

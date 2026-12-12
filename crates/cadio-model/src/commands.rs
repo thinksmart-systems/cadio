@@ -18,6 +18,11 @@ use crate::{CurveDef, Plane, Point3, Sense, SurfaceDef, Vector3};
 pub const CREATE_BODY: &str = "doc.create_body";
 /// A body extruded from a drawn outline.
 pub const CREATE_PROFILE: &str = "doc.create_profile";
+mod boolean;
+pub use boolean::{BooleanParams, CutBodiesParams};
+
+/// A journalled removal with two explicit operands.
+pub const CUT: &str = "doc.cut";
 /// Two outlines combined on one plane.
 pub const BOOLEAN: &str = "doc.boolean";
 /// A rounded edge on a swept prism.
@@ -402,6 +407,7 @@ pub const NAMES: &[&str] = &[
     CREATE_BODY,
     CREATE_PROFILE,
     BOOLEAN,
+    CUT,
     FILLET,
     DIMENSION,
     SHELL,
@@ -521,24 +527,6 @@ pub struct CreateProfileParams {
     pub at: f64,
     #[serde(default)]
     pub name: Option<String>,
-}
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct BooleanParams {
-    /// The body that is kept.
-    pub a: String,
-    /// The body it is combined with.
-    pub b: String,
-    /// `union`, `difference` or `intersection`.
-    #[serde(default = "default_operation")]
-    #[schemars(title = "Operation")]
-    pub operation: String,
-    /// Optional pre-boolean fuzzy alignment tolerance (`> 0.0`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fuzzy_tolerance: Option<f64>,
-    /// Additional tool bodies for multi-body boolean (`general_fuse_many`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tools: Vec<String>,
 }
 fn is_false(value: &bool) -> bool {
     !*value
@@ -683,6 +671,7 @@ pub enum Command {
     CreateBody(CreateBodyParams),
     CreateProfile(CreateProfileParams),
     Boolean(BooleanParams),
+    Cut(CutBodiesParams),
     Fillet(FilletParams),
     Dimension(DimensionParams),
     /// A body hollowed to a wall, with one face left open.
@@ -732,6 +721,7 @@ impl Command {
             Command::CreateBody(_) => CREATE_BODY,
             Command::CreateProfile(_) => CREATE_PROFILE,
             Command::Boolean(_) => BOOLEAN,
+            Command::Cut(_) => CUT,
             Command::Fillet(_) => FILLET,
             Command::Dimension(_) => DIMENSION,
             Command::Shell(_) => SHELL,
@@ -781,6 +771,7 @@ impl Command {
             Command::CreateBody(params) => serde_json::to_value(params),
             Command::CreateProfile(params) => serde_json::to_value(params),
             Command::Boolean(params) => serde_json::to_value(params),
+            Command::Cut(params) => serde_json::to_value(params),
             Command::Fillet(params) => serde_json::to_value(params),
             Command::Dimension(params) => serde_json::to_value(params),
             Command::Shell(params) => serde_json::to_value(params),
@@ -838,26 +829,15 @@ pub fn validate(command: &Command) -> Result<(), String> {
             // Where the plane sits is a signed height: a tool for a recess is above the origin.
             length("at", params.at, -500.0, 500.0)
         }
-        Command::Boolean(params) => {
-            if params.a == params.b {
-                return Err("a body cannot be combined with itself".to_owned());
+        Command::Boolean(params) => params.validate(),
+        Command::Cut(params) => {
+            if params.target.is_empty() || params.tool.is_empty() {
+                return Err("a cut needs a target and a tool".into());
             }
-            if let Some(ft) = params.fuzzy_tolerance
-                && (!ft.is_finite() || ft <= 0.0)
-            {
-                return Err(format!(
-                    "`fuzzy_tolerance` is {ft}; fuzzy tolerance must be finite and positive"
-                ));
+            if params.target == params.tool {
+                return Err("a body cannot be cut with itself".into());
             }
-            for tool in &params.tools {
-                if tool.trim().is_empty() {
-                    return Err("boolean `tools` cannot contain an empty body name".to_owned());
-                }
-                if tool == &params.a {
-                    return Err("a body cannot be combined with itself".to_owned());
-                }
-            }
-            boolean_word(&params.operation).map(|_| ())
+            Ok(())
         }
         Command::Fillet(params) => {
             length("radius", params.radius, 0.0, 100.0)?;
@@ -2674,6 +2654,9 @@ pub fn validate_record(name: &str, params: &serde_json::Value) -> Result<(), Str
         CREATE_PROFILE => Command::CreateProfile(
             serde_json::from_value(params.clone()).map_err(|error| error.to_string())?,
         ),
+        CUT => {
+            Command::Cut(serde_json::from_value(params.clone()).map_err(|error| error.to_string())?)
+        }
         BOOLEAN => Command::Boolean(
             serde_json::from_value(params.clone()).map_err(|error| error.to_string())?,
         ),

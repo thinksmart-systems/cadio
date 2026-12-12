@@ -5071,64 +5071,36 @@ impl<'a> EvalCtx<'a> {
                 });
                 Ok(Value::Part(tp))
             }
-            "union" | "subtract" | "intersect" => {
-                check_arity(method, args, 3, span, self.source)?;
+            "cut" | "union" | "subtract" | "intersect" | "union_fuzzy" | "subtract_fuzzy"
+            | "intersect_fuzzy" => {
+                let fuzzy = method.ends_with("_fuzzy");
+                check_arity(method, args, if fuzzy { 4 } else { 3 }, span, self.source)?;
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let a = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 let b = expect_str(&args[2], arg_exprs[2].span(), self.source)?;
-                let op = match method {
-                    "union" => "union",
-                    "subtract" => "difference",
-                    _ => "intersection",
+                let mut fields = Vec::new();
+                let command = if method == "cut" {
+                    tp.part.cut_command(&a, &b)
+                } else {
+                    let operation =
+                        cadio_model::commands::boolean_word(method.trim_end_matches("_fuzzy"))
+                            .map_err(|e| self.source.err(span, e))?;
+                    let fuzzy_tolerance = if fuzzy {
+                        let t = expect_scalar(&args[3], arg_exprs[3].span(), self.source)?;
+                        let value = t.value;
+                        fields = self.scalar_fields(&[("fuzzy_tolerance", t)], active_loop);
+                        Some(value)
+                    } else {
+                        None
+                    };
+                    tp.part
+                        .boolean_command(operation, &a, &b, [], fuzzy_tolerance)
                 };
-                let cmd = Command::Boolean(BooleanParams {
-                    a: a.clone(),
-                    b: b.clone(),
-                    operation: op.to_owned(),
-                    fuzzy_tolerance: None,
-                    tools: Vec::new(),
-                });
-                self.validate_cmd(&tp.part, &id, &cmd, span)?;
-                tp.part = match method {
-                    "union" => tp.part.union(&id, &a, &b),
-                    "subtract" => tp.part.subtract(&id, &a, &b),
-                    _ => tp.part.intersect(&id, &a, &b),
-                };
-                tp.feature_metas.push(FeatureMeta {
-                    line,
-                    fields: Vec::new(),
-                });
-                Ok(Value::Part(tp))
-            }
-            "union_fuzzy" | "subtract_fuzzy" | "intersect_fuzzy" => {
-                check_arity(method, args, 4, span, self.source)?;
-                let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
-                let a = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
-                let b = expect_str(&args[2], arg_exprs[2].span(), self.source)?;
-                let fuzzy_tolerance = expect_scalar(&args[3], arg_exprs[3].span(), self.source)?;
-                let op = match method {
-                    "union_fuzzy" => "union",
-                    "subtract_fuzzy" => "difference",
-                    _ => "intersection",
-                };
-                let cmd = Command::Boolean(BooleanParams {
-                    a: a.clone(),
-                    b: b.clone(),
-                    operation: op.to_owned(),
-                    fuzzy_tolerance: Some(fuzzy_tolerance.value),
-                    tools: Vec::new(),
-                });
-                self.validate_cmd(&tp.part, &id, &cmd, span)?;
-                tp.part = match method {
-                    "union_fuzzy" => tp.part.union_fuzzy(&id, &a, &b, fuzzy_tolerance.value),
-                    "subtract_fuzzy" => tp.part.subtract_fuzzy(&id, &a, &b, fuzzy_tolerance.value),
-                    _ => tp.part.intersect_fuzzy(&id, &a, &b, fuzzy_tolerance.value),
-                };
-                tp.feature_metas.push(FeatureMeta {
-                    line,
-                    fields: self
-                        .scalar_fields(&[("fuzzy_tolerance", fuzzy_tolerance)], active_loop),
-                });
+                tp.part = tp
+                    .part
+                    .feature(&id, command)
+                    .map_err(|err| self.source.err(span, err.to_string()))?;
+                tp.feature_metas.push(FeatureMeta { line, fields });
                 Ok(Value::Part(tp))
             }
             "place_feature" => {

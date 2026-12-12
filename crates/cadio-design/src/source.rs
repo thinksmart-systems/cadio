@@ -165,6 +165,7 @@ fn is_feature_statement_method(name: &str) -> bool {
             | "heal_industrial"
             | "union"
             | "union_fuzzy"
+            | "cut"
             | "subtract"
             | "subtract_fuzzy"
             | "intersect"
