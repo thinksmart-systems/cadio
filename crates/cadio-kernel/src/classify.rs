@@ -29,7 +29,7 @@ use crate::spatial::{Aabb3, Bvh};
 use crate::surface_eval::SurfaceEval;
 
 mod trim;
-pub(crate) use trim::{PreparedFaceTrim, circular_openings_fit};
+pub(crate) use trim::{PreparedFaceTrim, validate_openings};
 
 /// Where a point stands against a closed solid.
 #[derive(Debug, Clone, Copy, PartialEq)]

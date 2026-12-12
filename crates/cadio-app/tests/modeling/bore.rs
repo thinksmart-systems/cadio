@@ -322,3 +322,45 @@ fn the_bore_is_drawn_and_shades_as_a_curve() {
         "and it changes by at most one tone per sample: worst step {worst:.0}"
     );
 }
+
+#[test]
+fn a_bore_must_stay_inside_the_final_rounded_outline() {
+    use cadio_app::session::driver::Driver;
+    use serde_json::json;
+
+    let plate = |width, height| json!({"width":width,"height":height,"below":5,"above":5});
+    let round = |radius| json!({"id":"f1","radius":radius});
+    let drill = json!({"id":"f1","radius":0.5,"hole_x":9.25,"hole_y":4.25});
+    // The disk fits the rectangle. R4 removes even the nearest point of the disk.
+    for (width, height, radius, command, params) in [
+        (20, 10, 4, "doc.cut_hole", drill.clone()),
+        (20, 10, 1, "doc.fillet", round(4)),
+        (
+            24,
+            14,
+            4,
+            "doc.set_params",
+            json!({"id":"f1","params":{"width":20,"height":10}}),
+        ),
+    ] {
+        let mut driver = Driver::new();
+        driver
+            .call("doc.create_body", plate(width, height))
+            .unwrap();
+        driver.call("doc.fillet", round(radius)).unwrap();
+        if command != "doc.cut_hole" {
+            driver.call("doc.cut_hole", drill.clone()).unwrap();
+        }
+        let before = driver.call("observe.document", json!({})).unwrap().result;
+        let undo = driver.session().undo_depth();
+        let err = driver
+            .call(command, params)
+            .expect_err("bore outside the material");
+        assert!(format!("{err:?}").contains("clearance"), "{err:?}");
+        assert_eq!(driver.session().undo_depth(), undo);
+        assert_eq!(
+            driver.call("observe.document", json!({})).unwrap().result,
+            before
+        );
+    }
+}
