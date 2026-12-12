@@ -99,8 +99,10 @@ impl Workbench {
         scene: &[SceneEntity],
     ) -> Vec<crate::gpu::GizmoPrimitive> {
         let view = self.session().view();
+        let mut handles = self.handles_for(scene);
+        handles.retain(|h| !h.is_bore());
         m::primitives(
-            &self.handles_for(scene),
+            &handles,
             view.camera(),
             view.viewport(),
             &crate::theme::tokens(self.dark),

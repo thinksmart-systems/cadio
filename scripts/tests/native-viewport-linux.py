@@ -99,6 +99,39 @@ def interference_gate(call, display, wid):
             "program_digest":original_program,"document_unchanged":True}
 
 
+def restore_gate(call, scratch):
+    """Drive the same visible task through the authenticated agent socket."""
+    example = scratch / "motor.cadio"
+    example.write_bytes((Path(__file__).resolve().parents[2] / "examples/gallery/motor_plate.cadio").read_bytes())
+    original = call("observe.tabs")
+    call("ui.open_tab", {"path":str(example)})
+    def bore():
+        return next(v["value"] for v in call("observe.parameters")["parameters"] if v["name"]=="bore")
+    def press(prefix):
+        def available():
+            return next((h["name"] for h in call("observe.handles")["handles"]
+                         if h["enabled"] and (h["name"]==prefix or (prefix.endswith(":") and h["name"].startswith(prefix)))), None)
+        name = wait(available)
+        call("system.press", {"name":name})
+        return name
+    assert bore() == 21
+    task = call("plan.run", {"steps":[
+        {"id":"doc.set_parameter", "params":{"name":"bore","expr":expr}} for expr in ("22", "22.4")
+    ]})
+    assert task["ok"] and bore() == 22.4, task
+    press("workspace:review")
+    sequence = press("agent:before:").split(":")[-1]
+    assert bore() == 22.4
+    press("agent:current:"+sequence)
+    press("agent:restore:"+sequence)
+    assert bore() == 21
+    call("doc.undo")
+    assert bore() == 22.4
+    press("workspace:model")
+    call("ui.close_tab", {"discard":True})
+    assert call("observe.tabs") == original
+
+
 def run(binary, scratch, software, wayland, benchmark=False, legacy=False, period_ms=1500, editor=False, clash_only=False):
     display = LinuxDisplay(wayland, legacy)
     env = {**os.environ, "GDK_BACKEND":"wayland" if wayland else "x11", "GSK_RENDERER":"cairo", "CADIO_AGENT":"1",
@@ -322,6 +355,7 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
         move_off_model()
         resized_pixels = wait(plate)
         clash_pixels = interference_gate(call,display,wid)
+        if not legacy: restore_gate(call, scratch)
         # GApplication forwards a second OS launch to the same visible workbench.
         second = scratch / "second plate.cadio"
         second.write_bytes(doc.read_bytes())

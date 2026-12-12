@@ -291,3 +291,144 @@ impl Workbench {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plate() -> Workbench {
+        let mut w = Workbench::new();
+        let text = include_str!("../../../../../examples/gallery/motor_plate.cadio");
+        w.call("doc.load_text", json!({"text":text})).unwrap();
+        w
+    }
+
+    fn plan(w: &mut Workbench, final_diameter: &str) {
+        let request = Request {
+            id: "plan.run".into(),
+            params: json!({"steps":[
+                {"id":"doc.set_parameter", "params":{"name":"bore","expr":"22"}},
+                {"id":"doc.set_parameter", "params":{"name":"bore","expr":final_diameter}}
+            ]}),
+            if_revision: Some(w.session().revision()),
+            allow_paths: vec![],
+            token: String::new(),
+        };
+        let response = w.answer_agent(&mut AgentCore::new(), request);
+        assert!(response.ok, "{response:?}");
+    }
+
+    #[test]
+    fn sdk_restores_the_whole_task_keeping_a_later_thickness_edit_and_one_undo() {
+        use nsh_core::prelude::*;
+        use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
+        let (mut harness, state) = AgentCoreHarness::mount_with(|| {
+            let mut w = plate();
+            plan(&mut w, "22.4");
+            assert!(!w.agent_open);
+            // Review must update an already mounted journal without closing it.
+            w.agent_open = true;
+            let (_, volume) = w.task_result(1).unwrap();
+            let delta = std::f64::consts::PI * (10.5 * 10.5 - 11.2 * 11.2) * 6.;
+            assert!((volume.unwrap() - delta).abs() < 1e-5);
+            assert_eq!(w.session().parameters()["bore"], "22.4");
+            assert!(w.call("ui.agent_undo", json!({"sequence":1})).is_err());
+            w.call("doc.set_parameter", json!({"name":"thickness","expr":"8"}))
+                .unwrap();
+            let state = std::rc::Rc::new(std::cell::RefCell::new(w));
+            (
+                crate::shell_nsh::workbench(state.clone(), signal(0), view()),
+                state,
+            )
+        });
+        let press = |h: &mut AgentCoreHarness, name: &str| {
+            let result = h.act(&[AgentStep::new(format!("cadio.{name}"), "press")]);
+            assert!(result[0].ok, "{result:?}");
+        };
+        press(&mut harness, "workspace:review");
+        let undo = state.borrow().session().undo_depth();
+        let camera = *state.borrow().session().view().camera();
+        let selection = state.borrow().session().view().selection().picks().to_vec();
+        let revision = state.borrow().session().revision();
+        press(&mut harness, "agent:before:1");
+        {
+            let w = state.borrow();
+            assert_eq!(w.previewed_task(), Some(1));
+            assert!(w.current_handles().is_empty());
+            let bore = w.review().rollback_preview.as_ref().unwrap().bore.unwrap();
+            assert!((bore.diameter - 21.).abs() < 1e-4);
+            assert_eq!(w.comparison_bore(), Some((1, 22.4)));
+            assert_eq!(w.session().revision(), revision);
+            assert_eq!(w.session().undo_depth(), undo);
+            assert_eq!(w.session().parameters()["bore"], "22.4");
+            assert_eq!(w.session().parameters()["thickness"], "8");
+            let scene = crate::shell_nsh::viewport::displayed_scene(&w);
+            assert!(
+                scene[0]
+                    .bands
+                    .iter()
+                    .any(|b| (b.low_radius - 10.5).abs() < 1e-4)
+            );
+            let b = scene[0].bounds().unwrap();
+            assert!((b.max.z - b.min.z - 8.).abs() < 1e-4);
+        }
+        press(&mut harness, "agent:current:1");
+        assert_eq!(state.borrow().previewed_task(), None);
+        assert_eq!(*state.borrow().session().view().camera(), camera);
+        assert_eq!(
+            state.borrow().session().view().selection().picks(),
+            selection
+        );
+        press(&mut harness, "agent:restore:1");
+        let mut w = state.borrow_mut();
+        assert_eq!(w.session().parameters()["bore"], "21");
+        assert_eq!(w.session().parameters()["thickness"], "8");
+        let expected = (46. * 46. - std::f64::consts::PI * 10.5 * 10.5) * 8.;
+        assert!((w.session().features()[0].volume().unwrap() - expected).abs() < 1e-5);
+        assert_eq!(w.session().undo_depth(), undo + 1);
+        w.call("doc.undo", json!({})).unwrap();
+        assert_eq!(w.session().parameters()["bore"], "22.4");
+        assert_eq!(w.session().parameters()["thickness"], "8");
+    }
+
+    #[test]
+    fn stale_controls_other_tabs_and_conflicting_edits_cannot_restore() {
+        let mut w = plate();
+        plan(&mut w, "22.4");
+        let old = w.session().revision();
+        assert!(w.workspace_action("workspace:review"));
+        w.compare_task(1, old, true).unwrap();
+        assert_eq!(w.previewed_task(), Some(1));
+        w.call("ui.new_tab", json!({})).unwrap();
+        assert!(w.restore_task(1, w.session().revision()).is_err());
+        w.call("ui.switch_tab", json!({"index":0})).unwrap();
+        assert_eq!(w.previewed_task(), None);
+        w.compare_task(1, old, true).unwrap();
+        w.call("doc.set_parameter", json!({"name":"thickness","expr":"8"}))
+            .unwrap();
+        assert_eq!(w.previewed_task(), None);
+        assert!(w.compare_task(1, old, true).is_err());
+        assert!(w.restore_task(1, old).is_err());
+        w.call("doc.set_parameter", json!({"name":"bore","expr":"23"}))
+            .unwrap();
+        let revision = w.session().revision();
+        assert!(
+            w.restore_task(1, revision)
+                .unwrap_err()
+                .to_string()
+                .contains("bore changed")
+        );
+        assert_eq!(w.session().revision(), revision);
+        assert_eq!(w.session().parameters()["bore"], "23");
+    }
+
+    #[test]
+    fn a_returned_plan_failure_surfaces_even_when_the_transport_succeeded() {
+        let mut w = plate();
+        plan(&mut w, "missing_parameter");
+        assert!(w.agent_open);
+        assert!(w.failed_plans[&1].contains("rolled back"));
+        assert!(w.restore_label(1).is_none());
+        assert_eq!(w.session().parameters()["bore"], "21");
+    }
+}

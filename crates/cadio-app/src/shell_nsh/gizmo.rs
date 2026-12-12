@@ -16,6 +16,9 @@ pub(super) fn paint(mut p: Painter, s: &Workbench) -> Painter {
     let mut handles = s.projected_gizmos();
     handles.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     for h in handles {
+        if h.handle.is_bore() {
+            continue;
+        }
         let drag = s
             .gizmo()
             .drag
@@ -111,6 +114,7 @@ pub(super) fn overlay(w: Window) -> View {
                 s.session().revision(),
                 s.task_generation(),
                 s.gizmo_generation(),
+                s.review().generation,
                 s.gizmo().mode,
                 s.sketch_open(),
                 s.picker,
@@ -138,11 +142,37 @@ pub(super) fn overlay(w: Window) -> View {
             .filter_map(|h| m::project_handle(h, &cam, vp))
             .collect::<Vec<_>>()
     });
+    let preview = computed(move || {
+        key.get();
+        w.read(|s| s.review().rollback_preview.as_ref().and_then(|p| p.bore))
+    });
+    // The endpoints stay fixed across appearance changes. Invalidate the ink separately.
+    let dark = computed(move || {
+        w.changed.get();
+        w.read(|s| s.dark)
+    });
+    let leader = computed(move || {
+        let (cam, vp) = camera.get();
+        let a = if let Some(bore) = preview.get() {
+            cam.project(bore.origin, vp)?.screen
+        } else {
+            projects
+                .get()
+                .into_iter()
+                .find(|h| h.handle.is_bore())?
+                .start
+        };
+        let end = Point2::new(
+            (a.x + (vp.width * 0.21).min(142.)).clamp(42., (vp.width - 68.).max(42.)),
+            (a.y - 65.).clamp(64., (vp.height - 24.).max(64.)),
+        );
+        Some((a, end))
+    });
     let names = computed(move || {
         projects
             .get()
             .into_iter()
-            .map(|p| p.handle.name)
+            .map(|p| (p.handle.is_bore(), p.handle.name))
             .collect::<Vec<_>>()
     });
     let active_badge = computed(move || {
@@ -167,10 +197,13 @@ pub(super) fn overlay(w: Window) -> View {
             .w_full()
             .h_full()
             .pointer_events(nsh_core::PointerEvents::BoxNone);
-        for name in names.get() {
+        for (bore, name) in names.get() {
             // Store only the stable semantic name so a drag can cross layout updates.
             let saved = stored(name.clone());
             let screen = computed(move || {
+                if bore && let Some((_, end)) = leader.get() {
+                    return end;
+                }
                 projects
                     .get()
                     .into_iter()
@@ -181,6 +214,32 @@ pub(super) fn overlay(w: Window) -> View {
             let loc = signal(None::<([f32; 2], Point2)>);
             let t = w.colors();
             let badge = dynamic(move || {
+                if bore {
+                    let Some(h) = projects.get().into_iter().find(|h| h.handle.is_bore()) else {
+                        return view();
+                    };
+                    let diameter = w.read(|s| {
+                        s.gizmo()
+                            .drag
+                            .as_ref()
+                            .filter(|d| d.handle.is_bore())
+                            .map_or(h.handle.row.value, |d| d.current_value)
+                    }) * 2.;
+                    return view()
+                        .w_full()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(color!(t, accent))
+                        .pointer_events(nsh_core::PointerEvents::None)
+                        .child(
+                            text(format!("Ø{diameter:.2} ↔"))
+                                .font_family("monospace")
+                                .text_size(px(t.text_ui))
+                                .text_color(color!(t, on_accent)),
+                        );
+                }
                 if !saved.with(|name| active_badge.get().as_ref() == Some(name)) {
                     let Some(projected) = projects
                         .get()
@@ -274,10 +333,10 @@ pub(super) fn overlay(w: Window) -> View {
             });
             let hit = view()
                 .absolute()
-                .left(move || px(screen.get().x - 10.))
-                .top(move || px(screen.get().y - 10.))
-                .w(px(20.))
-                .h(px(20.))
+                .left(move || px(screen.get().x - if bore { 37.5 } else { 10. }))
+                .top(move || px(screen.get().y - if bore { 13. } else { 10. }))
+                .w(px(if bore { 75. } else { 20. }))
+                .h(px(if bore { 26. } else { 20. }))
                 .accessible(true)
                 .role(nsh_core::AccessibilityRole::Button)
                 .label(name.clone())
@@ -341,6 +400,11 @@ pub(super) fn overlay(w: Window) -> View {
                 .unwrap_or_default()
         });
         let at = computed(move || {
+            if target.with(|name| name == "gizmo:radius")
+                && let Some((_, end)) = leader.get()
+            {
+                return Point2::new(end.x - 50., end.y);
+            }
             projects
                 .get()
                 .into_iter()
@@ -394,6 +458,64 @@ pub(super) fn overlay(w: Window) -> View {
         .w_full()
         .h_full()
         .pointer_events(nsh_core::PointerEvents::BoxNone)
+        .child(
+            canvas(move || {
+                let p = Painter::new();
+                if let Some((a, b)) = leader.get() {
+                    let t = crate::theme::tokens(dark.get());
+                    p.begin_path()
+                        .line_width(1.25)
+                        .stroke_color(color!(t, ink))
+                        .move_to(a.x, a.y)
+                        .line_to(b.x - 55., b.y)
+                        .line_to(b.x, b.y)
+                        .stroke()
+                        .begin_path()
+                        .arc(a.x, a.y, 3.8, 0., std::f32::consts::TAU)
+                        .fill_color(color!(t, accent))
+                        .fill()
+                        .stroke()
+                } else {
+                    p
+                }
+            })
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .w_full()
+            .h_full()
+            .pointer_events(nsh_core::PointerEvents::None),
+        )
+        .child(dynamic(move || {
+            let Some(bore) = preview.get() else {
+                return view();
+            };
+            let Some((_, end)) = leader.get() else {
+                return view();
+            };
+            let t = w.colors();
+            pane(
+                w,
+                "review:bore",
+                view()
+                    .absolute()
+                    .left(px(end.x - 31.))
+                    .top(px(end.y - 13.))
+                    .w(px(62.))
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(color!(t, accent))
+                    .pointer_events(nsh_core::PointerEvents::None)
+                    .child(
+                        text(format!("Ø{:.2}", bore.diameter))
+                            .font_family("monospace")
+                            .text_size(px(t.text_ui))
+                            .text_color(color!(t, on_accent)),
+                    ),
+            )
+        }))
         .child(floating)
         .child(editor)
 }
