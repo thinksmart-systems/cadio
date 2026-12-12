@@ -4286,7 +4286,7 @@ impl Session {
             .iter()
             .position(|feature| feature.id == resolved_id)
             .ok_or_else(|| format!("no feature `{id}`"))?;
-        let recipe = self.document.features[index]
+        let mut recipe = self.document.features[index]
             .recipe
             .clone()
             .ok_or_else(|| format!("`{id}` is fixture geometry and cannot be cut"))?;
@@ -4300,19 +4300,13 @@ impl Session {
             ));
         }
 
-        let mut params = recipe.params.clone();
-        let Some(object) = params.as_object_mut() else {
+        let Some(object) = recipe.params.as_object_mut() else {
             return Err("parameters must be an object".to_owned());
         };
         object.insert("hole_x".to_owned(), serde_json::json!(hole_x));
         object.insert("hole_y".to_owned(), serde_json::json!(hole_y));
         object.insert("radius".to_owned(), serde_json::json!(radius));
-        let next = Recipe::new("doc.cut_hole", params);
-        let body = Self::build(&next)?;
-
-        self.commit_body_edit(index, body, None, |feature| {
-            feature.recipe = Some(next);
-        })
+        self.finish_plate(index, recipe, "doc.cut_hole")
     }
 
     /// Merge a rod through a box feature.
@@ -4327,7 +4321,7 @@ impl Session {
             .iter()
             .position(|feature| feature.id == id)
             .ok_or_else(|| format!("no feature `{id}`"))?;
-        let recipe = self.document.features[index]
+        let mut recipe = self.document.features[index]
             .recipe
             .clone()
             .ok_or_else(|| format!("`{id}` is fixture geometry and cannot be merged with"))?;
@@ -4338,20 +4332,14 @@ impl Session {
             ));
         }
 
-        let mut params = recipe.params.clone();
-        let Some(object) = params.as_object_mut() else {
+        let Some(object) = recipe.params.as_object_mut() else {
             return Err("parameters must be an object".to_owned());
         };
         object.insert("hole_x".to_owned(), serde_json::json!(0.0));
         object.insert("hole_y".to_owned(), serde_json::json!(0.0));
         object.insert("radius".to_owned(), serde_json::json!(radius));
         object.insert("reach".to_owned(), serde_json::json!(reach));
-        let next = Recipe::new("doc.union_rod", params);
-        let body = Self::build(&next)?;
-
-        self.commit_body_edit(index, body, None, |feature| {
-            feature.recipe = Some(next);
-        })
+        self.finish_plate(index, recipe, "doc.union_rod")
     }
 
     /// Move a feature and refresh the dependents affected by its placement.
@@ -5924,6 +5912,9 @@ impl Session {
                  edges of one"
             ));
         }
+        if !recipe.direct_edits.is_empty() {
+            return Err("a four-edge round cannot retain displaced plate sides".into());
+        }
         if self.document.features[index].top_fillet.is_some()
             || self.document.features[index].fillet.is_some()
         {
@@ -6093,11 +6084,7 @@ impl Session {
         });
         let top = self.document.features[index].top_fillet;
         let four = self.document.features[index].four_edge;
-        let body = Self::with_four_edge(
-            Self::with_top_fillet(self.build_recipe(&recipe), fillet.clone(), top),
-            &recipe,
-            four,
-        )?;
+        let body = self.rounded_body(&recipe, fillet.clone(), top, four)?;
         let updated = self.commit_body_edit(index, body, None, |feature| {
             feature.fillet = fillet;
         })?;
@@ -6340,13 +6327,7 @@ impl Session {
                     cadio_model::Tolerance::default(),
                 )
             }
-            cadio_model::commands::CREATE_BODY => cadio_kernel::extrude_on(
-                &cadio_model::Profile::rectangle(value("width", 2.0), value("height", 3.0)),
-                plane,
-                cadio_kernel::Limit::offset(value("below", 1.0)),
-                cadio_kernel::Limit::offset(value("above", 1.0)),
-                cadio_model::Tolerance::default(),
-            ),
+            cadio_model::commands::CREATE_BODY => return recipe.rectangle(plane, value),
             "doc.revolve" => {
                 let axis = cadio_model::Axis::parse(&word("axis", "z")).ok_or_else(|| {
                     format!(
@@ -6368,45 +6349,27 @@ impl Session {
                     cadio_model::Tolerance::default(),
                 )
             }
-            "doc.cut_hole" => {
-                let base = cadio_kernel::extrude(
-                    &cadio_model::Profile::rectangle(value("width", 20.0), value("height", 30.0)),
-                    cadio_kernel::Limit::offset(value("below", 5.0)),
-                    cadio_kernel::Limit::offset(value("above", 5.0)),
-                    cadio_model::Tolerance::default(),
-                )
-                .map_err(|error| error.to_string())?;
-                cadio_kernel::cut_through_hole(
-                    &base,
-                    cadio_kernel::Hole::at(
-                        value("hole_x", 0.0),
-                        value("hole_y", 0.0),
-                        value("radius", 4.0),
-                    ),
-                )
-            }
-            "doc.union_rod" => {
-                let (below, above) = (value("below", 5.0), value("above", 5.0));
-                let reach = value("reach", 5.0);
-                let base = cadio_kernel::extrude(
-                    &cadio_model::Profile::rectangle(value("width", 20.0), value("height", 30.0)),
-                    cadio_kernel::Limit::offset(below),
-                    cadio_kernel::Limit::offset(above),
-                    cadio_model::Tolerance::default(),
-                )
-                .map_err(|error| error.to_string())?;
-                cadio_kernel::union_through_rod(
-                    &base,
-                    cadio_kernel::Rod::new(
-                        cadio_kernel::Hole::at(
-                            value("hole_x", 0.0),
-                            value("hole_y", 0.0),
-                            value("radius", 4.0),
+            "doc.cut_hole" | "doc.union_rod" => {
+                let base = recipe.rectangle(plane, value)?;
+                let hole = cadio_kernel::Hole::at(
+                    value("hole_x", 0.),
+                    value("hole_y", 0.),
+                    value("radius", 4.),
+                );
+                if recipe.command == "doc.cut_hole" {
+                    cadio_kernel::cut_through_hole(&base, hole)
+                } else {
+                    let reach = value("reach", 5.);
+                    let sweep = base.sweep.ok_or("a rod requires a swept plate")?;
+                    cadio_kernel::union_through_rod(
+                        &base,
+                        cadio_kernel::Rod::new(
+                            hole,
+                            sweep.plane.origin.z - sweep.below - reach,
+                            sweep.plane.origin.z + sweep.above + reach,
                         ),
-                        -(below + reach),
-                        above + reach,
-                    ),
-                )
+                    )
+                }
             }
             "doc.create_slot" => {
                 let height = value("height", 3.0);
@@ -6496,7 +6459,10 @@ impl Session {
             return Err("parameters must be an object".to_owned());
         }
 
-        let mut next_recipe = Recipe::new(recipe.command.clone(), merged);
+        let mut next_recipe = Recipe {
+            params: merged,
+            ..recipe
+        };
         self.resolve_profile_projections(
             &mut next_recipe,
             index,
@@ -6513,11 +6479,7 @@ impl Session {
         let fillet = self.document.features[index].fillet.clone();
         let top = self.document.features[index].top_fillet;
         let four = self.document.features[index].four_edge;
-        let body = Self::with_four_edge(
-            Self::with_top_fillet(self.build_recipe(&next_recipe), fillet, top),
-            &next_recipe,
-            four,
-        )?;
+        let body = self.rounded_body(&next_recipe, fillet, top, four)?;
 
         let updated = self.commit_body_edit(index, body, None, |feature| {
             feature.recipe = Some(next_recipe);
@@ -6581,11 +6543,7 @@ impl Session {
         let fillet = self.document.features[index].fillet.clone();
         let top = self.document.features[index].top_fillet;
         let four = self.document.features[index].four_edge;
-        let body = Self::with_four_edge(
-            Self::with_top_fillet(self.build_recipe(&next_recipe), fillet, top),
-            &next_recipe,
-            four,
-        )?;
+        let body = self.rounded_body(&next_recipe, fillet, top, four)?;
 
         self.commit_body_edit(index, body, None, |feature| {
             feature.recipe = Some(next_recipe);

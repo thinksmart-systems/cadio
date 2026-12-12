@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Feature, Session};
 
+mod prism;
 mod replay;
 use replay::Change;
 pub(super) use replay::{Cut, DirectEdit};
@@ -254,6 +255,19 @@ fn format_radii_summary(radii: &[f64]) -> String {
     }
 }
 
+impl Feature {
+    fn has_round(&self) -> bool {
+        self.fillet.is_some() || self.top_fillet.is_some() || self.four_edge.is_some()
+    }
+
+    fn update_after_edit(&mut self, size: f32, name: Option<&str>) {
+        self.size = size;
+        if let Some(name) = name.map(str::trim).filter(|s| !s.is_empty()) {
+            self.name = name.to_owned();
+        }
+    }
+}
+
 impl Session {
     fn resolve_target_body_id(&self, id: Option<&str>, verb: &str) -> Result<String, String> {
         if let Some(explicit) = id.map(str::trim).filter(|s| !s.is_empty()) {
@@ -295,8 +309,7 @@ impl Session {
         change: Option<(&[EntityId], Change)>,
     ) -> Result<Feature, String> {
         let feature = &self.document.features[index];
-        let decorated =
-            feature.fillet.is_some() || feature.top_fillet.is_some() || feature.four_edge.is_some();
+        let decorated = feature.has_round();
         let edit = if let Some(recipe) = feature.recipe.as_ref().filter(|r| r.is_boolean())
             && (change.is_some() || decorated || feature.body.as_deref() != Some(&body))
         {
@@ -312,6 +325,15 @@ impl Session {
                 None
             };
             Some(tracked.unwrap_or(DirectEdit::Untracked))
+        } else if feature.recipe.as_ref().is_some_and(|r| {
+            (change.is_some() || !r.direct_edits.is_empty())
+                && matches!(
+                    r.command.as_str(),
+                    cadio_model::commands::CREATE_BODY | "doc.cut_hole" | "doc.union_rod"
+                )
+        }) && (decorated || feature.body.as_deref() != Some(&body))
+        {
+            Some(DirectEdit::Untracked)
         } else {
             None
         };
@@ -320,13 +342,10 @@ impl Session {
             if let (Some(edit), Some(recipe)) = (edit, &mut feature.recipe) {
                 recipe.direct_edits.push(edit);
             }
-            feature.size = next_size;
+            feature.update_after_edit(next_size, name);
             feature.fillet = None;
             feature.top_fillet = None;
             feature.four_edge = None;
-            if let Some(custom_name) = name.map(str::trim).filter(|s| !s.is_empty()) {
-                feature.name = custom_name.to_owned();
-            }
         })
     }
 
@@ -344,15 +363,12 @@ impl Session {
             OFFSET_FACES,
             &mut rebinds,
         )?;
-        let (next_body, journal) =
-            cadio_kernel::direct::offset_faces_journalled(&body, &face_ids, params.distance)
-                .map_err(|error| error.to_string())?;
-        let updated = self.commit_direct_edit(
+        let updated = self.edit_faces(
             index,
-            next_body,
+            &body,
+            &face_ids,
+            Change::Offset(params.distance),
             params.name.as_deref(),
-            Some(&journal),
-            Some((&face_ids, Change::Offset(params.distance))),
         )?;
         for record in rebinds {
             self.brep_scope.record_rebind(record);
@@ -379,15 +395,12 @@ impl Session {
             params.translation[1],
             params.translation[2],
         );
-        let (next_body, journal) =
-            cadio_kernel::direct::move_faces_journalled(&body, &face_ids, translation)
-                .map_err(|error| error.to_string())?;
-        let updated = self.commit_direct_edit(
+        let updated = self.edit_faces(
             index,
-            next_body,
+            &body,
+            &face_ids,
+            Change::Move(translation),
             params.name.as_deref(),
-            Some(&journal),
-            Some((&face_ids, Change::Move(translation))),
         )?;
         for record in rebinds {
             self.brep_scope.record_rebind(record);

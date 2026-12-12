@@ -469,7 +469,7 @@ fn round(
 /// material in rather than taking it away, which is a different operation with its own
 /// closed form. Picking a concave edge by hand is still refused by name.
 pub fn convex_vertical_edges(body: &Body) -> Vec<EntityId> {
-    let Ok((profile, _)) = profile_of(body) else {
+    let Ok((profile, sweep)) = profile_of(body) else {
         return Vec::new();
     };
     let Ok(corners) = corners_of(&profile) else {
@@ -485,7 +485,7 @@ pub fn convex_vertical_edges(body: &Body) -> Vec<EntityId> {
             let Some(a) = body.vertex(edge.vertices[0]) else {
                 return false;
             };
-            let at = Point2::new(a.point.x, a.point.y);
+            let at = sweep.plane.to_2d(a.point);
             corners
                 .iter()
                 .position(|corner| {

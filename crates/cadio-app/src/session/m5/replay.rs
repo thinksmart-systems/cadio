@@ -11,6 +11,7 @@ pub(in crate::session) enum DirectEdit {
         targets: Vec<Support>,
         change: Change,
     },
+    Prism(super::prism::Shift),
     Untracked,
 }
 
@@ -99,7 +100,7 @@ fn cylinders(body: &Body, sense: Sense) -> impl Iterator<Item = (EntityId, Cylin
         })
 }
 
-fn planes(body: &Body) -> impl Iterator<Item = (EntityId, Plane)> + '_ {
+pub(super) fn planes(body: &Body) -> impl Iterator<Item = (EntityId, Plane)> + '_ {
     body.shells.iter().flat_map(|s| &s.faces).filter_map(|f| {
         let SurfaceDef::Plane { origin, normal } = *body.surface(f.surface)? else {
             return None;
