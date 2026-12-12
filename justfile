@@ -175,4 +175,5 @@ formal-check:
         exit 1; \
     fi; \
     quint typecheck formal/plan_coedit.qnt && \
-    quint run --backend=typescript --invariant=invAll --max-samples=200 --max-steps=20 formal/plan_coedit.qnt
+    quint test --backend=typescript formal/plan_coedit.qnt && \
+    quint run --backend=typescript --invariant=invAll --max-samples=1000 --max-steps=40 --verbosity=1 formal/plan_coedit.qnt

@@ -12,6 +12,8 @@
 //      assuming the result directly.
 //   4. Revision monotonicity: every committed state transition never decreases
 //      the session revision.
+// The model covers steps that push one undo frame. It does not model steps that
+// replace document history or metadata-only and read-only commands.
 
 module plan_coedit {
   pure val DOC_VALUES: Set[int] = Set(1, 2, 3, 4)
@@ -247,8 +249,7 @@ module plan_coedit {
   }
 
   // Pop one undo frame during rollback until `undoStack.length() == planFloorDepth`.
-  // Notice `doc'` comes strictly from `undoStack.head()` — NOT `planStartDoc` —
-  // so `invRollbackRestoresStartDoc` is a genuine inductive stack property.
+  // The restored document comes from history, not from the asserted start snapshot.
   action planRollbackStep = all {
     planActive,
     planRollingBack,
@@ -328,17 +329,38 @@ module plan_coedit {
     (planFailedStale and planHasHumanIntervened) implies
       (doc == planHumanDoc and not(planRolledBack))
 
-  // 4. Inductive atomic rollback: once step-by-step undo unwinding finishes,
+  // 4. Atomic rollback: once step-by-step undo unwinding finishes,
   //    `doc` equals `planStartDoc` at the exact pre-plan undo depth.
   val invRollbackRestoresStartDoc: bool =
     (not(planActive) and planRolledBack) implies
       (doc == planStartDoc and undoStack.length() == planFloorDepth)
 
-  // 5. While an uncontested plan is executing (not rolling back), undo depth
-  //    matches floor + applied steps and the bottom of the plan slice holds `planStartDoc`.
+  // 5. While an uncontested plan is executing, undo depth matches floor + applied steps.
   val invStepCountMatchesDepth: bool =
     (planActive and not(planRollingBack) and not(planHasHumanIntervened)) implies
       (undoStack.length() == planFloorDepth + planStepsApplied)
+
+  run rollbackPopsTwoFramesWithoutRemovingPriorHistoryTest = init
+    .then(humanEdit(1))
+    .then(planStart(1))
+    .then(planStepSuccess(2))
+    .then(planStepSuccess(3))
+    .then(planStepFailBeginRollback)
+    .then(planRollbackStep)
+    .expect(invAll and planRollingBack and doc == 2 and undoStack == List(1, 0))
+    .then(planRollbackStep)
+    .expect(invAll and planRolledBack and doc == 1 and revision == 5
+      and undoStack == List(0) and redoStack == List(2, 3))
+
+  run humanUndoChangesTheFloorAndLeavesThePlanStaleTest = init
+    .then(humanEdit(1))
+    .then(planStart(1))
+    .then(planStepSuccess(2))
+    .then(humanUndo)
+    .then(humanUndo)
+    .then(planStepStale)
+    .expect(invAll and planFailedStale and not(planRolledBack) and doc == 0
+      and undoStack == List() and redoStack == List(1, 2))
 
   val invAll: bool = and {
     invRevisionMonotonic,
