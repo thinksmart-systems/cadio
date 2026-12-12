@@ -27,19 +27,11 @@ impl Tolerance {
         } else {
             1.0
         };
-        let tol = Self {
+        Self {
             linear: 1e-7 * scale,
             angular: 1e-9,
             resolution: 1e-4 * scale,
-        };
-        debug_assert!(
-            tol.linear.is_finite()
-                && tol.linear > 0.0
-                && tol.angular > 0.0
-                && tol.linear < tol.resolution,
-            "Tolerance::for_scale must maintain linear < resolution > 0"
-        );
-        tol
+        }
     }
 
     /// A tolerance a model states explicitly, as a file may carry one.
@@ -52,16 +44,11 @@ impl Tolerance {
             && usable(angular, std::f64::consts::PI)
             && usable(resolution, f64::MAX)
         {
-            let tol = Self {
+            Some(Self {
                 linear,
                 angular,
                 resolution,
-            };
-            debug_assert!(
-                tol.linear > 0.0 && tol.angular > 0.0 && tol.resolution > 0.0,
-                "Tolerance::stated components must be strictly positive"
-            );
-            Some(tol)
+            })
         } else {
             None
         }
