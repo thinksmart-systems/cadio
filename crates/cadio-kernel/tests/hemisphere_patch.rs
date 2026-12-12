@@ -434,3 +434,44 @@ fn the_polar_interior_keeps_a_ridge_missing_from_the_square_rim() {
             .any(|p| p.distance(ridge) < 1e-8)
     );
 }
+
+#[test]
+fn the_spline_equator_of_a_patched_sphere_keeps_its_vector_area() {
+    use cadio_model::{Coedge, CurveDef, CurveRef, Edge, Vertex, nurbs::NurbsCurve};
+    let mut body = two_hemispheres(2.);
+    let patch = hemisphere(2., true);
+    let rim = NurbsCurve::new(
+        patch.degree_u,
+        patch.control.iter().map(|row| row[0]).collect(),
+        patch.weights.iter().map(|row| row[0]).collect(),
+        patch.knots_u.iter().map(|u| 3. + 2. * u).collect(),
+    )
+    .unwrap();
+    let vertex = EntityId::new(4);
+    let edge = EntityId::new(5);
+    body.vertices.push(Vertex {
+        id: vertex,
+        point: rim.control[0],
+        tolerance: body.tolerance,
+    });
+    body.curves.push(CurveDef::Nurbs(rim));
+    body.edges.push(Edge {
+        id: edge,
+        curve: CurveRef(0),
+        vertices: [vertex; 2],
+        tolerance: body.tolerance,
+    });
+    for face in &mut body.shells[0].faces {
+        face.domain = None;
+        face.loops[0].coedges.push(Coedge {
+            edge,
+            sense: face.sense,
+            pcurve: None,
+        });
+    }
+    let expected = 32. * std::f64::consts::PI / 3.;
+    for solid in [&body, &body.translated([13., -20., 100.])] {
+        let volume = mass::try_volume(solid).unwrap();
+        assert!((volume - expected).abs() < 1e-6, "{volume} vs {expected}");
+    }
+}

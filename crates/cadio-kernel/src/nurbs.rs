@@ -13,15 +13,6 @@ pub(crate) use region::{PolarRim, Region, region};
 /// The point at `(u, v)` and its two partial derivatives.
 pub fn evaluate(surface: &NurbsSurface, u: f64, v: f64) -> (Point3, Vector3, Vector3) {
     let (u, v) = clamp_to_domain(surface, u, v);
-    let (values_u, derivatives_u) =
-        basis_with_derivatives(&surface.knots_u, surface.degree_u, surface.control.len(), u);
-    let (values_v, derivatives_v) = basis_with_derivatives(
-        &surface.knots_v,
-        surface.degree_v,
-        surface.control[0].len(),
-        v,
-    );
-
     // The basis values are the non-zero functions of the **span**, not of the whole net: control
     // point `k` of the net belongs to basis function `k`, and the basis's own numbering starts at
     // `span - degree`. Reading `control[row]` with the local index was reading the first points of
@@ -34,6 +25,10 @@ pub fn evaluate(surface: &NurbsSurface, u: f64, v: f64) -> (Point3, Vector3, Vec
         surface.control[0].len(),
         v,
     );
+    let (values_u, derivatives_u) =
+        basis_with_derivatives(&surface.knots_u, surface.degree_u, span_u, u);
+    let (values_v, derivatives_v) =
+        basis_with_derivatives(&surface.knots_v, surface.degree_v, span_v, v);
     let mut point = [0.0; 4];
     let mut along_u = [0.0; 4];
     let mut along_v = [0.0; 4];
@@ -187,6 +182,25 @@ fn clamp_to_domain(surface: &NurbsSurface, u: f64, v: f64) -> (f64, f64) {
     )
 }
 
+/// For r = A/W the term parallel to A drops out of r × r′.
+/// Evaluate just the active controls, even on a long composite spline.
+pub(crate) fn position_cross_derivative(
+    curve: &cadio_model::NurbsCurve,
+    span: usize,
+    t: f64,
+) -> Vector3 {
+    let (values, derivatives) = basis_with_derivatives(&curve.knots, curve.degree, span, t);
+    let (mut a, mut da, mut w) = (Vector3::ZERO, Vector3::ZERO, 0.);
+    for (j, (value, derivative)) in values.into_iter().zip(derivatives).enumerate() {
+        let i = span - curve.degree + j;
+        let weighted = Vector3::from(curve.control[i]) * curve.weights[i];
+        a = a + weighted * value;
+        da = da + weighted * derivative;
+        w += curve.weights[i] * value;
+    }
+    (a * (1. / w)).cross(da * (1. / w))
+}
+
 /// Basis values and first derivatives at `t`: `[value][j]` and `[derivative][j]`, one entry
 /// per non-zero basis function on the span.
 ///
@@ -195,10 +209,9 @@ fn clamp_to_domain(surface: &NurbsSurface, u: f64, v: f64) -> (f64, f64) {
 fn basis_with_derivatives(
     knots: &[f64],
     degree: usize,
-    count: usize,
+    span: usize,
     t: f64,
 ) -> (Vec<f64>, Vec<f64>) {
-    let span = find_span(knots, degree, count, t);
     let values = degree_basis(knots, degree, span, t);
     let mut derivatives = vec![0.0; degree + 1];
     if degree > 0 {
