@@ -300,10 +300,9 @@ fn two_patched_balls_one_apart_intersect_into_the_lens() {
     );
 }
 
-#[test]
-fn a_circular_rim_bounds_the_whole_dome_after_rigid_placement() {
+fn capped_cylinder(patch: NurbsSurface) -> Body {
     use cadio_kernel::{Limit, extrude};
-    use cadio_model::{Axis, Point3, Profile};
+    use cadio_model::Profile;
     let radius = 2.;
     let mut body = extrude(
         &Profile::circle(radius),
@@ -320,15 +319,41 @@ fn a_circular_rim_bounds_the_whole_dome_after_rigid_placement() {
             |f| matches!(body.surfaces[f.surface.0],SurfaceDef::Plane {normal,..} if normal.z>0.9),
         )
         .expect("top cap");
-    body.surfaces[top.surface.0] = SurfaceDef::Nurbs(Box::new(hemisphere_at(
-        radius,
-        true,
-        Point3::new(0., 0., 1.),
-    )));
+    body.surfaces[top.surface.0] = SurfaceDef::Nurbs(Box::new(patch));
     top.domain = None;
     for coedge in top.loops.iter_mut().flat_map(|l| &mut l.coedges) {
         coedge.pcurve = None;
     }
+    body
+}
+
+#[test]
+fn a_polar_crease_between_uniform_samples_retains_the_full_shoulder() {
+    let mut patch = hemisphere_at(2., true, cadio_model::Point3::new(0., 0., 1.));
+    patch.degree_v = 1;
+    patch.knots_v = vec![0., 0., 0.3, 1., 1.];
+    for (row, weights) in patch.control.iter_mut().zip(&mut patch.weights) {
+        row[1].x *= 0.5;
+        row[1].y *= 0.5;
+        row[1].z = 2.;
+        row[2].z = 2.;
+        weights[1] = weights[0];
+    }
+    let body = capped_cylinder(patch);
+    let mesh = tessellate::tessellate(&body, body.tolerance).unwrap();
+    assert!(is_closed(&mesh));
+    // A cylinder plus a truncated cone of radii 2 and 1, with a flat top.
+    let volume = std::f64::consts::PI * (8. + 7. / 3.);
+    assert!((mass::volume(&body) - volume).abs() < 1e-6);
+    let measured = tessellate::mesh_volume(&mesh);
+    assert!((measured - volume).abs() < 0.01, "{measured} vs {volume}");
+}
+
+#[test]
+fn a_circular_rim_bounds_the_whole_dome_after_rigid_placement() {
+    use cadio_model::{Axis, Point3};
+    let radius = 2.;
+    let body = capped_cylinder(hemisphere_at(radius, true, Point3::new(0., 0., 1.)));
     let pi = std::f64::consts::PI;
     let volume = pi * (radius * radius * 2. + 2. * radius.powi(3) / 3.);
     let area = pi * (3. * radius * radius + 4. * radius);

@@ -27,8 +27,20 @@ pub(super) fn mesh(
             Triangle { a, b: c, c: b }
         });
     };
-    for step in 1..steps {
-        let radial = polar.rim + (polar.pole - polar.rim) * step as f64 / steps as f64;
+    // The sampler counts straight spans, but a crease need not land on a uniform row.
+    let (u, v) = surface.domain();
+    let mut rows = if polar.along_u {
+        super::c0_interior_knots(&surface.knots_v, surface.degree_v, v)
+    } else {
+        super::c0_interior_knots(&surface.knots_u, surface.degree_u, u)
+    };
+    rows.extend((1..steps).map(|i| polar.rim + (polar.pole - polar.rim) * i as f64 / steps as f64));
+    rows.sort_by(f64::total_cmp);
+    rows.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
+    if polar.pole < polar.rim {
+        rows.reverse();
+    }
+    for radial in rows {
         let inner: Vec<_> = polar
             .angles
             .iter()
