@@ -786,3 +786,44 @@ fn offset_and_move_faces_preserve_tangent_fillets() {
     assert_eq!(report_move.fillets.len(), 1);
     assert!((report_move.fillets[0].radius - 2.0).abs() < 1e-4);
 }
+
+#[test]
+fn an_opening_near_a_round_edge_uses_the_arc_instead_of_its_chord() {
+    let (inner, outer) = (0.01, 1000.);
+    let points = [
+        (inner, 0.),
+        (outer, 0.),
+        (outer, 4.),
+        (inner, 4.),
+        (inner, 0.),
+    ]
+    .map(|(x, y)| Point2::new(x, y));
+    let profile = Profile::from_segments(
+        points
+            .windows(2)
+            .map(|w| Segment::Line {
+                from: w[0],
+                to: w[1],
+            })
+            .collect(),
+    );
+    let plane = Plane::new(
+        Point3::new(0., 0., 0.),
+        Vector3::new(0., -1., 0.),
+        Vector3::new(1., 0., 0.),
+    );
+    let body = revolve(&profile, plane, cadio_model::Axis::Z, Tolerance::default()).unwrap();
+    let bore=body.shells[0].faces.iter().find(|f|matches!(body.surface(f.surface),Some(SurfaceDef::Cylinder{radius,..}) if *radius==inner)).unwrap().id;
+    let (s, c) = (PI / 512.).sin_cos();
+    let moved = |web| {
+        move_faces(
+            &body,
+            &[bore],
+            Vector3::new(c, s, 0.) * (outer - inner - web),
+        )
+    };
+    let result = moved(0.005).expect("positive web between samples");
+    validate(&result).unwrap();
+    assert!(moved(-0.005).is_err());
+    assert!(moved(-1.).is_err());
+}
