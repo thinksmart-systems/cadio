@@ -140,9 +140,12 @@ fn collect_referenced_entity_ids(
 
         if let Some(obj) = record.params.as_object() {
             for &key in ENTITY_ID_PARAM_KEYS {
-                // `doc.draft.faces` holds 0-based body face indices rather than persistent
-                // `EntityId`s (which `doc.draft` passes explicitly via `face_ids`).
-                if key == "faces" && record.command == cadio_model::commands::DRAFT {
+                // Draft uses indices and a supported cut edit has its own stock anchor.
+                // Neither identifies a persistent cell in the final result.
+                if key == "faces"
+                    && (record.command == cadio_model::commands::DRAFT
+                        || record.resolved.contains_key("stock_faces"))
+                {
                     continue;
                 }
                 let Some(value) = obj.get(key) else {
@@ -530,6 +533,12 @@ pub fn replay_record(
     if record.command.starts_with("doc.export_") {
         return Ok(());
     }
+    let params = session
+        .resolve_stock_faces(record)
+        .map_err(|message| ProgramError::Refused {
+            record: record.id.clone(),
+            message,
+        })?;
     let known: Vec<String> = session
         .features()
         .iter()
@@ -577,7 +586,7 @@ pub fn replay_record(
     // A record that carries a source location is a design statement: its body states its
     // own coordinates, and its boolean combines solids rather than outlines.
     session.set_statement_record(record.at.is_some());
-    let outcome = registry.call(&record.command, record.params.clone(), session, ui);
+    let outcome = registry.call(&record.command, params, session, ui);
     session.expect_id(None);
     session.set_statement_record(false);
     outcome.map_err(|error| ProgramError::Refused {

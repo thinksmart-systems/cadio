@@ -446,15 +446,17 @@ impl Session {
         recipe: &Recipe,
         params: &cadio_model::commands::BooleanParams,
     ) -> Result<Body, String> {
-        if recipe.has_direct_edit {
-            return Err(
-                "the Boolean result has a direct edit and cannot be rebuilt without losing it"
-                    .to_owned(),
-            );
-        }
         let first = self.operand(&params.a)?;
-        self.evaluate_boolean(&recipe.command, &first, params)
-            .map(|(body, _)| body)
+        let (mut body, _) = self.evaluate_boolean(&recipe.command, &first, params)?;
+        if !recipe.direct_edits.is_empty() {
+            let stock = self
+                .document_feature(&params.a)
+                .ok_or("missing Boolean stock")?;
+            for (i, edit) in recipe.direct_edits.iter().enumerate() {
+                body = edit.replay(stock, &body, &recipe.direct_edits[..i])?;
+            }
+        }
+        Ok(body)
     }
 
     pub(super) fn rebuild_projected_profile(

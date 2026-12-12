@@ -18,6 +18,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{Feature, Session};
 
+mod replay;
+use replay::Change;
+pub(super) use replay::DirectEdit;
+
 /// Summary entry for one recognized manufacturing feature returned by `observe.recognize_features`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -279,19 +283,42 @@ impl Session {
         name: Option<&str>,
         journal: Option<&cadio_model::TopologyJournal>,
     ) -> Result<Feature, String> {
+        self.commit_direct_edit(index, body, name, journal, None)
+    }
+
+    fn commit_direct_edit(
+        &mut self,
+        index: usize,
+        body: Body,
+        name: Option<&str>,
+        journal: Option<&cadio_model::TopologyJournal>,
+        change: Option<(&[EntityId], Change)>,
+    ) -> Result<Feature, String> {
         let feature = &self.document.features[index];
-        let invalidates_boolean_recipe = feature
-            .recipe
-            .as_ref()
-            .is_some_and(super::Recipe::is_boolean)
-            && (feature.body.as_deref() != Some(&body)
-                || feature.fillet.is_some()
-                || feature.top_fillet.is_some()
-                || feature.four_edge.is_some());
+        let decorated =
+            feature.fillet.is_some() || feature.top_fillet.is_some() || feature.four_edge.is_some();
+        let edit = if let Some(recipe) = feature.recipe.as_ref().filter(|r| r.is_boolean())
+            && (change.is_some() || decorated || feature.body.as_deref() != Some(&body))
+        {
+            let params = super::boolean_params(recipe)?;
+            let tracked = if !decorated
+                && matches!(params.operation.as_str(), "difference" | "removal")
+                && let Some((faces, change)) = change
+                && let Some(stock) = self.document_feature(&params.a)
+                && let Some(current) = feature.body.as_deref()
+            {
+                DirectEdit::capture(stock, current, &recipe.direct_edits, faces, change)
+            } else {
+                None
+            };
+            Some(tracked.unwrap_or(DirectEdit::Untracked))
+        } else {
+            None
+        };
         let next_size = Self::body_extent(&body) as f32;
         self.commit_body_edit(index, body, journal, |feature| {
-            if invalidates_boolean_recipe && let Some(recipe) = &mut feature.recipe {
-                recipe.has_direct_edit = true;
+            if let (Some(edit), Some(recipe)) = (edit, &mut feature.recipe) {
+                recipe.direct_edits.push(edit);
             }
             feature.size = next_size;
             feature.fillet = None;
@@ -320,8 +347,13 @@ impl Session {
         let (next_body, journal) =
             cadio_kernel::direct::offset_faces_journalled(&body, &face_ids, params.distance)
                 .map_err(|error| error.to_string())?;
-        let updated =
-            self.apply_body_edit(index, next_body, params.name.as_deref(), Some(&journal))?;
+        let updated = self.commit_direct_edit(
+            index,
+            next_body,
+            params.name.as_deref(),
+            Some(&journal),
+            Some((&face_ids, Change::Offset(params.distance))),
+        )?;
         for record in rebinds {
             self.brep_scope.record_rebind(record);
         }
@@ -350,8 +382,13 @@ impl Session {
         let (next_body, journal) =
             cadio_kernel::direct::move_faces_journalled(&body, &face_ids, translation)
                 .map_err(|error| error.to_string())?;
-        let updated =
-            self.apply_body_edit(index, next_body, params.name.as_deref(), Some(&journal))?;
+        let updated = self.commit_direct_edit(
+            index,
+            next_body,
+            params.name.as_deref(),
+            Some(&journal),
+            Some((&face_ids, Change::Move(translation))),
+        )?;
         for record in rebinds {
             self.brep_scope.record_rebind(record);
         }

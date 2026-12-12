@@ -731,9 +731,8 @@ pub struct BomRow {
 pub struct Recipe {
     pub command: String,
     pub params: serde_json::Value,
-    /// A direct edit to a Boolean result makes rebuilding that recipe destructive.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    has_direct_edit: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    direct_edits: Vec<m5::DirectEdit>,
 }
 
 impl Recipe {
@@ -748,7 +747,7 @@ impl Recipe {
         Self {
             command: command.into(),
             params,
-            has_direct_edit: false,
+            direct_edits: Vec::new(),
         }
     }
 }
@@ -1599,6 +1598,7 @@ impl Session {
                 record.resolved.insert("target".to_owned(), vec![id]);
             }
         }
+        self.record_stock_faces(&mut record);
         self.program.push(record);
     }
 
