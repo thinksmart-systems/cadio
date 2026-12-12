@@ -650,44 +650,36 @@ mod tests {
 
     #[test]
     fn prior_scope_fallback_resolves_across_parametric_rebuild() {
-        let base = make_box(10.0, 10.0, 10.0);
-        let target_edge = base.edges[0].id;
-        let before = blend::chamfer_edges(&base, &[target_edge], 1.0, Tolerance::default())
-            .expect("chamfer before")
-            .body;
+        let mut before = make_box(10.0, 10.0, 10.0);
+        // Give one face and edge fresh ids without changing the box topology.
+        let orig_face_id = EntityId::new(1001);
+        let orig_edge_id = EntityId::new(1002);
+        before.shells[0].faces[0].id = orig_face_id;
+        let old_edge = before.edges[0].id;
+        before.edges[0].id = orig_edge_id;
+        for face in &mut before.shells[0].faces {
+            for coedge in face.loops.iter_mut().flat_map(|ring| &mut ring.coedges) {
+                if coedge.edge == old_edge {
+                    coedge.edge = orig_edge_id;
+                }
+            }
+        }
         let mut prior_scope = BRepScope::default();
         prior_scope.seed_body("box_1", &before);
-
-        // Simulate parametric rebuild creating fresh/different EntityIds on a resized box.
         let after = make_box(12.0, 10.0, 10.0);
-        let orig_face_id = before.shells[0]
-            .faces
-            .iter()
-            .find(|f| !after.shells[0].faces.iter().any(|af| af.id == f.id))
-            .expect("non-overlapping face id")
-            .id;
-        let orig_edge_id = before
-            .edges
-            .iter()
-            .find(|e| !after.edges.iter().any(|ae| ae.id == e.id))
-            .expect("non-overlapping edge id")
-            .id;
-
         let mut rebuilt_scope = BRepScope::default();
         rebuilt_scope.seed_prior_scope(&prior_scope);
         rebuilt_scope.record_rebuild_transition("box_1", &before, &after);
 
         let (faces, face_method) =
             rebuilt_scope.resolve_typed_entity("box_1", orig_face_id, EntityCategory::Face, &after);
-        assert_eq!(faces.len(), 1);
+        assert_eq!(faces, [after.shells[0].faces[0].id]);
         assert_eq!(face_method, RebindMethod::SignatureFallback);
-        assert!(after.shells[0].faces.iter().any(|f| f.id == faces[0]));
 
         let (edges, edge_method) =
             rebuilt_scope.resolve_typed_entity("box_1", orig_edge_id, EntityCategory::Edge, &after);
-        assert_eq!(edges.len(), 1);
+        assert_eq!(edges, [after.edges[0].id]);
         assert_eq!(edge_method, RebindMethod::SignatureFallback);
-        assert!(after.edges.iter().any(|e| e.id == edges[0]));
     }
 
     #[test]
@@ -716,7 +708,7 @@ mod tests {
         assert!(!faces.is_empty());
         assert_eq!(method, RebindMethod::Lineage);
 
-        // Unjournalled derived feature with shifted IDs falls back to parent_body signatures.
+        // Removing the chamfer leaves two equally close faces. Neither inherits its identity.
         let rebuilt_child = make_box(10.0, 10.0, 10.0);
         let chamfer_only_face = blend_res.body.shells[0]
             .faces
@@ -737,8 +729,8 @@ mod tests {
             EntityCategory::Face,
             &rebuilt_child,
         );
-        assert_eq!(fallback_faces.len(), 1);
-        assert_eq!(fallback_method, RebindMethod::SignatureFallback);
+        assert!(fallback_faces.is_empty());
+        assert_eq!(fallback_method, RebindMethod::Unresolved);
     }
 
     #[test]

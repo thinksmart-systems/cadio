@@ -429,7 +429,17 @@ fn a_split_plate_requires_a_specific_successor_before_pushing_a_face() {
     }
     let stock = feature_body(&session, "f1");
     let cut = feature_body(&session, "f3");
-    let top = stock.shells[0].faces.iter().find(|f|matches!(stock.surface(f.surface),Some(cadio_model::SurfaceDef::Plane{normal,..}) if normal.z>0.99)).unwrap().id;
+    let top = stock.shells[0]
+        .faces
+        .iter()
+        .find(|face| {
+            matches!(
+                stock.surface(face.surface),
+                Some(cadio_model::SurfaceDef::Plane { normal, .. }) if normal.z > 0.99
+            )
+        })
+        .unwrap()
+        .id;
     let (children, _) =
         session
             .brep_scope()
@@ -452,8 +462,10 @@ fn a_split_plate_requires_a_specific_successor_before_pushing_a_face() {
         .edges
         .iter()
         .find(|e| {
-            matches!(stock.curve(e.curve),
-        Some(cadio_model::CurveDef::Line { direction, .. }) if direction.x.abs()>0.99)
+            matches!(
+                stock.curve(e.curve),
+                Some(cadio_model::CurveDef::Line { direction, .. }) if direction.x.abs() > 0.99
+            )
         })
         .unwrap();
     let error = dispatch_err(
