@@ -6,8 +6,6 @@
 //! document is the first: it records a program of typed commands and the
 //! identities they resolved to, without storing any display geometry.
 
-#![deny(clippy::unwrap_used)]
-
 pub mod commands;
 pub mod curve;
 pub mod diff;

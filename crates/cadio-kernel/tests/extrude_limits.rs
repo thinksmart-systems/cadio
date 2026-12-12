@@ -1,6 +1,8 @@
 //! Tests for thin-wall extrusion (`ExtrudeThinWall`), limit extrusion (`extrude_to_limit`),
 //! and zero-unsupported capability matrix closure.
 
+#![allow(clippy::unwrap_used, reason = "integration test fixtures fail fast")]
+
 use cadio_kernel::capability::{Limit, LimitKind, Support, matrix};
 use cadio_kernel::extrude::{JoinMode, extrude_to_limit, offset_loop_2d};
 use cadio_kernel::{KernelError, extrude, extrude_on, is_closed, mass, tessellate, validate};

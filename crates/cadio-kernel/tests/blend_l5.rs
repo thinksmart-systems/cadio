@@ -1,6 +1,6 @@
-use cadio_kernel::{Hole, cut_through_hole};
+#![allow(clippy::unwrap_used, reason = "integration test fixtures fail fast")]
 use cadio_kernel::{
-    KernelError,
+    Hole, KernelError,
     blend::{
         BlendContinuity, OverflowMode, RadiusLaw, chamfer_edges, fillet_edges,
         fillet_edges_chordal, fillet_edges_g2, fillet_edges_variable,
@@ -8,6 +8,7 @@ use cadio_kernel::{
         fillet_vertex_setback,
     },
     capability::{BooleanOperation, Capability, Limit},
+    cut_through_hole,
     extrude::extrude,
     fuse::general_fuse,
     loft::{LoftSection, loft_sections},
@@ -203,8 +204,7 @@ fn pyramid_body() -> (Body, EntityId) {
 /// Build a closed solid with two curved NURBS side faces meeting along a 2-edge tangent chain.
 fn curved_nurbs_chain_solid() -> (Body, Vec<EntityId>) {
     let tol = Tolerance::default();
-    // Extrude a rounded-D profile (curved NURBS top/front and flat bottom) or build a NURBS-faced solid:
-    // Here we build a solid with bottom plane z=0, back plane x=0, two planar end caps y=0 & y=10,
+    // The solid has bottom plane z=0, back plane x=0, two planar end caps y=0 & y=10,
     // and two curved cubic NURBS faces meeting along a 2-edge tangent spline crest at z=6, x=4.
     let c_left_0 = NurbsCurve::new(
         3,

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, reason = "integration test fixtures fail fast")]
+
 mod body;
 mod bore;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]

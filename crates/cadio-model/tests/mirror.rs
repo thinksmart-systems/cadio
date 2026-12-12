@@ -20,12 +20,12 @@ fn id(value: u64) -> EntityId {
 }
 
 fn reflect_point(plane: Plane, p: Point3) -> Point3 {
-    let n = plane.normal.normalized().unwrap();
+    let n = plane.normal.normalized().expect("test plane has a normal");
     p + n * (-2.0 * (p - plane.origin).dot(n))
 }
 
 fn reflect_vector(plane: Plane, v: Vector3) -> Vector3 {
-    let n = plane.normal.normalized().unwrap();
+    let n = plane.normal.normalized().expect("test plane has a normal");
     v - n * (2.0 * v.dot(n))
 }
 

@@ -9,8 +9,6 @@
 //! See `docs/adr/0022-a-design-is-a-rust-source.md` for the authored form and
 //! `docs/adr/0023-a-rule-is-declared-and-evaluated.md` for rules and their answers.
 
-#![deny(clippy::unwrap_used)]
-
 pub mod assembly;
 pub mod body;
 pub mod cache;
