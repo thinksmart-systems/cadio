@@ -17,7 +17,7 @@ use cadio_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::classify::{PreparedRayFace, point_in_face_uv};
+use crate::classify::{PreparedFaceTrim, PreparedRayFace};
 use crate::error::KernelError;
 use crate::spatial::{Aabb3, Bvh};
 use crate::surface_eval::SurfaceEval;
@@ -726,6 +726,7 @@ struct OccludingFace<'a> {
     max_2d: [f64; 2],
     min_depth: f64,
     ray_face: Option<PreparedRayFace<'a>>,
+    analytic_trim: std::cell::OnceCell<Option<PreparedFaceTrim<'a>>>,
 }
 
 struct CutCapOccluder {
@@ -978,6 +979,7 @@ fn collect_occluding_faces<'a>(
                     max_2d,
                     min_depth,
                     ray_face,
+                    analytic_trim: std::cell::OnceCell::new(),
                 });
             }
         }
@@ -2024,13 +2026,12 @@ fn extract_curved_surface_silhouettes(
 
     let has_trim = !face.loops.is_empty();
     let prepared_trim = (has_trim && !uv_chains.is_empty())
-        .then(|| PreparedRayFace::new(body, face, tol))
+        .then(|| PreparedFaceTrim::new(body, face, tol))
         .flatten();
-    let in_face_uv = |uv: (f64, f64)| -> bool {
-        match &prepared_trim {
-            Some(prepared) => prepared.contains_uv(uv),
-            None => point_in_face_uv(body, face, uv, tol),
-        }
+    let in_face_uv = |uv| {
+        prepared_trim
+            .as_ref()
+            .is_some_and(|trim| trim.contains_uv(uv))
     };
     let mut polylines_3d: Vec<Vec<Point3>> = Vec::new();
     let eval_pt = |uv: (f64, f64)| -> Point3 { surface.eval(uv.0, uv.1).point };
@@ -3274,7 +3275,10 @@ fn ray_hits_occluding_face(
         if adj_curved && occ.surface.eval(u, v).normal.dot(ray_dir).abs() <= 0.1 {
             return false;
         }
-        point_in_face_uv(occ.body, occ.face, (u, v), face_index.tol)
+        occ.analytic_trim
+            .get_or_init(|| PreparedFaceTrim::new(occ.body, occ.face, face_index.tol))
+            .as_ref()
+            .is_some_and(|trim| trim.contains_uv((u, v)))
     };
 
     match occ.surface {

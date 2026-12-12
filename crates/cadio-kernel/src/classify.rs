@@ -102,20 +102,35 @@ const PARITY_SLOPE: f64 = INV_PI;
 /// A point on the trim's own rim is on the face — a closed region contains its boundary — and the
 /// rim is judged in space, so a periodic parameter and a curved chart need no separate rule.
 pub fn point_in_face_uv(body: &Body, face: &Face, uv: (f64, f64), tolerance: Tolerance) -> bool {
-    let Some(surface) = body.surface(face.surface) else {
-        return false;
-    };
-    let Some(chart) = chart_of(body, face, tolerance) else {
-        return false;
-    };
-    if !(uv.0.is_finite() && uv.1.is_finite()) {
-        return false;
+    PreparedFaceTrim::new(body, face, tolerance).is_some_and(|trim| trim.contains_uv(uv))
+}
+
+/// The trim chart for repeated containment queries against the same face.
+pub(crate) struct PreparedFaceTrim<'a> {
+    surface: &'a SurfaceDef,
+    chart: Chart,
+    bound: f64,
+}
+
+impl<'a> PreparedFaceTrim<'a> {
+    pub(crate) fn new(body: &'a Body, face: &Face, tolerance: Tolerance) -> Option<Self> {
+        Some(Self {
+            surface: body.surface(face.surface)?,
+            chart: chart_of(body, face, tolerance)?,
+            bound: linear(tolerance),
+        })
     }
-    if covers_uv(&chart, uv) {
-        return true;
+
+    pub(crate) fn contains_uv(&self, uv: (f64, f64)) -> bool {
+        if !(uv.0.is_finite() && uv.1.is_finite()) {
+            return false;
+        }
+        if covers_uv(&self.chart, uv) {
+            return true;
+        }
+        let at = self.surface.eval(uv.0, uv.1).point;
+        self.chart.rim_within(at, self.bound)
     }
-    let at = surface.eval(uv.0, uv.1).point;
-    chart.rim_within(at, linear(tolerance))
 }
 
 /// A point strictly inside the face, as far from every rim of the trim as this build can place it.
@@ -201,19 +216,15 @@ struct PatchCell {
 /// Precomputed trim chart and patch bounding boxes for repeated ray queries against one face.
 pub struct PreparedRayFace<'a> {
     face: EntityId,
-    surface: &'a SurfaceDef,
-    chart: Chart,
-    bound: f64,
+    trim: PreparedFaceTrim<'a>,
     patches: Vec<PatchCell>,
 }
 
 impl<'a> PreparedRayFace<'a> {
     /// Precompute trim bounds and patch AABBs once for repeated ray tests against `face`.
     pub fn new(body: &'a Body, face: &Face, tolerance: Tolerance) -> Option<Self> {
-        let surface = body.surface(face.surface)?;
-        let chart = chart_of(body, face, tolerance)?;
-        let bound = linear(tolerance);
-        let ((u0, u1), (v0, v1)) = chart.range;
+        let trim = PreparedFaceTrim::new(body, face, tolerance)?;
+        let ((u0, u1), (v0, v1)) = trim.chart.range;
         let mut patches = Vec::with_capacity(PATCH_STEPS * PATCH_STEPS);
         for i in 0..PATCH_STEPS {
             for j in 0..PATCH_STEPS {
@@ -225,7 +236,7 @@ impl<'a> PreparedRayFace<'a> {
                     v0 + (v1 - v0) * j as f64 / PATCH_STEPS as f64,
                     v0 + (v1 - v0) * (j + 1) as f64 / PATCH_STEPS as f64,
                 );
-                let bounds = patch_bounds(surface, (u_range, v_range), bound);
+                let bounds = patch_bounds(trim.surface, (u_range, v_range), trim.bound);
                 patches.push(PatchCell {
                     u_range,
                     v_range,
@@ -235,23 +246,14 @@ impl<'a> PreparedRayFace<'a> {
         }
         Some(Self {
             face: face.id,
-            surface,
-            chart,
-            bound,
+            trim,
             patches,
         })
     }
 
     /// Check whether `(u, v)` lies on or inside this prepared face's trimmed parameter domain.
     pub fn contains_uv(&self, uv: (f64, f64)) -> bool {
-        if !(uv.0.is_finite() && uv.1.is_finite()) {
-            return false;
-        }
-        if covers_uv(&self.chart, uv) {
-            return true;
-        }
-        let at = self.surface.eval(uv.0, uv.1).point;
-        self.chart.rim_within(at, self.bound)
+        self.trim.contains_uv(uv)
     }
 
     /// Intersect one ray against this prepared face, returning hits in ascending distance order.
@@ -273,12 +275,12 @@ impl<'a> PreparedRayFace<'a> {
                             + (patch.v_range.1 - patch.v_range.0) * (sv as f64 + 0.5) / 2.0,
                     );
                     let Some((u, v, t)) = newton_hit(
-                        self.surface,
+                        self.trim.surface,
                         seed,
                         origin,
                         direction,
-                        self.chart.range,
-                        self.bound,
+                        self.trim.chart.range,
+                        self.trim.bound,
                     ) else {
                         continue;
                     };
@@ -296,20 +298,19 @@ impl<'a> PreparedRayFace<'a> {
             }
             // Two meetings a rounding of a tangency apart are one meeting: a solver asked for `bound`
             // settles either side of a tangent point, and both sides are the same touch.
-            if hits
-                .last()
-                .is_some_and(|last| (t - last.t).abs() <= self.bound.max(GRAZE * (1.0 + t.abs())))
-            {
+            if hits.last().is_some_and(|last| {
+                (t - last.t).abs() <= self.trim.bound.max(GRAZE * (1.0 + t.abs()))
+            }) {
                 continue;
             }
-            let at = self.surface.eval(u, v);
+            let at = self.trim.surface.eval(u, v);
             let point = origin + direction * t;
             // A meeting away from the trim that the trim does not carry is a meeting with the surface the
             // face was cut from, not with the face: the ray passes through where this face is not. The
             // rim is what makes a meeting near the trim a graze, so the trim is asked first — a tangent
             // meeting on the untrimmed extension is no hit at all, not a graze to be counted.
-            let on_rim = self.chart.rim_within(point, self.bound * 4.0);
-            if !on_rim && !covers_uv(&self.chart, (u, v)) {
+            let on_rim = self.trim.chart.rim_within(point, self.trim.bound * 4.0);
+            if !on_rim && !covers_uv(&self.trim.chart, (u, v)) {
                 continue;
             }
             let grazing = on_rim || direction.dot(at.normal).abs() <= GRAZE;
