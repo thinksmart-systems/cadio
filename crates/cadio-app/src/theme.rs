@@ -57,6 +57,7 @@ pub struct Tokens {
     /// Minor and major grid lines on the sheet.
     pub grid_minor: Rgba,
     pub grid_major: Rgba,
+    pub sketch_grid: Rgba,
 
     pub card: Rgba,
     /// The status bar sits a step away from the cards.
@@ -211,6 +212,7 @@ fn dark() -> Tokens {
         viewport: rgb(dark_palette::VIEWPORT),
         grid_minor: rgb(dark_palette::RECESS),
         grid_major: rgb(dark_palette::SURFACE),
+        sketch_grid: rgb(0x2a2b28),
 
         card: rgb(dark_palette::SURFACE),
         status: rgb(dark_palette::RECESS),
@@ -298,6 +300,7 @@ fn light() -> Tokens {
         viewport: rgb(neutral::COOL_100),
         grid_minor: rgb(neutral::COOL_200),
         grid_major: rgb(light_palette::GRID_MAJOR),
+        sketch_grid: rgb(0xe2e1d9),
 
         card: rgb(neutral::WHITE),
         status: rgb(light_palette::SURFACE_SOFT),

@@ -518,7 +518,15 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
     let caption_state = state.clone();
     let caption = computed(move || {
         changed.get();
-        geometry_caption(caption_state.borrow().session())
+        let wb = caption_state.borrow();
+        if wb.sketch_open()
+            && wb.session().features().is_empty()
+            && wb.session().pending().is_none()
+        {
+            String::new()
+        } else {
+            geometry_caption(wb.session())
+        }
     });
     let pointer = Rc::new(RefCell::new(Pointer::default()));
     let marquee = signal(None::<([f32; 2], [f32; 2])>);
@@ -586,7 +594,14 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
         .prop("revision", move || json!(paint_revision.get()));
     let gpu = gpu.prop("pointer", move || json!(wake.get()));
     let gpu = gpu.on_layout(move |b: &nsh_core::geometry::Bounds<Points>| {
-        bounds.set([b.size.width.0, b.size.height.0]);
+        // The layout pass can run after a workspace change. Publish the final size to
+        // both the overlay and renderer before measuring projected controls again.
+        let size = [b.size.width.0, b.size.height.0];
+        if bounds.get_untracked() != size {
+            size_state.borrow_mut().resize_viewport(size[0], size[1]);
+            bounds.set(size);
+            changed.update(|n| *n = n.wrapping_add(1));
+        }
         let state = size_state.clone();
         spawn(async move {
             if let Some(measured) = surface.measure().await {
@@ -764,21 +779,35 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
         let wb = state.borrow();
         let s = wb.session();
         let t = colors();
-        let camera = s.view().camera();
         let vp = Viewport::new(size[0], size[1]);
         let mut paint = Painter::new();
         if s.view().grid() {
-            let grid = cadio_viewer::ground_grid(camera, vp);
-            for (major, color) in [
-                (false, color!(t, grid_minor)),
-                (true, color!(t, grid_major)),
-            ] {
-                paint = paint.begin_path().stroke_color(color);
-                for ([a, b], _) in grid.iter().filter(|(_, m)| *m == major) {
-                    paint = paint.move_to(a.x, a.y).line_to(b.x, b.y);
+            let spacing = 20.;
+            paint = paint
+                .begin_path()
+                .stroke_color(color!(t, grid_major))
+                .line_width(1.25);
+            if wb.sketch_open() {
+                paint = paint.stroke_color(color!(t, sketch_grid)).line_width(1.);
+                let [cx, cy] = size.map(|span| (span * 0.5 + spacing * 0.5) % spacing);
+                for i in 0..=(size[0].max(size[1]) / spacing) as usize {
+                    let k = i as f32 * spacing;
+                    paint = paint
+                        .move_to(k + cx + 0.5, 0.)
+                        .line_to(k + cx + 0.5, size[1])
+                        .move_to(0., k + cy - 0.5)
+                        .line_to(size[0], k + cy - 0.5);
                 }
-                paint = paint.stroke();
+            } else {
+                let [cx, cy] = size.map(|span| (span * 0.5) % spacing);
+                for x in 0..=(size[0] / spacing) as usize {
+                    for y in 0..=(size[1] / spacing) as usize {
+                        let (u, v) = (cx + x as f32 * spacing, cy + y as f32 * spacing);
+                        paint = paint.move_to(u - 0.75, v).line_to(u + 0.75, v);
+                    }
+                }
             }
+            paint = paint.stroke();
         }
         if fallback.get() && !ready.get() {
             paint = software_model(paint, &wb, vp, dark.get());
@@ -903,7 +932,7 @@ fn geometry_caption(session: &crate::session::Session) -> String {
     let bodies = if count == 1 { "body" } else { "bodies" };
     match session.source() {
         Source::Empty => format!("no geometry yet · {count} {bodies}"),
-        Source::Kernel => format!("kernel geometry · {count} {bodies}"),
+        Source::Kernel => String::new(),
         Source::Fixture => format!("fixture geometry · {count} {bodies} · not a modelled solid"),
         Source::Mixed => format!("kernel + fixture · {count} {bodies}"),
     }
