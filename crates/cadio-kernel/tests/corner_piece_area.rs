@@ -118,3 +118,32 @@ fn the_mass_path_converges_on_the_corner_piece() {
         "and it is small at the finest step: {previous}"
     );
 }
+
+#[test]
+fn separate_periodic_rims_have_no_connecting_edge() {
+    use cadio_kernel::{Limit, extrude};
+    use cadio_model::{CurveDef, Profile, Tolerance};
+    let half = Limit::offset(3.);
+    let mut cylinder = extrude(&Profile::circle(2.), half, half, Tolerance::default())
+        .unwrap()
+        .translated([7., -5., 37.]);
+    // Express the same wall as two full turns without a shared seam.
+    let wall = &cylinder.shells[0].faces[0];
+    let ring = &wall.loops[0];
+    let rims: Vec<_> = ring
+        .coedges
+        .iter()
+        .filter(|c| {
+            let edge = cylinder.edge(c.edge).unwrap();
+            matches!(cylinder.curve(edge.curve), Some(CurveDef::Circle { .. }))
+        })
+        .map(|c| cadio_model::Loop {
+            coedges: vec![c.clone()],
+            ..ring.clone()
+        })
+        .collect();
+    assert_eq!(rims.len(), 2);
+    cylinder.shells[0].faces[0].loops = rims;
+    let area = mass::patch_area_with_steps(&cylinder, 0, 32).unwrap();
+    assert!((area - 24. * std::f64::consts::PI).abs() < 1e-9, "{area}");
+}

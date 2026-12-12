@@ -141,3 +141,46 @@ fn a_spherical_face_carries_its_own_area_and_volume() {
     );
     let _ = quarter;
 }
+
+#[test]
+fn a_quarter_cap_uses_its_latitude_arc_and_not_the_chord_between_corners() {
+    use std::f64::consts::PI;
+    let mut patch = octant(5.);
+    let a = Point3::new(4., 0., 3.);
+    let b = Point3::new(0., 4., 3.);
+    let pole = patch.vertices[2].point;
+    patch.vertices[0].point = a;
+    patch.vertices[1].point = b;
+    patch.curves = vec![
+        CurveDef::arc_between(
+            Point3::new(0., 0., 3.),
+            Vector3::new(0., 0., 1.),
+            4.,
+            a,
+            b,
+            true,
+        ),
+        CurveDef::arc_between(
+            Point3::default(),
+            Vector3::new(1., 0., 0.),
+            5.,
+            b,
+            pole,
+            true,
+        ),
+        CurveDef::arc_between(
+            Point3::default(),
+            Vector3::new(0., 1., 0.),
+            5.,
+            pole,
+            a,
+            true,
+        ),
+    ];
+    // One quarter of a height-2 cap, projecting to a quarter disk of radius 4.
+    let area = 5. * PI;
+    assert!((mass::area(&patch) - area).abs() < 1e-10);
+    let moved = patch.translated([0., 0., 3.]);
+    let flux = 5. * area / 3. + 4. * PI;
+    assert!((mass::volume(&moved) - flux).abs() < 1e-10);
+}

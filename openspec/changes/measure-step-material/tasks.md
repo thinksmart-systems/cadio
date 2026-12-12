@@ -1,0 +1,5 @@
+- [x] Derive the torus band from the oriented circular boundaries and preserve the authored interval through STEP transfer.
+- [x] Validate independent solids before summing their physical volumes, including the distinction between material and voids.
+- [x] Exercise both sides of a rounded rim and compare an enclosed cavity with a separate inward shell.
+- [x] Verify periodic cylinder integration with separate rims and distinct starting points.
+- [x] Verify a spherical patch with a small-circle arc before and after translation.

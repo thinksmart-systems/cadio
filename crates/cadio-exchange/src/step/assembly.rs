@@ -632,6 +632,26 @@ pub(super) fn emit_body_brep(
                 body.id
             )));
         }
+        // STEP uses the direction of the bounds to distinguish complementary
+        // bands. Match the authored domain and keep shared edges opposed by
+        // applying that orientation to every bound of the same shell.
+        let void = matches!(shell.boundary, Some(SolidBoundary::Void(_)));
+        let bounds_forward = shell
+            .faces
+            .iter()
+            .find_map(|face| {
+                let stated = face.domain?;
+                let band = parameters::torus_band(
+                    body,
+                    face.surface,
+                    &face.loops,
+                    face.sense == Sense::Forward,
+                )?;
+                let alignment = |u: f64, v: f64| (u - stated.u0).cos() + (v - stated.v0).cos();
+                Some(alignment(band.u0, band.v0) >= alignment(band.u1, band.v1))
+            })
+            .unwrap_or(true)
+            != void;
         let mut face_refs = Vec::with_capacity(shell.faces.len());
         for face in &shell.faces {
             if face.loops.is_empty() {
@@ -697,17 +717,15 @@ pub(super) fn emit_body_brep(
                 } else {
                     "FACE_BOUND"
                 };
-                bounds.push(entities.add(bound, format!("'',#{edge_loop},.T.")));
+                bounds
+                    .push(entities.add(bound, format!("'',#{edge_loop},{}", flag(bounds_forward))));
             }
             face_refs.push(entities.add(
                 "ADVANCED_FACE",
                 format!(
                     "'',{},#{surface},{}",
                     references(&bounds),
-                    flag(
-                        matches!(face.sense, Sense::Forward)
-                            != matches!(shell.boundary, Some(SolidBoundary::Void(_)))
-                    )
+                    flag((face.sense == Sense::Forward) != void)
                 ),
             ));
         }

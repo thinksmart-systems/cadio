@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 use super::Feature;
 use cadio_kernel::mass;
+use cadio_model::SolidBoundary;
 
 impl Feature {
     pub(super) fn measured_volume(&self) -> Result<f64, String> {
@@ -12,7 +13,28 @@ impl Feature {
         if body.kind != cadio_model::BodyKind::Solid {
             return Err("volume requires a closed solid".into());
         }
-        let volume = mass::try_volume(body).map_err(|error| error.to_string())?;
+        let signed = mass::try_shell_volumes(body).map_err(|error| error.to_string())?;
+        let mut solids = BTreeMap::new();
+        let mut volume = 0.;
+        for (shell, amount) in body.shells.iter().zip(signed) {
+            match shell.boundary {
+                Some(SolidBoundary::Outer(id) | SolidBoundary::Void(id)) => {
+                    if (amount < 0.) != matches!(shell.boundary, Some(SolidBoundary::Void(_)))
+                        || amount == 0.
+                    {
+                        return Err("boundary integral has the wrong sign for its shell".into());
+                    }
+                    *solids.entry(id).or_insert(0.) += amount;
+                }
+                None => volume += amount,
+            }
+        }
+        for net in solids.into_values() {
+            if net <= 0. {
+                return Err("solid has no positive volume after subtracting its voids".into());
+            }
+            volume += net;
+        }
         if !volume.is_finite() || volume <= 0.0 {
             return Err("the signed boundary integral is not a positive finite volume".into());
         }
