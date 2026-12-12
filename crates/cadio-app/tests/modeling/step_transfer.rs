@@ -953,6 +953,36 @@ fn check_transfer(file: &Path, args: &[&str]) {
 }
 
 #[test]
+fn a_perpendicular_bore_keeps_the_cutter_radius_on_both_caps() {
+    let tmp = super::support::TempDirGuard::new("bore-rims");
+    let cut = tmp.path("cut.step");
+    let raised = tmp.path("raised.step");
+    let out = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.create_body","params":{"width":70,"height":40,"below":4,"above":7}},
+            {"id":"doc.fillet","params":{"id":"f1","radius":3}},
+            {"id":"doc.create_cylinder","params":{"radius":4,"height":20}},
+            {"id":"doc.place","params":{"id":"f2","x":0}},
+            {"id":"doc.cut","params":{"target":"f1","tool":"f2"}},
+            {"id":"doc.export_step","params":{"id":"f3","path":cut}},
+            {"id":"doc.offset_faces","params":{"id":"f3","faces":[9],"distance":2}},
+            {"id":"doc.export_step","params":{"id":"f3","path":raised}}
+        ]),
+    );
+    let pi = std::f64::consts::PI;
+    let area = 70. * 40. - (4. - pi) * 9. - pi * 16.;
+    for (index, file, height, z) in [(4, cut, 11., "1.5"), (6, raised, 13., "2.5")] {
+        let volume = area * height;
+        check_transfer(&file, &["11", &volume.to_string(), "0", "0", z]);
+        let measured = out["steps"][index]["result"]["volume"].as_f64().unwrap();
+        assert!((measured - volume).abs() < 1e-8, "{measured} vs {volume}");
+        let (body, _) = cadio_exchange::read_step(&file).unwrap();
+        assert!((cadio_kernel::mass::volume(&body) - volume).abs() < 1e-8);
+    }
+}
+
+#[test]
 fn shared_products_keep_their_parents_and_local_placements_after_replay() {
     use cadio_exchange::step::{
         StepAssemblyChild as Child, StepAssemblyNode as Node, StepNestedAssembly,

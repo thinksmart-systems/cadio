@@ -291,48 +291,12 @@ pub fn general_fuse_with_options(
         match outcome {
             SsiOutcome::Coincident { .. } => {}
             SsiOutcome::Transverse { branches } => {
-                let coaxial_circle = |branch: &crate::ssi::SsiBranch| -> Option<CurveDef> {
-                    let ((sc, sr), (co, ca, cr)) = match (surface_a, surface_b) {
-                        (
-                            SurfaceDef::Sphere { centre, radius },
-                            SurfaceDef::Cylinder {
-                                origin,
-                                axis,
-                                radius: cr,
-                            },
-                        )
-                        | (
-                            SurfaceDef::Cylinder {
-                                origin,
-                                axis,
-                                radius: cr,
-                            },
-                            SurfaceDef::Sphere { centre, radius },
-                        ) => ((*centre, *radius), (*origin, *axis, *cr)),
-                        _ => return None,
-                    };
-                    let axis = ca.normalized()?;
-                    let offset = Vector3::from(sc) - Vector3::from(co);
-                    let radial = offset - axis * offset.dot(axis);
-                    if radial.length() > tolerance.linear || sr <= cr + tolerance.linear {
-                        return None;
-                    }
-                    let dz = (sr * sr - cr * cr).sqrt();
-                    let mid = branch.curve_3d.point_at(0.5);
-                    let mid_z = (Vector3::from(mid) - Vector3::from(sc)).dot(axis);
-                    let z = if mid_z >= 0.0 { dz } else { -dz };
-                    Some(CurveDef::Circle {
-                        centre: sc + axis * z,
-                        normal: axis,
-                        radius: cr,
-                        start: 0.0,
-                        span: std::f64::consts::TAU,
-                    })
-                };
                 for branch in &branches {
                     let mut cut_a = SplitCurve::from_ssi_a(branch);
                     let mut cut_b = SplitCurve::from_ssi_b(branch);
-                    if let Some(exact_circle) = coaxial_circle(branch) {
+                    if let Some(exact_circle) =
+                        cylinder_section(surface_a, surface_b, &cut_a, tolerance)
+                    {
                         if let Some(pc_a) = sampled_pcurve(surface_a, &exact_circle, tolerance) {
                             cut_a = SplitCurve::new(exact_circle.clone(), pc_a, true);
                         }
@@ -497,6 +461,59 @@ pub fn general_fuse_with_options(
         ))
     })?;
     Ok(built)
+}
+
+/// The same circle trims both faces. Use the cylinder's own radius, since
+/// fitting samples of the intersection spline can leave a gap at the wall.
+fn cylinder_section(
+    a: &SurfaceDef,
+    b: &SurfaceDef,
+    cut: &SplitCurve,
+    tolerance: Tolerance,
+) -> Option<CurveDef> {
+    let (wall, other) = match (a, b) {
+        (wall @ SurfaceDef::Cylinder { .. }, other)
+        | (other, wall @ SurfaceDef::Cylinder { .. }) => (wall, other),
+        _ => return None,
+    };
+    let SurfaceDef::Cylinder {
+        origin,
+        axis,
+        radius,
+    } = *wall
+    else {
+        return None;
+    };
+    let axis = axis.normalized()?;
+    let height = match *other {
+        SurfaceDef::Plane {
+            origin: point,
+            normal,
+        } => {
+            if axis.cross(normal).length() > tolerance.angular {
+                return None;
+            }
+            // A restricted patch may cover only an arc of this section.
+            let CurveDef::Circle { span, .. } = circle_restatement(cut, tolerance)? else {
+                return None;
+            };
+            if span.abs() != std::f64::consts::TAU {
+                return None;
+            }
+            (point - origin).dot(axis)
+        }
+        SurfaceDef::Sphere { centre, radius: r } => {
+            let offset = centre - origin;
+            if offset.cross(axis).length() > tolerance.linear || r <= radius + tolerance.linear {
+                return None;
+            }
+            let dz = (r * r - radius * radius).sqrt();
+            let z = (cut.curve_3d.point_at(0.5) - centre).dot(axis);
+            offset.dot(axis) + if z >= 0. { dz } else { -dz }
+        }
+        _ => return None,
+    };
+    level_circle(wall, height)
 }
 
 fn body_kind_name(kind: BodyKind) -> &'static str {
