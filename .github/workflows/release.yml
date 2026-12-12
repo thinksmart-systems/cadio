@@ -148,8 +148,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install GTK development packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends desktop-file-utils shared-mime-info libgtk-4-dev libfontconfig1-dev
+          bash scripts/tests/install-ubuntu-packages.sh desktop-file-utils shared-mime-info libgtk-4-dev libfontconfig1-dev
       - name: Assemble and exercise the GTK package
         env:
           CHANNEL: ${{ needs.release-settings.outputs.channel }}

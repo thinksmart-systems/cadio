@@ -15,7 +15,7 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            label: macos-latest
+            label: macos-latest GPU
             suite: gpu_display
           - os: macos-latest
             label: macos-latest UI
@@ -24,18 +24,24 @@ jobs:
             label: ubuntu-24.04
     runs-on: ${{ matrix.os }}
     env:
+      # Project builders launched by the UI must reuse the outer Cargo target.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CADIO_NATIVE_FEATURE: ${{ github.event_name == 'pull_request' && 'nsh-workbench' || 'nsh' }}
+      CADIO_NATIVE_SUITE: ${{ matrix.suite }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-contracts
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.suite != 'ui_ux' }}
       - name: Install GTK and GPU test runtime
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libfontconfig1-dev libssl-dev libxkbcommon-x11-dev libwayland-dev mesa-vulkan-drivers xvfb xauth xdotool dbus python3-pil sway grim wlrctl
+          bash scripts/tests/install-ubuntu-packages.sh libgtk-4-dev libfontconfig1-dev libssl-dev libxkbcommon-x11-dev libwayland-dev mesa-vulkan-drivers xvfb xauth xdotool dbus python3-pil sway grim wlrctl
           pkg-config --atleast-version=4.14 gtk4
       - name: Verify the native production dependency graph
         run: |
@@ -51,21 +57,44 @@ jobs:
           if grep -Eq '^gpui([ -])|^nsh-core v0\.[0-8]\.' graph.txt; then exit 1; fi
       # CI runs the Linux headless suites separately on PRs. The package workflow
       # calls this workflow and still qualifies both suites before distribution.
-      - name: Run native desktop contracts
-        if: runner.os == 'macOS' || github.event_name != 'pull_request'
-        env:
-          CADIO_NATIVE_SUITE: ${{ matrix.suite }}
+      - name: Run Linux native desktop contracts
+        if: runner.os == 'Linux' && github.event_name != 'pull_request'
         run: |
-          CADIO_DATA_HOME="$(mktemp -d)"
-          export CADIO_DATA_HOME
-          if [ "$RUNNER_OS" = Linux ]; then
-            CADIO_REQUIRE_GPU=1 xvfb-run -a cargo test --offline --locked -p cadio-app --no-default-features --features nsh --test gpu_display --test ui_ux -- --test-threads=1
-          else
-            cargo test --offline --locked -p cadio-app --no-default-features --features nsh --test "$CADIO_NATIVE_SUITE" -- --test-threads=1
-            if [ "$CADIO_NATIVE_SUITE" = ui_ux ]; then
-              python3 scripts/tests/test_installer.py
-            fi
-          fi
+          CADIO_DATA_HOME=$(mktemp -d) CADIO_REQUIRE_GPU=1 xvfb-run -a \
+            cargo test --offline --locked -p cadio-app --no-default-features --features nsh --test gpu_display --test ui_ux -- --test-threads=1
+      - name: Compile the design SDK for the fixture projects
+        if: matrix.suite == 'gpu_display' && github.event_name == 'pull_request'
+        run: bash scripts/tests/build-design-test-deps.sh "$RUNNER_TEMP/design-test-deps.tar.zst"
+      - uses: actions/upload-artifact@v4
+        if: matrix.suite == 'gpu_display' && github.event_name == 'pull_request'
+        with:
+          name: design-test-deps-${{ runner.os }}-${{ runner.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/design-test-deps.tar.zst
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - name: Build the macOS native test suite
+        if: runner.os == 'macOS'
+        run: bash scripts/tests/native-macos.sh build "$CADIO_NATIVE_FEATURE" "$CADIO_NATIVE_SUITE"
+      - uses: actions/download-artifact@v4
+        if: matrix.suite == 'ui_ux' && github.event_name == 'pull_request'
+        with:
+          pattern: design-test-deps-${{ runner.os }}-${{ runner.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/design-test-deps
+          merge-multiple: true
+      - name: Restore available design SDK dependencies
+        if: matrix.suite == 'ui_ux' && github.event_name == 'pull_request'
+        run: bash scripts/tests/restore-design-test-deps.sh
+      - name: Run macOS native desktop contracts
+        if: runner.os == 'macOS'
+        env:
+          WGPU_BACKEND: metal
+          CADIO_REQUIRE_GPU: "1"
+          CARGO_NET_OFFLINE: "true"
+        run: bash scripts/tests/native-macos.sh test "$CADIO_NATIVE_FEATURE" "$CADIO_NATIVE_SUITE"
+      - name: Test the macOS installer
+        if: matrix.suite == 'ui_ux'
+        run: python3 scripts/tests/test_installer.py
       - name: Build the production app for the Linux window probes
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         run: cargo build --offline --locked --no-default-features --features nsh -p cadio-app --bin cadio
@@ -86,14 +115,3 @@ jobs:
           scripts/tests/headless-wayland.sh /usr/bin/python3 scripts/tests/native-viewport-linux.py target/debug/cadio --wayland
           scripts/tests/headless-wayland.sh /usr/bin/python3 scripts/tests/native-viewport-linux.py target/debug/cadio --wayland --software
           scripts/tests/headless-wayland.sh /usr/bin/python3 scripts/tests/native-viewport-linux.py target/debug/cadio --wayland --editor
-
-  required:
-    name: Native desktop required
-    runs-on: ubuntu-latest
-    if: always()
-    needs: native
-    steps:
-      - name: Require all native jobs to pass
-        env:
-          NATIVE_RESULT: ${{ needs.native.result }}
-        run: test "$NATIVE_RESULT" = success

@@ -52,3 +52,7 @@ opt-level = 2
 
 [profile.ci.package.cadio-model]
 opt-level = 2
+
+# Real viewport captures encode and decode their pixels in the GPU and DSL tests.
+[profile.ci.package.png]
+opt-level = 2

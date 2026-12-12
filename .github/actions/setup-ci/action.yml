@@ -1,11 +1,17 @@
 name: Set up Cadio CI
 description: Restore the Rust build cache and install the system dependencies used by this job.
 inputs:
+  cache-group:
+    description: Jobs with the same runner image and Cargo build profile
+    default: ""
+  cache-writer:
+    description: Save this group from one representative main-branch job
+    default: "true"
   components:
     description: Additional Rust components
     default: ""
   system:
-    description: Linux dependencies to install (none, desktop, or step)
+    description: Linux dependencies to install (none, display, desktop, or step)
     default: "none"
   nextest:
     description: Install cargo-nextest
@@ -17,6 +23,9 @@ runs:
       with:
         components: ${{ inputs.components }}
     - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ci-${{ inputs.cache-group || github.job }}
+        save-if: ${{ github.ref == 'refs/heads/main' && inputs.cache-writer == 'true' }}
     - uses: taiki-e/install-action@nextest
       if: inputs.nextest == 'true'
     - name: Install Linux test dependencies
@@ -25,16 +34,16 @@ runs:
       env:
         CADIO_CI_SYSTEM: ${{ inputs.system }}
       run: |
-        apt_options=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2)
         if [[ "$CADIO_CI_SYSTEM" == step ]]; then
           packages=(libocct-data-exchange-dev)
+        elif [[ "$CADIO_CI_SYSTEM" == display ]]; then
+          packages=(libvulkan1 mesa-vulkan-drivers libegl1 libgl1 xvfb xauth)
         else
           packages=(libgtk-4-dev pkg-config libssl-dev libfontconfig1-dev libfreetype-dev
             libvulkan1 mesa-vulkan-drivers libegl1 libgl1
             libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev xvfb xauth)
         fi
-        sudo apt-get "${apt_options[@]}" update
-        sudo apt-get "${apt_options[@]}" install -y --no-install-recommends "${packages[@]}"
+        bash scripts/tests/install-ubuntu-packages.sh "${packages[@]}"
         if [[ "$CADIO_CI_SYSTEM" == desktop && -r /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]]; then
           echo 'VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json' >> "$GITHUB_ENV"
         fi
