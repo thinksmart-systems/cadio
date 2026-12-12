@@ -38,6 +38,17 @@ impl GizmoState {
     }
 }
 impl Workbench {
+    pub(in crate::shell_nsh) fn face_count(&self) -> usize {
+        let faces = &self.gizmo().faces;
+        self.session()
+            .view()
+            .selection()
+            .picks()
+            .iter()
+            .filter(|p| faces.contains(p))
+            .count()
+    }
+
     pub(in crate::shell_nsh) fn gizmo(&self) -> &GizmoState {
         &self.tabs[self.active].gizmo
     }

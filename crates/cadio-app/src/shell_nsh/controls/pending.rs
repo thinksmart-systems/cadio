@@ -129,7 +129,12 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
 pub(super) fn ready(w: Window) -> impl IntoElement {
     let visible = computed(move || {
         w.changed.get();
-        w.read(|s| s.session().pending().is_none() && s.task.is_none())
+        w.read(|s| {
+            s.session().pending().is_none()
+                && s.task.is_none()
+                && !s.sketch_open()
+                && s.session().features().is_empty()
+        })
     });
     dynamic(move || {
         if !visible.get() {

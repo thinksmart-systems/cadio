@@ -53,6 +53,9 @@ struct Step {
     anchor: Option<Point2>,
 }
 impl Draft {
+    pub(in crate::shell_nsh) fn plane_label(&self) -> String {
+        self.plane_name.to_uppercase()
+    }
     fn projected_vertices(&self) -> Vec<usize> {
         crate::session::projection::profile_anchors(&self.points, &self.links)
             .into_iter()

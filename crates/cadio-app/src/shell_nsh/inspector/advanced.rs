@@ -8,10 +8,20 @@ use serde_json::{Value, json};
 pub(in crate::shell_nsh) struct Reports {
     recognized: Option<(u64, RecognizedFeaturesInfo)>,
     healed: Option<(u64, HealResult)>,
+    clash: Option<(u64, String, String, bool)>,
     generation: u64,
 }
 
 impl Reports {
+    pub(in crate::shell_nsh) fn clash(&self, d: &Session) -> Option<bool> {
+        let (revision, a, b, hit) = self.clash.as_ref()?;
+        if *revision != d.revision() || !d.view().clash_highlight() {
+            return None;
+        }
+        let ids = d.selected_feature_ids();
+        (ids.len() == 2 && ids.contains(a) && ids.contains(b)).then_some(*hit)
+    }
+
     pub(in crate::shell_nsh) fn record(
         &mut self,
         session: &Session,
@@ -21,6 +31,18 @@ impl Reports {
     ) {
         let rev = session.revision();
         match id {
+            "observe.clash" => {
+                self.clash = match (
+                    params["a"].as_str(),
+                    params["b"].as_str(),
+                    result["clashes"].as_array(),
+                ) {
+                    (Some(a), Some(b), Some(pairs)) if params["highlight"] != false => {
+                        Some((rev, a.into(), b.into(), !pairs.is_empty()))
+                    }
+                    _ => None,
+                };
+            }
             "observe.recognize_features" => {
                 self.recognized = serde_json::from_value(result.clone())
                     .ok()
