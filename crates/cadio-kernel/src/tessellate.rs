@@ -9,6 +9,8 @@
 //! count that depends only on the radius and the tolerance — so a cap's boundary and the
 //! band beside it produce the same points in the same order.
 
+mod polar;
+use crate::nurbs::Region;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadio_model::{Body, CurveDef, EntityId, Face, Point3, Sense, SurfaceDef, Tolerance, Vector3};
@@ -448,25 +450,20 @@ fn face_triangles(
             }
         }
         SurfaceDef::Nurbs(surface) => {
-            // A trimmed face is meshed in its parameter domain: the trim's own samples are inverted
-            // into the surface's parameters and the region they bound is triangulated there, so the
-            // boundary chords are the ones the neighbour draws. **One** loop trims too — a face can be
-            // part of its patch — so the rule is how much of the patch the loop covers, not how many
-            // loops there are.
             let rings = rings_of_cached(body, face, edge_cache, tolerance);
-            // The share a loop states in parameters decides first, and the 3D samples decide only when
-            // it states none: the mass term asks exactly this, and two readers of one face that disagree
-            // mesh it one way and weigh it the other.
-            let trimmed = is_nurbs_face_trimmed(body, face, surface, &rings, tolerance);
-            if !rings.is_empty()
-                && (trimmed || face.loops.len() > 1 || crate::nurbs::folds(surface))
-            {
+            let region = nurbs_region(body, face, surface, &rings, tolerance);
+            let folded = crate::nurbs::folds(surface);
+            if !folded && let Region::Polar(rim) = region {
+                triangles.extend(polar::mesh(surface, face.sense, tolerance, &rings[0], rim));
+                return Ok(triangles);
+            }
+            if !rings.is_empty() && (matches!(region, Region::Trimmed) || folded) {
                 triangles.extend(trimmed_patch_cached(
                     body, face, surface, face.sense, edge_cache, tolerance,
                 )?);
                 return Ok(triangles);
             }
-            if rings.is_empty() && crate::nurbs::folds(surface) {
+            if rings.is_empty() && folded {
                 return Err(KernelError::unsupported(
                     Capability::MassProperties,
                     "the free-form face folds through itself: its control net turns the \
@@ -1372,8 +1369,8 @@ pub(crate) fn rings_of(
     face: &cadio_model::Face,
     tolerance: Tolerance,
 ) -> Vec<Vec<Point3>> {
-    let edge_cache = discretize_edges(body, tolerance);
-    rings_of_cached(body, face, &edge_cache, tolerance)
+    // A single face only needs its own edges. Sample them on cache misses.
+    rings_of_cached(body, face, &BTreeMap::new(), tolerance)
 }
 
 /// Every loop of a face as a ring of points, outer first, consuming Stage 1 cached edge polylines.
@@ -2913,28 +2910,22 @@ pub(crate) fn uniform_positions(domain: [f64; 2], steps: usize) -> Vec<f64> {
         .collect()
 }
 
-/// True when a NURBS face's loop covers strictly less than its full parameter domain.
-fn is_nurbs_face_trimmed(
+fn nurbs_region(
     body: &Body,
-    face: &cadio_model::Face,
+    face: &Face,
     surface: &cadio_model::NurbsSurface,
     rings: &[Vec<Point3>],
     tolerance: Tolerance,
-) -> bool {
-    match crate::nurbs::stated_coverage(face, surface) {
-        Some(share) => share < 1.0 - 1e-6,
-        None => rings.first().is_some_and(|outer| {
-            crate::nurbs::loop_coverage(
-                surface,
-                outer,
-                tolerance
-                    .linear
-                    .max(face.tolerance.linear)
-                    .max(body.tolerance.linear),
-            )
-            .is_some_and(|share| share < 1.0 - 1e-6)
-        }),
-    }
+) -> Region {
+    crate::nurbs::region(
+        face,
+        surface,
+        rings,
+        tolerance
+            .linear
+            .max(face.tolerance.linear)
+            .max(body.tolerance.linear),
+    )
 }
 
 /// True when `face` shares at least one boundary edge with an adjacent face whose mesh uses
@@ -2974,7 +2965,10 @@ fn face_shares_cached_boundary(
                     }
                     let other_rings = rings_of_cached(body, other, edge_cache, tolerance);
                     !other_rings.is_empty()
-                        && is_nurbs_face_trimmed(body, other, other_surf, &other_rings, tolerance)
+                        && !matches!(
+                            nurbs_region(body, other, other_surf, &other_rings, tolerance),
+                            Region::Full
+                        )
                 }
                 _ => true,
             }

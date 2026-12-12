@@ -299,3 +299,68 @@ fn two_patched_balls_one_apart_intersect_into_the_lens() {
         "NURBS lens volume {weighed} != expected {expected}"
     );
 }
+
+#[test]
+fn a_circular_rim_bounds_the_whole_dome_after_rigid_placement() {
+    use cadio_kernel::{Limit, extrude};
+    use cadio_model::{Axis, Point3, Profile};
+    let radius = 2.;
+    let mut body = extrude(
+        &Profile::circle(radius),
+        Limit::offset(1.),
+        Limit::offset(1.),
+        Tolerance::default(),
+    )
+    .expect("cylindrical base");
+    body.sweep = None;
+    let top = body.shells[0]
+        .faces
+        .iter_mut()
+        .find(
+            |f| matches!(body.surfaces[f.surface.0],SurfaceDef::Plane {normal,..} if normal.z>0.9),
+        )
+        .expect("top cap");
+    body.surfaces[top.surface.0] = SurfaceDef::Nurbs(Box::new(hemisphere_at(
+        radius,
+        true,
+        Point3::new(0., 0., 1.),
+    )));
+    top.domain = None;
+    for coedge in top.loops.iter_mut().flat_map(|l| &mut l.coedges) {
+        coedge.pcurve = None;
+    }
+    let pi = std::f64::consts::PI;
+    let volume = pi * (radius * radius * 2. + 2. * radius.powi(3) / 3.);
+    let area = pi * (3. * radius * radius + 4. * radius);
+    let placed = body
+        .rotated_about(Axis::X, 37.)
+        .translated([0., -100., 220.]);
+    for part in [&body, &placed] {
+        let v = mass::try_volume(part).expect("domed volume");
+        let a = mass::try_area(part).expect("domed area");
+        assert!((v - volume).abs() < 1e-6, "volume {v} vs {volume}");
+        assert!((a - area).abs() < 1e-6, "area {a} vs {area}");
+        let mesh = tessellate::tessellate(part, Tolerance::default()).expect("domed mesh");
+        assert!(is_closed(&mesh), "open dome");
+        let measured = tessellate::mesh_volume(&mesh);
+        assert!((measured - volume).abs() < 0.1, "mesh volume {measured}");
+    }
+}
+
+#[test]
+fn only_a_whole_turn_on_the_outer_rim_covers_a_polar_patch() {
+    use cadio_kernel::nurbs::{evaluate, loop_coverage};
+    let patch = hemisphere(2., true);
+    let sample = |turns: f64, v: f64| {
+        (0..32)
+            .map(|i| evaluate(&patch, (turns * i as f64 / 32.).fract(), v).0)
+            .collect::<Vec<_>>()
+    };
+    let coverage = |points: &[_]| loop_coverage(&patch, points, 1e-7).expect("on patch");
+    let mut rim = sample(1., 0.);
+    rim.reverse();
+    assert_eq!(coverage(&rim), 1.);
+    assert!(coverage(&sample(1., 0.4)) < 1.);
+    assert!(coverage(&sample(0.25, 0.)) < 1.);
+    assert!(coverage(&sample(2., 0.)) < 1.);
+}
