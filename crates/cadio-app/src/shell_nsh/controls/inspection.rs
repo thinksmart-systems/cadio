@@ -30,44 +30,19 @@ pub(super) fn mark(ink: Rgba, path: &str) -> View {
         )
 }
 
-pub(super) fn press(w: Window, name: &'static str, label: &str, body: View) -> View {
+pub(super) fn press(w: Window, name: &str, label: &str, body: View) -> View {
     let t = w.colors();
+    let args = json!({"name":name});
     let parts = use_button_parts(ButtonPartsConfig::new(
         format!("cadio.{name}"),
         label.to_owned(),
-        move || w.run("system.press", json!({"name":name})),
+        move || w.run("system.press", args.clone()),
     ));
     named(
         w,
         name.into(),
         Some("system.press".into()),
         Some(json!({"name":name})),
-        parts.bind_trigger(
-            body.hover(move |v| v.bg(color!(t, hover)))
-                .tooltip(tooltip_text(t, label.into())),
-        ),
-    )
-}
-
-pub(super) fn action(
-    w: Window,
-    name: &str,
-    label: &str,
-    body: View,
-    act: impl Fn() + Send + Sync + 'static,
-) -> View {
-    let t = w.colors();
-    let parts = use_button_parts(ButtonPartsConfig::new(
-        format!("cadio.{name}"),
-        label.to_owned(),
-        move || {
-            act();
-            Ok(())
-        },
-    ));
-    pane(
-        w,
-        name,
         parts.bind_trigger(
             body.hover(move |v| v.bg(color!(t, hover)))
                 .tooltip(tooltip_text(t, label.into())),
@@ -112,31 +87,35 @@ pub(super) fn section(w: Window, title: &str, meta: &str, open: bool) -> View {
         )
 }
 
-fn fold(w: Window, name: &str, title: &str, meta: &str, open: Signal<bool>) -> View {
-    let label = format!("{} {title}", if open.get() { "Collapse" } else { "Expand" });
-    action(
-        w,
-        name,
-        &label,
-        section(w, title, meta, open.get()),
-        move || open.update(|on| *on = !*on),
-    )
+fn fold(w: Window, name: &str, title: &str, meta: &str, open: bool) -> View {
+    let label = format!("{} {title}", if open { "Collapse" } else { "Expand" });
+    press(w, name, &label, section(w, title, meta, open))
 }
 
 fn edit_button(w: Window, key: &str, field: ElementRef) -> View {
-    action(
+    let name = format!("dimension:{key}:edit");
+    let target = name.clone();
+    let seen = std::cell::Cell::new(w.read(|s| s.panels().dimension_focus.0));
+    effect(move || {
+        w.changed.get();
+        let requested = w.read(|s| {
+            let (seq, control) = &s.panels().dimension_focus;
+            seen.replace(*seq) != *seq && control == &target
+        });
+        if requested {
+            field.focus();
+            field.select_all();
+        }
+    });
+    press(
         w,
-        &format!("dimension:{key}:edit"),
+        &name,
         &format!("Edit {key}"),
         row()
             .w(px(22.))
             .h(px(22.))
             .justify_end()
             .child(mark(w.colors().dim, EDIT)),
-        move || {
-            field.focus();
-            field.select_all();
-        },
     )
 }
 
@@ -292,9 +271,26 @@ pub(super) fn driver<'a>(doc: &'a Session, id: &str) -> Option<(&'a str, &'a str
 
 fn half_driver<'a>(doc: &'a Session, id: &str, key: &str) -> Option<(&'a str, &'a str)> {
     let (param, expr) = doc.binding_for_feature_param(id, key)?;
+    let owner = param.split('.').next()?;
+    let value = doc.document_feature(id)?.recipe.as_ref()?.params[key].as_f64()?;
+    // A later override can shadow a binding even when their current values coincide.
+    if doc.evaluated_bindings().get(param) != Some(&value)
+        || doc
+            .program()
+            .iter()
+            .rev()
+            .take_while(|r| r.id != owner)
+            .any(|r| {
+                r.command == "doc.set_params"
+                    && r.params["id"] == id
+                    && r.params["params"].get(key).is_some()
+            })
+    {
+        return None;
+    }
     let (key, divisor) = expr.split_once('/')?;
     (divisor.trim().parse::<f64>() == Ok(2.) && doc.evaluated_parameters().contains_key(key.trim()))
-        .then_some((param.split('.').next()?, key.trim()))
+        .then_some((owner, key.trim()))
 }
 pub(super) fn tree(w: Window) -> View {
     let t = w.colors();
@@ -416,8 +412,6 @@ pub(super) fn inspect_step(s: &Workbench) -> bool {
 }
 
 pub(super) fn panel(w: Window) -> impl IntoElement {
-    let fit = signal(true);
-    let blank = signal(true);
     let identity = computed(move || {
         w.changed.get();
         w.read(|s| {
@@ -429,12 +423,14 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 s.session().view().isolated().is_some(),
                 s.face_count(),
                 s.reports().clash(s.session()),
+                !s.panels().fit_collapsed,
+                !s.panels().blank_collapsed,
             )
         })
     });
     dynamic(move || {
         w.command_context.get();
-        let (measure, sketch, task, pending, _, _, clash) = identity.get();
+        let (measure, sketch, task, pending, _, _, clash, fit, blank) = identity.get();
         let t = w.colors();
         let mut group = col().gap(px(1.));
         if task || pending || sketch {
@@ -592,7 +588,9 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
             {
                 group = group.child(slider(w, key.to_owned(), diameter));
             }
-            if let Some((_, expr)) = d.binding_for_feature_param(id, "radius") {
+            if drive.is_some()
+                && let Some((_, expr)) = d.binding_for_feature_param(id, "radius")
+            {
                 group = group.child(
                     button(
                         w,
@@ -608,7 +606,15 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     .bg(color!(t, card_header)),
                 );
             }
-            group = group.child(pair(w, "Driven radius", format!("{radius:.2} {unit}")));
+            group = group.child(pair(
+                w,
+                if drive.is_some() {
+                    "Driven radius"
+                } else {
+                    "Radius"
+                },
+                format!("{radius:.2} {unit}"),
+            ));
             if s.motor_available() {
                 let pilot = d.evaluated_parameters()["pilot"];
                 let clearance = (diameter - pilot) / 2.;
@@ -617,7 +623,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         .mt(px(6.))
                         .mb(px(2.)),
                 );
-                if fit.get() {
+                if fit {
                     let (status, glyph, ink) = if clearance < 0. {
                         ("Interference", WARNING, t.warning)
                     } else if clearance > 0. {
@@ -652,7 +658,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     .mt(px(4.))
                     .mb(px(3.)),
             );
-            if !blank.get() {
+            if !blank {
                 return group;
             }
             for (title, v) in [
