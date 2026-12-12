@@ -380,14 +380,14 @@ impl Part21 {
                 return None;
             }
             let product = unquoted(named_item(args));
-            let name = unquoted(named(args, 1).ok()?[0]);
+            let name = product::label(named(args, 1).ok()?[0]);
             let identity = [product.as_str(), formation.as_str(), definition.as_str()]
                 .map(|field| format!("{}:{field}", field.len()))
                 .concat();
             Some((
                 identity,
                 if name.trim().is_empty() {
-                    product
+                    product::label(named_item(args))
                 } else {
                     name
                 },

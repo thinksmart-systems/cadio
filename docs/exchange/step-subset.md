@@ -128,6 +128,8 @@ with its weights.
 It reads a solid as a set of closed shells of advanced faces, each bounded by edge loops, plus the
 product structure a file uses to place parts (`NEXT_ASSEMBLY_USAGE_OCCURRENCE` and the
 transformations it stands between) and CAx-IF presentation styling (`COLOUR_RGB`, `STYLED_ITEM`).
+Product labels support quoted apostrophes, literal backslashes and the Part 21 `\X\`, `\X2\`
+and `\X4\` directives. Assembly product identifiers are independent of display text.
 Stage 3 post-import diagnostics (`read_step_with_report`, `read_assembly_with_report`) report
 boundary openness and product/style metadata without mutating geometry or inflating tolerances.
 

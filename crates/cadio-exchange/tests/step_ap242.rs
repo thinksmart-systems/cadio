@@ -578,3 +578,55 @@ fn cross_unit_nested_assembly_with_pmi_round_trips() {
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(&path2);
 }
+
+#[test]
+fn product_labels_survive_exchange_without_becoming_identifiers() {
+    let mut model = StepNestedAssembly {
+        name: "Motor".into(),
+        unit: Unit::Millimetre,
+        children: vec![StepAssemblyChild {
+            node: std::sync::Arc::new(StepAssemblyNode::Part {
+                name: "pin".into(),
+                body: Box::new(box_body(2., 3., 4.)),
+                color_rgb: None,
+            }),
+            placements: vec![OccurrencePlacement::at_origin()],
+        }],
+    };
+    let path = scratch("product-text.step");
+    let text = step_nested_assembly_text(&model).unwrap();
+    let read = |step: &str| {
+        std::fs::write(&path, step).unwrap();
+        read_assembly(&path).unwrap().instances.remove(0)
+    };
+    let part = read(&text);
+    let vendor = text.replace("'pin'", r"'\X2\7535673A5F207D275757\X0\ 10\X\D716'");
+    let imported = read(&vendor);
+    assert_eq!(imported.name, "电机张紧块 10×16");
+    assert_eq!(imported.product_id, part.product_id);
+
+    let label = r"'销, (左) O'Brien \X2\0041\X0\ 𠀀";
+    let StepAssemblyNode::Part { name, .. } = std::sync::Arc::make_mut(&mut model.children[0].node)
+    else {
+        unreachable!()
+    };
+    *name = label.into();
+    model.name = "模组, A".into();
+    let encoded = step_nested_assembly_text(&model).unwrap();
+    assert!(encoded.is_ascii());
+    let imported = read(&encoded);
+    assert_eq!(imported.name, label);
+    assert_eq!(imported.product_id, part.product_id);
+    assert_eq!(imported.parents[0].name, model.name);
+    if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
+        assert!(
+            std::process::Command::new(reader)
+                .arg(&path)
+                .args(["6", "24", "0", "0", "0"])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+}
