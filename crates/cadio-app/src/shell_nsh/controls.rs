@@ -1314,7 +1314,7 @@ pub fn workbench(
                             panel.child(pane(
                                 w,
                                 "properties",
-                                if drawing_open.get() {
+                                if drawing_open.get() && !task_open.get() {
                                     catalog::panel(w, "inspector")
                                 } else {
                                     properties(w).w_full()

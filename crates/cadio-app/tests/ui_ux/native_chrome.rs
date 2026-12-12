@@ -133,6 +133,22 @@ fn a_task_temporarily_takes_priority_over_the_journal_and_browser() {
     assert_eq!(a.state.borrow().session().revision(), 0);
 }
 #[test]
+fn drawing_tasks_and_wide_source_resizing_keep_their_controls() {
+    let mut a = Mounted::sized(Workbench::new(), 1800., 920.);
+    a.click("workspace:code");
+    let before = a.handle("split:properties").x;
+    drag(&mut a, "split:properties", -8.);
+    assert_eq!(a.handle("split:properties").x, before - 8.);
+    a.click("workspace:model");
+    a.call("doc.create_body", json!({})).unwrap();
+    a.call("ui.drawing_view", json!({"open":true})).unwrap();
+    a.call("ui.task", json!({"command":"doc.create_body"}))
+        .unwrap();
+    assert!(a.has("task:commit"));
+    a.press("task:cancel").unwrap();
+    assert!(a.has("drawing:close"));
+}
+#[test]
 fn a_narrow_divider_drag_updates_and_preserves_the_visible_width() {
     let mut a = app();
     a.resize(820., 720.);
