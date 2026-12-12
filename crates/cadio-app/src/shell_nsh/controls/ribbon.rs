@@ -80,6 +80,32 @@ pub(super) fn button_icon(name: &str, id: &str, p: &Value) -> Option<CadioIcon> 
         "appbar:theme" => CadioIcon::Sun,
         "appbar:switcher" => CadioIcon::Menu,
         "appbar:palette" => CadioIcon::Search,
+        "start:open" => CadioIcon::FolderOpen,
+        "start:import" => CadioIcon::FolderOpen,
+        "start:example" => CadioIcon::ExtrudeBody,
+        "start:assembly" => CadioIcon::DisplayLayers,
+        _ if name.starts_with("operation:bore:") => ribbon_tile_icon("doc.cut_hole", p),
+        "tool:isolate" | "inspect:isolate" => CadioIcon::Isolate,
+        "tool:show_all" | "inspect:restore" => CadioIcon::Unisolate,
+        "tool:style" => CadioIcon::DisplayLayers,
+        "tool:select" => CadioIcon::SelectPointer,
+        "tool:section" => CadioIcon::SectionPlane,
+        "tool:explode" => CadioIcon::ExplodeView,
+        "tool:import" => CadioIcon::FolderOpen,
+        "context:action:union" => CadioIcon::BooleanUnion,
+        "context:action:difference" => CadioIcon::BooleanSubtract,
+        "context:action:intersection" => CadioIcon::BooleanIntersect,
+        "context:action:source" => CadioIcon::SourceCode,
+        "context:action:clash" => CadioIcon::FitTolerance,
+        "context:action:apply" => CadioIcon::Commit,
+        "context:action:cancel" => CadioIcon::Cancel,
+        "context:action:preview" => CadioIcon::Eye,
+        "context:action:isolate" => CadioIcon::Isolate,
+        "context:action:restore" => CadioIcon::Unisolate,
+        _ if name.starts_with("context:action:") => {
+            ribbon_tile_icon(p["command"].as_str().unwrap_or(id), p)
+        }
+        "tool:box" => CadioIcon::BoxSelect,
         "appbar:open" => CadioIcon::FolderOpen,
         "appbar:save" => CadioIcon::Save,
         "appbar:undo" => CadioIcon::Undo,
@@ -100,7 +126,15 @@ pub(super) fn button_icon(name: &str, id: &str, p: &Value) -> Option<CadioIcon> 
         "nav:box_select" => CadioIcon::BoxSelect,
         "nav:gizmo" => CadioIcon::AxisTriad,
         "nav:explode" => CadioIcon::ExplodeView,
-        _ if name.starts_with("sketch:tool:") => ribbon_tile_icon(id, p),
+        "sketch:arc"
+        | "sketch:snap"
+        | "sketch:construction"
+        | "sketch:project_pick"
+        | "sketch:offset"
+        | "sketch:undo" => ribbon_tile_icon(id, p),
+        _ if name.starts_with("sketch:tool:") || name.contains(":constrain:") => {
+            ribbon_tile_icon(id, p)
+        }
         _ => return None,
     })
 }
@@ -297,25 +331,36 @@ fn resolved(w: Window, info: ribbon::ResolvedTile, tier: Tier, contextual: bool)
         .child(dynamic(move || {
             let chosen = active.get();
             let enabled = enabled.get();
-            glyph(&t, icon, chosen, if hero { 24. } else { 16. }).opacity(if enabled {
+            glyph(&t, icon, chosen, if hero { 26. } else { 19. }).opacity(if enabled {
                 1.
             } else {
                 0.42
             })
-        }))
-        .child(
+        }));
+    let body = if matches!(tier, Tier::Icon) {
+        body.w(px(27.))
+            .px(px(0.))
+            .justify_center()
+            .tooltip(tooltip_text(t, info.label.into()))
+    } else {
+        body.child(
             text(info.label)
                 .text_color(move || {
                     if active.get() {
                         color!(t, accent_ink)
                     } else if enabled.get() {
-                        color!(t, dim)
+                        color!(t, ink)
                     } else {
                         color!(t, muted)
                     }
                 })
-                .text_size(px(t.text_caption)),
-        );
+                .text_size(px(if hero || menu {
+                    t.text_caption
+                } else {
+                    t.text_ui
+                })),
+        )
+    };
     named(
         w,
         info.name,
@@ -328,6 +373,7 @@ fn resolved(w: Window, info: ribbon::ResolvedTile, tier: Tier, contextual: bool)
 #[derive(Clone, Copy)]
 enum Tier {
     Hero,
+    Icon,
     Compact,
     Menu,
 }
@@ -394,6 +440,9 @@ fn section_container(w: Window, key: &str, label: &str, strip: View) -> View {
     )
 }
 
+#[path = "ribbon_compact.rs"]
+mod compact;
+
 pub(super) fn render(w: Window) -> View {
     let t = w.colors();
     let active = w.read(|s| match s.ribbon.as_str() {
@@ -403,15 +452,37 @@ pub(super) fn render(w: Window) -> View {
         "Drawing" => RibbonTab::Drawing,
         _ => RibbonTab::Model,
     });
+    let full = w.read(|s| s.workspace.expanded);
+    let layout = workspace::layout(w);
+    let divider = || view().w(px(1.)).h(px(15.)).mx(px(4.)).bg(color!(t, rule));
     let mut tabs = row()
-        .h(px(t.tabs_height + 1.))
+        .h(px(crate::theme::TOOL_ROW))
         .w_full()
-        .gap(px(4.))
-        .px(px(8.))
+        .gap(px(2.))
+        .px(px(7.))
         .border_b(px(1.))
         .border_color(color!(t, rule))
         .flex_shrink_0()
-        .bg(color!(t, status));
+        .bg(color!(t, card))
+        .child(dynamic(move || {
+            workspace::action(w, "workspace:browser", "◧", layout.get().browser).w(px(29.))
+        }))
+        .child(divider())
+        .child(if w.read(|s| s.sketch_open()) {
+            button(
+                w,
+                "appbar:undo",
+                "Undo sketch change",
+                "sketch.undo_point",
+                json!({}),
+            )
+        } else {
+            button(w, "appbar:undo", "Undo", "edit.undo", json!({}))
+        })
+        .child(button(w, "appbar:redo", "Redo", "doc.redo", json!({})));
+    if !full && active == RibbonTab::Model {
+        tabs = tabs.child(divider());
+    }
     let mut pages = (0..ribbon::TABS.len())
         .map(RibbonTab::from_base_index)
         .collect::<Vec<_>>();
@@ -421,7 +492,7 @@ pub(super) fn render(w: Window) -> View {
     if w.read(|s| s.drawing().is_open()) {
         pages.push(RibbonTab::Drawing);
     }
-    for tab in pages {
+    for tab in pages.into_iter().filter(|_| full) {
         let label = tab.label();
         let chosen = active == tab;
         let name = format!("ribbon:tab:{label}");
@@ -474,6 +545,23 @@ pub(super) fn render(w: Window) -> View {
             Some(p),
             parts.bind_trigger(v),
         ));
+    }
+    if !full {
+        tabs = tabs.child(compact::tools(w, active));
+    } else {
+        tabs = tabs.child(view().flex_1());
+    }
+    {
+        tabs = tabs.child(workspace::action(
+            w,
+            "workspace:ribbon",
+            if full { "Less" } else { "•••" },
+            full,
+        ));
+    }
+    tabs = tabs.child(workspace::docks(w));
+    if !full {
+        return tabs;
     }
     let selection = computed(move || {
         w.changed.get();
@@ -571,7 +659,7 @@ pub(super) fn render(w: Window) -> View {
                 sections = add(sections, v);
             }
         }
-        sections
+        pane(w, "ribbon:commands", sections)
     });
     col()
         .flex_shrink_0()
@@ -579,10 +667,7 @@ pub(super) fn render(w: Window) -> View {
         .bg(color!(t, card))
         .border_b(px(1.))
         .border_color(color!(t, card_border))
-        .child(
-            tabs.child(button(w, "appbar:undo", "Undo", "edit.undo", json!({})))
-                .child(button(w, "appbar:redo", "Redo", "doc.redo", json!({}))),
-        )
+        .child(tabs)
         .child(
             view().py(px(4.)).child(
                 scroll()

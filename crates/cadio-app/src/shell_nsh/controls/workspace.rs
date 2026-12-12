@@ -1,6 +1,6 @@
 //! Window commands use the SDK's button behavior and the same published press path.
 use super::*;
-use crate::workspace::Mode;
+use crate::workspace::{Layout, Mode};
 
 pub(super) fn action(w: Window, name: &'static str, label: &'static str, selected: bool) -> View {
     let t = w.colors();
@@ -91,4 +91,34 @@ fn mode_buttons(w: Window, mode: Mode) -> View {
             "Review",
             mode == Mode::Review,
         ))
+}
+
+pub(super) fn layout(w: Window) -> Memo<Layout> {
+    computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            s.workspace.visible(
+                s.mode(),
+                s.window_width,
+                s.task.is_some() || s.typed.active().is_some() || s.typed_preview_error.is_some(),
+                s.imported_workspace(),
+            )
+        })
+    })
+}
+
+pub(super) fn docks(w: Window) -> View {
+    let visible = layout(w);
+
+    let right = computed(move || visible.get().side);
+    let history = computed(move || visible.get().history);
+    row()
+        .gap(px(2.))
+        .flex_shrink_0()
+        .child(dynamic(move || {
+            action(w, "workspace:history", "⊟", history.get()).w(px(29.))
+        }))
+        .child(dynamic(move || {
+            action(w, "workspace:side", "◨", right.get()).w(px(29.))
+        }))
 }

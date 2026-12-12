@@ -2,6 +2,10 @@ use super::*;
 use crate::workspace::{Mode, Sheet};
 
 impl Workbench {
+    pub(in crate::shell_nsh) fn mode_tools(&self, mode: Mode) -> bool {
+        !self.workspace.expanded && self.ribbon == "Model" && self.mode() == mode
+    }
+
     pub(in crate::shell_nsh) fn mode(&self) -> Mode {
         if self.panels().source {
             Mode::Code

@@ -147,23 +147,24 @@ const RADIUS_CHIP: f32 = 0.;
 /// Row and control metrics. Dense on purpose: a person working all day needs
 /// more on screen than they need air around each item.
 #[cfg(feature = "nsh-workbench")]
-pub(crate) const NATIVE_STATUS_BAR: f32 = 28.;
-pub(crate) const APP_BAR_HEIGHT: f32 = 32.;
+pub(crate) const NATIVE_STATUS_BAR: f32 = 23.;
+pub(crate) const APP_BAR_HEIGHT: f32 = 37.;
 const TABS_HEIGHT: f32 = 26.;
 const RIBBON_HEIGHT: f32 = 68.;
 const TILE_WIDTH: f32 = 54.;
 const TILE_HEIGHT: f32 = 48.;
-const TILE_COMPACT_HEIGHT: f32 = 23.;
-const ROW_HEIGHT: f32 = 18.;
+const TILE_COMPACT_HEIGHT: f32 = 25.;
+const ROW_HEIGHT: f32 = 25.;
 const CONTROL_HEIGHT: f32 = 23.;
 const STATUS_BAR_HEIGHT: f32 = 20.;
-const HISTORY_HEIGHT: f32 = 38.;
+const HISTORY_HEIGHT: f32 = 36.;
 const HISTORY_CHIP_HEIGHT: f32 = 24.;
 const HISTORY_CHIP_MIN: f32 = 84.;
 const HISTORY_CHIP_MAX: f32 = 148.;
 const CARD_PADDING: f32 = 6.;
-const GAP: f32 = 6.;
+const GAP: f32 = 4.;
 
+pub(crate) const TOOL_ROW: f32 = 35.;
 const SIGNAL: u32 = 0xff491c;
 const INK: u32 = 0x181917;
 const STOCK: u32 = 0xf4f2ea;

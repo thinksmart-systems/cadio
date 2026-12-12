@@ -452,18 +452,18 @@ fn wave19_doc_mate_from_picks_and_ui_mate_wizard_flow_undo_and_escape() {
         assert_eq!(shell.session().undo_depth(), undo_before + 1);
     };
 
-    // Verify top/bottom fixed chrome heights stay invariant (`136 px` / `66 px`).
+    // Verify top/bottom fixed chrome heights stay invariant (`72 px` / `59 px`).
     let viewport = find_handle(&mut visual, "viewport");
     let history = find_handle(&mut visual, "history");
     assert!(
-        viewport.y >= 136.0 && viewport.y < 172.0,
-        "136 px chrome plus 36 px sketch toolbar: {}",
+        viewport.y >= 72.0 && viewport.y < 114.0,
+        "72 px chrome plus 36 px sketch toolbar: {}",
         viewport.y
     );
     assert!(
-        (history.height - 38.0).abs() <= 0.5
-            && ((720.0 - (history.y + history.height)) - 28.0).abs() <= 0.5,
-        "bottom chrome 66 px preserved: {history:?}"
+        (history.height - 36.0).abs() <= 0.5
+            && ((720.0 - (history.y + history.height)) - 23.0).abs() <= 0.5,
+        "bottom chrome 59 px preserved: {history:?}"
     );
 }
 
@@ -776,13 +776,13 @@ fn wave19_sketch_bar_controls_and_multi_resolution_hud_isolation() {
         assert!(
             (viewport.y - (vis.handle("sketch:bar").y + vis.handle("sketch:bar").height)).abs()
                 <= 0.5,
-            "[{label}] 136 px chrome plus 36 px sketch toolbar: {}",
+            "[{label}] 72 px chrome plus 36 px sketch toolbar: {}",
             viewport.y
         );
         assert!(
-            (history.height - 38.0).abs() <= 0.5
-                && ((win_h - (history.y + history.height)) - 28.0).abs() <= 0.5,
-            "[{label}] bottom chrome 66 px preserved: {history:?}"
+            (history.height - 36.0).abs() <= 0.5
+                && ((win_h - (history.y + history.height)) - 23.0).abs() <= 0.5,
+            "[{label}] bottom chrome 59 px preserved: {history:?}"
         );
 
         let bar = find_handle(&mut vis, "sketch:bar");

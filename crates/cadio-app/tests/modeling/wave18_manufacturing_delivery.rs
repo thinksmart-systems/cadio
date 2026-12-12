@@ -8,7 +8,7 @@
 //!    mutation of `Session`.
 //! 3. Ribbon `File` group `3MF`, `DXF`, `SVG` controls (`toolbar:doc.export_3mf`,
 //!    `toolbar:doc.export_dxf`, `toolbar:doc.export_svg`) rendered cleanly across `1280×720`,
-//!    `1440×900`, and `3840×2160` without overlapping or exceeding `136 px` top / `66 px` bottom
+//!    `1440×900`, and `3840×2160` without overlapping or exceeding `72 px` top / `59 px` bottom
 //!    chrome or using `IconName`.
 
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
@@ -741,15 +741,15 @@ fn wave18_ribbon_file_export_controls_and_chrome_geometry_across_resolutions() {
 
         let viewport = find_handle(&all, "viewport");
         assert!(
-            (viewport.y - 136.0).abs() <= 0.5,
-            "[{label}] top chrome 136 px -> viewport.y == 136.0, got {}",
+            (viewport.y - 72.0).abs() <= 0.5,
+            "[{label}] top chrome 72 px -> viewport.y == 72.0, got {}",
             viewport.y
         );
         let history = find_handle(&all, "history");
         assert!(
-            (height - history.y - 66.0).abs() <= 1.0,
-            "[{label}] bottom chrome 66 px -> history.y == {}, got {}",
-            height - 66.0,
+            (height - history.y - 59.0).abs() <= 1.0,
+            "[{label}] bottom chrome 59 px -> history.y == {}, got {}",
+            height - 59.0,
             history.y
         );
 

@@ -6,7 +6,7 @@
 //!    unclosed-mesh pre-check leaving zero files on disk) plus channel path-policy enforcement.
 //! 3. Ribbon `PDF` (`toolbar:doc.export_pdf` directly beneath `toolbar:doc.export_svg`), `Mirror`
 //!    (`toolbar:ui.begin_mirror`), and `Pattern` (`toolbar:ui.begin_pattern`) across `1280×720`,
-//!    `1440×900`, and `3840×2160` with zero overflow/overlap and fixed `136 px` / `66 px` chrome.
+//!    `1440×900`, and `3840×2160` with zero overflow/overlap and fixed `72 px` / `59 px` chrome.
 //! 4. Interactive `task:mirror` (`ui.begin_mirror`) and `task:pattern` (`ui.begin_pattern`) cards:
 //!    plane/mode/axis/count/spacing/angle controls, `Escape` / cancel cleanup, and 1-step undo.
 //! 5. Inline `+ Config` (`inspector:config:add`) parameter snapshot creation, invalid-name refusal,
@@ -399,21 +399,40 @@ fn wave22_ribbon_pdf_mirror_pattern_fit_1280x720_and_3840x2160() {
 
     for (width, height, scale, label) in cases {
         let (_handle, mut visual) = open_shell_window(width, height, scale, true);
-        let all = visual.handles();
+        let compact = visual.handles();
 
-        let viewport = find_handle(&all, "viewport");
+        let viewport = find_handle(&compact, "viewport");
         assert!(
-            (viewport.y - 136.0).abs() <= 0.5,
-            "[{label}] expected 136 px top chrome -> viewport.y == 136.0, got {}",
+            (viewport.y - 72.0).abs() <= 0.5,
+            "[{label}] expected 72 px top chrome -> viewport.y == 72.0, got {}",
             viewport.y
         );
-        let history = find_handle(&all, "history");
+        let history = find_handle(&compact, "history");
         assert!(
-            (height - history.y - 66.0).abs() <= 1.0,
-            "[{label}] expected 66 px bottom chrome, got {}",
+            (height - history.y - 59.0).abs() <= 1.0,
+            "[{label}] expected 59 px bottom chrome, got {}",
             height - history.y
         );
 
+        visual.click("workspace:ribbon");
+        let all = visual.handles();
+        let viewport = find_handle(&all, "viewport");
+        assert_eq!(viewport.y, 149.);
+        let commands = find_handle(&all, "ribbon:commands");
+        assert!(
+            commands.x.abs() <= 0.5 && commands.width > 0.,
+            "{commands:?}"
+        );
+        if commands.width > width + 1. {
+            assert!(
+                visual
+                    .horizontal_scroll_ranges(&commands)
+                    .into_iter()
+                    .any(|(extent, window)| extent >= commands.width - 1.
+                        && (window - width).abs() <= 1.),
+                "Full tool row must scroll inside the window: {commands:?}"
+            );
+        }
         let mirror_tile = find_handle(&all, "toolbar:ui.begin_mirror");
         let pattern_tile = find_handle(&all, "toolbar:ui.begin_pattern");
         assert!(
@@ -426,7 +445,7 @@ fn wave22_ribbon_pdf_mirror_pattern_fit_1280x720_and_3840x2160() {
             .filter(|h| h.name.starts_with("ribbon:section:") || h.name.starts_with("toolbar:"))
         {
             assert!(
-                h.x >= 0.0 && h.x + h.width <= width + 0.5,
+                h.x >= commands.x && h.x + h.width <= commands.x + commands.width + 0.5,
                 "[{label}] horizontal ribbon overflow on `{}` (win_w={width}): {h:?}",
                 h.name
             );
@@ -501,6 +520,7 @@ fn wave22_ribbon_pdf_mirror_pattern_fit_1280x720_and_3840x2160() {
 #[test]
 fn wave22_interactive_mirror_and_pattern_task_cards() {
     let (handle, mut visual) = open_shell_window(1280.0, 720.0, 1.0, true);
+    visual.click("workspace:ribbon");
 
     visual
         .call(

@@ -17,10 +17,20 @@ pub(super) fn handle(
         format!("split:{name}"),
         view()
             .w(px(5.))
+            .mx(px(-2.))
+            .items_center()
+            .flex()
+            .flex_col()
             .h_full()
             .flex_shrink_0()
             .cursor(nsh_core::Cursor::ColResize)
-            .bg(move || color!(crate::theme::tokens(dark.get()), rule))
+            .child(
+                view()
+                    .w(px(1.))
+                    .h_full()
+                    .bg(move || color!(crate::theme::tokens(dark.get()), rule))
+                    .pointer_events(nsh_core::PointerEvents::None),
+            )
             .claim_touches(TouchClaim::on_start())
             .on_responder_grant(move |e: &ResponderEvent| start.set(Some((e.page.x.0, width()))))
             .on_responder_move(move |e: &ResponderEvent| {

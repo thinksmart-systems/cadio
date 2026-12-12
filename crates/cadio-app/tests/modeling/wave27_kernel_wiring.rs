@@ -448,6 +448,7 @@ fn wave27_chamfer_fillet_tritangent_and_loft_session_contracts() {
 #[test]
 fn wave27_ribbon_tiles_and_task_cards_at_1280x720() {
     let (view, ref mut visual) = open_window(1280.0, 720.0);
+    visual.click("workspace:ribbon");
     let all = visual.handles();
     for expected in [
         "toolbar:doc.extrude_to_limit",

@@ -117,13 +117,21 @@ fn a_pane_that_changes_size_is_framed_again() {
     let mut a = box_window(941., 1030.);
     let before = a.handle("viewport");
     a.resize(941. - before.width * 0.3, 1030.);
-    let after = a.handle("viewport");
-    assert!(after.width < before.width);
-    let ([l, t, r, b], vp) = extent(&a);
-    assert!(
-        l >= 0. && t >= 0. && r <= vp.width && b <= vp.height,
-        "{l} {t} {r} {b} {vp:?}"
-    );
+    let framed = |app: &Mounted| {
+        let ([l, t, r, b], vp) = extent(app);
+        assert!(
+            l >= 0. && t >= 0. && r <= vp.width && b <= vp.height,
+            "{l} {t} {r} {b} {vp:?}"
+        );
+    };
+    // Crossing the narrow-window breakpoint first releases the inspector's space.
+    assert!(!a.has("panel:properties"));
+    assert!(a.handle("viewport").width > before.width);
+    framed(&a);
+    a.click("workspace:side");
+    assert!(a.has("panel:properties"));
+    assert!(a.handle("viewport").width < before.width);
+    framed(&a);
 }
 #[test]
 fn opening_a_document_frames_the_body_it_holds() {

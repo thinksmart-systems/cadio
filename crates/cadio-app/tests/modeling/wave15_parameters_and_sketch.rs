@@ -502,13 +502,13 @@ fn wave15_sketch_radius_constraint_project_reference_and_multires_hud_layout() {
         assert!(
             (viewport.y - (vis.handle("sketch:bar").y + vis.handle("sketch:bar").height)).abs()
                 <= 0.5,
-            "[{label}] 136 px chrome plus 36 px sketch toolbar: {}",
+            "[{label}] 72 px chrome plus 36 px sketch toolbar: {}",
             viewport.y
         );
         assert!(
-            (history.height - 38.0).abs() <= 0.5
-                && ((win_h - (history.y + history.height)) - 28.0).abs() <= 0.5,
-            "[{label}] bottom chrome 66 px preserved: {history:?}"
+            (history.height - 36.0).abs() <= 0.5
+                && ((win_h - (history.y + history.height)) - 23.0).abs() <= 0.5,
+            "[{label}] bottom chrome 59 px preserved: {history:?}"
         );
 
         let bar = find_handle(&mut vis, "sketch:bar");

@@ -53,7 +53,13 @@ pub(super) fn panel(w: Window, side: bool) -> View {
         w.changed.get();
         w.read(|s| s.agent.listening)
     });
-    tools = tools.child(filters(w));
+    tools = tools.child({
+        let in_bar = computed(move || {
+            w.changed.get();
+            w.read(|s| s.mode_tools(crate::workspace::Mode::Review))
+        });
+        dynamic(move || if in_bar.get() { view() } else { filters(w) })
+    });
     tools = tools.child(view().flex_1()).child(dynamic(move || {
         if listening.get() {
             button(w, "agent.close", "Disable", "agent.close", json!({}))

@@ -62,4 +62,31 @@ impl Workspace {
     pub fn layout_mut(&mut self, mode: Mode) -> &mut Layout {
         &mut self.layouts[mode as usize]
     }
+
+    pub fn visible(&self, mode: Mode, width: f32, task: bool, imported: bool) -> Layout {
+        let mut layout = self.layouts[mode as usize];
+        if imported {
+            layout.history = layout.import_history;
+        }
+        // The one-point divider belongs to the dock in the prototype.
+        layout
+            .left_width
+            .get_or_insert((width * 0.145).clamp(182., 236.).round() - 1.);
+        if (1.0..970.0).contains(&width) {
+            layout.browser = self.sheet == Sheet::Browser;
+            layout.side = !layout.browser
+                && (self.sheet == Sheet::Side
+                    || task
+                    || (self.sheet == Sheet::Auto && width >= 760.));
+            layout.left_width = layout.left_width.map(|v| v.min(width * 0.35));
+            layout.right_width = Some(if mode == Mode::Code {
+                (width * 0.56).min(480.)
+            } else {
+                (width * 0.41).min(288.)
+            });
+        } else if task {
+            layout.side = true;
+        }
+        layout
+    }
 }

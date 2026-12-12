@@ -261,6 +261,7 @@ fn mounted_ribbon_uses_published_controls_and_the_same_cylinder_command_as_the_r
         harness.act(&[AgentStep::new(id, "probe-existence")])[0].error
             != Some(nsh_ui_sdk::AgentErrorCode::NotFound)
     };
+    press(&mut harness, "cadio.workspace:ribbon");
     press(&mut harness, "cadio.toolbar:dropdown:boolean");
     assert!(mounted(&mut harness, "cadio.toolbar:doc.combine_union"));
     press(&mut harness, "cadio.toolbar:dropdown:boolean");
