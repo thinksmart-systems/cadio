@@ -300,12 +300,10 @@ fn two_patched_balls_one_apart_intersect_into_the_lens() {
     );
 }
 
-fn capped_cylinder(patch: NurbsSurface) -> Body {
+fn capped_plate(profile: cadio_model::Profile, patch: NurbsSurface) -> Body {
     use cadio_kernel::{Limit, extrude};
-    use cadio_model::Profile;
-    let radius = 2.;
     let mut body = extrude(
-        &Profile::circle(radius),
+        &profile,
         Limit::offset(1.),
         Limit::offset(1.),
         Tolerance::default(),
@@ -339,7 +337,7 @@ fn a_polar_crease_between_uniform_samples_retains_the_full_shoulder() {
         row[2].z = 2.;
         weights[1] = weights[0];
     }
-    let body = capped_cylinder(patch);
+    let body = capped_plate(cadio_model::Profile::circle(2.), patch);
     let mesh = tessellate::tessellate(&body, body.tolerance).unwrap();
     assert!(is_closed(&mesh));
     // A cylinder plus a truncated cone of radii 2 and 1, with a flat top.
@@ -353,7 +351,10 @@ fn a_polar_crease_between_uniform_samples_retains_the_full_shoulder() {
 fn a_circular_rim_bounds_the_whole_dome_after_rigid_placement() {
     use cadio_model::{Axis, Point3};
     let radius = 2.;
-    let body = capped_cylinder(hemisphere_at(radius, true, Point3::new(0., 0., 1.)));
+    let body = capped_plate(
+        cadio_model::Profile::circle(radius),
+        hemisphere_at(radius, true, Point3::new(0., 0., 1.)),
+    );
     let pi = std::f64::consts::PI;
     let volume = pi * (radius * radius * 2. + 2. * radius.powi(3) / 3.);
     let area = pi * (3. * radius * radius + 4. * radius);
@@ -388,4 +389,48 @@ fn only_a_whole_turn_on_the_outer_rim_covers_a_polar_patch() {
     assert!(coverage(&sample(1., 0.4)) < 1.);
     assert!(coverage(&sample(0.25, 0.)) < 1.);
     assert!(coverage(&sample(2., 0.)) < 1.);
+}
+
+#[test]
+fn the_polar_interior_keeps_a_ridge_missing_from_the_square_rim() {
+    use cadio_model::{Point3, Profile};
+    // The bottom edge of the square is straight. Its midpoint rises
+    // above both adjacent meridians halfway to the pole.
+    let points = [
+        (-2., -2.),
+        (0., -2.),
+        (2., -2.),
+        (2., 2.),
+        (-2., 2.),
+        (-2., -2.),
+    ];
+    let net = points
+        .iter()
+        .enumerate()
+        .map(|(i, &(x, y))| {
+            vec![
+                Point3::new(x, y, 1.),
+                Point3::new(x / 2., y / 2., if i == 1 { 2.25 } else { 2. }),
+                Point3::new(0., 0., 3.),
+            ]
+        })
+        .collect();
+    let patch = NurbsSurface::new(
+        1,
+        1,
+        net,
+        vec![vec![1.; 3]; 6],
+        vec![0., 0., 0.125, 0.25, 0.5, 0.75, 1., 1.],
+        vec![0., 0., 0.5, 1., 1.],
+    )
+    .unwrap();
+    let body = capped_plate(Profile::rectangle(4., 4.), patch);
+    let mesh = tessellate::tessellate(&body, body.tolerance).unwrap();
+    assert!(is_closed(&mesh));
+    let ridge = Point3::new(0., -1., 2.25);
+    assert!(
+        mesh.iter()
+            .flat_map(|t| [t.a, t.b, t.c])
+            .any(|p| p.distance(ridge) < 1e-8)
+    );
 }
