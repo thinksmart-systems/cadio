@@ -231,8 +231,13 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
             wait(lambda:handle("toolbar:doc.export_step"))
             display.key(wid,"Escape")
             wait(lambda:not handle("ribbon:menu:export"))
-            # Real tab, compass and menu input leave the model and camera intact.
-            assert call("observe.ui")["viewport"] == ui["viewport"]
+            # Restoring the window also refits the studio camera. Measure its
+            # live scale before projecting the known points on the part.
+            restored = call("observe.ui")
+            assert restored["viewport"] == ui["viewport"]
+            for key in ("target", "yaw", "pitch"):
+                assert restored["camera"][key] == ui["camera"][key], restored["camera"]
+            ui = restored
         def geometry(ui):
             dims = display.dims(wid)
             x,y,w,h = ui["viewport"]
