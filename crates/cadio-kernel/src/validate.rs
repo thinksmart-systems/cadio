@@ -70,13 +70,21 @@ impl ValidationError {
 /// A solid is closed, a sheet is open along the rims it stops at, and a wire has no faces at all: one
 /// topology under three contracts (docs/adr/0038). Everything a body says about its geometry — a corner
 /// on its curve, a rim on its surface, tolerances in order, loops that close — is checked for all three.
+#[tracing::instrument(level = "debug", skip(body), fields(kind = ?body.kind))]
 pub fn validate(body: &Body) -> Result<(), ValidationError> {
-    match body.kind {
+    let result = match body.kind {
         BodyKind::Solid => validate_solid(body),
         BodyKind::Sheet => validate_sheet(body),
         BodyKind::Wire => validate_wire(body),
         BodyKind::NonManifold => validate_non_manifold(body),
+    };
+    if result.is_ok() {
+        debug_assert!(
+            body.tolerance.linear.is_finite() && body.tolerance.linear > 0.0,
+            "validated body must carry a strictly positive finite linear tolerance"
+        );
     }
+    result
 }
 
 /// How often one edge may be used by the faces of a body.
