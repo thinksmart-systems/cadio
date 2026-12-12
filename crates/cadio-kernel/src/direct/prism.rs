@@ -95,12 +95,8 @@ pub struct Shift {
 }
 
 impl Shift {
-    /// Identify each selected support before the body is rebuilt.
-    pub fn capture(body: &Body, faces: &[EntityId], change: FaceChange) -> Option<Self> {
-        Self::capture_in(body, body.sweep?.plane, faces, change)
-    }
-
-    /// The original sketch frame still governs the plate after drilling consumes the sweep.
+    /// Use the original sketch frame. A rebuild can recenter the sweep,
+    /// and drilling may remove its construction data altogether.
     pub fn capture_in(
         body: &Body,
         frame: Plane,

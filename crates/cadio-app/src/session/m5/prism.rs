@@ -22,8 +22,7 @@ impl Recipe {
         change: FaceChange,
     ) -> Option<Shift> {
         match self.command.as_str() {
-            CREATE_BODY => Shift::capture(body, ids, change),
-            "doc.cut_hole" => {
+            CREATE_BODY | "doc.cut_hole" => {
                 let frame = session
                     .resolve_plane_word(self.params["plane"].as_str())
                     .ok()?;
