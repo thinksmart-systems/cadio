@@ -724,6 +724,7 @@ fn draft_faces_preserves_tangent_fillets() {
         bx.tolerance,
     )
     .expect("draft filleted wall");
+    assert!(res.journal.is_empty(), "{:?}", res.journal);
     assert_eq!(validate(&res.body), Ok(()));
     let report = cadio_kernel::recognition::recognize_features(&res.body, Tolerance::default())
         .expect("recognize after draft");

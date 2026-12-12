@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cadio_model::{
     Body, BodyKind, Builder, CurveDef, CurveRef, Domain, Edge, EntityId, Face, NurbsCurve, Point3,
-    Sense, SurfaceDef, SurfaceRef, Tolerance, TopologyChange, TopologyJournal, Vector3,
+    Sense, SurfaceDef, SurfaceRef, Tolerance, TopologyJournal, Vector3,
 };
 
 use crate::blend;
@@ -20,6 +20,7 @@ use crate::recognition;
 use crate::ssi::{self, SsiOutcome};
 use crate::surface_eval::SurfaceEval;
 pub mod prism;
+mod rounds;
 mod validation;
 use validation::validate_body;
 /// Push or pull selected faces along their outward surface normals by `distance`.
@@ -67,12 +68,7 @@ pub fn offset_faces_journalled(
     }
 
     let edited = apply_surface_edits(&working_body, &edits, None)?;
-    let edit_journal = journal_id_diff(body, &edited);
-    if preserved.is_empty() {
-        Ok((edited, edit_journal))
-    } else {
-        reapply_preserved_fillets(&edited, &edit_journal, &preserved, body.tolerance)
-    }
+    reapply_preserved_fillets(body, edited, &preserved, body.tolerance)
 }
 
 /// Rigidly translate selected faces by `translation`, trimming or extending adjacent
@@ -121,12 +117,7 @@ pub fn move_faces_journalled(
     }
 
     let edited = apply_surface_edits(&working_body, &edits, Some(translation))?;
-    let edit_journal = journal_id_diff(body, &edited);
-    if preserved.is_empty() {
-        Ok((edited, edit_journal))
-    } else {
-        reapply_preserved_fillets(&edited, &edit_journal, &preserved, body.tolerance)
-    }
+    reapply_preserved_fillets(body, edited, &preserved, body.tolerance)
 }
 
 /// Replace a face's carrier surface and orientation (`sense`), recomputing neighbor
@@ -2772,87 +2763,37 @@ pub(crate) fn prepare_fillet_preserving_edit(
     Ok((cur, preserved))
 }
 
-fn map_face_through_journal(face_id: EntityId, journal: &TopologyJournal) -> BTreeSet<EntityId> {
-    let mut current = BTreeSet::from([face_id]);
-    for change in journal.changes() {
-        match change {
-            TopologyChange::Split { from, into } => {
-                if current.remove(from) {
-                    current.extend(into.iter().copied());
-                }
-            }
-            TopologyChange::Merged { from, into } => {
-                if from.iter().any(|id| current.contains(id)) {
-                    for id in from {
-                        current.remove(id);
-                    }
-                    current.insert(*into);
-                }
-            }
-            TopologyChange::Deleted { id } => {
-                current.remove(id);
-            }
-            TopologyChange::Created { .. } => {}
-        }
-    }
-    current
-}
-
-/// Re-apply previously removed fillets onto `edited_body` by mapping `support_faces` through
-/// `journal` to locate the updated shared edges and calling [`blend::fillet_edges`].
+/// Temporary sharp corners are internal to the edit. Only the transition
+/// between the original and the finished body belongs in its journal.
 pub(crate) fn reapply_preserved_fillets(
-    edited_body: &Body,
-    journal: &TopologyJournal,
+    original: &Body,
+    mut cur: Body,
     preserved: &[PreservedFillet],
     tol: Tolerance,
 ) -> Result<(Body, TopologyJournal), KernelError> {
-    let mut cur = edited_body.clone();
-    let mut combined_journal = journal.clone();
-
-    for fillet in preserved {
-        let adj = Adjacency::build(&cur);
-        let mapped_supports: Vec<BTreeSet<EntityId>> = fillet
-            .support_faces
-            .iter()
-            .map(|sf| map_face_through_journal(*sf, &combined_journal))
-            .collect();
-
-        let mut shared_edges: BTreeSet<EntityId> = BTreeSet::new();
-        for (edge_id, edge_faces) in &adj.edge_faces {
-            if edge_faces.len() < 2 {
-                continue;
-            }
-            for i in 0..mapped_supports.len() {
-                for j in (i + 1)..mapped_supports.len() {
-                    let has_i = edge_faces.iter().any(|f| mapped_supports[i].contains(f));
-                    let has_j = edge_faces.iter().any(|f| mapped_supports[j].contains(f));
-                    if has_i && has_j {
-                        shared_edges.insert(*edge_id);
-                    }
-                }
-            }
-        }
-
-        if shared_edges.is_empty() {
-            continue;
-        }
-        let edge_vec: Vec<EntityId> = shared_edges.into_iter().collect();
-        let blended = blend::fillet_edges(&cur, &edge_vec, fillet.radius, tol)?;
-        cur = blended.body;
-        for change in blended.journal.changes() {
-            match change {
-                TopologyChange::Created { id } => combined_journal.created(*id),
-                TopologyChange::Split { from, into } => {
-                    combined_journal.split(*from, into.clone());
-                }
-                TopologyChange::Merged { from, into } => {
-                    combined_journal.merged(from.clone(), *into);
-                }
-                TopologyChange::Deleted { id } => combined_journal.deleted(*id),
-            }
-        }
+    if preserved.is_empty() {
+        let journal = journal_id_diff(original, &cur);
+        return Ok((cur, journal));
     }
-
+    let retained = rounds::faces(&cur);
+    for fillet in preserved {
+        let edges: Vec<_> = Adjacency::build(&cur)
+            .edge_faces
+            .into_iter()
+            .filter(|(_, users)| {
+                users.len() == 2 && users.iter().all(|face| fillet.support_faces.contains(face))
+            })
+            .map(|(edge, _)| edge)
+            .collect();
+        if edges.is_empty() {
+            return Err(unsupported(
+                "the edited supports no longer share a fillet edge",
+            ));
+        }
+        cur = blend::fillet_edges(&cur, &edges, fillet.radius, tol)?.body;
+    }
+    rounds::restore(original, &retained, &mut cur)?;
     validate_body(&cur)?;
-    Ok((cur, combined_journal))
+    let journal = journal_id_diff(original, &cur);
+    Ok((cur, journal))
 }

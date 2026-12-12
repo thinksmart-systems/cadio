@@ -26,7 +26,7 @@ crates/cadio-kernel/src/blend.rs 18553
 crates/cadio-kernel/src/boolean.rs 2501
 crates/cadio-kernel/src/cellular_partition.rs 1562
 crates/cadio-kernel/src/constraint.rs 5220
-crates/cadio-kernel/src/direct.rs 2858
+crates/cadio-kernel/src/direct.rs 2799
 crates/cadio-kernel/src/extrude.rs 1612
 crates/cadio-kernel/src/face_split.rs 1915
 crates/cadio-kernel/src/heal.rs 3544
