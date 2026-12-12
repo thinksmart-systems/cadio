@@ -1135,7 +1135,12 @@ pub fn workbench(
         }))
         .child(dynamic(move || {
             dark.get();
-            if start.get() { start::page(w) } else { view() }
+            if start.get() {
+                bar_state.get();
+                start::page(w)
+            } else {
+                view()
+            }
         }))
         .child(
             row()
