@@ -65,5 +65,5 @@ pub use surface::SurfaceDef;
 pub use tolerance::Tolerance;
 pub use topology::{
     Body, BodyKind, Builder, Coedge, CurveRef, Domain, Edge, EntityId, Face, Loop, Sense, Shell,
-    SurfaceRef, Sweep, TopologyChange, TopologyJournal, Vertex,
+    SolidBoundary, SurfaceRef, Sweep, TopologyChange, TopologyJournal, Vertex,
 };

@@ -1028,6 +1028,7 @@ impl SheetParts {
             tolerance: self.tolerance,
             sweep: None,
             shells: vec![Shell {
+                boundary: None,
                 faces: self.faces_out,
             }],
             edges,

@@ -158,6 +158,7 @@ fn ball(radius: f64) -> Body {
         id: id(5),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 // Both halves face out of the ball — away from the sphere's centre — so both are
                 // forward; the seam's edge is walked one way by each, which is what closes it.

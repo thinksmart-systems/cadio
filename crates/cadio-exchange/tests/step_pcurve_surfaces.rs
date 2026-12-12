@@ -69,6 +69,7 @@ fn torus_body(centre: Point3, axis: Vector3, major: f64, minor: f64) -> Body {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(2),
                 surface: SurfaceRef(0),
@@ -132,6 +133,7 @@ fn revolution_body(major: f64, minor: f64) -> Body {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(12),
                 surface: SurfaceRef(0),
@@ -202,6 +204,7 @@ fn elliptical_prism(a: f64, b: f64, height: f64) -> Body {
         id: EntityId::new(1),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: EntityId::new(2),

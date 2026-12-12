@@ -1,5 +1,6 @@
 // Standalone QA oracle for normal product transfer through the Open CASCADE STEP reader.
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <STEPControl_Reader.hxx>
@@ -13,8 +14,10 @@
 #include <vector>
 
 int main(int argc, char** argv) {
+    const bool checkVoid = argc > 4 && std::string(argv[argc - 1]) == "--center-void";
+    if (checkVoid) --argc;
     if (argc < 4 || (argc - 4) % 3 != 0) {
-        std::cerr << "usage: check-step-transfer file.step expected_faces expected_volume_mm3 [center_x center_y center_z ...]\n";
+        std::cerr << "usage: check-step-transfer file.step expected_faces expected_volume_mm3 [center_x center_y center_z ...] [--center-void]\n";
         return 2;
     }
     STEPControl_Reader reader;
@@ -45,6 +48,15 @@ int main(int argc, char** argv) {
         if (match == centers.end()) {
             std::cerr << "Unexpected solid center: " << p.X() << ' ' << p.Y() << ' ' << p.Z() << '\n';
             return 1;
+        }
+        if (checkVoid) {
+            int shells = 0;
+            for (TopExp_Explorer s(it.Current(), TopAbs_SHELL); s.More(); s.Next()) ++shells;
+            BRepClass3d_SolidClassifier test(it.Current(), *match, 1e-7);
+            if (shells != 2 || test.State() != TopAbs_OUT) {
+                std::cerr << "Expected two shells with an empty center\n";
+                return 1;
+            }
         }
         centers.erase(match);
     }

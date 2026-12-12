@@ -247,7 +247,7 @@ fn four_edge_vertex_corner_patch_validates_and_closes() {
         id: EntityId::new(100),
         kind: BodyKind::Solid,
         sweep: None,
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         edges,
         vertices,
         surfaces,

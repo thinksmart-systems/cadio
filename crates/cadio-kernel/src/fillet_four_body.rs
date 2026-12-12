@@ -569,7 +569,7 @@ pub fn body(width: f64, depth: f64, height: f64, radius: f64) -> Option<Body> {
         kind: cadio_model::BodyKind::Solid,
         id: build.id(),
         sweep: None,
-        shells: vec![Shell { faces: build.faces }],
+        shells: vec![Shell::new(build.faces)],
         edges: build.edges,
         vertices: build.vertices,
         surfaces: build.surfaces,

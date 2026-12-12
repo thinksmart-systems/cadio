@@ -231,7 +231,7 @@ fn sample_box_body() -> Body {
             below: 0.0,
             above: 4.0,
         }),
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         edges,
         vertices,
         surfaces,

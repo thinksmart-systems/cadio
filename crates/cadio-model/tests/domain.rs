@@ -17,6 +17,7 @@ fn body_with(domain: Option<Domain>) -> Body {
         id: id(1),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: id(2),
                 surface: SurfaceRef(0),

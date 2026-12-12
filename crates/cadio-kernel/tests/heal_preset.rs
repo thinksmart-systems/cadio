@@ -318,6 +318,7 @@ fn two_edge_lens_sliver_face_collapses_cleanly() {
             Vector3::new(0.0, 0.0, 1.0),
         )],
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: f_sliver,
                 surface: SurfaceRef(0),
@@ -454,6 +455,7 @@ fn figure_eight_crossing_loop_splits_into_simple_loops() {
             Vector3::new(0.0, 0.0, 1.0),
         )],
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: id(30),
                 surface: SurfaceRef(0),
@@ -555,6 +557,7 @@ fn pinched_inner_hole_figure_eight_splits_into_outer_and_inner_loop() {
             Vector3::new(0.0, 0.0, 1.0),
         )],
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: id(30),
                 surface: SurfaceRef(0),
@@ -662,6 +665,7 @@ fn drifted_nurbs_torus_and_offset_pcurves_reconstruct_cleanly() {
         curves,
         surfaces: vec![SurfaceDef::Nurbs(Box::new(nurbs_surf))],
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: id(30),
                 surface: SurfaceRef(0),
@@ -725,6 +729,7 @@ fn drifted_nurbs_torus_and_offset_pcurves_reconstruct_cleanly() {
         curves: vec![c0],
         surfaces: vec![offset_surf],
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: id(102),
                 surface: SurfaceRef(0),
@@ -787,6 +792,7 @@ fn drifted_nurbs_torus_and_offset_pcurves_reconstruct_cleanly() {
         curves: vec![torus_rim],
         surfaces: vec![torus_surf],
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: id(202),
                 surface: SurfaceRef(0),
@@ -967,6 +973,7 @@ fn three_edge_sliver_face_collapses_with_cumulative_tolerance() {
             Vector3::new(0.0, 0.0, 1.0),
         )],
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: id(30),

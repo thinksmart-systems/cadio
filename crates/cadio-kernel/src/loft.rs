@@ -1524,7 +1524,7 @@ fn add_face(
     // One shell: the faces bound one solid between them, and a shell each would be a solid each.
     match body.shells.first_mut() {
         Some(shell) => shell.faces.push(face),
-        None => body.shells.push(Shell { faces: vec![face] }),
+        None => body.shells.push(Shell::new(vec![face])),
     }
     Ok(())
 }

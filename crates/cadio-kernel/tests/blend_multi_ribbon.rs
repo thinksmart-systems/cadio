@@ -714,7 +714,7 @@ fn mixed_analytic_and_nurbs_g1_tangent_chain_propagates_and_fillets() {
         id: EntityId::new(40),
         kind: BodyKind::Solid,
         sweep: None,
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         edges,
         vertices,
         surfaces,

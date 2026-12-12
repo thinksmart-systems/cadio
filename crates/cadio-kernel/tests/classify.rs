@@ -71,7 +71,7 @@ fn ball(centre: Point3, radius: f64) -> Body {
         id: EntityId::new(1),
         tolerance: Tolerance::default(),
         sweep: None,
-        shells: vec![Shell { faces: Vec::new() }],
+        shells: vec![Shell::default()],
         edges: Vec::new(),
         vertices: Vec::new(),
         surfaces: vec![SurfaceDef::Sphere { centre, radius }],
@@ -200,11 +200,7 @@ fn nurbs_ball(radius: f64) -> Body {
         id: EntityId::new(id),
         surface: SurfaceRef(surface),
         sense,
-        loops: vec![Loop {
-            internal: false,
-            coedges: Vec::new(),
-            split: None,
-        }],
+        loops: vec![Loop::outer(Vec::new())],
         domain: Some(cadio_model::Domain::new(0.0, 1.0, 0.0, 1.0)),
         tolerance: Tolerance::default(),
     };
@@ -213,9 +209,10 @@ fn nurbs_ball(radius: f64) -> Body {
         id: EntityId::new(1),
         tolerance: Tolerance::default(),
         sweep: None,
-        shells: vec![Shell {
-            faces: vec![face(2, 0, Sense::Forward), face(3, 1, Sense::Reversed)],
-        }],
+        shells: vec![Shell::new(vec![
+            face(2, 0, Sense::Forward),
+            face(3, 1, Sense::Reversed),
+        ])],
         edges: Vec::new(),
         vertices: Vec::new(),
         surfaces: vec![
@@ -288,7 +285,7 @@ fn one_face_body(
         id: EntityId::new(1),
         tolerance: Tolerance::default(),
         sweep: None,
-        shells: vec![Shell { faces: Vec::new() }],
+        shells: vec![Shell::default()],
         edges: Vec::new(),
         vertices: Vec::new(),
         surfaces: vec![surface],

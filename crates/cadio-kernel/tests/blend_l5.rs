@@ -188,7 +188,7 @@ fn pyramid_body() -> (Body, EntityId) {
         id: EntityId::new(100),
         kind: BodyKind::Solid,
         sweep: None,
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         edges,
         vertices,
         surfaces,
@@ -552,7 +552,7 @@ fn curved_nurbs_chain_solid() -> (Body, Vec<EntityId>) {
         id: EntityId::new(200),
         kind: BodyKind::Solid,
         sweep: None,
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         edges,
         vertices,
         surfaces,
@@ -1262,7 +1262,7 @@ fn post_boolean_cylinder_cylinder_boss_and_bore_rims_close() {
             id: EntityId::new(100),
             kind: BodyKind::Solid,
             sweep: None,
-            shells: vec![Shell { faces }],
+            shells: vec![Shell::new(faces)],
             edges,
             vertices: verts,
             surfaces,
@@ -1354,20 +1354,17 @@ fn post_boolean_sphere_plane_convex_hemisphere_and_concave_dimple_close() {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: EntityId::new(10),
                     surface: SurfaceRef(0),
                     sense: Sense::Forward,
-                    loops: vec![Loop {
-                        internal: false,
-                        split: None,
-                        coedges: vec![Coedge {
-                            edge: eq_edge.id,
-                            sense: Sense::Forward,
-                            pcurve: None,
-                        }],
-                    }],
+                    loops: vec![Loop::outer(vec![Coedge {
+                        edge: eq_edge.id,
+                        sense: Sense::Forward,
+                        pcurve: None,
+                    }])],
                     domain: None,
                     tolerance: tol,
                 },
@@ -1434,6 +1431,7 @@ fn post_boolean_sphere_plane_convex_hemisphere_and_concave_dimple_close() {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: EntityId::new(10),
@@ -1728,6 +1726,7 @@ fn fillet_face_to_face_across_chamfered_analytic_nurbs_and_refusals() {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 mk_nface(
                     30,

@@ -286,6 +286,7 @@ fn curved_curved_rolling_ball_nurbs_blend_and_parting() {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![f_bot, f_wall.clone(), f_top.clone()],
         }],
         edges: vec![
@@ -541,7 +542,7 @@ fn transverse_oblique_end_face_and_mid_face_setback_termination() {
         id: EntityId::new(1),
         kind: BodyKind::Solid,
         sweep: None,
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         edges,
         vertices,
         surfaces,

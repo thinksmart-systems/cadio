@@ -220,7 +220,7 @@ fn extract_shell_subbody(body: &Body, shell_item: &Shell) -> Body {
         kind: BodyKind::Solid,
         id: body.id,
         sweep: None,
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         edges,
         vertices,
         surfaces,
@@ -3688,7 +3688,7 @@ impl SolidAssembler {
                 });
             }
             if !shell_faces.is_empty() {
-                self.shells.push(Shell { faces: shell_faces });
+                self.shells.push(Shell::new(shell_faces));
             }
         }
         Ok(())
@@ -3696,9 +3696,8 @@ impl SolidAssembler {
 
     fn flush_shell(&mut self) {
         if !self.current_faces.is_empty() {
-            self.shells.push(Shell {
-                faces: std::mem::take(&mut self.current_faces),
-            });
+            self.shells
+                .push(Shell::new(std::mem::take(&mut self.current_faces)));
         }
     }
 
@@ -3931,7 +3930,7 @@ fn convex_body(
         kind: BodyKind::Solid,
         id: builder.id(),
         sweep: None,
-        shells: vec![Shell { faces: body_faces }],
+        shells: vec![Shell::new(body_faces)],
         edges,
         vertices,
         surfaces,
@@ -4402,7 +4401,7 @@ pub fn sheet_body_from_surfaces(
     let mut body = Body {
         id: builder.id(),
         kind: BodyKind::Sheet,
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         vertices,
         edges,
         surfaces: body_surfaces,

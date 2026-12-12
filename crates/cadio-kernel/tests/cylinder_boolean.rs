@@ -526,6 +526,7 @@ fn a_free_form_tool_is_refused_by_name() {
         }
         let id = builder.id();
         body.shells.push(Shell {
+            boundary: None,
             faces: vec![Face {
                 domain: None,
                 id,
@@ -741,7 +742,7 @@ fn analytic_sphere_for_cut(centre: Point3, radius: f64) -> Body {
         kind: cadio_model::BodyKind::Solid,
         id: b.id(),
         sweep: None,
-        shells: vec![Shell { faces: Vec::new() }],
+        shells: vec![Shell::default()],
         edges: vec![Edge {
             id: e,
             curve: CurveRef(0),

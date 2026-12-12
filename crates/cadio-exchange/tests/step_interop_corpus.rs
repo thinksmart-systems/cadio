@@ -469,6 +469,7 @@ fn corpus_c_rational_nurbs_complex_instance_pcurve_and_seam_curve_periodic_blend
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(2),
                 surface: SurfaceRef(0),
@@ -479,22 +480,18 @@ fn corpus_c_rational_nurbs_complex_instance_pcurve_and_seam_curve_periodic_blend
                     0.0,
                     std::f64::consts::TAU,
                 )),
-                loops: vec![Loop {
-                    internal: false,
-                    split: None,
-                    coedges: vec![
-                        Coedge {
-                            edge: EntityId::new(3),
-                            sense: Sense::Forward,
-                            pcurve: None,
-                        },
-                        Coedge {
-                            edge: EntityId::new(3),
-                            sense: Sense::Reversed,
-                            pcurve: None,
-                        },
-                    ],
-                }],
+                loops: vec![Loop::outer(vec![
+                    Coedge {
+                        edge: EntityId::new(3),
+                        sense: Sense::Forward,
+                        pcurve: None,
+                    },
+                    Coedge {
+                        edge: EntityId::new(3),
+                        sense: Sense::Reversed,
+                        pcurve: None,
+                    },
+                ])],
                 tolerance: tol,
             }],
         }],

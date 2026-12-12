@@ -131,6 +131,7 @@ fn make_sphere_body(radius: f64) -> Body {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: f_top_id,
@@ -689,7 +690,7 @@ fn delete_faces_corner_chamfer_restores_box() {
         id: b.id(),
         kind: BodyKind::Solid,
         sweep: None,
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         edges,
         vertices,
         surfaces,

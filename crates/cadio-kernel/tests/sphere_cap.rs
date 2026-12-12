@@ -70,6 +70,7 @@ fn cap_solid(radius: f64, height: f64) -> Body {
         id: id(5),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     domain: None,
@@ -234,6 +235,7 @@ fn a_cap_is_a_patch_with_one_boundary_and_no_duplicated_edge() {
     let cap_only = Body {
         kind: cadio_model::BodyKind::Solid,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![whole.shells[0].faces[0].clone()],
         }],
         ..whole

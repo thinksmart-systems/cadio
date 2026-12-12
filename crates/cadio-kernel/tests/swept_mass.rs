@@ -26,6 +26,7 @@ fn swept_body() -> Body {
         id: EntityId::new(1),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(2),
                 surface: SurfaceRef(0),

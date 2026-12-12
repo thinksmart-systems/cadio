@@ -150,7 +150,7 @@ fn single_face_body(kind: BodyKind, surface: SurfaceDef) -> Body {
     Body {
         id: b.id(),
         kind,
-        shells: vec![Shell { faces: vec![face] }],
+        shells: vec![Shell::new(vec![face])],
         vertices: Vec::new(),
         edges: Vec::new(),
         surfaces: vec![surface],
@@ -266,6 +266,7 @@ fn offset_surface_validate_tessellate_and_mass() {
         ],
         surfaces: vec![off_plane],
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: f_id,
                 surface: SurfaceRef(0),
@@ -437,6 +438,7 @@ fn offset_trimmed_wide_plane_and_non_unit_nurbs_preserve_domain_and_area() {
         ],
         surfaces: vec![off_plane],
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: b.id(),
                 surface: SurfaceRef(0),
@@ -607,6 +609,7 @@ fn heal_canonicalize_surfaces_preserves_inward_nurbs_orientation() {
         ],
         surfaces: vec![SurfaceDef::nurbs(inward_cyl)],
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: b.id(),
                 surface: SurfaceRef(0),

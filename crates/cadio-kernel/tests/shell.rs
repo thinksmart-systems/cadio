@@ -49,7 +49,7 @@ fn sphere_ball(centre: Point3, r: f64) -> Body {
         id: EntityId::new(1),
         tolerance: Tolerance::default(),
         sweep: None,
-        shells: vec![Shell { faces: Vec::new() }],
+        shells: vec![Shell::default()],
         edges: Vec::new(),
         vertices: Vec::new(),
         surfaces: vec![SurfaceDef::Sphere { centre, radius: r }],
@@ -80,15 +80,11 @@ fn sphere_ball(centre: Point3, r: f64) -> Body {
             id: EntityId::new(10 + index as u64),
             surface: SurfaceRef(0),
             sense: Sense::Forward,
-            loops: vec![Loop {
-                internal: false,
-                split: None,
-                coedges: vec![Coedge {
-                    pcurve: None,
-                    edge,
-                    sense,
-                }],
-            }],
+            loops: vec![Loop::outer(vec![Coedge {
+                pcurve: None,
+                edge,
+                sense,
+            }])],
             domain: None,
             tolerance: Tolerance::default(),
         });
@@ -146,7 +142,7 @@ fn torus_body(centre: Point3, major: f64, minor: f64) -> Body {
         id: EntityId::new(1),
         kind: BodyKind::Solid,
         sweep: None,
-        shells: vec![Shell { faces: Vec::new() }],
+        shells: vec![Shell::default()],
         edges: Vec::new(),
         vertices: Vec::new(),
         surfaces: vec![surface],
@@ -922,6 +918,7 @@ fn thicken_planar_sheet_produces_exact_watertight_solid() {
         id: EntityId::new(100),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(200),
                 surface: SurfaceRef(0),
@@ -1038,6 +1035,7 @@ fn thicken_cylindrical_sheet_produces_exact_watertight_solid() {
         id: EntityId::new(100),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(200),
                 surface: SurfaceRef(0),
@@ -1185,6 +1183,7 @@ fn thicken_nurbs_sheet_produces_watertight_solid() {
             id: EntityId::new(100),
             sweep: None,
             shells: vec![Shell {
+                boundary: None,
                 faces: vec![Face {
                     id: EntityId::new(200),
                     surface: SurfaceRef(0),
@@ -1282,6 +1281,7 @@ fn thicken_concave_l_sheet_produces_exact_watertight_solid() {
         id: EntityId::new(100),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(200),
                 surface: SurfaceRef(0),
@@ -1326,19 +1326,16 @@ fn thicken_spherical_sheet_produces_exact_watertight_solid() {
         id: EntityId::new(100),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(200),
                 surface: SurfaceRef(0),
                 sense: Sense::Forward,
-                loops: vec![Loop {
-                    internal: false,
-                    split: None,
-                    coedges: vec![Coedge {
-                        edge: EntityId::new(10),
-                        sense: Sense::Forward,
-                        pcurve: None,
-                    }],
-                }],
+                loops: vec![Loop::outer(vec![Coedge {
+                    edge: EntityId::new(10),
+                    sense: Sense::Forward,
+                    pcurve: None,
+                }])],
                 domain: None,
                 tolerance: tol,
             }],
@@ -1569,6 +1566,7 @@ fn hemisphere_and_bounded_nurbs_loft_frustum_shell_cleanly() {
         tolerance: tol,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: EntityId::new(10),

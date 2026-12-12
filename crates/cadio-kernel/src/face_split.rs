@@ -1857,7 +1857,7 @@ fn assemble(
         id: builder.id(),
         kind: BodyKind::Sheet,
         sweep: None,
-        shells: vec![Shell { faces: faces_out }],
+        shells: vec![Shell::new(faces_out)],
         edges,
         vertices,
         surfaces: vec![surface.clone()],

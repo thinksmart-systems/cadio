@@ -13,7 +13,7 @@ fn ball(centre: Point3, r: f64) -> Body {
         id: EntityId::new(1),
         tolerance: Tolerance::default(),
         sweep: None,
-        shells: vec![Shell { faces: Vec::new() }],
+        shells: vec![Shell::default()],
         edges: Vec::new(),
         vertices: Vec::new(),
         surfaces: vec![SurfaceDef::Sphere { centre, radius: r }],

@@ -73,8 +73,8 @@ use std::path::Path;
 
 use cadio_model::{
     Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Edge, EntityId, Face, Loop,
-    OccurrencePlacement, PCurve, Point2, Point3, Sense, Shell, SurfaceDef, SurfaceRef, Tolerance,
-    Unit, Vector2, Vector3, Vertex,
+    OccurrencePlacement, PCurve, Point2, Point3, Sense, Shell, SolidBoundary, SurfaceDef,
+    SurfaceRef, Tolerance, Unit, Vector2, Vector3, Vertex,
 };
 
 /// The phrase in the file description that says which unit the document was written in.
