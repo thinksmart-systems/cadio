@@ -2299,8 +2299,6 @@ fn a_body_leaves_as_binary_stl_with_the_same_triangles() {
 
 #[test]
 fn a_cylinder_is_cut_out_of_a_plate_through_the_command_surface() {
-    // The general removal is reachable, and its refusals are the kernel's own words.
-
     let mut driver = Driver::new();
     answer(
         &mut driver,
@@ -2311,7 +2309,7 @@ fn a_cylinder_is_cut_out_of_a_plate_through_the_command_surface() {
         r#"{"id":"doc.create_cylinder","params":{"radius":2.0,"height":20.0}}"#,
     );
     assert_eq!(tool["ok"], json!(true), "{tool}");
-
+    driver.call("doc.place", json!({"id":"f2","x":0})).unwrap();
     let cut = answer(
         &mut driver,
         r#"{"id":"doc.cut","params":{"target":"f1","tool":"f2"}}"#,

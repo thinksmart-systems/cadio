@@ -283,7 +283,7 @@ impl Session {
         let invalidates_boolean_recipe = feature
             .recipe
             .as_ref()
-            .is_some_and(|recipe| recipe.command == cadio_model::commands::BOOLEAN)
+            .is_some_and(super::Recipe::is_boolean)
             && (feature.body.as_deref() != Some(&body)
                 || feature.fillet.is_some()
                 || feature.top_fillet.is_some()

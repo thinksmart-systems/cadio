@@ -437,6 +437,12 @@ fn run_plan(dir: &Path, steps: Value) -> Value {
 }
 
 fn assert_boolean_step(file: &Path, faces: usize, volume: f64, center_x: f64) {
+    let body = checked_step_solid(file, faces, volume, center_x);
+    let center = cadio_kernel::mass::centroid(&body).unwrap();
+    assert!((center.x - center_x).abs() < 1e-8);
+}
+
+fn checked_step_solid(file: &Path, faces: usize, volume: f64, center_x: f64) -> cadio_model::Body {
     if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
         let status = Command::new(reader)
             .arg(file)
@@ -459,6 +465,150 @@ fn assert_boolean_step(file: &Path, faces: usize, volume: f64, center_x: f64) {
     cadio_kernel::validate::validate(&body).unwrap();
     assert_eq!(body.face_count(), faces);
     assert!((cadio_kernel::mass::volume(&body) - volume).abs() < 1e-8);
-    let center = cadio_kernel::mass::centroid(&body).unwrap();
-    assert!((center.x - center_x).abs() < 1e-8);
+    body
+}
+
+#[test]
+fn cut_follows_placed_operands_and_reopens_with_the_resized_plate_and_tilted_tool() {
+    let tmp = super::support::TempDirGuard::new("placed-cut");
+    let first = tmp.path("first.step");
+    let resized = tmp.path("resized.step");
+    let tilted = tmp.path("tilted.step");
+    let reopened = tmp.path("reopened.step");
+    let saved = tmp.path("cut.cadio");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.create_body","params":{"width":20,"height":10,"below":5,"above":5}},
+            {"id":"doc.create_cylinder","params":{"radius":2,"height":24}},
+            {"id":"doc.place","params":{"id":"f1","x":10}},
+            {"id":"doc.place","params":{"id":"f2","x":13}},
+            {"id":"doc.cut","params":{"target":"f1","tool":"f2"}},
+            {"id":"doc.export_step","params":{"id":"f3","path":first}},
+            {"id":"doc.set_params","params":{"id":"f1","params":{"width":30}}},
+            {"id":"doc.export_step","params":{"id":"f3","path":resized}},
+            {"id":"doc.place","params":{"id":"f2","x":13,"tilt":15}},
+            {"id":"doc.export_step","params":{"id":"f3","path":tilted}},
+            {"id":"doc.save","params":{"path":saved}}
+        ]),
+    );
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":saved}},
+            {"id":"doc.export_step","params":{"id":"f3","path":reopened}}
+        ]),
+    );
+    // A circular bore removes a cylinder of length thickness / cos(tilt).
+    for (file, plate, angle) in [
+        (first, 2000., 0_f64),
+        (resized, 3000., 0.),
+        (tilted, 3000., 15.),
+        (reopened, 3000., 15.),
+    ] {
+        let bore = std::f64::consts::PI * 4. * 10. / angle.to_radians().cos();
+        let volume = plate - bore;
+        let body = checked_step_solid(&file, 7, volume, (plate * 10. - bore * 13.) / volume);
+        let (origin, axis, radius) = body
+            .surfaces
+            .iter()
+            .find_map(|surface| match surface {
+                cadio_model::SurfaceDef::Cylinder {
+                    origin,
+                    axis,
+                    radius,
+                } => Some((*origin, *axis, *radius)),
+                _ => None,
+            })
+            .expect("bore wall");
+        let mid = origin + axis * (-origin.z / axis.z);
+        assert!(mid.distance(cadio_model::Point3::new(13., 0., 0.)) < 1e-8);
+        assert!(
+            (radius - 2.).abs() < 1e-8 && (axis.z.abs() - angle.to_radians().cos()).abs() < 1e-8
+        );
+    }
+}
+
+#[test]
+fn cut_refuses_an_outside_tool_and_preserves_the_document_on_a_failed_rebuild() {
+    use cadio_app::session::driver::Driver;
+
+    let mut driver = Driver::new();
+    driver
+        .call(
+            "doc.create_body",
+            json!({"width":20,"height":10,"below":5,"above":5}),
+        )
+        .unwrap();
+    driver
+        .call("doc.create_cylinder", json!({"radius":2,"height":24}))
+        .unwrap();
+    driver.call("doc.place", json!({"id":"f2","x":30})).unwrap();
+    let before = driver.call("observe.document", json!({})).unwrap().result;
+    let err = driver
+        .call("doc.cut", json!({"target":"f1","tool":"f2"}))
+        .expect_err("outside tool");
+    assert!(err.to_string().contains("outside"), "{err}");
+    assert_eq!(
+        driver.call("observe.document", json!({})).unwrap().result,
+        before
+    );
+
+    driver.call("doc.place", json!({"id":"f2","x":3})).unwrap();
+    driver
+        .call("doc.cut", json!({"target":"f1","tool":"f2"}))
+        .unwrap();
+    let before = driver.call("observe.document", json!({})).unwrap().result;
+    let err = driver
+        .call("doc.place", json!({"id":"f2","x":30}))
+        .expect_err("failed cut rebuild");
+    assert!(err.to_string().contains("outside"), "{err}");
+    assert_eq!(
+        driver.call("observe.document", json!({})).unwrap().result,
+        before
+    );
+    let err = driver
+        .call("doc.delete_feature", json!({"id":"f2"}))
+        .expect_err("keep the cut's source");
+    assert!(err.to_string().contains("uses `f2`"), "{err}");
+    assert_eq!(
+        driver.call("observe.document", json!({})).unwrap().result,
+        before
+    );
+
+    let body = driver
+        .session()
+        .features()
+        .iter()
+        .find(|f| f.id == "f3")
+        .unwrap()
+        .body
+        .as_ref()
+        .unwrap();
+    let wall = body
+        .shells
+        .iter()
+        .flat_map(|s| &s.faces)
+        .find(|f| {
+            matches!(
+                body.surface(f.surface),
+                Some(cadio_model::SurfaceDef::Cylinder { .. })
+            )
+        })
+        .expect("wall of the hole")
+        .id
+        .value();
+    let filled = driver
+        .call("doc.delete_faces", json!({"id":"f3","faces":[wall]}))
+        .unwrap();
+    assert!((filled.result["volume"].as_f64().unwrap() - 2000.).abs() < 1e-8);
+    let before = driver.call("observe.document", json!({})).unwrap().result;
+    let err = driver
+        .call("doc.place", json!({"id":"f2","x":2}))
+        .expect_err("do not discard a direct edit");
+    assert!(err.to_string().contains("direct edit"), "{err}");
+    assert_eq!(
+        driver.call("observe.document", json!({})).unwrap().result,
+        before
+    );
 }
