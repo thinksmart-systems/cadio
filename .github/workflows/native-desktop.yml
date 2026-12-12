@@ -8,6 +8,29 @@ permissions:
   contents: read
 
 jobs:
+  design-test-deps:
+    name: macOS design SDK for fixture projects
+    if: github.event_name == 'pull_request'
+    runs-on: macos-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-ci
+        with:
+          cache-group: macos-check
+          cache-writer: "false"
+      - name: Compile the design SDK for the fixture projects
+        run: bash scripts/tests/build-design-test-deps.sh "$RUNNER_TEMP/design-test-deps.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: design-test-deps-${{ runner.os }}-${{ runner.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/design-test-deps.tar.zst
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
   native:
     name: native (${{ matrix.label }})
     strategy:
@@ -62,17 +85,6 @@ jobs:
         run: |
           CADIO_DATA_HOME=$(mktemp -d) CADIO_REQUIRE_GPU=1 xvfb-run -a \
             cargo test --offline --locked -p cadio-app --no-default-features --features nsh --test gpu_display --test ui_ux -- --test-threads=1
-      - name: Compile the design SDK for the fixture projects
-        if: matrix.suite == 'gpu_display' && github.event_name == 'pull_request'
-        run: bash scripts/tests/build-design-test-deps.sh "$RUNNER_TEMP/design-test-deps.tar.zst"
-      - uses: actions/upload-artifact@v4
-        if: matrix.suite == 'gpu_display' && github.event_name == 'pull_request'
-        with:
-          name: design-test-deps-${{ runner.os }}-${{ runner.arch }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/design-test-deps.tar.zst
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
       - name: Build the macOS native test suite
         if: runner.os == 'macOS'
         run: bash scripts/tests/native-macos.sh build "$CADIO_NATIVE_FEATURE" "$CADIO_NATIVE_SUITE"
