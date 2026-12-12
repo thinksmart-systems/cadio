@@ -1364,6 +1364,11 @@ impl Workbench {
                 self.tabs[self.active].pending_inputs.remove(&key);
             }
             match id {
+                "doc.preview_body_size" => {
+                    for key in builtin::PreviewSizeParams::FIELDS {
+                        self.tabs[self.active].pending_inputs.remove(key);
+                    }
+                }
                 "doc.begin" | "doc.begin_body" | "doc.begin_cylinder" => {
                     self.tabs[self.active].pending_inputs.clear();
                     self.task = None;

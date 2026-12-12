@@ -4142,6 +4142,10 @@ pub struct PreviewSizeParams {
     pub size: f32,
 }
 
+impl PreviewSizeParams {
+    pub(crate) const FIELDS: [&str; 2] = ["above", "below"];
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct PendingResult {
     pub pending: Option<PendingInfo>,
@@ -5663,11 +5667,7 @@ pub fn builtin() -> Vec<Command> {
                 ctx.session
                     .begin_command(cadio_model::commands::CREATE_BODY, begin)
                     .map_err(CommandError::Refused)?;
-                Ok(PendingResult {
-                    pending: pending_info(ctx.session),
-                    revision: ctx.session.revision(),
-                    undo_depth: ctx.session.undo_depth(),
-                })
+                Ok(pending_result(ctx.session))
             },
         ),
         command::<NoParams, PendingResult>(
@@ -5686,11 +5686,7 @@ pub fn builtin() -> Vec<Command> {
                         }),
                     )
                     .map_err(CommandError::Refused)?;
-                Ok(PendingResult {
-                    pending: pending_info(ctx.session),
-                    revision: ctx.session.revision(),
-                    undo_depth: ctx.session.undo_depth(),
-                })
+                Ok(pending_result(ctx.session))
             },
         ),
         command::<BeginCommandParams, PendingResult>(
@@ -5703,11 +5699,7 @@ pub fn builtin() -> Vec<Command> {
                 ctx.session
                     .begin_command(&params.command, params.params.0)
                     .map_err(CommandError::Refused)?;
-                Ok(PendingResult {
-                    pending: pending_info(ctx.session),
-                    revision: ctx.session.revision(),
-                    undo_depth: ctx.session.undo_depth(),
-                })
+                Ok(pending_result(ctx.session))
             },
         )
         .off_tile(),
@@ -5746,11 +5738,7 @@ pub fn builtin() -> Vec<Command> {
                 ctx.session
                     .set_pending_param(&params.key, params.value.0)
                     .map_err(CommandError::Refused)?;
-                Ok(PendingResult {
-                    pending: pending_info(ctx.session),
-                    revision: ctx.session.revision(),
-                    undo_depth: ctx.session.undo_depth(),
-                })
+                Ok(pending_result(ctx.session))
             },
         )
         .off_tile(),
@@ -5761,7 +5749,7 @@ pub fn builtin() -> Vec<Command> {
             Group::Document,
             None,
             |ctx, params| {
-                for key in ["above", "below"] {
+                for key in PreviewSizeParams::FIELDS {
                     ctx.registry
                         .call(
                             "doc.set_pending_param",
@@ -5771,11 +5759,7 @@ pub fn builtin() -> Vec<Command> {
                         )
                         .map_err(|error| CommandError::Refused(error.to_string()))?;
                 }
-                Ok(PendingResult {
-                    pending: pending_info(ctx.session),
-                    revision: ctx.session.revision(),
-                    undo_depth: ctx.session.undo_depth(),
-                })
+                Ok(pending_result(ctx.session))
             },
         )
         .off_tile(),
@@ -5807,11 +5791,7 @@ pub fn builtin() -> Vec<Command> {
             None,
             |ctx, _| {
                 ctx.session.cancel_pending();
-                Ok(PendingResult {
-                    pending: pending_info(ctx.session),
-                    revision: ctx.session.revision(),
-                    undo_depth: ctx.session.undo_depth(),
-                })
+                Ok(pending_result(ctx.session))
             },
         )
         .requiring(Requirement::Pending),
@@ -11607,6 +11587,14 @@ pub(crate) fn report_info(session: &Session) -> Result<ReportInfo, String> {
         claims,
         refusals,
     })
+}
+
+fn pending_result(session: &Session) -> PendingResult {
+    PendingResult {
+        pending: pending_info(session),
+        revision: session.revision(),
+        undo_depth: session.undo_depth(),
+    }
 }
 
 fn pending_info(session: &Session) -> Option<PendingInfo> {

@@ -854,3 +854,29 @@ fn mate_preview_applies_the_visible_value_after_correction() {
         Some(2.5)
     );
 }
+
+#[test]
+fn resizing_both_sides_replaces_their_drafts_but_keeps_other_invalid_input() {
+    use super::native_gestures::Mounted;
+    let mut ui = Mounted::new(Workbench::new());
+    ui.call("doc.begin_body", json!({})).unwrap();
+    ui.change_text("param:width:input", "-");
+    ui.change_text("param:above:input", "2");
+    ui.change_text("param:below:input", "-");
+    ui.call("doc.preview_body_size", json!({"size":7})).unwrap();
+    for field in ["param:above:input", "param:below:input"] {
+        assert_eq!(ui.input_value(field).parse::<f64>().unwrap(), 7.);
+    }
+    assert!(ui.press("panel:commit").is_err());
+    ui.change_text("param:width:input", "20");
+    ui.press("panel:commit").unwrap();
+    let state = ui.state.borrow();
+    let params = &state.session().features()[0]
+        .recipe
+        .as_ref()
+        .unwrap()
+        .params;
+    for key in ["above", "below"] {
+        assert_eq!(params[key].as_f64(), Some(7.));
+    }
+}
