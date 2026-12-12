@@ -1,5 +1,8 @@
 //! Boundary integrals for volume and area independent of display tolerance.
 
+mod shells;
+pub use shells::try_shell_volumes;
+
 use crate::nurbs::Region;
 use cadio_model::{Body, CurveDef, Face, Point3, Sense, SurfaceDef, Vector3};
 
@@ -107,23 +110,6 @@ pub fn volume(body: &Body) -> f64 {
 /// Measure volume on an arbitrary body, including imported surfaces outside the integrator's domain.
 pub fn try_volume(body: &Body) -> Result<f64, KernelError> {
     Ok(try_shell_volumes(body)?.sum())
-}
-
-/// Signed contributions in shell order. A void subtracts from its owner.
-/// Check each solid before combining physical volumes across a product.
-pub fn try_shell_volumes(body: &Body) -> Result<impl Iterator<Item = f64> + '_, KernelError> {
-    refuse_unanswerable_face(body)?;
-    Ok(body.shells.iter().map(|shell| {
-        let mut total = 0.;
-        for face in &shell.faces {
-            let term = volume_term(body, face, &body.surfaces[face.surface.0]);
-            total += match face.sense {
-                Sense::Forward => term,
-                Sense::Reversed => -term,
-            };
-        }
-        total
-    }))
 }
 
 /// Where the body's material balances.

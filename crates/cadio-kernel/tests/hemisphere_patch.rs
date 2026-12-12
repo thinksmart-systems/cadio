@@ -212,6 +212,19 @@ fn a_patched_ball_cut_by_a_box_leaves_the_cap_the_solid_weighs() {
     );
     assert_eq!(cap.shells[0].faces.len(), 2, "the cap and its disc");
     assert!(closed, "the cut solid closes");
+    // The trim is approximate. Its integration error must not grow with
+    // distance from the origin or depend on the orientation of the part.
+    for placed in [
+        cap.translated([0., 0., 100.]),
+        cap.rotated_about(cadio_model::Axis::X, 37.)
+            .translated([-100., 320., 300.]),
+    ] {
+        let volume = mass::try_volume(&placed).expect("volume after placement");
+        assert!(
+            (volume - weighed).abs() < 1e-8,
+            "cap moved from {weighed} to {volume}"
+        );
+    }
 }
 
 /// The same cap from the **other mode**: the intersection of the ball with a box that fills `z ≥ 1`.

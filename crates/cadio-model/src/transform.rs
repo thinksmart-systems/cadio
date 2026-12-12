@@ -227,7 +227,10 @@ impl Body {
                 .map(|curve| curve.translated(offset))
                 .collect(),
             sweep: self.sweep.map(|sweep| sweep.translated(offset)),
-            ..self.clone()
+            id: self.id,
+            tolerance: self.tolerance,
+            shells: self.shells.clone(),
+            edges: self.edges.clone(),
         }
     }
 }
