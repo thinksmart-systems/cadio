@@ -225,6 +225,30 @@ fn circle_from(start: f64, span: f64) -> cadio_model::CurveDef {
 }
 
 #[test]
+fn arc_distance_uses_the_angular_tolerance_only_near_the_swept_end() {
+    let centre = Point3::new(0.0, 0.0, 0.0);
+    let axis = Vector3::new(0.0, 0.0, 1.0);
+    // At this radius the angular tolerance is much larger than floating-point coordinate noise.
+    let radius = 1e10;
+    let circle = cadio_model::CurveDef::circle(centre, axis, radius);
+    let point_at_angle = |angle| circle.point_at(angle / std::f64::consts::TAU);
+    let start = 0.7;
+    for span in [1.0_f64, -1.0, 0.0] {
+        let arc = cadio_model::CurveDef::arc(centre, axis, radius, start, span);
+        let just_inside = point_at_angle(start + span + 0.5e-12_f64.copysign(span));
+        assert!(distance_to_curve(&arc, just_inside) < 1e-5, "span {span}");
+
+        let just_outside = point_at_angle(start + span + 2e-12_f64.copysign(span));
+        let end_distance = just_outside.distance(arc.point_at(1.0));
+        assert!(end_distance > 0.01);
+        assert!(
+            (distance_to_curve(&arc, just_outside) - end_distance).abs() < 1e-5,
+            "span {span}"
+        );
+    }
+}
+
+#[test]
 fn a_vertex_off_a_circles_plane_is_off_the_circle_however_well_its_radius_matches() {
     // (0.8, 0, 0.6) stands exactly one unit from the centre — on the *sphere* the old check measured — and six
     // tenths off the circle's plane. The curve is a boundary of a cylindrical face here, so the plane check does

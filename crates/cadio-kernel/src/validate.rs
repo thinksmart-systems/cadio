@@ -542,25 +542,13 @@ pub fn distance_to_curve(curve: &CurveDef, point: Point3) -> f64 {
 
 /// Whether `angle` lies inside the sweep that starts at `start` and turns by `span`, whichever way it turns.
 fn in_sweep(angle: f64, start: f64, span: f64) -> bool {
-    if span.abs() >= std::f64::consts::TAU - 1e-12 {
-        return true;
-    }
-    // A clockwise arc sweeps the other way round, so the angle is measured in that direction too.
-    let turn = if span >= 0.0 {
-        turned_from(start, angle)
+    let delta = if span >= 0.0 {
+        angle - start
     } else {
-        turned_from(angle, start)
+        start - angle
     };
-    turn <= span.abs() + 1e-12
-}
-
-/// How far `angle` stands from `from`, going anticlockwise, in `[0, TAU)`.
-fn turned_from(from: f64, angle: f64) -> f64 {
-    let mut turn = (angle - from) % std::f64::consts::TAU;
-    if turn < 0.0 {
-        turn += std::f64::consts::TAU;
-    }
-    turn
+    // A wrapped angle cannot exceed a full turn; the same bound covers full circles.
+    delta.rem_euclid(std::f64::consts::TAU) <= span.abs() + 1e-12
 }
 
 /// The distance from a point to a segment.
