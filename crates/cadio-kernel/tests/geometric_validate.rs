@@ -56,17 +56,19 @@ fn a_vertex_that_has_drifted_off_its_edge_is_refused() {
     // characteristic still holds. The corner has simply stopped standing on the curve that runs through it.
     let mut body = box_body();
     let vertex = body.edges[0].vertices[0];
-    let found = body
+    let index = body
         .vertices
-        .iter_mut()
-        .find(|candidate| candidate.id == vertex)
+        .iter()
+        .position(|candidate| candidate.id == vertex)
         .expect("the vertex");
-    found.point = Point3::new(found.point.x + 1.0, found.point.y + 1.0, found.point.z);
-    assert_eq!(
-        validate(&body),
-        Err(ValidationError::VertexOffCurve),
-        "a corner one millimetre off its own edge is not a corner"
-    );
+    let original = body.vertices[index].point;
+    let drifted = Point3::new(original.x + 1.0, original.y + 1.0, original.z);
+    for _ in 0..2 {
+        body.vertices[index].point = drifted;
+        assert_eq!(validate(&body), Err(ValidationError::VertexOffCurve));
+        body.vertices[index].point = original;
+        validate(&body).expect("restoring the vertex restores valid geometry");
+    }
 }
 
 #[test]

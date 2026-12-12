@@ -70,6 +70,7 @@ impl ValidationError {
 /// A solid is closed, a sheet is open along the rims it stops at, and a wire has no faces at all: one
 /// topology under three contracts (docs/adr/0038). Everything a body says about its geometry — a corner
 /// on its curve, a rim on its surface, tolerances in order, loops that close — is checked for all three.
+#[tracing::instrument(level = "debug", skip(body), fields(kind = ?body.kind))]
 pub fn validate(body: &Body) -> Result<(), ValidationError> {
     match body.kind {
         BodyKind::Solid => validate_solid(body),
@@ -243,8 +244,10 @@ fn walk_faces(body: &Body, rule: EdgeRule) -> Result<(), ValidationError> {
     }
 
     for (edge, count) in &uses {
-        let both_ways = forward.get(edge).copied().unwrap_or(0) == 1
-            && reversed.get(edge).copied().unwrap_or(0) == 1;
+        let forward_count = forward.get(edge).copied().unwrap_or(0);
+        let reversed_count = reversed.get(edge).copied().unwrap_or(0);
+        debug_assert_eq!(*count, forward_count + reversed_count);
+        let both_ways = forward_count == 1 && reversed_count == 1;
         let held = match rule {
             EdgeRule::Closed => *count == 2 && both_ways,
             EdgeRule::Open => *count < 2 || (*count == 2 && both_ways),
