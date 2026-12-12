@@ -10,15 +10,14 @@ impl Recipe {
         plane: Plane,
         value: impl Fn(&str, f64) -> f64,
     ) -> Result<Body, String> {
-        let shifts = self
-            .direct_edits
-            .iter()
-            .map(|edit| match edit {
-                DirectEdit::Prism(shift) => Ok(*shift),
-                _ => Err("cannot reconstruct this plate edit"),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        prism::rectangle(
+        let mut shifts = Vec::new();
+        for edit in &self.direct_edits {
+            let DirectEdit::Prism(shift) = edit else {
+                break;
+            };
+            shifts.push(*shift);
+        }
+        let mut body = prism::rectangle(
             plane,
             value("width", 2.),
             value("height", 3.),
@@ -26,7 +25,20 @@ impl Recipe {
             value("above", 1.),
             &shifts,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        for edit in &self.direct_edits[shifts.len()..] {
+            let DirectEdit::Chamfer { edges, bevel } = edit else {
+                return Err("cannot reconstruct this plate edit".into());
+            };
+            if self.command != CREATE_BODY {
+                return Err("this operation cannot retain a chamfered plate".into());
+            }
+            body = bevel
+                .apply(&body, edges)
+                .map_err(|error| error.to_string())?
+                .body;
+        }
+        Ok(body)
     }
 }
 

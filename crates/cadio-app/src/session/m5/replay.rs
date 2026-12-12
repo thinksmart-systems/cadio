@@ -13,6 +13,10 @@ pub(in crate::session) enum DirectEdit {
         change: FaceChange,
     },
     Prism(Shift),
+    Chamfer {
+        edges: Vec<EntityId>,
+        bevel: super::Chamfer,
+    },
     Untracked,
 }
 

@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{Feature, Session};
 
+mod chamfer;
+pub(super) use chamfer::Chamfer;
 mod prism;
 mod replay;
 use cadio_kernel::direct::prism::FaceChange;

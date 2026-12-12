@@ -1,0 +1,2 @@
+- [x] Apply the same resolved chamfer on initial execution and plate regeneration.
+- [x] Verify refusal, replay, independent STEP geometry and true stale-edge reattachment.

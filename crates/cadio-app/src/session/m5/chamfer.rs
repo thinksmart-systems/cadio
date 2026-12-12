@@ -1,0 +1,68 @@
+//! Keep the resolved bevel on the generating edges of a rectangular sweep.
+use super::{Body, DirectEdit, EntityId, Feature, Session, Tolerance};
+use cadio_kernel::{KernelError, blend};
+use cadio_model::commands::CREATE_BODY;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(in crate::session) enum Chamfer {
+    Equal(f64),
+    Asymmetric {
+        face: EntityId,
+        a: f64,
+        b: f64,
+    },
+    Angled {
+        face: EntityId,
+        distance: f64,
+        angle: f64,
+    },
+}
+
+impl Chamfer {
+    pub(in crate::session) fn apply(
+        self,
+        body: &Body,
+        edges: &[EntityId],
+    ) -> Result<blend::BlendResult, KernelError> {
+        let tol = Tolerance::default();
+        match self {
+            Self::Equal(d) => blend::chamfer_edges(body, edges, d, tol),
+            Self::Asymmetric { face, a, b } => {
+                blend::chamfer_edges_asymmetric(body, edges, face, a, b, tol)
+            }
+            Self::Angled {
+                face,
+                distance,
+                angle,
+            } => blend::chamfer_edges_distance_angle(body, edges, face, distance, angle, tol),
+        }
+    }
+}
+
+impl Session {
+    pub(in crate::session) fn commit_chamfer(
+        &mut self,
+        index: usize,
+        result: blend::BlendResult,
+        edges: Vec<EntityId>,
+        bevel: Chamfer,
+    ) -> Result<Feature, String> {
+        let feature = &self.document.features[index];
+        // An unchanged rectangular profile generates the same edge IDs at every size.
+        // Never reinterpret them as positions on a different construction.
+        if !feature.has_round()
+            && let Some(mut recipe) = feature.recipe.clone().filter(|r| r.command == CREATE_BODY)
+        {
+            recipe
+                .direct_edits
+                .push(DirectEdit::Chamfer { edges, bevel });
+            let size = Self::body_extent(&result.body) as f32;
+            return self.commit_body_edit(index, result.body, Some(&result.journal), |feature| {
+                feature.recipe = Some(recipe);
+                feature.size = size;
+            });
+        }
+        self.apply_body_edit(index, result.body, None, Some(&result.journal))
+    }
+}

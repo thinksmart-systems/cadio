@@ -142,7 +142,7 @@ fn full_operator_chain_populates_brep_scope_across_derived_and_edited_features()
 }
 
 #[test]
-fn downstream_chamfer_and_offset_faces_auto_rebind_with_auditable_rebinds() {
+fn the_shell_rebinds_its_face_but_the_resized_stock_keeps_its_chamfer_edge() {
     let registry = strict_registry();
     let mut session = Session::new();
 
@@ -189,8 +189,8 @@ fn downstream_chamfer_and_offset_faces_auto_rebind_with_auditable_rebinds() {
         json!({ "id": shell_id, "faces": [stale_face_id], "distance": 0.25 }),
     );
 
-    // Also verify downstream chamfer auto-rebinds an edge ID across an upstream `doc.set_params` rebuild.
-    let stale_edge_id = chamfered_body
+    // The resized stock still owns the original bevel. Its edge needs no rebind.
+    let bevel_edge = chamfered_body
         .edges
         .iter()
         .find(|e| initial_body.edge(e.id).is_none())
@@ -203,22 +203,27 @@ fn downstream_chamfer_and_offset_faces_auto_rebind_with_auditable_rebinds() {
         "doc.set_params",
         json!({ "id": fid, "params": { "width": 22.0 } }),
     );
+    let resized = feature_body(&session, &fid);
+    assert!(resized.edges.iter().any(|e| e.id.value() == bevel_edge));
     dispatch(
         &registry,
         &mut session,
         "doc.chamfer",
-        json!({ "id": fid, "edge_ids": [stale_edge_id], "distance": 0.25 }),
+        json!({ "id": fid, "edge_ids": [bevel_edge], "distance": 0.25 }),
     );
 
     let obs = dispatch(&registry, &mut session, "observe.brep_scope", json!({}));
     let rebinds = obs["rebinds"].as_array().expect("rebinds array");
     assert!(
-        rebinds.len() >= 2,
-        "expected >=2 auditable rebinds in observe.brep_scope, got: {rebinds:?}"
+        !rebinds
+            .iter()
+            .any(|r| r["target_feature"] == fid && r["origin_id"] == bevel_edge),
+        "rebound a live edge: {rebinds:?}"
     );
     assert!(
         rebinds.iter().any(|r| {
-            (r["target_feature"] == json!(shell_id) || r["target_feature"] == json!(fid))
+            r["target_feature"] == shell_id
+                && r["origin_id"] == stale_face_id
                 && (r["method"] == json!("lineage") || r["method"] == json!("signature_fallback"))
                 && !r["resolved_ids"].as_array().is_none_or(Vec::is_empty)
         }),
@@ -250,7 +255,9 @@ fn upstream_set_params_and_prior_scope_replay_reattaches_downstream_fillet() {
     );
     let chamfered_body = feature_body(&session, &fid);
 
-    // Edit upstream parameter (width: 16 -> 24) via doc.set_params, which rebuilds `fid` cleanly.
+    // Deliberately remove the bevel. A resize by itself must retain it.
+    let prior_scope = session.brep_scope().clone();
+    dispatch(&registry, &mut session, "doc.undo", json!({}));
     dispatch(
         &registry,
         &mut session,
@@ -267,35 +274,38 @@ fn upstream_set_params_and_prior_scope_replay_reattaches_downstream_fillet() {
         .value();
 
     // Replay the document with prior_scope so prior_signatures are carried across rebuilds.
-    let prior_scope = session.brep_scope().clone();
     let doc = session_document(&session);
-    let mut replayed = program::replay_with_prior_scope(&registry, &doc, Some(&prior_scope))
-        .expect("replay_with_prior_scope");
+    for (command, args) in [
+        (
+            "doc.fillet",
+            json!({ "id": fid, "edge_ids": [stale_edge_id], "radius": 0.75 }),
+        ),
+        (
+            "doc.chamfer",
+            json!({ "id": fid, "edge_ids": [stale_edge_id], "distance": 0.25 }),
+        ),
+    ] {
+        let mut replayed = program::replay_with_prior_scope(&registry, &doc, Some(&prior_scope))
+            .expect("replay_with_prior_scope");
+        dispatch(&registry, &mut replayed, command, args);
 
-    // Downstream fillet referencing the pre-edit stale edge_id must re-attach via signature_fallback.
-    dispatch(
-        &registry,
-        &mut replayed,
-        "doc.fillet",
-        json!({ "id": fid, "edge_ids": [stale_edge_id], "radius": 0.75 }),
-    );
-
-    let obs = dispatch(
-        &registry,
-        &mut replayed,
-        "observe.brep_scope",
-        json!({ "feature": fid }),
-    );
-    let rebinds = obs["rebinds"].as_array().expect("rebinds");
-    assert!(
-        rebinds.iter().any(|r| {
-            r["consumer_feature"] == json!("doc.fillet")
-                && r["origin_id"] == json!(stale_edge_id)
-                && r["method"] == json!("signature_fallback")
-                && r["category"] == json!("edge")
-        }),
-        "expected doc.fillet signature_fallback rebind audit record, got: {rebinds:?}"
-    );
+        let obs = dispatch(
+            &registry,
+            &mut replayed,
+            "observe.brep_scope",
+            json!({ "feature": fid }),
+        );
+        let rebinds = obs["rebinds"].as_array().expect("rebinds");
+        assert!(
+            rebinds.iter().any(|r| {
+                r["consumer_feature"] == json!(command)
+                    && r["origin_id"] == json!(stale_edge_id)
+                    && r["method"] == json!("signature_fallback")
+                    && r["category"] == json!("edge")
+            }),
+            "expected {command} signature_fallback rebind audit record, got: {rebinds:?}"
+        );
+    }
 }
 
 #[test]
