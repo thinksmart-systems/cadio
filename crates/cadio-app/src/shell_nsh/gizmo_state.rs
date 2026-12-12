@@ -216,6 +216,10 @@ impl Workbench {
         }
         Ok(())
     }
+    pub(in crate::shell_nsh) fn inline_gizmo_value(&self, name: &str, v: f64) -> f64 {
+        self.find_gizmo(name)
+            .map_or(v, |h| v / f64::from(h.input_scale()))
+    }
     pub(in crate::shell_nsh) fn begin_gizmo(
         &mut self,
         name: &str,

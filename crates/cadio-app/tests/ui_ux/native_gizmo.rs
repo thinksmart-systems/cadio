@@ -140,3 +140,28 @@ fn dragging_a_driven_radius_edits_the_named_diameter_and_preserves_rust_projecti
         assert_eq!(app.input_value("param:radius:input"), "10.50");
     })
 }
+
+#[test]
+fn inline_bore_diameter_round_trips_and_scales_only_once() {
+    use super::native_gestures::Mounted;
+    use nsh_core::TouchPhase;
+    let temp = super::tab_contract::TempDirGuard::new("bore-input");
+    cadio_app::session::program::with_data_dir(&temp.0, || {
+        let mut app = Mounted::new(Workbench::new());
+        app.call(
+            "ui.open_tab",
+            json!({"path":super::gallery::gallery_path("motor_plate.cadio")}),
+        )
+        .unwrap();
+        for (entered, expected) in [("21", 21.), ("22.4", 22.4)] {
+            app.call("select.entity", json!({"entity":"f1"})).unwrap();
+            let node = app.node("gizmo:radius");
+            app.touch(node, TouchPhase::Start, 100., 120.);
+            app.touch(node, TouchPhase::End, 100., 120.);
+            assert_eq!(app.input_value("gizmo:numeric_value"), "21");
+            app.submit("gizmo:numeric_value", entered);
+            let bore = app.state.borrow().session().evaluated_parameters()["bore"];
+            assert!((bore - expected).abs() < 1e-5, "{bore}");
+        }
+    });
+}

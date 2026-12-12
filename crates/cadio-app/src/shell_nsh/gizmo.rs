@@ -379,7 +379,7 @@ pub(super) fn overlay(w: Window) -> View {
                             {
                                 let _ = w.run(
                                     "ui.gizmo_set",
-                                    json!({"handle":target.with(|s|s.clone()),"value":val}),
+                                    json!({"handle":target.with(|s|s.clone()),"value":w.read(|s|target.with(|n|s.inline_gizmo_value(n,val)))}),
                                 );
                             }
                         }),
