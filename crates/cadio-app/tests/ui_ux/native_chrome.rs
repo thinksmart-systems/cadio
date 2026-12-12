@@ -156,13 +156,20 @@ fn step_inspector_publishes_callable_details_and_pair_handles() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/exchange/assembly-two-plates.step");
         a.call("ui.open_tab", json!({"path":path})).unwrap();
+        a.call("select.clear", json!({})).unwrap();
+        a.call("select.face", json!({"entity":"f2","index":0}))
+            .unwrap();
         for name in ["inspect:pair", "inspector:details"] {
             let h = a.handle(name);
             assert_eq!(h.command.as_deref(), Some("system.press"));
             assert_eq!(h.params, Some(json!({"name":name})));
-            a.press(name).unwrap();
+            let result = a.press(name).unwrap();
+            if name == "inspect:pair" {
+                assert_eq!(result["entities"], json!(["f2", "f3"]));
+            }
         }
         assert!(a.text_count("50.00 mm") > 0);
+        assert!(a.text_count("Centre distance") > 0);
         assert!(a.has("inspector:sweep:run"));
         a.click("inspector:details");
         assert!(!a.has("inspector:sweep:run"));

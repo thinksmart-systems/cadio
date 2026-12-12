@@ -1208,6 +1208,8 @@ impl Workbench {
                 if p.name == "inspect:pair" {
                     let ids = Self::measurement_pair(self.session())
                         .ok_or_else(|| refusal("Expected two visible occurrences"))?;
+                    // A body pick can share its identity with the previous face zero.
+                    self.press_control("select.clear", json!({}), policy)?;
                     for (i, id) in ids.iter().enumerate() {
                         self.press_control(
                             "select.entity",
