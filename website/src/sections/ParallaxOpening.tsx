@@ -97,7 +97,9 @@ export function ParallaxOpening(props: {
     const el = document.getElementById('workbench')
     if (!el) return
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth' })
+    document.getElementById('wall-slider')?.focus({ preventScroll: true })
+    const target = window.innerHeight < 540 ? el.querySelector('.slider-control') ?? el : el
+    target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: target === el ? 'start' : 'center' })
   }
 
   createEffect(
@@ -425,7 +427,7 @@ export function ParallaxOpening(props: {
           <span class="scroll-cue-line" />
         </div>
 
-        {/* Right-hand chapter rail (desktop) */}
+        {/* Chapter rail collapses to the workbench shortcut on touch screens */}
         <nav class="stage-rail" aria-label={dict().scenes.railLabel}>
           <For each={chapters()}>
             {(c) => (
@@ -442,7 +444,7 @@ export function ParallaxOpening(props: {
           </For>
           <span class="rail-divider" aria-hidden="true" />
           <button type="button" class="rail-node rail-jump" onClick={jumpToWorkbench}>
-            <span class="rail-label">{dict().scenes.rail.workbench}</span>
+            <span class="rail-label">{dict().scenes.rail.workbench} <span aria-hidden="true">↘</span></span>
             <span class="rail-dot" aria-hidden="true" />
           </button>
         </nav>
@@ -450,7 +452,8 @@ export function ParallaxOpening(props: {
         {/* Bottom chapter meter (touch / narrow screens) */}
         <div class="stage-meter" aria-hidden="true">
           <span class="stage-meter-label tabular">
-            0{activeScene()} <span class="stage-meter-sep">/</span> 03 · {chapters()[activeScene() - 1].label}
+            0{activeScene()} <span class="stage-meter-sep">/</span> 03
+            <span class="stage-meter-name">· {chapters()[activeScene() - 1].label}</span>
           </span>
           <span class="stage-meter-track">
             <span ref={progressEl} class="stage-meter-fill" />

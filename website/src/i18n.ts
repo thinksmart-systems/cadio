@@ -84,7 +84,7 @@ export const CONTENT = {
         s1: 'Overview',
         s2: 'One model',
         s3: 'Drawings',
-        workbench: 'Live model',
+        workbench: 'Try wall thickness',
       },
       s1: {
         headline: 'Engineering, computed',
@@ -337,7 +337,7 @@ export const CONTENT = {
         s1: '概览',
         s2: '同一个模型',
         s3: '工程图',
-        workbench: '实时模型',
+        workbench: '试调壁厚',
       },
       s1: {
         headline: '可计算的工程几何',
