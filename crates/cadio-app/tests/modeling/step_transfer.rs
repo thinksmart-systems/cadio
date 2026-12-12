@@ -219,6 +219,97 @@ fn assembly_export_multiplies_nested_quantities_and_keeps_same_named_parts_disti
 }
 
 #[test]
+fn a_saved_native_subassembly_reuses_all_placed_copies_in_the_parent_frame() {
+    let tmp = super::support::TempDirGuard::new("step-native-subassembly");
+    let plates = tmp.path("plates.step");
+    fs::write(
+        &plates,
+        include_bytes!("../../../../fixtures/exchange/assembly-two-plates.step"),
+    )
+    .unwrap();
+    let source = tmp.path("plates.cadio");
+    let direct = tmp.path("direct.step");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.import_assembly","params":{"path":plates}},
+            {"id":"doc.occurrence","params":{"definition":"f1","x":7,"quantity":3}},
+            {"id":"doc.occurrence","params":{"definition":"f4","y":10,"spin":90}},
+            {"id":"doc.set_hidden","params":{"id":"f2","hidden":true}},
+            {"id":"doc.save","params":{"path":source}},
+            {"id":"doc.export_step","params":{"path":direct}}
+        ]),
+    );
+    let linked = tmp.path("linked.step");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.save","params":{"path":tmp.path("link.cadio")}},
+            {"id":"doc.link_component","params":{"definition":"plates","path":"plates.cadio","place":true}},
+            {"id":"doc.export_step","params":{"path":linked}}
+        ]),
+    );
+    let mounted = tmp.path("mounted.step");
+    let report = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.import_subassembly","params":{"path":source,"x":100,"spin":90}},
+            {"id":"observe.bom","params":{}},
+            {"id":"doc.export_step","params":{"path":mounted}},
+            {"id":"doc.set_hidden","params":{"id":"f1","hidden":false}},
+            {"id":"doc.import_subassembly","params":{"path":source}},
+            {"id":"observe.bom","params":{}}
+        ]),
+    );
+    let imported = &report["steps"][0]["result"];
+    assert_eq!(imported["occurrences"].as_array().unwrap().len(), 3);
+    assert_eq!(imported["subassembly"]["occurrence_count"], 5);
+    assert!((imported["volume"].as_f64().unwrap() - 10000.0).abs() < 1e-7);
+    let bom = report["steps"][1]["result"].as_array().unwrap();
+    assert_eq!(bom.len(), 1);
+    assert_eq!(bom[0]["quantity"], 5);
+    let repeated = &report["steps"][4]["result"];
+    assert_eq!(imported["definitions"], json!(["f1"]));
+    assert_eq!(repeated["definitions"], imported["definitions"]);
+    assert!(imported.get("definition").is_none());
+    let source_id = imported["subassembly"]["id"].as_str().unwrap();
+    assert!(source_id.starts_with("subassembly:"));
+    assert_eq!(repeated["subassembly"]["id"], source_id);
+    let stacked = report["steps"][5]["result"].as_array().unwrap();
+    assert_eq!(stacked.len(), 1);
+    assert_eq!(stacked[0]["quantity"], 10);
+    let local = [[30., 0.], [0., 40.], [0., 17.], [0., 17.], [0., 17.]];
+    let parent = [[100., 30.], [60., 0.], [83., 0.], [83., 0.], [83., 0.]];
+    for (file, centers) in [(direct, local), (linked, local), (mounted, parent)] {
+        let assembly = cadio_exchange::read_assembly(&file).unwrap();
+        assert_eq!(assembly.instances.len(), centers.len());
+        let mut expected = centers.to_vec();
+        for instance in &assembly.instances {
+            assert_eq!(instance.product_id, assembly.instances[0].product_id);
+            let at = instance.placement;
+            let found = expected.iter().position(|[x, y]| {
+                (at.x - x).abs() < 1e-8 && (at.y - y).abs() < 1e-8 && at.z.abs() < 1e-8
+            });
+            expected.remove(found.expect("placed copy in expected frame"));
+        }
+        if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
+            let result = Command::new(reader)
+                .arg(&file)
+                .args(["30", "10000"])
+                .args(
+                    centers
+                        .into_iter()
+                        .flat_map(|[x, y]| [x, y, 0.])
+                        .map(|n| n.to_string()),
+                )
+                .status()
+                .unwrap();
+            assert!(result.success(), "{}", file.display());
+        }
+    }
+}
+
+#[test]
 fn partial_revolves_remain_solids_after_edit_save_and_reopen() {
     let root = std::env::temp_dir().join(format!("cadio-partial-revolve-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
@@ -324,7 +415,7 @@ fn boolean_rebuilds_when_an_operand_changes_and_reopens() {
     }
 }
 
-fn run_plan(dir: &Path, steps: Value) {
+fn run_plan(dir: &Path, steps: Value) -> Value {
     let plan = dir.join("plan.json");
     fs::write(
         &plan,
@@ -342,6 +433,7 @@ fn run_plan(dir: &Path, steps: Value) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    serde_json::from_slice(&output.stdout).unwrap()
 }
 
 fn assert_boolean_step(file: &Path, faces: usize, volume: f64, center_x: f64) {

@@ -5699,6 +5699,7 @@ impl Session {
         registry: &Registry,
         params: &cadio_model::commands::ImportSubassemblyParams,
     ) -> Result<SubassemblyImportOutput, String> {
+        use std::sync::Arc;
         params.validate()?;
         let path_obj = std::path::Path::new(&params.path);
         let ext = path_obj
@@ -5707,12 +5708,6 @@ impl Session {
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
 
-        struct Part {
-            id: String,
-            name: String,
-            body: cadio_model::Body,
-            placement: cadio_model::OccurrencePlacement,
-        }
         let fallback_name = path_obj
             .file_stem()
             .and_then(|s| s.to_str())
@@ -5734,27 +5729,33 @@ impl Session {
                         self.unit().as_str()
                     ));
                 }
-                let sub_session = program::replay(registry, &doc)
+                let sub_session = program::replay_at(registry, &doc, path_obj.parent())
                     .map_err(|error| format!("{}: {error}", params.path))?;
-                let extracted: Vec<_> = sub_session
-                    .computed_features()
-                    .iter()
-                    .filter(|f| f.geometry && !f.suppressed && !f.hidden)
-                    .filter_map(|f| {
-                        Some(Part {
-                            id: f.id.clone(),
-                            name: f.name.clone(),
-                            body: f.body.as_deref()?.clone(),
-                            placement: f.placement.to_occurrence_placement(),
-                        })
-                    })
+                let model = links::document_parts(&sub_session, "")?;
+                let definitions: std::collections::BTreeMap<_, _> = model
+                    .definitions
+                    .into_iter()
+                    .map(|d| (d.id, (d.name, d.body)))
                     .collect();
-                if extracted.is_empty() {
-                    return Err(format!(
-                        "{} contains no visible solid bodies to import as a sub-assembly",
-                        params.path
-                    ));
-                }
+                let extracted = model
+                    .parts
+                    .into_iter()
+                    .map(|part| {
+                        let (name, body) = definitions.get(&part.definition).ok_or_else(|| {
+                            format!(
+                                "no evaluated body for sub-assembly definition `{}`",
+                                part.definition
+                            )
+                        })?;
+                        Ok((
+                            part.definition,
+                            name.clone(),
+                            body.clone(),
+                            part.placement,
+                            part.quantity,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
                 let doc_name = if doc.name.trim().is_empty() || doc.name == "Untitled document" {
                     fallback_name
                 } else {
@@ -5781,12 +5782,6 @@ impl Session {
                         self.unit().as_str()
                     ));
                 }
-                if assembly.instances.is_empty() {
-                    return Err(format!(
-                        "{} states no instance, so there is no sub-assembly part to place",
-                        params.path
-                    ));
-                }
                 let default_name = report
                     .part_name
                     .filter(|s| !s.trim().is_empty())
@@ -5794,12 +5789,7 @@ impl Session {
                 let extracted = assembly
                     .instances
                     .into_iter()
-                    .map(|i| Part {
-                        id: i.product_id,
-                        name: i.name,
-                        body: i.body,
-                        placement: i.placement,
-                    })
+                    .map(|i| (i.product_id, i.name, Arc::new(i.body), i.placement, 1))
                     .collect();
                 (extracted, default_name)
             }
@@ -5811,6 +5801,15 @@ impl Session {
             }
         };
 
+        if parts.is_empty() {
+            return Err(format!("{} contains no placed solid parts", params.path));
+        }
+        let count = parts
+            .iter()
+            .try_fold(0usize, |n, (_, _, _, _, q)| {
+                usize::try_from(*q).ok().and_then(|q| n.checked_add(q))
+            })
+            .ok_or("sub-assembly occurrence count exceeds the supported range")?;
         let sub_name = params
             .name
             .as_deref()
@@ -5826,8 +5825,7 @@ impl Session {
             .iter()
             .filter_map(|f| {
                 let recipe = f.recipe.as_ref()?;
-                if !f.hidden
-                    || recipe.command != cadio_model::commands::IMPORT_SUBASSEMBLY
+                if recipe.command != cadio_model::commands::IMPORT_SUBASSEMBLY
                     || recipe.params.get("path")?.as_str()? != params.path
                 {
                     return None;
@@ -5841,45 +5839,41 @@ impl Session {
         self.checkpoint();
         let mut created = Vec::new();
         let mut def_entries = Vec::new();
-        for part in parts {
-            let id = definitions.entry(part.id.clone()).or_insert_with(|| {
+        for (source, name, body, placement, quantity) in parts {
+            let id = definitions.entry(source.clone()).or_insert_with(|| {
                 let id = self.imported_definition(
                     cadio_model::commands::IMPORT_SUBASSEMBLY,
                     &params.path,
-                    &part.id,
-                    part.name,
-                    part.body,
+                    &source,
+                    name,
+                    Arc::unwrap_or_clone(body),
                 );
                 created.push(id.clone());
                 id
             });
-            def_entries.push((id.clone(), part.placement));
+            def_entries.push((id.clone(), placement, quantity));
         }
-        let primary_def_id = def_entries[0].0.clone();
+        let mut leaf_ids = std::collections::BTreeSet::new();
         let mut occurrences = Vec::with_capacity(def_entries.len());
         let mut total_volume = 0.0_f64;
-        for (def_id, local) in &def_entries {
+        for (def_id, local, quantity) in &def_entries {
+            leaf_ids.insert(def_id.clone());
             let composed = compose_occurrence_placements(parent_place, *local);
             let placed = self
-                .occurrence_inner(def_id, composed, 1, None, false)?
+                .occurrence_inner(def_id, composed, *quantity, None, false)?
                 .clone();
-            total_volume += placed.volume().unwrap_or(0.0);
+            total_volume += placed.volume().unwrap_or(0.0) * *quantity as f64;
             occurrences.push(placed.id.clone());
             created.push(placed.id);
         }
 
-        let sub_ref = cadio_model::SubassemblyRef::new(
-            primary_def_id.clone(),
-            sub_name,
-            &params.path,
-            occurrences.len(),
-            self.unit().as_str(),
-        )?;
+        let sub_ref =
+            cadio_model::SubassemblyRef::new(sub_name, &params.path, count, self.unit().as_str())?;
         self.document.subassemblies.push(sub_ref.clone());
         self.invalidate_caches();
 
         Ok(SubassemblyImportOutput {
-            definition: primary_def_id,
+            definitions: leaf_ids.into_iter().collect(),
             occurrences,
             created,
             subassembly: sub_ref,
@@ -7922,7 +7916,7 @@ fn pattern_matrix_to_euler(m: [[f64; 3]; 3]) -> (f64, f64, f64) {
 /// Output returned by [`Session::import_subassembly`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubassemblyImportOutput {
-    pub definition: String,
+    pub definitions: Vec<String>,
     pub occurrences: Vec<String>,
     pub created: Vec<String>,
     pub subassembly: cadio_model::SubassemblyRef,

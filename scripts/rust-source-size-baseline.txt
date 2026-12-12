@@ -6,7 +6,7 @@ crates/cadio-app/src/session/builtin.rs 13087
 crates/cadio-app/src/session/command/tests.rs 3741
 crates/cadio-app/src/session/m4.rs 2419
 crates/cadio-app/src/session/mate_solver.rs 2225
-crates/cadio-app/src/session/mod.rs 8171
+crates/cadio-app/src/session/mod.rs 8165
 crates/cadio-app/src/session/sketch_constraints.rs 3546
 crates/cadio-app/tests/agent/command_contract_matrix.rs 4355
 crates/cadio-app/tests/benchmarks/mechanical_benchmarks.rs 1761

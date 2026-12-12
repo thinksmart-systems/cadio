@@ -36,7 +36,7 @@ pub const REMOVE_MATE: &str = "doc.remove_mate";
 pub const SET_MATE_VALUE: &str = "doc.set_mate_value";
 /// Interactive or committed drag of a degree of freedom within solved assembly constraints.
 pub const DRAG_DOF: &str = "doc.drag_dof";
-/// Import of an external `.cadio` or STEP sub-assembly as a reusable definition and placed occurrence.
+/// Import the placed leaves of an external `.cadio` or STEP sub-assembly.
 pub const IMPORT_SUBASSEMBLY: &str = "doc.import_subassembly";
 /// A read-only link from a definition to an external `.cadio` or STEP file, with an optional
 /// initial occurrence.
@@ -1148,14 +1148,14 @@ impl DragDofParams {
     }
 }
 
-/// Import an external `.cadio` or STEP sub-assembly as a reusable definition and placed occurrence (`doc.import_subassembly`).
+/// Place the leaves of a `.cadio` or STEP sub-assembly at the given parent frame (`doc.import_subassembly`).
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ImportSubassemblyParams {
     /// Path to the external `.cadio` or `.step`/`.stp` sub-assembly file.
     #[schemars(extend("format" = "path"))]
     pub path: String,
-    /// Optional definition / sub-assembly name override.
+    /// Optional display name for the imported sub-assembly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Where the placed sub-assembly sits, along x.

@@ -557,35 +557,39 @@ impl Occurrence {
     }
 }
 
-/// Pure metadata describing an imported reusable sub-assembly definition.
+/// Provenance of the source used for one sub-assembly import.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubassemblyRef {
-    /// Persistent sub-assembly definition identity within the parent document.
+    /// Source metadata identifier shared by imports of the same declared path.
     pub id: String,
     /// Human-readable sub-assembly name.
     pub name: String,
     /// Source file provenance recorded at import time.
     pub source_path: String,
-    /// Number of placed occurrences or constituent parts inside the sub-assembly.
+    /// Physical leaf count, including the quantity of each placed occurrence.
     pub occurrence_count: usize,
     /// Canonical unit string (`mm`, `cm`, `m`, or `in`).
     pub unit: String,
 }
 
 impl SubassemblyRef {
+    fn source_id(path: &str) -> String {
+        format!("subassembly:{}", content_digest(path.as_bytes()))
+    }
+
     /// Construct and validate a sub-assembly provenance descriptor.
     pub fn new(
-        id: impl Into<String>,
         name: impl Into<String>,
         source_path: impl Into<String>,
         occurrence_count: usize,
         unit: impl Into<String>,
     ) -> Result<Self, String> {
+        let source_path = source_path.into();
         let value = Self {
-            id: id.into(),
+            id: Self::source_id(&source_path),
             name: name.into(),
-            source_path: source_path.into(),
+            source_path,
             occurrence_count,
             unit: unit.into(),
         };
@@ -595,8 +599,8 @@ impl SubassemblyRef {
 
     /// Validate identity, provenance path, occurrence count, and unit string.
     pub fn validate(&self) -> Result<(), String> {
-        if self.id.trim().is_empty() {
-            return Err("subassembly `id` must not be empty".to_owned());
+        if self.id != Self::source_id(&self.source_path) {
+            return Err("subassembly `id` must identify its declared source path".to_owned());
         }
         if self.name.trim().is_empty() {
             return Err("subassembly `name` must not be empty".to_owned());
