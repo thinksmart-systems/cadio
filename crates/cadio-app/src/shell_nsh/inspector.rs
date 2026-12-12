@@ -150,10 +150,16 @@ pub(super) fn refusal_card(w: Window) -> impl IntoElement {
         let mut row = view()
             .flex()
             .flex_row()
+            .w_full()
+            .flex_wrap()
+            .gap(px(4.))
             .items_center()
             .bg(color!(t, card))
             .child(
                 text(format!("{}  ·  {}", card.command, card.reason))
+                    .flex_1()
+                    .min_w(px(168.))
+                    .text_size(px(t.text_body))
                     .text_color(color!(t, warning)),
             );
         if w.read(|s| card.locate_target(s.session()).is_some()) {
@@ -213,7 +219,14 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                             .picks()
                             .iter()
                             .any(|pick| pick.entity == entity);
-                        (f.id.clone(), f.name.clone(), icon, picked)
+                        (
+                            f.id.clone(),
+                            f.name.clone(),
+                            icon,
+                            picked,
+                            super::state::studio::bore_face(f),
+                            picked && s.bore_selected(),
+                        )
                     })
                     .collect::<Vec<_>>(),
             )
@@ -263,7 +276,8 @@ pub(super) fn history(w: Window) -> impl IntoElement {
         if at == 0 {
             chips = chips.child(rollback_marker());
         }
-        for (i, (id, name, icon, picked)) in features.iter().enumerate() {
+        for (i, (id, name, icon, selected, bore, bore_active)) in features.iter().enumerate() {
+            let picked = &(*selected && !*bore_active);
             let rolled_back = i >= at;
             let (background, ink, border) = if rolled_back {
                 (color!(t, card), color!(t, muted), color!(t, rule))
@@ -316,6 +330,26 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                 name.clone(),
                 body,
             ));
+            if let Some(face) = bore.filter(|_| !rolled_back) {
+                chips = chips
+                    .child(view().w(px(12.)).h(px(1.)).bg(color!(t, rule)))
+                    .child(
+                        button(
+                            w,
+                            format!("operation:bore:{id}"),
+                            "Bore",
+                            "select.face",
+                            json!({"entity":id,"index":face}),
+                        )
+                        .h(px(t.history_chip_height))
+                        .border_b(px(2.))
+                        .border_color(if *bore_active {
+                            color!(t, accent)
+                        } else {
+                            color!(t, card)
+                        }),
+                    );
+            }
             if i + 1 == at {
                 chips = chips.child(rollback_marker());
             }
@@ -359,20 +393,6 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                 .border_t(px(1.))
                 .border_color(color!(t, rule))
                 .bg(color!(t, status))
-                .child(
-                    view()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(
-                            text("HISTORY")
-                                .text_size(px(t.text_micro))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color!(t, muted)),
-                        )
-                        .child(transport),
-                )
                 .child(scroll().horizontal().flex_1().min_w_0().child(chips))
                 .child(
                     text(if features.is_empty() {
@@ -386,7 +406,8 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                     .py(px(1.))
                     .rounded(px(t.radius_chip))
                     .bg(color!(t, chip)),
-                ),
+                )
+                .child(transport),
         )
     })
 }
