@@ -966,7 +966,7 @@ fn wave24_interactive_push_pull_recognized_features_and_conditional_heal() {
 }
 
 #[test]
-fn an_operand_edit_cannot_discard_a_direct_edit_to_the_boolean_result() {
+fn splitting_the_edited_boolean_face_refuses_the_operand_change_atomically() {
     let tmp = TempDirGuard::new("edited-boolean");
     let path = tmp.path("edited-boolean.cadio");
     let mut host = Host::new();
@@ -986,7 +986,7 @@ fn an_operand_edit_cannot_discard_a_direct_edit_to_the_boolean_result() {
         ),
         (
             "doc.create_body",
-            json!({"width":4,"height":4,"below":1,"above":1}),
+            json!({"width":4,"height":20,"below":1,"above":1}),
         ),
         ("doc.place", json!({"id":"f2","x":14})),
         (
@@ -1010,11 +1010,12 @@ fn an_operand_edit_cannot_discard_a_direct_edit_to_the_boolean_result() {
             assert!(call(&mut host, "doc.open", json!({"path":path})).ok);
         }
         let revision = host.session().revision();
+        let undo = host.session().undo_depth();
         let plate = host.session().document_feature("f1").unwrap().clone();
         let tool = host.session().document_feature("f2").unwrap().clone();
         for (command, params) in [
-            ("doc.place", json!({"id":"f2","x":8})),
-            ("doc.set_params", json!({"id":"f1","params":{"height":15}})),
+            ("doc.place", json!({"id":"f2","x":0})),
+            ("doc.set_params", json!({"id":"f1","params":{"width":36}})),
         ] {
             let refused = call(&mut host, command, params);
             assert!(
@@ -1022,12 +1023,14 @@ fn an_operand_edit_cannot_discard_a_direct_edit_to_the_boolean_result() {
                 "{command} discarded the direct edit: {refused:?}"
             );
             assert!(
-                refused.error.unwrap()["message"]
+                refused.error.as_ref().unwrap()["message"]
                     .as_str()
                     .unwrap()
-                    .contains("direct edit")
+                    .contains("no unique surviving face"),
+                "{refused:?}"
             );
             assert_eq!(host.session().revision(), revision);
+            assert_eq!(host.session().undo_depth(), undo);
             assert_eq!(host.session().document_feature("f1"), Some(&plate));
             assert_eq!(host.session().document_feature("f2"), Some(&tool));
             let result = host.session().document_feature("f3").unwrap();

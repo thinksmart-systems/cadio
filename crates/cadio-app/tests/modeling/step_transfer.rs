@@ -415,6 +415,50 @@ fn boolean_rebuilds_when_an_operand_changes_and_reopens() {
     }
 }
 
+#[test]
+fn boolean_replays_direct_edits_when_the_tool_starts_cutting_and_after_reopen() {
+    let tmp = super::support::TempDirGuard::new("edited-cut");
+    let bound = tmp.path("bound.step");
+    let after = tmp.path("after.step");
+    let resized = tmp.path("resized.step");
+    let saved = tmp.path("edited.cadio");
+    // On the uncut plate the top is face index 5. A through cut adds four
+    // walls before the caps, so replaying the index would push a hole wall.
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.create_body","params":{"width":20,"height":10,"below":1,"above":1}},
+            {"id":"doc.create_body","params":{"width":4,"height":4,"below":1,"above":1}},
+            {"id":"doc.place","params":{"id":"f2","x":14}},
+            {"id":"doc.boolean","params":{"a":"f1","b":"f2","operation":"difference"}},
+            {"id":"doc.set_parameter","params":{"name":"dx","expr":"14"}},
+            {"id":"doc.bind_parameter","params":{"target":"h3.x","expr":"dx"}},
+            {"id":"doc.offset_faces","params":{"id":"f3","faces":[5],"distance":1}},
+            {"id":"doc.move_faces","params":{"id":"f3","faces":[5],"translation":[0,0,0.5]}},
+            {"id":"doc.place","params":{"id":"f2","x":0}},
+            {"id":"doc.export_step","params":{"id":"f3","path":after}},
+            {"id":"doc.undo","params":{}},
+            {"id":"doc.set_parameter","params":{"name":"dx","expr":"0"}},
+            {"id":"doc.export_step","params":{"id":"f3","path":bound}},
+            {"id":"doc.save","params":{"path":saved}}
+        ]),
+    );
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":saved}},
+            {"id":"doc.set_params","params":{"id":"f1","params":{"height":15}}},
+            {"id":"doc.export_step","params":{"id":"f3","path":resized}}
+        ]),
+    );
+    for (file, expected) in [(after, 644.), (bound, 644.), (resized, 994.)] {
+        let body = cadio_exchange::read_step(&file).unwrap().0;
+        cadio_kernel::validate::validate(&body).unwrap();
+        assert!((cadio_kernel::mass::volume(&body) - expected).abs() < 1e-8);
+        check_transfer(&file, &["10", &expected.to_string(), "0", "0", "0.75"]);
+    }
+}
+
 fn run_plan(dir: &Path, steps: Value) -> Value {
     let plan = dir.join("plan.json");
     fs::write(

@@ -1,0 +1,4 @@
+- [x] Bind planar operations to the stock when their targets are unique.
+- [x] Replay them in order inside the staged dependent rebuild.
+- [x] Exercise changes in face order, ambiguous splits, persistence and independent STEP transfer.
+- [x] Record stock face identities for parameter-driven document replay.
