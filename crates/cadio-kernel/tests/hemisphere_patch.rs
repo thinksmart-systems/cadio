@@ -299,3 +299,184 @@ fn two_patched_balls_one_apart_intersect_into_the_lens() {
         "NURBS lens volume {weighed} != expected {expected}"
     );
 }
+
+fn capped_plate(profile: cadio_model::Profile, patch: NurbsSurface) -> Body {
+    use cadio_kernel::{Limit, extrude};
+    let mut body = extrude(
+        &profile,
+        Limit::offset(1.),
+        Limit::offset(1.),
+        Tolerance::default(),
+    )
+    .expect("cylindrical base");
+    body.sweep = None;
+    let top = body.shells[0]
+        .faces
+        .iter_mut()
+        .find(
+            |f| matches!(body.surfaces[f.surface.0],SurfaceDef::Plane {normal,..} if normal.z>0.9),
+        )
+        .expect("top cap");
+    body.surfaces[top.surface.0] = SurfaceDef::Nurbs(Box::new(patch));
+    top.domain = None;
+    for coedge in top.loops.iter_mut().flat_map(|l| &mut l.coedges) {
+        coedge.pcurve = None;
+    }
+    body
+}
+
+#[test]
+fn a_polar_crease_between_uniform_samples_retains_the_full_shoulder() {
+    let mut patch = hemisphere_at(2., true, cadio_model::Point3::new(0., 0., 1.));
+    patch.degree_v = 1;
+    patch.knots_v = vec![0., 0., 0.3, 1., 1.];
+    for (row, weights) in patch.control.iter_mut().zip(&mut patch.weights) {
+        row[1].x *= 0.5;
+        row[1].y *= 0.5;
+        row[1].z = 2.;
+        row[2].z = 2.;
+        weights[1] = weights[0];
+    }
+    let body = capped_plate(cadio_model::Profile::circle(2.), patch);
+    let mesh = tessellate::tessellate(&body, body.tolerance).unwrap();
+    assert!(is_closed(&mesh));
+    // A cylinder plus a truncated cone of radii 2 and 1, with a flat top.
+    let volume = std::f64::consts::PI * (8. + 7. / 3.);
+    assert!((mass::volume(&body) - volume).abs() < 1e-6);
+    let measured = tessellate::mesh_volume(&mesh);
+    assert!((measured - volume).abs() < 0.01, "{measured} vs {volume}");
+}
+
+#[test]
+fn a_circular_rim_bounds_the_whole_dome_after_rigid_placement() {
+    use cadio_model::{Axis, Point3};
+    let radius = 2.;
+    let body = capped_plate(
+        cadio_model::Profile::circle(radius),
+        hemisphere_at(radius, true, Point3::new(0., 0., 1.)),
+    );
+    let pi = std::f64::consts::PI;
+    let volume = pi * (radius * radius * 2. + 2. * radius.powi(3) / 3.);
+    let area = pi * (3. * radius * radius + 4. * radius);
+    let placed = body
+        .rotated_about(Axis::X, 37.)
+        .translated([0., -100., 220.]);
+    for part in [&body, &placed] {
+        let v = mass::try_volume(part).expect("domed volume");
+        let a = mass::try_area(part).expect("domed area");
+        assert!((v - volume).abs() < 1e-6, "volume {v} vs {volume}");
+        assert!((a - area).abs() < 1e-6, "area {a} vs {area}");
+        let mesh = tessellate::tessellate(part, Tolerance::default()).expect("domed mesh");
+        assert!(is_closed(&mesh), "open dome");
+        let measured = tessellate::mesh_volume(&mesh);
+        assert!((measured - volume).abs() < 0.1, "mesh volume {measured}");
+    }
+}
+
+#[test]
+fn only_a_whole_turn_on_the_outer_rim_covers_a_polar_patch() {
+    use cadio_kernel::nurbs::{evaluate, loop_coverage};
+    let patch = hemisphere(2., true);
+    let sample = |turns: f64, v: f64| {
+        (0..32)
+            .map(|i| evaluate(&patch, (turns * i as f64 / 32.).fract(), v).0)
+            .collect::<Vec<_>>()
+    };
+    let coverage = |points: &[_]| loop_coverage(&patch, points, 1e-7).expect("on patch");
+    let mut rim = sample(1., 0.);
+    rim.reverse();
+    assert_eq!(coverage(&rim), 1.);
+    assert!(coverage(&sample(1., 0.4)) < 1.);
+    assert!(coverage(&sample(0.25, 0.)) < 1.);
+    assert!(coverage(&sample(2., 0.)) < 1.);
+}
+
+#[test]
+fn the_polar_interior_keeps_a_ridge_missing_from_the_square_rim() {
+    use cadio_model::{Point3, Profile};
+    // The bottom edge of the square is straight. Its midpoint rises
+    // above both adjacent meridians halfway to the pole.
+    let points = [
+        (-2., -2.),
+        (-1., -2.),
+        (0., -2.),
+        (1., -2.),
+        (2., -2.),
+        (2., 2.),
+        (-2., 2.),
+        (-2., -2.),
+    ];
+    let net = points
+        .iter()
+        .enumerate()
+        .map(|(i, &(x, y))| {
+            vec![
+                Point3::new(x, y, 1.),
+                Point3::new(x / 2., y / 2., if i == 2 { 2.25 } else { 2. }),
+                Point3::new(0., 0., 3.),
+            ]
+        })
+        .collect();
+    let patch = NurbsSurface::new(
+        1,
+        1,
+        net,
+        vec![vec![1.; 3]; 8],
+        vec![0., 0., 0.0625, 0.125, 0.1875, 0.25, 0.5, 0.75, 1., 1.],
+        vec![0., 0., 0.5, 1., 1.],
+    )
+    .unwrap();
+    let body = capped_plate(Profile::rectangle(4., 4.), patch);
+    let mesh = tessellate::tessellate(&body, body.tolerance).unwrap();
+    assert!(is_closed(&mesh));
+    let volume = mass::volume(&body);
+    let measured = tessellate::mesh_volume(&mesh);
+    assert!((measured - volume).abs() < 0.001, "{measured} vs {volume}");
+    let ridge = Point3::new(0., -1., 2.25);
+    assert!(
+        mesh.iter()
+            .flat_map(|t| [t.a, t.b, t.c])
+            .any(|p| p.distance(ridge) < 1e-8)
+    );
+}
+
+#[test]
+fn the_spline_equator_of_a_patched_sphere_keeps_its_vector_area() {
+    use cadio_model::{Coedge, CurveDef, CurveRef, Edge, Vertex, nurbs::NurbsCurve};
+    let mut body = two_hemispheres(2.);
+    let patch = hemisphere(2., true);
+    let rim = NurbsCurve::new(
+        patch.degree_u,
+        patch.control.iter().map(|row| row[0]).collect(),
+        patch.weights.iter().map(|row| row[0]).collect(),
+        patch.knots_u.iter().map(|u| 3. + 2. * u).collect(),
+    )
+    .unwrap();
+    let vertex = EntityId::new(4);
+    let edge = EntityId::new(5);
+    body.vertices.push(Vertex {
+        id: vertex,
+        point: rim.control[0],
+        tolerance: body.tolerance,
+    });
+    body.curves.push(CurveDef::Nurbs(rim));
+    body.edges.push(Edge {
+        id: edge,
+        curve: CurveRef(0),
+        vertices: [vertex; 2],
+        tolerance: body.tolerance,
+    });
+    for face in &mut body.shells[0].faces {
+        face.domain = None;
+        face.loops[0].coedges.push(Coedge {
+            edge,
+            sense: face.sense,
+            pcurve: None,
+        });
+    }
+    let expected = 32. * std::f64::consts::PI / 3.;
+    for solid in [&body, &body.translated([13., -20., 100.])] {
+        let volume = mass::try_volume(solid).unwrap();
+        assert!((volume - expected).abs() < 1e-6, "{volume} vs {expected}");
+    }
+}

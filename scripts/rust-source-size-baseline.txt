@@ -32,12 +32,12 @@ crates/cadio-kernel/src/face_split.rs 1915
 crates/cadio-kernel/src/heal.rs 3544
 crates/cadio-kernel/src/hlr.rs 5847
 crates/cadio-kernel/src/loft.rs 1740
-crates/cadio-kernel/src/mass.rs 2612
+crates/cadio-kernel/src/mass.rs 2603
 crates/cadio-kernel/src/nurbs_ops.rs 2483
 crates/cadio-kernel/src/shell.rs 4437
 crates/cadio-kernel/src/solid_boolean.rs 1593
 crates/cadio-kernel/src/ssi.rs 2742
-crates/cadio-kernel/src/tessellate.rs 6238
+crates/cadio-kernel/src/tessellate.rs 6232
 crates/cadio-kernel/tests/blend.rs 1656
 crates/cadio-kernel/tests/blend_l5.rs 1880
 crates/cadio-kernel/tests/classify.rs 1561

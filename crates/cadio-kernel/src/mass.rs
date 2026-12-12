@@ -1,5 +1,6 @@
 //! Boundary integrals for volume and area independent of display tolerance.
 
+use crate::nurbs::Region;
 use cadio_model::{Body, CurveDef, Face, Point3, Sense, SurfaceDef, Vector3};
 
 use crate::capability::Capability;
@@ -728,12 +729,20 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
         // quadrature over the patch's own parameters. This is stated in the capability
         // closure as "converges", not as "exact".
         SurfaceDef::Nurbs(surface) => {
-            if covers_the_patch(body, face, surface) {
-                nurbs_volume_term(surface)
-            } else {
-                trimmed_terms(body, face, surface)
+            match patch_region(body, face, surface) {
+                Region::Full => nurbs_volume_term(surface, Vector3::ZERO),
+                Region::Polar(rim) => {
+                    // Integrate near the pole. Only the boundary flux translates,
+                    // so distance from the origin cannot amplify quadrature error.
+                    let (u, v) = rim.uv(rim.angles[0], rim.pole);
+                    let origin = Vector3::from(crate::nurbs::evaluate(surface, u, v).0);
+                    let sign = if rim.forward { 1. } else { -1. };
+                    nurbs_volume_term(surface, origin)
+                        + sign * origin.dot(vector_area(body, face)) / 3.
+                }
+                Region::Trimmed => trimmed_terms(body, face, surface)
                     .map(|(_, term)| term)
-                    .unwrap_or(0.0)
+                    .unwrap_or(0.0),
             }
         }
         SurfaceDef::Cylinder {
@@ -831,7 +840,7 @@ fn face_area(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
             area
         }
         SurfaceDef::Nurbs(surface) => {
-            if covers_the_patch(body, face, surface) {
+            if !matches!(patch_region(body, face, surface), Region::Trimmed) {
                 nurbs_area(surface)
             } else {
                 trimmed_terms(body, face, surface)
@@ -1346,35 +1355,48 @@ fn loop_vector_area(body: &Body, loop_: &cadio_model::Loop) -> Vector3 {
 
 /// `½∫ r × dr` for one curve.
 fn curve_vector_area(body: &Body, edge: &cadio_model::Edge, curve: &CurveDef) -> Vector3 {
-    // A spline and a quartic seam share the chord summation: neither has a closed form for this integral, the
-    // number is `compared` rather than `exact`, and it converges as the chords shorten.
-    if matches!(curve, CurveDef::CylinderSeam { .. } | CurveDef::Nurbs(_)) {
-        let steps = 256;
-        let mut total = Vector3::new(0.0, 0.0, 0.0);
-        let mut previous = curve.point_at(0.0);
-        for index in 1..=steps {
-            let point = curve.point_at(index as f64 / steps as f64);
-            total = total + Vector3::from(previous).cross(point - previous) * 0.5;
-            previous = point;
-        }
-        return total;
-    }
+    let chord = || {
+        let start = body
+            .vertex(edge.vertices[0])
+            .map(|v| Vector3::from(v.point))
+            .unwrap_or(Vector3::new(0.0, 0.0, 0.0));
+        let end = body
+            .vertex(edge.vertices[1])
+            .map(|v| Vector3::from(v.point))
+            .unwrap_or(start);
+        end - start
+    };
     match *curve {
-        CurveDef::CylinderSeam { .. } | CurveDef::Nurbs(_) => unreachable!(
-            "a spline and a seam are summed over chords above, before this match reads the closed forms"
-        ),
+        CurveDef::Nurbs(ref spline) => {
+            let mut total = Vector3::ZERO;
+            for span in spline.degree..spline.control.len() {
+                let start = spline.knots[span];
+                let width = spline.knots[span + 1] - start;
+                if width > 0. {
+                    for (node, weight) in GAUSS16 {
+                        let t = start + (1. + node) * width * 0.5;
+                        let cross = crate::nurbs::position_cross_derivative(spline, span, t);
+                        total = total + cross * (weight * width * 0.25);
+                    }
+                }
+            }
+            total
+        }
+        CurveDef::CylinderSeam { .. } => {
+            let mut total = Vector3::ZERO;
+            let mut previous = curve.point_at(0.0);
+            for index in 1..=256 {
+                let point = curve.point_at(index as f64 / 256.);
+                total = total + Vector3::from(previous).cross(point - previous) * 0.5;
+                previous = point;
+            }
+            total
+        }
         CurveDef::Line {
             origin,
             direction,
             length,
-        } => {
-            let end = Point3::new(
-                origin.x + direction.x * length,
-                origin.y + direction.y * length,
-                origin.z + direction.z * length,
-            );
-            Vector3::from(origin).cross(Vector3::from(end)) * 0.5
-        }
+        } => Vector3::from(origin).cross(direction * length) * 0.5,
         CurveDef::Circle {
             centre,
             radius,
@@ -1383,17 +1405,9 @@ fn curve_vector_area(body: &Body, edge: &cadio_model::Edge, curve: &CurveDef) ->
             ..
         } => {
             // ½ ∫ (c + R) × (R' dθ) = ½ [ c × (R₁ − R₀) + r² θ n ]
-            let start = body
-                .vertex(edge.vertices[0])
-                .map(|v| Vector3::from(v.point))
-                .unwrap_or(Vector3::new(0.0, 0.0, 0.0));
-            let end = body
-                .vertex(edge.vertices[1])
-                .map(|v| Vector3::from(v.point))
-                .unwrap_or(start);
             let centre = Vector3::from(centre);
             let n = normal.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0));
-            (centre.cross(end - start) + n * (radius * radius * span)) * 0.5
+            (centre.cross(chord()) + n * (radius * radius * span)) * 0.5
         }
         CurveDef::Ellipse {
             centre,
@@ -1404,17 +1418,9 @@ fn curve_vector_area(body: &Body, edge: &cadio_model::Edge, curve: &CurveDef) ->
             ..
         } => {
             // ½ ∫ (c + a cos t u + b sin t v) × d(...) = ½ [ c × (r₁ − r₀) + a b Δt n ]
-            let start = body
-                .vertex(edge.vertices[0])
-                .map(|v| Vector3::from(v.point))
-                .unwrap_or(Vector3::new(0.0, 0.0, 0.0));
-            let end = body
-                .vertex(edge.vertices[1])
-                .map(|v| Vector3::from(v.point))
-                .unwrap_or(start);
             let centre = Vector3::from(centre);
             let n = normal.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0));
-            (centre.cross(end - start) + n * (major * minor * span)) * 0.5
+            (centre.cross(chord()) + n * (major * minor * span)) * 0.5
         }
     }
 }
@@ -1709,34 +1715,19 @@ fn trimmed_terms(
     Some((area, sign * term))
 }
 
-/// Whether this free-form face *is* its patch, rather than a trimmed part of it.
-///
-/// When the loop cannot be inverted the answer is "the whole patch": that is what this measurement did
-/// before trims were followed, and refusing on an inversion the tessellator also refuses keeps the two
-/// agreeing.
-fn covers_the_patch(body: &Body, face: &Face, surface: &cadio_model::NurbsSurface) -> bool {
-    // More than one loop is a face with a hole in it: the outer loop may trace the patch while the
-    // face is still trimmed, so the loops decide, not the outer one alone. This was the defect that
-    // measured a pocketed free-form wall as its whole patch — the outer loop covered 1.0 and the
-    // inner one was never asked about.
-    if face.loops.len() > 1 {
-        return false;
-    }
-    // A loop that states its own `(u, v)` is measured there, not by inverting its 3D samples: a rim
-    // that runs a whole turn of a closed direction closes through the seam, and the shoelace of the
-    // 3D samples reads that as a line rather than as the band it bounds.
-    if let Some(share) = crate::nurbs::stated_coverage(face, surface) {
-        return share >= 1.0 - 1e-6;
-    }
-    crate::tessellate::rings_of(body, face, body.tolerance)
-        .first()
-        .and_then(|outer| crate::nurbs::loop_coverage(surface, outer, body.tolerance.linear))
-        .is_none_or(|share| share >= 1.0 - 1e-6)
+fn patch_region(body: &Body, face: &Face, surface: &cadio_model::NurbsSurface) -> Region {
+    let rings = crate::tessellate::rings_of(body, face, body.tolerance);
+    crate::nurbs::region(
+        face,
+        surface,
+        &rings,
+        body.tolerance.linear.max(face.tolerance.linear),
+    )
 }
 
-fn nurbs_volume_term(surface: &cadio_model::NurbsSurface) -> f64 {
+fn nurbs_volume_term(surface: &cadio_model::NurbsSurface, origin: Vector3) -> f64 {
     per_span(surface, |point, du, dv| {
-        Vector3::from(point).dot(du.cross(dv))
+        (Vector3::from(point) - origin).dot(du.cross(dv))
     }) / 3.0
 }
 

@@ -1,0 +1,3 @@
+- [x] Recognise one turn on a clamped polar patch, excluding partial and repeated turns, interior rims and holes.
+- [x] Separate the translating boundary flux from the local quadrature.
+- [x] Mesh the cap against the shared rim and verify a cylindrical solid with a rational dome before and after placement.

@@ -5,21 +5,14 @@
 //! `(A' − S·W')/W`. A finite difference would give a normal that is only as good as its step,
 //! and the tests hold the analytic cases to 1e-9.
 
+mod region;
 use cadio_model::nurbs::NurbsSurface;
 use cadio_model::{Point3, Vector3};
+pub(crate) use region::{PolarRim, Region, region};
 
 /// The point at `(u, v)` and its two partial derivatives.
 pub fn evaluate(surface: &NurbsSurface, u: f64, v: f64) -> (Point3, Vector3, Vector3) {
     let (u, v) = clamp_to_domain(surface, u, v);
-    let (values_u, derivatives_u) =
-        basis_with_derivatives(&surface.knots_u, surface.degree_u, surface.control.len(), u);
-    let (values_v, derivatives_v) = basis_with_derivatives(
-        &surface.knots_v,
-        surface.degree_v,
-        surface.control[0].len(),
-        v,
-    );
-
     // The basis values are the non-zero functions of the **span**, not of the whole net: control
     // point `k` of the net belongs to basis function `k`, and the basis's own numbering starts at
     // `span - degree`. Reading `control[row]` with the local index was reading the first points of
@@ -32,6 +25,10 @@ pub fn evaluate(surface: &NurbsSurface, u: f64, v: f64) -> (Point3, Vector3, Vec
         surface.control[0].len(),
         v,
     );
+    let (values_u, derivatives_u) =
+        basis_with_derivatives(&surface.knots_u, surface.degree_u, span_u, u);
+    let (values_v, derivatives_v) =
+        basis_with_derivatives(&surface.knots_v, surface.degree_v, span_v, v);
     let mut point = [0.0; 4];
     let mut along_u = [0.0; 4];
     let mut along_v = [0.0; 4];
@@ -162,6 +159,16 @@ fn refine(
 
 /// The unit normal, when the partials are not parallel.
 pub fn normal(surface: &NurbsSurface, u: f64, v: f64) -> Option<Vector3> {
+    // A pole has no azimuth tangent. Normalising round-off there can turn
+    // an ordinary rigid placement into a false fold.
+    let (us, vs) = surface.domain();
+    for side in [0, 1] {
+        if (u == us[side] && region::collapsed(surface, false, side))
+            || (v == vs[side] && region::collapsed(surface, true, side))
+        {
+            return None;
+        }
+    }
     let (_, du, dv) = evaluate(surface, u, v);
     du.cross(dv).normalized()
 }
@@ -175,6 +182,25 @@ fn clamp_to_domain(surface: &NurbsSurface, u: f64, v: f64) -> (f64, f64) {
     )
 }
 
+/// For r = A/W the term parallel to A drops out of r × r′.
+/// Evaluate just the active controls, even on a long composite spline.
+pub(crate) fn position_cross_derivative(
+    curve: &cadio_model::NurbsCurve,
+    span: usize,
+    t: f64,
+) -> Vector3 {
+    let (values, derivatives) = basis_with_derivatives(&curve.knots, curve.degree, span, t);
+    let (mut a, mut da, mut w) = (Vector3::ZERO, Vector3::ZERO, 0.);
+    for (j, (value, derivative)) in values.into_iter().zip(derivatives).enumerate() {
+        let i = span - curve.degree + j;
+        let weighted = Vector3::from(curve.control[i]) * curve.weights[i];
+        a = a + weighted * value;
+        da = da + weighted * derivative;
+        w += curve.weights[i] * value;
+    }
+    (a * (1. / w)).cross(da * (1. / w))
+}
+
 /// Basis values and first derivatives at `t`: `[value][j]` and `[derivative][j]`, one entry
 /// per non-zero basis function on the span.
 ///
@@ -183,10 +209,9 @@ fn clamp_to_domain(surface: &NurbsSurface, u: f64, v: f64) -> (f64, f64) {
 fn basis_with_derivatives(
     knots: &[f64],
     degree: usize,
-    count: usize,
+    span: usize,
     t: f64,
 ) -> (Vec<f64>, Vec<f64>) {
-    let span = find_span(knots, degree, count, t);
     let values = degree_basis(knots, degree, span, t);
     let mut derivatives = vec![0.0; degree + 1];
     if degree > 0 {
@@ -264,15 +289,6 @@ fn find_span(knots: &[f64], degree: usize, count: usize, t: f64) -> usize {
     middle
 }
 
-/// Whether a patch folds through itself: sampled normals that turn against each other.
-///
-/// A sample whose normal does not exist says nothing about folding: at a pole the azimuth's own
-/// partials vanish and the surface is still one point, not a fold. Such samples are skipped rather
-/// than answered "folds", which refused every hemisphere for a singularity that has no area.
-///
-/// A control net that crosses itself makes the map non-injective, and a mesh of a folded patch
-/// overlaps itself while still closing. Sampling is a statement about the surface, not about the
-/// net: the check is where the surface is used, and the words say so.
 /// The share of a patch's parameter domain a loop covers: `1.0` when the loop traces the patch's
 /// boundary, less when the face is trimmed, and `None` when a sample cannot be inverted into the
 /// surface's parameters.
@@ -280,6 +296,13 @@ fn find_span(knots: &[f64], degree: usize, count: usize, t: f64) -> usize {
 /// A free-form face is bounded by its outer loop, so the loop decides how much of the patch the face
 /// is. Without this, a trimmed patch was measured as the whole patch — a silently wrong number.
 pub fn loop_coverage(surface: &NurbsSurface, points: &[Point3], tolerance: f64) -> Option<f64> {
+    if region::polar_rim(surface, points, tolerance).is_some() {
+        return Some(1.);
+    }
+    parameter_coverage(surface, points, tolerance)
+}
+
+fn parameter_coverage(surface: &NurbsSurface, points: &[Point3], tolerance: f64) -> Option<f64> {
     if points.len() < 3 {
         return None;
     }
@@ -299,6 +322,15 @@ pub fn loop_coverage(surface: &NurbsSurface, points: &[Point3], tolerance: f64) 
     (patch.abs() > 1e-12).then(|| (area / 2.0).abs() / patch)
 }
 
+/// Whether a patch folds through itself: sampled normals that turn against each other.
+///
+/// A sample whose normal does not exist says nothing about folding: at a pole the azimuth's own
+/// partials vanish and the surface is still one point, not a fold. Such samples are skipped rather
+/// than answered "folds", which refused every hemisphere for a singularity that has no area.
+///
+/// A control net that crosses itself makes the map non-injective, and a mesh of a folded patch
+/// overlaps itself while still closing. Sampling is a statement about the surface, not about the
+/// net: the check is where the surface is used, and the words say so.
 pub fn folds(surface: &NurbsSurface) -> bool {
     let (domain_u, domain_v) = surface.domain();
     let steps = 8;
