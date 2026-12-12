@@ -5,6 +5,34 @@ use cadio_kernel::direct::prism::{self, Shift};
 use cadio_model::{Plane, commands::CREATE_BODY};
 
 impl Recipe {
+    pub(in crate::session) fn drill(&self, mut hole: cadio_kernel::Hole) -> cadio_kernel::Hole {
+        for edit in &self.direct_edits {
+            if let DirectEdit::Prism(shift) = edit {
+                hole = shift.apply_to_drill(hole);
+            }
+        }
+        hole
+    }
+
+    fn plate_shift(
+        &self,
+        session: &Session,
+        body: &Body,
+        ids: &[EntityId],
+        change: FaceChange,
+    ) -> Option<Shift> {
+        match self.command.as_str() {
+            CREATE_BODY => Shift::capture(body, ids, change),
+            "doc.cut_hole" => {
+                let frame = session
+                    .resolve_plane_word(self.params["plane"].as_str())
+                    .ok()?;
+                Shift::capture_in(body, frame, ids, change)
+            }
+            _ => None,
+        }
+    }
+
     pub(in crate::session) fn rectangle(
         &self,
         plane: Plane,
@@ -112,11 +140,12 @@ impl Session {
         let feature = &self.document.features[index];
         if feature.four_edge.is_none()
             && feature.top_fillet.is_none()
-            && let Some(mut recipe) = feature.recipe.clone().filter(|r| r.command == CREATE_BODY)
-            && let Some(shift) = Shift::capture(body, ids, change)
+            && let Some(recipe) = &feature.recipe
+            && let Some(shift) = recipe.plate_shift(self, body, ids, change)
         {
+            let mut recipe = recipe.clone();
             recipe.direct_edits.push(DirectEdit::Prism(shift));
-            let next = Self::with_fillet(self.build_recipe(&recipe), feature.fillet.clone())?;
+            let next = self.rounded_body(&recipe, feature.fillet.clone(), None, None)?;
             let size = Self::body_extent(&next) as f32;
             return self.commit_body_edit(index, next, None, |feature| {
                 feature.recipe = Some(recipe);

@@ -6357,7 +6357,7 @@ impl Session {
                     value("radius", 4.),
                 );
                 if recipe.command == "doc.cut_hole" {
-                    cadio_kernel::cut_through_hole(&base, hole)
+                    cadio_kernel::cut_through_hole(&base, recipe.drill(hole))
                 } else {
                     let reach = value("reach", 5.);
                     cadio_kernel::boolean::union_rod_with_reach(&base, hole, reach)
