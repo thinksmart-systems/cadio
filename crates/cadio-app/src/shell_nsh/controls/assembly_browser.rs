@@ -76,9 +76,10 @@ pub(super) fn feature_rows(s: &Workbench) -> Vec<FeatureRow> {
                 detail,
                 icon,
                 status,
-                selected: picked
-                    .iter()
-                    .any(|pick| pick.entity == cadio_viewer::EntityId::new(&f.id)),
+                selected: !s.bore_selected()
+                    && picked
+                        .iter()
+                        .any(|pick| pick.entity == cadio_viewer::EntityId::new(&f.id)),
                 sketch: f
                     .recipe
                     .as_ref()
@@ -112,7 +113,7 @@ pub(super) fn feature(w: Window, feature: FeatureRow) -> View {
     let title_row = row()
         .flex_1()
         .min_w_0()
-        .h(px(t.row_height + 6.))
+        .h(px(t.row_height))
         .gap(px(4.))
         .px(px(4.))
         .rounded(px(t.radius_control))
@@ -157,6 +158,12 @@ pub(super) fn feature(w: Window, feature: FeatureRow) -> View {
         Some(status) => format!("{status} · {detail}"),
         None => detail,
     };
+    let bore = w.read(|s| {
+        s.session()
+            .document_feature(&id)
+            .and_then(super::super::state::studio::bore_face)
+            .is_some()
+    });
     let mut group = col()
         .child(
             row().child(body).child(
@@ -170,13 +177,16 @@ pub(super) fn feature(w: Window, feature: FeatureRow) -> View {
                 .w(px(20.)),
             ),
         )
-        .child(button(
-            w,
-            format!("tree:detail:{id}"),
-            details,
-            "select.entity",
-            json!({"entity":id}),
-        ));
+        .child(
+            button(
+                w,
+                format!("tree:detail:{id}"),
+                details,
+                "select.entity",
+                json!({"entity":id}),
+            )
+            .style_when(bore, |v| v.hidden()),
+        );
     if selected && sketch {
         group = group.child(button(
             w,

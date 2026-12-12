@@ -119,6 +119,29 @@ impl Mounted {
                             id,
                             command: nsh_core::Command::Focus,
                         } => self.last_focus = Some(*id),
+                        // Match the host acknowledgement for non-animated scroll commands.
+                        MountItem::Command {
+                            id,
+                            command:
+                                nsh_core::Command::ScrollTo {
+                                    x,
+                                    y,
+                                    animated: false,
+                                },
+                        } => {
+                            if let Some((_, content, size, _)) = self.core.scroll_listener(*id) {
+                                let offset = point(
+                                    px(x.0.clamp(0., (content.width.0 - size.width.0).max(0.))),
+                                    px(y.0.clamp(0., (content.height.0 - size.height.0).max(0.))),
+                                );
+                                self.core.set_scroll_offset(*id, offset, 0);
+                                self.core.component_event(
+                                    *id,
+                                    EventKind::Scroll,
+                                    &EventPayload::Scroll(offset),
+                                );
+                            }
+                        }
                         MountItem::ViewProps { id, props } => {
                             if let Some(old) = self.names.remove(id)
                                 && self.ids.get(&old) == Some(id)

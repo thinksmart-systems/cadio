@@ -7,6 +7,7 @@ pub(super) fn handle(
     width: impl Fn() -> f32 + 'static,
     set: impl Fn(f32) + 'static,
 ) -> View {
+    let properties = name == "properties";
     let start = signal(None::<(f32, f32)>);
     let dark = computed(move || {
         w.changed.get();
@@ -17,15 +18,28 @@ pub(super) fn handle(
         format!("split:{name}"),
         view()
             .w(px(5.))
+            .mx(px(-2.))
+            .items_center()
+            .flex()
+            .flex_col()
             .h_full()
             .flex_shrink_0()
             .cursor(nsh_core::Cursor::ColResize)
-            .bg(move || color!(crate::theme::tokens(dark.get()), rule))
+            .child(
+                view()
+                    .w(px(1.))
+                    .h_full()
+                    .bg(move || color!(crate::theme::tokens(dark.get()), rule))
+                    .pointer_events(nsh_core::PointerEvents::None),
+            )
             .claim_touches(TouchClaim::on_start())
             .on_responder_grant(move |e: &ResponderEvent| start.set(Some((e.page.x.0, width()))))
             .on_responder_move(move |e: &ResponderEvent| {
-                if let Some((x, w)) = start.get_untracked() {
-                    set((w + direction * (e.page.x.0 - x)).clamp(148., 420.));
+                if let Some((x, initial)) = start.get_untracked() {
+                    let editor = properties
+                        && w.read(|s| s.panels().source || s.session().design().is_some());
+                    let max = if editor { 640. } else { 420. };
+                    set((initial + direction * (e.page.x.0 - x)).clamp(148., max));
                 }
             })
             .on_responder_release(move |_: &ResponderEvent| start.set(None))

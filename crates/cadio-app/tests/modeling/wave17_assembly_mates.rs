@@ -6,7 +6,7 @@
 //!    1-step `doc.undo` / `doc.redo`, and non-mutating cycle/multi-parent/invalid refusals.
 //! 3. `doc.apply_rust_dsl` with `.mate(...)`, `inspector:mates` & `tree:mates` rows,
 //!    `inspector:mate:dof:*` live non-mutating drag preview (`Escape` cancel + 1-step commit),
-//!    and `136 px` top / `66 px` bottom chrome preservation.
+//!    and `72 px` top / `59 px` bottom chrome preservation.
 
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 use crate::workbench::*;
@@ -469,16 +469,16 @@ pub fn rig() -> Result<Assembly, String> {
 fn wave17_rust_dsl_inspector_mates_and_live_dof_drag_preview() {
     let (handle, mut visual) = open_shell_window();
 
-    // Verify 136 px top / 66 px bottom fixed chrome at startup.
+    // Verify 72 px top / 59 px bottom fixed chrome at startup.
     let viewport = find_handle(&mut visual, "viewport");
     let history = find_handle(&mut visual, "history");
     assert!(
-        (viewport.y - 136.0).abs() <= 1.0,
-        "top chrome 136 px preserved: {viewport:?}"
+        (viewport.y - 72.0).abs() <= 1.0,
+        "top chrome 72 px preserved: {viewport:?}"
     );
     assert!(
-        (900.0 - history.y - 66.0).abs() <= 1.0,
-        "bottom chrome 66 px preserved: {history:?}"
+        (900.0 - history.y - 59.0).abs() <= 1.0,
+        "bottom chrome 59 px preserved: {history:?}"
     );
 
     // Apply Rust DSL with `.mate(...)` (`Revolute` + `Slider`).
@@ -501,8 +501,8 @@ fn wave17_rust_dsl_inspector_mates_and_live_dof_drag_preview() {
     // Chrome heights stay invariant with mate rows rendered.
     let viewport_after = find_handle(&mut visual, "viewport");
     let history_after = find_handle(&mut visual, "history");
-    assert!((viewport_after.y - 136.0).abs() <= 1.0);
-    assert!((900.0 - history_after.y - 66.0).abs() <= 1.0);
+    assert!((viewport_after.y - 72.0).abs() <= 1.0);
+    assert!((900.0 - history_after.y - 59.0).abs() <= 1.0);
 
     let arm_x_before = {
         let shell = &mut *handle.borrow_mut();

@@ -404,6 +404,8 @@ fn native_feature_double_click_restores_the_timeline_and_focuses_the_real_edit_c
     assert_eq!(ui.state.borrow().session().revision(), revision, "ui.call");
     ui.call("ui.source_mode", json!({"mode":"rust"})).unwrap();
     assert_eq!(ui.state.borrow().session().revision(), revision, "ui.call");
+    assert!(!ui.has("history:f2"));
+    ui.click("workspace:history");
     press(&mut ui, "history:f2", 1);
     press(&mut ui, "history:f2", 2);
     assert_eq!(ui.state.borrow().session().revision(), revision, "press");

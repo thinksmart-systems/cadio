@@ -547,20 +547,39 @@ fn wave23_ribbon_m4_tiles_fit_multi_resolution_and_themes() {
 
     for (label, width, height, scale, dark) in configs {
         let (_handle, mut visual) = open_shell_window(width, height, scale, dark);
+        let compact = visual.handles();
+
+        let appbar = find_handle(&compact, "appbar:brand");
+        let viewport = find_handle(&compact, "viewport");
+        let history = find_handle(&compact, "history");
+        assert!(
+            appbar.y < viewport.y && (viewport.y - 72.0).abs() <= 0.5,
+            "[{label}] expected 72 px top chrome (viewport.y == 72.0): {viewport:?}"
+        );
+        assert!(
+            (height - history.y - 59.0).abs() <= 1.0,
+            "[{label}] expected 59 px bottom chrome: height={height}, history={history:?}"
+        );
+
+        visual.click("workspace:ribbon");
         let all = visual.handles();
-
-        let appbar = find_handle(&all, "appbar:brand");
         let viewport = find_handle(&all, "viewport");
-        let history = find_handle(&all, "history");
+        assert_eq!(viewport.y, 149.);
+        let commands = find_handle(&all, "ribbon:commands");
         assert!(
-            appbar.y < viewport.y && (viewport.y - 136.0).abs() <= 0.5,
-            "[{label}] expected 136 px top chrome (viewport.y == 136.0): {viewport:?}"
+            commands.x.abs() <= 0.5 && commands.width > 0.,
+            "{commands:?}"
         );
-        assert!(
-            (height - history.y - 66.0).abs() <= 1.0,
-            "[{label}] expected 66 px bottom chrome: height={height}, history={history:?}"
-        );
-
+        if commands.width > width + 1. {
+            assert!(
+                visual
+                    .horizontal_scroll_ranges(&commands)
+                    .into_iter()
+                    .any(|(extent, window)| extent >= commands.width - 1.
+                        && (window - width).abs() <= 1.),
+                "Full tool row must scroll inside the window: {commands:?}"
+            );
+        }
         for tile in [
             "toolbar:ui.begin_chamfer",
             "toolbar:ui.begin_draft",
@@ -570,7 +589,7 @@ fn wave23_ribbon_m4_tiles_fit_multi_resolution_and_themes() {
         ] {
             let h = find_handle(&all, tile);
             assert!(
-                h.width > 0.0 && h.height > 0.0 && h.height <= 24.0,
+                h.width > 0.0 && h.height > 0.0 && h.height <= 25.0,
                 "[{label}] compact tile `{tile}` must have valid 2-row height: {h:?}"
             );
         }
@@ -580,7 +599,7 @@ fn wave23_ribbon_m4_tiles_fit_multi_resolution_and_themes() {
             .filter(|h| h.name.starts_with("ribbon:section:") || h.name.starts_with("toolbar:"))
         {
             assert!(
-                h.x >= 0.0 && h.x + h.width <= width + 0.5,
+                h.x >= commands.x && h.x + h.width <= commands.x + commands.width + 0.5,
                 "[{label}] horizontal overflow on `{}` (win_w={width}): {h:?}",
                 h.name
             );
@@ -612,6 +631,7 @@ fn wave23_ribbon_m4_tiles_fit_multi_resolution_and_themes() {
 #[test]
 fn wave23_interactive_chamfer_draft_and_loft_task_cards() {
     let (handle, mut visual) = open_shell_window(1280.0, 720.0, 1.0, true);
+    visual.click("workspace:ribbon");
 
     let box1 = visual
         .call(

@@ -12,6 +12,14 @@ use nsh_core::prelude::*;
 use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
 use serde_json::{Value, json};
 
+type LayoutKey = (
+    [bool; 8],
+    crate::workspace::Workspace,
+    f32,
+    f32,
+    cadio_viewer::Viewport,
+);
+
 #[derive(Clone, Copy)]
 pub(super) struct Window {
     pub(super) feature_edit: Stored<super::parameters::FeatureEdit>,
@@ -19,7 +27,7 @@ pub(super) struct Window {
     pub(super) changed: Signal<u64>,
     pub(super) command_context: Memo<CommandContext>,
     catalog: Memo<catalog::Catalog>,
-    layout: Memo<(bool, bool, bool, bool, bool, bool, bool)>,
+    layout: Memo<LayoutKey>,
 }
 
 /// Inputs that affect command availability and the inspector. Orbit and hover keep these unchanged.
@@ -432,10 +440,6 @@ mod divider;
 pub(super) mod metrics;
 pub(super) mod ribbon;
 mod status;
-
-fn ribbon(w: Window) -> View {
-    ribbon::render(w)
-}
 
 fn browser(w: Window) -> View {
     let t = w.colors();
@@ -904,13 +908,20 @@ pub fn workbench(
         state.with(|s| {
             let s = s.borrow();
             (
-                s.sketch_open(),
-                s.drawing().is_open(),
-                s.panels().source,
-                s.panels().measure,
-                s.agent_open,
-                s.dock_split,
-                s.refusal_card().is_some(),
+                [
+                    s.sketch_open(),
+                    s.drawing().is_open(),
+                    s.panels().source,
+                    s.panels().measure,
+                    s.agent_open,
+                    s.dock_split,
+                    s.refusal_card().is_some(),
+                    s.imported_workspace(),
+                ],
+                s.workspace,
+                s.window_width,
+                nsh_core::element::window().height.0,
+                s.session().view().viewport(),
             )
         })
     });
@@ -1002,10 +1013,12 @@ pub fn workbench(
         w.read(|s| s.dark)
     });
     let colors = move || crate::theme::tokens(dark.get());
-    // Keep the original desktop lane and divider widths in logical points.
-    let left_width = signal(208_f32);
-    let right_width = signal(None::<f32>);
-
+    let dock = workspace::layout(w);
+    let left_width = computed(move || dock.get().left_width.unwrap_or(208.));
+    let right_width = computed(move || dock.get().right_width);
+    let browser_open = computed(move || dock.get().browser);
+    let side_open = computed(move || dock.get().side);
+    let history_open = computed(move || dock.get().history);
     let bar_state = computed(move || {
         changed.get();
         w.read(|s| {
@@ -1029,7 +1042,16 @@ pub fn workbench(
     });
     let selected_ribbon = computed(move || {
         changed.get();
-        w.read(|s| (s.ribbon.clone(), s.sketch_open(), s.drawing().is_open()))
+        w.read(|s| {
+            (
+                s.ribbon.clone(),
+                s.sketch_open(),
+                s.drawing().is_open(),
+                s.workspace.expanded,
+                s.mode(),
+                s.window_width < 1280.,
+            )
+        })
     });
     let design_open = computed(move || {
         w.changed.get();
@@ -1055,10 +1077,42 @@ pub fn workbench(
         changed.get();
         w.read(|s| s.palette)
     });
+    let review_mode = computed(move || {
+        changed.get();
+        w.read(|s| s.mode() == crate::workspace::Mode::Review)
+    });
     let agent_open = computed(move || {
         changed.get();
         w.read(|s| s.agent_open)
     });
+    #[derive(Clone, Copy, PartialEq)]
+    enum Side {
+        Closed,
+        Source,
+        Review,
+        Design,
+        Properties,
+    }
+    let task_open = computed(move || {
+        changed.get();
+        w.read(workspace::has_task)
+    });
+    let side = computed(move || {
+        if !side_open.get() {
+            Side::Closed
+        } else if drawing_open.get() || task_open.get() {
+            Side::Properties
+        } else if source_open.get().0 && !split.get() {
+            Side::Source
+        } else if review_mode.get() && agent_open.get() {
+            Side::Review
+        } else if design_open.get() {
+            Side::Design
+        } else {
+            Side::Properties
+        }
+    });
+
     let status = computed(move || {
         changed.get();
         w.read(|s| {
@@ -1071,11 +1125,17 @@ pub fn workbench(
     });
     let side_width = move || {
         right_width.get().unwrap_or_else(|| {
-            if design_open.get() || (source_open.get().0 && !split.get()) {
-                356.
+            let width = bar_state.get().1;
+            let outer = if review_mode.get() {
+                (width * 0.20).clamp(270., 330.)
+            } else if design_open.get() {
+                return 540.;
+            } else if source_open.get().0 && !split.get() {
+                (width * 0.34).clamp(365., 570.)
             } else {
-                244.
-            }
+                (width * 0.17).clamp(235., 282.)
+            };
+            outer.round() - 1.
         })
     };
     col()
@@ -1084,7 +1144,6 @@ pub fn workbench(
         .bg(move || color!(colors(), viewport))
         .child(dynamic(move || {
             dark.get();
-            start.get();
             bar_state.get();
             app_bar(w)
         }))
@@ -1118,7 +1177,7 @@ pub fn workbench(
                 return view();
             }
             selected_ribbon.get();
-            ribbon(w)
+            ribbon::render(w)
         }))
         .child(dynamic(move || {
             if !sketch_open.get() {
@@ -1150,6 +1209,9 @@ pub fn workbench(
                 .min_h(px(0.))
                 .child(dynamic(move || {
                     dark.get();
+                    if !browser_open.get() {
+                        return view();
+                    }
                     pane(
                         w,
                         "card:browser",
@@ -1160,100 +1222,125 @@ pub fn workbench(
                             .child(pane(w, "browser", browser(w).w_full())),
                     )
                 }))
-                .child(divider::handle(
-                    w,
-                    "browser",
-                    1.,
-                    move || left_width.get_untracked(),
-                    move |v| left_width.set(v),
-                ))
                 .child(
-                    view()
+                    divider::handle(
+                        w,
+                        "browser",
+                        1.,
+                        move || left_width.get_untracked(),
+                        move |v| {
+                            w.workbench_event(|s| {
+                                let mode = s.mode();
+                                s.workspace.layout_mut(mode).left_width = Some(v);
+                                Ok(())
+                            })
+                        },
+                    )
+                    .style_when(move || !browser_open.get(), |v| v.hidden()),
+                )
+                .child(
+                    col()
                         .h_full()
                         .flex_1()
                         .min_w(px(0.))
-                        .style_when(move || drawing_open.get(), |v| v.hidden())
-                        .relative()
-                        .child(viewport)
                         .child(
-                            canvas(move || sketch::paint(w))
-                                .absolute()
-                                .top(px(0.))
-                                .left(px(0.))
+                            view()
                                 .w_full()
-                                .h_full()
-                                .pointer_events(nsh_core::PointerEvents::None),
+                                .flex_1()
+                                .min_h(px(0.))
+                                .style_when(move || drawing_open.get(), |v| v.hidden())
+                                .relative()
+                                .child(viewport)
+                                .child(
+                                    canvas(move || sketch::paint(w))
+                                        .absolute()
+                                        .top(px(0.))
+                                        .left(px(0.))
+                                        .w_full()
+                                        .h_full()
+                                        .pointer_events(nsh_core::PointerEvents::None),
+                                )
+                                .child(sketch::overlay(w))
+                                .child(super::gizmo::overlay(w))
+                                .child(super::hud::compass(w))
+                                .child(super::inspector::context(w))
+                                .on_context_menu(move |e: &nsh_core::ContextMenuEvent| {
+                                    let _ = w.run(
+                                        "ui.viewport_menu",
+                                        json!({"x":e.position.x.0,"y":e.position.y.0}),
+                                    );
+                                }),
                         )
-                        .child(sketch::overlay(w))
-                        .child(super::gizmo::overlay(w))
-                        .child(super::hud::compass(w))
-                        .child(super::inspector::context(w))
-                        .on_context_menu(move |e: &nsh_core::ContextMenuEvent| {
-                            let _ = w.run(
-                                "ui.viewport_menu",
-                                json!({"x":e.position.x.0,"y":e.position.y.0}),
-                            );
-                        }),
+                        .child(dynamic(move || {
+                            if drawing_open.get() {
+                                super::drawing::panel(w)
+                            } else {
+                                view()
+                            }
+                        }))
+                        .child(dynamic(move || {
+                            if !start.get() && history_open.get() {
+                                view().child(super::inspector::history(w))
+                            } else {
+                                view()
+                            }
+                        })),
+                )
+                .child(
+                    divider::handle(w, "properties", -1., side_width, move |v| {
+                        w.workbench_event(|s| {
+                            let mode = s.mode();
+                            s.workspace.layout_mut(mode).right_width = Some(v);
+                            Ok(())
+                        })
+                    })
+                    .style_when(move || !side_open.get(), |v| v.hidden()),
                 )
                 .child(dynamic(move || {
-                    if drawing_open.get() {
-                        super::drawing::panel(w)
-                    } else {
-                        view()
-                    }
-                }))
-                .child(divider::handle(
-                    w,
-                    "properties",
-                    -1.,
-                    side_width,
-                    move |v| right_width.set(Some(v)),
-                ))
-                .child(dynamic(move || {
                     dark.get();
-                    if source_open.get().0 && !split.get() {
-                        return view()
+                    let panel = view().w(move || px(side_width())).h_full().flex_shrink_0();
+                    match side.get() {
+                        Side::Closed => view(),
+                        Side::Source => panel.child(super::source::panel(w)),
+                        Side::Review => panel
+                            .bg(color!(w.colors(), card))
+                            .child(super::journal::panel(w, true)),
+                        Side::Design => super::design::panel(w)
                             .w(move || px(side_width()))
-                            .h_full()
-                            .flex_shrink_0()
-                            .child(super::source::panel(w));
+                            .flex_shrink_0(),
+                        Side::Properties => pane(
+                            w,
+                            "panel:properties",
+                            panel.child(pane(
+                                w,
+                                "properties",
+                                if drawing_open.get() && !task_open.get() {
+                                    catalog::panel(w, "inspector")
+                                } else {
+                                    properties(w).w_full()
+                                },
+                            )),
+                        ),
                     }
-                    if design_open.get() {
-                        return super::design::panel(w)
-                            .w(move || px(side_width()))
-                            .flex_shrink_0();
-                    }
-                    pane(
-                        w,
-                        "panel:properties",
-                        view()
-                            .w(move || px(side_width()))
-                            .h_full()
-                            .flex_shrink_0()
-                            .child(pane(w, "properties", properties(w).w_full())),
-                    )
                 })),
         )
         .child(super::review::panels(w))
         .child(dynamic(move || {
-            if source_open.get().0 && split.get() {
+            dark.get();
+            if side_open.get() && source_open.get().0 && split.get() {
                 super::source::panel(w)
             } else {
                 view()
             }
         }))
         .child(dynamic(move || {
-            if agent_open.get() {
+            dark.get();
+            if agent_open.get() && (!review_mode.get() || !side_open.get()) {
                 super::journal::panel(w, false)
             } else {
                 view()
             }
         }))
-        .child(
-            view()
-                .child(super::inspector::history(w))
-                .style_when(move || start.get(), |v| v.hidden()),
-        )
         .child(
             status::strip(
                 w,

@@ -7,8 +7,8 @@
 //!    `faces`) with 1-step undo/redo and unhealable-boundary refusals.
 //! 4. Stage 3 diagnostic-only `doc.import_step` (zero silent tolerance inflation) paired with
 //!    explicit `doc.heal` returning full `HealResult` metrics and `closed_after`.
-//! 5. Native workbench tests: Ribbon `Direct` tile across `1280×720`, `1440×900`, `3840×2160` (`136 px` /
-//!    `66 px` chrome), `task:push_pull` live preview/refusal/commit/`Escape`, `RECOGNIZED FEATURES`
+//! 5. Native workbench tests: Ribbon `Direct` tile across `1280×720`, `1440×900`, `3840×2160` (`72 px` /
+//!    `59 px` chrome), `task:push_pull` live preview/refusal/commit/`Escape`, `RECOGNIZED FEATURES`
 //!    detect/remove workflow, and conditional `Heal` on open imported STEP bodies.
 
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
@@ -727,24 +727,43 @@ fn wave24_ribbon_direct_tile_fits_multi_resolution_and_themes() {
 
     for (label, width, height, scale, dark) in configs {
         let (_handle, mut visual) = open_shell_window(width, height, scale, dark);
-        let all = snapshot(&mut visual);
+        let compact = visual.handles();
 
-        let appbar = find_handle(&all, "appbar:brand");
+        let appbar = find_handle(&compact, "appbar:brand");
+        let viewport = find_handle(&compact, "viewport");
+        let history = find_handle(&compact, "history");
+        assert!(
+            appbar.y < viewport.y && (viewport.y - 72.0).abs() <= 0.5,
+            "[{label}] expected 72 px top chrome (viewport.y == 72.0): {viewport:?}"
+        );
+        assert!(
+            (height - history.y - 59.0).abs() <= 1.0,
+            "[{label}] expected 59 px bottom chrome: height={height}, history={history:?}"
+        );
+
+        visual.click("workspace:ribbon");
+        let all = visual.handles();
         let viewport = find_handle(&all, "viewport");
-        let history = find_handle(&all, "history");
+        assert_eq!(viewport.y, 149.);
+        let commands = find_handle(&all, "ribbon:commands");
         assert!(
-            appbar.y < viewport.y && (viewport.y - 136.0).abs() <= 0.5,
-            "[{label}] expected 136 px top chrome (viewport.y == 136.0): {viewport:?}"
+            commands.x.abs() <= 0.5 && commands.width > 0.,
+            "{commands:?}"
         );
-        assert!(
-            (height - history.y - 66.0).abs() <= 1.0,
-            "[{label}] expected 66 px bottom chrome: height={height}, history={history:?}"
-        );
-
+        if commands.width > width + 1. {
+            assert!(
+                visual
+                    .horizontal_scroll_ranges(&commands)
+                    .into_iter()
+                    .any(|(extent, window)| extent >= commands.width - 1.
+                        && (window - width).abs() <= 1.),
+                "Full tool row must scroll inside the window: {commands:?}"
+            );
+        }
         for tile in ["toolbar:doc.shell", "toolbar:ui.begin_push_pull"] {
             let h = find_handle(&all, tile);
             assert!(
-                h.width > 0.0 && h.height > 0.0 && h.height <= 24.0,
+                h.width > 0.0 && h.height > 0.0 && h.height <= 25.0,
                 "[{label}] compact tile `{tile}` must have valid 2-row height: {h:?}"
             );
         }
@@ -754,7 +773,7 @@ fn wave24_ribbon_direct_tile_fits_multi_resolution_and_themes() {
             .filter(|h| h.name.starts_with("ribbon:section:") || h.name.starts_with("toolbar:"))
         {
             assert!(
-                h.x >= 0.0 && h.x + h.width <= width + 0.5,
+                h.x >= commands.x && h.x + h.width <= commands.x + commands.width + 0.5,
                 "[{label}] horizontal overflow on `{}` (win_w={width}): {h:?}",
                 h.name
             );
@@ -787,6 +806,7 @@ fn wave24_ribbon_direct_tile_fits_multi_resolution_and_themes() {
 fn wave24_interactive_push_pull_recognized_features_and_conditional_heal() {
     let tmp = TempDirGuard::new("ui");
     let (handle, mut visual) = open_shell_window(1280.0, 720.0, 1.0, true);
+    visual.click("workspace:ribbon");
 
     // 1. Create box, select top face via viewport face selection, open task:push_pull from Ribbon.
     let box_feat = call_shell(

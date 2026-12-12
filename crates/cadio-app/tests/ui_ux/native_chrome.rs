@@ -34,20 +34,20 @@ fn drag(a: &mut Mounted, name: &str, by: f32) {
 #[test]
 fn the_docks_sit_beside_the_canvas_not_on_it() {
     let mut a = app();
-    for (width, height) in [(1280., 720.), (900., 720.), (3840., 2160.)] {
+    for (width, height) in [(1280., 720.), (1024., 680.), (3840., 2160.)] {
         a.resize(width, height);
         let b = a.handle("card:browser");
         let v = a.handle("viewport");
         let p = a.handle("panel:properties");
         assert_eq!(b.x, 0.);
-        assert!((v.x - b.width - 5.).abs() <= 1.);
-        assert!((p.x - v.x - v.width - 5.).abs() <= 1.);
-        assert!((b.height - v.height).abs() <= 1. && (p.height - v.height).abs() <= 1.);
-        assert!((v.y - 136.).abs() <= 1. && (v.y + v.height - height + 66.).abs() <= 1.);
+        assert!((v.x - b.width - 1.).abs() <= 1.);
+        assert!((p.x - v.x - v.width - 1.).abs() <= 1.);
+        assert!((b.height - v.height - 36.).abs() <= 1. && (p.height - v.height - 36.).abs() <= 1.);
+        assert!((v.y - 72.).abs() <= 1. && (v.y + v.height - height + 59.).abs() <= 1.);
     }
 }
 #[test]
-fn the_default_workbench_uses_the_original_window_coordinates() {
+fn the_compact_workbench_reserves_the_center_for_the_model() {
     let mut a = Mounted::sized(Workbench::new(), 1440., 900.);
     a.call(
         "ui.open_tab",
@@ -83,16 +83,23 @@ fn the_default_workbench_uses_the_original_window_coordinates() {
             "{h:?}"
         );
     }
+    for name in [
+        "toolbar:ui.toggle_measure",
+        "tool:select",
+        "workspace:ribbon",
+    ] {
+        let h = a.handle(name);
+        assert!(
+            h.y >= 37. && h.y + h.height <= 72. && h.width >= 22. && h.height >= 22.,
+            "{h:?}"
+        );
+    }
     for (name, expected) in [
-        ("ribbon:tab:Model", [8., 32., 64., 26.]),
-        ("toolbar:doc.create_body", [85., 63., 54., 48.]),
-        ("card:browser", [0., 136., 208., 698.]),
-        ("tree:bodies", [6., 194., 196., 22.]),
-        ("viewport", [213., 136., 978., 698.]),
-        ("viewport:compass", [1091., 142., 88., 106.]),
-        ("viewport:nav", [589., 795., 226., 33.]),
-        ("panel:properties", [1196., 136., 244., 698.]),
-        ("history", [0., 834., 1440., 38.]),
+        ("card:browser", [0., 72., 208., 805.]),
+        ("tree:bodies", [6., 130., 196., 22.]),
+        ("viewport", [209., 72., 986., 769.]),
+        ("panel:properties", [1196., 72., 244., 805.]),
+        ("history", [209., 841., 986., 36.]),
     ] {
         let handle = a.handle(name);
         let actual = [handle.x, handle.y, handle.width, handle.height];
@@ -104,6 +111,52 @@ fn the_default_workbench_uses_the_original_window_coordinates() {
             "{name}: expected {expected:?}, measured {actual:?}",
         );
     }
+}
+#[test]
+fn a_task_temporarily_takes_priority_over_the_journal_and_browser() {
+    let mut a = app();
+    for mode in ["workspace:review", "workspace:code", "workspace:model"] {
+        a.click(mode);
+        if mode == "workspace:model" {
+            a.resize(800., 720.);
+            a.click("workspace:browser");
+            assert!(a.has("card:browser"));
+        }
+        assert!(!a.has("panel:properties"));
+        a.call("ui.task", json!({"command":"doc.create_body"}))
+            .unwrap();
+        assert!(a.has("task:commit") && !a.has("card:browser"));
+        a.press("task:cancel").unwrap();
+        assert!(!a.has("panel:properties"));
+    }
+    assert!(a.has("card:browser"));
+    assert_eq!(a.state.borrow().session().revision(), 0);
+}
+#[test]
+fn drawing_tasks_and_wide_source_resizing_keep_their_controls() {
+    let mut a = Mounted::sized(Workbench::new(), 1800., 920.);
+    a.click("workspace:code");
+    let before = a.handle("split:properties").x;
+    drag(&mut a, "split:properties", -8.);
+    assert_eq!(a.handle("split:properties").x, before - 8.);
+    a.click("workspace:model");
+    a.call("doc.create_body", json!({})).unwrap();
+    a.call("ui.drawing_view", json!({"open":true})).unwrap();
+    a.call("ui.task", json!({"command":"doc.create_body"}))
+        .unwrap();
+    assert!(a.has("task:commit"));
+    a.press("task:cancel").unwrap();
+    assert!(a.has("drawing:close"));
+}
+#[test]
+fn a_narrow_divider_drag_updates_and_preserves_the_visible_width() {
+    let mut a = app();
+    a.resize(820., 720.);
+    let before = a.handle("panel:properties").width;
+    drag(&mut a, "split:properties", 40.);
+    assert_eq!(a.handle("panel:properties").width, before - 40.);
+    a.resize(1280., 720.);
+    assert_eq!(a.handle("panel:properties").width, before - 40.);
 }
 #[test]
 fn dragging_a_divider_rebalances_the_window() {
@@ -332,7 +385,7 @@ fn five_open_tabs_fit_at_two_resolutions_in_both_themes() {
                             && r.x + r.width <= w + 0.5
                             && r.y >= -0.5
                             && if matches!(r.name.as_str(), "appbar:undo" | "appbar:redo") {
-                                r.y >= 32. && r.y + r.height <= 59.
+                                r.y >= 37. && r.y + r.height <= 72.
                             } else {
                                 r.y + r.height <= 37.5
                             },

@@ -90,6 +90,7 @@ fn the_mounted_drawing_toolbar_exports_the_document_sheet_and_returns_to_model()
         let camera = *state.borrow().session().view().camera();
         let rev = state.borrow().session().revision();
         assert!(!harness.act(&[AgentStep::new("cadio.toolbar:ui.drawing_view", "press")])[0].ok);
+        press(&mut harness, "cadio.workspace:ribbon");
         press(&mut harness, "cadio.ribbon:tab:View");
         press(&mut harness, "cadio.toolbar:ui.drawing_view");
         let info = state

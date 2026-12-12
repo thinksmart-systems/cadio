@@ -528,7 +528,19 @@ pub(super) fn panel(w: Window) -> View {
                     .bg(color!(t, card)),
                 ),
         )
-        .child(modes(w).mx(px(8.)).my(px(5.)))
+        .child({
+            let in_bar = computed(move || {
+                w.changed.get();
+                w.read(|s| s.mode_tools(crate::workspace::Mode::Code))
+            });
+            dynamic(move || {
+                if in_bar.get() {
+                    view()
+                } else {
+                    modes(w).mx(px(8.)).my(px(5.))
+                }
+            })
+        })
         .child(
             view()
                 .flex()

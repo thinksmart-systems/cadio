@@ -862,13 +862,13 @@ fn wave25_drawing_view_ribbon_interactions_exports_and_responsive_layouts() {
         let history = find_handle(&h_open, "history");
         let status = find_handle(&h_open, "status:mode");
 
-        // `136 px` header chrome + `66 px` footer chrome + intact Browser / Properties / History / Status.
+        // `72 px` header chrome + `59 px` footer chrome + intact Browser / Properties / History / Status.
         assert!(
-            (drawing_view.y - 136.0).abs() <= 12.0,
+            (drawing_view.y - 72.0).abs() <= 1.0,
             "header chrome mismatch at {width}x{height}: {drawing_view:?}"
         );
         assert!(
-            (height - history.y - 66.0).abs() <= 2.0,
+            (height - history.y - 59.0).abs() <= 2.0,
             "footer chrome mismatch at {width}x{height}: {history:?}"
         );
         assert!(

@@ -38,6 +38,7 @@ fn a_curved_tool_removes_from_a_plate_through_the_window() {
         .expect("the tool picked as well");
     // A tile's enabled state is published by the frame that drew it, so a click happens after a frame.
     cx.frame();
+    cx.click("workspace:ribbon");
     cx.call(
         "system.press",
         json!({ "name": "toolbar:dropdown:boolean" }),

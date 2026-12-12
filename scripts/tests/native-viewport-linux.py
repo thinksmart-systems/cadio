@@ -227,17 +227,27 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
                 frame = display.dims(wid)
                 display.click(float(frame["X"])+h["x"]+h["width"]/2,
                               float(frame["Y"])+h["y"]+h["height"]/2)
-            assert ui["viewport"][1] == 136, ui["viewport"]
-            assert abs(float(display.dims(wid)["HEIGHT"])-sum(ui["viewport"][1::2])-66)<1, ui["viewport"]
+            assert ui["viewport"][1] == 72, ui["viewport"]
+            assert abs(float(display.dims(wid)["HEIGHT"])-sum(ui["viewport"][1::2])-59)<1, ui["viewport"]
             full=display.dims(wid)
             display.resize(wid,930,700)
-            wait(lambda:call("observe.ui")["viewport"][2]<650)
+            wait(lambda:int(display.dims(wid)["WIDTH"])==930)
+            # GTK can resize the surface before the app publishes new hit
+            # targets, especially on the software renderer. Wait for both.
+            def compact_ready():
+                vx,vy,vw,vh=call("observe.ui")["viewport"]
+                trigger=handle("workspace:ribbon")
+                return (vx==0 and vy==72 and vw<=930 and vh<700 and trigger
+                        and trigger["x"]+trigger["width"]<=930 and handle("toolbar:sketch.begin"))
+            wait(compact_ready)
+            click_handle("workspace:ribbon")
+            wait(lambda:call("observe.ui")["viewport"][1]==149)
             frame=display.dims(wid)
             x,y=int(frame["X"]),int(frame["Y"])
-            display.move(x+550,y+74)
+            display.move(x+550,y+99)
             # A physical horizontal wheel must reveal a different part of the
             # two-tier strip on a narrow display. Keep the pointer still.
-            def tools(): return display.image().crop((x+20,y+63,x+880,y+127))
+            def tools(): return display.image().crop((x+20,y+82,x+880,y+143))
             time.sleep(.20)
             before=tools()
             caret=wait(lambda:handle("toolbar:dropdown:boolean"))
@@ -249,12 +259,17 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
             check_popup_anchor("ribbon:menu:boolean",moved)
             display.key(wid,"Escape")
             wait(lambda:not handle("ribbon:menu:boolean"))
+            click_handle("workspace:ribbon")
+            wait(lambda:call("observe.ui")["viewport"][1]==72)
             display.resize(wid,int(full["WIDTH"]),int(full["HEIGHT"]))
             wait(lambda:call("observe.ui")["viewport"]==ui["viewport"])
+            click_handle("workspace:ribbon")
             click_handle("ribbon:tab:View")
             wait(lambda:handle("ribbon:section:Orient"))
             click_handle("ribbon:tab:Model")
             wait(lambda:handle("toolbar:dropdown:boolean"))
+            click_handle("workspace:ribbon")
+            wait(lambda:call("observe.ui")["viewport"]==ui["viewport"])
             click_handle("appbar:switcher")
             click_handle("appbar:export")
             check_popup_anchor("ribbon:menu:export",handle("appbar:export"))
@@ -394,7 +409,7 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
         print(json.dumps({"host":"GTK/Wayland" if wayland else "GTK/X11","renderer":marker,"viewport":ui["viewport"],"face":picks,
             "hole_cap_outside":pixels,"selected_cap":selected_pixel,
             "resized":after["viewport"],"resized_hole_cap_outside":resized_pixels,
-            "interference":clash_pixels,"ribbon_scroll_tabs_export":True,"chrome_top_bottom":[136,66],"second_launch_open":True,"cancelled_dirty_quit":True,"clean_quit":True}))
+            "interference":clash_pixels,"ribbon_scroll_tabs_export":True,"chrome_top_bottom":[136,66] if legacy else [72,59],"second_launch_open":True,"cancelled_dirty_quit":True,"clean_quit":True}))
     except BaseException:
         print(log.read_text(), file=sys.stderr)
         raise
