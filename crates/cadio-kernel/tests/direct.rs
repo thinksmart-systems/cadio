@@ -864,7 +864,7 @@ fn a_displaced_prism_rebuilds_in_its_sketch_frame() {
         .unwrap()
         .0;
     let delta = frame.x_axis * -2. + frame.y_axis() * 3.;
-    let shift = Shift::capture(&body, &[side, side], FaceChange::Move(delta)).unwrap();
+    let shift = Shift::capture_in(&body, frame, &[side, side], FaceChange::Move(delta)).unwrap();
     let resized = rectangle(frame, 24., 12., 3., 5., &[shift]).unwrap();
     validate(&resized).unwrap();
     assert!((volume(&resized) - 22. * 12. * 8.).abs() < 1e-8);

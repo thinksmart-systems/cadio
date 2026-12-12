@@ -1,7 +1,9 @@
 //! A Boolean may replace every face ID. Keep the supporting face of the
 //! stock or the cutter and resolve its surviving trim before each operation.
 use super::super::{Recipe, boolean_params};
-use super::{Body, EntityId, Feature, MOVE_FACES, OFFSET_FACES, Sense, Session, Vector3};
+use super::{
+    Body, EntityId, Feature, MOVE_FACES, OFFSET_FACES, REPLACE_FACE, Sense, Session, Vector3,
+};
 use cadio_kernel::direct::prism::{FaceChange, Shift, support_planes};
 use cadio_model::{Plane, Point3, Record, SurfaceDef, commands::BooleanParams};
 use serde::{Deserialize, Serialize};
@@ -140,6 +142,7 @@ impl Support {
                         + match change {
                             FaceChange::Offset(distance) => plane.normal * distance,
                             FaceChange::Move(delta) => delta,
+                            FaceChange::ToPlane(target) => target.origin - plane.origin,
                         };
                 }
                 surviving_face(body, plane)
@@ -153,6 +156,7 @@ impl Support {
                     match change {
                         FaceChange::Offset(distance) => wall.radius -= distance,
                         FaceChange::Move(delta) => wall.origin = wall.origin + delta,
+                        FaceChange::ToPlane(_) => return None,
                     }
                 }
                 let tol = body.tolerance;
@@ -263,8 +267,10 @@ impl Support {
 
 impl Session {
     pub(in crate::session) fn record_cut_faces(&self, record: &mut Record) {
-        if matches!(record.command.as_str(), OFFSET_FACES | MOVE_FACES)
-            && let Some(id) = record.params["id"].as_str()
+        if matches!(
+            record.command.as_str(),
+            OFFSET_FACES | MOVE_FACES | REPLACE_FACE
+        ) && let Some(id) = record.params["id"].as_str()
             && let Some(result) = self.document_feature(self.resolve_feature_alias(id))
             && let Some(recipe) = &result.recipe
             && let Some(DirectEdit::Faces { targets, .. }) = recipe.direct_edits.last()
@@ -286,7 +292,10 @@ impl Session {
             return Ok(params);
         };
         let invalid = "invalid direct edit cut reference";
-        if !matches!(record.command.as_str(), OFFSET_FACES | MOVE_FACES) {
+        if !matches!(
+            record.command.as_str(),
+            OFFSET_FACES | MOVE_FACES | REPLACE_FACE
+        ) {
             return Err(invalid.into());
         }
         let id = params["id"].as_str().ok_or(invalid)?;
@@ -308,7 +317,14 @@ impl Session {
                 .ok_or_else(|| format!("direct edit lost cut face `{key}`"))?;
             ids.push(target.resolve(&cut, body, &recipe.direct_edits)?.value());
         }
-        params["faces"] = serde_json::json!(ids);
+        if record.command == REPLACE_FACE {
+            let [id] = ids.as_slice() else {
+                return Err(invalid.into());
+            };
+            params["face"] = serde_json::json!(id);
+        } else {
+            params["faces"] = serde_json::json!(ids);
+        }
         Ok(params)
     }
 }
