@@ -1,0 +1,2 @@
+- [x] Preserve product frames and definition sharing across public import, links, replay and export.
+- [x] Verify hierarchy and world geometry with synthetic regressions and independent XDE comparisons.

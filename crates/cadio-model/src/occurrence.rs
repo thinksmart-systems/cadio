@@ -64,6 +64,16 @@ impl OccurrencePlacement {
     }
 }
 
+/// One assembly on the path from a product root to an occurrence.
+/// Its usage distinguishes siblings of the same product. The placement is parent-local.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AssemblyFrame {
+    pub product: String,
+    pub name: String,
+    pub usage: String,
+    pub placement: OccurrencePlacement,
+}
+
 /// A path to an external component file, written relative to the document that declares it.
 ///
 /// A saved document is a file someone shares, so it names its neighbours the way it finds them:

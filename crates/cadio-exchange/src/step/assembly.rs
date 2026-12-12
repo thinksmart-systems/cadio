@@ -10,6 +10,7 @@ pub struct Instance {
     pub product_id: String,
     /// Root product identity followed by the source usage identifiers down to this leaf.
     pub usage_path: Vec<String>,
+    pub parents: Vec<cadio_model::AssemblyFrame>,
     /// Full rigid transform from the definition to the assembly in the requested length unit.
     pub placement: OccurrencePlacement,
     /// The definition geometry in its own coordinate system.
@@ -59,7 +60,8 @@ pub enum StepAssemblyNode {
 /// A child placement inside a parent assembly or sub-assembly.
 #[derive(Clone, Debug)]
 pub struct StepAssemblyChild {
-    pub node: StepAssemblyNode,
+    /// Children referencing the same node share one STEP product definition.
+    pub node: std::sync::Arc<StepAssemblyNode>,
     pub placements: Vec<OccurrencePlacement>,
 }
 
@@ -193,11 +195,11 @@ pub fn step_assembly_text_in_unit(
             .parts
             .iter()
             .map(|part| StepAssemblyChild {
-                node: StepAssemblyNode::Part {
+                node: std::sync::Arc::new(StepAssemblyNode::Part {
                     name: part.name.clone(),
                     body: Box::new(part.body.clone()),
                     color_rgb: part.color_rgb,
-                },
+                }),
                 placements: part.placements.clone(),
             })
             .collect(),
@@ -274,6 +276,7 @@ pub fn step_nested_assembly_with_pmi(
         pd_ctx,
         origin_frame,
         scale,
+        definitions: BTreeMap::new(),
         total_occurrences: &mut total_occurrences,
         tol: &mut tol,
     };
@@ -311,6 +314,8 @@ pub fn step_nested_assembly_with_pmi(
 }
 
 pub(super) struct AssemblyEmitCtx<'a> {
+    // Lookup only. The immutable input graph owns the nodes for the entire transfer.
+    definitions: BTreeMap<*const StepAssemblyNode, (String, u64, u64)>,
     pub(super) entities: &'a mut Entities,
     pub(super) rep_context: u64,
     pub(super) prod_ctx: u64,
@@ -319,6 +324,113 @@ pub(super) struct AssemblyEmitCtx<'a> {
     pub(super) scale: f64,
     pub(super) total_occurrences: &'a mut usize,
     pub(super) tol: &'a mut Tolerance,
+}
+
+fn emit_child(
+    ctx: &mut AssemblyEmitCtx<'_>,
+    node: &StepAssemblyNode,
+    child_idx: usize,
+    child_id: &str,
+) -> Result<(String, u64, u64), StepError> {
+    Ok(match node {
+        StepAssemblyNode::Part {
+            name,
+            body,
+            color_rgb,
+        } => {
+            if name.trim().is_empty() {
+                return Err(StepError::Unsupported(format!(
+                    "STEP assembly part at index {child_idx} has an empty name"
+                )));
+            }
+            if body.shells.is_empty() {
+                return Err(StepError::Unsupported(format!(
+                    "STEP assembly part `{name}` has no shell"
+                )));
+            }
+            *ctx.tol = body.tolerance;
+            let mut solids = emit_body_brep(ctx.entities, body, ctx.scale)?;
+
+            if let Some([r, g, b]) = color_rgb {
+                for ch in [*r, *g, *b] {
+                    if !ch.is_finite() || !(0.0..=1.0).contains(&ch) {
+                        return Err(StepError::Unsupported(format!(
+                            "part `{name}` color channel {ch} must be within [0.0, 1.0]"
+                        )));
+                    }
+                }
+                let colour = ctx.entities.add(
+                    "COLOUR_RGB",
+                    format!("'',{},{},{}", real(*r), real(*g), real(*b)),
+                );
+                let fill_colour = ctx
+                    .entities
+                    .add("FILL_AREA_STYLE_COLOUR", format!("'',#{colour}"));
+                let fill_style = ctx
+                    .entities
+                    .add("FILL_AREA_STYLE", format!("'',(#{fill_colour})"));
+                let surf_fill = ctx
+                    .entities
+                    .add("SURFACE_STYLE_FILL_AREA", format!("#{fill_style}"));
+                let side_style = ctx
+                    .entities
+                    .add("SURFACE_SIDE_STYLE", format!("'',(#{surf_fill})"));
+                let style_usage = ctx
+                    .entities
+                    .add("SURFACE_STYLE_USAGE", format!(".BOTH.,#{side_style}"));
+                let psa = ctx
+                    .entities
+                    .add("PRESENTATION_STYLE_ASSIGNMENT", format!("(#{style_usage})"));
+                for solid in &solids {
+                    ctx.entities
+                        .add("STYLED_ITEM", format!("'',(#{psa}),#{solid}"));
+                }
+            }
+
+            let pname = name.replace('\'', "''");
+            let part_pd = product::definition(
+                ctx.entities,
+                child_id,
+                &pname,
+                "design",
+                ctx.prod_ctx,
+                ctx.pd_ctx,
+            );
+            solids.push(ctx.origin_frame);
+            let part_rep = ctx.entities.add(
+                "ADVANCED_BREP_SHAPE_REPRESENTATION",
+                format!("'{pname}',{},#{}", references(&solids), ctx.rep_context),
+            );
+            product::bind(ctx.entities, part_pd, part_rep);
+            (pname, part_pd, part_rep)
+        }
+        StepAssemblyNode::SubAssembly {
+            name,
+            children: sub_children,
+        } => {
+            if name.trim().is_empty() {
+                return Err(StepError::Unsupported(format!(
+                    "STEP sub-assembly at index {child_idx} has an empty name"
+                )));
+            }
+            if sub_children.is_empty() {
+                return Err(StepError::Unsupported(format!(
+                    "STEP sub-assembly `{name}` must contain at least one child"
+                )));
+            }
+            let sname = name.replace('\'', "''");
+            let sub_pd = product::definition(
+                ctx.entities,
+                child_id,
+                &sname,
+                "assembly",
+                ctx.prod_ctx,
+                ctx.pd_ctx,
+            );
+            let (sub_rep, _) = emit_assembly_children(ctx, sub_pd, child_id, &sname, sub_children)?;
+            (sname, sub_pd, sub_rep)
+        }
+    })
 }
 
 pub(super) fn emit_assembly_children(
@@ -349,105 +461,13 @@ pub(super) fn emit_assembly_children(
         // The definition path is stable across geometry and placement edits and does not use
         // the display name or the Part 21 record number. All placements share this definition.
         let child_id = format!("{parent_id}.{}", child_idx + 1);
-        let (child_name, child_pd, child_rep) = match &child.node {
-            StepAssemblyNode::Part {
-                name,
-                body,
-                color_rgb,
-            } => {
-                if name.trim().is_empty() {
-                    return Err(StepError::Unsupported(format!(
-                        "STEP assembly part at index {child_idx} has an empty name"
-                    )));
-                }
-                if body.shells.is_empty() {
-                    return Err(StepError::Unsupported(format!(
-                        "STEP assembly part `{name}` has no shell"
-                    )));
-                }
-                *ctx.tol = body.tolerance;
-                let mut solids = emit_body_brep(ctx.entities, body, ctx.scale)?;
-
-                if let Some([r, g, b]) = color_rgb {
-                    for ch in [*r, *g, *b] {
-                        if !ch.is_finite() || !(0.0..=1.0).contains(&ch) {
-                            return Err(StepError::Unsupported(format!(
-                                "part `{name}` color channel {ch} must be within [0.0, 1.0]"
-                            )));
-                        }
-                    }
-                    let colour = ctx.entities.add(
-                        "COLOUR_RGB",
-                        format!("'',{},{},{}", real(*r), real(*g), real(*b)),
-                    );
-                    let fill_colour = ctx
-                        .entities
-                        .add("FILL_AREA_STYLE_COLOUR", format!("'',#{colour}"));
-                    let fill_style = ctx
-                        .entities
-                        .add("FILL_AREA_STYLE", format!("'',(#{fill_colour})"));
-                    let surf_fill = ctx
-                        .entities
-                        .add("SURFACE_STYLE_FILL_AREA", format!("#{fill_style}"));
-                    let side_style = ctx
-                        .entities
-                        .add("SURFACE_SIDE_STYLE", format!("'',(#{surf_fill})"));
-                    let style_usage = ctx
-                        .entities
-                        .add("SURFACE_STYLE_USAGE", format!(".BOTH.,#{side_style}"));
-                    let psa = ctx
-                        .entities
-                        .add("PRESENTATION_STYLE_ASSIGNMENT", format!("(#{style_usage})"));
-                    for solid in &solids {
-                        ctx.entities
-                            .add("STYLED_ITEM", format!("'',(#{psa}),#{solid}"));
-                    }
-                }
-
-                let pname = name.replace('\'', "''");
-                let part_pd = product::definition(
-                    ctx.entities,
-                    &child_id,
-                    &pname,
-                    "design",
-                    ctx.prod_ctx,
-                    ctx.pd_ctx,
-                );
-                solids.push(ctx.origin_frame);
-                let part_rep = ctx.entities.add(
-                    "ADVANCED_BREP_SHAPE_REPRESENTATION",
-                    format!("'{pname}',{},#{}", references(&solids), ctx.rep_context),
-                );
-                product::bind(ctx.entities, part_pd, part_rep);
-                (pname, part_pd, part_rep)
-            }
-            StepAssemblyNode::SubAssembly {
-                name,
-                children: sub_children,
-            } => {
-                if name.trim().is_empty() {
-                    return Err(StepError::Unsupported(format!(
-                        "STEP sub-assembly at index {child_idx} has an empty name"
-                    )));
-                }
-                if sub_children.is_empty() {
-                    return Err(StepError::Unsupported(format!(
-                        "STEP sub-assembly `{name}` must contain at least one child"
-                    )));
-                }
-                let sname = name.replace('\'', "''");
-                let sub_pd = product::definition(
-                    ctx.entities,
-                    &child_id,
-                    &sname,
-                    "assembly",
-                    ctx.prod_ctx,
-                    ctx.pd_ctx,
-                );
-                let (sub_rep, _) =
-                    emit_assembly_children(ctx, sub_pd, &child_id, &sname, sub_children)?;
-                (sname, sub_pd, sub_rep)
-            }
+        let key = std::sync::Arc::as_ptr(&child.node);
+        let (child_name, child_pd, child_rep) = if let Some(product) = ctx.definitions.get(&key) {
+            product.clone()
+        } else {
+            let product = emit_child(ctx, &child.node, child_idx, &child_id)?;
+            ctx.definitions.insert(key, product.clone());
+            product
         };
 
         for (occ_idx, occ_frame) in placements.by_ref().take(child.placements.len()).enumerate() {

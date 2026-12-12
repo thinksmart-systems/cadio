@@ -2927,11 +2927,11 @@ fn generate_synthetic_corpus(out_dir: &Path) -> Result<Vec<PathBuf>, String> {
     let sub_cluster = StepAssemblyNode::SubAssembly {
         name: "pin_pair".to_owned(),
         children: vec![StepAssemblyChild {
-            node: StepAssemblyNode::Part {
+            node: std::sync::Arc::new(StepAssemblyNode::Part {
                 name: "pin".to_owned(),
                 body: Box::new(asm_pin.clone()),
                 color_rgb: Some([0.8, 0.25, 0.2]),
-            },
+            }),
             placements: vec![
                 OccurrencePlacement {
                     x: 5.0,
@@ -2957,15 +2957,15 @@ fn generate_synthetic_corpus(out_dir: &Path) -> Result<Vec<PathBuf>, String> {
         unit: Unit::Millimetre,
         children: vec![
             StepAssemblyChild {
-                node: StepAssemblyNode::Part {
+                node: std::sync::Arc::new(StepAssemblyNode::Part {
                     name: "carrier_plate".to_owned(),
                     body: Box::new(asm_plate.clone()),
                     color_rgb: Some([0.2, 0.4, 0.8]),
-                },
+                }),
                 placements: vec![OccurrencePlacement::at_origin()],
             },
             StepAssemblyChild {
-                node: sub_cluster.clone(),
+                node: std::sync::Arc::new(sub_cluster.clone()),
                 placements: vec![OccurrencePlacement {
                     x: 15.0,
                     y: 10.0,
@@ -2986,15 +2986,15 @@ fn generate_synthetic_corpus(out_dir: &Path) -> Result<Vec<PathBuf>, String> {
         name: "module_unit".to_owned(),
         children: vec![
             StepAssemblyChild {
-                node: StepAssemblyNode::Part {
+                node: std::sync::Arc::new(StepAssemblyNode::Part {
                     name: "base".to_owned(),
                     body: Box::new(asm_plate),
                     color_rgb: Some([0.25, 0.5, 0.75]),
-                },
+                }),
                 placements: vec![OccurrencePlacement::at_origin()],
             },
             StepAssemblyChild {
-                node: sub_cluster,
+                node: std::sync::Arc::new(sub_cluster),
                 placements: vec![OccurrencePlacement {
                     x: 8.0,
                     y: 0.0,
@@ -3010,7 +3010,7 @@ fn generate_synthetic_corpus(out_dir: &Path) -> Result<Vec<PathBuf>, String> {
         name: "synth_nested_three_level".to_owned(),
         unit: Unit::Millimetre,
         children: vec![StepAssemblyChild {
-            node: module_sub,
+            node: std::sync::Arc::new(module_sub),
             placements: vec![
                 OccurrencePlacement {
                     x: 60.0,
