@@ -244,7 +244,7 @@ fn replacing_a_document_clears_its_draft_and_cancels_its_rebuild() {
 #[test]
 fn mounted_ribbon_uses_published_controls_and_the_same_cylinder_command_as_the_registry() {
     use nsh_core::prelude::*;
-    use nsh_ui_nsh::{AgentCoreHarness, AgentStep};
+    use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
     let (mut harness, state) = AgentCoreHarness::mount_with(|| {
         let state = std::rc::Rc::new(std::cell::RefCell::new(Workbench::new()));
         (
@@ -259,7 +259,7 @@ fn mounted_ribbon_uses_published_controls_and_the_same_cylinder_command_as_the_r
     let mounted = |harness: &mut AgentCoreHarness, id: &str| {
         // Agent snapshots use transient cN refs. Resolve the published id without mutating it.
         harness.act(&[AgentStep::new(id, "probe-existence")])[0].error
-            != Some(nsh_ui_nsh::AgentErrorCode::NotFound)
+            != Some(nsh_ui_sdk::AgentErrorCode::NotFound)
     };
     press(&mut harness, "cadio.toolbar:dropdown:boolean");
     assert!(mounted(&mut harness, "cadio.toolbar:doc.combine_union"));
@@ -412,7 +412,7 @@ fn save_then_reopen_replays_the_same_body_and_leaves_the_new_tab_clean() {
 #[test]
 fn closing_a_dirty_tab_through_a_mounted_control_requires_an_explicit_choice() {
     use nsh_core::prelude::*;
-    use nsh_ui_nsh::{AgentCoreHarness, AgentStep};
+    use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
     let (mut harness, state) = AgentCoreHarness::mount_with(|| {
         let state = std::rc::Rc::new(std::cell::RefCell::new(Workbench::new()));
         state
@@ -1289,7 +1289,7 @@ fn projected_sketch_endpoints_stay_fixed_during_native_edit_and_replay() {
 fn mounted_constraint_badges_update_the_selected_dimension_and_projection_badges_identify_their_source()
  {
     use nsh_core::prelude::*;
-    use nsh_ui_nsh::{AgentCoreHarness, AgentStep};
+    use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
     let (mut app, state) = AgentCoreHarness::mount_with(|| {
         let mut w = Workbench::new();
         w.session_mut().view_mut().set_viewport(750., 500.);

@@ -7,7 +7,7 @@ use super::{Shared, state::Workbench};
 use crate::session::HandleInfo;
 use nsh_core::element::input;
 use nsh_core::prelude::*;
-use nsh_ui_nsh::{ButtonPartsConfig, use_button_parts};
+use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy)]

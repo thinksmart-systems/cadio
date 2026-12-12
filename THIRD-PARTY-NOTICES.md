@@ -51,6 +51,4 @@ open-source licenses. Release builds should generate per-target SBOMs and run
 
 The native desktop depends on the Apache-2.0 Native Shell 0.9.0 crates
 from https://github.com/longbridge/nsh and the Apache-2.0 nsh-ui-sdk
-from https://github.com/realmorrisliu/nsh-ui-sdk at
-`d9cc17cb7e055905690adda2e0b184ad31d5eb04`. The latter revision
-integrates the 0.9.0 Native Shell runtime. Both are Cargo dependencies.
+from https://crates.io/crates/nsh-ui-sdk (0.11). The SDK integrates the 0.9.0 Native Shell runtime. Both are Cargo dependencies.

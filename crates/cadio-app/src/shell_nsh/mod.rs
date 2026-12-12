@@ -68,7 +68,7 @@ struct LaunchProps {
 
 #[component]
 fn WorkbenchRoot(props: LaunchProps, _cx: Scope<NoEvent>) -> impl IntoElement {
-    let _registry = nsh_ui_nsh::use_agent_root();
+    let _registry = nsh_ui_sdk::use_agent_root();
     let mut workbench = state::Workbench::new();
     workbench.enable_recovery();
     if let Some(path) = props.path.get_untracked()
