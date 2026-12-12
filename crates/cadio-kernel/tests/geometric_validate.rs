@@ -22,6 +22,106 @@ fn a_box_the_kernel_built_passes() {
 }
 
 #[test]
+fn rejects_euler_counts_above_the_closed_shell_limit_or_of_wrong_parity() {
+    let mut extra_vertices = box_body();
+    // Two unused vertices keep parity even but make the implied genus negative.
+    for id in [9000, 9001] {
+        let mut orphan = extra_vertices.vertices[0].clone();
+        orphan.id = cadio_model::EntityId::new(id);
+        extra_vertices.vertices.push(orphan);
+    }
+    assert_eq!(validate(&extra_vertices), Err(ValidationError::Euler));
+
+    let mut extra_edge = box_body();
+    let mut orphan = extra_edge.edges[0].clone();
+    orphan.id = cadio_model::EntityId::new(9000);
+    extra_edge.edges.push(orphan);
+    assert_eq!(validate(&extra_edge), Err(ValidationError::Euler));
+}
+
+#[test]
+fn a_square_hole_keeps_the_shell_euler_characteristic() {
+    use cadio_kernel::{extrude, mass};
+    use cadio_model::{Point2, Segment};
+    let line = |a: (f64, f64), b: (f64, f64)| Segment::Line {
+        from: Point2::new(a.0, a.1),
+        to: Point2::new(b.0, b.1),
+    };
+    // a hole is written clockwise: right, down, left, up
+    let hole = vec![
+        line((2.0, 2.0), (2.0, 4.0)),
+        line((2.0, 4.0), (4.0, 4.0)),
+        line((4.0, 4.0), (4.0, 2.0)),
+        line((4.0, 2.0), (2.0, 2.0)),
+    ];
+    let mut loops = vec![Profile::rectangle(20.0, 10.0).segments().to_vec()];
+    loops.push(hole);
+    let profile = Profile::from_loops(loops);
+    let body = extrude(
+        &profile,
+        Limit::offset(1.0),
+        Limit::offset(1.0),
+        Tolerance::default(),
+    )
+    .expect("a plate with a square hole extrudes");
+    validate(&body).expect("genus one passes the Euler check");
+    let area = 200.0 - 4.0;
+    assert!((mass::volume(&body) - area * 2.0).abs() < 1e-9);
+    assert_eq!(body.face_count(), 10);
+}
+
+#[test]
+fn each_disconnected_solid_contributes_one_shell_to_the_euler_count() {
+    use cadio_kernel::capability::BooleanOperation;
+    use cadio_kernel::solid_boolean::combine_bodies;
+
+    let left = box_body();
+    let right = left.translated([100.0, 0.0, 0.0]);
+    let union = combine_bodies(&left, &right, BooleanOperation::Union, Tolerance::default())
+        .expect("disjoint boxes produce separate shells");
+    assert_eq!(union.shells.len(), 2);
+    assert_eq!(validate(&union), Ok(()));
+}
+
+#[test]
+fn closed_shell_requires_volume_relative_to_its_cubed_extent() {
+    let profile = Profile::rectangle(1000.0, 0.001);
+    let mut plate = extrude_on(
+        &profile,
+        Plane::xy(),
+        Limit::offset(0.005),
+        Limit::offset(0.005),
+        Tolerance::default(),
+    )
+    .expect("0.01 volume is sufficient at this extent");
+    assert_eq!(validate(&plate), Ok(()));
+
+    // Compress the axis-aligned plate to volume 0.0005, below the roughly 0.001 limit.
+    let flatten = |point: Point3| Point3::new(point.x, point.y, point.z / 20.0);
+    plate.sweep = None;
+    for vertex in &mut plate.vertices {
+        vertex.point = flatten(vertex.point);
+    }
+    for curve in &mut plate.curves {
+        *curve =
+            cadio_model::CurveDef::line(flatten(curve.point_at(0.0)), flatten(curve.point_at(1.0)));
+    }
+    for surface in &mut plate.surfaces {
+        let cadio_model::SurfaceDef::Plane { origin, .. } = surface else {
+            panic!("the plate has only planar faces");
+        };
+        *origin = flatten(*origin);
+    }
+    for face in plate.shells.iter_mut().flat_map(|shell| &mut shell.faces) {
+        for coedge in face.loops.iter_mut().flat_map(|ring| &mut ring.coedges) {
+            coedge.pcurve = None;
+        }
+    }
+    cadio_kernel::pcurve::fill_pcurves(&mut plate);
+    assert_eq!(validate(&plate), Err(ValidationError::PositiveVolume));
+}
+
+#[test]
 fn two_distinct_vertices_on_one_point_are_a_degenerate_edge() {
     let mut body = box_body();
     let [first, second] = [body.vertices[0].id, body.vertices[1].id];
