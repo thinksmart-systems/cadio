@@ -770,15 +770,37 @@ fn offset_and_move_faces_preserve_tangent_fillets() {
     assert_eq!(validate(&filleted), Ok(()));
 
     let top = find_plane_face_by_normal(&filleted, Vector3::new(0.0, 0.0, 1.0));
-    let offset_res = offset_faces(&filleted, &[top], 4.0).expect("offset filleted top");
+    let (offset_res, journal) =
+        cadio_kernel::direct::offset_faces_journalled(&filleted, &[top], 4.0)
+            .expect("offset filleted top");
+    assert!(
+        journal.is_empty(),
+        "a temporary sharp corner leaked into {journal:?}"
+    );
     assert_eq!(validate(&offset_res), Ok(()));
     let report = cadio_kernel::recognition::recognize_features(&offset_res, Tolerance::default())
         .expect("recognize after offset");
     assert_eq!(report.fillets.len(), 1);
     assert!((report.fillets[0].radius - 2.0).abs() < 1e-4);
 
-    let moved_res =
-        move_faces(&filleted, &[top], Vector3::new(0.0, 0.0, 3.0)).expect("move filleted top");
+    let (moved_res, journal) =
+        cadio_kernel::direct::move_faces_journalled(&filleted, &[top], Vector3::new(0.0, 0.0, 3.0))
+            .expect("move filleted top");
+    assert!(journal.is_empty(), "{journal:?}");
+    for result in [&offset_res, &moved_res] {
+        for edge in &filleted.edges {
+            let mut owners = filleted.faces_of_edge(edge.id);
+            let mut updated = result.faces_of_edge(edge.id);
+            owners.sort();
+            updated.sort();
+            assert_eq!(owners, updated);
+            let mut ends = edge.vertices;
+            let mut current = result.edge(edge.id).unwrap().vertices;
+            ends.sort();
+            current.sort();
+            assert_eq!(ends, current);
+        }
+    }
     assert_eq!(validate(&moved_res), Ok(()));
     let report_move =
         cadio_kernel::recognition::recognize_features(&moved_res, Tolerance::default())

@@ -130,12 +130,8 @@ pub fn draft_faces(
             journal: TopologyJournal::default(),
         })
     } else {
-        let (re_filleted, journal) = crate::direct::reapply_preserved_fillets(
-            &out,
-            &TopologyJournal::default(),
-            &preserved,
-            tolerance,
-        )?;
+        let (re_filleted, journal) =
+            crate::direct::reapply_preserved_fillets(body, out, &preserved, tolerance)?;
         Ok(DraftResult {
             body: re_filleted,
             journal,

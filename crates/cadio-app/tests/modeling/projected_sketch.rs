@@ -616,3 +616,123 @@ fn a_projected_mirror_of_an_occurrence_follows_the_definition() {
     let volume = session.features()[3].volume().unwrap();
     assert!((volume - 150.0).abs() < 1e-8, "projected volume {volume}");
 }
+
+#[test]
+fn a_regenerated_round_keeps_the_selected_arc_and_the_projected_tangent() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    let tmp = TempDirGuard::new("plate-round");
+    let saved = tmp.path("plate.cadio");
+    let svg = tmp.path("plate.svg");
+    for (cmd, p) in [
+        (
+            "doc.create_body",
+            json!({"width":60,"height":36,"below":4,"above":4}),
+        ),
+        ("doc.fillet", json!({"id":"f1","radius":3})),
+        ("doc.create_cylinder", json!({"radius":4,"height":20})),
+        ("doc.place", json!({"id":"f2","x":15})),
+        ("doc.cut", json!({"target":"f1","tool":"f2"})),
+        ("doc.occurrence", json!({"definition":"f3","x":80})),
+        (
+            "doc.create_drawing_sheet",
+            json!({"name":"sheet","size":"a4"}),
+        ),
+        (
+            "doc.add_drawing_view",
+            json!({"sheet":"sheet","view":"top","kind":"orthographic","direction":"top"}),
+        ),
+    ] {
+        call_session(&registry, &mut session, cmd, p).unwrap();
+    }
+    let body = session
+        .document_feature("f3")
+        .unwrap()
+        .body
+        .as_ref()
+        .unwrap();
+    let arc = body
+        .edges
+        .iter()
+        .find(|edge| {
+            matches!(body.curve(edge.curve), Some(cadio_model::CurveDef::Circle {centre, ..})
+            if centre.x > 25. && centre.y < 0. && centre.z > 0.)
+        })
+        .unwrap()
+        .id;
+    let right = body.shells[0].faces.iter().find(|face| {
+        matches!(body.surface(face.surface), Some(cadio_model::SurfaceDef::Plane {normal, ..}) if normal.x>0.99)
+    }).unwrap().id.value();
+    let edge = (0..body.edges.len())
+        .find(|&index| {
+            let vertices = body.edges[index]
+                .vertices
+                .map(|id| body.vertex(id).unwrap().point);
+            vertices.iter().all(|v| v.x == 30. && v.z > 0.) && vertices[0].y < vertices[1].y
+        })
+        .unwrap();
+    let link = call_session(
+        &registry,
+        &mut session,
+        "sketch.project_edge",
+        json!({"entity":"f3","edge":edge}),
+    )
+    .unwrap();
+    for (cmd, p) in [
+        (
+            "doc.create_profile",
+            json!({"points":[[30,-15],[30,15],[25,-15]],"below":1,"above":1,
+            "projections":[{"entity":"f3","edge":link["link"]["edge"],"vertices":[0,1]}]}),
+        ),
+        (
+            "doc.add_drawing_annotation",
+            json!({"sheet":"sheet","view":"top","kind":"diameter","body":"f4","entity_id":arc.value()}),
+        ),
+        (
+            "doc.offset_faces",
+            json!({"id":"f3","faces":[right],"distance":1}),
+        ),
+    ] {
+        call_session(&registry, &mut session, cmd, p).unwrap();
+    }
+    let check = |session: &mut Session, x: f64| {
+        let plate = session
+            .document_feature("f4")
+            .unwrap()
+            .body
+            .as_ref()
+            .unwrap();
+        let rim = plate
+            .edge(arc)
+            .expect("same arc after regenerating both rounds");
+        assert!(
+            matches!(plate.curve(rim.curve),Some(cadio_model::CurveDef::Circle {centre, ..})
+            if (centre.x - (x - 3.)).abs() < 1e-6 && centre.y < 0. && centre.z > 0.)
+        );
+        let volume = session.document_feature("f5").unwrap().volume().unwrap();
+        assert!((volume - (x - 25.) * 30.).abs() < 1e-6, "{volume}");
+        call_session(
+            &registry,
+            session,
+            "doc.export_drawing_sheet",
+            json!({"sheet":"sheet","path":svg}),
+        )
+        .unwrap();
+        assert!(std::fs::read_to_string(&svg).unwrap().contains("Ø6.00"));
+    };
+    check(&mut session, 31.);
+    call_session(&registry, &mut session, "doc.undo", json!({})).unwrap();
+    check(&mut session, 30.);
+    call_session(&registry, &mut session, "doc.redo", json!({})).unwrap();
+    call_session(&registry, &mut session, "doc.save", json!({"path":saved})).unwrap();
+    let mut fresh = Session::new();
+    call_session(&registry, &mut fresh, "doc.open", json!({"path":saved})).unwrap();
+    call_session(
+        &registry,
+        &mut fresh,
+        "doc.set_params",
+        json!({"id":"f1","params":{"width":70}}),
+    )
+    .unwrap();
+    check(&mut fresh, 36.);
+}
