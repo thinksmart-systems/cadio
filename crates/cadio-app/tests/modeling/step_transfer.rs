@@ -794,6 +794,7 @@ fn enclosed_void_survives_save_reopen_and_assembly_placement() {
         &tmp.path(""),
         json!([
             {"id":"doc.import_step","params":{"path":input}},
+            {"id":"doc.heal","params":{"id":"f1"}},
             {"id":"doc.save","params":{"path":saved}}
         ]),
     );

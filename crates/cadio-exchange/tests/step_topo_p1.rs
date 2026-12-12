@@ -405,7 +405,10 @@ END-ISO-10303-21;
     assert!((mass::area(&body) - 100. * std::f64::consts::PI).abs() < 1e-8);
     let output = path.with_file_name("sphere-transfer.step");
     cadio_exchange::write_step(&output, &body, cadio_model::Unit::Millimetre).unwrap();
-    let again = read_step(&output).unwrap().0;
+    let (again, report) = read_step_with_report(&output).unwrap();
+    assert_eq!(again.kind, BodyKind::Solid);
+    assert!(report.diagnostic.closed);
+    assert_eq!(again.edges.len(), body.edges.len());
     assert!((mass::volume(&again) - expected).abs() < 1e-8);
     if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
         assert!(

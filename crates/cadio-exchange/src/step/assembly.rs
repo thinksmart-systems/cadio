@@ -630,9 +630,7 @@ pub(super) fn emit_body_brep(
             for (index, loop_of_coedges) in face.loops.iter().enumerate() {
                 // A seam used in both directions is an internal parameter cut.
                 // A whole sphere has a pole bound in STEP, not a circular trim.
-                if matches!(body.surface(face.surface), Some(SurfaceDef::Sphere { .. }))
-                    && face.is_pure_seam_loop()
-                {
+                if uses_vertex_loop(body, face) {
                     let pole = body
                         .edge(loop_of_coedges.coedges[0].edge)
                         .and_then(|edge| vertex_refs.get(&edge.vertices[0]))

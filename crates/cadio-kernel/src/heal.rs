@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cadio_model::{
     Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Edge, EntityId, Face, Loop, NurbsCurve2,
-    PCurve, Point2, Point3, Sense, Shell, SurfaceDef, TopologyChange, TopologyJournal, Vector3,
-    Vertex,
+    PCurve, Point2, Point3, Sense, Shell, SolidBoundary, SurfaceDef, TopologyChange,
+    TopologyJournal, Vector3, Vertex,
 };
 
 use crate::error::KernelError;
@@ -2257,12 +2257,10 @@ impl Repair {
         final_ids.insert(work.id.value(), body_id);
 
         let mut vertices = Vec::with_capacity(work.vertices.len());
-        let mut vertex_ids: BTreeMap<u64, EntityId> = BTreeMap::new();
         for vertex in &work.vertices {
             let id = builder.id();
             created.push(id);
             final_ids.insert(vertex.id.value(), id);
-            vertex_ids.insert(vertex.id.value(), id);
             vertices.push(Vertex {
                 id,
                 point: vertex.point,
@@ -2271,62 +2269,47 @@ impl Repair {
         }
 
         let mut edges = Vec::with_capacity(work.edges.len());
-        let mut edge_ids: BTreeMap<u64, EntityId> = BTreeMap::new();
         for edge in &work.edges {
             let id = builder.id();
             created.push(id);
             final_ids.insert(edge.id.value(), id);
-            edge_ids.insert(edge.id.value(), id);
             edges.push(Edge {
                 id,
                 curve: edge.curve,
                 vertices: [
-                    vertex_ids[&edge.vertices[0].value()],
-                    vertex_ids[&edge.vertices[1].value()],
+                    final_ids[&edge.vertices[0].value()],
+                    final_ids[&edge.vertices[1].value()],
                 ],
                 tolerance: edge.tolerance,
             });
         }
 
-        let mut shells = Vec::with_capacity(work.shells.len());
-        for shell in &work.shells {
-            let mut faces = Vec::with_capacity(shell.faces.len());
-            for face in &shell.faces {
+        let mut shells = work.shells.clone();
+        for shell in &mut shells {
+            if let Some(SolidBoundary::Outer(owner) | SolidBoundary::Void(owner)) =
+                &mut shell.boundary
+            {
+                // Both roles are uses of the same region, even if a void comes first.
+                *owner = *final_ids.entry(owner.value()).or_insert_with(|| {
+                    let fresh = builder.id();
+                    created.push(fresh);
+                    fresh
+                });
+            }
+            for face in &mut shell.faces {
                 let id = builder.id();
                 created.push(id);
                 final_ids.insert(face.id.value(), id);
-                faces.push(Face {
-                    id,
-                    surface: face.surface,
-                    sense: face.sense,
-                    loops: face
-                        .loops
-                        .iter()
-                        .map(|loop_| Loop {
-                            coedges: loop_
-                                .coedges
-                                .iter()
-                                .map(|coedge| Coedge {
-                                    edge: edge_ids[&coedge.edge.value()],
-                                    sense: coedge.sense,
-                                    pcurve: coedge.pcurve.clone(),
-                                })
-                                .collect(),
-                            split: loop_.split,
-                            internal: loop_.internal,
-                        })
-                        .collect(),
-                    domain: face.domain,
-                    tolerance: face.tolerance,
-                });
+                face.id = id;
+                for coedge in face.loops.iter_mut().flat_map(|l| &mut l.coedges) {
+                    coedge.edge = final_ids[&coedge.edge.value()];
+                }
             }
-            shells.push(Shell::new(faces));
         }
 
         // The journal's merge records were stated in the input's identities; they are the same story
         // only once they name the identities the returned body actually holds.
-        let written = remap_journal(&self.journal, &self.rep, &final_ids);
-        self.journal = written;
+        self.journal = remap_journal(&self.journal, &self.rep, &final_ids);
         for id in created {
             self.journal.created(id);
         }
@@ -2796,8 +2779,13 @@ fn max_entity_id(body: &Body) -> u64 {
     for e in &body.edges {
         max_id = max_id.max(e.id.value());
     }
-    for f in body.shells.iter().flat_map(|s| &s.faces) {
-        max_id = max_id.max(f.id.value());
+    for shell in &body.shells {
+        if let Some(SolidBoundary::Outer(owner) | SolidBoundary::Void(owner)) = shell.boundary {
+            max_id = max_id.max(owner.value());
+        }
+        for f in &shell.faces {
+            max_id = max_id.max(f.id.value());
+        }
     }
     max_id
 }
