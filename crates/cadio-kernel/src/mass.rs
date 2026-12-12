@@ -1022,14 +1022,7 @@ fn torus_trimmed_integrals(
         let Some(p) = prev else {
             return raw;
         };
-        let mut angle = raw;
-        while angle - p > std::f64::consts::PI {
-            angle -= tau;
-        }
-        while p - angle > std::f64::consts::PI {
-            angle += tau;
-        }
-        angle
+        raw - ((raw - p) / tau).round() * tau
     };
 
     let invert_point = |pt: Point3| -> (f64, f64) {
@@ -1054,7 +1047,7 @@ fn torus_trimmed_integrals(
         let mut uv_area = 0.0;
         let mut area_loop = 0.0;
         let mut vol_loop = 0.0;
-        let mut prev_uv: Option<(f64, f64)> = None;
+        let mut previous_v = None;
 
         for coedge in &loop_.coedges {
             let reversed = coedge.sense == Sense::Reversed;
@@ -1119,10 +1112,7 @@ fn torus_trimmed_integrals(
                         None => {
                             let c = curve.expect("checked above");
                             let pt = c.point_at(s);
-                            let (raw_u, raw_v) = invert_point(pt);
-                            let u = unwrap(raw_u, prev_uv.map(|p| p.0));
-                            let v = unwrap(raw_v, prev_uv.map(|p| p.1));
-                            prev_uv = Some((u, v));
+                            let (u, v) = invert_point(pt);
                             let eps = 1e-7;
                             let dp_ds = (c.point_at(s + eps) - c.point_at(s - eps)) * (0.5 / eps);
                             let pu = (e2 * u.cos() - e1 * u.sin())
@@ -1137,6 +1127,10 @@ fn torus_trimmed_integrals(
                         }
                     };
 
+                    // The Green primitive is linear in v. Adjacent pcurves
+                    // can use different periods even on a single trim loop.
+                    let v = unwrap(v, previous_v);
+                    previous_v = Some(v);
                     let w = weight * half * du_dt;
                     loop_du += w;
                     uv_area += -v * w;
