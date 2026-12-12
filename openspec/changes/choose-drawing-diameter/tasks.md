@@ -1,0 +1,3 @@
+- [x] Reproduce the incorrect corner diameter with the public drawing commands.
+- [x] Resolve one complete circular target and reject multiple candidates before checkpointing.
+- [x] Verify reopening, resizing the cutter and exporting the live SVG measurement.

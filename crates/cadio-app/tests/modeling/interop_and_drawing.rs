@@ -846,3 +846,90 @@ fn saved_drawing_reopens_with_its_views_and_live_dimensions() {
     export(&mut fresh, &edited).expect("export after editing the reopened model");
     assert!(std::fs::read_to_string(edited).unwrap().contains("Ø12.00"));
 }
+
+#[test]
+fn an_implicit_diameter_tracks_the_hole_in_a_rounded_plate_and_refuses_two_holes() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    let tmp = TempDirGuard::new("diameter-target");
+    let saved = tmp.path("plate.cadio");
+    let output = tmp.path("plate.svg");
+    for (command, p) in [
+        (
+            "doc.create_body",
+            json!({"width":60,"height":36,"below":4,"above":4}),
+        ),
+        ("doc.fillet", json!({"id":"f1","radius":3})),
+        ("doc.create_cylinder", json!({"radius":4,"height":20})),
+        ("doc.place", json!({"id":"f2","x":15})),
+        ("doc.cut", json!({"target":"f1","tool":"f2"})),
+        (
+            "doc.create_drawing_sheet",
+            json!({"name":"sheet","size":"a4"}),
+        ),
+        (
+            "doc.add_drawing_view",
+            json!({"sheet":"sheet","view":"top","kind":"orthographic","direction":"top"}),
+        ),
+    ] {
+        call_session(&registry, &mut session, command, p).unwrap();
+    }
+    let add = "doc.add_drawing_annotation";
+    let diameter = |id: &str| json!({"sheet":"sheet","view":"top","kind":"diameter","body":id});
+    let measured = call_session(&registry, &mut session, add, diameter("f3")).unwrap();
+    assert_eq!(measured["label"], "Ø8.00");
+    call_session(&registry, &mut session, "doc.save", json!({"path":saved})).unwrap();
+    let mut fresh = Session::new();
+    call_session(&registry, &mut fresh, "doc.open", json!({"path":saved})).unwrap();
+    call_session(
+        &registry,
+        &mut fresh,
+        "doc.set_params",
+        json!({"id":"f2","params":{"radius":5}}),
+    )
+    .unwrap();
+    call_session(
+        &registry,
+        &mut fresh,
+        "doc.export_drawing_sheet",
+        json!({"sheet":"sheet","path":output}),
+    )
+    .unwrap();
+    assert!(std::fs::read_to_string(output).unwrap().contains("Ø10.00"));
+
+    for (cmd, p) in [
+        ("doc.create_cylinder", json!({"radius":3.5,"height":20})),
+        ("doc.place", json!({"id":"f4","x":-15})),
+        ("doc.cut", json!({"target":"f3","tool":"f4"})),
+    ] {
+        call_session(&registry, &mut session, cmd, p).unwrap();
+    }
+    let before = session.drawing_sheet("sheet").unwrap().clone();
+    let undo = session.undo_depth();
+    let error = call_session(&registry, &mut session, add, diameter("f5"))
+        .expect_err("two holes require an explicit choice");
+    assert!(error.to_string().contains("entity_id"), "{error}");
+    assert_eq!(session.undo_depth(), undo);
+    assert_eq!(session.drawing_sheet("sheet"), Some(&before));
+    let body = session
+        .document_feature("f5")
+        .unwrap()
+        .body
+        .as_ref()
+        .unwrap();
+    let rim = body
+        .edges
+        .iter()
+        .find(|edge| {
+            matches!(
+                body.curve(edge.curve),
+                Some(cadio_model::CurveDef::Circle { centre, radius, .. })
+                    if centre.x < 0. && (*radius - 3.5).abs() < 1e-4
+            )
+        })
+        .expect("second bore");
+    let mut target = diameter("f5");
+    target["entity_id"] = json!(rim.id.value());
+    let selected = call_session(&registry, &mut session, add, target).unwrap();
+    assert_eq!(selected["label"], "Ø7.00");
+}

@@ -31,6 +31,38 @@ pub struct ResolvedSheetOutput {
     pub callouts: usize,
 }
 
+/// A diameter inferred from the body needs one round feature. The two
+/// ends of the same cylindrical wall name one diameter, two holes do not.
+fn diameter_rim(body: &Body) -> Result<EntityId, CommandError> {
+    let mut rims = body.edges.iter().filter(|edge| {
+        matches!(body.curve(edge.curve), Some(cadio_model::CurveDef::Circle { span, .. })
+            if (span.abs() - std::f64::consts::TAU).abs() <= body.tolerance.angular)
+    });
+    let first = rims.next().ok_or_else(|| {
+        CommandError::Refused(
+            "a diameter needs a complete circular rim or an explicit circular entity_id".into(),
+        )
+    })?;
+    let uses = |face: &cadio_model::Face, id| {
+        face.loops
+            .iter()
+            .flat_map(|l| &l.coedges)
+            .any(|c| c.edge == id)
+    };
+    let wall = body.shells.iter().flat_map(|s| &s.faces).find(|face| {
+        matches!(
+            body.surface(face.surface),
+            Some(cadio_model::SurfaceDef::Cylinder { .. })
+        ) && uses(face, first.id)
+    });
+    if rims.any(|edge| !wall.is_some_and(|face| uses(face, edge.id))) {
+        return Err(CommandError::Refused(
+            "ambiguous diameter: specify the circular edge with entity_id".into(),
+        ));
+    }
+    Ok(first.id)
+}
+
 /// Where a view's caption comes from when the caller states none.
 fn default_label(kind: cadio_model::commands::DrawingViewKind, direction: Option<&str>) -> String {
     use cadio_model::commands::DrawingViewKind;
@@ -426,6 +458,9 @@ impl Session {
                     )));
                 }
                 Some(id)
+            }
+            None if matches!(params.kind, cadio_model::commands::AnnotationKind::Diameter) => {
+                Some(diameter_rim(geometry)?)
             }
             None => geometry
                 .edges
