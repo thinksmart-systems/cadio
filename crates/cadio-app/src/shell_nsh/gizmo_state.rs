@@ -38,17 +38,6 @@ impl GizmoState {
     }
 }
 impl Workbench {
-    pub(in crate::shell_nsh) fn face_count(&self) -> usize {
-        let faces = &self.gizmo().faces;
-        self.session()
-            .view()
-            .selection()
-            .picks()
-            .iter()
-            .filter(|p| faces.contains(p))
-            .count()
-    }
-
     pub(in crate::shell_nsh) fn gizmo(&self) -> &GizmoState {
         &self.tabs[self.active].gizmo
     }
@@ -74,7 +63,7 @@ impl Workbench {
             self.gizmo().mode,
             self.task.as_ref().map(|t| (t.command.as_str(), &t.params)),
             feature,
-            self.face_count() > 0,
+            &self.gizmo().faces,
         );
         if self.task.is_some() {
             for h in &mut handles {
@@ -387,6 +376,25 @@ pub fn plate() -> Part {
                 .ast_ownership_for_feature_param(&body, "distance")
                 .is_some()
         );
+        // Adding the body creates a synthetic face-zero pick, not a second offset target.
+        w.call("select.entity", json!({"entity":body,"additive":true}))
+            .unwrap();
+        assert_eq!(w.session().selected_body_faces(&body).len(), 2);
+        let mixed = w.find_gizmo("gizmo:face_offset").unwrap();
+        assert_eq!(mixed.row.base, handle.row.base);
+        assert_eq!(mixed.origin, handle.origin);
+        // The face must also own the handle origin when the body was picked first.
+        let index = w.gizmo().faces[0].index;
+        w.call("select.entity", json!({"entity":body})).unwrap();
+        assert!(w.find_gizmo("gizmo:face_offset").is_err());
+        w.call(
+            "select.face",
+            json!({"entity":body,"index":index,"additive":true}),
+        )
+        .unwrap();
+        let reversed = w.find_gizmo("gizmo:face_offset").unwrap();
+        assert_eq!(reversed.row.base, handle.row.base);
+        assert_eq!(reversed.origin, handle.origin);
         w.call("ui.gizmo_set", json!({"handle":handle.name,"value":1.0}))
             .unwrap();
         let program = w.session().program();
