@@ -36,7 +36,7 @@ export const QUICKSTART_CMD = `git clone ${REPO_URL}.git
 cd cadio
 cargo fetch --locked
 just ui          # desktop workbench
-just agent-demo  # 264-command agent check`
+just agent-demo  # worked agent example`
 
 export function detectInitialLocale(): Locale {
   if (typeof document === 'undefined') return 'en'
@@ -57,7 +57,7 @@ export function setLocale(next: Locale) {
   if (typeof document !== 'undefined') {
     document.cookie = `${LANG_COOKIE}=${next}; Path=/; Max-Age=31536000; SameSite=Lax`
     document.documentElement.lang = next === 'zh' ? 'zh-CN' : 'en'
-    document.title = CONTENT[next].metaTitle
+    document.title = next === 'zh' ? 'CADIO — 为人与智能体设计的三维 CAD' : 'CADIO — 3D CAD for people and agents'
   }
   setLocaleSignal(next)
 }
@@ -577,3 +577,5 @@ export const CONTENT = {
 export function dict() {
   return CONTENT[locale()]
 }
+
+export const t = (en: string, zh: string) => locale() === 'zh' ? zh : en

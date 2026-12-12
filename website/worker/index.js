@@ -1,6 +1,6 @@
 const W = '\x1b[38;2;241;244;248m'
 const B = '\x1b[1m'
-const S = '\x1b[38;2;96;165;250m'
+const S = '\x1b[38;2;255;73;28m'
 const E = '\x1b[38;2;52;211;153m'
 const D = '\x1b[38;2;160;174;192m'
 const M = '\x1b[38;2;107;114;130m'
@@ -11,9 +11,9 @@ const LANG_COOKIE = 'cadio_lang'
 const ROOT_VARY = 'Accept-Language, Cookie, User-Agent'
 
 const ANSI_BANNER = `
-  ${B}${W}C Λ D I O${X}  ${M}·${X}  ${S}Engineering, computed.${X}
+  ${B}${W}C Λ D I O${X}  ${M}·${X}  ${S}3D CAD for people and agents.${X}
   ${D}Deterministic pure-Rust B-Rep CAD stack. Zero binary black boxes.${X}
-  ${M}确定性纯 Rust B-Rep 几何内核 · 实时双向 Rust DSL · 264 条强类型 MCP 命令${X}
+  ${M}确定性纯 Rust B-Rep 几何内核 · 实时双向 Rust DSL · MCP${X}
 
   ${S}GET STARTED${X}
     git clone ${REPO_URL}.git
@@ -22,10 +22,9 @@ const ANSI_BANNER = `
   ${S}MCP SERVER${X}
     claude mcp add cadio -- cadio mcp --headless --allow "$PWD"
 
-  ${E}VERIFIED BASELINE${X}
-    · ~251k lines of pure safe Rust (unsafe_code = deny) · 1,887 tests
-    · 264 typed commands across GPUI UI, Headless CLI, Unix Socket & MCP
-    · Pure-Rust STEP AP214/AP242, 3MF, STL, DXF, SVG, glTF 2.0 & Vector PDF
+  ${E}MODEL AND REVIEW${X}
+    · Desktop, CLI, Unix socket and MCP
+    · Rust DSL and Git review
 
   ${M}Web: https://usecad.io · Repo: ${REPO_URL}${X}
   ${M}Apache-2.0 · ThinkSmart Systems${X}

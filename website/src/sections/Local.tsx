@@ -1,0 +1,46 @@
+import { createSignal, For } from 'solid-js'
+import { SegmentedControl, SegmentedControlItem } from '@ui-sdk/solid/segmented-control'
+import { MCP_SNIPPETS, QUICKSTART_CMD, REPO_URL, t } from '../i18n'
+import { Arrow } from '../ui'
+
+const clients = {claude:'Claude Code',cursor:'Cursor',codex:'Codex CLI',antigravity:'Antigravity'}
+
+export function Local() {
+  const [client,setClient] = createSignal<keyof typeof clients>('claude')
+  const [copied,setCopied] = createSignal(false)
+  const [desktop,setDesktop] = createSignal(true)
+  let setup!: HTMLDialogElement
+  const command = () => desktop()?QUICKSTART_CMD:MCP_SNIPPETS[client()]
+  function show(local: boolean) {
+    setDesktop(local)
+    setCopied(false)
+    setup.showModal()
+  }
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(command())
+      setCopied(true)
+    } catch { setup.querySelector('pre')?.focus() }
+  }
+  return <section class="padded local" id="architecture">
+    <h2>{t('Run it locally.','在本地运行。')}</h2>
+    <div class="links">
+      <button onClick={()=>show(true)}><strong>{t('Desktop','桌面应用')}</strong><span>{t('Build the workbench and open a model.','构建工作台，打开第一个模型。')}</span><b>{t('Quick start','快速开始')} <Arrow/></b></button>
+      <a href={REPO_URL+'/tree/main/crates/cadio-design'}><strong>Rust DSL</strong><span>{t('Define parts, features and rules in Rust.','用 Rust 定义零件、特征和规则。')}</span><b>{t('Explore the crate','查看源码')} <Arrow/></b></a>
+      <button onClick={()=>show(false)}><strong>{t('Agent tools','智能体工具')}</strong><span>{t('Connect over MCP or a Unix socket.','通过 MCP 或 Unix 套接字连接。')}</span><b>{t('Agent guide','接入指南')} <Arrow/></b></button>
+      <a href={REPO_URL+'/blob/main/docs/architecture.md'}><strong>{t('Open source','开源架构')}</strong><span>{t('Inspect the Rust B-Rep kernel, exchange and viewer.','查看 Rust B-Rep 内核、文件交换与查看器。')}</span><b>{t('Architecture','架构文档')} <Arrow/></b></a>
+    </div>
+    <dialog ref={el=>{setup=el}} aria-labelledby="setup-title">
+      <header><h3 id="setup-title">{desktop()?t('Run it locally.','在本地运行。'):t('Connect an agent.','接入智能体。')}</h3>
+        <button aria-label={t('Close','关闭')} onClick={()=>setup.close()}>×</button></header>
+      <div hidden={desktop()}>
+        <SegmentedControl class="tabs" aria-label="MCP" value={client()} onValueChange={v=>{if(v)setClient(v);setCopied(false)}}>
+          <For each={Object.entries(clients)}>{([id,name])=><SegmentedControlItem value={id}>{name}</SegmentedControlItem>}</For>
+        </SegmentedControl>
+      </div>
+      <pre tabindex="0">{command()}</pre>
+      <div class="bar"><button class="btn solid" onClick={copy}>{copied()?t('Copied','已复制'):t('Copy','复制')}</button>
+        <a href={REPO_URL+(desktop()?'#quick-start':'/blob/main/docs/agent-workflow.md')}>{t('Read the guide','阅读指南')} <Arrow/></a></div>
+    </dialog>
+  </section>
+}
