@@ -48,7 +48,11 @@ impl Workbench {
         self.gizmo().generation
     }
     fn handles_for(&self, scene: &[SceneEntity]) -> Vec<GizmoHandle> {
-        if self.sketch_open() || self.picker || self.drawing().is_open() {
+        if self.sketch_open()
+            || self.picker
+            || self.drawing().is_open()
+            || self.previewed_task().is_some()
+        {
             return vec![];
         }
         let s = self.session();

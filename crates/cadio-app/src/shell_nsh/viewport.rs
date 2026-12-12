@@ -121,6 +121,15 @@ impl Snapshot {
                 });
             }
         }
+        if let Some(bore) = review.rollback_preview.as_ref().and_then(|p| p.bore) {
+            // The motor mount is a single solid. Only its rebuilt face is highlighted.
+            highlights.push(gpu::Highlight {
+                entity: 0,
+                index: bore.face as u32,
+                kind: gpu::HighlightKind::Face,
+                rgba: gpu::linear(1., 0.35, 0.10, 0.98),
+            });
+        }
         highlights.extend(
             selection
                 .preselect()
@@ -128,6 +137,9 @@ impl Snapshot {
                 .map(|p| (p, true))
                 .chain(selection.picks().iter().map(|p| (p, false)))
                 .filter_map(|(p, hover)| {
+                    if review.rollback_preview.is_some() {
+                        return None;
+                    }
                     let entity = geometry.ids.iter().position(|id| id == &p.entity)? as u32;
                     let (kind, alpha) = match p.kind {
                         PickKind::Face => {
@@ -328,6 +340,9 @@ struct Interaction {
 
 impl Interaction {
     fn pick(&self, point: [f32; 2], click: bool, shift: bool) {
+        if self.state.borrow().previewed_task().is_some() {
+            return;
+        }
         if self.state.borrow().sketch_open() {
             command(
                 &self.state,
@@ -503,7 +518,15 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
     let caption_state = state.clone();
     let caption = computed(move || {
         changed.get();
-        geometry_caption(caption_state.borrow().session())
+        let wb = caption_state.borrow();
+        if wb.sketch_open()
+            && wb.session().features().is_empty()
+            && wb.session().pending().is_none()
+        {
+            String::new()
+        } else {
+            geometry_caption(wb.session())
+        }
     });
     let pointer = Rc::new(RefCell::new(Pointer::default()));
     let marquee = signal(None::<([f32; 2], [f32; 2])>);
@@ -571,7 +594,14 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
         .prop("revision", move || json!(paint_revision.get()));
     let gpu = gpu.prop("pointer", move || json!(wake.get()));
     let gpu = gpu.on_layout(move |b: &nsh_core::geometry::Bounds<Points>| {
-        bounds.set([b.size.width.0, b.size.height.0]);
+        // The layout pass can run after a workspace change. Publish the final size to
+        // both the overlay and renderer before measuring projected controls again.
+        let size = [b.size.width.0, b.size.height.0];
+        if bounds.get_untracked() != size {
+            size_state.borrow_mut().resize_viewport(size[0], size[1]);
+            bounds.set(size);
+            changed.update(|n| *n = n.wrapping_add(1));
+        }
         let state = size_state.clone();
         spawn(async move {
             if let Some(measured) = surface.measure().await {
@@ -591,9 +621,13 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
     });
     let gpu = gpu.on_press_down(move |e: &PressEvent| {
         let point = [e.position.x.0, e.position.y.0];
-        let (sketch_open, box_mode) = {
+        let (sketch_open, box_mode, preview) = {
             let state = press_state.borrow();
-            (state.sketch_open(), state.panels().marquee)
+            (
+                state.sketch_open(),
+                state.panels().marquee,
+                state.previewed_task().is_some(),
+            )
         };
         if sketch_open {
             surface.focus();
@@ -603,8 +637,9 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
             changed.update(|n| *n = n.wrapping_add(1));
             return;
         }
-        let marquee = (!sketch_open && (box_mode || e.modifiers.shift || e.modifiers.alt))
-            .then_some(e.modifiers.shift);
+        let marquee =
+            (!preview && !sketch_open && (box_mode || e.modifiers.shift || e.modifiers.alt))
+                .then_some(e.modifiers.shift);
         down.borrow_mut().down(point, marquee, vertex);
     });
     let gpu = gpu.on_mouse_move(move |e: &MouseEvent| {
@@ -662,14 +697,15 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
         m.serial = m.serial.wrapping_add(1);
         m.hover = None;
         drop(m);
-        if leave
-            .state
-            .borrow()
-            .session()
-            .view()
-            .selection()
-            .preselect()
-            .is_some()
+        if leave.state.borrow().previewed_task().is_none()
+            && leave
+                .state
+                .borrow()
+                .session()
+                .view()
+                .selection()
+                .preselect()
+                .is_some()
         {
             command(
                 &leave.state,
@@ -882,7 +918,7 @@ fn geometry_caption(session: &crate::session::Session) -> String {
     let bodies = if count == 1 { "body" } else { "bodies" };
     match session.source() {
         Source::Empty => format!("no geometry yet · {count} {bodies}"),
-        Source::Kernel => format!("kernel geometry · {count} {bodies}"),
+        Source::Kernel => String::new(),
         Source::Fixture => format!("fixture geometry · {count} {bodies} · not a modelled solid"),
         Source::Mixed => format!("kernel + fixture · {count} {bodies}"),
     }
@@ -928,6 +964,9 @@ fn patch_tint(
 
 /// Both presenters must display the same non-mutating preview.
 pub(super) fn displayed_scene(wb: &Workbench) -> Cow<'_, [SceneEntity]> {
+    if let Some(p) = &wb.review().rollback_preview {
+        return Cow::Borrowed(&p.scene);
+    }
     let mut scene = wb
         .source_preview_scene()
         .or_else(|| wb.gizmo_preview_scene())
@@ -963,11 +1002,21 @@ fn software_model(mut paint: Painter, wb: &Workbench, vp: Viewport, dark: bool) 
             .map(|(c, _)| c);
         let tint = |kind, index| {
             let matches = |p: &cadio_viewer::Pick| {
-                p.entity == item.entity && p.kind == kind && p.index == index
+                wb.previewed_task().is_none()
+                    && p.entity == item.entity
+                    && p.kind == kind
+                    && p.index == index
             };
             if let Some((c, _)) = diagnostics.tint(&id, &t) {
                 Some(c)
-            } else if v.selection().picks().iter().any(matches) {
+            } else if v.selection().picks().iter().any(matches)
+                || wb
+                    .review()
+                    .rollback_preview
+                    .as_ref()
+                    .and_then(|p| p.bore)
+                    .is_some_and(|b| kind == PickKind::Face && index == b.face)
+            {
                 Some(color!(t, accent))
             } else if v.selection().preselect().is_some_and(matches) {
                 Some(color!(t, accent_ink))
