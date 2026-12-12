@@ -504,7 +504,10 @@ pub fn vertical_edges(body: &Body) -> Vec<EntityId> {
     let Some(sweep) = body.sweep else {
         return Vec::new();
     };
-    let axis = sweep.plane.normal;
+    parallel_edges(body, sweep.plane.normal)
+}
+
+pub(crate) fn parallel_edges(body: &Body, axis: Vector3) -> Vec<EntityId> {
     body.edges
         .iter()
         .filter(|edge| {

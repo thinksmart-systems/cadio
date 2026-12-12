@@ -19,9 +19,9 @@ use crate::pcurve::{fill_pcurves, parameters};
 use crate::recognition;
 use crate::ssi::{self, SsiOutcome};
 use crate::surface_eval::SurfaceEval;
+pub mod prism;
 mod validation;
 use validation::validate_body;
-
 /// Push or pull selected faces along their outward surface normals by `distance`.
 ///
 /// Positive `distance` moves faces outward (adding material); negative `distance` pulls

@@ -20,7 +20,7 @@ use super::{Feature, Session};
 
 mod prism;
 mod replay;
-use replay::Change;
+use cadio_kernel::direct::prism::FaceChange;
 pub(super) use replay::{Cut, DirectEdit};
 
 /// Summary entry for one recognized manufacturing feature returned by `observe.recognize_features`.
@@ -306,7 +306,7 @@ impl Session {
         body: Body,
         name: Option<&str>,
         journal: Option<&cadio_model::TopologyJournal>,
-        change: Option<(&[EntityId], Change)>,
+        change: Option<(&[EntityId], FaceChange)>,
     ) -> Result<Feature, String> {
         let feature = &self.document.features[index];
         let decorated = feature.has_round();
@@ -367,7 +367,7 @@ impl Session {
             index,
             &body,
             &face_ids,
-            Change::Offset(params.distance),
+            FaceChange::Offset(params.distance),
             params.name.as_deref(),
         )?;
         for record in rebinds {
@@ -399,7 +399,7 @@ impl Session {
             index,
             &body,
             &face_ids,
-            Change::Move(translation),
+            FaceChange::Move(translation),
             params.name.as_deref(),
         )?;
         for record in rebinds {
