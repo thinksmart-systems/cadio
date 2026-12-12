@@ -1566,25 +1566,24 @@ fn tilted_cap_ellipse_rim_fillet_and_chamfer() {
             c_from_w.distance(c_from_q)
         );
     }
-    let vol = mass::volume(&filleted.body);
-    let mesh = tessellate::tessellate(&filleted.body, filleted.body.tolerance).expect("mesh");
-    let mesh_vol = tessellate::mesh_volume(&mesh);
-    assert!(
-        (vol - mesh_vol).abs() < 1e-2 * vol,
-        "tilted-cap fillet volume {vol} against mesh {mesh_vol}"
-    );
-
     let chamfered = chamfer_edges(&body, &[edge], 0.8, Tolerance::default())
         .expect("chamfer tilted ellipse rim");
     validate::validate(&chamfered.body).expect("chamfered ellipse rim is valid");
-    let chamfer_mesh =
-        tessellate::tessellate(&chamfered.body, chamfered.body.tolerance).expect("chamfer mesh");
-    let chamfer_vol = mass::volume(&chamfered.body);
-    let chamfer_mesh_vol = tessellate::mesh_volume(&chamfer_mesh);
-    assert!(
-        (chamfer_vol - chamfer_mesh_vol).abs() < 1e-2 * chamfer_vol,
-        "tilted-cap chamfer volume {chamfer_vol} against mesh {chamfer_mesh_vol}"
-    );
+    for part in [&filleted.body, &chamfered.body] {
+        let volume = mass::volume(part);
+        let mesh = tessellate::tessellate(part, part.tolerance).expect("mesh");
+        assert!(cadio_kernel::is_closed(&mesh));
+        let measured = tessellate::mesh_volume(&mesh);
+        assert!(volume < mass::volume(&body));
+        assert!(
+            (volume - measured).abs() < 1e-2 * volume,
+            "{volume} vs {measured}"
+        );
+        let moved = part
+            .rotated_about(cadio_model::Axis::X, 37.)
+            .translated([0., 0., 100.]);
+        assert!((mass::volume(&moved) - volume).abs() < 1e-7);
+    }
 }
 
 #[test]

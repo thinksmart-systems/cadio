@@ -880,8 +880,7 @@ fn split_seam_periodic_rings(
     Some((rings, params))
 }
 
-/// Mesh a 2-loop periodic `u`-band on a `Torus` or `Revolution` surface (such as a circular
-/// fillet torus), preserving exact cached boundary vertices and using adaptive interior resolution.
+/// Join two rims that wind around a closed u direction, preserving cached boundary vertices.
 fn trimmed_periodic_band(
     surface: &SurfaceDef,
     domain: cadio_model::Domain,
@@ -893,18 +892,15 @@ fn trimmed_periodic_band(
     if rings.len() != 2 || parameter.len() != 2 {
         return None;
     }
-    let tau = std::f64::consts::TAU;
+    let tau = match surface {
+        SurfaceDef::Nurbs(_) => domain.u1 - domain.u0,
+        _ => std::f64::consts::TAU,
+    };
     let ring_turn = |ring: &[Point3]| -> f64 {
         let mut turn = 0.0;
         for i in 0..ring.len() {
-            let mut step = ring[(i + 1) % ring.len()].x - ring[i].x;
-            while step > std::f64::consts::PI {
-                step -= tau;
-            }
-            while step < -std::f64::consts::PI {
-                step += tau;
-            }
-            turn += step;
+            let step = ring[(i + 1) % ring.len()].x - ring[i].x;
+            turn += step - tau * (step / tau).round();
         }
         turn
     };
@@ -1040,11 +1036,8 @@ fn stitch_periodic_rings(
     let n_b = b_in.len();
     let mut b = b_in.to_vec();
     let ang_dist = |x: f64, y: f64| -> f64 {
-        let mut d = (x - y).abs();
-        if d > std::f64::consts::PI {
-            d = tau - d;
-        }
-        d
+        let d = (x - y).abs();
+        d.min(tau - d)
     };
     if let Some((best_j, _)) = b
         .iter()
@@ -1053,15 +1046,9 @@ fn stitch_periodic_rings(
     {
         b.rotate_left(best_j);
     }
-    while b[0].0 - a[0].0 > std::f64::consts::PI {
-        for item in &mut b {
-            item.0 -= tau;
-        }
-    }
-    while a[0].0 - b[0].0 > std::f64::consts::PI {
-        for item in &mut b {
-            item.0 += tau;
-        }
+    let shift = ((a[0].0 - b[0].0) / tau).round() * tau;
+    for item in &mut b {
+        item.0 += shift;
     }
     for j in 1..n_b {
         while b[j].0 < b[j - 1].0 - 1e-12 {
@@ -1076,7 +1063,7 @@ fn stitch_periodic_rings(
         if (p1.2 - p0.2).cross(p2.2 - p0.2).length() <= 1e-18 {
             return;
         }
-        let u_mid = u_origin + (p0.0 + p1.0 + p2.0) / 3.0;
+        let u_mid = u_origin + ((p0.0 + p1.0 + p2.0) / 3.0).rem_euclid(tau);
         let v_mid = (p0.1 + p1.1 + p2.1) / 3.0;
         let mut facing = crate::surface_eval::SurfaceEval::eval(surface, u_mid, v_mid).normal;
         if facing == Vector3::ZERO {
@@ -3668,24 +3655,36 @@ fn trimmed_patch_cached(
         }
         parameter.push(loop_);
     }
-    // A rim that wraps the patch's closed direction bounds a **band**, not an interior region: the
-    // material is everything between the rim and the patch's own boundary row. Ear-clipping has no
-    // polygon to fill there, which is why such a face used to weigh nothing at all.
+    // A winding rim bounds a strip up to the patch boundary or a second winding rim.
+    // These loops enclose no polygon in the parameter chart.
     if parameter.len() == 1
         && let Some(triangles) = patch_band(surface, &parameter[0], &rings[0], sense, tolerance)
     {
         return Ok(triangles);
     }
-    let (us, _) = surface.domain();
+    let (us, vs) = surface.domain();
     let period = us[1] - us[0];
+    let closed = crate::nurbs_intersect::closes_along(surface, true) && period > 1e-12;
+    if closed
+        && rings.len() == 2
+        && let Some(carrier) = body.surface(face.surface)
+        && let Some(strip) = trimmed_periodic_band(
+            carrier,
+            cadio_model::Domain::new(us[0], us[1], vs[0], vs[1]),
+            sense,
+            &rings,
+            &parameter,
+            tolerance,
+        )
+    {
+        return Ok(strip);
+    }
     // A chart the evaluator wraps reads a run past its own end; a clamped rational patch reads the
     // end as its boundary row, so a rim that crosses the seam comes back from the inversion in two
     // pieces. The pieces are unwrapped into the one band the region actually is, and a parameter
     // that leaves the box is read back as its remainder when the mesh is placed on the patch. A
     // chart whose period is exact is left as it is: the evaluator already wraps it.
-    let unwrapped = crate::nurbs_intersect::closes_along(surface, true)
-        && !wraps_along_u(surface)
-        && period.abs() > 1e-12;
+    let unwrapped = closed && !wraps_along_u(surface);
     if unwrapped {
         for ring in &mut parameter {
             let mut previous: Option<f64> = None;

@@ -724,6 +724,8 @@ fn a_box_union_a_torus_is_a_body() {
         (weighed - expected).abs() <= expected * 1e-3,
         "the block-torus union weighs {weighed} against {expected}"
     );
+    let moved = result.body.translated([10., 25., -100.]);
+    assert!((weigh(&moved) - weighed).abs() < 1e-6);
     let mesh = tessellate(&result.body, result.body.tolerance).expect("a mesh");
     assert!(cadio_kernel::tessellate::is_closed(&mesh));
     let measured = cadio_kernel::tessellate::mesh_volume(&mesh);
