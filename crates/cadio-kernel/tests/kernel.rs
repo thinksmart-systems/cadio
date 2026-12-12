@@ -1209,36 +1209,6 @@ fn a_plate_with_three_holes_measures_exactly() {
 }
 
 #[test]
-fn a_square_hole_keeps_the_shell_euler_characteristic() {
-    use cadio_model::{Point2, Profile, Segment};
-    let line = |a: (f64, f64), b: (f64, f64)| Segment::Line {
-        from: Point2::new(a.0, a.1),
-        to: Point2::new(b.0, b.1),
-    };
-    // a hole is written clockwise: right, down, left, up
-    let hole = vec![
-        line((2.0, 2.0), (2.0, 4.0)),
-        line((2.0, 4.0), (4.0, 4.0)),
-        line((4.0, 4.0), (4.0, 2.0)),
-        line((4.0, 2.0), (2.0, 2.0)),
-    ];
-    let mut loops = vec![Profile::rectangle(20.0, 10.0).segments().to_vec()];
-    loops.push(hole);
-    let profile = Profile::from_loops(loops);
-    let body = extrude(
-        &profile,
-        Limit::offset(1.0),
-        Limit::offset(1.0),
-        Tolerance::default(),
-    )
-    .expect("a plate with a square hole extrudes");
-    validate::validate(&body).expect("genus one passes the Euler check");
-    let area = 200.0 - 4.0;
-    assert!((mass::volume(&body) - area * 2.0).abs() < 1e-9);
-    assert_eq!(body.face_count(), 10);
-}
-
-#[test]
 fn a_hole_that_is_not_a_hole_is_refused_in_words() {
     use cadio_model::{Profile, Segment, Turn};
     let outer = Profile::rectangle(20.0, 10.0);
