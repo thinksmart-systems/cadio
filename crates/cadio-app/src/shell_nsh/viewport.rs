@@ -29,6 +29,7 @@ use diagnostics::Diagnostics;
 
 struct Geometry {
     key: u64,
+    reference: bool,
     scene: Vec<SceneEntity>,
     ids: Vec<EntityId>,
 }
@@ -71,9 +72,11 @@ impl Snapshot {
             wb.gizmo_generation(),
             wb.sweep_generation(),
         ];
+        let reference = wb.motor_visible();
         let geometry = old
             .filter(|s| {
                 s.geometry.key == key
+                    && s.geometry.reference == reference
                     && s.view.tab == tab
                     && s.view.review == review.generation
                     && s.view.previews == previews
@@ -86,7 +89,12 @@ impl Snapshot {
                     .filter(|e| gpu::drawn(e))
                     .map(|e| e.id.clone())
                     .collect();
-                Arc::new(Geometry { key, scene, ids })
+                Arc::new(Geometry {
+                    key,
+                    reference,
+                    scene,
+                    ids,
+                })
             });
         let view = CameraView {
             tab,
@@ -134,7 +142,11 @@ impl Snapshot {
                         kind,
                         entity,
                         index: p.index as u32,
-                        rgba: gpu::linear(c.r, c.g, c.b, alpha),
+                        rgba: if !hover && wb.bore_selected() {
+                            gpu::linear(1., 0.35, 0.10, 0.98)
+                        } else {
+                            gpu::linear(c.r, c.g, c.b, alpha)
+                        },
                     })
                 })
                 .take(gpu::MAX_HIGHLIGHTS),
@@ -157,6 +169,7 @@ impl Snapshot {
         let paint_revision = old.map_or(1, |s| {
             s.paint_revision.wrapping_add(u64::from(
                 s.view != view
+                    || s.geometry.reference != reference
                     || s.highlights != highlights
                     || s.gizmos != gizmos
                     || s.dark != dark
@@ -237,11 +250,23 @@ impl GpuRenderer for ModelRenderer {
                 geometry.clone(),
                 density,
                 edges,
-                renderer.upload(&geometry.scene, camera, vp),
+                renderer.upload_studio(&geometry.scene, camera, vp, geometry.reference),
             ));
         }
         let mesh = &self.mesh.as_ref().expect("uploaded mesh").3;
-        let eye = camera.eye();
+        // Orthographic framing has no physical eye distance. Use a consistent
+        // studio reflection distance relative to the visible span, independent
+        // of the field of view used internally to parameterize orthographic zoom.
+        let eye = if camera.z_up()
+            && camera.projection() == cadio_viewer::Projection::Orthographic
+            && snapshot.material == MaterialPreset::Aluminum
+        {
+            let span = 2. * (cadio_viewer::FIELD_OF_VIEW_Y * 0.5).tan() * vp.width.min(vp.height)
+                / vp.height;
+            camera.target() + (camera.eye() - camera.target()) * (1.95 * span)
+        } else {
+            camera.eye()
+        };
         let style = snapshot.display;
         renderer.set_line_scale(frame.scale());
         renderer.set_camera_eye([eye.x, eye.y, eye.z]);

@@ -5,6 +5,7 @@ mod kinematics;
 mod rebuild;
 mod recovery;
 mod refused;
+pub(super) mod studio;
 mod task;
 mod typed;
 use crate::agent::{AgentCore, AgentState, Decision, Policy, Request, Response};
@@ -28,6 +29,7 @@ pub(super) struct Panels {
     pub measure: bool,
     pub marquee: bool,
     pub explode: bool,
+    pub motor: bool,
 }
 
 struct Tab {
@@ -82,6 +84,7 @@ pub struct Workbench {
     active: usize,
     next_id: u64,
     pub(super) status: String,
+    pub(super) start: bool,
     pub(super) dark: bool,
     pub(super) picker: bool,
     pub(super) save_picker: Option<SaveTarget>,
@@ -161,6 +164,7 @@ impl Workbench {
             active: 0,
             next_id: 2,
             status: String::new(),
+            start: false,
             dark: !std::env::args().any(|arg| arg == "--light"),
             picker: false,
             save_picker: None,
@@ -261,12 +265,13 @@ impl Workbench {
         if (std::mem::take(&mut tab.fit_pending) || keep_fitted)
             && let Some(bounds) = tab.session.scene_bounds()
         {
-            tab.session.view_mut().camera_mut().fit(bounds, vp);
+            Self::frame_part(tab, bounds, vp);
             tab.fitted_camera = Some(*tab.session.view().camera());
         }
     }
 
     fn fit_open_document(&mut self) {
+        self.setup_view();
         self.tabs[self.active].fit_pending = true;
         if let Some(vp) = self.measured_viewport {
             self.resize_viewport(vp.width, vp.height);
@@ -441,7 +446,11 @@ impl Workbench {
         self.call("ui.open_tab", json!({"path":path}))
     }
 
-    fn open_tab(&mut self, path: String) -> Result<CallOutcome, CommandError> {
+    fn open_tab(
+        &mut self,
+        path: String,
+        policy: Option<&Policy>,
+    ) -> Result<CallOutcome, CommandError> {
         let key = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
         let target = key(&path);
         if let Some(index) = self
@@ -456,13 +465,7 @@ impl Workbench {
             }
             return Ok(self.tab_result(switched, false, false));
         }
-        let mut candidate = Session::new();
-        self.registry.call(
-            "doc.open",
-            json!({"path":path}),
-            &mut candidate,
-            &self.command_snapshot(),
-        )?;
+        let candidate = self.read_document(&path, policy)?;
         let s = self.session();
         let fresh = s.path().is_none()
             && !s.is_dirty()
@@ -480,6 +483,7 @@ impl Workbench {
             tab.rebuild = None;
             tab.reports = Default::default();
             tab.session = candidate;
+            tab.panels.motor = false;
             tab.document_generation += 1;
         } else {
             self.add_tab(candidate);
@@ -532,6 +536,31 @@ impl Workbench {
         let had_context = (self.sketch_open(), self.drawing().is_open());
         let result = self.dispatch(id, params.clone(), policy);
         let after = (self.active_tab_id(), self.session().revision());
+        if result.is_ok() && id == "doc.load_text" {
+            self.tabs[self.active].panels.motor = params["text"].as_str()
+                == Some(include_str!(
+                    "../../../../examples/gallery/motor_plate.cadio"
+                ));
+            if self.tabs[self.active].panels.motor {
+                self.select_bore();
+            }
+            self.fit_open_document();
+        }
+        if self.start
+            && result.is_ok()
+            && (before != after
+                || self.task.is_some()
+                || self.sketch_open()
+                || self.drawing().is_open()
+                || self.panels().source
+                || self.agent_open
+                || matches!(
+                    id,
+                    "ui.open_tab" | "ui.new_tab" | "doc.open" | "doc.recover" | "ui.escape"
+                ))
+        {
+            self.start = false;
+        }
         let edited_tab = before.0 == after.0 && before.1 != after.1;
         if before != after {
             self.clear_sweep();
@@ -781,7 +810,7 @@ impl Workbench {
             "ui.rebuild_async" | "ui.rebuild_cancel" => self.rebuild_command(id, params),
             "ui.open_tab" => {
                 let OpenTabParams { path } = parsed(params)?;
-                let result = self.open_tab(path);
+                let result = self.open_tab(path, policy);
                 if result.is_ok() {
                     self.switcher = false;
                 }
@@ -1252,13 +1281,13 @@ impl Workbench {
                 self.typed = Default::default();
                 self.dismiss();
                 let tab = &mut self.tabs[self.active];
-                tab.document_generation += 1;
                 tab.sketch = None;
                 tab.reports = Default::default();
                 if let Some(rebuild) = &mut tab.rebuild {
                     rebuild.scheduler.cancel();
                 }
             }
+            self.tabs[self.active].document_generation += 1;
             self.dismiss_review();
             self.reset_source();
         }

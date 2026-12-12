@@ -29,7 +29,7 @@ cadio-kernel.workspace = true
 cadio-viewer.workspace = true
 cadio-exchange.workspace = true
 cadio-design.workspace = true
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
 wgpu = "29.0.4"

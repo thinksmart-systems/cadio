@@ -22,3 +22,18 @@ and desktop application licensed under the Apache License, Version 2.0
 4. **Recording provenance for new fixtures**: When adding a new third-party test
    model or asset to `fixtures/`, record its source, license, and attribution in
    the directory's `README.md` and ensure compatibility with Apache-2.0.
+
+## Native start screen
+
+The two covers come from CADIO's own App-01 brand study. The native host
+embeds the original JPEGs. It renders all text and controls separately.
+The original CADIO wordmark remains in `crates/cadio-app/assets/wordmark.svg`.
+
+| Native asset | App-01 source | SHA-256 |
+| --- | --- | --- |
+| `start-light.jpg` | `assets/Hero.jpg` | `7da69c6da8d71db404ff843be02dd2a32d73a234a7693f8636dc827e08faf9c8` |
+| `start-dark.jpg` | `assets/Dark.jpg` | `45cb014804f8f7836883131f689300d963b7904f896b1a56f51627a257a9f4c3` |
+
+The optional motor reference is constructed in the desktop renderer. The
+example document supplies the plate geometry and the pilot dimension.
+No browser renderer or web icon bundle is embedded in the application.

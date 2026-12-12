@@ -1,6 +1,58 @@
 //! Visible controls may offer a confirmation. Direct commands keep requiring explicit discard.
 use super::*;
 impl Workbench {
+    /// A fresh launch offers quick actions until the first document or editing task.
+    pub fn at_start() -> Self {
+        let mut workbench = Self::new();
+        workbench.start = true;
+        workbench
+    }
+
+    /// Check the concrete reader under the caller's policy. A failed import never
+    /// replaces the active document or inherits the STEP file as a save target.
+    pub(super) fn read_document(
+        &self,
+        path: &str,
+        policy: Option<&Policy>,
+    ) -> Result<Session, CommandError> {
+        let load = |id: &str| {
+            let mut candidate = Session::new();
+            let params = json!({"path":path});
+            if let Some(policy) = policy {
+                let command = self
+                    .registry
+                    .get(id)
+                    .ok_or_else(|| CommandError::UnknownCommand(id.into()))?;
+                policy
+                    .check_command(&command.params_schema(), &params, id, &candidate)
+                    .map_err(refusal)?;
+            }
+            let result = self
+                .registry
+                .call(id, params, &mut candidate, &self.command_snapshot());
+            Ok(result.map(|_| candidate))
+        };
+        let file = Path::new(path);
+        if !file
+            .extension()
+            .and_then(|v| v.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("step") || ext.eq_ignore_ascii_case("stp"))
+        {
+            return load("doc.open")?;
+        }
+        match load("doc.import_step")? {
+            Err(_)
+                if matches!(
+                    cadio_exchange::read_step(file),
+                    Err(cadio_exchange::StepError::IsAssembly)
+                ) =>
+            {
+                load("doc.import_assembly")?
+            }
+            result => result,
+        }
+    }
+
     pub(in crate::shell_nsh) fn closing_tab(&self) -> Option<(usize, String)> {
         let id = self.pending_close?;
         self.tabs
