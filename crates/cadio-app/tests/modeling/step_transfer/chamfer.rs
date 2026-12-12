@@ -90,3 +90,44 @@ fn the_chamfer_uses_the_displaced_stock_and_its_original_setbacks() {
         assert!((stock.volume().unwrap() - 71. * (36. * 8. - removed)).abs() < 1e-8);
     }
 }
+
+#[test]
+fn the_bevel_on_a_rounded_plate_replays_after_the_round() {
+    let dir = TempDirGuard::new("rounded-bevel");
+    let file = dir.path("rounded.cadio");
+    let step = dir.path("resized.step");
+    run_plan(
+        &dir.path(""),
+        json!([
+            {"id":"doc.create_body","params":{"width":60,"height":36,"below":4,"above":4}},
+            {"id":"doc.fillet","params":{"id":"f1","radius":3}},
+            {"id":"doc.chamfer","params":{"id":"f1","edges":[0],"distance":1}},
+            {"id":"doc.save","params":{"path":file}}
+        ]),
+    );
+    run_plan(
+        &dir.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":file}},
+            {"id":"doc.set_params","params":{"id":"f1","params":{"width":70}}},
+            {"id":"doc.export_step","params":{"id":"f1","path":step}}
+        ]),
+    );
+    // The triangular setback occupies the straight 64 mm between the two R3 corners.
+    let volume = (70. * 36. - (4. - std::f64::consts::PI) * 9.) * 8. - 32.;
+    let y = 32. * (18. - 1. / 3.) / volume;
+    let z = 32. * (4. - 1. / 3.) / volume;
+    check_transfer(
+        &step,
+        &[
+            "13",
+            &volume.to_string(),
+            "0",
+            &y.to_string(),
+            &z.to_string(),
+        ],
+    );
+    let body = cadio_exchange::read_step(&step).unwrap().0;
+    assert_eq!(body.face_count(), 13);
+    cadio_kernel::validate::validate(&body).unwrap();
+}

@@ -27,12 +27,18 @@ impl Recipe {
         )
         .map_err(|e| e.to_string())?;
         for edit in &self.direct_edits[shifts.len()..] {
-            let DirectEdit::Chamfer { edges, bevel } = edit else {
+            let DirectEdit::Chamfer {
+                edges,
+                bevel,
+                round,
+            } = edit
+            else {
                 return Err("cannot reconstruct this plate edit".into());
             };
             if self.command != CREATE_BODY {
                 return Err("this operation cannot retain a chamfered plate".into());
             }
+            body = Session::with_fillet(Ok(body), round.clone())?;
             body = bevel
                 .apply(&body, edges)
                 .map_err(|error| error.to_string())?

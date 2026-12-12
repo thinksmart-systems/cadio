@@ -51,14 +51,19 @@ impl Session {
         let feature = &self.document.features[index];
         // An unchanged rectangular profile generates the same edge IDs at every size.
         // Never reinterpret them as positions on a different construction.
-        if !feature.has_round()
+        if feature.top_fillet.is_none()
+            && feature.four_edge.is_none()
             && let Some(mut recipe) = feature.recipe.clone().filter(|r| r.command == CREATE_BODY)
         {
-            recipe
-                .direct_edits
-                .push(DirectEdit::Chamfer { edges, bevel });
+            recipe.direct_edits.push(DirectEdit::Chamfer {
+                edges,
+                bevel,
+                round: feature.fillet.clone(),
+            });
             let size = Self::body_extent(&result.body) as f32;
             return self.commit_body_edit(index, result.body, Some(&result.journal), |feature| {
+                // This round belongs before the bevel, not on the rebuilt result.
+                feature.fillet = None;
                 feature.recipe = Some(recipe);
                 feature.size = size;
             });

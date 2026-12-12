@@ -16,6 +16,7 @@ pub(in crate::session) enum DirectEdit {
     Chamfer {
         edges: Vec<EntityId>,
         bevel: super::Chamfer,
+        round: Option<crate::session::Fillet>,
     },
     Untracked,
 }
