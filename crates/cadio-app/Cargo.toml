@@ -14,12 +14,14 @@ path = "src/main.rs"
 
 [features]
 default = ["nsh"]
-nsh = ["dep:async-channel", "dep:nsh-base", "dep:nsh-core", "dep:nsh-gpu", "dep:nsh-ui-sdk", "dep:nsh-platform-macos", "dep:nsh-platform-linux"]
+nsh = ["nsh-workbench", "dep:nsh-platform-macos", "dep:nsh-platform-linux"]
+# The mounted workbench uses the same NSH components and renderer as each platform host.
+nsh-workbench = ["dep:async-channel", "dep:nsh-base", "dep:nsh-core", "dep:nsh-gpu", "dep:nsh-ui-sdk"]
 
 [dependencies]
 async-channel = { version = "2", optional = true }
 nsh-base = { version = "=0.9.0", default-features = false, features = ["editor"], optional = true }
-nsh-core = { version = "=0.9.0", optional = true }
+nsh-core = { version = "=0.9.0", features = ["shader", "svg"], optional = true }
 nsh-gpu = { version = "=0.9.0", optional = true }
 nsh-ui-sdk = { version = "0.11", default-features = false, optional = true }
 cadio-model.workspace = true

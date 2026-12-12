@@ -246,7 +246,7 @@ impl TypedTasks {
             _ => Err(CommandError::UnknownCommand(id.into())),
         }
     }
-    #[cfg(feature = "nsh")]
+    #[cfg(feature = "nsh-workbench")]
     pub(crate) fn active(&self) -> Option<(&'static str, Value)> {
         if let Some(w) = &self.mate_wizard {
             return Some(("ui.mate_wizard", json!(w.info())));

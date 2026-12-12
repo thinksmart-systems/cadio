@@ -41,7 +41,7 @@ pub(crate) enum RibbonMenu {
 }
 
 impl RibbonMenu {
-    #[cfg(feature = "nsh")]
+    #[cfg(feature = "nsh-workbench")]
     pub(crate) fn from_handle(name: &str) -> Option<Self> {
         match name {
             "appbar:export" => Some(Self::Export),

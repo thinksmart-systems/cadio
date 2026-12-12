@@ -1,7 +1,9 @@
 //! Native desktop host. Session and command execution live on the nsh engine thread;
 //! only immutable presentation data crosses to the GPU worker.
 
-use std::{cell::RefCell, path::PathBuf, process::ExitCode, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
+#[cfg(feature = "nsh")]
+use std::{path::PathBuf, process::ExitCode};
 
 use nsh_core::prelude::*;
 
@@ -27,8 +29,9 @@ mod hud;
 mod input;
 mod inspector;
 mod journal;
+#[cfg(feature = "nsh")]
 mod lifecycle;
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "nsh", target_os = "linux"))]
 mod linux;
 mod parameters;
 mod review;
@@ -61,11 +64,13 @@ pub fn native_workbench(
     controls::workbench(state, changed, viewport)
 }
 
+#[cfg(feature = "nsh")]
 #[derive(Clone, PartialEq, Props)]
 struct LaunchProps {
     path: Prop<Option<SharedString>>,
 }
 
+#[cfg(feature = "nsh")]
 #[component]
 fn WorkbenchRoot(props: LaunchProps, _cx: Scope<NoEvent>) -> impl IntoElement {
     let _registry = nsh_ui_sdk::use_agent_root();
@@ -119,6 +124,7 @@ fn WorkbenchRoot(props: LaunchProps, _cx: Scope<NoEvent>) -> impl IntoElement {
 }
 
 /// Opens Cadio's native desktop host, optionally loading a saved document.
+#[cfg(feature = "nsh")]
 pub fn launch(path: Option<PathBuf>) -> ExitCode {
     #[cfg(target_os = "linux")]
     use nsh_platform_linux as platform;

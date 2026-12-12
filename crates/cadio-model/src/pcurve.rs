@@ -7,7 +7,7 @@
 //! (docs/adr/0037).
 
 use crate::geometry::{Point2, Point3, Vector2};
-use crate::nurbs::{NurbsCurve, NurbsError};
+use crate::nurbs::{NurbsCurve, NurbsError, curve_point_at};
 use serde::{Deserialize, Serialize};
 
 /// A rim as the face that owns it sees it.
@@ -149,17 +149,20 @@ impl NurbsCurve2 {
 
     /// The point at `t in [0.0, 1.0]`, remapped onto the curve's own knot domain the way
     /// `CurveDef::point_at` remaps a spline: a curve stated on `[2, 5]` reads `t = 0.5` at knot `3.5`.
-    ///
-    /// shortcut: a 2D query builds a 3D view of the same curve and lets the one rational de Boor
-    /// evaluator answer it, so a plane and a space spline cannot disagree; share the inner loop if a
-    /// pcurve ever lands in a march's hot path.
     pub fn point_at(&self, t: f64) -> Point2 {
         let [low, high] = self.domain();
-        let point = self.as_curve().point_at(low + (high - low) * t);
+        let point = curve_point_at(
+            &self.control,
+            &self.weights,
+            &self.knots,
+            self.degree,
+            low + (high - low) * t,
+            |p| Point3::new(p.x, p.y, 0.0),
+        );
         Point2::new(point.x, point.y)
     }
 
-    /// The same curve lifted into the plane `z = 0`, for the 3D evaluator and validator.
+    /// The same curve lifted into the plane `z = 0`, for the 3D validator.
     fn as_curve(&self) -> NurbsCurve {
         NurbsCurve {
             degree: self.degree,

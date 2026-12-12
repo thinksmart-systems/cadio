@@ -116,7 +116,7 @@ fn gallery_examples_parse_replay_deterministically_and_build_valid_geometry() {
 }
 
 #[test]
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 fn start_surface_gallery_renders_in_bounds_and_opens_on_click_and_press() {
     use super::native_gestures::Mounted;
     use cadio_app::shell_nsh::state::Workbench;

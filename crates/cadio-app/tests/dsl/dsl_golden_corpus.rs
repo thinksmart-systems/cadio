@@ -103,7 +103,7 @@ fn assert_shaded_capture(label: &str, host: &mut Host) {
             .as_ref()
             .and_then(|e| e["message"].as_str())
             .unwrap_or("");
-        if msg.contains("no adapter") {
+        if msg.contains("no adapter") && std::env::var_os("CADIO_REQUIRE_GPU").is_none() {
             eprintln!("SKIP: {label} view.capture: {msg}");
             return;
         }

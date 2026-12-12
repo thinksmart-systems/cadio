@@ -1,6 +1,8 @@
 //! A coedge states its rim in its face's parameter plane, over the same unit interval as its 3D edge.
 
-use cadio_model::{Coedge, EntityId, NurbsCurve2, PCurve, Point2, Sense, Vector2};
+use cadio_model::{
+    Coedge, EntityId, NurbsCurve, NurbsCurve2, PCurve, Point2, Point3, Sense, Vector2,
+};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 fn close(found: Point2, expected: Point2, what: &str) {
@@ -136,7 +138,29 @@ fn a_closed_nurbs_pcurve_comes_back_to_where_it_started() {
         ],
     )
     .expect("a valid closed rational quadratic");
+    let spatial = NurbsCurve::new(
+        curve.degree,
+        curve
+            .control
+            .iter()
+            .map(|p| Point3::new(p.x, p.y, 0.0))
+            .collect(),
+        curve.weights.clone(),
+        curve.knots.clone(),
+    )
+    .expect("the same circle in space");
     let pcurve = PCurve::Nurbs2(curve);
+    for t in [
+        -1.0, 0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0, 2.0,
+    ] {
+        let expected = spatial.point_at(2.0 + 3.0 * t);
+        assert_eq!(pcurve.point_at(t), Point2::new(expected.x, expected.y));
+    }
+    close(
+        pcurve.point_at(0.625),
+        Point2::new(-r, -r),
+        "inside the third arc",
+    );
     close(pcurve.point_at(0.0), Point2::new(1.0, 0.0), "t = 0");
     close(
         pcurve.point_at(0.25),

@@ -2,46 +2,46 @@
 
 mod gallery;
 
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 mod native_workbench;
 
 mod sketch_contract;
 mod tab_contract;
 
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 mod native_drawing;
 
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 mod native_rebuild;
 
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 mod native_recovery;
 
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 mod native_review;
 
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 mod native_source;
 
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 mod native_panels;
 
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 mod native_gizmo;
 
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 mod native_gestures;
 
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 mod native_design;
 
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 mod icon_contact_sheet;
 
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 mod native_chrome;
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 mod native_drawing_links;
 
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 mod native_assembly_browser;

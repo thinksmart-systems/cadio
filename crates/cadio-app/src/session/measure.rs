@@ -326,7 +326,7 @@ pub fn derive_topology_anchor(
 }
 
 mod boundary;
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 pub(crate) use boundary::FaceBoundaryCurve;
 pub(crate) use boundary::face_boundary_curves_world;
 

@@ -9,21 +9,14 @@ permissions:
 
 jobs:
   native:
-    name: native (${{ matrix.label }})
+    name: native (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-latest
-            label: macos-latest
-            suite: gpu_display
-          - os: macos-latest
-            label: macos-latest UI
-            suite: ui_ux
-          - os: ubuntu-24.04
-            label: ubuntu-24.04
+        os: [macos-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -31,11 +24,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-contracts
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install GTK and GPU test runtime
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libfontconfig1-dev libssl-dev libxkbcommon-x11-dev libwayland-dev mesa-vulkan-drivers xvfb xauth xdotool dbus python3-pil sway grim wlrctl
+          bash scripts/tests/install-ubuntu-packages.sh libgtk-4-dev libfontconfig1-dev libssl-dev libxkbcommon-x11-dev libwayland-dev mesa-vulkan-drivers xvfb xauth xdotool dbus python3-pil sway grim wlrctl
           pkg-config --atleast-version=4.14 gtk4
       - name: Verify the native production dependency graph
         run: |
@@ -51,21 +46,18 @@ jobs:
           if grep -Eq '^gpui([ -])|^nsh-core v0\.[0-8]\.' graph.txt; then exit 1; fi
       # CI runs the Linux headless suites separately on PRs. The package workflow
       # calls this workflow and still qualifies both suites before distribution.
-      - name: Run native desktop contracts
-        if: runner.os == 'macOS' || github.event_name != 'pull_request'
-        env:
-          CADIO_NATIVE_SUITE: ${{ matrix.suite }}
+      - name: Run Linux native desktop contracts
+        if: runner.os == 'Linux' && github.event_name != 'pull_request'
         run: |
-          CADIO_DATA_HOME="$(mktemp -d)"
-          export CADIO_DATA_HOME
-          if [ "$RUNNER_OS" = Linux ]; then
-            CADIO_REQUIRE_GPU=1 xvfb-run -a cargo test --offline --locked -p cadio-app --no-default-features --features nsh --test gpu_display --test ui_ux -- --test-threads=1
-          else
-            cargo test --offline --locked -p cadio-app --no-default-features --features nsh --test "$CADIO_NATIVE_SUITE" -- --test-threads=1
-            if [ "$CADIO_NATIVE_SUITE" = ui_ux ]; then
-              python3 scripts/tests/test_installer.py
-            fi
-          fi
+          CADIO_DATA_HOME=$(mktemp -d) CADIO_REQUIRE_GPU=1 xvfb-run -a \
+            cargo test --offline --locked -p cadio-app --no-default-features --features nsh --test gpu_display --test ui_ux -- --test-threads=1
+      - name: Build the workspace and run the shipping binary, Metal, UI and installer tests
+        if: runner.os == 'macOS'
+        env:
+          WGPU_BACKEND: metal
+          CADIO_REQUIRE_GPU: "1"
+          CARGO_NET_OFFLINE: "true"
+        run: bash scripts/tests/desktop-suites.sh macos
       - name: Build the production app for the Linux window probes
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         run: cargo build --offline --locked --no-default-features --features nsh -p cadio-app --bin cadio
@@ -86,14 +78,3 @@ jobs:
           scripts/tests/headless-wayland.sh /usr/bin/python3 scripts/tests/native-viewport-linux.py target/debug/cadio --wayland
           scripts/tests/headless-wayland.sh /usr/bin/python3 scripts/tests/native-viewport-linux.py target/debug/cadio --wayland --software
           scripts/tests/headless-wayland.sh /usr/bin/python3 scripts/tests/native-viewport-linux.py target/debug/cadio --wayland --editor
-
-  required:
-    name: Native desktop required
-    runs-on: ubuntu-latest
-    if: always()
-    needs: native
-    steps:
-      - name: Require all native jobs to pass
-        env:
-          NATIVE_RESULT: ${{ needs.native.result }}
-        run: test "$NATIVE_RESULT" = success

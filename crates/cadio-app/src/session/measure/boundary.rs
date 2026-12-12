@@ -3,7 +3,7 @@ use super::*;
 
 /// World-space curve boundary extracted from an evaluated B-Rep face loop.
 #[cfg_attr(
-    not(feature = "nsh"),
+    not(feature = "nsh-workbench"),
     allow(
         dead_code,
         reason = "headless projection validates the face; the sketch editor consumes the curves"

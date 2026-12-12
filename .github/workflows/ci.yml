@@ -24,39 +24,46 @@ env:
 jobs:
   changes:
     name: Detect Changed Paths
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     outputs:
-      rust: ${{ steps.filter.outputs.rust }}
+      scope: ${{ steps.filter.outputs.scope }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - name: Classify changed paths
         id: filter
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          scope=full
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            git diff --name-only --no-renames -z "$BASE...$HEAD_SHA" > "$RUNNER_TEMP/paths"
+            scope=none
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                formal/*|openspec/*|fuzz/*|deny.toml) scope=quality ;;
+                docs/agent-workflow.md|docs/architecture.md|docs/roadmap.md|docs/decisions/just-ui-default.md|docs/evidence/*) scope=full; break ;;
+                docs/*|README.md|.github/workflows/kani-weekly.yml|.github/workflows/mutation-weekly.yml) ;;
+                *) scope=full; break ;;
+              esac
+            done < "$RUNNER_TEMP/paths"
           fi
-          changed="$(git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}")"
-          if printf '%s\n' "$changed" | grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|deny\.toml|clippy\.toml|rustfmt\.toml|justfile|crates/|fixtures/|formal/|fuzz/|openspec/|scripts/|\.github/workflows/(ci|native-desktop)\.yml|\.github/actions/)'; then
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "rust=false" >> "$GITHUB_OUTPUT"
-          fi
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
 
   native-desktop:
     name: PR native desktop
     needs: [changes]
-    if: github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true'
+    if: github.event_name == 'pull_request' && needs.changes.outputs.scope == 'full'
     uses: ./.github/workflows/native-desktop.yml
 
   fast-gate:
-    name: Fast Gate (just test-fast + fmt)
+    name: Quality, dependencies and specifications
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
+    if: needs.changes.outputs.scope != 'none'
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,6 +71,17 @@ jobs:
       - uses: ./.github/actions/setup-ci
         with:
           components: rustfmt
+      - name: Compile the design SDK for the fixture projects
+        if: needs.changes.outputs.scope == 'full'
+        run: bash scripts/tests/build-design-test-deps.sh "$RUNNER_TEMP/sdk" "$RUNNER_TEMP/design-test-deps.tar.zst"
+      - uses: actions/upload-artifact@v4
+        if: needs.changes.outputs.scope == 'full'
+        with:
+          name: design-test-deps-${{ runner.os }}-${{ runner.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/design-test-deps.tar.zst
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
       - uses: extractions/setup-just@v2
       - uses: actions/setup-node@v4
         with:
@@ -84,7 +102,7 @@ jobs:
   macos-check:
     name: macOS Workspace Check (cargo check --workspace)
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
+    if: github.event_name == 'push'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -94,7 +112,7 @@ jobs:
   workspace-check:
     name: Workspace Clippy & Docs
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.scope == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -108,14 +126,10 @@ jobs:
         run: cargo test --locked --doc -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design
 
   core-tests:
-    name: Core and design tests (${{ matrix.shard }}/2)
+    name: Core and design tests
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.scope == 'full'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-ci
@@ -124,119 +138,59 @@ jobs:
       - name: Run core and design tests
         run: |
           cargo nextest run --locked --cargo-profile ci -p cadio-model -p cadio-kernel \
-            -p cadio-exchange -p cadio-viewer -p cadio-design --partition slice:${{ matrix.shard }}/2 --no-fail-fast
+            -p cadio-exchange -p cadio-viewer -p cadio-design --no-fail-fast
 
-  gpu-display:
-    name: GPU Display (gpu_display)
+  desktop-tests:
+    name: Linux desktop (${{ matrix.group }})
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.scope == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-ci
-        with:
-          system: desktop
-      - name: Run GPU display integration suite
-        run: |
-          CADIO_REQUIRE_GPU=1 CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a \
-            cargo test --locked -p cadio-app --test gpu_display -- --test-threads=1
-
-  ui-ux:
-    name: UI & UX (${{ matrix.batch }})
-    needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Separate runners keep the two libtest batches isolated under lavapipe.
-          - batch: ui_ux
-            filter: "--skip wave"
-          - batch: waves
-            filter: "wave"
+        group: [workbench, production, dsl]
+    env:
+      CADIO_GROUP: ${{ matrix.group }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-ci
         with:
-          system: desktop
-      - name: Run UI & UX integration suite
+          system: ${{ matrix.group == 'production' && 'desktop' || 'display' }}
+          nextest: ${{ matrix.group == 'dsl' && 'true' || 'false' }}
+          cache-group: ${{ matrix.group == 'production' && 'production' || 'workbench' }}
+          cache-writer: ${{ matrix.group == 'dsl' && 'false' || 'true' }}
+      - name: Compile the selected suites once
+        run: |
+          set -euo pipefail
+          mounted=(--no-default-features --features nsh-workbench)
+          case "$CADIO_GROUP" in
+            workbench) targets=("${mounted[@]}" --lib --test ui_ux --test gpu_display) ;;
+            production) targets=(--test modeling --test benchmarks --test agent) ;;
+            dsl)
+              cargo nextest list --locked --cargo-profile ci -p cadio-app --test dsl "${mounted[@]}" \
+                --list-type binaries-only --message-format json > "$RUNNER_TEMP/dsl-binaries.json"
+              exit 0 ;;
+          esac
+          cargo test --locked --profile ci -p cadio-app "${targets[@]}" --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/tests.json"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: design-test-deps-${{ runner.os }}-${{ runner.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/design-test-deps
+          merge-multiple: true
+      - name: Run suites with independent displays and project builders
         env:
-          CADIO_UI_FILTER: ${{ matrix.filter }}
-        run: |
-          read -r -a filter <<< "$CADIO_UI_FILTER"
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a \
-            cargo test --locked -p cadio-app --test ui_ux -- --test-threads=1 "${filter[@]}"
-
-  agent-and-demo:
-    name: Agent, MCP & Worked Demo (just test-agent + just agent-demo)
-    needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-ci
-        with:
-          system: desktop
-      - uses: extractions/setup-just@v2
-      - name: Run agent, MCP, driver, and citation suites
-        run: xvfb-run -a just test-agent
-      - name: Run worked agent workflow demo
-        run: xvfb-run -a just agent-demo
-
-  dsl-suite:
-    name: Desktop DSL & Golden Corpus (${{ matrix.shard }}/3)
-    needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-ci
-        with:
-          system: desktop
-          nextest: "true"
-      - name: Run cadio-app DSL tests
-        run: |
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo nextest run --locked -p cadio-app \
-            --test dsl --partition slice:${{ matrix.shard }}/3 --test-threads=1
-
-  app-modeling:
-    name: App ${{ matrix.suite }} tests
-    needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - suite: benchmarks
-            selector: --test benchmarks
-          - suite: unit and modeling
-            selector: --lib --test modeling
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-ci
-        with:
-          system: desktop
-      - name: Run app suite with the optimized test kernel
-        env:
-          CADIO_APP_SELECTOR: ${{ matrix.selector }}
-        run: |
-          read -r -a selector <<< "$CADIO_APP_SELECTOR"
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a \
-            cargo test --locked --profile ci -p cadio-app "${selector[@]}" -- --test-threads=1
+          CADIO_REQUIRE_GPU: "1"
+        run: bash scripts/tests/desktop-suites.sh "$CADIO_GROUP"
+      - name: Run the worked agent workflow with the tested binary
+        if: matrix.group == 'production'
+        run: CADIO_BIN="$CARGO_TARGET_DIR/ci/cadio" xvfb-run -a python3 scripts/agent-demo.py
 
   step-transfer:
     name: Independent Open CASCADE STEP transfer
     # Keep the independent reader on the same LTS baseline as Linux packaging.
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.scope == 'full'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -247,20 +201,22 @@ jobs:
 
   required:
     name: CI required
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     if: always()
-    needs: [changes, native-desktop, fast-gate, macos-check, workspace-check, core-tests, gpu-display, ui-ux, agent-and-demo, dsl-suite, app-modeling, step-transfer]
+    needs: [changes, native-desktop, fast-gate, macos-check, workspace-check, core-tests, desktop-tests, step-transfer]
     steps:
       - name: Require every applicable job to pass
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
-          RUST_CHANGED: ${{ needs.changes.outputs.rust }}
         run: |
-          jq -e --arg event "$GITHUB_EVENT_NAME" --arg rust "$RUST_CHANGED" '
-            .changes.result == "success" and (
-              if $rust != "true" and $event == "pull_request" then
-                all(to_entries[] | select(.key != "changes"); .value.result == "skipped")
-              else
-                all(to_entries[] | select(.key != "changes"); .value.result == (if .key == "native-desktop" and $event == "push" then "skipped" else "success" end))
-              end
-            )' <<< "$JOB_RESULTS"
+          jq -e --arg event "$GITHUB_EVENT_NAME" '
+            .changes.outputs.scope as $scope |
+            .changes.result == "success" and
+            ($scope == "full" or ($event == "pull_request" and ($scope == "quality" or $scope == "none"))) and
+            all(to_entries[] | select(.key != "changes");
+              .value.result == (
+                if $scope == "none" or ($scope == "quality" and .key != "fast-gate") then "skipped"
+                elif .key == "native-desktop" and $event == "push" then "skipped"
+                elif .key == "macos-check" and $event == "pull_request" then "skipped"
+                else "success" end))
+          ' <<< "$JOB_RESULTS"
