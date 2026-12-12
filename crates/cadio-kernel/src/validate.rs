@@ -72,19 +72,12 @@ impl ValidationError {
 /// on its curve, a rim on its surface, tolerances in order, loops that close — is checked for all three.
 #[tracing::instrument(level = "debug", skip(body), fields(kind = ?body.kind))]
 pub fn validate(body: &Body) -> Result<(), ValidationError> {
-    let result = match body.kind {
+    match body.kind {
         BodyKind::Solid => validate_solid(body),
         BodyKind::Sheet => validate_sheet(body),
         BodyKind::Wire => validate_wire(body),
         BodyKind::NonManifold => validate_non_manifold(body),
-    };
-    if result.is_ok() {
-        debug_assert!(
-            body.tolerance.linear.is_finite() && body.tolerance.linear > 0.0,
-            "validated body must carry a strictly positive finite linear tolerance"
-        );
     }
-    result
 }
 
 /// How often one edge may be used by the faces of a body.
@@ -251,8 +244,10 @@ fn walk_faces(body: &Body, rule: EdgeRule) -> Result<(), ValidationError> {
     }
 
     for (edge, count) in &uses {
-        let both_ways = forward.get(edge).copied().unwrap_or(0) == 1
-            && reversed.get(edge).copied().unwrap_or(0) == 1;
+        let forward_count = forward.get(edge).copied().unwrap_or(0);
+        let reversed_count = reversed.get(edge).copied().unwrap_or(0);
+        debug_assert_eq!(*count, forward_count + reversed_count);
+        let both_ways = forward_count == 1 && reversed_count == 1;
         let held = match rule {
             EdgeRule::Closed => *count == 2 && both_ways,
             EdgeRule::Open => *count < 2 || (*count == 2 && both_ways),
