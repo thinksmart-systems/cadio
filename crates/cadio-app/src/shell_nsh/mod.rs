@@ -74,7 +74,12 @@ struct LaunchProps {
 #[component]
 fn WorkbenchRoot(props: LaunchProps, _cx: Scope<NoEvent>) -> impl IntoElement {
     let _registry = nsh_ui_sdk::use_agent_root();
-    let mut workbench = state::Workbench::new();
+    let mut workbench = state::Workbench::at_start();
+    workbench.follow_system = !std::env::args().any(|arg| arg == "--light");
+    workbench.system_dark = nsh_core::element::dark();
+    if workbench.follow_system {
+        workbench.dark = workbench.system_dark;
+    }
     workbench.enable_recovery();
     if let Some(path) = props.path.get_untracked()
         && let Err(error) = workbench.open_path(std::path::Path::new(path.as_str()))
@@ -112,6 +117,10 @@ fn WorkbenchRoot(props: LaunchProps, _cx: Scope<NoEvent>) -> impl IntoElement {
         nsh_core::element::desktop::on_quit_request(move || quit());
         let mut attributes = nsh_core::desktop::WindowAttributes::default();
         attributes.close_on_press = Some(false);
+        let mut bar = nsh_core::desktop::TitleBarOptions::default();
+        bar.style = nsh_core::desktop::TitleBarStyle::Hidden;
+        bar.height = Some(px(crate::theme::APP_BAR_HEIGHT));
+        attributes.title_bar = Some(bar);
         nsh_core::element::desktop::window()
             .id("main")
             .kind(nsh_core::desktop::WindowKind::Normal)

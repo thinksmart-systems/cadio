@@ -11,6 +11,7 @@ import time
 
 from PIL import ImageChops, ImageStat
 from native_linux_display import LinuxDisplay
+from native_linux_perf import plate_pixels, timings
 
 
 def wait(check, timeout=30):
@@ -207,8 +208,7 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
                               "physical_selection_copy_paste":True,"ctrl_return":True,"volume":volume}))
             return
         if benchmark:
-            from native_linux_perf import timings
-            report = timings(display,wid,win.pid,call,log,legacy,period_ms)
+            report = timings(display,wid,win.pid,call,log,legacy,period_ms,software)
             report["host"]="Wayland" if wayland else "X11"
             print(json.dumps(report))
             return
@@ -314,8 +314,7 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
 
         def distance(a,b): return sum(abs(i-j) for i,j in zip(a,b))
         def plate():
-            hole,cap,outside = colours()
-            return [hole,cap,outside] if distance(hole,outside)<12 and distance(hole,cap)>30 else None
+            return plate_pixels(*colours(),shadow=not software)
         def move_off_model():
             display.move(*points[2])
         move_off_model()
@@ -341,8 +340,11 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
         move_off_model()
         def tint():
             cap = colours()[1]
-            return cap if distance(cap,pixels[1])>24 and cap[2]-cap[0]>pixels[1][2]-pixels[1][0]+12 else None
-        selected_pixel = wait(tint)
+            return cap if distance(cap,pixels[1])>24 and cap[0]-cap[2]>pixels[1][0]-pixels[1][2]+12 else None
+        try:
+            selected_pixel = wait(tint)
+        except RuntimeError as err:
+            raise AssertionError({"initial":pixels,"selected":colours()}) from err
         # Selecting the face places a manipulator at the exact bore center.
         # Click an exposed point still strictly inside the radius-5 aperture.
         pixel_per_mm = (points[1][0]-points[0][0])/8

@@ -5,6 +5,24 @@ use serde_json::json;
 fn app() -> Mounted {
     Mounted::sized(Workbench::new(), 1280., 720.)
 }
+#[test]
+fn start_page_reflows_in_the_same_window() {
+    let temp = super::tab_contract::TempDirGuard::new("resize-start");
+    cadio_app::session::program::with_data_dir(&temp.0, || {
+        let mut a = Mounted::sized(Workbench::at_start(), 1280., 1040.);
+        for width in [1280., 640., 1024.] {
+            a.resize(width, 1040.);
+            let open = a.handle("start:open");
+            let cover = a.handle("start:plate");
+            assert!(cover.x >= 0. && cover.x + cover.width <= width + 1.);
+            if width < 850. {
+                assert!(cover.y > open.y + open.height, "{cover:?} {open:?}");
+            } else {
+                assert!(cover.x > open.x + open.width, "{cover:?} {open:?}");
+            }
+        }
+    });
+}
 fn drag(a: &mut Mounted, name: &str, by: f32) {
     let h = a.handle(name);
     let n = a.node(name);

@@ -8,7 +8,20 @@ from pathlib import Path
 from PIL import ImageChops, ImageStat
 
 
-def timings(display, wid, pid, call, log, legacy, period_ms):
+def plate_pixels(hole, cap, outside, shadow):
+    """Check a clear bore and a distinct metal cap at the top camera."""
+    def diff(a,b): return sum(abs(i-j) for i,j in zip(a,b))
+    # The GPU ground shadow is visible through the aperture. It attenuates
+    # the warm sheet uniformly, unlike the cool metal of a filled cap.
+    if shadow:
+        clear = all(.68*b-3 < h < .86*b+3 for h,b in zip(hole,outside)) and max(hole)-min(hole)<18
+    else:
+        clear = diff(hole,outside)<12
+    if clear and min(diff(hole,cap),diff(cap,outside))>30:
+        return [hole,cap,outside]
+
+
+def timings(display, wid, pid, call, log, legacy, period_ms, software):
     def layout():
         return call("observe.ui")["viewport"]
     def resize(size, current):
@@ -53,8 +66,7 @@ def timings(display, wid, pid, call, log, legacy, period_ms):
         at=lambda a,b: image.getpixel((round(a),round(b)))
         hole=at(x+w/2,y+h/2); outside=at(x+w*.05,y+h*.12)
         cap=at(x+w/2+8*px_per_mm,y+h/2+2*px_per_mm)
-        diff=lambda a,b: sum(abs(i-j) for i,j in zip(a,b))
-        return [hole,cap,outside] if diff(hole,outside)<16 and diff(hole,cap)>30 else None
+        return plate_pixels(hole,cap,outside,shadow=not (software or legacy))
     colours=wait(plate)
     sample_cost=[serial(lambda:thumbnail(box)) for _ in range(6)]
     trace_at=len(log.read_text())

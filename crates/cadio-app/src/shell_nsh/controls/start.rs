@@ -1,0 +1,224 @@
+//! First launch keeps the example, import and open paths distinct.
+use super::*;
+use crate::theme::type_scale;
+use nsh_core::element::{ImageSrc, image};
+
+fn cover(w: Window, width: f32) -> View {
+    let t = w.colors();
+    let height = width * 0.72;
+    let inset = width * 0.06;
+    let dark = w.read(|s| s.dark);
+    let bytes: &[u8] = if dark {
+        include_bytes!("../../../assets/start-dark.jpg")
+    } else {
+        include_bytes!("../../../assets/start-light.jpg")
+    };
+    let mut tile = col()
+        .relative()
+        .w(px(width))
+        .h(px(height))
+        .overflow_hidden()
+        .bg(color!(t, viewport));
+    if let Ok(photo) = ::image::load_from_memory(bytes) {
+        let bitmap = photo.to_rgba8();
+        let src = ImageSrc::rgba(bitmap.width(), bitmap.height(), bitmap.into_raw());
+        let img_width = height * 16. / 9.;
+        tile = tile.child(
+            image(src)
+                .absolute()
+                .left(px(if dark { 0. } else { (width - img_width) * 0.5 }))
+                .top(px(0.))
+                .w(px(img_width))
+                .h(px(height)),
+        );
+    }
+    let params = json!({"text":include_str!("../../../../../examples/gallery/motor_plate.cadio")});
+    let action = use_button_parts(ButtonPartsConfig::new(
+        "cadio.start:plate",
+        "Open motor plate",
+        {
+            let p = params.clone();
+            move || w.run("doc.load_text", p.clone())
+        },
+    ));
+    tile = tile.child(
+        col()
+            .absolute()
+            .left(px(inset))
+            .top(px(inset))
+            .bottom(px(inset))
+            .items_start()
+            .child(
+                text("01    /    PARAMETRIC PART")
+                    .text_size(px(t.text_caption))
+                    .font_family("monospace")
+                    .text_color(color!(t, dim)),
+            )
+            .child(
+                text("Motor plate")
+                    .mt(px(inset * 0.58))
+                    .text_size(px(type_scale::COVER.min(width * 0.065)))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(color!(t, ink)),
+            )
+            .child(
+                text("46 × 46 × 6 mm")
+                    .font_family("monospace")
+                    .text_size(px(t.text_ui))
+                    .text_color(color!(t, ink)),
+            )
+            .child(view().flex_1())
+            .child(
+                row().h(px(42.)).px(px(15.)).bg(color!(t, ink)).child(
+                    text("Open example      ↗")
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(t.text_ui))
+                        .text_color(color!(t, card)),
+                ),
+            ),
+    );
+    named(
+        w,
+        "start:plate".into(),
+        Some("doc.load_text".into()),
+        Some(params),
+        action.bind_trigger(tile),
+    )
+}
+
+pub(super) fn page(w: Window) -> View {
+    let t = w.colors();
+    let width = w.read(|s| s.window_width);
+    let room = (width * 0.882).clamp(280., 1270.);
+    let narrow = width < 850.;
+    let right = if narrow { room.min(550.) } else { room * 0.63 };
+    let section = |title| {
+        text(title)
+            .mt(px(36.))
+            .mb(px(12.))
+            .text_size(px(type_scale::TITLE))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(color!(t, ink))
+    };
+    let entry = |item: View, hint: &str| {
+        item.w_full()
+            .h(px(47.))
+            .justify_start()
+            .gap(px(10.))
+            .px(px(5.))
+            .bg(color!(t, card))
+            .border_b(px(1.))
+            .border_color(color!(t, rule))
+            .child(view().flex_1())
+            .child(
+                text(format!("{hint}    ›"))
+                    .text_size(px(t.text_caption))
+                    .text_color(color!(t, dim)),
+            )
+    };
+    let mut list = col()
+        .w(px(if narrow { right } else { room * 0.30 }))
+        .child(
+            text("Start")
+                .text_size(px(if narrow {
+                    type_scale::COVER
+                } else {
+                    type_scale::START
+                }))
+                .font_weight(FontWeight::BOLD)
+                .text_color(color!(t, ink))
+                .mb(px(24.)),
+        )
+        .child(entry(
+            workspace::action(w, "workspace:new", "＋    New document", false),
+            &super::super::shortcuts::label("ctrl-n"),
+        ))
+        .child(entry(
+            button(w, "start:open", "Open file…", "ui.picker", json!({})),
+            &super::super::shortcuts::label("ctrl-o"),
+        ))
+        .child(entry(
+            button(w, "start:import", "Import STEP", "ui.picker", json!({})),
+            "",
+        ));
+    let paths = crate::session::program::recent_paths();
+    if !paths.is_empty() {
+        list = list.child(section("Recent"));
+    }
+    for (i, path) in paths.iter().take(4).enumerate() {
+        let name = std::path::Path::new(path)
+            .file_name()
+            .and_then(|p| p.to_str())
+            .unwrap_or(path);
+        list = list.child(entry(
+            button(
+                w,
+                format!("start:recent:{i}"),
+                name,
+                "ui.open_tab",
+                json!({"path":path}),
+            ),
+            "",
+        ));
+    }
+    list = list.child(section("Examples")).child(entry(
+        button(
+            w,
+            "start:example",
+            "Motor plate",
+            "doc.load_text",
+            json!({"text":include_str!("../../../../../examples/gallery/motor_plate.cadio")}),
+        ),
+        "CADIO",
+    ));
+    let step = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/exchange/assembly-two-plates.step");
+    if step.is_file() {
+        list = list.child(entry(
+            button(
+                w,
+                "start:assembly",
+                "Two plates",
+                "ui.open_tab",
+                json!({"path":step}),
+            ),
+            "STEP",
+        ));
+    }
+    let content = if narrow {
+        col().gap(px(24.)).items_center()
+    } else {
+        row().items_start().justify_between()
+    };
+    pane(
+        w,
+        "start:page",
+        col()
+            .w_full()
+            .flex_1()
+            .min_h(px(0.))
+            .bg(color!(t, card))
+            .child(
+                scroll().flex_1().child(
+                    col()
+                        .w_full()
+                        .items_center()
+                        .pt(px(if narrow {
+                            24.
+                        } else {
+                            (width * 0.073).min(106.)
+                        }))
+                        .child(content.w(px(room)).child(list).child(cover(w, right)))
+                        .pb(px(20.)),
+                ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .h(px(if narrow { 56. } else { 90. }))
+                    .flex_shrink_0()
+                    .justify_center()
+                    .child(chrome::wordmark(w, 106.)),
+            ),
+    )
+}

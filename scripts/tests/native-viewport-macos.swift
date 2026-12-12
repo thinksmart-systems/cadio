@@ -296,21 +296,25 @@ func run() throws {
     let hole = try at(midX, midY)
     let outside = try at(bgX, bgY)
     let cap = try at(faceX, midY)
-    guard distance(hole, outside) <= 12 && distance(cap, outside) > 32 else {
+    // On Metal the sheet is visible through the bore with a soft contact shadow.
+    let clear = cpu ? distance(hole, outside) <= 12 : zip(hole.prefix(3), outside.prefix(3)).allSatisfy {
+      Double($0) >= 0.68 * Double($1) - 3 && Double($0) <= 0.86 * Double($1) + 3
+    }
+    guard clear && distance(cap, outside) > 32 && distance(cap, hole) > 12 else {
       throw Failure(
         "unexpected pixels: bore \(hole), outside \(outside), cap \(cap), vp \(vp), title \(title)")
     }
-    // Sample the geometry caption above the lower left of the GPU surface.
+    // Sample the orientation gizmo at the upper right of the GPU surface.
     // Looking up the label in the element tree cannot detect occluded glyphs.
     var hudInk = 0
-    for y in stride(from: 7, to: 20, by: 2) {
-      for x in stride(from: 7, to: 73, by: 2) {
-        if distance(try at(vp[0] + Double(x), title + vp[1] + vp[3] - Double(y)), outside) > 20 {
+    for y in stride(from: 16, to: 92, by: 2) {
+      for x in stride(from: 16, to: 92, by: 2) {
+        if distance(try at(vp[0] + vp[2] - Double(x), title + vp[1] + Double(y)), outside) > 20 {
           hudInk += 1
         }
       }
     }
-    guard hudInk > 3 else { throw Failure("HUD text did not appear over the viewport") }
+    guard hudInk > 3 else { throw Failure("Orientation gizmo did not appear over the viewport") }
     return (hole, outside, cap, hudInk)
   }
   if pixelsOnly {
@@ -375,7 +379,7 @@ func run() throws {
     let y = title + resized[1] + resized[3] / 2
     let hole = try at(x, y)
     let cap = try at(x + 8 * scale * resized[3] / vp[3], y)
-    guard distance(hole, pixels.1) <= 12 && distance(cap, pixels.2) <= 24 else {
+    guard distance(hole, pixels.0) <= 12 && distance(cap, pixels.2) <= 24 else {
       throw Failure("resized bore \(hole) and cap \(cap) differ from \(pixels.0), \(pixels.2)")
     }
     return (hole, cap)

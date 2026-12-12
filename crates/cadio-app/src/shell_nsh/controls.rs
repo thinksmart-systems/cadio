@@ -3,6 +3,7 @@
 mod document_metadata;
 mod kinematics;
 mod pending;
+mod start;
 mod workspace;
 use super::{Shared, state::Workbench};
 use crate::session::HandleInfo;
@@ -1046,6 +1047,10 @@ pub fn workbench(
         changed.get();
         w.read(|s| s.recovery_offered())
     });
+    let start = computed(move || {
+        changed.get();
+        w.read(|s| s.start && !s.recovery_offered())
+    });
     let palette_open = computed(move || {
         changed.get();
         w.read(|s| s.palette)
@@ -1079,6 +1084,7 @@ pub fn workbench(
         .bg(move || color!(colors(), viewport))
         .child(dynamic(move || {
             dark.get();
+            start.get();
             bar_state.get();
             app_bar(w)
         }))
@@ -1108,6 +1114,9 @@ pub fn workbench(
         }))
         .child(dynamic(move || {
             dark.get();
+            if start.get() {
+                return view();
+            }
             selected_ribbon.get();
             ribbon(w)
         }))
@@ -1124,8 +1133,18 @@ pub fn workbench(
                 view()
             }
         }))
+        .child(dynamic(move || {
+            dark.get();
+            if start.get() {
+                bar_state.get();
+                start::page(w)
+            } else {
+                view()
+            }
+        }))
         .child(
             row()
+                .style_when(move || start.get(), |v| v.hidden())
                 .w_full()
                 .flex_1()
                 .min_h(px(0.))
@@ -1230,13 +1249,20 @@ pub fn workbench(
                 view()
             }
         }))
-        .child(super::inspector::history(w))
-        .child(status::strip(
-            w,
-            dark,
-            status,
-            updater.control(move || color!(colors(), dim), t.text_caption),
-        ))
+        .child(
+            view()
+                .child(super::inspector::history(w))
+                .style_when(move || start.get(), |v| v.hidden()),
+        )
+        .child(
+            status::strip(
+                w,
+                dark,
+                status,
+                updater.control(move || color!(colors(), dim), t.text_caption),
+            )
+            .style_when(move || start.get(), |v| v.hidden()),
+        )
         .child(bindings)
         .child(ribbon::menu_overlay(w))
 }

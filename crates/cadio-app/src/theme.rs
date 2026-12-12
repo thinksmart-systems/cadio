@@ -45,9 +45,9 @@ pub struct IconPalette {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Tokens {
-    /// The application bar: the darkest chrome in either presentation.
+    /// Document and workspace chrome.
     pub app_bar: Rgba,
-    /// Pills and fields on the application bar.
+    /// Tabs and fields on the application bar.
     pub app_bar_alt: Rgba,
     pub app_bar_ink: Rgba,
     pub app_bar_dim: Rgba,
@@ -134,24 +134,21 @@ pub struct Tokens {
     pub text_lead: f32,
 }
 
-/// Both presentations share one type scale. At the 2x display this shell is
-/// verified on, these are 17, 19, 21, 23 and 25 device pixels.
-const TYPE: [f32; 5] = [8.5, 9.5, 10.5, 11.5, 12.5];
+/// Logical point sizes shared by light and dark presentations.
+const TYPE: [f32; 5] = [10., 11., 12., 12., 14.];
 
-// Radii are weak on purpose: a professional tool shows structure with hairlines
-// and alignment, not with soft shapes.
 const START_CARD_WIDTH: f32 = 300.;
 const PICKER_WIDTH: f32 = 420.;
 
-const RADIUS_CARD: f32 = 4.;
-const RADIUS_CONTROL: f32 = 3.;
-const RADIUS_CHIP: f32 = 2.;
+const RADIUS_CARD: f32 = 0.;
+const RADIUS_CONTROL: f32 = 0.;
+const RADIUS_CHIP: f32 = 0.;
 
 /// Row and control metrics. Dense on purpose: a person working all day needs
 /// more on screen than they need air around each item.
 #[cfg(feature = "nsh-workbench")]
 pub(crate) const NATIVE_STATUS_BAR: f32 = 28.;
-const APP_BAR_HEIGHT: f32 = 32.;
+pub(crate) const APP_BAR_HEIGHT: f32 = 32.;
 const TABS_HEIGHT: f32 = 26.;
 const RIBBON_HEIGHT: f32 = 68.;
 const TILE_WIDTH: f32 = 54.;
@@ -167,97 +164,68 @@ const HISTORY_CHIP_MAX: f32 = 148.;
 const CARD_PADDING: f32 = 6.;
 const GAP: f32 = 6.;
 
-/// Shared neutral tones reused across dark and light presentations.
-mod neutral {
-    pub const WHITE: u32 = 0xffffff;
-    pub const SLATE_950: u32 = 0x171d29;
-    pub const SLATE_900: u32 = 0x232b3a;
-    pub const SLATE_600: u32 = 0x5d6878;
-    pub const SLATE_500: u32 = 0x6d7684;
-    pub const SLATE_450: u32 = 0x7c8799;
-    pub const SLATE_400: u32 = 0x8b95a7;
-    pub const SLATE_300: u32 = 0x9aa3b0;
-    pub const COOL_200: u32 = 0xe2e7ee;
-    pub const COOL_100: u32 = 0xeff2f7;
-}
-
-/// Canonical dark-mode neutral ladder (deduplicated from 1-channel-apart grays).
-mod dark_palette {
-    pub const VIEWPORT: u32 = 0x14161a;
-    pub const RECESS: u32 = 0x1a1d22;
-    pub const SURFACE: u32 = 0x22252b;
-    pub const ELEVATED: u32 = 0x2c3038;
-    pub const BORDER: u32 = 0x343943;
-    pub const ICON_DARK: u32 = 0x363f4e;
-    pub const ICON_FILL: u32 = 0x4a5568;
-}
-
-/// Canonical light-mode neutral ladder:
-/// - Whites: `#ffffff` (card/on_accent) + `#f4f6f9` (soft chrome/headers)
-/// - Cool grays: `#eff2f7` (surface/canvas) + `#e2e7ee` (border/grid) + `#d4dce8` (major grid/fill)
-mod light_palette {
-    pub const SURFACE_SOFT: u32 = 0xf4f6f9;
-    pub const GRID_MAJOR: u32 = 0xd4dce8;
-    pub const BODY_FACE: u32 = 0xc3cddc;
-    pub const ICON_DARK: u32 = 0xb4c0d2;
-}
+const SIGNAL: u32 = 0xff491c;
+const INK: u32 = 0x181917;
+const STOCK: u32 = 0xf4f2ea;
+const PAPER: u32 = 0xfcfbf7;
+const GRAPHITE: u32 = 0x20211f;
 
 fn dark() -> Tokens {
     Tokens {
-        app_bar: rgb(neutral::SLATE_950),
-        app_bar_alt: rgb(neutral::SLATE_900),
-        app_bar_ink: rgb(neutral::COOL_200),
-        app_bar_dim: rgb(neutral::SLATE_400),
+        app_bar: rgb(GRAPHITE),
+        app_bar_alt: rgb(0x30322f),
+        app_bar_ink: rgb(0xf5f4ed),
+        app_bar_dim: rgb(0xb0b2ad),
 
-        viewport: rgb(dark_palette::VIEWPORT),
-        grid_minor: rgb(dark_palette::RECESS),
-        grid_major: rgb(dark_palette::SURFACE),
+        viewport: rgb(INK),
+        grid_minor: rgb(0x242522),
+        grid_major: rgb(0x30312e),
         sketch_grid: rgb(0x2a2b28),
 
-        card: rgb(dark_palette::SURFACE),
-        status: rgb(dark_palette::RECESS),
-        card_header: rgb(dark_palette::RECESS),
-        card_border: rgb(dark_palette::BORDER),
+        card: rgb(GRAPHITE),
+        status: rgb(GRAPHITE),
+        card_header: rgb(0x292b28),
+        card_border: rgb(0x393b37),
 
-        ink: rgb(neutral::COOL_100),
-        dim: rgb(neutral::SLATE_300),
-        muted: rgb(neutral::SLATE_500),
+        ink: rgb(0xf5f4ed),
+        dim: rgb(0xb0b2ad),
+        muted: rgb(0xa4a69f),
 
-        hover: rgb(dark_palette::ELEVATED),
-        pressed: rgb(dark_palette::BORDER),
-        chip: rgb(dark_palette::ELEVATED),
-        chip_ink: rgb(neutral::SLATE_300),
+        hover: rgb(0x30322f),
+        pressed: rgb(0x454843),
+        chip: rgb(0x30322f),
+        chip_ink: rgb(0xe3e3dd),
 
-        accent: rgb(0x3b7bfa),
-        on_accent: rgb(neutral::WHITE),
-        accent_soft: rgb(0x1e3160),
-        accent_ink: rgb(0xbcd3ff),
-        rule: rgb(dark_palette::ELEVATED),
+        accent: rgb(SIGNAL),
+        on_accent: rgb(INK),
+        accent_soft: rgb(0x572c1d),
+        accent_ink: rgb(0xff9876),
+        rule: rgb(0x393b37),
 
-        body_face: rgb(neutral::SLATE_300),
-        body_edge: rgb(dark_palette::RECESS),
+        body_face: rgb(0xc3c6c9),
+        body_edge: rgb(0x252725),
         preview_face: Rgba {
             a: 0.35,
-            ..rgb(0x1e3160)
+            ..rgb(0xff9876)
         },
 
-        warning: rgb(0xe0a83c),
-        ok: rgb(0x46c17c),
+        warning: rgb(0xffb677),
+        ok: rgb(0x81c9ad),
         axis_x: rgb(0xd9534f),
         axis_y: rgb(0x3aa757),
         axis_z: rgb(0x3b7bfa),
         icons: IconPalette {
-            base_fill: rgb(dark_palette::ICON_FILL),
-            base_light: rgb(neutral::SLATE_500),
-            base_dark: rgb(dark_palette::ICON_DARK),
-            base_stroke: rgb(neutral::COOL_200),
-            accent_fill: rgb(0x4b8bff),
-            accent_soft: rgb(0x284785),
-            accent_stroke: rgb(0x8cb8ff),
+            base_fill: rgb(0x555753),
+            base_light: rgb(0xa5a7a2),
+            base_dark: rgb(0x3d403f),
+            base_stroke: rgb(0xe9e9e5),
+            accent_fill: rgb(0xff805d),
+            accent_soft: rgb(0x572c1d),
+            accent_stroke: rgb(0xff9876),
             sketch_stroke: rgb(0x46c17c),
             sketch_fill: rgb(0x1f4936),
             constraint_stroke: rgb(0xf07167),
-            guide_stroke: rgb(neutral::SLATE_450),
+            guide_stroke: rgb(0xb0b2ad),
             danger_stroke: rgb(0xd9534f),
         },
 
@@ -292,57 +260,57 @@ fn dark() -> Tokens {
 
 fn light() -> Tokens {
     Tokens {
-        app_bar: rgb(light_palette::SURFACE_SOFT),
-        app_bar_alt: rgb(neutral::COOL_200),
-        app_bar_ink: rgb(neutral::SLATE_950),
-        app_bar_dim: rgb(neutral::SLATE_600),
+        app_bar: rgb(PAPER),
+        app_bar_alt: rgb(0xecece5),
+        app_bar_ink: rgb(INK),
+        app_bar_dim: rgb(0x565852),
 
-        viewport: rgb(neutral::COOL_100),
-        grid_minor: rgb(neutral::COOL_200),
-        grid_major: rgb(light_palette::GRID_MAJOR),
+        viewport: rgb(STOCK),
+        grid_minor: rgb(0xe9e7df),
+        grid_major: rgb(0xd7d6cf),
         sketch_grid: rgb(0xe2e1d9),
 
-        card: rgb(neutral::WHITE),
-        status: rgb(light_palette::SURFACE_SOFT),
-        card_header: rgb(light_palette::SURFACE_SOFT),
-        card_border: rgb(neutral::COOL_200),
+        card: rgb(PAPER),
+        status: rgb(PAPER),
+        card_header: rgb(0xf2f1eb),
+        card_border: rgb(0xd7d6cf),
 
-        ink: rgb(neutral::SLATE_950),
-        dim: rgb(neutral::SLATE_600),
-        muted: rgb(neutral::SLATE_400),
+        ink: rgb(INK),
+        dim: rgb(0x565852),
+        muted: rgb(0x666861),
 
-        hover: rgb(neutral::COOL_100),
-        pressed: rgb(neutral::COOL_200),
-        chip: rgb(neutral::COOL_100),
-        chip_ink: rgb(neutral::SLATE_500),
+        hover: rgb(0xecece5),
+        pressed: rgb(0xd7d6cf),
+        chip: rgb(0xecece5),
+        chip_ink: rgb(0x363733),
 
-        accent: rgb(0x2f6feb),
-        on_accent: rgb(neutral::WHITE),
-        accent_soft: rgb(0xc9dcfc),
-        accent_ink: rgb(0x1a4fb8),
-        rule: rgb(neutral::COOL_200),
+        accent: rgb(SIGNAL),
+        on_accent: rgb(INK),
+        accent_soft: rgb(0xffe4d8),
+        accent_ink: rgb(0xa72e09),
+        rule: rgb(0xd7d6cf),
 
-        body_face: rgb(light_palette::BODY_FACE),
-        body_edge: rgb(neutral::SLATE_500),
-        preview_face: rgb(0xc4d9fb),
+        body_face: rgb(0xcdd0d2),
+        body_edge: rgb(0x686a64),
+        preview_face: rgb(0xffc5ae),
 
-        warning: rgb(0xb5762a),
-        ok: rgb(0x2f9e63),
+        warning: rgb(0x923700),
+        ok: rgb(0x216750),
         axis_x: rgb(0xd9534f),
         axis_y: rgb(0x3aa757),
         axis_z: rgb(0x2f6feb),
         icons: IconPalette {
-            base_fill: rgb(light_palette::GRID_MAJOR),
-            base_light: rgb(neutral::COOL_100),
-            base_dark: rgb(light_palette::ICON_DARK),
-            base_stroke: rgb(neutral::SLATE_900),
-            accent_fill: rgb(0x2f6feb),
-            accent_soft: rgb(0xbcd4fb),
-            accent_stroke: rgb(0x1a4fb8),
+            base_fill: rgb(0xd7d6cf),
+            base_light: rgb(0xf4f2ea),
+            base_dark: rgb(0xa9aaa4),
+            base_stroke: rgb(0x333430),
+            accent_fill: rgb(SIGNAL),
+            accent_soft: rgb(0xffe4d8),
+            accent_stroke: rgb(0xa72e09),
             sketch_stroke: rgb(0x1f8e54),
             sketch_fill: rgb(0xd2f1e0),
             constraint_stroke: rgb(0xd64541),
-            guide_stroke: rgb(neutral::SLATE_450),
+            guide_stroke: rgb(0x63645f),
             danger_stroke: rgb(0xc93b37),
         },
 
@@ -401,4 +369,6 @@ pub fn rgba_hex(color: Rgba) -> String {
 pub(crate) mod type_scale {
     pub const PANEL_TITLE: f32 = 12.5;
     pub const TITLE: f32 = 18.;
+    pub const COVER: f32 = 48.;
+    pub const START: f32 = 82.;
 }
