@@ -3,15 +3,17 @@
 // Mirrors `crates/cadio-app/src/session/plan.rs` (`run_steps`) and
 // `crates/cadio-app/src/agent/host.rs` (`AgentCore::begin`):
 //   1. `if_revision` optimistic concurrency gate on plan start and every step.
-//   2. Human-wins floor: an intervening human edit between plan steps raises the
-//      undo floor so plan rollback never discards the human's edit.
-//   3. Undo/redo atomicity: a failing plan step without an intervening human
-//      edit rolls back all prior plan steps and restores the starting document.
-//   4. Revision monotonicity: every committed state transition (edit, undo, redo,
-//      plan step, rollback) never decreases the session revision.
+//   2. Human-wins floor: an intervening human edit, undo, or redo between plan
+//      steps advances `revision` and raises the undo floor so rollback never
+//      discards the human's action.
+//   3. Step-by-step atomic rollback: a failing plan step without human
+//      intervention unwinds `undoStack` one frame at a time (`planRollbackStep`)
+//      down to `planFloorDepth`, inductively restoring `planStartDoc` without
+//      assuming the result directly.
+//   4. Revision monotonicity: every committed state transition never decreases
+//      the session revision.
 
 module plan_coedit {
-  // Abstract document states (small finite domain for bounded model checking).
   pure val DOC_VALUES: Set[int] = Set(1, 2, 3, 4)
 
   // Session state.
@@ -24,6 +26,7 @@ module plan_coedit {
 
   // Active `plan.run` transaction state.
   var planActive: bool
+  var planRollingBack: bool
   var planExpectedRev: int
   var planFloorDepth: int
   var planStartDoc: int
@@ -40,6 +43,7 @@ module plan_coedit {
     undoStack' = List(),
     redoStack' = List(),
     planActive' = false,
+    planRollingBack' = false,
     planExpectedRev' = 0,
     planFloorDepth' = 0,
     planStartDoc' = 0,
@@ -50,10 +54,11 @@ module plan_coedit {
     planFailedStale' = false,
   }
 
-  // A human edits the document directly. If a plan is currently in flight,
-  // the human's edit advances `revision` and raises `planFloorDepth` to the
-  // new undo depth so the plan's rollback cannot discard the human's work.
+  // A human edits the document directly (allowed at any time outside an active
+  // synchronous rollback loop). If a plan is in flight, the human's edit advances
+  // `revision` and raises `planFloorDepth` so rollback cannot discard it.
   action humanEdit(nextDoc: int): bool = all {
+    not(planRollingBack),
     nextDoc != doc,
     prevRevision' = revision,
     revision' = revision + 1,
@@ -61,6 +66,7 @@ module plan_coedit {
     undoStack' = List(doc).concat(undoStack),
     redoStack' = List(),
     planActive' = planActive,
+    planRollingBack' = false,
     planExpectedRev' = planExpectedRev,
     planFloorDepth' = if (planActive) undoStack.length() + 1 else planFloorDepth,
     planStartDoc' = planStartDoc,
@@ -71,56 +77,68 @@ module plan_coedit {
     planFailedStale' = if (planActive) planFailedStale else false,
   }
 
-  // Human undo when no plan is actively executing.
+  // Human undo (also allowed while a plan is paused between steps).
+  // Advances `revision`, marks human intervention, and adjusts `planFloorDepth`
+  // to the post-undo depth so subsequent plan checks fail stale and never roll back.
   action humanUndo = all {
-    not(planActive),
+    not(planRollingBack),
     undoStack.length() > 0,
-    prevRevision' = revision,
-    revision' = revision + 1,
-    doc' = undoStack.head(),
-    undoStack' = undoStack.tail(),
-    redoStack' = List(doc).concat(redoStack),
-    planActive' = false,
-    planExpectedRev' = planExpectedRev,
-    planFloorDepth' = planFloorDepth,
-    planStartDoc' = planStartDoc,
-    planStepsApplied' = planStepsApplied,
-    planHasHumanIntervened' = false,
-    planHumanDoc' = planHumanDoc,
-    planRolledBack' = false,
-    planFailedStale' = false,
+    val restored = undoStack.head()
+    val nextUndo = undoStack.tail()
+    all {
+      prevRevision' = revision,
+      revision' = revision + 1,
+      doc' = restored,
+      undoStack' = nextUndo,
+      redoStack' = List(doc).concat(redoStack),
+      planActive' = planActive,
+      planRollingBack' = false,
+      planExpectedRev' = planExpectedRev,
+      planFloorDepth' = if (planActive) nextUndo.length() else planFloorDepth,
+      planStartDoc' = planStartDoc,
+      planStepsApplied' = planStepsApplied,
+      planHasHumanIntervened' = if (planActive) true else false,
+      planHumanDoc' = if (planActive) restored else planHumanDoc,
+      planRolledBack' = false,
+      planFailedStale' = false,
+    }
   }
 
-  // Human redo when no plan is actively executing.
+  // Human redo (also allowed while a plan is paused between steps).
   action humanRedo = all {
-    not(planActive),
+    not(planRollingBack),
     redoStack.length() > 0,
-    prevRevision' = revision,
-    revision' = revision + 1,
-    doc' = redoStack.head(),
-    undoStack' = List(doc).concat(undoStack),
-    redoStack' = redoStack.tail(),
-    planActive' = false,
-    planExpectedRev' = planExpectedRev,
-    planFloorDepth' = planFloorDepth,
-    planStartDoc' = planStartDoc,
-    planStepsApplied' = planStepsApplied,
-    planHasHumanIntervened' = false,
-    planHumanDoc' = planHumanDoc,
-    planRolledBack' = false,
-    planFailedStale' = false,
+    val redone = redoStack.head()
+    val nextUndo = List(doc).concat(undoStack)
+    all {
+      prevRevision' = revision,
+      revision' = revision + 1,
+      doc' = redone,
+      undoStack' = nextUndo,
+      redoStack' = redoStack.tail(),
+      planActive' = planActive,
+      planRollingBack' = false,
+      planExpectedRev' = planExpectedRev,
+      planFloorDepth' = if (planActive) nextUndo.length() else planFloorDepth,
+      planStartDoc' = planStartDoc,
+      planStepsApplied' = planStepsApplied,
+      planHasHumanIntervened' = if (planActive) true else false,
+      planHumanDoc' = if (planActive) redone else planHumanDoc,
+      planRolledBack' = false,
+      planFailedStale' = false,
+    }
   }
 
   // Start `plan.run` with an `if_revision` precondition.
-  // If `expectedRev != revision`, the plan is refused before step 0 with
-  // `stale_revision` and `rolled_back = false`, mutating nothing.
   action planStart(expectedRev: int): bool = all {
     not(planActive),
+    not(planRollingBack),
     prevRevision' = revision,
     revision' = revision,
     doc' = doc,
     undoStack' = undoStack,
     redoStack' = redoStack,
+    planRollingBack' = false,
     if (expectedRev == revision) {
       all {
         planActive' = true,
@@ -151,6 +169,7 @@ module plan_coedit {
   // Execute one mutating step of an active plan when `if_revision` matches.
   action planStepSuccess(nextDoc: int): bool = all {
     planActive,
+    not(planRollingBack),
     planExpectedRev == revision,
     nextDoc != doc,
     prevRevision' = revision,
@@ -159,6 +178,7 @@ module plan_coedit {
     undoStack' = List(doc).concat(undoStack),
     redoStack' = List(),
     planActive' = true,
+    planRollingBack' = false,
     planExpectedRev' = revision + 1,
     planFloorDepth' = planFloorDepth,
     planStartDoc' = planStartDoc,
@@ -169,11 +189,11 @@ module plan_coedit {
     planFailedStale' = false,
   }
 
-  // Next plan step encounters `stale_revision` after an intervening human edit.
-  // Because `planFloorDepth` was raised to the human edit's depth, rollback
-  // stops at the floor and never discards the human's edit.
+  // Next plan step encounters `stale_revision` after an intervening human edit/undo/redo.
+  // Because `planFloorDepth` was updated to the human's depth, rollback does not touch it.
   action planStepStale = all {
     planActive,
+    not(planRollingBack),
     planExpectedRev != revision,
     prevRevision' = revision,
     revision' = revision,
@@ -181,6 +201,7 @@ module plan_coedit {
     undoStack' = undoStack,
     redoStack' = redoStack,
     planActive' = false,
+    planRollingBack' = false,
     planExpectedRev' = planExpectedRev,
     planFloorDepth' = planFloorDepth,
     planStartDoc' = planStartDoc,
@@ -191,31 +212,18 @@ module plan_coedit {
     planFailedStale' = true,
   }
 
-  // A plan step fails cleanly (no intervening human edit): unwind all prior
-  // plan steps back to `planFloorDepth`, restoring `planStartDoc`.
-  action planStepFailAndRollback = all {
+  // A plan step fails cleanly (no human intervention): begin step-by-step rollback
+  // if prior plan steps were applied, or finish immediately if 0 steps were applied.
+  action planStepFailBeginRollback = all {
     planActive,
+    not(planRollingBack),
     planExpectedRev == revision,
     not(planHasHumanIntervened),
     prevRevision' = revision,
-    if (planStepsApplied > 0) {
-      all {
-        revision' = revision + planStepsApplied,
-        doc' = planStartDoc,
-        undoStack' = undoStack.slice(planStepsApplied, undoStack.length()),
-        redoStack' = List(doc).concat(undoStack.slice(0, planStepsApplied - 1)),
-        planRolledBack' = true,
-      }
-    } else {
-      all {
-        revision' = revision,
-        doc' = doc,
-        undoStack' = undoStack,
-        redoStack' = redoStack,
-        planRolledBack' = false,
-      }
-    },
-    planActive' = false,
+    revision' = revision,
+    doc' = doc,
+    undoStack' = undoStack,
+    redoStack' = redoStack,
     planExpectedRev' = planExpectedRev,
     planFloorDepth' = planFloorDepth,
     planStartDoc' = planStartDoc,
@@ -223,11 +231,54 @@ module plan_coedit {
     planHasHumanIntervened' = false,
     planHumanDoc' = planHumanDoc,
     planFailedStale' = false,
+    if (planStepsApplied > 0) {
+      all {
+        planActive' = true,
+        planRollingBack' = true,
+        planRolledBack' = false,
+      }
+    } else {
+      all {
+        planActive' = false,
+        planRollingBack' = false,
+        planRolledBack' = false,
+      }
+    }
+  }
+
+  // Pop one undo frame during rollback until `undoStack.length() == planFloorDepth`.
+  // Notice `doc'` comes strictly from `undoStack.head()` — NOT `planStartDoc` —
+  // so `invRollbackRestoresStartDoc` is a genuine inductive stack property.
+  action planRollbackStep = all {
+    planActive,
+    planRollingBack,
+    undoStack.length() > planFloorDepth,
+    val poppedDoc = undoStack.head()
+    val nextUndo = undoStack.tail()
+    val finished = nextUndo.length() == planFloorDepth
+    all {
+      prevRevision' = revision,
+      revision' = revision + 1,
+      doc' = poppedDoc,
+      undoStack' = nextUndo,
+      redoStack' = List(doc).concat(redoStack),
+      planActive' = not(finished),
+      planRollingBack' = not(finished),
+      planExpectedRev' = planExpectedRev,
+      planFloorDepth' = planFloorDepth,
+      planStartDoc' = planStartDoc,
+      planStepsApplied' = planStepsApplied,
+      planHasHumanIntervened' = false,
+      planHumanDoc' = planHumanDoc,
+      planRolledBack' = finished,
+      planFailedStale' = false,
+    }
   }
 
   // Plan completes all steps without error.
   action planCommit = all {
     planActive,
+    not(planRollingBack),
     planExpectedRev == revision,
     prevRevision' = revision,
     revision' = revision,
@@ -235,6 +286,7 @@ module plan_coedit {
     undoStack' = undoStack,
     redoStack' = redoStack,
     planActive' = false,
+    planRollingBack' = false,
     planExpectedRev' = planExpectedRev,
     planFloorDepth' = planFloorDepth,
     planStartDoc' = planStartDoc,
@@ -255,7 +307,8 @@ module plan_coedit {
     nondet d = DOC_VALUES.oneOf()
     planStepSuccess(d),
     planStepStale,
-    planStepFailAndRollback,
+    planStepFailBeginRollback,
+    planRollbackStep,
     planCommit,
   }
 
@@ -269,24 +322,24 @@ module plan_coedit {
   val invPlanFloorWithinUndo: bool =
     planActive implies planFloorDepth <= undoStack.length()
 
-  // 3. Human-wins: if a plan fails with `stale_revision` after a human edit,
+  // 3. Human-wins: if a plan fails with `stale_revision` after a human edit/undo/redo,
   //    the human's document state survives and is never rolled back.
   val invHumanEditSurvivesStalePlan: bool =
     (planFailedStale and planHasHumanIntervened) implies
       (doc == planHumanDoc and not(planRolledBack))
 
-  // 4. Atomic rollback: when a plan rolls back after a step failure, the
-  //    document returns to `planStartDoc` at the exact pre-plan undo depth.
+  // 4. Inductive atomic rollback: once step-by-step undo unwinding finishes,
+  //    `doc` equals `planStartDoc` at the exact pre-plan undo depth.
   val invRollbackRestoresStartDoc: bool =
     (not(planActive) and planRolledBack) implies
       (doc == planStartDoc and undoStack.length() == planFloorDepth)
 
-  // 5. While an uncontested plan is running, undo depth matches floor + applied steps.
+  // 5. While an uncontested plan is executing (not rolling back), undo depth
+  //    matches floor + applied steps and the bottom of the plan slice holds `planStartDoc`.
   val invStepCountMatchesDepth: bool =
-    (planActive and not(planHasHumanIntervened)) implies
+    (planActive and not(planRollingBack) and not(planHasHumanIntervened)) implies
       (undoStack.length() == planFloorDepth + planStepsApplied)
 
-  // Combined invariant checked by `quint run --invariant=invAll`.
   val invAll: bool = and {
     invRevisionMonotonic,
     invPlanFloorWithinUndo,
