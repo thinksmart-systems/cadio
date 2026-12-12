@@ -3,17 +3,113 @@ use super::{
     Feature, PENDING_ID, Placement, Session, ViewState, apply_radial_explode, display, fixture,
 };
 
-impl Session {
-    /// A preview owns the candidate geometry. The open tab owns the view.
-    pub(crate) fn preview_scene(&self, candidate: &Self) -> Vec<cadio_viewer::SceneEntity> {
-        candidate.build_scene_with_overrides(&self.view, None)
+use cadio_viewer::SceneEntity;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
+
+struct DisplaySource {
+    body: Weak<cadio_model::Body>,
+    placement: Placement,
+    index: usize,
+}
+
+pub(super) struct CachedScene {
+    key: u64,
+    entities: Vec<SceneEntity>,
+    bodies: BTreeMap<String, DisplaySource>,
+}
+
+impl CachedScene {
+    fn new(key: u64, session: &Session, scene: &[SceneEntity]) -> Self {
+        let mut bodies = BTreeMap::new();
+        // Explode translates the displayed vertices relative to the whole assembly.
+        // Only cache source placements before any such translation.
+        if session.view.explode == 0.0 {
+            let slots: BTreeMap<_, _> = scene
+                .iter()
+                .enumerate()
+                .map(|(i, entity)| (entity.id.to_string(), i))
+                .collect();
+            for feature in session.computed_features() {
+                if let Some(body) = &feature.body
+                    && let Some(&index) = slots.get(&feature.id)
+                {
+                    bodies.insert(
+                        feature.id.clone(),
+                        DisplaySource {
+                            body: Arc::downgrade(body),
+                            placement: feature.placement,
+                            index,
+                        },
+                    );
+                }
+            }
+        }
+        Self {
+            key,
+            entities: scene.to_vec(),
+            bodies,
+        }
     }
 
-    pub(super) fn build_scene_with_overrides(
+    fn unchanged(
+        &self,
+        id: &str,
+        body: &Arc<cadio_model::Body>,
+        placement: Placement,
+    ) -> Option<&SceneEntity> {
+        let source = self.bodies.get(id)?;
+        (placement == source.placement && Arc::ptr_eq(&source.body.upgrade()?, body))
+            .then(|| &self.entities[source.index])
+    }
+}
+
+impl Session {
+    /// The geometry the document shows: its bodies, plus the feature being
+    /// built while there is one. The preview is not in the document, so this is
+    /// the only place it enters the picture.
+    pub fn scene(&self) -> Vec<SceneEntity> {
+        let _guard = crate::trace::Guard::new(crate::trace::start(), "scene");
+        // Building it is the most expensive thing a frame does — every body sampled, banded and
+        // triangulated — and it was being rebuilt for every reader, every frame: picking, the
+        // compass, the bounds and the paint all asked. The key names only what the scene depends on,
+        // so a camera move does not throw it away.
+        let key = self.scene_key();
+        let mut cache = self.scene_cache.borrow_mut();
+        if let Some(cached) = cache.as_ref()
+            && cached.key == key
+        {
+            return cached.entities.clone();
+        }
+        let scene = self.build_scene_with_overrides(&self.view, None, None);
+        *cache = Some(CachedScene::new(key, self, &scene));
+        scene
+    }
+
+    /// Build a read-only scene snapshot with temporary per-entity placement overrides (used by
+    /// live single-joint DOF drag previews without mutating `Session`).
+    pub fn scene_with_placement_overrides(
+        &self,
+        overrides: &BTreeMap<String, Placement>,
+    ) -> Vec<SceneEntity> {
+        self.build_scene_with_overrides(
+            &self.view,
+            Some(overrides),
+            self.scene_cache.borrow().as_ref(),
+        )
+    }
+
+    /// A preview owns the candidate geometry. The open tab owns the view.
+    pub(crate) fn preview_scene(&self, candidate: &Self) -> Vec<SceneEntity> {
+        candidate.build_scene_with_overrides(&self.view, None, self.scene_cache.borrow().as_ref())
+    }
+
+    fn build_scene_with_overrides(
         &self,
         view: &ViewState,
-        overrides: Option<&std::collections::BTreeMap<String, Placement>>,
-    ) -> Vec<cadio_viewer::SceneEntity> {
+        overrides: Option<&BTreeMap<String, Placement>>,
+        cache: Option<&CachedScene>,
+    ) -> Vec<SceneEntity> {
         let features = self.computed_features();
         // A feature being built already takes its place, so the committed bodies
         // make room for it instead of being pushed aside when it lands.
@@ -35,13 +131,20 @@ impl Session {
                 None => !feature.suppressed && !feature.hidden,
             }
         };
-        let mut scene: Vec<cadio_viewer::SceneEntity> = features
+        let mut scene: Vec<SceneEntity> = features
             .iter()
             .filter_map(|feature| match feature.body.as_ref() {
                 Some(body) => {
                     let placement = overrides
                         .and_then(|map| map.get(&feature.id).copied())
                         .unwrap_or(feature.placement);
+                    if let Some(previous) =
+                        cache.and_then(|scene| scene.unchanged(&feature.id, body, placement))
+                    {
+                        let mut entity = previous.clone();
+                        entity.visible = entity_visible(feature);
+                        return Some(entity);
+                    }
                     Some(display::entity(
                         body,
                         &feature.id,

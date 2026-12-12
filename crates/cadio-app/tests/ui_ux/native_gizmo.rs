@@ -300,3 +300,42 @@ fn preview_tracks_isolation_and_explode_before_during_and_after_an_edit() {
     }
     assert_eq!(bench.session().undo_depth(), undo + 1);
 }
+
+#[test]
+fn preview_of_one_plate_preserves_its_fasteners_and_updates_its_occurrences() {
+    let mut w = Workbench::new();
+    w.call(
+        "doc.create_body",
+        json!({"width":60,"height":36,"above":4,"below":4}),
+    )
+    .unwrap();
+    w.call("doc.occurrence", json!({"definition":"f1","x":80}))
+        .unwrap();
+    w.call("doc.create_cylinder", json!({"radius":2,"height":12}))
+        .unwrap();
+    for i in 0..16 {
+        w.call("doc.occurrence", json!({"definition":"f3","x":10*i,"y":24}))
+            .unwrap();
+    }
+    let initial = w.session().scene();
+    let undo = w.session().undo_depth();
+    for i in 1..=12 {
+        w.call(
+            "ui.begin_push_pull",
+            json!({"id":"f1","faces":[1],"distance":i as f64/4.}),
+        )
+        .unwrap();
+        let preview = w.task_preview_scene().unwrap();
+        assert_eq!(&preview[2..], &initial[2..]);
+        assert_ne!(preview[0].faces, initial[0].faces);
+        assert_ne!(preview[1].faces, initial[1].faces);
+        assert_eq!(w.session().undo_depth(), undo);
+    }
+    let preview = w.task_preview_scene().unwrap().to_vec();
+    w.call("ui.begin_push_pull", json!({"commit":true}))
+        .unwrap();
+    assert_eq!(w.session().scene(), preview);
+    assert_eq!(w.session().undo_depth(), undo + 1);
+    w.call("doc.undo", json!({})).unwrap();
+    assert_eq!(w.session().scene(), initial);
+}
