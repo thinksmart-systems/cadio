@@ -45,3 +45,6 @@ mod native_drawing_links;
 
 #[cfg(feature = "nsh-workbench")]
 mod native_assembly_browser;
+
+#[cfg(feature = "nsh-workbench")]
+mod native_inference;

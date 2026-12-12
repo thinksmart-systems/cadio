@@ -55,6 +55,17 @@ struct Step {
     anchor: Option<Point2>,
 }
 impl Draft {
+    fn inference(&self) -> crate::sketch_tools::inference::Inference<'_> {
+        crate::sketch_tools::inference::Inference {
+            points: &self.points,
+            arcs: &self.arcs,
+            constraints: self.constraints.clone(),
+            projected_circles: &self.projected_circles,
+            projected_vertices: self.projected_vertices(),
+            auto_constrain: self.auto_constrain,
+        }
+    }
+
     fn projected_vertices(&self) -> Vec<usize> {
         crate::session::projection::profile_anchors(&self.points, &self.links)
             .into_iter()
@@ -1120,23 +1131,14 @@ impl Workbench {
                         && !draft.freeform.armed;
                     draft.add(local)?;
                     if line && draft.points.len() > previous && target.is_some() {
-                        let count = draft.constraints.len();
-                        let projected_vertices = draft.projected_vertices();
-                        crate::sketch_tools::inference::Inference {
-                            points: &draft.points,
-                            arcs: &draft.arcs,
-                            constraints: &mut draft.constraints,
-                            projected_circles: &draft.projected_circles,
-                            projected_vertices: &projected_vertices,
-                            contour_closed: draft.freeform.closed,
-                            auto_constrain: draft.auto_constrain,
-                        }
-                        .apply_inferred_snap_constraints(
+                        let mut inference = draft.inference();
+                        inference.apply_inferred_snap_constraints(
                             previous.checked_sub(1),
                             previous,
                             target,
                         );
-                        if draft.constraints.len() != count {
+                        if inference.constraints.len() != draft.constraints.len() {
+                            draft.constraints = inference.constraints;
                             draft.solve(None);
                         }
                     }
@@ -1255,13 +1257,17 @@ impl Workbench {
                     .edit_id
                     .as_deref()
                     .is_some_and(|id| !tab.session.sketch_constraints(id).is_empty());
-                let constraints = draft.constraints.clone();
-                if !constraints.is_empty()
+                if !draft.constraints.is_empty()
                     && draft.solve(None).status
                         == crate::session::sketch_constraints::ConstraintStatus::OverConstrained
                 {
                     return Err(refusal("over-constrained sketch"));
                 }
+                let mut inference = draft.inference();
+                if !draft.freeform.closed && draft.tool == "line" {
+                    inference.infer_closing_edge();
+                }
+                let constraints = inference.constraints;
                 let mut payload = json!({"points":draft.points.iter().map(|p|[p.x,p.y]).collect::<Vec<_>>(),
                     "arcs":draft.arcs.iter().map(|(i,p)|json!({"after":i,"through":[p.x,p.y]})).collect::<Vec<_>>(),
                     "plane":draft.plane_name,"at":draft.offset+draft.outward_sign*draft.depth*0.5,"below":draft.depth*0.5,"above":draft.depth*0.5});
