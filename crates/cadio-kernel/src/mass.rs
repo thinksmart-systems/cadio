@@ -689,34 +689,12 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
                     .unwrap_or(0.0)
             }
         }
-        // A cylindrical patch trimmed by a seam, as above: both the area and the normal
-        // integral come from the loop in the cylinder's own coordinates.
-        SurfaceDef::Cylinder {
-            origin,
-            axis,
-            radius,
-        } if face
-            .loops
-            .iter()
-            .flat_map(|loop_| &loop_.coedges)
-            .any(|coedge| {
-                body.edge(coedge.edge)
-                    .and_then(|edge| body.curve(edge.curve))
-                    .is_some_and(|curve| {
-                        matches!(curve, CurveDef::CylinderSeam { .. } | CurveDef::Nurbs(_))
-                    })
-            }) =>
-        {
-            let (area, normal) = cylinder_patch(body, face, *origin, *axis, *radius)
-                .unwrap_or((0.0, Vector3::new(0.0, 0.0, 0.0)));
-            (Vector3::from(*origin).dot(normal) + radius * area) / 3.0
-        }
         SurfaceDef::Cylinder {
             origin,
             axis,
             radius,
         } => {
-            let (area, normal) = cylinder_rim_integrals(body, face, *origin, *axis, *radius);
+            let (area, normal) = cylinder_integrals(body, face, *origin, *axis, *radius);
             (radius * area + Vector3::from(*origin).dot(normal)) / 3.0
         }
         SurfaceDef::Cone { apex, axis, slope } => {
@@ -827,33 +805,11 @@ fn face_area(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
             let corners = corner_points(body, face);
             crate::sphere::patch_area(*centre, *radius, &corners).unwrap_or(0.0)
         }
-        // A part of a cylinder bounded by a quartic seam is not a band between two rims, so the
-        // band formula does not describe it. For those the area comes from Green's theorem over
-        // the loop in the cylinder's own `(theta, x)` coordinates: `A = r * closed_integral(theta
-        // dx)`, where the loop walks the boundary of the patch.
         SurfaceDef::Cylinder {
             origin,
             axis,
             radius,
-        } if face
-            .loops
-            .iter()
-            .flat_map(|loop_| &loop_.coedges)
-            .any(|coedge| {
-                body.edge(coedge.edge)
-                    .and_then(|edge| body.curve(edge.curve))
-                    .is_some_and(|curve| {
-                        matches!(curve, CurveDef::CylinderSeam { .. } | CurveDef::Nurbs(_))
-                    })
-            }) =>
-        {
-            cylinder_patch_area(body, face, *origin, *axis, *radius).unwrap_or(0.0)
-        }
-        SurfaceDef::Cylinder {
-            origin,
-            axis,
-            radius,
-        } => cylinder_rim_integrals(body, face, *origin, *axis, *radius).0,
+        } => cylinder_integrals(body, face, *origin, *axis, *radius).0,
         SurfaceDef::Cone { axis, slope, .. } => cone_integrals(body, face, *axis, *slope).0,
         // A torus's area: exact closed-form over rectangular patches, or Green's-theorem
         // 16-point Gauss-Legendre boundary integration over trimmed/hole `(u, v)` loops.
@@ -1232,17 +1188,6 @@ fn parameter_integrals(surface: &SurfaceDef, face: &Face) -> (f64, f64) {
     (area, term)
 }
 
-/// A cylindrical patch's area, from the loop in the cylinder's own coordinates.
-fn cylinder_patch_area(
-    body: &Body,
-    face: &Face,
-    origin: Point3,
-    axis: Vector3,
-    radius: f64,
-) -> Option<f64> {
-    cylinder_patch(body, face, origin, axis, radius).map(|(area, _)| area)
-}
-
 /// A cylindrical patch's area and its `∫ n dA`, both from the loop in the cylinder's own
 /// `(theta, x)` coordinates.
 ///
@@ -1509,11 +1454,32 @@ fn cone_integrals(body: &Body, face: &Face, axis: Vector3, slope: f64) -> (f64, 
     (signed_area.abs(), normal * signed_area.signum())
 }
 
-/// In cylindrical coordinates (θ,z), forward area is r dθ dz. On the oriented
-/// boundary this is −r ∮ z dθ. A straight generator contributes zero. A circle
-/// or oblique section ellipse projects to a circle about the axis, so θ advances
-/// uniformly through its signed arc. Its height is a constant plus a sinusoid,
-/// whose sinusoidal part averages to its midpoint value times sinc(half the span).
+/// Cylinders with spline or quartic trims use quadrature in the cylinder's parameters.
+fn cylinder_integrals(
+    body: &Body,
+    face: &Face,
+    origin: Point3,
+    axis: Vector3,
+    radius: f64,
+) -> (f64, Vector3) {
+    if face
+        .loops
+        .iter()
+        .flat_map(|ring| &ring.coedges)
+        .any(|coedge| {
+            body.edge(coedge.edge)
+                .and_then(|edge| body.curve(edge.curve))
+                .is_some_and(|c| matches!(c, CurveDef::CylinderSeam { .. } | CurveDef::Nurbs(_)))
+        })
+    {
+        return cylinder_patch(body, face, origin, axis, radius).unwrap_or((0.0, Vector3::ZERO));
+    }
+    cylinder_rim_integrals(body, face, origin, axis, radius)
+}
+
+/// In cylindrical coordinates (θ,z), forward area is r dθ dz, or −r ∮ z dθ.
+/// A generator contributes no angle. A planar section projects to a circle about
+/// the axis, so its angle advances uniformly and its height varies sinusoidally.
 fn cylinder_rim_integrals(
     body: &Body,
     face: &Face,
@@ -1521,55 +1487,82 @@ fn cylinder_rim_integrals(
     axis: Vector3,
     radius: f64,
 ) -> (f64, Vector3) {
-    let mut signed_area = 0.0;
-    let mut normal_sum = Vector3::ZERO;
+    let mut area = 0.0;
+    let mut normal = Vector3::ZERO;
     let mut winding = 0;
-    for ring in &face.loops {
-        let mut arc_sum = 0.0;
-        let mut height_integral = 0.0;
-        for coedge in &ring.coedges {
-            let Some(curve) = body
-                .edge(coedge.edge)
-                .and_then(|edge| body.curve(edge.curve))
-            else {
-                continue;
-            };
-            let (CurveDef::Circle {
-                centre,
-                normal,
-                span,
-                ..
-            }
-            | CurveDef::Ellipse {
-                centre,
-                normal,
-                span,
-                ..
-            }) = curve
-            else {
-                continue;
-            };
-            let mean_height_times_span = (*centre - origin).dot(axis) * span
-                + (curve.point_at(0.5) - *centre).dot(axis) * (2.0 * (span * 0.5).sin());
-            let orientation = if coedge.sense == Sense::Forward {
-                1.0
-            } else {
-                -1.0
-            };
-            let turn = orientation * normal.dot(axis).signum();
-            arc_sum += turn * span;
-            height_integral += turn * mean_height_times_span;
-        }
-        // A band's two separate rims bound the cylinder in opposite directions.
-        // The orientation of either rim considered on its own is arbitrary.
-        let turns = (arc_sum / std::f64::consts::TAU).round() as i32;
+    let mut add = |angle: f64, height: f64, vector: Vector3| {
+        // A periodic band's two complete rims can be traversed alike, whether stored
+        // as two loops or joined by a seam. Orient complete rims in opposition.
+        let turns = (angle / std::f64::consts::TAU).round() as i32;
         let direction = if winding * turns > 0 { -1 } else { 1 };
         winding += direction * turns;
-        let sign = f64::from(direction);
-        signed_area -= sign * radius * height_integral;
-        normal_sum = normal_sum + loop_vector_area(body, ring) * sign;
+        area -= f64::from(direction) * radius * height;
+        normal = normal + vector * f64::from(direction);
+    };
+    for ring in &face.loops {
+        let boundary = |c: &cadio_model::Coedge| {
+            let edge = body.edge(c.edge)?;
+            Some((edge, body.curve(edge.curve)?))
+        };
+        // Start at a generator so a complete rim split into multiple arcs stays together.
+        let generator = ring
+            .coedges
+            .iter()
+            .position(|c| matches!(boundary(c), Some((_, CurveDef::Line { .. }))));
+        let start = generator.unwrap_or(0);
+        let (mut angle, mut height, mut vector) = (0., 0., Vector3::ZERO);
+        let (mut first, mut last) = (None, None);
+        for c in ring.coedges[start..].iter().chain(&ring.coedges[..start]) {
+            let Some((edge, curve)) = boundary(c) else {
+                continue;
+            };
+            let sign = if c.sense == Sense::Forward { 1. } else { -1. };
+            let edge_vector = curve_vector_area(body, edge, curve) * sign;
+            match curve {
+                CurveDef::Circle {
+                    centre,
+                    normal,
+                    span,
+                    ..
+                }
+                | CurveDef::Ellipse {
+                    centre,
+                    normal,
+                    span,
+                    ..
+                } => {
+                    let i = usize::from(c.sense == Sense::Reversed);
+                    first.get_or_insert(edge.vertices[i]);
+                    last = Some(edge.vertices[1 - i]);
+                    let turn = sign * normal.dot(axis).signum();
+                    angle += turn * span;
+                    // The oscillating part of the height integrates to its midpoint
+                    // value times 2 sin(span/2); the constant is the centre's height.
+                    height += turn
+                        * ((*centre - origin).dot(axis) * span
+                            + (curve.point_at(0.5) - *centre).dot(axis)
+                                * (2. * (span * 0.5).sin()));
+                    vector = vector + edge_vector;
+                }
+                _ => {
+                    add(if first == last { angle } else { 0. }, height, vector);
+                    add(0., 0., edge_vector);
+                    (angle, height, vector) = (0., 0., Vector3::ZERO);
+                    (first, last) = (None, None);
+                }
+            }
+        }
+        add(
+            if generator.is_none() || first == last {
+                angle
+            } else {
+                0.
+            },
+            height,
+            vector,
+        );
     }
-    (signed_area.abs(), normal_sum * signed_area.signum())
+    (area.abs(), normal * area.signum())
 }
 
 /// One loop's corner points, in traversal order.
