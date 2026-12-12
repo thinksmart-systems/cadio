@@ -1556,11 +1556,9 @@ impl Session {
             return;
         }
         let id = format!("h{}", self.program.len() + 1);
-        let mut record = cadio_model::Record::new(id, command, params);
+        let mut record = self.authored_record(id, command, params, &created);
         if !created.is_empty() {
-            record
-                .resolved
-                .insert("created".to_owned(), created.clone());
+            record.resolved.insert("created".to_owned(), created);
         }
         for kind in ["created", "deleted"] {
             if let Some(value) = result.get(kind) {

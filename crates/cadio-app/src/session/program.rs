@@ -8,6 +8,34 @@ use cadio_model::{Document, DocumentId};
 
 use super::{Registry, Session, UiSnapshot};
 
+impl Session {
+    /// A tile can take one or both operands from the selection. The resulting recipe
+    /// already names both bodies in order, even after the command changes the selection.
+    pub(super) fn authored_record(
+        &self,
+        id: String,
+        command: &str,
+        params: serde_json::Value,
+        created: &[String],
+    ) -> cadio_model::Record {
+        if let [result] = created
+            && let Some(recipe) = self
+                .document_feature(result)
+                .and_then(|f| f.recipe.as_ref())
+            && recipe.is_boolean()
+        {
+            let operands = &recipe.params;
+            let params = if recipe.command == "doc.cut" {
+                serde_json::json!({"target":operands["a"],"tool":operands["b"]})
+            } else {
+                operands.clone()
+            };
+            return cadio_model::Record::new(id, &recipe.command, params);
+        }
+        cadio_model::Record::new(id, command, params)
+    }
+}
+
 /// Why a document could not be replayed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProgramError {

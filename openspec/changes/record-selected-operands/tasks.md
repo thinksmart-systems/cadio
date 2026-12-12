@@ -1,0 +1,2 @@
+- [x] Persist the ordered inputs of journalled cuts and Boolean combinations.
+- [x] Reopen with no selection, compare all combinations and verify a placed cut in STEP.
