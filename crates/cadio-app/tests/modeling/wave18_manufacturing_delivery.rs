@@ -768,6 +768,7 @@ fn wave18_ribbon_file_export_controls_and_chrome_geometry_across_resolutions() {
             }
         }
 
+        visual.click("appbar:switcher");
         visual
             .call("system.press", json!({ "name": "appbar:export" }))
             .expect("open Export popover");

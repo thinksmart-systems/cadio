@@ -255,15 +255,21 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
             wait(lambda:handle("ribbon:section:Orient"))
             click_handle("ribbon:tab:Model")
             wait(lambda:handle("toolbar:dropdown:boolean"))
+            click_handle("appbar:switcher")
             click_handle("appbar:export")
             check_popup_anchor("ribbon:menu:export",handle("appbar:export"))
             click_handle("toolbar:doc.export_step")
             wait(lambda:doc.with_suffix(".step").is_file())
             assert doc.with_suffix(".step").read_bytes().startswith(b"ISO-10303-21")
+            if not handle("appbar:export"):
+                click_handle("appbar:switcher")
             click_handle("appbar:export")
             wait(lambda:handle("toolbar:doc.export_step"))
             display.key(wid,"Escape")
             wait(lambda:not handle("ribbon:menu:export"))
+            if handle("appbar:export"):
+                display.key(wid,"Escape")
+                wait(lambda:not handle("appbar:export"))
             # Check the painted active underline after real mode switches. The
             # accent changes with the theme, but only one tab has a saturated rule.
             def highlighted(mode):

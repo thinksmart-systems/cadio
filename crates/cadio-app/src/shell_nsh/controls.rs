@@ -102,6 +102,17 @@ pub(super) fn button(
     command: &str,
     params: Value,
 ) -> View {
+    command_button(w, name, label, command, params, false)
+}
+
+fn command_button(
+    w: Window,
+    name: impl Into<String>,
+    label: impl Into<String>,
+    command: &str,
+    params: Value,
+    icon_only: bool,
+) -> View {
     let name = name.into();
     let label = label.into();
     let id = command.to_owned();
@@ -128,6 +139,7 @@ pub(super) fn button(
     );
     let t = w.colors();
     let appbar = name.starts_with("appbar:");
+    let compact = w.read(|s| s.window_width < 1050.);
     let appbar_history = matches!(name.as_str(), "appbar:undo" | "appbar:redo");
     let close_tab = name.starts_with("appbar:tab:close:");
     let nav = name.starts_with("nav:");
@@ -139,8 +151,11 @@ pub(super) fn button(
     } else {
         ribbon::button_icon(&name, &id, &params)
     };
-    let quick =
-        (appbar || nav || visibility || history) && name != "appbar:palette" && icon.is_some();
+    let switcher = name == "appbar:switcher" && w.read(|s| s.tabs().tabs.len() == 1);
+    let quick = !switcher
+        && (icon_only || appbar || nav || visibility || history || name == "tool:style")
+        && (name != "appbar:palette" || compact)
+        && icon.is_some();
     let mut body = row()
         .flex_shrink_0()
         .h(px(t.control_height))
@@ -198,28 +213,24 @@ pub(super) fn button(
         } else {
             20.
         };
+        let tool = appbar_history || name == "tool:style";
         body = body
-            .w(px(size))
-            .h(px(size))
-            .opacity(move || {
-                if appbar_history || allowed.get() {
-                    1_f32
-                } else {
-                    0.45
-                }
-            })
+            .w(px(if tool { 29. } else { size }))
+            .h(px(if tool { 25. } else { size }))
+            .opacity(move || if allowed.get() { 1_f32 } else { 0.45 })
             .px(px(0.))
             .justify_center()
             .tooltip(tooltip_text(t, hint));
     } else if name == "appbar:palette" {
         body = body
-            .w(px(180.))
+            .w(px(134.))
             .h(px(24.))
             .gap(px(6.))
-            .rounded(px(12.))
+            .rounded(px(t.radius_control))
             .border(px(1.))
             .border_color(color!(t, card_border))
-            .bg(color!(t, app_bar_alt))
+            .bg(color!(t, app_bar))
+            .justify_between()
             .child(
                 text(label)
                     .text_size(px(t.text_caption))
@@ -241,6 +252,7 @@ pub(super) fn button(
         let compact_caption =
             detail || nav || name.starts_with("compass:") || name == "inspector:config:add";
         let inverse = match name.as_str() {
+            "sketch:close" => true,
             "source:mode:rust" => {
                 w.read(|s| s.source().mode == crate::session::builtin::SourceMode::Rust)
             }
@@ -261,13 +273,18 @@ pub(super) fn button(
                     color!(t, muted)
                 }
             })
-            .text_size(px(if compact_caption {
+            .text_size(px(if name.starts_with("start:") {
+                t.text_lead
+            } else if compact_caption {
                 t.text_micro
-            } else if status_filter {
+            } else if status_filter || name == "dimension:try" {
                 t.text_caption
             } else {
                 t.text_ui
             }));
+        if name == "dimension:try" {
+            caption = caption.font_weight(FontWeight::SEMIBOLD).underline();
+        }
         if detail {
             caption = caption.truncate().flex_1().min_w(px(0.));
             body = body.overflow_hidden().tooltip(tooltip_text(t, label));
@@ -406,203 +423,12 @@ pub(super) fn named(
         .on_layout(move |_: &Bounds<Points>| measure())
 }
 
-fn app_bar(w: Window) -> View {
-    let t = w.colors();
-    let tabs = computed(move || {
-        w.changed.get();
-        w.read(|s| s.tabs().tabs)
-    });
-    let tab_space = signal(480_f32);
-    let geometry = ribbon::ScrollGeometry::default();
-    let sampled = geometry.clone();
-    let separator = || {
-        view()
-            .w(px(1.))
-            .h(px(14.))
-            .flex_shrink_0()
-            .bg(color!(t, rule))
-    };
-    row()
-        .w_full()
-        .h(px(t.app_bar_height))
-        .flex_shrink_0()
-        .gap(px(t.gap))
-        .px(px(8.))
-        .bg(color!(t, app_bar))
-        .child(
-            row()
-                .px(px(8.))
-                .flex_shrink_0()
-                .child(pane(w, "appbar:brand", {
-                    let ink = t.app_bar_ink;
-                    let svg_text = include_str!("../../assets/wordmark.svg").replace(
-                        "currentColor",
-                        &format!(
-                            "rgb({},{},{})",
-                            (ink.r * 255.).round() as u8,
-                            (ink.g * 255.).round() as u8,
-                            (ink.b * 255.).round() as u8
-                        ),
-                    );
-                    view().w(px(76.)).h(px(15.3)).child(
-                        svg(nsh_core::element::ImageSrc::svg_markup(&svg_text))
-                            .w_full()
-                            .h_full(),
-                    )
-                })),
-        )
-        .child(separator())
-        .child(button(w, "appbar:open", "Open…", "ui.picker", json!({})))
-        .child(button(w, "appbar:save", "Save", "doc.save", json!({})))
-        .child(ribbon::menu_button(
-            w,
-            crate::ribbon::RibbonMenu::Export,
-            "appbar:export",
-            "Export ▾",
-        ))
-        .child(separator())
-        .child(button(w, "appbar:undo", "Undo", "edit.undo", json!({})))
-        .child(button(w, "appbar:redo", "Redo", "doc.redo", json!({})))
-        .child(workspace::modes(w))
-        .child(separator())
-        .child(
-            scroll()
-                .horizontal()
-                .flex_1()
-                .min_w(px(0.))
-                .h(px(24.))
-                .test_id("appbar:tab_scroll")
-                .on_layout(move |b: &Bounds<Points>| tab_space.set(b.size.width.0))
-                .on_scroll(move |e: &ScrollEvent| geometry.scroll(w, e.offset.x.0))
-                .child(dynamic(move || {
-                    provide_context(sampled.clone());
-                    let tabs = tabs.get();
-                    let cap = match tabs.len() {
-                        1..=3 => 168.,
-                        4..=5 => 136.,
-                        count => (720. / count.max(1) as f32).clamp(52., 108.),
-                    };
-                    let available = (tab_space.get() - 166.) / tabs.len().max(1) as f32;
-                    let cap = cap.min(available.max(52.));
-                    let mut list = row().gap(px(4.)).h(px(24.));
-                    for tab in tabs {
-                        list = list.child(document_tab(w, tab, cap));
-                    }
-                    list.child(button(w, "appbar:new_tab", "New", "ui.new_tab", json!({})))
-                        .child(button(
-                            w,
-                            "appbar:switcher",
-                            "Documents",
-                            "ui.switcher",
-                            json!({}),
-                        ))
-                        .child(super::design::open(w))
-                })),
-        )
-        .child(button(
-            w,
-            "appbar:theme",
-            "Theme",
-            "ui.toggle_theme",
-            json!({}),
-        ))
-        .child(button(
-            w,
-            "appbar:palette",
-            "Search commands…",
-            "ui.palette",
-            json!({}),
-        ))
-}
-
-fn document_tab(w: Window, tab: crate::session::builtin::TabSummaryInfo, cap: f32) -> View {
-    let t = w.colors();
-    let active = tab.active;
-    let index = tab.index;
-    let label = if tab.dirty {
-        format!("{}*", tab.name)
-    } else {
-        tab.name
-    };
-    let name = format!("appbar:tab:{index}");
-    let parts = use_button_parts(ButtonPartsConfig::new(
-        format!("cadio.{name}"),
-        label.clone(),
-        move || w.run("ui.switch_tab", json!({"index":index})),
-    ));
-    let mut title = row()
-        .gap(px(5.))
-        .h(px(22.))
-        .min_w(px(28.))
-        .max_w(px(cap - 21.))
-        .pl(px(if active { 6. } else { 8. }))
-        .pr(px(4.))
-        .overflow_hidden()
-        .tooltip(tooltip_text(t, tab.title));
-    if active {
-        title = title.child(
-            view()
-                .w(px(2.))
-                .h(px(10.))
-                .rounded(px(1.))
-                .bg(color!(t, accent))
-                .flex_shrink_0(),
-        );
-    }
-    title = title.child(
-        text(label)
-            .text_size(px(t.text_caption))
-            .truncate()
-            .text_color(if active {
-                color!(t, app_bar_ink)
-            } else {
-                color!(t, app_bar_dim)
-            }),
-    );
-    row()
-        .min_w(px(52.))
-        .h(px(24.))
-        .flex_shrink_0()
-        .rounded(px(t.radius_control))
-        .border(px(1.))
-        .border_color(if active {
-            color!(t, card_border)
-        } else {
-            color!(t, app_bar)
-        })
-        .bg(if active {
-            color!(t, app_bar_alt)
-        } else {
-            color!(t, app_bar)
-        })
-        .child(named(
-            w,
-            name,
-            Some("ui.switch_tab".into()),
-            Some(json!({"index":index})),
-            parts.bind_trigger(title),
-        ))
-        .child(
-            button(
-                w,
-                format!("appbar:tab:close:{index}"),
-                "Close tab",
-                "ui.close_tab",
-                json!({"index":index}),
-            )
-            .mr(px(3.))
-            .bg(if active {
-                color!(t, app_bar_alt)
-            } else {
-                color!(t, app_bar)
-            }),
-        )
-}
-
+mod chrome;
+use chrome::{app_bar, file_tools};
 mod assembly_browser;
 mod catalog;
 mod divider;
-mod metrics;
+pub(super) mod metrics;
 pub(super) mod ribbon;
 mod status;
 
@@ -1096,10 +922,22 @@ pub fn workbench(
         changed,
         command_context,
     };
+    effect(move || {
+        let width = nsh_core::element::window().width.0;
+        let dark = nsh_core::element::dark();
+        w.workbench_event(|s| {
+            s.window_width = width;
+            s.system_dark = dark;
+            if s.follow_system {
+                s.dark = dark;
+            }
+            Ok(())
+        })
+    });
     let t = w.colors();
     let updater = super::updates::Updater::new();
     #[cfg(target_os = "macos")]
-    desktop_menu(w, updater);
+    desktop_menu::install(w, updater);
     effect(move || {
         changed.get();
         let target = w.state.with(|s| s.borrow_mut().save_picker.take());
@@ -1167,6 +1005,19 @@ pub fn workbench(
     let left_width = signal(208_f32);
     let right_width = signal(None::<f32>);
 
+    let bar_state = computed(move || {
+        changed.get();
+        w.read(|s| {
+            (
+                s.mode(),
+                s.window_width,
+                s.follow_system,
+                s.start,
+                s.tabs().tabs.len(),
+            )
+        })
+    });
+
     let drawing_open = computed(move || {
         changed.get();
         w.read(|s| s.drawing().is_open())
@@ -1228,6 +1079,7 @@ pub fn workbench(
         .bg(move || color!(colors(), viewport))
         .child(dynamic(move || {
             dark.get();
+            bar_state.get();
             app_bar(w)
         }))
         .child(documents::panels(w))
@@ -1393,73 +1245,5 @@ mod documents;
 mod typed;
 
 #[cfg(target_os = "macos")]
-fn desktop_menu(w: Window, updater: super::updates::Updater) {
-    use nsh_core::{
-        desktop::MenuRole,
-        element::desktop::{MenuItem as Item, set_application_menu},
-    };
-    let command = |title: &str, id: &'static str| {
-        Item::new(title).on_select(move || {
-            let _ = w.run(id, json!({}));
-        })
-    };
-    let channel = |title: &str, name: &'static str| {
-        Item::new(title)
-            .disabled(!updater.installed())
-            .on_select(move || updater.channel(name))
-    };
-    set_application_menu(Some(vec![
-        Item::submenu(
-            "Cadio",
-            [
-                Item::role(MenuRole::About),
-                Item::separator(),
-                Item::new("Check for Updates…")
-                    .disabled(!updater.installed())
-                    .on_select(move || updater.check()),
-                Item::submenu(
-                    "Update Channel",
-                    [channel("Stable", "stable"), channel("Beta", "beta")],
-                ),
-                Item::separator(),
-                Item::role(MenuRole::Hide),
-                Item::role(MenuRole::Quit),
-            ],
-        ),
-        Item::submenu(
-            "File",
-            [
-                command("New Document", "ui.new_tab"),
-                command("Open…", "ui.picker"),
-                command("Save", "doc.save"),
-                command("Close Tab", "ui.close_tab"),
-            ],
-        ),
-        Item::submenu(
-            "Edit",
-            [
-                command("Undo Document", "edit.undo"),
-                command("Redo Document", "doc.redo"),
-                Item::separator(),
-                Item::role(MenuRole::Cut),
-                Item::role(MenuRole::Copy),
-                Item::role(MenuRole::Paste),
-                Item::role(MenuRole::SelectAll),
-            ],
-        ),
-        Item::submenu(
-            "View",
-            [
-                command("Fit Model", "view.fit"),
-                command("Toggle Theme", "ui.toggle_theme"),
-                Item::role(MenuRole::ToggleFullScreen),
-            ],
-        ),
-        Item::submenu(
-            "Window",
-            [Item::role(MenuRole::Minimize), Item::role(MenuRole::Zoom)],
-        ),
-    ]));
-}
-
-mod sketch;
+mod desktop_menu;
+pub(super) mod sketch;

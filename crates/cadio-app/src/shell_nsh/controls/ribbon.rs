@@ -579,7 +579,10 @@ pub(super) fn render(w: Window) -> View {
         .bg(color!(t, card))
         .border_b(px(1.))
         .border_color(color!(t, card_border))
-        .child(tabs)
+        .child(
+            tabs.child(button(w, "appbar:undo", "Undo", "edit.undo", json!({})))
+                .child(button(w, "appbar:redo", "Redo", "doc.redo", json!({}))),
+        )
         .child(
             view().py(px(4.)).child(
                 scroll()

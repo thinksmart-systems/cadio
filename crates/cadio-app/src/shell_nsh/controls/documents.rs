@@ -49,7 +49,24 @@ pub(super) fn panels(w: Window) -> View {
             let tabs = w.read(|s| s.tabs().tabs);
             let mut rows = col()
                 .gap(px(2.))
+                .child(file_tools(w).child(button(
+                    w,
+                    "switcher:new_tab",
+                    "New",
+                    "ui.new_tab",
+                    json!({}),
+                )))
                 .child(text("Open documents").text_color(color!(t, dim)));
+            if tabs.len() == 1 {
+                rows = rows.child(super::super::design::open(w));
+                rows = rows.child(button(
+                    w,
+                    "appbar:tab:close:0",
+                    "Close document",
+                    "ui.close_tab",
+                    json!({"index":0}),
+                ));
+            }
             for tab in tabs {
                 let title = if tab.active {
                     format!("▸ {}", tab.title)
