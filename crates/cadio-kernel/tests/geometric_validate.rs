@@ -461,6 +461,135 @@ fn an_edge_that_leaves_a_spheres_radius_is_off_the_sphere() {
 }
 
 #[test]
+fn a_face_accepts_its_exact_surface_distance_limit() {
+    use cadio_model::{CurveDef, SurfaceDef};
+
+    let origin = Point3::new(0.0, 0.0, 0.0);
+    let axis = Vector3::new(0.0, 0.0, 1.0);
+    let plane = SurfaceDef::Plane {
+        origin,
+        normal: axis,
+    };
+    for (surface, a, b, limit) in [
+        (
+            plane.clone(),
+            Point3::new(0.0, 0.0, 0.125),
+            Point3::new(2.0, 0.0, 0.125),
+            0.125,
+        ),
+        (
+            SurfaceDef::Cylinder {
+                origin,
+                axis,
+                radius: 4.0,
+            },
+            Point3::new(4.125, 0.0, 0.0),
+            Point3::new(4.125, 0.0, 2.0),
+            0.125,
+        ),
+        (
+            SurfaceDef::Offset {
+                base: Box::new(plane),
+                distance: 2.0,
+            },
+            Point3::new(0.0, 0.0, 2.125),
+            Point3::new(2.0, 0.0, 2.125),
+            0.125,
+        ),
+        (
+            SurfaceDef::Sphere {
+                centre: origin,
+                radius: 4.875,
+            },
+            Point3::new(4.0, 0.0, 0.0),
+            Point3::new(5.0, 0.0, 0.0),
+            0.875,
+        ),
+    ] {
+        let mut body = carrier(surface, CurveDef::line(a, b), a, b);
+        body.kind = cadio_model::BodyKind::Sheet;
+        body.shells[0].faces.truncate(1);
+        body.shells[0].faces[0].tolerance.linear = limit;
+        for edge in &mut body.edges {
+            edge.tolerance.linear = limit;
+        }
+        for vertex in &mut body.vertices {
+            vertex.tolerance.linear = limit;
+        }
+        assert_eq!(validate(&body), Ok(()), "{:?}", body.surfaces[0]);
+        body.shells[0].faces[0].tolerance.linear = limit - 0.0625;
+        assert_eq!(validate(&body), Err(ValidationError::CurveOffSurface));
+    }
+}
+
+#[test]
+fn surface_checks_see_a_curve_that_leaves_the_face_between_its_ends() {
+    use cadio_model::{CurveDef, NurbsCurve, SurfaceDef};
+
+    let origin = Point3::new(0.0, 0.0, 0.0);
+    let axis = Vector3::new(0.0, 0.0, 1.0);
+    for (surface, controls) in [
+        (
+            SurfaceDef::Cylinder {
+                origin,
+                axis,
+                radius: 4.0,
+            },
+            [
+                Point3::new(4.0, 0.0, 0.0),
+                Point3::new(5.0, 0.0, 1.0),
+                Point3::new(4.0, 0.0, 2.0),
+            ],
+        ),
+        (
+            SurfaceDef::Offset {
+                base: Box::new(SurfaceDef::Plane {
+                    origin,
+                    normal: axis,
+                }),
+                distance: 2.0,
+            },
+            [
+                Point3::new(0.0, 0.0, 2.0),
+                Point3::new(1.0, 0.0, 3.0),
+                Point3::new(2.0, 0.0, 2.0),
+            ],
+        ),
+        (
+            SurfaceDef::Sphere {
+                centre: origin,
+                radius: 4.0,
+            },
+            [
+                Point3::new(4.0, 0.0, 0.0),
+                Point3::new(2.0, 2.0, 0.0),
+                Point3::new(0.0, 4.0, 0.0),
+            ],
+        ),
+    ] {
+        let [a, _, b] = controls;
+        let mut body = carrier(surface, CurveDef::line(a, b), a, b);
+        body.kind = cadio_model::BodyKind::Sheet;
+        body.shells[0].faces.truncate(1);
+        body.curves[0] = CurveDef::Nurbs(
+            NurbsCurve::new(
+                2,
+                controls.to_vec(),
+                vec![1.0; 3],
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            )
+            .expect("quadratic test curve"),
+        );
+        assert_eq!(
+            validate(&body),
+            Err(ValidationError::CurveOffSurface),
+            "{:?}",
+            body.surfaces[0]
+        );
+    }
+}
+
+#[test]
 fn a_boolean_body_has_loops_that_are_chains() {
     // The cell walk collects a face's edges from the cell it bounds, which does not know what order they run in.
     // Before the walk followed the vertices, the Steinmetz body's loops were 64 coedges whose consecutive ends
