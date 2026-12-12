@@ -5,6 +5,7 @@ mod kinematics;
 mod rebuild;
 mod recovery;
 mod refused;
+mod restore;
 pub(super) mod studio;
 mod task;
 mod typed;
@@ -110,7 +111,9 @@ pub struct Workbench {
     pub(super) agent: AgentState,
     pub(super) agent_directory: Option<std::path::PathBuf>,
     pub(super) agent_filter: builtin::AgentFilterName,
-    journal_tabs: BTreeMap<u64, u64>,
+    journal_tabs: BTreeMap<u64, (u64, u64)>,
+    restores: BTreeMap<u64, restore::Restore>,
+    pub(super) failed_plans: BTreeMap<u64, String>,
     pub(super) handles: BTreeMap<String, HandleInfo>,
 }
 
@@ -195,6 +198,8 @@ impl Workbench {
             agent_directory: None,
             agent_filter: Default::default(),
             journal_tabs: BTreeMap::new(),
+            restores: BTreeMap::new(),
+            failed_plans: BTreeMap::new(),
             agent_open: false,
         }
     }
@@ -233,7 +238,11 @@ impl Workbench {
         Ok(())
     }
     pub(super) fn owns_entry(&self, sequence: u64) -> bool {
-        self.journal_tabs.get(&sequence) == Some(&self.active_tab_id())
+        self.journal_tabs.get(&sequence)
+            == Some(&(
+                self.active_tab_id(),
+                self.tabs[self.active].document_generation,
+            ))
     }
 
     pub(super) fn active_tab_id(&self) -> u64 {
@@ -542,6 +551,13 @@ impl Workbench {
         policy: Option<&Policy>,
     ) -> Result<CallOutcome, CommandError> {
         let before = (self.active_tab_id(), self.session().revision());
+        if self.previewed_task().is_some()
+            && !id.starts_with("observe.")
+            && !id.starts_with("view.")
+            && !matches!(id, "system.press" | "ui.toggle_theme" | "agent.status")
+        {
+            self.end_task_preview();
+        }
         let had_context = (self.sketch_open(), self.drawing().is_open());
         let result = self.dispatch(id, params.clone(), policy);
         if result.is_ok()
@@ -711,6 +727,18 @@ impl Workbench {
                 {
                     return Err(refusal(
                         "The journal entry belongs to a different document tab",
+                    ));
+                }
+                if id == "ui.agent_undo"
+                    && let Some(seq) = params["sequence"].as_u64()
+                    && self
+                        .agent
+                        .journal
+                        .iter()
+                        .any(|entry| entry.sequence == seq && entry.command == "plan.run")
+                {
+                    return Err(refusal(
+                        "A plan may contain several edits. Review task restoration instead.",
                     ));
                 }
                 let ui = self.command_snapshot();
@@ -1157,6 +1185,25 @@ impl Workbench {
                     .get(&p.name)
                     .ok_or_else(|| refusal(format!("no control is named `{}`", p.name)))?
                     .clone();
+                let restore = p.name.starts_with("agent:restore:");
+                if restore
+                    || p.name.starts_with("agent:before:")
+                    || p.name.starts_with("agent:current:")
+                {
+                    let meta = h.params.ok_or_else(|| refusal("Task is unavailable"))?;
+                    let seq = meta["sequence"]
+                        .as_u64()
+                        .ok_or_else(|| refusal("Missing task"))?;
+                    let revision = meta["revision"]
+                        .as_u64()
+                        .ok_or_else(|| refusal("Missing revision"))?;
+                    if restore {
+                        self.restore_task(seq, revision)?;
+                    } else {
+                        self.compare_task(seq, revision, p.name.starts_with("agent:before:"))?;
+                    }
+                    return Ok(done(json!({"name":p.name,"command":"system.press"})));
+                }
                 if self.workspace_action(&p.name) {
                     return Ok(done(json!({"name":p.name,"command":"system.press"})));
                 }
@@ -1353,7 +1400,11 @@ impl Workbench {
     pub(super) fn answer_agent(&mut self, core: &mut AgentCore, request: Request) -> Response {
         let before = self.session().revision();
         let started = std::time::Instant::now();
-        let origin = self.active_tab_id();
+        let origin = (
+            self.active_tab_id(),
+            self.tabs[self.active].document_generation,
+        );
+        let parameters = restore::Restore::capture(&request, self.session());
         let decision = core.begin(
             &mut self.tabs[self.active].session,
             &self.registry,
@@ -1388,6 +1439,7 @@ impl Workbench {
         if let Some(last) = self.agent.journal.last() {
             self.journal_tabs.retain(|seq, _| *seq >= last.sequence);
         }
+        self.finish_task(&request, &response, parameters);
         response
     }
 }

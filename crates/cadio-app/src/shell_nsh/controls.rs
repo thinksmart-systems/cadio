@@ -1373,7 +1373,7 @@ pub fn workbench(
         }))
         .child(dynamic(move || {
             if agent_open.get() {
-                super::journal::panel(w)
+                super::journal::panel(w, false)
             } else {
                 view()
             }

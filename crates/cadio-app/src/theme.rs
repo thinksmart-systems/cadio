@@ -397,4 +397,5 @@ pub fn rgba_hex(color: Rgba) -> String {
 #[cfg(feature = "nsh-workbench")]
 pub(crate) mod type_scale {
     pub const PANEL_TITLE: f32 = 12.5;
+    pub const TITLE: f32 = 18.;
 }

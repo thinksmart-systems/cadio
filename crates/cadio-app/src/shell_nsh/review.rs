@@ -5,11 +5,25 @@ use nsh_core::prelude::*;
 use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
 use serde_json::{Value, json};
 
+pub(super) struct RollbackPreview {
+    pub sequence: u64,
+    pub scene: Vec<cadio_viewer::SceneEntity>,
+    pub bore: Option<PreviewBore>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct PreviewBore {
+    pub face: usize,
+    pub origin: cadio_viewer::Vec3,
+    pub diameter: f32,
+}
+
 #[derive(Default)]
 pub(super) struct ReviewPanel {
     pub(super) open: bool,
     pub(super) pending: Option<PendingPatchReview>,
     pub(super) comparison: Option<Value>,
+    pub(super) rollback_preview: Option<RollbackPreview>,
     pub(super) generation: u64,
     pub(super) comparison_generation: u64,
 }

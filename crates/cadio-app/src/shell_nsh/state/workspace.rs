@@ -24,6 +24,16 @@ impl Workbench {
     }
 
     pub(in crate::shell_nsh) fn workspace_action(&mut self, name: &str) -> bool {
+        if matches!(
+            name,
+            "workspace:code"
+                | "workspace:model"
+                | "workspace:review"
+                | "workspace:side"
+                | "workspace:browser"
+        ) {
+            self.end_task_preview();
+        }
         let mode = self.mode();
         let ws = &mut self.workspace;
         match name {
