@@ -181,6 +181,15 @@ jobs:
           system: desktop
           cache-group: desktop-ci
           cache-writer: "false"
+      - name: Compile the agent suite
+        run: cargo test --locked --profile ci -p cadio-app --test agent --no-run
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: design-test-deps-${{ runner.os }}-${{ runner.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/design-test-deps
+          merge-multiple: true
+      - name: Restore available design SDK dependencies
+        run: bash scripts/tests/restore-design-test-deps.sh
       - name: Run agent, MCP, driver, and citation suites
         run: |
           CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a \

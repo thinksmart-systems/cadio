@@ -8,7 +8,11 @@ suite=$3
 test_cmd=(cargo test --offline --locked --profile ci -p cadio-app --no-default-features --features "$feature" --test "$suite")
 if [[ "$feature" == nsh-workbench ]]; then
   # The mounted suites spend more time compiling the kernel than running it on macOS.
-  test_cmd+=(--config 'profile.ci.package.cadio-kernel.opt-level=0')
+  test_cmd+=(
+    --config 'profile.ci.package.cadio-kernel.opt-level=0'
+    --config 'profile.ci.codegen-units=4'
+    --config 'profile.ci.build-override.codegen-units=4'
+  )
 fi
 case "$mode" in
   build) exec "${test_cmd[@]}" --no-run ;;
