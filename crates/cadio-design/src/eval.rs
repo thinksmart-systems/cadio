@@ -733,6 +733,7 @@ impl TrackedConstraint {
 
 #[derive(Clone, Debug)]
 struct TrackedSketch {
+    projections: Vec<cadio_model::sketch::ProfileProjection>,
     plane: Plane,
     datum_plane: Option<String>,
     at: Option<TrackedScalar>,
@@ -3390,6 +3391,12 @@ impl<'a> EvalCtx<'a> {
                 sk.points = expect_point2_list(&args[0], arg_exprs[0].span(), self.source)?;
                 Ok(Value::Sketch(sk))
             }
+            "project_edge" => {
+                check_arity(method, args, 4, span, self.source)?;
+                sk.projections
+                    .push(projection::parse(args, span, self.source)?);
+                Ok(Value::Sketch(sk))
+            }
             "arc" => {
                 check_arity(method, args, 2, span, self.source)?;
                 let after = expect_usize(&args[0], arg_exprs[0].span(), self.source)?;
@@ -3481,6 +3488,9 @@ impl<'a> EvalCtx<'a> {
         built = built.at(at_scalar.value);
         let pts_vals: Vec<[f64; 2]> = sk.points.iter().map(|[x, y]| [x.value, y.value]).collect();
         built = built.points(pts_vals);
+        for link in &sk.projections {
+            built = built.project_edge(&link.entity, link.edge, link.vertices[0], link.vertices[1]);
+        }
         for (after, [tx, ty]) in &sk.arcs {
             built = built.arc(*after, [tx.value, ty.value]);
         }
@@ -7873,21 +7883,8 @@ fn classify_return_type(
     }
 }
 
-fn empty_sketch(plane: Plane, init_line: usize) -> TrackedSketch {
-    TrackedSketch {
-        plane,
-        datum_plane: None,
-        at: None,
-        name: None,
-        points: Vec::new(),
-        arcs: Vec::new(),
-        dimensions: Vec::new(),
-        holes: Vec::new(),
-        size: None,
-        constraints: Vec::new(),
-        init_line,
-    }
-}
+mod projection;
+use projection::empty_sketch;
 
 fn clean_zero(value: f64) -> f64 {
     if value == 0.0 { 0.0 } else { value }

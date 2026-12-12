@@ -383,6 +383,7 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
 }
 
 mod identity;
+mod outline;
 
 fn emit_part_body(
     w: &mut SourceWriter,
@@ -759,18 +760,7 @@ fn emit_part_feature(
                 w.push_field(p.at, record, record_index, "at", "at", bindings);
                 w.push_line(")");
             }
-            w.push_str("                .closed_loop([");
-            for (idx, pt) in p.points.iter().enumerate() {
-                if idx > 0 {
-                    w.push_str(", ");
-                }
-                w.push_str("[");
-                w.push_coord(pt[0], record, &format!("points[{idx}][0]"), bindings);
-                w.push_str(", ");
-                w.push_coord(pt[1], record, &format!("points[{idx}][1]"), bindings);
-                w.push_str("]");
-            }
-            w.push_line("])");
+            outline::emit(w, bindings, part_name, record, &p);
             for (arc_idx, arc) in p.arcs.iter().enumerate() {
                 w.push_str(&format!("                .arc({}, [", arc.after));
                 w.push_coord(

@@ -6,6 +6,8 @@
 //! line is what the source editor reports as the place to change (`crates/cadio-design/src/
 //! source.rs`), because one statement builds one feature per iteration.
 
+mod outline;
+
 use std::collections::BTreeMap;
 use std::panic::Location;
 
@@ -2340,7 +2342,10 @@ impl Part {
     /// Add an extruded L2 [`crate::Sketch`] (`doc.create_profile` plus `doc.set_constraints` when constrained).
     #[track_caller]
     pub fn sketch(self, id: &str, sketch: ExtrudedSketch) -> Self {
-        let profile = sketch.profile_params().clone();
+        let mut profile = sketch.profile_params().clone();
+        for link in &mut profile.projections {
+            link.entity = self.resolve(&link.entity);
+        }
         let constraints = sketch.constraints().to_vec();
         let mut next = if profile
             .plane
@@ -2585,7 +2590,7 @@ impl Part {
             }
             let body = match feature.command.as_str() {
                 CREATE_BODY => self.extrude_box(feature, &datum_planes)?,
-                CREATE_PROFILE => self.extrude_outline(feature, &datum_planes)?,
+                CREATE_PROFILE => self.extrude_outline(feature, &datum_planes, &built)?,
                 CREATE_CYLINDER => {
                     let params = CylinderParams::from_json(&feature.params).map_err(|error| {
                         self.refusal(
@@ -3440,12 +3445,12 @@ impl Part {
                 }
             }
             CREATE_PROFILE => {
-                if let Ok(params) =
-                    serde_json::from_value::<CreateProfileParams>(feature.params.clone())
-                    && let Some(plane) = params.plane.as_deref()
-                {
+                let params: CreateProfileParams = serde_json::from_value(feature.params.clone())
+                    .map_err(|e| self.refusal("params", feature, e.to_string()))?;
+                if let Some(plane) = params.plane.as_deref() {
                     push_datum(plane, &mut keys);
                 }
+                body_names.extend(params.projections.into_iter().map(|p| p.entity));
             }
             CREATE_SLOT => {
                 if let Ok(params) = SlotParams::from_json(&feature.params)
@@ -4322,47 +4327,6 @@ impl Part {
                     ),
                 )
             })
-    }
-
-    /// A body from a drawn outline: its points, the segments that bulge, and the holes inside it.
-    fn extrude_outline(
-        &self,
-        feature: &Feature,
-        datum_planes: &BTreeMap<String, cadio_model::Plane>,
-    ) -> Result<Body, crate::rules::Refusal> {
-        let params: CreateProfileParams =
-            serde_json::from_value(feature.params.clone()).map_err(|error| {
-                self.refusal(
-                    "params",
-                    feature,
-                    format!("`{}`: {error}", feature.id.qualified()),
-                )
-            })?;
-        if !params.projections.is_empty() {
-            return Err(self.refusal(
-                "outline",
-                feature,
-                "author projected endpoints through the document program".to_owned(),
-            ));
-        }
-        let profile = build_profile_from_outline(&params.points, &params.arcs, &params.holes)
-            .map_err(|reason| self.refusal("outline", feature, reason))?;
-        let plane = resolve_plane_word(datum_planes, params.plane.as_deref(), &self.name)
-            .map_err(|reason| self.refusal("plane", feature, reason))?;
-        // The plane's height along its own normal: a tool written `at` a face's height cuts
-        // there rather than through the origin.
-        let plane = cadio_model::Plane {
-            origin: plane.origin + plane.normal * params.at,
-            ..plane
-        };
-        cadio_kernel::extrude_on(
-            &profile,
-            plane,
-            cadio_kernel::Limit::offset(params.below),
-            cadio_kernel::Limit::offset(params.above),
-            Tolerance::default(),
-        )
-        .map_err(|error| self.refusal("extrude", feature, error.to_string()))
     }
 
     fn extrude_box(

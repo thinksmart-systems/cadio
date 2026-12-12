@@ -263,9 +263,8 @@ impl Session {
             .get("plane")
             .and_then(serde_json::Value::as_str);
         let plane = placement.apply_plane(self.resolve_plane_word(plane_name)?);
-        let mut points = Self::pairs_of(recipe.params.get("points"));
-        let mut claimed = BTreeSet::new();
-        for projection in projections {
+        let points = Self::pairs_of(recipe.params.get("points"));
+        let points = cadio_model::sketch::projected_points(points, &projections, |projection| {
             if !self
                 .computed_features()
                 .iter()
@@ -277,21 +276,11 @@ impl Session {
                     projection.entity
                 ));
             }
-            let (source, index) = self.resolve_projection_edge(&projection)?;
+            let (source, index) = self.resolve_projection_edge(projection)?;
             let body = source.body.as_ref().expect("projection source has a body");
             let edge = &body.edges[index];
-            let endpoints =
-                edge_points(body, edge)?.map(|point| plane.to_2d(source.placement.apply(point)));
-            for (vertex, point) in projection.vertices.into_iter().zip(endpoints) {
-                let Some(vertex) = vertex else { continue };
-                if !claimed.insert(vertex) {
-                    return Err(format!("profile vertex {vertex} already has a projection"));
-                }
-                *points.get_mut(vertex).ok_or_else(|| {
-                    format!("projected profile vertex {vertex} is out of bounds")
-                })? = [point.x, point.y];
-            }
-        }
+            Ok(edge_points(body, edge)?.map(|point| plane.to_2d(source.placement.apply(point))))
+        })?;
         recipe.params["points"] = json!(points);
         Ok(())
     }
