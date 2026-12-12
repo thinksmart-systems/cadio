@@ -20,6 +20,7 @@
 //! look faceted; that is its geometry, and the CPU path drew it the same way.
 
 mod presentation;
+mod studio;
 
 use crate::session::Capture;
 use presentation::{Presentation, SCENE_FORMAT};
@@ -69,7 +70,7 @@ impl MaterialPreset {
                 [0.00, 0.04, 0.01, 6.0],
             ),
             Self::Aluminum => (
-                [0.78, 0.82, 0.88, 0.16],
+                [0.7305, 0.7529, 0.7758, 0.16],
                 [0.92, 46.0, 0.32, 0.54],
                 [0.68, 0.16, 0.28, 10.0],
             ),
@@ -208,7 +209,8 @@ struct Uniforms {
     /// Secondary material studio parameters `[metalness, rim_weight, broad_spec_strength, broad_shininess]`.
     material_extra: [f32; 4],
     highlight_count: u32,
-    _padding: [u32; 3],
+    studio_z: f32,
+    _padding: [u32; 2],
     highlights: [GpuHighlight; MAX_HIGHLIGHTS],
 }
 
@@ -243,7 +245,8 @@ pub struct Mesh {
     pub edge_count: u32,
     bounds_min: [f32; 3],
     bounds_max: [f32; 3],
-    shadow_quad: wgpu::Buffer,
+    shadows: (wgpu::Buffer, u32),
+    studio_z: f32,
 }
 
 impl Mesh {
@@ -439,15 +442,8 @@ pub fn linear(r: f32, g: f32, b: f32, a: f32) -> [f32; 4] {
 
 /// A theme colour (sRGB bytes) in the linear space the sRGB target converts from.
 fn linear_edge(r: u8, g: u8, b: u8) -> [f32; 4] {
-    fn channel(value: u8) -> f32 {
-        let value = f32::from(value) / 255.0;
-        if value <= 0.040_45 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    }
-    [channel(r), channel(g), channel(b), 1.0]
+    let channel = |v| f32::from(v) / 255.;
+    linear(channel(r), channel(g), channel(b), 1.)
 }
 
 /// Whether the pass draws this entity, and therefore whether it counts for the numbering.
@@ -623,7 +619,7 @@ impl Renderer {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: SCENE_FORMAT,
-                    blend: None,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -1365,6 +1361,16 @@ impl Renderer {
         camera: &cadio_viewer::CameraState,
         viewport: cadio_viewer::Viewport,
     ) -> Mesh {
+        self.upload_studio(scene, camera, viewport, false)
+    }
+
+    pub(crate) fn upload_studio(
+        &self,
+        scene: &[cadio_viewer::SceneEntity],
+        camera: &cadio_viewer::CameraState,
+        viewport: cadio_viewer::Viewport,
+        reference: bool,
+    ) -> Mesh {
         let mut vertices: Vec<Vertex> = Vec::new();
         for (visible, entity) in scene.iter().filter(|entity| drawn(entity)).enumerate() {
             let visible = visible as u32;
@@ -1396,6 +1402,9 @@ impl Renderer {
                 }
             }
         }
+        if reference {
+            studio::motor(&mut vertices);
+        }
         let empty = vertices.is_empty();
         let (bounds_min, bounds_max) = if empty {
             ([0.0; 3], [0.0; 3])
@@ -1414,14 +1423,13 @@ impl Renderer {
             });
         }
         let count = if empty { 0 } else { vertices.len() as u32 };
-        let shadow_vertices = shadow_quad_vertices(bounds_min, bounds_max);
-        let shadow_quad = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("cadio shadow quad"),
-                contents: bytemuck::cast_slice(&shadow_vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
+        let shadows = studio::shadows(
+            &self.device,
+            &vertices,
+            (bounds_min, bounds_max),
+            camera.z_up(),
+            reference,
+        );
         let vertices = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1470,18 +1478,14 @@ impl Renderer {
             edge_count,
             bounds_min,
             bounds_max,
-            shadow_quad,
+            shadows,
+            studio_z: if reference { studio::MOUNT_Z } else { 0. },
         }
     }
 
     /// How many device pixels a logical pixel is, which is what a line's width is measured in.
     pub fn set_line_scale(&self, scale: f32) {
         self.line_scale.set(scale.max(0.25));
-    }
-
-    /// A line is a quarter of a logical pixel each side of its centre.
-    fn half_line(&self) -> f32 {
-        0.625 * self.line_scale.get()
     }
 
     /// Draw the model see-through: translucent faces and every edge, hidden ones included.
@@ -1609,7 +1613,7 @@ impl Renderer {
         p[0] * p[0] + p[1] * p[1] + p[2] * p[2] > 0.25
     }
 
-    fn uniforms(&self, view_projection: [[f32; 4]; 4]) -> Uniforms {
+    fn uniforms(&self, mesh: &Mesh, view_projection: [[f32; 4]; 4]) -> Uniforms {
         let stored = self.highlights.borrow();
         let highlight_count = stored.len().min(MAX_HIGHLIGHTS) as u32;
         let mut highlights = [bytemuck::Zeroable::zeroed(); MAX_HIGHLIGHTS];
@@ -1618,6 +1622,7 @@ impl Renderer {
         }
         let (material_albedo, material_params, material_extra) =
             self.material.get().studio_uniforms();
+        let half_line = 0.625 * self.line_scale.get();
         Uniforms {
             // WGSL matrices are column-major and the viewer's is row-major, so it is
             // transposed on the way to the shader. Getting this wrong does not shift the
@@ -1625,15 +1630,16 @@ impl Renderer {
             // viewport and every other test still passed.
             view_projection: transpose(view_projection),
             light: [0.56, 0.76, 0.33, 0.0],
-            edge_colour: self.edge_colour.get(),
-            viewport: [self.width as f32, self.height as f32, self.half_line(), 0.0],
+            edge_colour: studio::edge_colour(self),
+            viewport: [self.width as f32, self.height as f32, half_line, 0.0],
             clip_plane: self.section_plane.get(),
             camera_pos: self.camera_eye.get(),
             material_albedo,
             material_params,
             material_extra,
             highlight_count,
-            _padding: [0; 3],
+            studio_z: mesh.studio_z,
+            _padding: [0; 2],
             highlights,
         }
     }
@@ -1696,7 +1702,7 @@ impl Renderer {
         self.queue.write_buffer(
             &self.uniforms,
             0,
-            bytemuck::bytes_of(&self.uniforms(view_projection)),
+            bytemuck::bytes_of(&self.uniforms(mesh, view_projection)),
         );
         let ids_view = self.ids.create_view(&Default::default());
         let depth_view = self.pick_depth.create_view(&Default::default());
@@ -1811,7 +1817,7 @@ impl Renderer {
         self.queue.write_buffer(
             &self.uniforms,
             0,
-            bytemuck::bytes_of(&self.uniforms(view_projection)),
+            bytemuck::bytes_of(&self.uniforms(mesh, view_projection)),
         );
 
         let ghost = self.ghost.get();
@@ -1895,8 +1901,8 @@ impl Renderer {
             if self.ground_shadow_on.get() && mesh.count > 0 && faces && !ghost && !section_active {
                 pass.set_pipeline(&self.ground_shadow);
                 pass.set_bind_group(0, &self.bind_group, &[]);
-                pass.set_vertex_buffer(0, mesh.shadow_quad.slice(..));
-                pass.draw(0..6, 0..1);
+                pass.set_vertex_buffer(0, mesh.shadows.0.slice(..));
+                pass.draw(0..mesh.shadows.1, 0..1);
             }
             if mesh.count > 0 && ghost {
                 pass.set_pipeline(&self.ghost_surface);
@@ -2585,32 +2591,6 @@ fn mesh_bounds(vertices: &[Vertex]) -> ([f32; 3], [f32; 3]) {
     } else {
         (min, max)
     }
-}
-
-fn shadow_quad_vertices(bounds_min: [f32; 3], bounds_max: [f32; 3]) -> [Vertex; 6] {
-    let cx = (bounds_min[0] + bounds_max[0]) * 0.5;
-    let cz = (bounds_min[2] + bounds_max[2]) * 0.5;
-    let rx = ((bounds_max[0] - bounds_min[0]) * 0.5).max(0.25);
-    let rz = ((bounds_max[2] - bounds_min[2]) * 0.5).max(0.25);
-    let eps = (rx.max(rz) * 0.001).clamp(0.001, 0.02);
-    let y = bounds_min[1].min(0.0) - eps;
-    let pad = (rx.max(rz) * 0.60).max(0.45);
-    let qx = rx + pad;
-    let qz = rz + pad;
-    let inner = [rx / qx, rz / qz, 0.0];
-    let corner = |dx: f32, dz: f32, u: f32, v: f32| Vertex {
-        position: [cx + dx, y, cz + dz],
-        normal: [u, v, 0.0],
-        id: 0,
-        other: inner,
-        side: 0.0,
-        edge_id: 0,
-    };
-    let p0 = corner(-qx, -qz, -1.0, -1.0);
-    let p1 = corner(-qx, qz, -1.0, 1.0);
-    let p2 = corner(qx, qz, 1.0, 1.0);
-    let p3 = corner(qx, -qz, 1.0, -1.0);
-    [p0, p1, p2, p0, p2, p3]
 }
 
 fn section_cap_quad(plane: [f32; 4], bounds_min: [f32; 3], bounds_max: [f32; 3]) -> [Vertex; 6] {
