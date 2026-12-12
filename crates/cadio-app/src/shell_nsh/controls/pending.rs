@@ -63,25 +63,30 @@ fn field(w: Window, row: ParamRow) -> View {
                 change(r.value_at(r.fraction() + step));
             }
         });
+    let edit = move |text: &str| {
+        w.workbench_event(|s| {
+            r.with(|row| s.edit_pending_input(&row.key, text));
+            Ok(())
+        });
+    };
     let editor = input()
         .test_id(&format!("{name}:input"))
         .flex_1()
         .h(px(t.control_height))
         .value(move || {
-            current.with(|row| {
-                row.as_ref()
-                    .map_or_else(String::new, |row| row.value.to_string())
+            w.changed.get();
+            w.read(|s| {
+                current.with(|row| {
+                    row.as_ref().map_or_else(String::new, |row| {
+                        s.pending_input(&row.key)
+                            .map_or_else(|| row.value.to_string(), str::to_owned)
+                    })
+                })
             })
         })
         .text_color(color!(t, ink))
-        .on_submit(move |v: &str| match v.trim().parse::<f32>() {
-            Ok(v) if v.is_finite() => change(v),
-            _ => w.workbench_event(|_| {
-                Err(crate::session::CommandError::Refused(
-                    "Enter a finite number".into(),
-                ))
-            }),
-        });
+        .on_change(edit)
+        .on_submit(edit);
     row_container().child(pane(w, name, slider)).child(editor)
 }
 fn row_container() -> View {

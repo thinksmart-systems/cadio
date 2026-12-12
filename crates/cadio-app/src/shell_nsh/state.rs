@@ -2,6 +2,7 @@
 //! commands, the viewport and the Cadio agent operate on.
 mod documents;
 mod kinematics;
+mod preview_inputs;
 mod rebuild;
 mod recovery;
 mod refused;
@@ -40,6 +41,7 @@ pub(super) struct Panels {
 }
 
 struct Tab {
+    pending_inputs: std::collections::BTreeMap<String, crate::typed_tasks::FieldDraft>,
     reports: super::inspector::advanced::Reports,
     design_revision: u64,
     findings_dismissed: bool,
@@ -107,6 +109,7 @@ pub struct Workbench {
     pub(super) query: String,
     pub(super) task: Option<Task>,
     sweep: kinematics::Sweep,
+    pub(super) mate_input: Option<crate::typed_tasks::FieldDraft>,
     pub(super) mate_preview: Option<(String, f64)>,
     pub(super) typed: crate::typed_tasks::TypedTasks,
     task_scene: Option<Vec<cadio_viewer::SceneEntity>>,
@@ -158,6 +161,7 @@ impl Workbench {
             registry: Registry::new(builtin::builtin()).with_mode(ParamCheck::Advisory),
             tabs: vec![Tab {
                 refusal: None,
+                pending_inputs: Default::default(),
                 reports: Default::default(),
                 rebuild: None,
                 review: Default::default(),
@@ -194,6 +198,7 @@ impl Workbench {
             task: None,
             sweep: Default::default(),
             mate_preview: None,
+            mate_input: None,
             typed: Default::default(),
             task_scene: None,
             typed_preview_error: None,
@@ -445,6 +450,7 @@ impl Workbench {
         self.dismiss();
         self.tabs.push(Tab {
             refusal: None,
+            pending_inputs: Default::default(),
             reports: Default::default(),
             rebuild: None,
             review: Default::default(),
@@ -527,6 +533,7 @@ impl Workbench {
         }
         self.clear_typed();
         self.mate_preview = None;
+        self.mate_input = None;
         if self.task.take().is_some_and(|t| t.live_preview) {
             self.session_mut().cancel_pending();
         }
@@ -700,6 +707,12 @@ impl Workbench {
         if let Some(result) = self.review_command(id, &params, policy) {
             return result;
         }
+        self.verify_preview_input(id, &params)?;
+        let pending_key = if id == "doc.set_pending_param" {
+            params["key"].as_str().map(str::to_owned)
+        } else {
+            None
+        };
         let result = match id {
             "ui.tab"
                 if params
@@ -1347,8 +1360,12 @@ impl Workbench {
             }
         }
         if result.is_ok() {
+            if let Some(key) = pending_key {
+                self.tabs[self.active].pending_inputs.remove(&key);
+            }
             match id {
                 "doc.begin" | "doc.begin_body" | "doc.begin_cylinder" => {
+                    self.tabs[self.active].pending_inputs.clear();
                     self.task = None;
                     self.dismiss();
                 }
