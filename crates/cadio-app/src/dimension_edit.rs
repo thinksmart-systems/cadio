@@ -3,6 +3,22 @@
 use crate::session::{Session, params::ParamRow};
 use serde_json::{Value, json};
 
+pub(crate) fn resolve_handle(
+    doc: &Session,
+    handle: &crate::manipulator::GizmoHandle,
+    value: f32,
+) -> Result<(&'static str, Value), String> {
+    // Context handles append a new operation to the selected faces or edges.
+    // A prior operation on the same body can own an unrelated field of the same name.
+    if handle.is_context_preview {
+        if !value.is_finite() {
+            return Err("Enter a finite number".into());
+        }
+        return Ok((handle.row.command, handle.row.parameters(value)));
+    }
+    resolve(doc, &handle.row, value)
+}
+
 pub(crate) fn resolve(
     doc: &Session,
     row: &ParamRow,

@@ -211,7 +211,7 @@ impl Workbench {
             || (!h.is_session_edit && h.name != "gizmo:face_offset")
         {
             let (id, params) =
-                crate::dimension_edit::resolve(self.session(), &h.row, next).map_err(refusal)?;
+                crate::dimension_edit::resolve_handle(self.session(), h, next).map_err(refusal)?;
             self.dispatch(id, params, policy)?;
         }
         Ok(())
@@ -296,8 +296,8 @@ impl Workbench {
                 self.registry
                     .call(&task.command, values, &mut scratch, &ui)?;
             } else {
-                let (id, params) =
-                    crate::dimension_edit::resolve(&tab.session, &h.row, next).map_err(refusal)?;
+                let (id, params) = crate::dimension_edit::resolve_handle(&tab.session, h, next)
+                    .map_err(refusal)?;
                 self.registry.call(id, params, &mut scratch, &ui)?;
             }
             Ok(())
@@ -330,7 +330,7 @@ impl Workbench {
         if d.moved {
             if (d.current_value - d.handle.row.value).abs() > 1e-6 {
                 let (id, params) =
-                    crate::dimension_edit::resolve(&tab.session, &d.handle.row, d.current_value)
+                    crate::dimension_edit::resolve_handle(&tab.session, &d.handle, d.current_value)
                         .map_err(refusal)?;
                 self.call(id, params)?;
             }
@@ -364,6 +364,45 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn offsetting_another_face_appends_an_operation_and_keeps_the_authored_offset() {
+        let mut w = Workbench::new();
+        let source = r#"use cadio_design::Part;
+pub fn plate() -> Part {
+    Part::new("plate").box_("b", 20.0, 20.0, 5.0, 5.0).offset_faces("off", "b", [0], 2.0)
+}"#;
+        w.call("doc.apply_rust_dsl", json!({"source":source}))
+            .unwrap();
+        let body = w.session().features()[0].id.clone();
+        let prior = w.session().program().to_vec();
+        let handle = (1..6)
+            .find_map(|index| {
+                w.call("select.face", json!({"entity":body,"index":index}))
+                    .unwrap();
+                w.find_gizmo("gizmo:face_offset").ok()
+            })
+            .expect("a second face with a direct offset handle");
+        assert!(
+            w.session()
+                .ast_ownership_for_feature_param(&body, "distance")
+                .is_some()
+        );
+        w.call("ui.gizmo_set", json!({"handle":handle.name,"value":1.0}))
+            .unwrap();
+        let program = w.session().program();
+        assert_eq!(program.len(), prior.len() + 1);
+        assert_eq!(
+            program[prior.len() - 1].params,
+            prior.last().unwrap().params
+        );
+        let offset = &program.last().unwrap().params;
+        assert_eq!(offset["distance"], 1.0);
+        assert_eq!(offset["faces"], handle.row.base["faces"]);
+        w.call("doc.undo", json!({})).unwrap();
+        assert_eq!(w.session().program().len(), prior.len());
+        assert_eq!(w.session().authored_rust_source(), Some(source));
+    }
+
     #[test]
     fn the_visible_rotation_tube_picks_from_its_arc_previews_a_sweep_and_commits_once() {
         let mut w = Workbench::new();
