@@ -1185,7 +1185,11 @@ impl Workbench {
                     .get(&p.name)
                     .ok_or_else(|| refusal(format!("no control is named `{}`", p.name)))?
                     .clone();
-                if p.name.starts_with("agent:before:") || p.name.starts_with("agent:current:") {
+                let restore = p.name.starts_with("agent:restore:");
+                if restore
+                    || p.name.starts_with("agent:before:")
+                    || p.name.starts_with("agent:current:")
+                {
                     let meta = h.params.ok_or_else(|| refusal("Task is unavailable"))?;
                     let seq = meta["sequence"]
                         .as_u64()
@@ -1193,7 +1197,11 @@ impl Workbench {
                     let revision = meta["revision"]
                         .as_u64()
                         .ok_or_else(|| refusal("Missing revision"))?;
-                    self.compare_task(seq, revision, p.name.starts_with("agent:before:"))?;
+                    if restore {
+                        self.restore_task(seq, revision)?;
+                    } else {
+                        self.compare_task(seq, revision, p.name.starts_with("agent:before:"))?;
+                    }
                     return Ok(done(json!({"name":p.name,"command":"system.press"})));
                 }
                 if self.workspace_action(&p.name) {

@@ -1,5 +1,5 @@
 //! The window displays the same authenticated command history returned by agent.status.
-use super::controls::{Window, button, local_button, named, pane};
+use super::controls::{Window, button, named, pane};
 use crate::session::builtin::AgentFilterName;
 use nsh_core::prelude::*;
 use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
@@ -44,7 +44,10 @@ pub(super) fn filters(w: Window) -> View {
 
 pub(super) fn panel(w: Window, side: bool) -> View {
     let t = w.colors();
-    let review = w.read(|s| s.mode() == crate::workspace::Mode::Review);
+    let review = computed(move || {
+        w.changed.get();
+        w.read(|s| s.mode() == crate::workspace::Mode::Review)
+    });
     let mut tools = view().flex().flex_row().items_center().gap(px(3.));
     let listening = computed(move || {
         w.changed.get();
@@ -90,6 +93,7 @@ pub(super) fn panel(w: Window, side: bool) -> View {
     // Observations can evict older journal entries. Keep the task controls mounted
     // while unrelated rows change between observe.handles and system.press.
     let tasks = computed(move || {
+        let review = review.get();
         entries
             .get()
             .into_iter()
@@ -159,6 +163,7 @@ pub(super) fn panel(w: Window, side: bool) -> View {
                             .child(dynamic(move || {
                                 let mut list = view().flex().flex_col();
                                 let rows = entries.get();
+                                let review = review.get();
                                 if rows.is_empty() {
                                     list = list.child(
                                         text("No matching agent activity")
@@ -213,15 +218,8 @@ pub(super) fn panel(w: Window, side: bool) -> View {
                                     if here && let Some(restore) = restore {
                                         let sequence = e.sequence;
                                         row = match restore {
-                                            Ok(delta) => row.child(local_button(
-                                                w,
-                                                &format!("agent:restore:{sequence}"),
-                                                &format!("Restore task  ·  {delta}"),
-                                                move || {
-                                                    w.workbench_event(|s| {
-                                                        s.restore_task(sequence, revision)
-                                                    });
-                                                },
+                                            Ok(delta) => row.child(restore_button(
+                                                w, sequence, revision, &delta,
                                             )),
                                             Err(reason) => row.child(
                                                 text(format!("Kept current · {reason}"))
@@ -256,6 +254,38 @@ pub(super) fn panel(w: Window, side: bool) -> View {
                     .border_t(px(1.))
                     .border_color(color!(t, rule)),
             ),
+    )
+}
+
+fn restore_button(w: Window, sequence: u64, revision: u64, delta: &str) -> View {
+    let t = w.colors();
+    let name = format!("agent:restore:{sequence}");
+    let title = format!("Restore task  ·  {delta}");
+    let parts = use_button_parts(ButtonPartsConfig::new(
+        format!("cadio.{name}"),
+        title.clone(),
+        move || {
+            w.workbench_event(|s| s.restore_task(sequence, revision));
+            Ok(())
+        },
+    ));
+    let control = view()
+        .flex_shrink_0()
+        .h(px(t.control_height))
+        .px(px(6.))
+        .justify_center()
+        .bg(color!(t, chip))
+        .child(
+            text(title)
+                .text_size(px(t.text_ui))
+                .text_color(color!(t, chip_ink)),
+        );
+    named(
+        w,
+        name,
+        Some("system.press".into()),
+        Some(json!({"sequence":sequence,"revision":revision})),
+        parts.bind_trigger(control),
     )
 }
 
@@ -477,16 +507,9 @@ fn result(
                     .text_size(px(t.text_ui)),
             )
             .child(
-                local_button(
-                    w,
-                    &format!("agent:restore:{sequence}"),
-                    &format!("Restore task  ·  {label}"),
-                    move || {
-                        w.workbench_event(|s| s.restore_task(sequence, revision));
-                    },
-                )
-                .border_l(px(3.))
-                .border_color(color!(t, accent)),
+                restore_button(w, sequence, revision, &label)
+                    .border_l(px(3.))
+                    .border_color(color!(t, accent)),
             ),
         Err(reason) => body.child(
             text(format!("Kept current · {reason}"))
