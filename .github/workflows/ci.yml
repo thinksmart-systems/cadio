@@ -120,24 +120,19 @@ jobs:
         run: cargo test --locked --doc -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design
 
   core-tests:
-    name: Core and design tests (${{ matrix.shard }}/2)
+    name: Core and design tests
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-ci
         with:
           nextest: "true"
-          cache-writer: ${{ matrix.shard == 1 }}
       - name: Run core and design tests
         run: |
           cargo nextest run --locked --cargo-profile ci -p cadio-model -p cadio-kernel \
-            -p cadio-exchange -p cadio-viewer -p cadio-design --partition slice:${{ matrix.shard }}/2 --no-fail-fast
+            -p cadio-exchange -p cadio-viewer -p cadio-design --no-fail-fast
 
   gpu-display:
     name: GPU Display (gpu_display)
@@ -251,36 +246,44 @@ jobs:
           done
           exit "$status"
 
-  app-modeling:
-    name: App ${{ matrix.suite }} tests
+  app-unit:
+    name: App unit tests
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - suite: benchmarks
-            selector: --test benchmarks
-          - suite: unit
-            selector: --lib --no-default-features --features nsh-workbench
-            system: display
-          - suite: modeling
-            selector: --test modeling
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-ci
         with:
-          system: ${{ matrix.system || 'desktop' }}
+          system: display
           cache-group: desktop-ci
-          cache-writer: ${{ matrix.suite == 'modeling' }}
-      - name: Run app suite with the optimized test kernel
-        env:
-          CADIO_APP_SELECTOR: ${{ matrix.selector }}
+          cache-writer: "false"
+      - name: Run app unit tests
         run: |
-          read -r -a selector <<< "$CADIO_APP_SELECTOR"
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a \
-            cargo test --locked --profile ci -p cadio-app "${selector[@]}" -- --test-threads=1
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test --locked --profile ci -p cadio-app \
+            --lib --no-default-features --features nsh-workbench -- --test-threads=1
+
+  app-modeling:
+    name: App modeling and benchmark tests
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-ci
+        with:
+          system: desktop
+          cache-group: desktop-ci
+      - name: Compile both suites against the shipping app
+        id: build
+        run: cargo test --locked --profile ci -p cadio-app --test modeling --test benchmarks --no-run
+      - name: Run modeling tests
+        run: |
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test --locked --profile ci -p cadio-app --test modeling -- --test-threads=1
+      - name: Run mechanical benchmarks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test --locked --profile ci -p cadio-app --test benchmarks -- --test-threads=1
 
   step-transfer:
     name: Independent Open CASCADE STEP transfer
@@ -299,7 +302,7 @@ jobs:
     name: CI required
     runs-on: ubuntu-slim
     if: always()
-    needs: [changes, native-desktop, fast-gate, macos-check, workspace-check, core-tests, gpu-display, ui-ux, agent-and-demo, dsl-suite, app-modeling, step-transfer]
+    needs: [changes, native-desktop, fast-gate, macos-check, workspace-check, core-tests, gpu-display, ui-ux, agent-and-demo, dsl-suite, app-unit, app-modeling, step-transfer]
     steps:
       - name: Require every applicable job to pass
         env:
