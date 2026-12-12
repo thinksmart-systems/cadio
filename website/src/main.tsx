@@ -1,6 +1,6 @@
 import { hydrate } from '@solidjs/web'
 
-import './styles/studio.css'
+import './styles/app.css'
 import { App } from './App'
 
 const root = document.getElementById('root')
