@@ -107,6 +107,14 @@ pub(crate) struct GizmoHandle {
     pub is_rotate: bool,
 }
 
+impl GizmoHandle {
+    pub fn is_bore(&self) -> bool {
+        self.name == "gizmo:radius" && self.row.base["params"].get("hole_x").is_some()
+    }
+    pub fn input_scale(&self) -> f32 {
+        if self.is_bore() { 2. } else { 1. }
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ProjectedGizmo {
     pub handle: GizmoHandle,

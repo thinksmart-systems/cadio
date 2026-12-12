@@ -94,38 +94,8 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     .child(caption(count_caption)),
             );
         for (n, expr) in parameters {
-            let name = format!("inspector:param:{n}");
             let value = evaluated.get(&n).map(|v| format!("{v:.3}"));
-            let edit = input()
-                .test_id(&format!("{name}:input"))
-                .default_value(expr)
-                .flex_1()
-                .min_w_0()
-                .h(px(t.control_height - 2.))
-                .on_submit({
-                    let parameter = n.clone();
-                    move |v: &str| {
-                        let _ = w.run("doc.set_parameter", json!({"name":parameter,"expr":v}));
-                    }
-                });
-            let mut line = row()
-                .gap(px(3.))
-                .h(px(t.control_height))
-                .px(px(4.))
-                .rounded(px(t.radius_control))
-                .bg(color!(t, status))
-                .child(
-                    text(n)
-                        .w(px(90.))
-                        .truncate()
-                        .text_size(px(t.text_caption))
-                        .text_color(color!(t, ink)),
-                )
-                .child(edit);
-            if let Some(value) = value {
-                line = line.child(caption(value));
-            }
-            list = list.child(pane(w, name, line));
+            list = list.child(parameter(w, n, expr, value));
         }
         for (target, expr) in bindings {
             if let Some((_, key)) = target.split_once('.') {
@@ -140,6 +110,49 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
         }
         panel.child(pane(w, "inspector:parameters", list))
     })
+}
+
+fn parameter(w: Window, n: String, expr: String, value: Option<String>) -> View {
+    let t = w.colors();
+    let name = format!("inspector:param:{n}");
+
+    let edit = input()
+        .test_id(&format!("{name}:input"))
+        .value(expr)
+        .text_color(color!(t, ink))
+        .bg(color!(t, status))
+        .text_size(px(t.text_body))
+        .flex_1()
+        .min_w_0()
+        .h(px(t.control_height - 2.))
+        .on_submit({
+            let parameter = n.clone();
+            move |v: &str| {
+                let _ = w.run("doc.set_parameter", json!({"name":parameter,"expr":v}));
+            }
+        });
+    let mut line = row()
+        .gap(px(3.))
+        .h(px(t.control_height))
+        .px(px(4.))
+        .rounded(px(t.radius_control))
+        .bg(color!(t, status))
+        .child(
+            text(n)
+                .w(px(90.))
+                .truncate()
+                .text_size(px(t.text_caption))
+                .text_color(color!(t, ink)),
+        )
+        .child(edit);
+    if let Some(value) = value {
+        line = line.child(
+            text(value)
+                .text_size(px(t.text_caption))
+                .text_color(color!(t, dim)),
+        );
+    }
+    pane(w, name, line)
 }
 
 pub(super) fn tree_mates(w: Window) -> impl IntoElement {

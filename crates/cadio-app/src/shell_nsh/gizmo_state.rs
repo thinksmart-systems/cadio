@@ -8,11 +8,34 @@ pub(in crate::shell_nsh) struct GizmoState {
     pub(in crate::shell_nsh) inline: Option<(String, String)>,
     pub(in crate::shell_nsh) hover: Option<String>,
     pub(in crate::shell_nsh) drag: Option<GizmoDrag>,
-    pub(super) face: bool,
+    faces: Vec<cadio_viewer::Pick>,
     preview: Option<Vec<SceneEntity>>,
     generation: u64,
     revision: u64,
     error: Option<CommandError>,
+}
+impl GizmoState {
+    // An entity pick is represented by face zero, which is also a valid face.
+    // Track the origin of surviving picks through additive selection and removal.
+    pub(super) fn update_picks(
+        &mut self,
+        id: &str,
+        prior: &[cadio_viewer::Pick],
+        now: &[cadio_viewer::Pick],
+    ) {
+        let direct = matches!(
+            id,
+            "select.face" | "select.at" | "select.box" | "select.marquee"
+        );
+        self.faces.retain(|p| prior.contains(p) && now.contains(p));
+        if direct {
+            self.faces.extend(
+                now.iter()
+                    .filter(|p| p.kind == cadio_viewer::PickKind::Face && !prior.contains(p))
+                    .cloned(),
+            );
+        }
+    }
 }
 impl Workbench {
     pub(in crate::shell_nsh) fn gizmo(&self) -> &GizmoState {
@@ -40,7 +63,7 @@ impl Workbench {
             self.gizmo().mode,
             self.task.as_ref().map(|t| (t.command.as_str(), &t.params)),
             feature,
-            self.gizmo().face,
+            &self.gizmo().faces,
         );
         if self.task.is_some() {
             for h in &mut handles {
@@ -176,9 +199,15 @@ impl Workbench {
         if (next - h.row.value).abs() > 1e-6
             || (!h.is_session_edit && h.name != "gizmo:face_offset")
         {
-            self.dispatch(h.row.command, h.row.parameters(next), policy)?;
+            let (id, params) =
+                crate::dimension_edit::resolve_handle(self.session(), h, next).map_err(refusal)?;
+            self.dispatch(id, params, policy)?;
         }
         Ok(())
+    }
+    pub(in crate::shell_nsh) fn inline_gizmo_value(&self, name: &str, v: f64) -> f64 {
+        self.find_gizmo(name)
+            .map_or(v, |h| v / f64::from(h.input_scale()))
     }
     pub(in crate::shell_nsh) fn begin_gizmo(
         &mut self,
@@ -256,8 +285,9 @@ impl Workbench {
                 self.registry
                     .call(&task.command, values, &mut scratch, &ui)?;
             } else {
-                self.registry
-                    .call(h.row.command, h.row.parameters(next), &mut scratch, &ui)?;
+                let (id, params) = crate::dimension_edit::resolve_handle(&tab.session, h, next)
+                    .map_err(refusal)?;
+                self.registry.call(id, params, &mut scratch, &ui)?;
             }
             Ok(())
         })();
@@ -288,13 +318,14 @@ impl Workbench {
         }
         if d.moved {
             if (d.current_value - d.handle.row.value).abs() > 1e-6 {
-                self.call(
-                    d.handle.row.command,
-                    d.handle.row.parameters(d.current_value),
-                )?;
+                let (id, params) =
+                    crate::dimension_edit::resolve_handle(&tab.session, &d.handle, d.current_value)
+                        .map_err(refusal)?;
+                self.call(id, params)?;
             }
         } else {
-            tab.gizmo.inline = Some((d.handle.name, d.handle.row.value.to_string()));
+            let factor = d.handle.input_scale();
+            tab.gizmo.inline = Some((d.handle.name, (factor * d.handle.row.value).to_string()));
         }
         Ok(())
     }
@@ -322,6 +353,64 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn offsetting_another_face_appends_an_operation_and_keeps_the_authored_offset() {
+        let mut w = Workbench::new();
+        let source = r#"use cadio_design::Part;
+pub fn plate() -> Part {
+    Part::new("plate").box_("b", 20.0, 20.0, 5.0, 5.0).offset_faces("off", "b", [0], 2.0)
+}"#;
+        w.call("doc.apply_rust_dsl", json!({"source":source}))
+            .unwrap();
+        let body = w.session().features()[0].id.clone();
+        let prior = w.session().program().to_vec();
+        let handle = (1..6)
+            .find_map(|index| {
+                w.call("select.face", json!({"entity":body,"index":index}))
+                    .unwrap();
+                w.find_gizmo("gizmo:face_offset").ok()
+            })
+            .expect("a second face with a direct offset handle");
+        assert!(
+            w.session()
+                .ast_ownership_for_feature_param(&body, "distance")
+                .is_some()
+        );
+        // Adding the body creates a synthetic face-zero pick, not a second offset target.
+        w.call("select.entity", json!({"entity":body,"additive":true}))
+            .unwrap();
+        assert_eq!(w.session().selected_body_faces(&body).len(), 2);
+        let mixed = w.find_gizmo("gizmo:face_offset").unwrap();
+        assert_eq!(mixed.row.base, handle.row.base);
+        assert_eq!(mixed.origin, handle.origin);
+        // The face must also own the handle origin when the body was picked first.
+        let index = w.gizmo().faces[0].index;
+        w.call("select.entity", json!({"entity":body})).unwrap();
+        assert!(w.find_gizmo("gizmo:face_offset").is_err());
+        w.call(
+            "select.face",
+            json!({"entity":body,"index":index,"additive":true}),
+        )
+        .unwrap();
+        let reversed = w.find_gizmo("gizmo:face_offset").unwrap();
+        assert_eq!(reversed.row.base, handle.row.base);
+        assert_eq!(reversed.origin, handle.origin);
+        w.call("ui.gizmo_set", json!({"handle":handle.name,"value":1.0}))
+            .unwrap();
+        let program = w.session().program();
+        assert_eq!(program.len(), prior.len() + 1);
+        assert_eq!(
+            program[prior.len() - 1].params,
+            prior.last().unwrap().params
+        );
+        let offset = &program.last().unwrap().params;
+        assert_eq!(offset["distance"], 1.0);
+        assert_eq!(offset["faces"], handle.row.base["faces"]);
+        w.call("doc.undo", json!({})).unwrap();
+        assert_eq!(w.session().program().len(), prior.len());
+        assert_eq!(w.session().authored_rust_source(), Some(source));
+    }
+
     #[test]
     fn the_visible_rotation_tube_picks_from_its_arc_previews_a_sweep_and_commits_once() {
         let mut w = Workbench::new();

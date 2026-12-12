@@ -10,6 +10,8 @@
 
 pub mod agent;
 pub mod agent_cli;
+#[cfg(feature = "nsh-workbench")]
+mod dimension_edit;
 pub mod distribution;
 pub mod drawing;
 

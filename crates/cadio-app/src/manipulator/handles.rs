@@ -325,13 +325,19 @@ fn push_dimension_handles(
             if let Some(row) = find_row(rows, "radius") {
                 let hx = params.get("hole_x").and_then(Value::as_f64).unwrap_or(0.0) as f32;
                 let hy = params.get("hole_y").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-                let anchor = place_point(placement, Vec3::new(hx + row.value, hy, 0.0));
-                let rim = Vec3::new(anchor.x, anchor.y, max.z);
+                let above = params
+                    .get("above")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(f64::from(max.z)) as f32;
+                let radial = Vec3::new(0.54, 0.84, 0.)
+                    .normalize()
+                    .unwrap_or(Vec3::new(1., 0., 0.));
+                let rim = place_point(placement, Vec3::new(hx, hy, above) + radial * row.value);
                 out.push(dim_handle(
                     "gizmo:radius".to_owned(),
                     "Hole R".to_owned(),
                     rim,
-                    place_dir(placement, Vec3::new(1.0, 0.0, 0.0)),
+                    place_dir(placement, radial),
                     1.0,
                     GizmoColor::AxisX,
                     row,
@@ -471,7 +477,7 @@ pub(crate) fn handles(
     mode: GizmoMode,
     task: Option<(&str, &Value)>,
     selected_feature: Option<&Feature>,
-    explicit_face: bool,
+    explicit_faces: &[cadio_viewer::Pick],
 ) -> Vec<GizmoHandle> {
     if mode == GizmoMode::Off {
         return Vec::new();
@@ -574,7 +580,7 @@ pub(crate) fn handles(
     }
     push_context_direct_handles(
         session,
-        explicit_face,
+        explicit_faces,
         &mut out,
         feature,
         entity,
@@ -585,7 +591,7 @@ pub(crate) fn handles(
 
 fn push_context_direct_handles(
     session: &Session,
-    explicit_face: bool,
+    explicit_faces: &[cadio_viewer::Pick],
     out: &mut Vec<GizmoHandle>,
     feature: &Feature,
     entity: &SceneEntity,
@@ -697,11 +703,16 @@ fn push_context_direct_handles(
         }
     }
 
-    let selected_faces = session.selected_body_faces(&feature.id);
-    if explicit_face
-        && !selected_faces.is_empty()
-        && let Some(frame) = session.selected_planar_face(None)
-        && frame.entity == feature.id
+    // Entity picks use face zero as a placeholder. Use only live, explicit face
+    // picks for both the operation targets and the origin of its handle.
+    let mut selected_faces = session.selected_body_faces(&feature.id);
+    selected_faces.retain(|index| {
+        explicit_faces
+            .iter()
+            .any(|p| p.entity == entity.id && p.index == *index)
+    });
+    if let Some(&first) = selected_faces.first()
+        && let Some(frame) = session.selected_planar_face(Some((&feature.id, first)))
     {
         let all_faces: Vec<&cadio_model::Face> = body
             .shells
