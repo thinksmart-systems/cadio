@@ -1048,6 +1048,8 @@ pub fn workbench(
                 s.sketch_open(),
                 s.drawing().is_open(),
                 s.workspace.expanded,
+                s.mode(),
+                s.window_width < 1280.,
             )
         })
     });
