@@ -10,8 +10,6 @@
 //! selection as plain data ([`Selection`]). Any windowing or GPU work does not
 //! exist yet.
 
-#![deny(clippy::unwrap_used)]
-
 mod camera;
 mod frame;
 mod grid;

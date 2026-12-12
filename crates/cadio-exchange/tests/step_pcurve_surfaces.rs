@@ -6,6 +6,8 @@
 //! inches or metres is read as an external file would be, and its dimensions are compared with the
 //! millimetre body the same geometry states.
 
+#![allow(clippy::unwrap_used, reason = "integration test fixtures fail fast")]
+
 use std::f64::consts::{PI, TAU};
 use std::path::PathBuf;
 

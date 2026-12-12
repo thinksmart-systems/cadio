@@ -1,6 +1,8 @@
 //! A blend whose radius varies along a straight edge: the canal surface a rolling ball sweeps, the
 //! volume it takes off the corner, and the laws it refuses.
 
+#![allow(clippy::unwrap_used, reason = "integration test fixtures fail fast")]
+
 use cadio_kernel::KernelError;
 use cadio_kernel::fillet_variable::{VariableBlend, removed_volume, variable_blend};
 use cadio_kernel::nurbs::evaluate;

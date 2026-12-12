@@ -4,8 +4,6 @@
 //! capability closure is refused with a name, never approximated. See
 //! `openspec/changes/deliver-precise-kernel/`.
 
-#![deny(clippy::unwrap_used)]
-
 /// The kernel's own version, which a cached body's key carries: geometry built by one kernel is
 /// not a body another kernel promised.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
