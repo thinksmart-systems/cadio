@@ -3,6 +3,7 @@
 mod document_metadata;
 mod kinematics;
 mod pending;
+mod workspace;
 use super::{Shared, state::Workbench};
 use crate::session::HandleInfo;
 use nsh_core::element::input;
@@ -36,7 +37,9 @@ pub(super) struct CommandContext {
 
 impl Window {
     pub(super) fn read<T>(self, f: impl FnOnce(&Workbench) -> T) -> T {
-        self.state.with(|s| f(&s.borrow()))
+        // Do not retain NSH Stored's exclusive guard while rendering nested controls.
+        let state = self.state.with(|s| s.clone());
+        f(&state.borrow())
     }
     pub(super) fn run(self, id: &str, params: Value) -> Result<(), String> {
         let result = self
@@ -449,6 +452,7 @@ fn app_bar(w: Window) -> View {
         .child(separator())
         .child(button(w, "appbar:undo", "Undo", "edit.undo", json!({})))
         .child(button(w, "appbar:redo", "Redo", "doc.redo", json!({})))
+        .child(workspace::modes(w))
         .child(separator())
         .child(
             scroll()

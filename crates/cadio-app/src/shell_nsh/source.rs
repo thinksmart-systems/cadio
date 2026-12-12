@@ -53,6 +53,14 @@ fn rows(w: &Workbench) -> Vec<Row> {
             }
         }
     }
+    let driven = w
+        .bore_selected()
+        .then(|| {
+            w.session()
+                .selected_feature_id()
+                .and_then(|id| w.session().binding_for_feature_param(id, "radius"))
+        })
+        .flatten();
     let mut syntax = syntax.into_iter();
     let records: Vec<_> = metas.iter().filter(|m| m.command.is_some()).collect();
     text.lines()
@@ -118,6 +126,18 @@ fn rows(w: &Workbench) -> Vec<Row> {
                         && (selected.contains(&record.id)
                             || record.resolved.values().any(|ids| owns(ids)))
                 });
+            }
+            if let Some((path, expr)) = driven {
+                let key = expr.split('/').next().unwrap_or(expr).trim();
+                let record = path.split('.').next().unwrap_or(path);
+                if rust && lifted.is_some() {
+                    row.selected = textline.trim_start().starts_with(&format!("let {key}:"))
+                        || textline.contains(&format!(".cut_hole(\"{record}\""));
+                } else if !rust {
+                    row.selected = textline.starts_with(&format!("! param {key} "))
+                        || textline.contains(path)
+                        || textline.starts_with(&format!("+ {record} "));
+                }
             }
             row
         })
@@ -191,6 +211,7 @@ fn lines(w: Window) -> View {
     let anchor = editor;
     let jump = w.read(|s| s.source().line);
     let mut col = view().flex().flex_col().flex_none();
+    let mut preceding_tools = 0;
     for r in w.read(rows) {
         let line = r.line;
         let prefix = if rust { "source:rust:" } else { "source:" };
@@ -198,25 +219,38 @@ fn lines(w: Window) -> View {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(3.))
-            .h(px(22.))
+            .gap(px(11.))
+            .pl(px(4.))
+            .border_l(px(3.))
+            .border_color(color!(t, card))
+            .h(px(21.))
             .flex_shrink_0()
             .on_mouse_enter(move |_: &MouseEvent| {
                 let _ = w.run("ui.source_hover", json!({"line":line}));
             })
             .child(
-                text(format!("{line}"))
+                text(format!("{line:>3}"))
+                    .font_family("monospace")
                     .text_size(px(t.text_micro))
                     .text_color(color!(t, muted)),
             );
         if r.selected || jump == Some(line) {
-            v = v.bg(color!(t, accent_soft));
+            v = v.bg(color!(t, accent_soft)).border_color(color!(t, accent));
         }
+        // Keep number scrubbing reachable even for long statements and narrow docks.
+        // Program records lead with controls. Rust keeps its natural indentation.
+        let has_tools = !r.literals.is_empty() || !r.locks.is_empty();
+        let mut tools = view()
+            .flex()
+            .flex_row()
+            .gap(px(3.))
+            .items_center()
+            .flex_shrink_0();
         for (i, tok) in r.literals.into_iter().enumerate() {
-            v = v.child(literal(w, format!("{prefix}literal:{line}:{i}"), tok));
+            tools = tools.child(literal(w, format!("{prefix}literal:{line}:{i}"), tok));
         }
         for (i, badge) in r.locks.into_iter().enumerate() {
-            v = v.child(button(
+            tools = tools.child(button(
                 w,
                 format!("source:rust:lock:{line}:{i}"),
                 badge,
@@ -241,20 +275,49 @@ fn lines(w: Window) -> View {
         } else {
             text(r.text)
         };
-        v = v.child(
-            label
-                .text_size(px(t.text_caption))
-                .text_color(color!(t, ink)),
-        );
+        let label = label
+            .font_family("monospace")
+            .text_size(px(t.text_body))
+            .text_color(color!(t, ink));
+        v = if !has_tools {
+            v.child(label)
+        } else if rust {
+            if jump.is_some_and(|n| n > line) {
+                preceding_tools += 1;
+            }
+            view()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .child(v.child(label))
+                .child(tools.h(px(25.)).pl(px(24.)))
+        } else {
+            v.child(tools).child(label)
+        };
         col = col.child(pane(w, format!("{prefix}line:{line}"), v));
     }
-    let list = scroll()
+    let metrics = w.read(|s| {
+        let doc = s.session();
+        if !rust || !s.motor_available() || doc.authored_rust_source().is_some() {
+            return None;
+        }
+        let bore = doc.evaluated_parameters().get("bore")?;
+        let volume = doc.computed_features().first()?.volume()?;
+        Some((bore / 2., volume, doc.unit().as_str()))
+    });
+    let mut list = scroll()
         .element_ref(&editor)
         .flex_1()
         .h_full()
         .on_layout(move |_: &Bounds<Points>| {
             if let Some(n) = jump {
-                anchor.scroll_to(point(px(0.), px((n.saturating_sub(1) as f32) * 22.)), false);
+                anchor.scroll_to(
+                    point(
+                        px(0.),
+                        px((n.saturating_sub(1) as f32) * 21. + preceding_tools as f32 * 25.),
+                    ),
+                    false,
+                );
             }
         })
         .child(
@@ -265,6 +328,45 @@ fn lines(w: Window) -> View {
                 .flex_shrink_0()
                 .child(col),
         );
+    if let Some((radius, volume, unit)) = metrics {
+        let mut detail = view()
+            .flex()
+            .flex_col()
+            .px(px(10.))
+            .py(px(12.))
+            .gap(px(8.))
+            .border_t(px(1.))
+            .border_color(color!(t, rule))
+            .bg(color!(t, card))
+            .child(
+                text("Derived from document · Drag the bore literal to preview.")
+                    .text_color(color!(t, dim))
+                    .text_size(px(t.text_body)),
+            );
+        for (key, value) in [
+            ("bore / 2", format!("{radius:.2} {unit}")),
+            ("Volume", format!("{volume:.2} {unit}³")),
+        ] {
+            detail = detail.child(
+                view()
+                    .flex()
+                    .flex_row()
+                    .child(
+                        text(key)
+                            .flex_1()
+                            .text_size(px(t.text_body))
+                            .text_color(color!(t, dim)),
+                    )
+                    .child(
+                        text(value)
+                            .font_family("monospace")
+                            .text_size(px(t.text_body))
+                            .text_color(color!(t, ink)),
+                    ),
+            );
+        }
+        list = list.child(detail);
+    }
     pane(
         w,
         if rust {
@@ -283,6 +385,45 @@ fn lines(w: Window) -> View {
     )
 }
 
+pub(super) fn modes(w: Window) -> View {
+    let t = w.colors();
+    let mode = computed(move || {
+        w.changed.get();
+        w.read(|s| s.source().mode)
+    });
+    view().child(dynamic(move || {
+        let mode = mode.get();
+        let mut tabs = view()
+            .flex()
+            .flex_row()
+            .border(px(1.))
+            .border_color(color!(t, rule));
+        for (key, label, active) in [
+            ("rust", "Rust DSL", mode == SourceMode::Rust),
+            ("program", "Program", mode == SourceMode::Program),
+        ] {
+            let fill = if active {
+                color!(t, ink)
+            } else {
+                color!(t, card)
+            };
+            tabs = tabs.child(
+                button(
+                    w,
+                    format!("source:mode:{key}"),
+                    label,
+                    "ui.source_mode",
+                    json!({"mode":key}),
+                )
+                .justify_center()
+                .h(px(25.))
+                .bg(fill)
+                .hover(move |v| v.bg(if active { fill } else { color!(t, hover) })),
+            );
+        }
+        tabs
+    }))
+}
 pub(super) fn panel(w: Window) -> View {
     let t = w.colors();
     let layout = computed(move || {
@@ -323,6 +464,7 @@ pub(super) fn panel(w: Window) -> View {
                 s.source().mode,
                 s.source().line,
                 s.session().selected_feature_ids(),
+                s.bore_selected(),
                 s.source().edits,
             )
         })
@@ -333,88 +475,129 @@ pub(super) fn panel(w: Window) -> View {
     });
     let header = view()
         .flex()
-        .flex_row()
-        .flex_wrap()
+        .flex_col()
+        .flex_shrink_0()
         .w_full()
-        .min_w(px(0.))
-        .gap(px(6.))
-        .items_center()
-        .child(button(
-            w,
-            "source:mode:program",
-            "Document Program",
-            "ui.source_mode",
-            json!({"mode":"program"}),
-        ))
-        .child(button(
-            w,
-            "source:mode:rust",
-            "Rust DSL",
-            "ui.source_mode",
-            json!({"mode":"rust"}),
-        ))
-        .child(button(
-            w,
-            "source:inspector",
-            "Inspector",
-            "ui.source_mode",
-            json!({"mode":"inspector"}),
-        ))
-        .child(dynamic(move || {
-            let (mode, edit, _, _) = layout.get();
-            if mode == SourceMode::Program {
-                button(
-                    w,
-                    "source:apply",
-                    "Apply source",
-                    "doc.load_text",
-                    json!({}),
+        .child(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .h(px(31.))
+                .px(px(9.))
+                .border_b(px(1.))
+                .border_color(color!(t, rule))
+                .child(
+                    text("Source")
+                        .text_size(px(t.text_ui))
+                        .text_color(color!(t, ink))
+                        .font_weight(FontWeight::BOLD),
                 )
-            } else {
-                let switch = if edit {
+                .child(view().flex_1())
+                .child(
                     button(
                         w,
-                        "source:rust:cancel",
-                        "Exit editor",
-                        "ui.rust_edit",
-                        json!({"active":false}),
-                    )
-                } else {
-                    button(
-                        w,
-                        "source:rust:edit",
-                        "Edit Rust DSL",
-                        "ui.rust_edit",
-                        json!({"active":true}),
-                    )
-                };
-                view()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .min_w(px(0.))
-                    .child(switch)
-                    .child(local_button(
-                        w,
-                        "source:copy_rust",
-                        "Copy Rust",
-                        move || {
-                            drop(nsh_core::element::set_clipboard_text(
-                                w.read(Workbench::source_display),
-                            ));
+                        "dock:split",
+                        if w.read(|s| s.dock_split) {
+                            "Unsplit"
+                        } else {
+                            "Split"
                         },
-                    ))
-                    .child(dynamic(move || {
+                        "ui.right_dock_split",
+                        json!({}),
+                    )
+                    .bg(color!(t, card))
+                    .tooltip(super::controls::tooltip_text(
+                        t,
+                        "Toggle split with Inspector".into(),
+                    )),
+                )
+                .child(
+                    button(
+                        w,
+                        "source:inspector",
+                        "Inspector",
+                        "ui.source_mode",
+                        json!({"mode":"inspector"}),
+                    )
+                    .bg(color!(t, card)),
+                ),
+        )
+        .child(modes(w).mx(px(8.)).my(px(5.)))
+        .child(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .flex_wrap()
+                .px(px(9.))
+                .py(px(4.))
+                .border_t(px(1.))
+                .border_color(color!(t, rule))
+                .child(
+                    text(move || {
+                        if layout.get().0 == SourceMode::Rust {
+                            "document.rs"
+                        } else {
+                            "Program"
+                        }
+                    })
+                    .font_family("monospace")
+                    .text_size(px(t.text_caption))
+                    .text_color(color!(t, ink)),
+                )
+                .child(view().flex_1())
+                .child(dynamic(move || {
+                    let (mode, edit, _, _) = layout.get();
+                    if mode == SourceMode::Program {
                         button(
                             w,
-                            "source:rust:apply",
-                            "Apply Rust DSL",
-                            "doc.apply_rust_dsl",
-                            json!({"source":content.get()}),
+                            "source:apply",
+                            "Apply source",
+                            "doc.load_text",
+                            json!({}),
                         )
-                    }))
-            }
-        }))
+                    } else {
+                        let switch = if edit {
+                            button(
+                                w,
+                                "source:rust:cancel",
+                                "Exit editor",
+                                "ui.rust_edit",
+                                json!({"active":false}),
+                            )
+                        } else {
+                            button(
+                                w,
+                                "source:rust:edit",
+                                "Edit",
+                                "ui.rust_edit",
+                                json!({"active":true}),
+                            )
+                        };
+                        view()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .min_w(px(0.))
+                            .child(switch)
+                            .child(local_button(w, "source:copy_rust", "Copy", move || {
+                                drop(nsh_core::element::set_clipboard_text(
+                                    w.read(Workbench::source_display),
+                                ));
+                            }))
+                            .child(dynamic(move || {
+                                button(
+                                    w,
+                                    "source:rust:apply",
+                                    "Apply",
+                                    "doc.apply_rust_dsl",
+                                    json!({"source":content.get()}),
+                                )
+                            }))
+                    }
+                })),
+        )
         .child(dynamic(move || {
             if scrub.get() {
                 view()
@@ -424,6 +607,8 @@ pub(super) fn panel(w: Window) -> View {
                     .child(
                         input()
                             .w(px(76.))
+                            .text_color(color!(t, ink))
+                            .bg(color!(t, card))
                             .default_value(w.read(|s| {
                                 s.scrub_target()
                                     .map(|(_, _, v)| v.to_string())
@@ -470,6 +655,8 @@ pub(super) fn panel(w: Window) -> View {
                     view().flex().flex_1().h_full().child(
                         nsh_base::editor()
                             .accessibility_label("Rust DSL source")
+                            .text_color(color!(t, ink))
+                            .bg(color!(t, card))
                             .language("rust")
                             .soft_wrap(false)
                             .tab_size(4u32)
@@ -514,9 +701,18 @@ pub(super) fn panel(w: Window) -> View {
         .flex()
         .flex_col()
         .w_full()
-        .p(px(5.))
         .bg(color!(t, card))
         .child(header)
+        .child(dynamic(move || {
+            content_version.get();
+            let imported = w.read(|s| s.source().mode == SourceMode::Rust && s.session().features().iter().any(|f|
+                f.recipe.as_ref().is_some_and(|r| matches!(r.command.as_str(),"doc.import_step" | "doc.import_assembly"))));
+            if imported {
+                pane(w,"source:step", view().py(px(4.)).child(
+                    text("Imported STEP · Original feature history unavailable. Inspect the import in Program.")
+                        .text_size(px(t.text_body)).text_color(color!(t,dim))))
+            } else {view()}
+        }))
         .child(dynamic(move || {
             w.changed.get();
             let (rust, reason) = w.read(|s| {

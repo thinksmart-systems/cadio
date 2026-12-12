@@ -44,3 +44,6 @@ pub mod theme;
 pub mod trace;
 #[cfg(feature = "nsh-workbench")]
 pub(crate) mod typed_tasks;
+
+#[cfg(feature = "nsh-workbench")]
+pub(crate) mod workspace;
