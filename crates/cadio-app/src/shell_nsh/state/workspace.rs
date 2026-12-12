@@ -1,0 +1,100 @@
+use super::*;
+use crate::workspace::{Mode, Sheet};
+
+impl Workbench {
+    pub(in crate::shell_nsh) fn mode(&self) -> Mode {
+        if self.panels().source {
+            Mode::Code
+        } else if self.workspace.review {
+            Mode::Review
+        } else {
+            Mode::Model
+        }
+    }
+
+    pub(in crate::shell_nsh) fn imported_workspace(&self) -> bool {
+        self.session().features().iter().any(|f| {
+            f.recipe.as_ref().is_some_and(|r| {
+                matches!(
+                    r.command.as_str(),
+                    "doc.import_step" | "doc.import_assembly"
+                )
+            })
+        })
+    }
+
+    pub(in crate::shell_nsh) fn workspace_action(&mut self, name: &str) -> bool {
+        let mode = self.mode();
+        let ws = &mut self.workspace;
+        match name {
+            "workspace:new" if self.start => self.start = false,
+            "workspace:model" | "workspace:code" | "workspace:review" => {
+                self.start = false;
+                if !matches!(self.ribbon.as_str(), "Sketch" | "Drawing") {
+                    self.ribbon = "Model".into();
+                }
+                ws.review = name == "workspace:review";
+                self.agent_open = ws.review;
+                if ws.review && self.agent_filter == builtin::AgentFilterName::All {
+                    self.agent_filter = builtin::AgentFilterName::Mutations;
+                }
+                let code = name == "workspace:code";
+                ws.sheet = if code { Sheet::Side } else { Sheet::Canvas };
+                let tab = &mut self.tabs[self.active];
+                tab.panels.source = code;
+                if code && !tab.source.editing && tab.panels.source_draft.is_none() {
+                    tab.source.mode = builtin::SourceMode::Rust;
+                }
+                self.cancel_source_scrub();
+            }
+            "tool:select" => {
+                let panels = &mut self.tabs[self.active].panels;
+                panels.measure = false;
+                panels.marquee = false;
+            }
+            "workspace:motor" => {
+                let t = &mut self.tabs[self.active];
+                t.panels.motor = !t.panels.motor;
+                t.fit_pending = true;
+                if let Some(vp) = self.measured_viewport {
+                    self.resize_viewport(vp.width, vp.height);
+                }
+            }
+            "workspace:ribbon" => ws.expanded = !ws.expanded,
+            "workspace:history" => {
+                let imported = self.imported_workspace();
+                let l = self.workspace.layout_mut(mode);
+                let visible = if imported {
+                    &mut l.import_history
+                } else {
+                    &mut l.history
+                };
+                *visible = !*visible;
+            }
+            "workspace:browser" | "workspace:side" => {
+                let left = name == "workspace:browser";
+                if self.window_width < 970. {
+                    let requested = if left { Sheet::Browser } else { Sheet::Side };
+                    ws.sheet = if ws.sheet == requested
+                        || (!left && ws.sheet == Sheet::Auto && self.window_width >= 760.)
+                    {
+                        Sheet::Canvas
+                    } else {
+                        requested
+                    };
+                } else {
+                    let l = ws.layout_mut(mode);
+                    let open = if left { &mut l.browser } else { &mut l.side };
+                    *open = !*open;
+                }
+            }
+            "workspace:system" => {
+                self.follow_system = true;
+                self.dark = self.system_dark;
+            }
+            _ => return false,
+        }
+        self.ribbon_menu = None;
+        true
+    }
+}

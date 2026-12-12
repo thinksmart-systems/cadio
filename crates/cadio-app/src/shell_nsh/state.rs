@@ -8,6 +8,7 @@ mod refused;
 pub(super) mod studio;
 mod task;
 mod typed;
+mod workspace;
 use crate::agent::{AgentCore, AgentState, Decision, Policy, Request, Response};
 use crate::session::{
     CallOutcome, CameraView, CommandError, HandleInfo, ParamCheck, Registry, Session, UiSnapshot,
@@ -85,6 +86,10 @@ pub struct Workbench {
     next_id: u64,
     pub(super) status: String,
     pub(super) start: bool,
+    pub(super) workspace: crate::workspace::Workspace,
+    pub(super) window_width: f32,
+    pub(super) follow_system: bool,
+    pub(super) system_dark: bool,
     pub(super) dark: bool,
     pub(super) picker: bool,
     pub(super) save_picker: Option<SaveTarget>,
@@ -165,6 +170,10 @@ impl Workbench {
             next_id: 2,
             status: String::new(),
             start: false,
+            workspace: Default::default(),
+            window_width: 1440.,
+            follow_system: false,
+            system_dark: false,
             dark: !std::env::args().any(|arg| arg == "--light"),
             picker: false,
             save_picker: None,
@@ -535,6 +544,18 @@ impl Workbench {
         let before = (self.active_tab_id(), self.session().revision());
         let had_context = (self.sketch_open(), self.drawing().is_open());
         let result = self.dispatch(id, params.clone(), policy);
+        if result.is_ok()
+            && matches!(
+                id,
+                "ui.toggle_text" | "ui.source_mode" | "ui.rust_edit" | "ui.set_text"
+            )
+        {
+            self.workspace.review = false;
+            if self.panels().source {
+                self.workspace.sheet = crate::workspace::Sheet::Side;
+                self.workspace.layout_mut(crate::workspace::Mode::Code).side = true;
+            }
+        }
         let after = (self.active_tab_id(), self.session().revision());
         if self.start && result.is_ok() && id == "doc.load_text" {
             self.tabs[self.active].panels.motor = params["text"].as_str()
@@ -576,7 +597,7 @@ impl Workbench {
         if let Ok(out) = &result
             && matches!(
                 id,
-                "observe.recognize_features" | "doc.heal" | "doc.defeature"
+                "observe.clash" | "observe.recognize_features" | "doc.heal" | "doc.defeature"
             )
         {
             let tab = &mut self.tabs[self.active];
@@ -1136,6 +1157,9 @@ impl Workbench {
                     .get(&p.name)
                     .ok_or_else(|| refusal(format!("no control is named `{}`", p.name)))?
                     .clone();
+                if self.workspace_action(&p.name) {
+                    return Ok(done(json!({"name":p.name,"command":"system.press"})));
+                }
                 if let Some(action) = self.sweep_action(&p.name) {
                     return Ok(done(
                         json!({"name":p.name,"command":"system.press","result":action?.result}),
@@ -1220,8 +1244,12 @@ impl Workbench {
                     self.registry
                         .call(id, params, &mut self.tabs[self.active].session, &ui)?;
                 if id == "ui.toggle_agent" {
-                    self.agent_open = !self.agent_open
+                    self.agent_open = !self.agent_open;
+                    if !self.agent_open {
+                        self.workspace.review = false;
+                    }
                 } else {
+                    self.follow_system = false;
                     self.dark = !self.dark
                 }
                 Ok(out)

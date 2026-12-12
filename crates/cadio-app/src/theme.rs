@@ -393,3 +393,8 @@ pub fn rgba_hex(color: Rgba) -> String {
         format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
     }
 }
+
+#[cfg(feature = "nsh-workbench")]
+pub(crate) mod type_scale {
+    pub const PANEL_TITLE: f32 = 12.5;
+}

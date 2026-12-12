@@ -231,6 +231,27 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
             wait(lambda:handle("toolbar:doc.export_step"))
             display.key(wid,"Escape")
             wait(lambda:not handle("ribbon:menu:export"))
+            # Check the painted active underline after real mode switches. The
+            # accent changes with the theme, but only one tab has a saturated rule.
+            def highlighted(mode):
+                rects = {h["name"]:h for h in call("observe.handles")["handles"]}
+                frame = display.dims(wid)
+                image = display.image()
+                active = []
+                for name in ("model", "code", "review"):
+                    h = rects.get("workspace:"+name)
+                    if not h: return False
+                    u = round(float(frame["X"])+h["x"]+h["width"]/2)
+                    v = round(float(frame["Y"])+h["y"]+h["height"])
+                    rule = [image.getpixel((u,v-d))[:3] for d in (1,2,3)]
+                    if any(max(rgb)-min(rgb)>90 for rgb in rule):
+                        active.append(name)
+                return active == [mode]
+            wait(lambda:highlighted("model"))
+            for mode in ("code", "review", "model"):
+                click_handle("workspace:"+mode)
+                wait(lambda:highlighted(mode))
+            wait(lambda:call("observe.ui")["viewport"]==ui["viewport"])
             # Restoring the window also refits the studio camera. Measure its
             # live scale before projecting the known points on the part.
             restored = call("observe.ui")
