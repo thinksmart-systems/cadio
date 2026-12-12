@@ -1598,7 +1598,7 @@ impl Session {
                 record.resolved.insert("target".to_owned(), vec![id]);
             }
         }
-        self.record_stock_faces(&mut record);
+        self.record_cut_faces(&mut record);
         self.program.push(record);
     }
 

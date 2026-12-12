@@ -449,11 +449,9 @@ impl Session {
         let first = self.operand(&params.a)?;
         let (mut body, _) = self.evaluate_boolean(&recipe.command, &first, params)?;
         if !recipe.direct_edits.is_empty() {
-            let stock = self
-                .document_feature(&params.a)
-                .ok_or("missing Boolean stock")?;
+            let cut = super::m5::Cut::new(self, params).ok_or("missing Boolean stock")?;
             for (i, edit) in recipe.direct_edits.iter().enumerate() {
-                body = edit.replay(stock, &body, &recipe.direct_edits[..i])?;
+                body = edit.replay(&cut, &body, &recipe.direct_edits[..i])?;
             }
         }
         Ok(body)

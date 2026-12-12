@@ -140,11 +140,11 @@ fn collect_referenced_entity_ids(
 
         if let Some(obj) = record.params.as_object() {
             for &key in ENTITY_ID_PARAM_KEYS {
-                // Draft uses indices and a supported cut edit has its own stock anchor.
+                // Draft uses indices and a supported cut edit has its own operand anchor.
                 // Neither identifies a persistent cell in the final result.
                 if key == "faces"
                     && (record.command == cadio_model::commands::DRAFT
-                        || record.resolved.contains_key("stock_faces"))
+                        || record.resolved.contains_key("cut_faces"))
                 {
                     continue;
                 }
@@ -534,7 +534,7 @@ pub fn replay_record(
         return Ok(());
     }
     let params = session
-        .resolve_stock_faces(record)
+        .resolve_cut_faces(record)
         .map_err(|message| ProgramError::Refused {
             record: record.id.clone(),
             message,

@@ -1,0 +1,3 @@
+- [x] Resolve one cylindrical wall of one cutter, applying ordered offsets and translations to the support.
+- [x] Verify placement, named radius edits, persistence, stock resizing and STEP transfer.
+- [x] Refuse a collapsing bore without committing the tool edit.

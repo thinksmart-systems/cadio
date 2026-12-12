@@ -1215,3 +1215,110 @@ fn a_direct_edit_cannot_merge_adjacent_bores_by_crossing_their_rims() {
     assert_eq!(radii.len(), 2);
     assert!((radii[0] - 2.).abs() < 1e-9 && (radii[1] - 3.9).abs() < 1e-9);
 }
+
+#[test]
+fn a_bore_edit_follows_the_tool_and_survives_parameter_replay_and_reopening() {
+    let tmp = super::support::TempDirGuard::new("edited-bore");
+    let moved = tmp.path("moved.step");
+    let resized = tmp.path("resized.step");
+    let reopened = tmp.path("reopened.step");
+    let saved = tmp.path("edited.cadio");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.create_body","params":{"width":20,"height":10,"below":5,"above":5}},
+            {"id":"doc.create_cylinder","params":{"radius":2,"height":24}},
+            {"id":"doc.place","params":{"id":"f2","x":2}},
+            {"id":"doc.cut","params":{"target":"f1","tool":"f2"}},
+            {"id":"doc.set_parameter","params":{"name":"tool_radius","expr":"2"}},
+            {"id":"doc.bind_parameter","params":{"target":"h2.radius","expr":"tool_radius"}},
+            {"id":"doc.offset_faces","params":{"id":"f3","faces":[2],"distance":0.5}},
+            {"id":"doc.move_faces","params":{"id":"f3","faces":[2],"translation":[1,0,0]}},
+            {"id":"doc.place","params":{"id":"f2","x":3}},
+            {"id":"doc.export_step","params":{"id":"f3","path":moved}},
+            {"id":"doc.set_parameter","params":{"name":"tool_radius","expr":"3"}},
+            {"id":"doc.export_step","params":{"id":"f3","path":resized}},
+            {"id":"doc.save","params":{"path":saved}}
+        ]),
+    );
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":saved}},
+            {"id":"doc.set_params","params":{"id":"f1","params":{"width":24}}},
+            {"id":"doc.export_step","params":{"id":"f3","path":reopened}}
+        ]),
+    );
+    for (file, plate, radius) in [
+        (moved, 2000., 1.5),
+        (resized, 2000., 2.5),
+        (reopened, 2400., 2.5),
+    ] {
+        let bore = std::f64::consts::PI * radius * radius * 10.;
+        let volume = plate - bore;
+        checked_step_solid(&file, 7, volume, -4. * bore / volume);
+    }
+}
+
+#[test]
+fn a_bore_edit_that_would_close_the_hole_refuses_the_tool_resize_atomically() {
+    use cadio_app::session::driver::Driver;
+    let mut driver = Driver::new();
+    for (command, params) in [
+        (
+            "doc.create_body",
+            json!({"width":20,"height":10,"below":5,"above":5}),
+        ),
+        ("doc.create_cylinder", json!({"radius":2,"height":24})),
+        ("doc.place", json!({"id":"f2","x":0})),
+        (
+            "doc.boolean",
+            json!({"a":"f1","b":"f2","operation":"difference"}),
+        ),
+        (
+            "doc.offset_faces",
+            json!({"id":"f3","faces":[2],"distance":1}),
+        ),
+        (
+            "doc.move_faces",
+            json!({"id":"f3","faces":[2],"translation":[2,0,0]}),
+        ),
+    ] {
+        driver.call(command, params).unwrap();
+    }
+    let before = driver.call("observe.document", json!({})).unwrap().result;
+    let undo = driver.session().undo_depth();
+    let missing = driver
+        .call("doc.place", json!({"id":"f2","x":25}))
+        .expect_err("lost bore");
+    assert!(
+        missing.to_string().contains("no unique surviving face"),
+        "{missing}"
+    );
+    // The raw tool still fits, but the moved wall would cross the side.
+    let crossing = driver
+        .call("doc.place", json!({"id":"f2","x":7.5}))
+        .expect_err("lost clearance on replay");
+    assert!(
+        crossing.to_string().contains("circular opening"),
+        "{crossing}"
+    );
+    let resize = |radius| json!({"id":"f2","params":{"radius":radius}});
+    let error = driver
+        .call("doc.set_params", resize(1))
+        .expect_err("bore collapses");
+    assert!(error.to_string().contains("radius"), "{error}");
+    assert_eq!(driver.session().undo_depth(), undo);
+    assert_eq!(
+        driver.call("observe.document", json!({})).unwrap().result,
+        before
+    );
+    driver.call("doc.set_params", resize(3)).unwrap();
+    let volume = driver
+        .session()
+        .document_feature("f3")
+        .unwrap()
+        .volume()
+        .unwrap();
+    assert!((volume - (2000. - 40. * std::f64::consts::PI)).abs() < 1e-8);
+}
