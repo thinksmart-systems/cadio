@@ -12,3 +12,8 @@ A typed task SHALL evaluate the current input without requiring Return. Incomple
 - **WHEN** the distance consists of a minus sign
 - **THEN** the preview clears and Apply leaves the document and undo history unchanged
 - **AND** completing the negative distance permits a new preview and commit
+
+#### Scenario: Switch the active dimensions
+- **WHEN** a designer switches from a two-sided chamfer to an equal chamfer or from a face translation to an offset
+- **THEN** inactive dimensions no longer block a valid preview or commit
+- **AND** editing a translation component updates the vector and replacing the vector updates all three components

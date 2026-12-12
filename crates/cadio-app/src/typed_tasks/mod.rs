@@ -176,6 +176,20 @@ pub(crate) struct FieldDraft {
     pub error: Option<String>,
 }
 
+/// A draft may block Apply only while its parameter belongs to this mode.
+#[cfg(feature = "nsh-workbench")]
+pub(crate) fn field_in_mode(command: &str, mode: &str, key: &str) -> bool {
+    match (command, key) {
+        ("ui.begin_push_pull" | "ui.begin_chamfer", "mode") => false,
+        ("ui.begin_push_pull", "distance") => mode == "offset",
+        ("ui.begin_push_pull", "dx" | "dy" | "dz" | "translation") => mode == "move",
+        ("ui.begin_chamfer", "distance_a" | "distance_b") => mode == "asymmetric",
+        ("ui.begin_chamfer", "angle") => mode == "distance_angle",
+        ("ui.begin_chamfer", "distance") => mode != "asymmetric",
+        _ => true,
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct TypedTasks {
     #[cfg(feature = "nsh-workbench")]
@@ -279,7 +293,11 @@ impl TypedTasks {
             return Some(("ui.begin_loft", json!(t.info())));
         }
         if let Some(t) = &self.push_pull_task {
-            return Some(("ui.begin_push_pull", json!(t.info())));
+            let mut info = json!(t.info());
+            for (axis, delta) in ["dx", "dy", "dz"].into_iter().zip(t.translation) {
+                info[axis] = json!(delta);
+            }
+            return Some(("ui.begin_push_pull", info));
         }
         None
     }

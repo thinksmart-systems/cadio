@@ -106,18 +106,11 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 if matches!(key.as_str(), "open" | "commit" | "cancel") {
                     continue;
                 }
-                let show = match (short, key.as_str()) {
-                    ("push_pull" | "chamfer", "mode") => false,
-                    ("push_pull", "distance") => mode == "offset",
-                    ("push_pull", "dx" | "dy" | "dz") => mode == "move",
-                    ("push_pull", "translation") => mode == "move" && advanced.get(),
-                    ("push_pull", "id" | "faces") => advanced.get(),
-                    ("chamfer", "distance_a" | "distance_b") => mode == "asymmetric",
-                    ("chamfer", "angle") => mode == "distance_angle",
-                    ("chamfer", "distance") => mode != "asymmetric",
-                    _ => true,
-                };
-                if !show {
+                if !crate::typed_tasks::field_in_mode(id, &mode, key)
+                    || (short == "push_pull"
+                        && matches!(key.as_str(), "translation" | "id" | "faces")
+                        && !advanced.get())
+                {
                     continue;
                 }
                 let key = key.clone();
@@ -126,12 +119,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     active.with(|task| {
                         task.as_ref()
                             .filter(|(command, _)| *command == id)
-                            .and_then(|(_, info)| match (id, field.as_str()) {
-                                ("ui.begin_push_pull", "dx") => info["translation"].get(0),
-                                ("ui.begin_push_pull", "dy") => info["translation"].get(1),
-                                ("ui.begin_push_pull", "dz") => info["translation"].get(2),
-                                _ => info.get(&field),
-                            })
+                            .and_then(|(_, info)| info.get(&field))
                             .cloned()
                             .unwrap_or_default()
                     })

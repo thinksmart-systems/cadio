@@ -111,7 +111,26 @@ impl Workbench {
             if params["cancel"] == true || params["commit"] == true {
                 pending.inputs.clear();
             } else {
-                pending.inputs.retain(|key, _| params.get(key).is_none());
+                pending.inputs.retain(|key, _| {
+                    if params.get(key).is_some()
+                        || params["mode"]
+                            .as_str()
+                            .is_some_and(|mode| !crate::typed_tasks::field_in_mode(id, mode, key))
+                    {
+                        return false;
+                    }
+                    // A whole-vector update supersedes all axis drafts. An axis edit
+                    // supersedes the vector draft, but keeps unfinished sibling axes.
+                    match (id, key.as_str()) {
+                        ("ui.begin_push_pull", "dx" | "dy" | "dz") => {
+                            params.get("translation").is_none()
+                        }
+                        ("ui.begin_push_pull", "translation") => ["dx", "dy", "dz"]
+                            .iter()
+                            .all(|axis| params.get(axis).is_none()),
+                        _ => true,
+                    }
+                });
             }
         }
         self.typed = pending;
