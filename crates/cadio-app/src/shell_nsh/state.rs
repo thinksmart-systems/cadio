@@ -536,7 +536,7 @@ impl Workbench {
         let had_context = (self.sketch_open(), self.drawing().is_open());
         let result = self.dispatch(id, params.clone(), policy);
         let after = (self.active_tab_id(), self.session().revision());
-        if result.is_ok() && id == "doc.load_text" {
+        if self.start && result.is_ok() && id == "doc.load_text" {
             self.tabs[self.active].panels.motor = params["text"].as_str()
                 == Some(include_str!(
                     "../../../../examples/gallery/motor_plate.cadio"
