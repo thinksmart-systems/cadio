@@ -313,6 +313,54 @@ impl BRepScope {
         self.record_transition(child_feature, parent_body, child_body, journal);
     }
 
+    /// One explicit selector must identify exactly one edit target. Keep the
+    /// full lineage available to observers, including all children of a split.
+    pub(super) fn edit_target(
+        &self,
+        feature: &str,
+        origin: EntityId,
+        category: EntityCategory,
+        body: &Body,
+        consumer: &str,
+        rebinds: &mut Vec<RebindRecord>,
+    ) -> Result<Option<EntityId>, String> {
+        if live_entity_category(body, origin) == Some(category) {
+            return Ok(Some(origin));
+        }
+        let (ids, method) = self.resolve_typed_entity(feature, origin, category, body);
+        let id = match ids.as_slice() {
+            [] if self.features.get(feature).is_some_and(|scope| {
+                scope
+                    .signatures
+                    .get(&origin.value())
+                    .or_else(|| scope.prior_signatures.get(&origin.value()))
+                    .is_some_and(|sig| category.matches_cell_kind(sig.kind))
+            }) =>
+            {
+                return Err(format!(
+                    "{category:?} {origin} on `{feature}` has no unique successor"
+                ));
+            }
+            [] => return Ok(None),
+            [id] => *id,
+            _ => {
+                return Err(format!(
+                    "ambiguous {category:?} {origin} on `{feature}`: {} successors, select a current entity",
+                    ids.len()
+                ));
+            }
+        };
+        rebinds.push(RebindRecord {
+            consumer_feature: consumer.to_owned(),
+            target_feature: feature.to_owned(),
+            origin_id: origin.value(),
+            resolved_ids: vec![id.value()],
+            method,
+            category,
+        });
+        Ok(Some(id))
+    }
+
     /// Resolve a prior `origin_id` of known `category` on `feature_id` onto currently live
     /// entity IDs of `current_body` in deterministic order:
     /// `lineage` -> `signature_fallback` -> `direct_identity` -> `unresolved`.
@@ -322,13 +370,13 @@ impl BRepScope {
         origin_id: EntityId,
         category: EntityCategory,
         current_body: &Body,
-    ) -> (Vec<EntityId>, &'static str) {
+    ) -> (Vec<EntityId>, RebindMethod) {
         let live = live_entity_ids_for_category(current_body, category);
         let Some(scope) = self.features.get(feature_id) else {
             if let Some(&id) = live.get(&origin_id.value()) {
-                return (vec![id], RebindMethod::DirectIdentity.as_str());
+                return (vec![id], RebindMethod::DirectIdentity);
             }
-            return (Vec::new(), RebindMethod::Unresolved.as_str());
+            return (Vec::new(), RebindMethod::Unresolved);
         };
 
         let raw_id = origin_id.value();
@@ -339,7 +387,7 @@ impl BRepScope {
             && !has_prior_seed;
 
         if explicitly_deleted {
-            return (Vec::new(), RebindMethod::Unresolved.as_str());
+            return (Vec::new(), RebindMethod::Unresolved);
         }
 
         let has_known_origin = scope.signatures.contains_key(&raw_id) || has_prior_seed;
@@ -349,7 +397,7 @@ impl BRepScope {
             .filter(|id| live.contains_key(&id.value()))
             .collect();
         if !eq.is_empty() && (has_known_origin || eq.as_slice() != [origin_id]) {
-            return (eq, RebindMethod::Lineage.as_str());
+            return (eq, RebindMethod::Lineage);
         }
 
         let expected_sig = scope
@@ -365,14 +413,14 @@ impl BRepScope {
                 .disambiguate_cell(&candidates, current_body, sig)
                 && live.contains_key(&best.value())
             {
-                return (vec![best], RebindMethod::SignatureFallback.as_str());
+                return (vec![best], RebindMethod::SignatureFallback);
             }
         }
 
         if let Some(&id) = live.get(&raw_id) {
-            return (vec![id], RebindMethod::DirectIdentity.as_str());
+            return (vec![id], RebindMethod::DirectIdentity);
         }
-        (Vec::new(), RebindMethod::Unresolved.as_str())
+        (Vec::new(), RebindMethod::Unresolved)
     }
 
     /// Resolve a prior `origin_id` on `feature_id` onto currently live entity IDs of `current_body`.
@@ -397,7 +445,9 @@ impl BRepScope {
         let Some(category) = inferred_category else {
             return (Vec::new(), RebindMethod::Unresolved.as_str());
         };
-        self.resolve_typed_entity(feature_id, origin_id, category, current_body)
+        let (ids, method) =
+            self.resolve_typed_entity(feature_id, origin_id, category, current_body);
+        (ids, method.as_str())
     }
 
     /// Append a parametric re-attachment audit record.
@@ -574,70 +624,62 @@ mod tests {
         let (resolved_face, method_face) =
             scope.resolve_typed_entity("box_1", face_id, EntityCategory::Face, &body);
         assert_eq!(resolved_face, vec![face_id]);
-        assert_eq!(method_face, "lineage");
+        assert_eq!(method_face, RebindMethod::Lineage);
 
         let (resolved_edge, method_edge) =
             scope.resolve_typed_entity("box_1", edge_id, EntityCategory::Edge, &body);
         assert_eq!(resolved_edge, vec![edge_id]);
-        assert_eq!(method_edge, "lineage");
+        assert_eq!(method_edge, RebindMethod::Lineage);
 
         // Cross-category queries must NEVER fall back onto a different cell dimension.
         let (wrong_face_as_edge, m1) =
             scope.resolve_typed_entity("box_1", face_id, EntityCategory::Edge, &body);
         assert!(wrong_face_as_edge.is_empty());
-        assert_eq!(m1, "unresolved");
+        assert_eq!(m1, RebindMethod::Unresolved);
 
         let (wrong_edge_as_face, m2) =
             scope.resolve_typed_entity("box_1", edge_id, EntityCategory::Face, &body);
         assert!(wrong_edge_as_face.is_empty());
-        assert_eq!(m2, "unresolved");
+        assert_eq!(m2, RebindMethod::Unresolved);
 
         let (wrong_vertex_as_edge, m3) =
             scope.resolve_typed_entity("box_1", vertex_id, EntityCategory::Edge, &body);
         assert!(wrong_vertex_as_edge.is_empty());
-        assert_eq!(m3, "unresolved");
+        assert_eq!(m3, RebindMethod::Unresolved);
     }
 
     #[test]
     fn prior_scope_fallback_resolves_across_parametric_rebuild() {
-        let base = make_box(10.0, 10.0, 10.0);
-        let target_edge = base.edges[0].id;
-        let before = blend::chamfer_edges(&base, &[target_edge], 1.0, Tolerance::default())
-            .expect("chamfer before")
-            .body;
+        let mut before = make_box(10.0, 10.0, 10.0);
+        // Give one face and edge fresh ids without changing the box topology.
+        let orig_face_id = EntityId::new(1001);
+        let orig_edge_id = EntityId::new(1002);
+        before.shells[0].faces[0].id = orig_face_id;
+        let old_edge = before.edges[0].id;
+        before.edges[0].id = orig_edge_id;
+        for face in &mut before.shells[0].faces {
+            for coedge in face.loops.iter_mut().flat_map(|ring| &mut ring.coedges) {
+                if coedge.edge == old_edge {
+                    coedge.edge = orig_edge_id;
+                }
+            }
+        }
         let mut prior_scope = BRepScope::default();
         prior_scope.seed_body("box_1", &before);
-
-        // Simulate parametric rebuild creating fresh/different EntityIds on a resized box.
         let after = make_box(12.0, 10.0, 10.0);
-        let orig_face_id = before.shells[0]
-            .faces
-            .iter()
-            .find(|f| !after.shells[0].faces.iter().any(|af| af.id == f.id))
-            .expect("non-overlapping face id")
-            .id;
-        let orig_edge_id = before
-            .edges
-            .iter()
-            .find(|e| !after.edges.iter().any(|ae| ae.id == e.id))
-            .expect("non-overlapping edge id")
-            .id;
-
         let mut rebuilt_scope = BRepScope::default();
         rebuilt_scope.seed_prior_scope(&prior_scope);
         rebuilt_scope.record_rebuild_transition("box_1", &before, &after);
 
         let (faces, face_method) =
             rebuilt_scope.resolve_typed_entity("box_1", orig_face_id, EntityCategory::Face, &after);
-        assert_eq!(faces.len(), 1);
-        assert_eq!(face_method, "signature_fallback");
-        assert!(after.shells[0].faces.iter().any(|f| f.id == faces[0]));
+        assert_eq!(faces, [after.shells[0].faces[0].id]);
+        assert_eq!(face_method, RebindMethod::SignatureFallback);
 
         let (edges, edge_method) =
             rebuilt_scope.resolve_typed_entity("box_1", orig_edge_id, EntityCategory::Edge, &after);
-        assert_eq!(edges.len(), 1);
-        assert_eq!(edge_method, "signature_fallback");
-        assert!(after.edges.iter().any(|e| e.id == edges[0]));
+        assert_eq!(edges, [after.edges[0].id]);
+        assert_eq!(edge_method, RebindMethod::SignatureFallback);
     }
 
     #[test]
@@ -664,9 +706,9 @@ mod tests {
             &blend_res.body,
         );
         assert!(!faces.is_empty());
-        assert_eq!(method, "lineage");
+        assert_eq!(method, RebindMethod::Lineage);
 
-        // Unjournalled derived feature with shifted IDs falls back to parent_body signatures.
+        // Removing the chamfer leaves two equally close faces. Neither inherits its identity.
         let rebuilt_child = make_box(10.0, 10.0, 10.0);
         let chamfer_only_face = blend_res.body.shells[0]
             .faces
@@ -687,8 +729,8 @@ mod tests {
             EntityCategory::Face,
             &rebuilt_child,
         );
-        assert_eq!(fallback_faces.len(), 1);
-        assert_eq!(fallback_method, "signature_fallback");
+        assert!(fallback_faces.is_empty());
+        assert_eq!(fallback_method, RebindMethod::Unresolved);
     }
 
     #[test]
@@ -712,7 +754,7 @@ mod tests {
             &after,
         );
         assert!(bogus_res.is_empty());
-        assert_eq!(bogus_method, "unresolved");
+        assert_eq!(bogus_method, RebindMethod::Unresolved);
 
         let (bogus_untyped, bogus_untyped_method) =
             scope.resolve_entity("box_1", EntityId::new(999_999), &after);
@@ -723,14 +765,14 @@ mod tests {
         let (del_res, del_method) =
             scope.resolve_typed_entity("box_1", deleted_face, EntityCategory::Face, &after);
         assert!(del_res.is_empty());
-        assert_eq!(del_method, "unresolved");
+        assert_eq!(del_method, RebindMethod::Unresolved);
 
         // When a prior-scope/rebuild seed applies, re-attachment is permitted.
         scope.record_rebuild_transition("box_1", &before, &after);
         let (rebuilt_res, rebuilt_method) =
             scope.resolve_typed_entity("box_1", deleted_face, EntityCategory::Face, &after);
         assert_eq!(rebuilt_res.len(), 1);
-        assert_eq!(rebuilt_method, "signature_fallback");
+        assert_eq!(rebuilt_method, RebindMethod::SignatureFallback);
     }
 
     #[test]

@@ -207,6 +207,14 @@ fn a_cut_a_chamfer_and_a_rebuild_keep_the_lineage_of_every_cell() {
     );
     let halves = faces_facing(&cut.body, axis_z(), 5.0);
     assert_eq!(halves.len(), 2, "the slot severs the top face in two");
+    let tracker = CellTracker::default();
+    let expected = signature(&plate, top);
+    for order in [[halves[0], halves[1]], [halves[1], halves[0]]] {
+        assert_eq!(
+            tracker.disambiguate_cell(&order, &cut.body, &expected),
+            None
+        );
+    }
     let right_now = only(faces_facing(&cut.body, axis_x(), 10.0));
     let left_now = only(faces_facing(&cut.body, axis_neg_x(), 10.0));
     let (corner_x, corner_y) = free_corner(&cut.body, &[top, right, left]);

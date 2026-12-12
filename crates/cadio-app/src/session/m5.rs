@@ -110,15 +110,6 @@ pub struct HealResult {
     pub closed_after: bool,
 }
 
-fn rebind_method_from_str(method: &str) -> super::brep_scope::RebindMethod {
-    match method {
-        "direct_identity" => super::brep_scope::RebindMethod::DirectIdentity,
-        "lineage" => super::brep_scope::RebindMethod::Lineage,
-        "signature_fallback" => super::brep_scope::RebindMethod::SignatureFallback,
-        _ => super::brep_scope::RebindMethod::Unresolved,
-    }
-}
-
 /// Resolve a single face selector (matching live entity ID first, then persistent `BRepScope`
 /// re-attachment, then 0-based face index) deterministically in body shell/face order.
 pub(super) fn resolve_face_selector(
@@ -134,25 +125,15 @@ pub(super) fn resolve_face_selector(
         .iter()
         .flat_map(|shell| shell.faces.iter())
         .collect();
-    if let Some(face) = all_faces.iter().find(|face| face.id.value() == selector) {
-        return Ok(face.id);
-    }
-    let (rebound, method) = brep_scope.resolve_typed_entity(
+    if let Some(face) = brep_scope.edit_target(
         feature_id,
         EntityId::new(selector),
         super::brep_scope::EntityCategory::Face,
         body,
-    );
-    if let Some(&first) = rebound.first() {
-        rebinds.push(super::brep_scope::RebindRecord {
-            consumer_feature: consumer_feature.to_owned(),
-            target_feature: feature_id.to_owned(),
-            origin_id: selector,
-            resolved_ids: rebound.iter().map(|id| id.value()).collect(),
-            method: rebind_method_from_str(method),
-            category: super::brep_scope::EntityCategory::Face,
-        });
-        return Ok(first);
+        consumer_feature,
+        rebinds,
+    )? {
+        return Ok(face);
     }
     if let Ok(idx) = usize::try_from(selector)
         && let Some(face) = all_faces.get(idx)

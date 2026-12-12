@@ -348,7 +348,7 @@ impl CellTracker {
     }
 
     /// The candidate that is the cell `expected` describes: the one whose signature in `body` stands
-    /// closest to it, the smaller id deciding a tie. `None` when no candidate is a cell of `body`.
+    /// closest to it. Missing candidates and ties between distinct cells have no unique answer.
     ///
     /// The candidates need not come from the tracker's history — a rebuilt body holds the cells, and
     /// the signature says which of them is the one a caller meant.
@@ -359,6 +359,7 @@ impl CellTracker {
         expected: &CellSignature,
     ) -> Option<EntityId> {
         let known = signatures_of(body, candidates);
+        let mut tied = false;
         let mut best: Option<((u8, u8, u64, u64), EntityId)> = None;
         for candidate in candidates {
             let Some(signature) = known.get(candidate) else {
@@ -368,11 +369,14 @@ impl CellTracker {
                 continue;
             }
             let rank = signature.apart_from(expected);
-            if best.is_none_or(|(standing, best_id)| (rank, *candidate) < (standing, best_id)) {
+            if best.is_none_or(|(standing, _)| rank < standing) {
                 best = Some((rank, *candidate));
+                tied = false;
+            } else if best.is_some_and(|(standing, id)| rank == standing && *candidate != id) {
+                tied = true;
             }
         }
-        best.map(|(_, id)| id)
+        best.filter(|_| !tied).map(|(_, id)| id)
     }
 
     /// The edges of `body` that bound one equivalent of `face_a` and one equivalent of `face_b`.
