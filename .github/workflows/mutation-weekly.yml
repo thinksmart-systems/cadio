@@ -47,6 +47,7 @@ jobs:
               --no-shuffle \
               -- --test geometric_validate --test body_kind --test tolerance_order --test orientation --locked
           else
+            mkdir -p mutants.out
             cargo mutants \
               -p cadio-model \
               --file crates/cadio-model/src/orientation.rs \
