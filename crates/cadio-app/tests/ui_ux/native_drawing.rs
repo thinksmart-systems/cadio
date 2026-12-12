@@ -89,7 +89,7 @@ fn the_mounted_drawing_toolbar_exports_the_document_sheet_and_returns_to_model()
         };
         let camera = *state.borrow().session().view().camera();
         let rev = state.borrow().session().revision();
-        assert!(!harness.act(&[AgentStep::new("cadio.toolbar:ui.drawing_view", "press")])[0].ok);
+        // The compact Model row also exposes Drawing. Exercise the expanded View entry here.
         press(&mut harness, "cadio.workspace:ribbon");
         press(&mut harness, "cadio.ribbon:tab:View");
         press(&mut harness, "cadio.toolbar:ui.drawing_view");
@@ -101,7 +101,7 @@ fn the_mounted_drawing_toolbar_exports_the_document_sheet_and_returns_to_model()
         assert_eq!(info["views"], json!(["front"]));
         assert!(info["curves"].as_u64().unwrap() > 0);
         press(&mut harness, "cadio.ribbon:tab:Drawing");
-        press(&mut harness, "cadio.toolbar:drawing.zoom_in");
+        press(&mut harness, "cadio.drawing:zoom_in");
         assert_eq!(
             state
                 .borrow_mut()

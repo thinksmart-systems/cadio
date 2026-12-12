@@ -888,7 +888,7 @@ fn wave24_interactive_push_pull_recognized_features_and_conditional_heal() {
 
     // 3. Reopen, switch to Move mode, step dZ, Escape cancels without mutation.
     press_shell(&mut visual, &handle, "toolbar:ui.begin_push_pull").expect("reopen push_pull");
-    visual.submit("task:push_pull:mode:input", "move");
+    visual.press("task:push_pull:choose:move").unwrap();
     let move_snap = snapshot(&mut visual);
     assert!(has_handle(&move_snap, "task:push_pull:dx"));
     assert!(has_handle(&move_snap, "task:push_pull:dy"));

@@ -192,6 +192,8 @@ fn mounted_typed_task_inputs_show_the_current_picks_and_submit_in_place() {
     let target = "task:push_pull:id:input";
     let faces = "task:push_pull:faces:input";
     let distance = "task:push_pull:distance:input";
+    assert!(!app.has(target));
+    app.click("task:push_pull:advanced");
     let target_node = app.node(target);
     let distance_node = app.node(distance);
     assert_eq!(app.input_value(target), "f1");

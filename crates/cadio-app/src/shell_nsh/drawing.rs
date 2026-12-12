@@ -30,9 +30,6 @@ pub(super) struct DrawingWorkbench {
 }
 
 impl DrawingWorkbench {
-    pub(super) fn ribbon(&self) -> (f32, bool) {
-        (self.view.zoom, self.view.include_section)
-    }
     pub(super) fn is_open(&self) -> bool {
         self.open
     }
@@ -101,12 +98,104 @@ fn zoom(w: Window, factor: f32) {
     }
 }
 
-pub(super) fn panel(w: Window) -> View {
+pub(super) fn inspector(w: Window, catalog: View) -> View {
     let t = w.colors();
-    let source = computed(move || {
+    let model = computed(move || {
         w.changed.get();
-        w.drawing_markup()
+        w.read(|s| {
+            let v = &s.drawing().view;
+            (
+                v.sheet().map(str::to_owned),
+                v.include_section,
+                v.section_axis,
+                v.section_offset,
+                v.zoom,
+                save_path(s.session()),
+                s.session().unit().as_str(),
+            )
+        })
     });
+    let label = move |value: String| {
+        text(value)
+            .text_color(color!(t, ink))
+            .text_size(px(t.text_body))
+    };
+    let body = dynamic(move || {
+        let (sheet, section, axis, offset, zoom, path, unit) = model.get();
+        let mut rows = view()
+            .flex()
+            .flex_col()
+            .gap(px(7.))
+            .child(
+                text("Drawing")
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(t.text_lead))
+                    .text_color(color!(t, ink)),
+            )
+            .child(label(
+                sheet
+                    .clone()
+                    .unwrap_or_else(|| "Four-view projection".into()),
+            ))
+            .child(label(format!("Zoom   {:.0}%   ·   {unit}", zoom * 100.)));
+        if sheet.is_some() {
+            rows = rows.child(label(
+                path.unwrap_or_else(|| "Save the document to export its sheet".into()),
+            ));
+        } else if section {
+            rows = rows.child(label(format!(
+                "Section   {}   ·   {}",
+                axis.label(),
+                offset.map_or_else(|| "Centre".into(), |x| format!("{x:.2} {unit}"))
+            )));
+            let mut axes = view().flex().flex_row().gap(px(2.));
+            for a in [SectionAxis::X, SectionAxis::Y, SectionAxis::Z] {
+                axes = axes.child(
+                    button(
+                        w,
+                        format!("drawing:axis:{}", a.as_str()),
+                        a.label(),
+                        "ui.drawing_view",
+                        json!({"section_axis":a}),
+                    )
+                    .bg(if a == axis {
+                        color!(t, accent_soft)
+                    } else {
+                        color!(t, chip)
+                    }),
+                );
+            }
+            rows = rows.child(axes).child(label(
+                "PDF uses a Y-centre section. SVG and DXF export the projection.".into(),
+            ));
+        } else {
+            rows = rows.child(label("Export projection · PDF / SVG / DXF".into()));
+        }
+        rows
+    });
+    pane(
+        w,
+        "drawing:inspector",
+        view()
+            .w_full()
+            .h_full()
+            .p(px(t.card_padding))
+            .bg(color!(t, card))
+            .child(
+                scroll().h_full().child(
+                    view()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(body)
+                        .child(catalog),
+                ),
+            ),
+    )
+}
+
+pub(super) fn tools(w: Window) -> View {
+    let t = w.colors();
     let settings = computed(move || {
         w.changed.get();
         w.read(|s| {
@@ -116,24 +205,33 @@ pub(super) fn panel(w: Window) -> View {
                 d.view.include_section,
                 d.view.sheet().map(str::to_owned),
                 save_path(s.session()),
+                s.window_width < 1010.,
             )
         })
     });
     let tools = dynamic(move || {
-        let (z, section, sheet, path) = settings.get();
+        let (z, section, sheet, path, small) = settings.get();
         let mut bar = view()
             .test_id("drawing:toolbar")
             .flex()
             .flex_row()
-            .flex_wrap()
+            .h(px(29.))
             .items_center()
-            .p(px(t.gap))
-            .gap(px(t.gap))
-            .bg(color!(t, card_header))
+            .gap(px(2.))
             .child(
-                text(format!("Drawing · {:.0}%", z * 100.))
-                    .text_size(px(t.text_ui))
-                    .text_color(color!(t, ink)),
+                text(format!(
+                    "{} {:.0}%",
+                    if small {
+                        ""
+                    } else if sheet.is_some() {
+                        "Sheet ·"
+                    } else {
+                        "Projection ·"
+                    },
+                    z * 100.
+                ))
+                .text_size(px(t.text_ui))
+                .text_color(color!(t, ink)),
             );
         for (name, label, id, params) in [
             (
@@ -167,10 +265,30 @@ pub(super) fn panel(w: Window) -> View {
                 json!({"open":false}),
             ),
         ] {
-            bar = bar.child(button(w, name, label, id, params));
+            // Authored views own their section geometry. Only projections can toggle it.
+            if name == "drawing:toggle_section" && sheet.is_some() {
+                continue;
+            }
+            bar = bar.child(
+                button(w, name, label, id, params)
+                    .px(px(if small { 4. } else { 8. }))
+                    .h(px(25.))
+                    .bg(if name == "drawing:toggle_section" && section {
+                        color!(t, accent_soft)
+                    } else {
+                        color!(t, chip)
+                    }),
+            );
         }
         if let Some(sheet) = sheet {
-            bar = bar.child(text(sheet.clone()).text_color(color!(t, ink)));
+            if !small {
+                bar = bar.child(
+                    text(sheet.clone())
+                        .max_w(px(140.))
+                        .truncate()
+                        .text_color(color!(t, ink)),
+                );
+            }
             if let Some(path) = path {
                 for (name, label, extension) in [
                     ("drawing:export_sheet", "Sheet PDF", "pdf"),
@@ -178,13 +296,20 @@ pub(super) fn panel(w: Window) -> View {
                     ("drawing:export_sheet_dxf", "Sheet DXF", "dxf"),
                 ] {
                     let path = std::path::Path::new(&path).with_extension(extension);
-                    bar = bar.child(button(
-                        w,
-                        name,
-                        label,
-                        "doc.export_drawing_sheet",
-                        json!({"sheet":sheet,"path":path}),
-                    ));
+                    bar = bar.child(
+                        button(
+                            w,
+                            name,
+                            if small {
+                                extension.to_uppercase()
+                            } else {
+                                label.into()
+                            },
+                            "doc.export_drawing_sheet",
+                            json!({"sheet":sheet,"path":path}),
+                        )
+                        .h(px(25.)),
+                    );
                 }
             } else {
                 bar = bar.child(pane(
@@ -211,21 +336,46 @@ pub(super) fn panel(w: Window) -> View {
                 ),
                 (
                     "drawing:export_svg",
-                    "Projection SVG",
+                    "SVG",
                     "doc.export_svg",
                     json!({"sheet":true}),
                 ),
                 (
                     "drawing:export_dxf",
-                    "Projection DXF",
+                    "DXF",
                     "doc.export_dxf",
                     json!({"sheet":true}),
                 ),
             ] {
-                bar = bar.child(button(w, name, label, id, params));
+                bar = bar.child(
+                    button(w, name, label, id, params)
+                        .px(px(if small { 4. } else { 8. }))
+                        .h(px(25.))
+                        .bg(if name == "drawing:toggle_section" && section {
+                            color!(t, accent_soft)
+                        } else {
+                            color!(t, chip)
+                        }),
+                );
             }
         }
         pane(w, "drawing:toolbar", bar)
+    });
+    view().child(tools)
+}
+pub(super) fn panel(w: Window) -> View {
+    let t = w.colors();
+    let source = computed(move || {
+        w.changed.get();
+        w.drawing_markup()
+    });
+    let settings = computed(move || {
+        w.changed.get();
+        w.read(|s| s.drawing().view.zoom)
+    });
+    let primary = computed(move || {
+        w.changed.get();
+        w.read(|s| s.ribbon == "Drawing")
     });
     let pan = computed(move || {
         w.changed.get();
@@ -280,7 +430,7 @@ pub(super) fn panel(w: Window) -> View {
                     view()
                         .w_full()
                         .h_full()
-                        .scale(move || settings.get().0)
+                        .scale(move || settings.get())
                         .bg(color!(paper, card))
                         .child(svg(ImageSrc::svg_markup(&src)).w_full().h_full()),
                 ),
@@ -312,7 +462,9 @@ pub(super) fn panel(w: Window) -> View {
             .min_w(px(0.))
             .overflow_hidden()
             .h_full()
-            .child(tools)
+            .child(dynamic(
+                move || if primary.get() { view() } else { tools(w) },
+            ))
             .child(warning)
             .child(pane(w, "drawing:canvas", surface)),
     )

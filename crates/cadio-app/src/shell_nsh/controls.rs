@@ -645,11 +645,16 @@ fn properties(w: Window) -> View {
                 .child(super::inspector::advanced::panel(w));
             if let Some((id, _)) = task.get() {
                 let (label, fields) = w.read(|s| {
-                    let label = s
-                        .registry
-                        .get(&id)
-                        .map_or(id.as_str(), |c| c.label)
-                        .to_owned();
+                    let label = match id.as_str() {
+                        "doc.boolean" => "Combine".to_owned(),
+                        "doc.fillet_variable" => "Variable fillet".to_owned(),
+                        "doc.fillet" => "Fillet".to_owned(),
+                        _ => s
+                            .registry
+                            .get(&id)
+                            .map_or(id.as_str(), |c| c.label)
+                            .to_owned(),
+                    };
                     let fields = s
                         .task
                         .as_ref()
@@ -711,14 +716,14 @@ fn properties(w: Window) -> View {
                                 "task:fillet:mode:chordal",
                                 "Chordal",
                                 "ui.task",
-                                json!({"command":id,"params":chordal}),
+                                json!({"command":"doc.fillet","params":chordal}),
                             ))
                             .child(button(
                                 w,
                                 "task:fillet:mode:trim_at_keep_edge",
                                 "Trim at keep edge",
                                 "ui.task",
-                                json!({"command":id,"params":trim}),
+                                json!({"command":"doc.fillet","params":trim}),
                             ))
                     }));
                 }
@@ -730,16 +735,27 @@ fn properties(w: Window) -> View {
                             | crate::session::params::TaskFieldKind::EntityList
                     ) {
                         let current = key.clone();
+                        let caption = match (id.as_str(), key.as_str()) {
+                            ("doc.boolean", "a") => "Target",
+                            ("doc.boolean", "b") => "Tool",
+                            (_, "id") => "Body",
+                            _ => &f.label,
+                        }
+                        .to_owned();
+                        let slot_label = caption.clone();
                         panel = panel
                             .child(
                                 text(move || {
                                     w.changed.get();
                                     w.read(|s| {
                                         let task = s.task.as_ref()?;
-                                        let value = task
-                                            .params
-                                            .get(&current)
-                                            .map_or_else(|| "—".into(), Value::to_string);
+                                        let value = task.params.get(&current).map_or_else(
+                                            || "—".into(),
+                                            |v| {
+                                                v.as_str()
+                                                    .map_or_else(|| v.to_string(), str::to_owned)
+                                            },
+                                        );
                                         Some(format!(
                                             "{}{}   {value}",
                                             if task.active_slot.as_deref() == Some(current.as_str())
@@ -748,7 +764,7 @@ fn properties(w: Window) -> View {
                                             } else {
                                                 ""
                                             },
-                                            current
+                                            caption
                                         ))
                                     })
                                     .unwrap_or_default()
@@ -760,7 +776,7 @@ fn properties(w: Window) -> View {
                                     .child(button(
                                         w,
                                         format!("task:slot:{key}"),
-                                        format!("Pick {}", f.label),
+                                        format!("Pick {}", slot_label),
                                         "ui.task_slot",
                                         json!({"key":key}),
                                     ))
@@ -1048,8 +1064,6 @@ pub fn workbench(
                 s.sketch_open(),
                 s.drawing().is_open(),
                 s.workspace.expanded,
-                s.mode(),
-                s.window_width < 1280.,
             )
         })
     });
@@ -1315,7 +1329,7 @@ pub fn workbench(
                                 w,
                                 "properties",
                                 if drawing_open.get() && !task_open.get() {
-                                    catalog::panel(w, "inspector")
+                                    super::drawing::inspector(w, catalog::panel(w, "inspector"))
                                 } else {
                                     properties(w).w_full()
                                 },
