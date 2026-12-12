@@ -240,9 +240,20 @@ pub(super) fn button(
         let detail = name.starts_with("tree:detail:");
         let compact_caption =
             detail || nav || name.starts_with("compass:") || name == "inspector:config:add";
+        let inverse = match name.as_str() {
+            "source:mode:rust" => {
+                w.read(|s| s.source().mode == crate::session::builtin::SourceMode::Rust)
+            }
+            "source:mode:program" => {
+                w.read(|s| s.source().mode == crate::session::builtin::SourceMode::Program)
+            }
+            _ => false,
+        };
         let mut caption = text(label.clone())
             .text_color(move || {
-                if primary {
+                if inverse {
+                    color!(t, card)
+                } else if primary {
                     color!(t, on_accent)
                 } else if allowed.get() {
                     color!(t, chip_ink)
