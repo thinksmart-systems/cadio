@@ -1,0 +1,8 @@
+# cadio-document 2
+! id document
+! name Motor plate
+! units mm
+! param bore = 21
+! bind h2.radius = bore / 2
++ h1 doc.create_body {"above":3.0,"below":3.0,"height":46.0,"name":"Plate","width":46.0} -> {"created":["f1"],"target":["f1"]}
++ h2 doc.cut_hole {"id":"f1","radius":10.5} -> {"target":["f1"]}
