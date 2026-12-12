@@ -1,6 +1,12 @@
 //! Build the same checked segments for the solver, offset and sketch inspector.
 use super::{Point2, Segment, point_is_finite};
 
+pub(crate) const DIMENSION_SEPARATORS: [char; 3] = ['x', 'X', '×'];
+
+pub(crate) fn input_separator(c: char) -> bool {
+    c == ',' || DIMENSION_SEPARATORS.contains(&c) || c.is_ascii_whitespace()
+}
+
 pub(crate) fn segments_from_loop(
     points: &[Point2],
     arcs: &[(usize, Point2)],

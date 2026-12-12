@@ -12,8 +12,8 @@ use cadio_model::{Point2, Profile, Segment, Turn};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-mod profile;
-pub(crate) use profile::segments_from_loop;
+pub(crate) mod profile;
+pub(crate) use profile::{input_separator, segments_from_loop};
 
 const MIN_EXTENT: f64 = 0.05;
 const MIN_OFFSET_DISTANCE: f64 = 1e-6;

@@ -95,7 +95,11 @@ impl super::Draft {
             )
         };
         match (self.anchor, self.freeform.slot_end, parsed) {
-            (Some(a), None, Pair(l, w)) if s.contains(['x', 'X']) => {
+            (Some(a), None, Pair(l, w))
+                if s.contains(
+                    crate::session::sketch_constraints::profile::DIMENSION_SEPARATORS,
+                ) =>
+            {
                 if l < 0.05 || w < 0.1 {
                     return Err(super::refusal("slot needs length >= 0.05 and width >= 0.1"));
                 }
@@ -154,5 +158,31 @@ impl super::Draft {
         };
         self.edit_geometry(id, &params)?;
         Ok(())
+    }
+}
+
+#[test]
+fn slot_dimensions_close_the_same_profile_and_xy_still_picks_the_endpoint() {
+    use super::Workbench;
+    use serde_json::json;
+    let start = Point2::new(1., 2.);
+    let expected =
+        crate::session::sketch_constraints::slot_profile(start, Point2::new(9., 2.), 2.).unwrap();
+    for value in ["8x4", "8X4", "8×4", "8,4"] {
+        let mut w = Workbench::new();
+        w.call("sketch.begin", json!({"plane":"xy","tool":"slot"}))
+            .unwrap();
+        for input in ["1,2", value] {
+            w.call("sketch.input", json!({"value":input})).unwrap();
+        }
+        let draft = w.sketch_draft().unwrap();
+        if value == "8,4" {
+            assert_eq!(draft.freeform.slot_end, Some(Point2::new(8., 4.)));
+            assert!(!draft.freeform.closed);
+        } else {
+            assert!(draft.freeform.closed, "{value}");
+            assert_eq!(draft.points, expected.0);
+            assert_eq!(draft.arcs, expected.1);
+        }
     }
 }
