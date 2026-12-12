@@ -130,9 +130,14 @@ fn rows(w: &Workbench) -> Vec<Row> {
             if let Some((path, expr)) = driven {
                 let key = expr.split('/').next().unwrap_or(expr).trim();
                 let record = path.split('.').next().unwrap_or(path);
-                if rust && lifted.is_some() {
+                if let Some(lift) = &lifted {
+                    // The body can have several contributing records. Select the
+                    // bound cut by identity regardless of its generated Rust spelling.
                     row.selected = textline.trim_start().starts_with(&format!("let {key}:"))
-                        || textline.contains(&format!(".cut_hole(\"{record}\""));
+                        || lift
+                            .line_links
+                            .iter()
+                            .any(|link| link.line == line && link.record_id == record);
                 } else if !rust {
                     row.selected = textline.starts_with(&format!("! param {key} "))
                         || textline.contains(path)
@@ -741,4 +746,40 @@ pub(super) fn panel(w: Window) -> View {
         }))
         .child(editors),
     )
+}
+
+#[test]
+fn driven_bore_highlights_the_parameter_and_its_lifted_cut_even_when_offset() {
+    let plate = include_str!("../../../../examples/gallery/motor_plate.cadio");
+    for (x, operation) in [(0., ".cut_hole("), (3., ".cut_hole_at(")] {
+        let mut w = Workbench::new();
+        let text = plate.replace(
+            "\"radius\":10.5",
+            &format!("\"radius\":10.5,\"hole_x\":{x}"),
+        );
+        w.call("doc.load_text", json!({"text":text})).unwrap();
+        w.call("ui.source_mode", json!({"mode":"rust"})).unwrap();
+        let feature = &w.session().features()[0];
+        let index = super::state::studio::bore_face(feature).unwrap();
+        w.call("select.face", json!({"entity":"f1","index":index}))
+            .unwrap();
+        assert!(w.bore_selected());
+        let selected = rows(&w)
+            .into_iter()
+            .filter(|r| r.selected)
+            .map(|r| r.text)
+            .collect::<Vec<_>>();
+        assert!(
+            selected.iter().any(|s| s.contains(operation)),
+            "{selected:?}"
+        );
+        assert!(
+            selected.iter().any(|s| s.contains("let bore:")),
+            "{selected:?}"
+        );
+        assert!(
+            !selected.iter().any(|s| s.contains(".box_(")),
+            "{selected:?}"
+        );
+    }
 }
