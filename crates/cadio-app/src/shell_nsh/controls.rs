@@ -1,6 +1,7 @@
 //! Native workbench chrome. Buttons expose the same command and arguments to NSH
 //! accessibility, to pointer input and to Cadio's existing control protocol.
 mod document_metadata;
+mod inspection;
 mod kinematics;
 mod pending;
 mod start;
@@ -553,16 +554,40 @@ fn browser(w: Window) -> View {
 }
 
 fn properties(w: Window) -> View {
+    let details = computed(move || {
+        w.changed.get();
+        w.read(|s| s.panels().details)
+    });
+    let focus = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            let doc = s.session();
+            let step = inspection::inspect_step(s);
+            step && s.task.is_none()
+                && s.typed.active().is_none()
+                && doc.pending().is_none()
+                && s.refusal_card().is_none()
+                && doc.configurations().is_empty()
+                && doc.mates().is_empty()
+                && !s.sketch_open()
+                && s.sweep_view().is_none_or(|p| p.count == 0)
+        })
+    });
     let t = w.colors();
+    let sketching = computed(move || {
+        w.changed.get();
+        w.read(Workbench::sketch_open)
+    });
     let report = computed(move || {
         w.changed.get();
         w.read(|s| {
-            let mut rows = Vec::new();
-            if s.panels().measure {
+            // The primary result already appears in the measurement section.
+            if s.panels().measure && metrics::centroid_distance(s).is_some() {
                 let m = s.session().measure_selection();
-                rows.push(format!("Measure   {}   {}", m.primary_label, m.formatted));
+                format!("{}   {}", m.primary_label, m.formatted)
+            } else {
+                String::new()
             }
-            rows.join("\n")
         })
     });
     let task = computed(move || {
@@ -579,6 +604,8 @@ fn properties(w: Window) -> View {
             })
         })
     });
+    // Let section rules reach the dock edges without widening the fields.
+    let body = scroll().flex_1().mx(px(-t.card_padding));
     col()
         .h_full()
         .p(px(t.card_padding))
@@ -586,63 +613,85 @@ fn properties(w: Window) -> View {
         .child(
             row()
                 .gap(px(3.))
+                .mx(px(-t.card_padding))
+                .px(px(t.card_padding))
                 .h(px(24.))
                 .border_b(px(1.))
                 .border_color(color!(t, rule))
                 .child(
-                    text("Inspector")
-                        .text_size(px(t.text_caption))
-                        .text_color(color!(t, accent_ink))
-                        .px(px(4.))
-                        .rounded(px(t.radius_control))
-                        .bg(color!(t, accent_soft)),
-                )
-                .child(
-                    button(
-                        w,
-                        "inspector:mode:rust",
-                        "Rust DSL",
-                        "ui.source_mode",
-                        json!({"mode":"rust"}),
-                    )
-                    .px(px(4.)),
-                )
-                .child(
-                    button(
-                        w,
-                        "inspector:mode:program",
-                        "Program",
-                        "ui.source_mode",
-                        json!({"mode":"program"}),
-                    )
+                    text(move || {
+                        w.changed.get();
+                        w.read(|s| {
+                            if let Some(d) = s.sketch_draft() {
+                                format!("Sketch · {}", d.plane_label())
+                            } else if s.imported_workspace() {
+                                "Inspect STEP".to_owned()
+                            } else {
+                                "Inspector".to_owned()
+                            }
+                        })
+                    })
+                    .text_size(px(crate::theme::type_scale::PANEL_TITLE))
+                    .letter_spacing(px(-0.3))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(color!(t, ink))
+                    .pb(px(4.))
                     .px(px(4.)),
                 )
                 .child(view().flex_1())
-                .child(
-                    button(w, "dock:split", "Split", "ui.right_dock_split", json!({})).px(px(4.)),
-                ),
+                .child(dynamic(move || {
+                    if !focus.get() {
+                        return view();
+                    }
+                    let hint = if details.get() {
+                        "Hide document details"
+                    } else {
+                        "Show document details"
+                    };
+                    inspection::press(
+                        w,
+                        "inspector:details",
+                        hint,
+                        row()
+                            .w(px(26.))
+                            .h(px(23.))
+                            .justify_center()
+                            .bg(if details.get() {
+                                color!(t, card_header)
+                            } else {
+                                color!(t, card)
+                            })
+                            .child(
+                                text("•••")
+                                    .text_size(px(t.text_micro))
+                                    .text_color(color!(t, dim)),
+                            ),
+                    )
+                })),
         )
-        .child(
-            text(move || report.get())
-                .text_color(color!(t, ink))
-                .text_size(px(t.text_caption)),
-        )
-        .child(sketch::inspection(w))
-        .child(scroll().flex_1().child(dynamic(move || {
+        .child(body.child(dynamic(move || {
+            let compact = focus.get() && !details.get();
             let mut panel = col()
-                .gap(px(4.))
-                .child(metrics::card(w))
-                .child(assembly_browser::bill(w))
-                .child(document_metadata::panel(w))
-                .child(kinematics::panel(w))
+                .px(px(t.card_padding))
+                .pt(px(if compact { 4. } else { 0. }))
+                .gap(px(if compact { 1. } else { 4. }))
+                .child(sketch::inspection(w))
+                .child(inspection::panel(w))
+                .child(dynamic(move || {
+                    let value = report.get();
+                    if compact || value.is_empty() {
+                        view()
+                    } else {
+                        view().px(px(5.)).py(px(6.)).child(
+                            text(value)
+                                .text_color(color!(t, dim))
+                                .text_size(px(t.text_caption)),
+                        )
+                    }
+                }))
                 .child(pending::panel(w))
-                .child(catalog::panel(w, "inspector"))
                 .child(typed::panel(w))
-                .child(super::parameters::panel(w))
-                .child(metrics::body_card(w))
-                .child(super::inspector::header(w))
-                .child(document_metadata::provenance(w))
-                .child(super::inspector::advanced::panel(w));
+                .child(catalog::panel(w, "inspector"));
             if let Some((id, _)) = task.get() {
                 let (label, fields) = w.read(|s| {
                     let label = match id.as_str() {
@@ -827,7 +876,24 @@ fn properties(w: Window) -> View {
                         json!({}),
                     ));
             }
+            if sketching.get() {
+                return panel;
+            }
+            if !compact || !w.read(inspection::inspect_step) {
+                panel = panel.child(metrics::card(w, compact));
+            }
+            panel = panel.child(assembly_browser::bill(w));
+            if compact {
+                return panel;
+            }
             panel
+                .child(document_metadata::panel(w))
+                .child(kinematics::panel(w))
+                .child(super::parameters::panel(w))
+                .child(metrics::body_card(w))
+                .child(super::inspector::header(w))
+                .child(document_metadata::provenance(w))
+                .child(super::inspector::advanced::panel(w))
         })))
         .child(pending::ready(w))
 }

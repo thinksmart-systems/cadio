@@ -1,7 +1,7 @@
 //! Inspector summary with model metrics, unit-qualified values and source provenance.
 use super::*;
 
-pub(super) fn card(w: Window) -> impl IntoElement {
+pub(super) fn card(w: Window, compact: bool) -> impl IntoElement {
     let identity = computed(move || {
         let d = w.command_context.get();
         (d.tab, d.revision, d.rollback)
@@ -10,12 +10,50 @@ pub(super) fn card(w: Window) -> impl IntoElement {
         identity.get();
         w.read(|s| {
             let d = s.session();
-            let report = crate::session::builtin::report_info(d);
+            let has = |command| {
+                d.features()
+                    .iter()
+                    .any(|f| f.recipe.as_ref().is_some_and(|r| r.command == command))
+            };
+            // observe.report describes all feature bodies, including hidden definitions.
+            // Keep this assembly-specific total explicitly scoped to placed instances.
+            let (counts, volume, area, source, heading) = if has("doc.import_assembly") {
+                let placed = d
+                    .computed_features()
+                    .iter()
+                    .filter(|f| !f.suppressed && f.occurrence().is_some());
+                (
+                    [
+                        placed.clone().count(),
+                        placed.clone().filter_map(|f| f.face_count()).sum(),
+                        placed.clone().filter_map(|f| f.edge_count()).sum(),
+                        placed.clone().filter_map(|f| f.vertex_count()).sum(),
+                    ],
+                    placed.clone().map(|f| f.volume()).sum(),
+                    placed.map(|f| f.area()).sum(),
+                    "STEP assembly".to_owned(),
+                    "PLACED INSTANCES",
+                )
+            } else {
+                let report = crate::session::builtin::report_info(d);
+                (
+                    [report.bodies, report.faces, report.edges, report.vertices],
+                    report.volume,
+                    report.area,
+                    if has("doc.import_step") {
+                        "STEP part".into()
+                    } else {
+                        report.source
+                    },
+                    "Properties",
+                )
+            };
             (
-                [report.bodies, report.faces, report.edges],
-                report.volume,
-                report.area,
-                report.source,
+                counts,
+                volume,
+                area,
+                source,
+                heading,
                 d.unit().as_str(),
                 d.name().to_owned(),
                 d.features().len(),
@@ -28,48 +66,82 @@ pub(super) fn card(w: Window) -> impl IntoElement {
     });
     let t = w.colors();
     dynamic(move || {
-        let (counts, volume, area, source, unit, document, features) = report.get();
+        let (counts, volume, area, source, heading, unit, document, features) = report.get();
         let open = expanded.get();
-        let section = row()
-            .h(px(24.))
-            .border_b(px(1.))
-            .border_color(color!(t, rule))
-            .child(
-                text("METRICS")
-                    .flex_1()
-                    .text_size(px(t.text_caption))
-                    .text_color(color!(t, dim)),
-            )
-            .child(button(
-                w,
-                "properties:metrics",
-                if open { "Hide" } else { "Show" },
-                "ui.metrics_toggle",
-                json!({}),
-            ));
-        let mut group = col().gap(px(3.)).child(section);
+        let label = format!(
+            "{} {}",
+            counts[0],
+            if counts[0] == 1 { "body" } else { "bodies" }
+        );
+        let parts = use_button_parts(ButtonPartsConfig::new(
+            "cadio.properties:metrics",
+            format!("Toggle {heading}"),
+            move || w.run("ui.metrics_toggle", json!({})),
+        ));
+        let section = named(
+            w,
+            "properties:metrics".into(),
+            Some("ui.metrics_toggle".into()),
+            Some(json!({})),
+            parts.bind_trigger(
+                inspection::section(w, heading, &label, open)
+                    .hover(move |v| v.bg(color!(t, hover))),
+            ),
+        );
+        let reading = |v: f64| {
+            if !compact {
+                return format!("{v:.3}");
+            }
+            let mut s = format!("{v:.2}");
+            if let Some(mut i) = s.find('.') {
+                while i > 3 {
+                    i -= 3;
+                    s.insert(i, ',');
+                }
+            }
+            s
+        };
+        let mut group = col()
+            .pt(px(if compact { 4. } else { 0. }))
+            .gap(px(if compact { 2. } else { 3. }))
+            .child(section);
         if open {
             group = group
-                .child(
-                    row()
-                        .gap(px(4.))
-                        .child(badge(&t, counts[0], "Bodies"))
-                        .child(badge(&t, counts[1], "Faces"))
-                        .child(badge(&t, counts[2], "Edges")),
-                )
                 .child(data(
                     &t,
                     "Volume",
-                    volume.map_or_else(|| "Unavailable".into(), |v| format!("{v:.3} {unit}³")),
+                    volume.map_or_else(
+                        || "Unavailable".into(),
+                        |v| format!("{} {unit}³", reading(v)),
+                    ),
                 ))
-                .child(data(
-                    &t,
-                    "Area",
-                    area.map_or_else(|| "Unavailable".into(), |v| format!("{v:.3} {unit}²")),
-                ))
-                .child(data(&t, "Document", document))
-                .child(data(&t, "Source", source))
-                .child(data(&t, "Features", features.to_string()));
+                .child(
+                    data(
+                        &t,
+                        "Surface area",
+                        area.map_or_else(
+                            || "Unavailable".into(),
+                            |v| format!("{} {unit}²", reading(v)),
+                        ),
+                    )
+                    .style_when(compact, |v| v.h(px(t.row_height - 3.))),
+                )
+                .child(
+                    row()
+                        .mx(px(5.))
+                        .pt(px(6.))
+                        .border_t(px(1.))
+                        .border_color(color!(t, rule))
+                        .child(badge(&t, counts[1], "Faces"))
+                        .child(badge(&t, counts[2], "Edges"))
+                        .child(badge(&t, counts[3], "Vertices")),
+                );
+            if !compact {
+                group = group
+                    .child(data(&t, "Document", document))
+                    .child(data(&t, "Source", source))
+                    .child(data(&t, "Features", features.to_string()));
+            }
         }
         pane(w, "inspector:metrics", group)
     })
@@ -77,15 +149,13 @@ pub(super) fn card(w: Window) -> impl IntoElement {
 
 fn badge(t: &crate::theme::Tokens, value: usize, title: &str) -> View {
     col()
-        .items_center()
+        .pl(px(if title == "Faces" { 0. } else { 8. }))
         .justify_center()
         .flex_1()
         .min_w_0()
         .h(px(33.))
-        .border(px(1.))
+        .style_when(title != "Faces", |v| v.border_l(px(1.)))
         .border_color(color!(t, rule))
-        .rounded(px(t.radius_control))
-        .bg(color!(t, card_header))
         .child(
             text(title.to_owned())
                 .text_size(px(t.text_micro))
@@ -101,6 +171,7 @@ fn badge(t: &crate::theme::Tokens, value: usize, title: &str) -> View {
 fn data(t: &crate::theme::Tokens, key: &str, value: String) -> View {
     row()
         .gap(px(4.))
+        .px(px(5.))
         .h(px(t.row_height))
         .child(
             text(key.to_owned())
@@ -110,6 +181,7 @@ fn data(t: &crate::theme::Tokens, key: &str, value: String) -> View {
         )
         .child(
             text(value)
+                .font_family("monospace")
                 .min_w_0()
                 .truncate()
                 .text_size(px(t.text_caption))
@@ -190,4 +262,32 @@ pub(super) fn body_card(w: Window) -> impl IntoElement {
         }
         pane(w, "inspector:body_metrics", group)
     })
+}
+
+/// Exact solid centroids, transformed to assembly coordinates. An unsupported
+/// mass integral must never be replaced with a bounding-box centre.
+pub(in crate::shell_nsh) fn centroid_distance(d: &Workbench) -> Option<f64> {
+    let [a, b] = centres(d)?;
+    Some(a.distance(b))
+}
+pub(super) fn centres(s: &Workbench) -> Option<[cadio_model::Point3; 2]> {
+    let d = s.session();
+    if s.face_count() > 0
+        || d.view()
+            .selection()
+            .picks()
+            .iter()
+            .any(|p| p.kind == cadio_viewer::PickKind::Edge)
+    {
+        return None;
+    }
+    let ids = d.selected_feature_ids();
+    let [a, b] = ids.as_slice() else { return None };
+    let center = |id: &str| {
+        let f = d.document_feature(id)?;
+        f.occurrence()?;
+        let ([x, y, z], _) = f.moments()?;
+        Some(f.placement.apply(cadio_model::Point3::new(x, y, z)))
+    };
+    Some([center(a)?, center(b)?])
 }
