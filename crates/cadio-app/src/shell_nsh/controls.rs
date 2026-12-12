@@ -295,11 +295,25 @@ fn command_button(
         if name == "dimension:try" {
             caption = caption.font_weight(FontWeight::SEMIBOLD).underline();
         }
+        if name == "bore:source" {
+            body = body
+                .child(inspection::mark(t.ink, inspection::LINK))
+                .child(view().flex_1());
+            caption = caption
+                .font_family("monospace")
+                .text_size(px(t.text_caption))
+                .truncate();
+        }
         if detail {
             caption = caption.truncate().flex_1().min_w(px(0.));
             body = body.overflow_hidden().tooltip(tooltip_text(t, label));
         }
         body = body.child(caption);
+        if name == "bore:source" {
+            body = body
+                .child(view().flex_1())
+                .child(inspection::mark(t.ink, inspection::JUMP));
+        }
     }
     if name.starts_with("tree:detail:") {
         body = body
@@ -443,6 +457,17 @@ pub(super) mod ribbon;
 mod status;
 
 fn browser(w: Window) -> View {
+    let tree_state = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            (
+                s.sketch_open(),
+                s.panels().motor,
+                s.session().revision(),
+                s.bore_selected(),
+            )
+        })
+    });
     let t = w.colors();
     let rows = computed(move || {
         w.command_context.get();
@@ -471,22 +496,27 @@ fn browser(w: Window) -> View {
                     14.,
                 ))
                 .child(
-                    text("Browser")
-                        .text_size(px(t.text_body))
-                        .text_color(color!(t, dim))
+                    text("Model")
+                        .text_size(px(t.text_ui))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color!(t, ink))
                         .flex_1(),
                 )
                 .child(
-                    text(move || format!("{} bodies", rows.get().1.len()))
-                        .text_size(px(t.text_micro))
-                        .text_color(color!(t, chip_ink))
-                        .px(px(4.))
-                        .rounded(px(t.radius_chip))
-                        .bg(color!(t, chip)),
+                    text(move || match rows.get().1.len() {
+                        1 => "1 body".to_owned(),
+                        count => format!("{count} bodies"),
+                    })
+                    .text_size(px(t.text_micro))
+                    .text_color(color!(t, chip_ink))
+                    .px(px(4.))
+                    .rounded(px(t.radius_chip))
+                    .bg(color!(t, chip)),
                 ),
         )
         .child(scroll().flex_1().child(dynamic(move || {
             let (document, rows) = rows.get();
+            tree_state.get();
             let tree_label = |s| {
                 text(s)
                     .truncate()
@@ -522,7 +552,7 @@ fn browser(w: Window) -> View {
                         ))
                         .child(tree_label("Bodies".into())),
                 ));
-            if rows.is_empty() {
+            if rows.is_empty() && !w.read(Workbench::sketch_open) {
                 list = list.child(
                     text("Start a document or open an example").text_color(color!(t, muted)),
                 );
@@ -548,6 +578,7 @@ fn browser(w: Window) -> View {
                 rail = rail.child(assembly_browser::feature(w, feature));
             }
             list.child(rail)
+                .child(inspection::tree(w))
                 .child(document_metadata::tree_mates(w))
                 .child(catalog::panel(w, "tree"))
         })))
@@ -562,8 +593,10 @@ fn properties(w: Window) -> View {
         w.changed.get();
         w.read(|s| {
             let doc = s.session();
+            let bore = s.bore_selected() && s.motor_available();
             let step = inspection::inspect_step(s);
-            step && s.task.is_none()
+            (bore || step)
+                && s.task.is_none()
                 && s.typed.active().is_none()
                 && doc.pending().is_none()
                 && s.refusal_card().is_none()
@@ -1343,6 +1376,7 @@ pub fn workbench(
                                 .child(sketch::overlay(w))
                                 .child(super::gizmo::overlay(w))
                                 .child(super::hud::compass(w))
+                                .child(inspection::annotation(w))
                                 .child(super::inspector::context(w))
                                 .on_context_menu(move |e: &nsh_core::ContextMenuEvent| {
                                     let _ = w.run(
