@@ -142,6 +142,9 @@ impl Snapshot {
                     }
                     let entity = geometry.ids.iter().position(|id| id == &p.entity)? as u32;
                     let (kind, alpha) = match p.kind {
+                        PickKind::Entity => {
+                            (gpu::HighlightKind::Entity, if hover { 0.26 } else { 0.38 })
+                        }
                         PickKind::Face => {
                             (gpu::HighlightKind::Face, if hover { 0.26 } else { 0.38 })
                         }
@@ -1018,8 +1021,7 @@ fn software_model(mut paint: Painter, wb: &Workbench, vp: Viewport, dark: bool) 
             let matches = |p: &cadio_viewer::Pick| {
                 wb.previewed_task().is_none()
                     && p.entity == item.entity
-                    && p.kind == kind
-                    && p.index == index
+                    && (p.kind == PickKind::Entity || (p.kind == kind && p.index == index))
             };
             if let Some((c, _)) = diagnostics.tint(&id, &t) {
                 Some(c)

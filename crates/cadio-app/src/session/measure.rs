@@ -437,6 +437,7 @@ fn resolve_pick_geom(session: &Session, pick: &Pick) -> Option<PlacedGeom> {
     let body = feature.body.as_ref()?;
     let place = feature.placement;
     match pick.kind {
+        PickKind::Entity => None,
         PickKind::Face => {
             let face = body_face(body, pick.index)?;
             let surface = body.surface(face.surface)?;
@@ -1146,17 +1147,17 @@ pub fn measure_selection(session: &Session) -> MeasureReport {
     let entities: Vec<String> = picks
         .iter()
         .map(|pick| {
-            let kind = match pick.kind {
-                PickKind::Face => "face",
-                PickKind::Edge => "edge",
-            };
-            format!("{}/{kind}/{}", pick.entity, pick.index)
+            if pick.kind == PickKind::Entity {
+                return pick.entity.to_string();
+            }
+            format!("{}/{}/{}", pick.entity, pick.kind.as_str(), pick.index)
         })
         .collect();
 
     match picks {
         [] => empty_measure(unit, entities),
         [pick] => match pick.kind {
+            PickKind::Entity => empty_measure(unit, entities),
             PickKind::Edge => measure_single_edge(session, pick, unit, entities),
             PickKind::Face => measure_single_face(session, pick, unit, entities),
         },
@@ -1175,7 +1176,10 @@ pub fn measure_selection(session: &Session) -> MeasureReport {
                 .iter()
                 .filter(|pick| pick.kind == PickKind::Face)
                 .count();
-            let edges = many.len() - faces;
+            let edges = many
+                .iter()
+                .filter(|pick| pick.kind == PickKind::Edge)
+                .count();
             MeasureReport {
                 kind: "selection".to_owned(),
                 primary_label: "Selected".to_owned(),

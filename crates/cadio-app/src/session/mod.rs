@@ -2189,29 +2189,18 @@ impl Session {
         result
     }
 
-    /// A pick of a body by identity, for a caller that names geometry rather
-    /// than pointing at it: a row in the tree or the timeline. The first face
-    /// of the body, or its first edge when it has no faces.
+    /// Tree and timeline selection addresses the entity as a whole.
     pub fn pick_entity(&self, id: &str) -> Option<cadio_viewer::Pick> {
-        use cadio_viewer::{Pick, PickKind};
-        let entity = self
-            .scene()
+        self.scene()
             .into_iter()
-            .find(|entity| entity.visible && entity.id.to_string() == id)?;
-        let (kind, index) = if entity.faces.is_empty() {
-            (PickKind::Edge, 0)
-        } else {
-            (PickKind::Face, 0)
-        };
-        if entity.faces.is_empty() && entity.edges.is_empty() {
-            return None;
-        }
-        Some(Pick {
-            entity: entity.id,
-            kind,
-            index,
-            depth: 0.0,
-        })
+            .find(|entity| {
+                entity.visible
+                    && entity.id.to_string() == id
+                    && !(entity.faces.is_empty()
+                        && entity.edges.is_empty()
+                        && entity.bands.is_empty())
+            })
+            .map(|entity| Pick::entity(entity.id))
     }
 
     /// What is under a point in the viewport, in viewport pixels.

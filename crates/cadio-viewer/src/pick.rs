@@ -19,6 +19,18 @@ use crate::maths::{Point2, Vec3};
 pub enum PickKind {
     Face,
     Edge,
+    /// The whole scene entity, selected by identity in the browser or timeline.
+    Entity,
+}
+
+impl PickKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Face => "face",
+            Self::Edge => "edge",
+            Self::Entity => "entity",
+        }
+    }
 }
 
 /// Which kinds of geometry a pointer may pick.
@@ -49,19 +61,29 @@ impl PickFilter {
     }
 }
 
-/// One face or edge under the pointer.
+/// A scene entity or one of its faces or edges.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pick {
     pub entity: EntityId,
     pub kind: PickKind,
     /// Index of the face or edge in the scene entity, which is not a frame
     /// index: a frame drops geometry it cannot project and renumbers the rest.
+    /// Unused for a whole entity.
     pub index: usize,
     /// Mean depth of the picked geometry in world units; larger is farther.
     pub depth: f32,
 }
 
 impl Pick {
+    pub fn entity(entity: EntityId) -> Self {
+        Self {
+            entity,
+            kind: PickKind::Entity,
+            index: 0,
+            depth: 0.,
+        }
+    }
+
     /// Resolve a pointer position to the geometry under it, or `None` on a miss.
     ///
     /// `at` and `tolerance` are device pixels. A pointer within `tolerance` of a
@@ -178,6 +200,7 @@ fn kind_rank(kind: PickKind) -> u8 {
     match kind {
         PickKind::Face => 0,
         PickKind::Edge => 1,
+        PickKind::Entity => 2,
     }
 }
 
@@ -347,6 +370,7 @@ fn nearest(
     let mut nearest: Option<Pick> = None;
     for entity in scene.iter().filter(|entity| entity.visible) {
         let pieces = match kind {
+            PickKind::Entity => return None,
             PickKind::Face => entity.faces.len() + entity.bands.len(),
             PickKind::Edge => entity.edges.len(),
         };
@@ -355,38 +379,39 @@ fn nearest(
             // projection, so the pointer is on the curve it sees and not on a coarse chord.
             // A face is a polygon, a band is sampled into the quads it covers here, and an
             // edge is a curve: all three are tested in the projection that is on screen.
-            let (world, index) = match kind {
-                PickKind::Face if piece < entity.faces.len() => (
+            let (world, index) = if kind == PickKind::Edge {
+                (entity.edges[piece].sampled(camera, viewport), piece)
+            } else if piece < entity.faces.len() {
+                (
                     entity.faces[piece].clone(),
                     entity.face_owners.get(piece).copied().unwrap_or(piece),
-                ),
-                PickKind::Face => {
-                    let band = piece - entity.faces.len();
-                    let quads = entity.bands[band].quads(camera, viewport);
-                    let owner = entity.band_owners.get(band).copied().unwrap_or(band);
-                    // Any piece of the band under the pointer is the face under the pointer.
-                    let mut hit = None;
-                    for quad in quads {
-                        if let Some(projected) = project_outline(&quad, camera, viewport)
-                            && face_contains(&projected.points, at, tolerance)
-                        {
-                            hit = Some((quad, owner, projected.mean_depth));
-                            break;
-                        }
-                    }
-                    match hit {
-                        Some((quad, owner, _)) => (quad, owner),
-                        None => continue,
+                )
+            } else {
+                let band = piece - entity.faces.len();
+                let quads = entity.bands[band].quads(camera, viewport);
+                let owner = entity.band_owners.get(band).copied().unwrap_or(band);
+                // Any piece of the band under the pointer is the face under the pointer.
+                let mut hit = None;
+                for quad in quads {
+                    if let Some(projected) = project_outline(&quad, camera, viewport)
+                        && face_contains(&projected.points, at, tolerance)
+                    {
+                        hit = Some((quad, owner, projected.mean_depth));
+                        break;
                     }
                 }
-                PickKind::Edge => (entity.edges[piece].sampled(camera, viewport), piece),
+                match hit {
+                    Some((quad, owner, _)) => (quad, owner),
+                    None => continue,
+                }
             };
             let Some(projected) = project_outline(&world, camera, viewport) else {
                 continue;
             };
-            let hit = match kind {
-                PickKind::Face => face_contains(&projected.points, at, tolerance),
-                PickKind::Edge => outline_near(&projected.points, false, at, tolerance),
+            let hit = if kind == PickKind::Face {
+                face_contains(&projected.points, at, tolerance)
+            } else {
+                outline_near(&projected.points, false, at, tolerance)
             };
             if !hit {
                 continue;
