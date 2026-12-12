@@ -375,9 +375,15 @@ impl Mounted {
         self.commit();
     }
     pub(crate) fn submit(&mut self, name: &str, text: &str) {
+        self.input_event(name, text, EventKind::SubmitEditing);
+    }
+    pub(crate) fn change_text(&mut self, name: &str, text: &str) {
+        self.input_event(name, text, EventKind::ChangeText);
+    }
+    fn input_event(&mut self, name: &str, text: &str, event: EventKind) {
         self.core.component_event(
             self.node(name),
-            EventKind::SubmitEditing,
+            event,
             &EventPayload::Text {
                 text: text.into(),
                 count: 1,

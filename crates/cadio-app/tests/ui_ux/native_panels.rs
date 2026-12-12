@@ -439,3 +439,69 @@ fn native_feature_double_click_restores_the_timeline_and_focuses_the_real_edit_c
     ui.call("doc.undo", json!({})).unwrap();
     assert_eq!(width(&ui), 12.);
 }
+
+#[test]
+fn apply_uses_the_visible_distance_without_requiring_return() {
+    use super::native_gestures::Mounted;
+    let mut app = Mounted::new(Workbench::new());
+    app.call(
+        "doc.create_body",
+        json!({"width":20,"height":10,"below":5,"above":5}),
+    )
+    .unwrap();
+    app.call("select.face", json!({"entity":"f1","index":1}))
+        .unwrap();
+    let depth = app.state.borrow().session().undo_depth();
+    app.call("ui.begin_push_pull", json!({})).unwrap();
+    let field = "task:push_pull:distance:input";
+    for text in ["2", "2.", "2.5"] {
+        app.change_text(field, text);
+        assert_eq!(app.input_value(field), text);
+    }
+    let preview = app.state.borrow().task_preview_scene().unwrap().to_vec();
+    assert_eq!(app.state.borrow().session().undo_depth(), depth);
+    let applied = app.press("task:push_pull:confirm").unwrap();
+    assert_eq!(applied["result"]["distance"], 2.5);
+    assert_eq!(app.state.borrow().session().undo_depth(), depth + 1);
+    assert_eq!(
+        app.state.borrow().session().scene()[0].faces,
+        preview[0].faces
+    );
+    app.call("doc.undo", json!({})).unwrap();
+    assert_eq!(app.state.borrow().session().undo_depth(), depth);
+}
+
+#[test]
+fn an_incomplete_task_field_cannot_apply_an_older_value() {
+    use super::native_gestures::Mounted;
+    let mut app = Mounted::new(Workbench::new());
+    app.call(
+        "doc.create_body",
+        json!({"width":20,"height":10,"below":5,"above":5}),
+    )
+    .unwrap();
+    app.call("ui.begin_push_pull", json!({"id":"f1","faces":[1]}))
+        .unwrap();
+    let depth = app.state.borrow().session().undo_depth();
+    let field = "task:push_pull:distance:input";
+    for incomplete in ["-", "1.", "null"] {
+        app.change_text(field, incomplete);
+        assert!(app.press("task:push_pull:confirm").is_err());
+        assert_eq!(app.input_value(field), incomplete);
+        assert!(
+            app.handles()
+                .iter()
+                .any(|h| h.name == "outcome:refusal:dismiss")
+        );
+    }
+    assert_eq!(app.state.borrow().session().undo_depth(), depth);
+    assert!(app.state.borrow().task_preview_scene().is_none());
+    app.change_text(field, "-2");
+    assert!(
+        !app.handles()
+            .iter()
+            .any(|h| h.name == "outcome:refusal:dismiss")
+    );
+    let applied = app.press("task:push_pull:confirm").unwrap();
+    assert_eq!(applied["result"]["distance"], -2.);
+}

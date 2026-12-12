@@ -34,6 +34,56 @@ impl Host for Preview<'_> {
     fn clear_other_tasks(&mut self) {}
 }
 impl Workbench {
+    /// Text can be incomplete while the user types. It must never expose
+    /// the last successful preview as a committable result.
+    pub(in crate::shell_nsh) fn edit_typed_field(
+        &mut self,
+        id: &str,
+        key: &str,
+        text: &str,
+        expects_string: bool,
+    ) {
+        let Some((active, info)) = self.typed.active() else {
+            return;
+        };
+        if active != id {
+            return;
+        }
+        let value = if expects_string || info[key].is_string() {
+            Value::String(text.into())
+        } else {
+            serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.into()))
+        };
+        let result = if info[key].is_number() && !value.is_number() {
+            Err(refusal("enter a finite number"))
+        } else if value.is_null() || (text.trim().is_empty() && key != "name") {
+            Err(refusal("enter a value"))
+        } else {
+            self.typed_command(id, json!({key:value}), None)
+        };
+        let error = result.err().map(|err| format!("{key}: {err}"));
+        if error.is_some() {
+            self.clear_task_scene();
+            self.typed_preview_error = error.clone();
+        }
+        if error.is_some() || value.is_number() {
+            self.typed.inputs.insert(
+                key.into(),
+                crate::typed_tasks::FieldDraft {
+                    text: text.into(),
+                    error,
+                },
+            );
+        }
+    }
+
+    fn invalid_input(&self) -> Option<&str> {
+        self.typed
+            .inputs
+            .values()
+            .find_map(|draft| draft.error.as_deref())
+    }
+
     pub(super) fn typed_command(
         &mut self,
         id: &str,
@@ -44,14 +94,36 @@ impl Workbench {
         // Validate the documented headless parameter/result contract before running the editing card.
         self.registry
             .call(id, params.clone(), &mut self.tabs[self.active].session, &ui)?;
+        if params["commit"] == true
+            && let Some(error) = self.invalid_input()
+        {
+            return Err(refusal(error));
+        }
         let mut pending = std::mem::take(&mut self.typed);
         let out = pending.run(&mut (&mut *self, policy), id, &params);
+        if out.is_ok() {
+            let card = &mut self.tabs[self.active].refusal;
+            if card.as_ref().is_some_and(|failure| failure.command == id)
+                && params.as_object().is_some_and(|p| !p.is_empty())
+            {
+                *card = None;
+            }
+            if params["cancel"] == true || params["commit"] == true {
+                pending.inputs.clear();
+            } else {
+                pending.inputs.retain(|key, _| params.get(key).is_none());
+            }
+        }
         self.typed = pending;
         self.refresh_typed_preview();
         out
     }
     pub(super) fn refresh_typed_preview(&mut self) {
         self.clear_task_scene();
+        if let Some(error) = self.invalid_input() {
+            self.typed_preview_error = Some(error.to_owned());
+            return;
+        }
         let Some((name, _)) = self.typed.active() else {
             return;
         };

@@ -1,0 +1,14 @@
+## ADDED Requirements
+
+### Requirement: Applying a typed task uses its displayed values
+
+A typed task SHALL evaluate the current input without requiring Return. Incomplete input SHALL prevent the previous value from being applied.
+
+#### Scenario: Edit a distance and apply directly
+- **WHEN** a designer changes a face offset and clicks Apply without pressing Return
+- **THEN** the preview and committed shape use the displayed distance and one undo restores the original body
+
+#### Scenario: Apply with an incomplete distance
+- **WHEN** the distance consists of a minus sign
+- **THEN** the preview clears and Apply leaves the document and undo history unchanged
+- **AND** completing the negative distance permits a new preview and commit

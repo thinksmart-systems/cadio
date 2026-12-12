@@ -169,8 +169,17 @@ impl LoftTaskState {
     }
 }
 
+#[cfg(feature = "nsh-workbench")]
+#[derive(Clone)]
+pub(crate) struct FieldDraft {
+    pub text: String,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct TypedTasks {
+    #[cfg(feature = "nsh-workbench")]
+    pub(crate) inputs: std::collections::BTreeMap<String, FieldDraft>,
     pub(crate) mate_wizard: Option<MateWizardState>,
     pub(crate) config_draft: Option<String>,
     pub(crate) mirror_task: Option<MirrorTaskState>,

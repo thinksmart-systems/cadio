@@ -3,7 +3,13 @@ use super::*;
 pub(super) fn panel(w: Window) -> impl IntoElement {
     let active = computed(move || {
         w.changed.get();
-        w.read(|s| s.typed.active())
+        w.read(|s| {
+            let (id, mut info) = s.typed.active()?;
+            for (key, draft) in &s.typed.inputs {
+                info[key] = Value::String(draft.text.clone());
+            }
+            Some((id, info))
+        })
     });
     // Only a change of mode changes the field set. Retargeting or typing must
     // preserve both the focused input and its current numeric draft.
@@ -157,6 +163,13 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 } else {
                     title.to_string()
                 };
+                let edit_key = key.clone();
+                let edit = move |v: &str| {
+                    w.workbench_event(|s| {
+                        s.edit_typed_field(id, &edit_key, v, expects_string);
+                        Ok(())
+                    });
+                };
                 rows = rows.child(pane(
                     w,
                     format!("task:{short}:{key}"),
@@ -173,15 +186,8 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                             .h(px(t.control_height))
                             .text_color(color!(t, ink))
                             .bg(color!(t, chip))
-                            .on_submit(move |v: &str| {
-                                let value = if expects_string || value.with(Value::is_string) {
-                                    Value::String(v.into())
-                                } else {
-                                    serde_json::from_str(v)
-                                        .unwrap_or_else(|_| Value::String(v.into()))
-                                };
-                                let _ = w.run(id, json!({key.clone():value}));
-                            }),
+                            .on_change(edit.clone())
+                            .on_submit(edit),
                     ),
                 ));
             }
