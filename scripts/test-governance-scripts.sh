@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+unset CADIO_QUALITY_BASE_REF CADIO_QUALITY_ROOT CADIO_QUALITY_GIT_DIR
+
 export LC_ALL=C
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -151,5 +153,11 @@ assert_fail_contains \
     "arch: expanding baseline allowance" \
     "Rust dependency allowance expanded: cadio-viewer -> cadio-exchange" \
     "$ARCH_REPO/scripts/check-rust-architecture.sh"
+
+# 4. Positive case: all-zero git push `before` SHA falls back cleanly to HEAD.
+assert_pass \
+    "source-size: all-zero base ref fallback" \
+    env CADIO_QUALITY_BASE_REF="0000000000000000000000000000000000000000" \
+    "$ROOT/scripts/check-rust-source-size.sh"
 
 printf 'Governance scripts self-test passed.\n'

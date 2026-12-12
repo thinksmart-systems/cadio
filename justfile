@@ -151,9 +151,13 @@ arch-check:
 governance-test:
     @bash scripts/test-governance-scripts.sh
 
-# Audit dependency licenses, bans, and sources offline via cargo-deny.
+# Audit dependency advisories, licenses, bans, and sources via cargo-deny.
 deny:
-    cargo deny --offline check licenses bans sources
+    cargo deny check
+
+# Check standalone fuzz targets compile.
+fuzz-check:
+    cargo check --manifest-path fuzz/Cargo.toml
 
 # Detect unused dependencies across workspace crates via cargo-machete.
 unused-deps:
@@ -166,9 +170,9 @@ hooks-install:
 
 # Typecheck and simulate the Quint formal specification (requires `quint`).
 formal-check:
-    @if command -v quint >/dev/null 2>&1; then \
-        quint typecheck formal/plan_coedit.qnt && \
-        quint run --invariant=invAll --max-samples=200 --max-steps=20 formal/plan_coedit.qnt; \
-    else \
-        echo "formal-check: quint is not installed; install with: npm install -g @informalsystems/quint"; \
-    fi
+    @if ! command -v quint >/dev/null 2>&1; then \
+        echo "error: quint is not installed (install with: npm install -g @informalsystems/quint@0.35.0)" >&2; \
+        exit 1; \
+    fi; \
+    quint typecheck formal/plan_coedit.qnt && \
+    quint run --invariant=invAll --max-samples=200 --max-steps=20 formal/plan_coedit.qnt

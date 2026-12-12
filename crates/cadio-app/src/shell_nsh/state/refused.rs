@@ -29,7 +29,9 @@ impl Workbench {
                 if !card.can_reduce_50() {
                     return Err(refusal("no valid reduced dimension on this refusal"));
                 }
-                let (key, value, _) = card.numeric_param.as_ref().unwrap();
+                let Some((key, value, _)) = card.numeric_param.as_ref() else {
+                    return Err(refusal("no valid reduced dimension on this refusal"));
+                };
                 let mut next = card.params;
                 next[key] = json!(value * 0.5);
                 let applied = self.call_with_policy(&card.command, next, policy).is_ok();

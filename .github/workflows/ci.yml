@@ -32,6 +32,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/setup-ci
         with:
           components: rustfmt
@@ -40,13 +42,16 @@ jobs:
         with:
           node-version: "22"
       - name: Install OpenSpec and Quint
-        run: npm install -g @fission-ai/openspec @informalsystems/quint
+        run: npm install -g @fission-ai/openspec @informalsystems/quint@0.35.0
       - uses: taiki-e/install-action@cargo-deny
       - uses: taiki-e/install-action@cargo-machete
       - name: Check format, architecture, dependencies, and specifications
+        env:
+          CADIO_QUALITY_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CARGO_NET_OFFLINE: "false"
         run: |
           just fmt-check deterministic-collections ui-tokens ui-type ui-layering test-layout \
-            source-size arch-check governance-test spec-check deny unused-deps formal-check
+            source-size arch-check governance-test spec-check deny unused-deps formal-check fuzz-check
 
   macos-check:
     name: macOS Workspace Check (cargo check --workspace)

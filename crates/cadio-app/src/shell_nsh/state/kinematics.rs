@@ -130,7 +130,9 @@ impl Workbench {
         clashes.sort();
         clashes.dedup();
         let scene = self.session().scene_with_placement_overrides(&placements);
-        let p = self.sweep.active.as_mut().unwrap();
+        let Some(p) = self.sweep.active.as_mut() else {
+            return;
+        };
         p.index = idx;
         p.scene = scene;
         p.clashes = clashes;
@@ -221,7 +223,9 @@ impl Workbench {
                 match op {
                     "play" => {
                         let playing = !p.playing;
-                        self.sweep.active.as_mut().unwrap().playing = playing;
+                        if let Some(active) = self.sweep.active.as_mut() {
+                            active.playing = playing;
+                        }
                         if playing {
                             self.sweep_tick();
                         }
@@ -232,7 +236,9 @@ impl Workbench {
                 }
             }
         }
-        let s = self.sweep_view().unwrap();
+        let s = self
+            .sweep_view()
+            .ok_or_else(|| refusal("Run a kinematic sweep first"))?;
         Ok(done(
             json!({"index":s.index,"count":s.count,"target":s.target,"axis":s.axis,"playing":s.playing,"collisions":s.collisions,"clearance":s.clearance}),
         ))
