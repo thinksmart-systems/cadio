@@ -18,7 +18,7 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 thread_local! {static INSTANCE:RefCell<Option<Rc<RefCell<Workbench>>>>=const{RefCell::new(None)};}
 #[component]
 fn GestureRoot() -> impl IntoElement {
-    let _registry = nsh_ui_nsh::use_agent_root();
+    let _registry = nsh_ui_sdk::use_agent_root();
     let w = INSTANCE.with(|s| s.borrow().as_ref().unwrap().clone());
     let changed = signal(0);
     on_host_event("test.refresh", move |_| changed.update(|n| *n += 1));

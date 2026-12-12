@@ -42,7 +42,7 @@ pub(super) fn feature_button(
             json!({"entity":id,"additive":false}),
         )
     };
-    let parts = nsh_ui_nsh::use_button_parts(nsh_ui_nsh::ButtonPartsConfig::new(
+    let parts = nsh_ui_sdk::use_button_parts(nsh_ui_sdk::ButtonPartsConfig::new(
         format!("cadio.{name}"),
         label.clone(),
         {
@@ -66,7 +66,7 @@ fn feature_press(
     id: &str,
     history: Option<usize>,
     event: &PressEvent,
-    parts: &nsh_ui_nsh::ButtonParts,
+    parts: &nsh_ui_sdk::ButtonParts,
 ) {
     let (tab, rev, rollback) = w.read(|s| {
         (

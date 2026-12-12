@@ -77,7 +77,7 @@ fn authored_rust_scrub_rewrites_only_the_owning_variable_and_undo_restores_sourc
 #[test]
 fn the_native_editor_applies_the_visible_draft_and_closing_it_does_not_write_a_file() {
     use nsh_core::prelude::*;
-    use nsh_ui_nsh::{AgentCoreHarness, AgentStep};
+    use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
     const DSL: &str = "use cadio_design::Part;\npub fn plate() -> Part {\n    Part::new(\"plate\").box_(\"base\", 11.0, 8.0, 2.0, 3.0)\n}";
     let (mut app, b) = AgentCoreHarness::mount_with(|| {
         let mut b = Workbench::new();

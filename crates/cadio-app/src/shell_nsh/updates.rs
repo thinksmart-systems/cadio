@@ -1,6 +1,6 @@
 //! Installed windows check in the background. Only an explicit press installs the indicated release.
 use nsh_core::prelude::*;
-use nsh_ui_nsh::{ButtonPartsConfig, use_button_parts};
+use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
 use std::process::Command;
 
 #[derive(Clone, PartialEq)]

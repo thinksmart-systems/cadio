@@ -2,7 +2,7 @@
 use super::controls::{Window, button, pane};
 use crate::review::PendingPatchReview;
 use nsh_core::prelude::*;
-use nsh_ui_nsh::{ButtonPartsConfig, use_button_parts};
+use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
 use serde_json::{Value, json};
 
 #[derive(Default)]

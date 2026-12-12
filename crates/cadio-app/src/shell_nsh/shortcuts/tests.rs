@@ -11,7 +11,7 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
 thread_local! {static WORK:RefCell<Option<Rc<RefCell<Workbench>>>>=const{RefCell::new(None)};}
 #[component]
 fn KeyboardRoot() -> impl IntoElement {
-    let _agent = nsh_ui_nsh::use_agent_root();
+    let _agent = nsh_ui_sdk::use_agent_root();
     let w = WORK.with(|s| s.borrow().as_ref().unwrap().clone());
     let changed = signal(0);
     let scene = crate::shell_nsh::viewport::viewport(w.clone(), changed);

@@ -4,7 +4,7 @@ The product entry point is Native Shell 0.9.0 on macOS and Linux. The desktop ba
 
 ## Dependencies and installation
 
-The production binary uses published nsh 0.9.0 crates, wgpu 29.0.4 and [nsh-ui-sdk at d9cc17cb](https://github.com/realmorrisliu/nsh-ui-sdk/tree/d9cc17cb7e055905690adda2e0b184ad31d5eb04). The SDK tag named v0.9.0 resolves to nsh 0.8.0. The default and all-feature dependency graphs are compared, and the workspace lockfile is checked for reintroduction of GPUI.
+The production binary uses published nsh 0.9.0 crates, wgpu 29.0.4 and [nsh-ui-sdk 0.11](https://crates.io/crates/nsh-ui-sdk). The default and all-feature dependency graphs are compared, and the workspace lockfile is checked for reintroduction of GPUI.
 
 [M3’s installer](https://github.com/thinksmart-systems/m3/blob/131a0b4abfa6e911b84e7ca0f0976f124d01906e/scripts/install.sh) supplies the macOS bundle and CLI-link model. [Alan’s installer](https://github.com/thinksmart-systems/alan/blob/6ff80b95e5b6cf6d3fcf740a2b96f89deff2ca2d/scripts/install.sh) supplies the stable/beta feed and ownership model. Both products build rolling betas from main. Their GUI manifests at those commits still use nsh 0.8.0. Cadio uses a GitHub Releases bootstrap URL and versioned artifacts. No product-domain or DNS change is required. The release job verifies both artifact digests before publication, resumes interrupted publications and preserves immutable public assets. A retry of an older beta cannot move the channel backward. Installation, switching channels and updating are documented in the [operator guide](../native-desktop.md).
 

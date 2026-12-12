@@ -335,7 +335,7 @@ fn partition_uses_the_selected_bodies_and_exposes_the_list_for_editing() {
 #[test]
 fn inspector_edits_the_feature_and_history_returns_to_its_tip() {
     use nsh_core::prelude::*;
-    use nsh_ui_nsh::{AgentCoreHarness, AgentStep};
+    use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
     let (mut h, state) = AgentCoreHarness::mount_with(|| {
         let mut w = Workbench::new();
         w.call(
