@@ -134,7 +134,40 @@ pub struct Loop {
     pub internal: bool,
 }
 
+impl Loop {
+    /// An unsplit outer boundary.
+    pub fn outer(coedges: Vec<Coedge>) -> Self {
+        Self {
+            coedges,
+            split: None,
+            internal: false,
+        }
+    }
+}
+
 impl Face {
+    /// Whether a face has a single loop where every edge is traversed both forward and reversed (a
+    /// pure seam slit on a closed periodic surface such as a whole torus).
+    pub fn is_pure_seam_loop(&self) -> bool {
+        if self.loops.len() != 1 {
+            return false;
+        }
+        let coedges = &self.loops[0].coedges;
+        if coedges.is_empty() {
+            return false;
+        }
+        let mut seen: std::collections::BTreeMap<EntityId, (bool, bool)> =
+            std::collections::BTreeMap::new();
+        for c in coedges {
+            let entry = seen.entry(c.edge).or_insert((false, false));
+            match c.sense {
+                Sense::Forward => entry.0 = true,
+                Sense::Reversed => entry.1 = true,
+            }
+        }
+        seen.values().all(|&(f, r)| f && r)
+    }
+
     /// The loop that bounds the face, as opposed to the ones that are holes in it.
     pub fn outer_loop(&self) -> Option<&Loop> {
         self.loops
@@ -192,6 +225,24 @@ impl Domain {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Shell {
     pub faces: Vec<Face>,
+    /// Explicit material boundary when the solid and its shells were identified together.
+    pub boundary: Option<SolidBoundary>,
+}
+
+/// Shells sharing a solid identity bound one region of material.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SolidBoundary {
+    Outer(EntityId),
+    Void(EntityId),
+}
+
+impl Shell {
+    pub fn new(faces: Vec<Face>) -> Self {
+        Self {
+            faces,
+            boundary: None,
+        }
+    }
 }
 
 /// How a body was swept: the plane its profile was drawn on, and the two offsets

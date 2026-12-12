@@ -162,6 +162,7 @@ fn carrier(
         id: EntityId::new(1),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: EntityId::new(5),

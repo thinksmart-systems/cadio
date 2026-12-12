@@ -112,7 +112,7 @@ fn octant(r: f64) -> Body {
         kind: cadio_model::BodyKind::Solid,
         id: id(8),
         sweep: None,
-        shells: vec![Shell { faces: vec![face] }],
+        shells: vec![Shell::new(vec![face])],
         edges,
         vertices,
         surfaces: vec![SurfaceDef::sphere(Point3::new(0.0, 0.0, 0.0), r)],

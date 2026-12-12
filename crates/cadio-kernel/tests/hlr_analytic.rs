@@ -91,6 +91,7 @@ fn make_sphere_at(centre: Point3, radius: f64, tol: Tolerance) -> Body {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     domain: None,
@@ -125,6 +126,7 @@ fn make_torus_body(major: f64, minor: f64) -> Body {
         kind: BodyKind::Sheet,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(2),
                 surface: SurfaceRef(0),

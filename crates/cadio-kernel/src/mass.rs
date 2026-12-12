@@ -19,10 +19,7 @@ fn refuse_unanswerable_face(body: &Body) -> Result<(), KernelError> {
                 direction,
             }) = body.surface(face.surface)
             {
-                // A wall's own volume contribution is zero *when* the sweep is perpendicular to the
-                // generator's plane; anything else is a skew sweep, whose integral this build does not
-                // write. Stating the premise is the whole point: a zero here without it is a number that
-                // looks like an answer.
+                // Only a perpendicular sweep has a zero wall contribution.
                 let normal = match **generator {
                     CurveDef::Circle { normal, .. } | CurveDef::Ellipse { normal, .. } => normal,
                     _ => {
@@ -68,10 +65,7 @@ fn refuse_unanswerable_face(body: &Body) -> Result<(), KernelError> {
                              nothing to measure",
                         ));
                     }
-                    // A spindle torus, `R < r`, passes through itself: the tube's inner side
-                    // crosses the axis and the surface bounds no single region, so `2π²Rr²` — the
-                    // ring's own volume — is not a weight it has. Refusing by name is the only
-                    // honest answer, because the integral below would return that number anyway.
+                    // A spindle torus crosses its axis and has no single enclosed region.
                     if *major_radius < *minor_radius {
                         return Err(KernelError::unsupported(
                             Capability::MassProperties,
@@ -625,6 +619,9 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
             };
             (normal.dot(Vector3::from(point)) * face_area(body, face, surface)) / 3.0
         }
+        SurfaceDef::Sphere { radius, .. } if face.is_pure_seam_loop() => {
+            4. * std::f64::consts::PI * radius.powi(3) / 3.
+        }
         // A belt between two rims is not a cap: on a sphere `x · n = R + centre · n` and a belt's
         // area is `2 π R h`. The sense is the caller's: `volume` already turns a face round by it,
         // and taking it in here as well would count it twice.
@@ -786,6 +783,9 @@ fn face_area(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
                     .map(|(area, _)| area)
                     .unwrap_or(0.0)
             }
+        }
+        SurfaceDef::Sphere { radius, .. } if face.is_pure_seam_loop() => {
+            4. * std::f64::consts::PI * radius.powi(2)
         }
         // A spherical patch's area is Girard's angle defect over its boundary's corners: exact,
         // and the same corners the volume term uses. A spherical belt between two parallel rings

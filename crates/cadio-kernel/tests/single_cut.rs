@@ -60,6 +60,7 @@ fn ball(radius: f64) -> Body {
         id: id(5),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     domain: None,

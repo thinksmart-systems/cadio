@@ -529,6 +529,7 @@ mod a_cylinder_through_a_plate {
             sense: Sense::Forward,
         };
         body.shells.push(Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     domain: None,
@@ -547,11 +548,7 @@ mod a_cylinder_through_a_plate {
                     id: top_face,
                     surface: top_surface,
                     sense: Sense::Forward,
-                    loops: vec![Loop {
-                        internal: false,
-                        split: None,
-                        coedges: vec![coedge(top_edge)],
-                    }],
+                    loops: vec![Loop::outer(vec![coedge(top_edge)])],
                     tolerance: cadio_model::Tolerance::default(),
                 },
                 Face {

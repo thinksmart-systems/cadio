@@ -521,6 +521,7 @@ impl Body {
                 .shells
                 .iter()
                 .map(|shell| Shell {
+                    boundary: shell.boundary,
                     faces: shell
                         .faces
                         .iter()
@@ -922,6 +923,7 @@ impl Body {
                 .shells
                 .iter()
                 .map(|shell| Shell {
+                    boundary: shell.boundary,
                     faces: shell
                         .faces
                         .iter()

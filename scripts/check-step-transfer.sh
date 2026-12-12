@@ -22,4 +22,4 @@ cargo test --locked -p cadio-app --no-default-features --test modeling step_tran
 cargo test --locked -p cadio-app --no-default-features --test modeling an_outline_follows_its_projected_edge -- --test-threads=1 --nocapture
 cargo test --locked -p cadio-exchange --test step_revolved_solids -- --nocapture
 cargo test --locked -p cadio-exchange --test step_ap242 three_level_nested_assembly_round_trips_with_composed_world_transforms -- --exact --nocapture
-cargo test --locked -p cadio-exchange --test step_topo_p1 two_solids_in_one_product_survive_standalone_and_assembly_transfer -- --exact --nocapture
+cargo test --locked -p cadio-exchange --test step_topo_p1 -- --nocapture

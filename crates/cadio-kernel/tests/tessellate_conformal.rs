@@ -142,6 +142,7 @@ fn whole_torus_without_loops_wraps_seamlessly() {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(2),
                 surface: SurfaceRef(0),
@@ -244,6 +245,7 @@ fn curved_two_loop_revolution_solid_meshes_closed_with_accurate_volume() {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: EntityId::new(20),
@@ -348,6 +350,7 @@ fn cone_frustum_and_sphere_bore_solid_mesh_closed_with_accurate_volume() {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: EntityId::new(10),
@@ -575,6 +578,7 @@ fn unequal_ring_spherical_belt_meshes_watertight_and_accurate() {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: EntityId::new(20),
@@ -684,6 +688,7 @@ fn multi_loop_holed_sphere_meshes_without_refusal() {
         kind: BodyKind::Sheet,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(20),
                 surface: SurfaceRef(0),
@@ -820,6 +825,7 @@ fn folded_control_net_trimmed_nurbs_meshes_without_refusal() {
         kind: BodyKind::Sheet,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(20),
                 surface: SurfaceRef(0),
@@ -880,6 +886,7 @@ fn large_radius_shallow_arc_torus_stays_under_budget_and_watertight() {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(20),
                 surface: SurfaceRef(0),
@@ -943,6 +950,7 @@ fn major_spherical_cap_over_90_deg_with_hole_meshes_without_refusal() {
         kind: BodyKind::Sheet,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(20),
                 surface: SurfaceRef(0),
@@ -1090,6 +1098,7 @@ fn cylinder_with_nurbs_side_hole_loop_marked_non_internal_meshes_hole_conformall
         kind: BodyKind::Sheet,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(20),
                 surface: SurfaceRef(0),

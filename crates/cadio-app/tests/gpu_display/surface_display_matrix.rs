@@ -543,6 +543,7 @@ fn open_plane_sheet() -> Body {
         id: b.id(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: f,
                 surface: SurfaceRef(0),
@@ -600,6 +601,7 @@ fn open_arc_surface_sheet(cone: bool) -> Body {
         id: b.id(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: f,
                 surface: SurfaceRef(0),
@@ -705,6 +707,7 @@ fn closed_sphere_ball(radius: f64) -> Body {
         id: b.id(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: f0,
@@ -772,19 +775,16 @@ fn open_spherical_cap(radius: f64, z_cut: f64) -> Body {
         id: b.id(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: f,
                 surface: SurfaceRef(0),
                 sense: Sense::Forward,
-                loops: vec![Loop {
-                    internal: false,
-                    split: None,
-                    coedges: vec![Coedge {
-                        edge: e,
-                        sense: Sense::Forward,
-                        pcurve: None,
-                    }],
-                }],
+                loops: vec![Loop::outer(vec![Coedge {
+                    edge: e,
+                    sense: Sense::Forward,
+                    pcurve: None,
+                }])],
                 domain: None,
                 tolerance: Tolerance::default(),
             }],
@@ -820,6 +820,7 @@ fn closed_torus_body(major: f64, minor: f64) -> Body {
         id: b.id(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: f,
                 surface: SurfaceRef(0),
@@ -926,6 +927,7 @@ fn open_torus_patch(major: f64, minor: f64) -> Body {
         id: b.id(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: f,
                 surface: SurfaceRef(0),
@@ -1042,20 +1044,17 @@ fn closed_elliptical_prism(major: f64, minor: f64, height: f64) -> Body {
         id: b.id(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: f_bot,
                     surface: SurfaceRef(0),
                     sense: Sense::Forward,
-                    loops: vec![Loop {
-                        internal: false,
-                        split: None,
-                        coedges: vec![Coedge {
-                            edge: e0,
-                            sense: Sense::Reversed,
-                            pcurve: None,
-                        }],
-                    }],
+                    loops: vec![Loop::outer(vec![Coedge {
+                        edge: e0,
+                        sense: Sense::Reversed,
+                        pcurve: None,
+                    }])],
                     domain: None,
                     tolerance: Tolerance::default(),
                 },
@@ -1063,15 +1062,11 @@ fn closed_elliptical_prism(major: f64, minor: f64, height: f64) -> Body {
                     id: f_top,
                     surface: SurfaceRef(1),
                     sense: Sense::Forward,
-                    loops: vec![Loop {
-                        internal: false,
-                        split: None,
-                        coedges: vec![Coedge {
-                            edge: e1,
-                            sense: Sense::Forward,
-                            pcurve: None,
-                        }],
-                    }],
+                    loops: vec![Loop::outer(vec![Coedge {
+                        edge: e1,
+                        sense: Sense::Forward,
+                        pcurve: None,
+                    }])],
                     domain: None,
                     tolerance: Tolerance::default(),
                 },
@@ -1181,6 +1176,7 @@ fn open_nurbs_extrusion_sheet() -> Body {
         id: b.id(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: f,
                 surface: SurfaceRef(0),
@@ -1407,6 +1403,7 @@ fn closed_revolution_sector_solid() -> Body {
         id: b.id(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: b.id(),
@@ -1535,6 +1532,7 @@ fn open_curved_revolution_sheet() -> Body {
         id: b.id(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: f,
                 surface: SurfaceRef(0),
@@ -1688,6 +1686,7 @@ fn open_nurbs_patch_sheet() -> Body {
         id: b.id(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: f,
                 surface: SurfaceRef(0),

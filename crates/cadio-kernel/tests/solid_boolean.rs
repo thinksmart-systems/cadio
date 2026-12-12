@@ -775,7 +775,7 @@ fn analytic_sphere(centre: Point3, radius: f64) -> cadio_model::Body {
         kind: cadio_model::BodyKind::Solid,
         id: b.id(),
         sweep: None,
-        shells: vec![Shell { faces: Vec::new() }],
+        shells: vec![Shell::default()],
         edges: vec![Edge {
             id: e,
             curve: CurveRef(0),

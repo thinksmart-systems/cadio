@@ -171,7 +171,7 @@ fn free_form_body() -> cadio_model::Body {
         kind: cadio_model::BodyKind::Solid,
         id: builder.id(),
         sweep: None,
-        shells: vec![Shell { faces: vec![face] }],
+        shells: vec![Shell::new(vec![face])],
         edges: vec![edge],
         vertices: vec![vertex],
         surfaces: vec![SurfaceDef::nurbs(surface)],
@@ -229,7 +229,7 @@ fn non_solid_empty_and_unclosed_two_face_bodies_are_refused() {
 
     // 3. Empty Solid (0 faces)
     let mut empty = box_at(2.0, 0.0);
-    empty.shells = vec![Shell { faces: Vec::new() }];
+    empty.shells = vec![Shell::default()];
     let empty_err = refusal(combine_bodies(
         &solid_box,
         &empty,
@@ -254,6 +254,7 @@ fn non_solid_empty_and_unclosed_two_face_bodies_are_refused() {
         id: b.id(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: b.id(),

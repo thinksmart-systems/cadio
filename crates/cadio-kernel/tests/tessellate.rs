@@ -369,6 +369,7 @@ fn a_partial_loop_trimmed_revolution_solid_meshes_closed_with_accurate_volume() 
         id: EntityId::new(900),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: EntityId::new(200),
@@ -645,6 +646,7 @@ fn a_partial_loop_trimmed_conical_revolution_solid_meshes_closed_with_accurate_v
         id: EntityId::new(901),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: EntityId::new(200),

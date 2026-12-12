@@ -260,7 +260,7 @@ fn slab_with_a_hole() -> Body {
         kind: cadio_model::BodyKind::Solid,
         id: id(900),
         sweep: None,
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         edges,
         vertices,
         surfaces,

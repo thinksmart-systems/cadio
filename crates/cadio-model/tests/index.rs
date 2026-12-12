@@ -11,7 +11,7 @@ fn chain(n: u64) -> Body {
         kind: cadio_model::BodyKind::Solid,
         id: EntityId::new(1),
         sweep: None,
-        shells: vec![Shell { faces: Vec::new() }],
+        shells: vec![Shell::default()],
         edges: Vec::new(),
         vertices: Vec::new(),
         surfaces: Vec::new(),

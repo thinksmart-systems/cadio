@@ -288,7 +288,7 @@ pub fn fillet_top_edge(
         ],
     ));
 
-    out.shells.push(Shell { faces });
+    out.shells.push(Shell::new(faces));
     crate::pcurve::fill_pcurves(&mut out);
     crate::validate::validate(&out).map_err(|error| KernelError::InvalidTopology {
         check: error.check(),

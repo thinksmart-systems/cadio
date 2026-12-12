@@ -142,6 +142,7 @@ fn pcurve_domain_clamp_repairs_out_of_domain_nurbs_pcurve() {
         curves,
         surfaces: vec![SurfaceDef::nurbs(nurbs)],
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: id(20),
                 surface: SurfaceRef(0),
@@ -251,6 +252,7 @@ fn pcurve_domain_clamp_clamps_sphere_latitude_bounds() {
         }],
         surfaces: vec![SurfaceDef::sphere(Point3::new(0.0, 0.0, 0.0), r)],
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: id(20),
                 surface: SurfaceRef(0),
@@ -473,6 +475,7 @@ fn surface_closure_align_repairs_collapsed_cone_apex_vertex_loop_and_tessellates
             SurfaceDef::cone(apex, axis, slope),
         ],
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 // Bottom cap
                 Face {

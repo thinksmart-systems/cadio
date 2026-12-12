@@ -86,6 +86,7 @@ fn step_offset_surface_round_trips_with_unit_scaling() {
         ],
         surfaces: vec![surface],
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: b.id(),
                 surface: SurfaceRef(0),

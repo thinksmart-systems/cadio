@@ -48,6 +48,7 @@ fn prism() -> Body {
         id: EntityId::new(1),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 cap(2, 0, Sense::Reversed, 20),
                 cap(3, 1, Sense::Forward, 21),

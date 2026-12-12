@@ -330,7 +330,7 @@ pub fn revolve(
         });
     }
 
-    body.shells.push(Shell { faces });
+    body.shells.push(Shell::new(faces));
     crate::pcurve::fill_pcurves(&mut body);
     crate::validate::validate(&body).map_err(|error| KernelError::InvalidTopology {
         check: error.check(),
@@ -675,7 +675,7 @@ pub fn revolve_angle(
         tolerance,
     });
 
-    body.shells.push(Shell { faces });
+    body.shells.push(Shell::new(faces));
     crate::pcurve::fill_pcurves(&mut body);
     crate::validate::validate(&body).map_err(|error| KernelError::InvalidTopology {
         check: error.check(),

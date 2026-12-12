@@ -1122,7 +1122,7 @@ impl Repair {
                         }
                     }
                 }
-                new_shells.push(Shell { faces: comp });
+                new_shells.push(Shell::new(comp));
             }
             body.shells = new_shells;
             if !topologically_closed(body) {
@@ -2320,7 +2320,7 @@ impl Repair {
                     tolerance: face.tolerance,
                 });
             }
-            shells.push(Shell { faces });
+            shells.push(Shell::new(faces));
         }
 
         // The journal's merge records were stated in the input's identities; they are the same story

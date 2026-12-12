@@ -133,7 +133,7 @@ fn pillow(half: f64, rise: f64) -> Body {
         kind: cadio_model::BodyKind::Solid,
         id: builder.id(),
         sweep: None,
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         edges,
         vertices,
         surfaces,
@@ -184,6 +184,7 @@ fn open_patch(interior: f64, bow: f64) -> Body {
         id: Builder::new().id(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 domain: None,
                 id: Builder::new().id(),
@@ -366,6 +367,7 @@ fn a_patch_that_folds_through_itself_is_refused_by_name() {
         id: Builder::new().id(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 domain: None,
                 id: Builder::new().id(),

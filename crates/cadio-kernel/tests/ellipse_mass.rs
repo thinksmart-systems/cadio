@@ -48,7 +48,7 @@ fn elliptical_disc(major: f64, minor: f64) -> Body {
         kind: cadio_model::BodyKind::Solid,
         id: builder.id(),
         sweep: None,
-        shells: vec![Shell { faces: vec![face] }],
+        shells: vec![Shell::new(vec![face])],
         edges: vec![edge],
         vertices: vec![vertex],
         surfaces: vec![SurfaceDef::Plane {

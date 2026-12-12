@@ -270,7 +270,7 @@ fn extract_shell_body(
         id: remapper.builder.id(),
         kind,
         sweep: None,
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         surfaces: remapper.surfaces,
         curves: remapper.curves,
         edges: remapper.edges,
@@ -378,9 +378,7 @@ fn extract_dividing_sheet(
     if cap_faces.is_empty() {
         return None;
     }
-    let cap_shell = Shell {
-        faces: cap_faces.into_iter().cloned().collect(),
-    };
+    let cap_shell = Shell::new(cap_faces.into_iter().cloned().collect());
     extract_shell_body(front_shell_body, &cap_shell, BodyKind::Sheet, tolerance).ok()
 }
 
@@ -946,7 +944,7 @@ fn assemble_sheet_bodies(sheets: &[&Body], tolerance: Tolerance) -> Result<Body,
         id: builder.id(),
         kind: BodyKind::Sheet,
         sweep: None,
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         surfaces,
         curves,
         edges,
@@ -1064,7 +1062,7 @@ fn combine_multi_shell_solid(bodies: &[&Body], tolerance: Tolerance) -> Result<B
                     tolerance: f.tolerance,
                 })
                 .collect();
-            shells.push(Shell { faces });
+            shells.push(Shell::new(faces));
         }
     }
 
@@ -1423,7 +1421,7 @@ fn assemble_non_manifold_from_bodies(
         id: builder.id(),
         kind: BodyKind::NonManifold,
         sweep: None,
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         surfaces,
         curves,
         edges,

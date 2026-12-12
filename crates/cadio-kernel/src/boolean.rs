@@ -1114,7 +1114,7 @@ fn build_plate(
         ));
     }
     faces.extend(box_sides(&mut builder, &mut body, &frame));
-    body.shells.push(Shell { faces });
+    body.shells.push(Shell::new(faces));
     crate::pcurve::fill_pcurves(&mut body);
     Ok(body)
 }
@@ -1970,7 +1970,7 @@ fn build_through(
 
     let mut faces = vec![bottom_face, top_face, wall];
     faces.extend(box_sides(&mut builder, &mut body, &frame));
-    body.shells.push(Shell { faces });
+    body.shells.push(Shell::new(faces));
     body
 }
 
@@ -2259,7 +2259,7 @@ fn build_union((x0, x1, y0, y1, z0, z1): (f64, f64, f64, f64, f64, f64), rod: Ro
 
     let mut faces = vec![bottom_face, top_face, below, above, start_cap, end_cap];
     faces.extend(box_sides(&mut builder, &mut body, &frame));
-    body.shells.push(Shell { faces });
+    body.shells.push(Shell::new(faces));
     body
 }
 

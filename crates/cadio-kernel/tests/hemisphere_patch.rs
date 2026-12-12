@@ -97,6 +97,7 @@ fn two_hemispheres_at(r: f64, centre: cadio_model::Point3) -> Body {
         tolerance: Tolerance::default(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![face(2, 0, Sense::Forward), face(3, 1, Sense::Reversed)],
         }],
         edges: Vec::new(),
@@ -130,6 +131,7 @@ fn a_sphere_of_two_hemisphere_patches_weighs_its_volume() {
         tolerance: Tolerance::default(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 face(2, 0, Sense::Forward),
                 // The down hemisphere is the same patch built with `z` negated, so its own winding
