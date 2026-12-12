@@ -66,6 +66,24 @@ jobs:
               --output mutants.out/kernel \
               -- --test geometric_validate --test body_kind --test tolerance_order --test proptest_invariants --locked
           fi
+
+          # cargo-mutants exits successfully when a file filter selects no mutants.
+          check_result() {
+            local report="$1"
+            if ! jq -e --slurpfile mutants "$report/mutants.json" '
+              .outcomes[0].scenario == "Baseline" and .outcomes[0].summary == "Success"
+              and .caught > 0 and .total_mutants == ($mutants[0] | length)
+            ' "$report/outcomes.json" >/dev/null; then
+              echo "::error::No complete, nonempty mutation result in $report"
+              return 1
+            fi
+          }
+          if [ -n "$MUTATE_FILE" ]; then
+            check_result mutants.out
+          else
+            check_result mutants.out/model/mutants.out
+            check_result mutants.out/kernel/mutants.out
+          fi
       - name: Upload mutants.out artifact
         if: always()
         uses: actions/upload-artifact@v4
