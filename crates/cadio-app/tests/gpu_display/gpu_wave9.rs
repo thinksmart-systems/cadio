@@ -176,8 +176,7 @@ fn material_presets_render_distinct_studio_profiles() {
     let viewport = Viewport::new(width as f32, height as f32);
     let mut camera = CameraState::new(Vec3::ZERO, 26.0);
     camera.set_named_view(NamedView::Iso);
-    let eye = camera.eye();
-    renderer.set_camera_eye([eye.x, eye.y, eye.z]);
+    renderer.set_camera(&camera);
     let matrix = camera.view_projection(viewport).expect("matrix");
     let mesh = renderer.upload(&[entity], &camera, viewport);
 
@@ -333,8 +332,7 @@ fn section_cap_renders_hatched_solid_and_leaves_through_hole_uncapped() {
     let viewport = Viewport::new(width as f32, height as f32);
     let mut camera = CameraState::new(Vec3::ZERO, 34.0);
     camera.set_named_view(NamedView::Iso);
-    let eye = camera.eye();
-    renderer.set_camera_eye([eye.x, eye.y, eye.z]);
+    renderer.set_camera(&camera);
     let matrix = camera.view_projection(viewport).expect("matrix");
     let mesh = renderer.upload(&scene, &camera, viewport);
 
@@ -438,8 +436,7 @@ fn gizmos_preserve_axis_colours_foreshorten_in_3d_and_xray_when_occluded() {
     // Empty scene mesh to test standalone 3D gizmos + sweep wedge and axis colour.
     let mut camera = CameraState::new(Vec3::ZERO, 12.0);
     camera.set_named_view(NamedView::Iso);
-    let eye = camera.eye();
-    renderer.set_camera_eye([eye.x, eye.y, eye.z]);
+    renderer.set_camera(&camera);
     let matrix = camera.view_projection(viewport).expect("matrix");
     let empty_mesh = renderer.upload(&[], &camera, viewport);
 
@@ -568,8 +565,7 @@ fn gizmos_preserve_axis_colours_foreshorten_in_3d_and_xray_when_occluded() {
     let span_for = |cam: CameraState| -> u32 {
         let mut c = cam;
         c.set_projection(Projection::Perspective);
-        let e = c.eye();
-        renderer.set_camera_eye([e.x, e.y, e.z]);
+        renderer.set_camera(&c);
         let m = c.view_projection(viewport).expect("m");
         let frame = renderer.render(&empty_mesh, m);
         let mut min_x = width;
@@ -602,8 +598,7 @@ fn gizmos_preserve_axis_colours_foreshorten_in_3d_and_xray_when_occluded() {
     let wall = box_entity(Vec3::new(-4.0, -3.0, -1.0), Vec3::new(4.0, 3.0, 1.0));
     let mut front_cam = CameraState::new(Vec3::ZERO, 16.0);
     front_cam.set_named_view(NamedView::Front);
-    let fe = front_cam.eye();
-    renderer.set_camera_eye([fe.x, fe.y, fe.z]);
+    renderer.set_camera(&front_cam);
     renderer.set_parts(true, false);
     let wall_mesh = renderer.upload(&[wall], &front_cam, viewport);
     let wall_matrix = front_cam.view_projection(viewport).expect("wall matrix");

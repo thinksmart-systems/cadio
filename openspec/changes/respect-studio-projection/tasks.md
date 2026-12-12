@@ -1,0 +1,2 @@
+- [x] Use the same camera convention in native rendering and capture.
+- [x] Compare actual shaded pixels from both projections on the same part.

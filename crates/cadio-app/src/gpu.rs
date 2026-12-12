@@ -200,8 +200,8 @@ struct Uniforms {
     viewport: [f32; 4],
     /// Live section clipping plane `[nx, ny, nz, w]` (`[0; 4]` when disabled).
     clip_plane: [f32; 4],
-    /// World-space camera eye `[x, y, z, 1.0]` when set, or `[0.0; 4]` for fallback view dir.
-    camera_pos: [f32; 4],
+    /// Homogeneous eye. A perspective eye is a point, an orthographic eye a direction.
+    camera_eye: [f32; 4],
     /// Material base linear albedo `[r, g, b]` and ambient floor `a`.
     material_albedo: [f32; 4],
     /// Material parameters `[spec_strength, shininess, fresnel_strength, key_weight]`.
@@ -363,8 +363,7 @@ pub fn capture_styled(
     renderer.set_ghost(style.display.see_through());
     renderer.set_parts(style.display.paints_faces(), style.display.paints_edges());
     renderer.set_material(material);
-    let eye = camera.eye();
-    renderer.set_camera_eye([eye.x, eye.y, eye.z]);
+    renderer.set_camera(camera);
     renderer.set_section_plane(style.section_plane);
     renderer.set_ground_shadow(style.ground_shadow);
     let viewport = cadio_viewer::Viewport::new(width as f32, height as f32);
@@ -1504,13 +1503,11 @@ impl Renderer {
         self.material.set(preset);
     }
 
-    /// Provide the world-space camera eye for view-dependent specular and Fresnel shading.
-    pub fn set_camera_eye(&self, eye: [f32; 3]) {
-        if eye.iter().all(|v| v.is_finite()) {
-            self.camera_eye.set([eye[0], eye[1], eye[2], 1.0]);
-        } else {
-            self.camera_eye.set([0.0; 4]);
-        }
+    /// Keep reflection rays consistent with the viewer projection.
+    pub fn set_camera(&self, camera: &cadio_viewer::CameraState) {
+        let v = camera.view_from(cadio_viewer::Vec3::ZERO);
+        let w = f32::from(camera.projection() == cadio_viewer::Projection::Perspective);
+        self.camera_eye.set([v.x, v.y, v.z, w]);
     }
 
     /// Enable or disable the soft ground contact shadow under the scene (defaults to `false`).
@@ -1633,7 +1630,7 @@ impl Renderer {
             edge_colour: studio::edge_colour(self),
             viewport: [self.width as f32, self.height as f32, half_line, 0.0],
             clip_plane: self.section_plane.get(),
-            camera_pos: self.camera_eye.get(),
+            camera_eye: self.camera_eye.get(),
             material_albedo,
             material_params,
             material_extra,

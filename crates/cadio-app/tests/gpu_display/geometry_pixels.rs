@@ -27,8 +27,7 @@ fn body(command: &str, params: Value) -> Option<BodyFrame> {
     let scene = s.scene();
     let mesh = renderer.upload(&scene, cam, vp);
     let seg = mesh.edge_segments();
-    let eye = cam.eye();
-    renderer.set_camera_eye([eye.x, eye.y, eye.z]);
+    renderer.set_camera(cam);
     let tone = cadio_app::theme::tokens(true).body_edge;
     renderer.set_edge_colour((
         (tone.r * 255.).round() as u8,

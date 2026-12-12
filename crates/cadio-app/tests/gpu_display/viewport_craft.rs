@@ -603,3 +603,45 @@ fn triangulated_sphere_shades_smoothly_across_curvature_in_capture() {
         "triangulated sphere in Aluminum must shade smoothly without facet steps: range={min_t:.1}..{max_t:.1}, max_jump={max_jump:.2}"
     );
 }
+
+#[test]
+fn parallel_view_rays_give_a_flat_panel_uniform_reflections() {
+    use cadio_app::session::{CaptureStyle, DisplayStyle, MaterialPreset};
+    use cadio_viewer::{CameraState, Projection, Vec3};
+    let mut host = Host::new();
+    assert!(
+        call(
+            &mut host,
+            "doc.create_body",
+            json!({"width":20,"height":2,"below":10,"above":10})
+        )
+        .ok
+    );
+    let scene = host.session().scene();
+    let mut camera = CameraState::new(Vec3::ZERO, 24.);
+    // Look at the centre of the +Y face with the studio key off to one side.
+    assert!(camera.look_normal_to(Vec3::new(0., 1., 0.), Vec3::new(-0.4, 0.9, -0.2)));
+    for projection in [Projection::Perspective, Projection::Orthographic] {
+        camera.set_projection(projection);
+        let style = CaptureStyle {
+            display: DisplayStyle::Shaded,
+            material: MaterialPreset::Slate,
+            ground_shadow: false,
+            ..Default::default()
+        };
+        let captured =
+            cadio_app::gpu::capture_styled(&scene, &camera, 384, 384, DARK_BG, style).unwrap();
+        let img = image::load_from_memory(&captured.png).unwrap().to_rgba8();
+        let mut range = (255, 0);
+        for x in 100..284 {
+            let v = img.get_pixel(x, 192).0[0];
+            range = (range.0.min(v), range.1.max(v));
+        }
+        let contrast = range.1 - range.0;
+        assert!(range.0 > 40, "{projection:?} {range:?}");
+        match projection {
+            Projection::Perspective => assert!(contrast > 3, "{projection:?} {range:?}"),
+            Projection::Orthographic => assert!(contrast <= 1, "{projection:?} {range:?}"),
+        }
+    }
+}

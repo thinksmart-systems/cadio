@@ -12,7 +12,7 @@ struct Uniforms {
     edge_colour: vec4<f32>,
     viewport: vec4<f32>,
     clip_plane: vec4<f32>,
-    camera_pos: vec4<f32>,
+    camera_eye: vec4<f32>,
     material_albedo: vec4<f32>,
     material_params: vec4<f32>,
     material_extra: vec4<f32>,
@@ -29,12 +29,10 @@ fn clipped(world_pos: vec3<f32>) -> bool {
 }
 
 fn view_dir(world_pos: vec3<f32>) -> vec3<f32> {
-    if (uniforms.camera_pos.w > 0.5) {
-        let to_eye = uniforms.camera_pos.xyz - world_pos;
-        let len_sq = dot(to_eye, to_eye);
-        if (len_sq > 1.0e-8) {
-            return to_eye * inverseSqrt(len_sq);
-        }
+    let to_eye = uniforms.camera_eye.xyz - uniforms.camera_eye.w * world_pos;
+    let len_sq = dot(to_eye, to_eye);
+    if (len_sq > 1.0e-8) {
+        return to_eye * inverseSqrt(len_sq);
     }
     return normalize(vec3<f32>(0.57735, 0.57735, 0.57735));
 }
