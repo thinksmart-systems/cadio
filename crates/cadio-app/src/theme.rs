@@ -1,11 +1,11 @@
 //! Design tokens. Every colour, radius and dimension the shell paints comes from
 //! here, so a feature module cannot introduce a stray colour or an off-scale size.
 
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 pub(crate) use nsh_core::{Rgba, color::rgb};
 
 // A command-line-only build still uses the same palette for explicit PNG capture.
-#[cfg(not(feature = "nsh"))]
+#[cfg(not(feature = "nsh-workbench"))]
 mod headless {
     #[derive(Clone, Copy, Debug)]
     pub struct Rgba {
@@ -24,7 +24,7 @@ mod headless {
         }
     }
 }
-#[cfg(not(feature = "nsh"))]
+#[cfg(not(feature = "nsh-workbench"))]
 pub(crate) use headless::{Rgba, rgb};
 
 #[derive(Clone, Copy, Debug)]
@@ -148,7 +148,7 @@ const RADIUS_CHIP: f32 = 2.;
 
 /// Row and control metrics. Dense on purpose: a person working all day needs
 /// more on screen than they need air around each item.
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 pub(crate) const NATIVE_STATUS_BAR: f32 = 28.;
 const APP_BAR_HEIGHT: f32 = 32.;
 const TABS_HEIGHT: f32 = 26.;

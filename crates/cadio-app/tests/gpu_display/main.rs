@@ -26,12 +26,12 @@ mod winding_compare;
 
 mod edges_and_depth;
 mod frame;
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 mod framing;
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 mod view;
 
 mod geometry_pixels;
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 #[path = "../support/native.rs"]
 mod native;

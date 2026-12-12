@@ -32,6 +32,10 @@ Do **not** create loose top-level `crates/cadio-app/tests/*.rs` binaries; add mo
 3. **Isolate runtime state.** Pass `CADIO_DATA_HOME=$(mktemp -d)` when exercising recovery snapshots, recent files, or agent sockets; run `cadio-app` integration targets single-threaded (`--test-threads=1`) per `justfile`.
 4. **Check in layers.** Iterate quickly with `just test-fast`, validate affected domains with `just test-ui` / `just test-agent` / `just test-dsl`, and finish cross-crate or contract work with `just check` and `just agent-demo`.
 
+## Mounted workbench and shipping host
+
+The `nsh-workbench` Cargo feature builds the NSH workbench and its wgpu renderer for mounted tests. The default `nsh` feature also links the platform window host. Linux PR CI uses the mounted workbench for UI, GPU and DSL tests, including the live DSL editor and GPU readback. DSL subprocesses run the same `init`, `run` and `lsp` command handlers as the shipping binary. One macOS runner builds the default workspace, exercises the shipping binary and reuses the full NSH build for UI, Metal and installer checks. Release qualification runs the suites with the shipping `nsh` feature. Linux PR CI exercises the shipping executable under both X11 and Wayland.
+
 ## Independent STEP transfer
 
 Run `scripts/check-step-transfer.sh` to open CLI exports of a plain plate and a bored plate with the Open CASCADE STEP reader. It also checks that the double taper and grooved pulley each transfer as one valid solid with the expected volume, and verifies the world center of every solid in a three-level STEP assembly. The check requires CMake, a C++ compiler and Open CASCADE development headers and libraries. The Linux workspace CI job runs it. The reader is a test dependency only. Use `scripts/check-step-transfer.sh step_transfer::cut_` to check placed and resized cuts, including a tilted cylinder, through the default CLI.

@@ -211,7 +211,7 @@ pub struct Connection {
 
 impl Connection {
     /// A shutdown handle for a window that stops listening while a client is idle.
-    #[cfg(feature = "nsh")]
+    #[cfg(feature = "nsh-workbench")]
     pub(crate) fn socket_handle(&self) -> std::io::Result<UnixStream> {
         self.stream.try_clone()
     }

@@ -13,29 +13,32 @@ pub mod agent_cli;
 pub mod distribution;
 pub mod drawing;
 
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 pub(crate) mod gallery;
 pub mod gpu;
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 pub mod icons;
 pub mod lsp;
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 pub(crate) mod manipulator;
 pub mod mcp;
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 pub(crate) mod refusal;
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 pub(crate) mod review;
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 pub(crate) mod ribbon;
 pub mod session;
-#[cfg(all(feature = "nsh", any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(
+    feature = "nsh-workbench",
+    any(target_os = "macos", target_os = "linux")
+))]
 pub mod shell_nsh;
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 pub(crate) mod sketch_tools;
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 pub(crate) mod source;
 pub mod theme;
 pub mod trace;
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 pub(crate) mod typed_tasks;

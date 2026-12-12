@@ -213,71 +213,89 @@ impl NurbsCurve {
     /// dimension down. A parameter outside the domain is clamped, because a curve states one interval and a
     /// caller asking past it wants its end.
     pub fn point_at(&self, t: f64) -> Point3 {
-        let [low, high] = self.domain();
-        let t = t.clamp(low, high);
-        let span = self.find_span(t);
-        let mut work: Vec<[f64; 4]> = (0..=self.degree)
-            .map(|index| {
-                let control = self.control[span - self.degree + index];
-                let weight = self.weights[span - self.degree + index];
-                [
-                    control.x * weight,
-                    control.y * weight,
-                    control.z * weight,
-                    weight,
-                ]
-            })
-            .collect();
-        for level in 1..=self.degree {
-            for index in (level..=self.degree).rev() {
-                let at = span - self.degree + index;
-                let weight = self.knots[at + self.degree + 1 - level];
-                let previous = self.knots[at];
-                let denominator = weight - previous;
-                let alpha = if denominator.abs() <= f64::MIN_POSITIVE {
-                    0.0
-                } else {
-                    (t - previous) / denominator
-                };
-                let before = work[index - 1];
-                let current = work[index];
-                for (slot, (low, high)) in work[index].iter_mut().zip(before.iter().zip(current)) {
-                    *slot = (1.0 - alpha) * low + alpha * high;
-                }
-            }
-        }
-        let last = work[self.degree];
-        let weight = if last[3].abs() <= f64::MIN_POSITIVE {
-            1.0
-        } else {
-            last[3]
-        };
-        Point3::new(last[0] / weight, last[1] / weight, last[2] / weight)
+        curve_point_at(
+            &self.control,
+            &self.weights,
+            &self.knots,
+            self.degree,
+            t,
+            |p| p,
+        )
     }
+}
 
-    /// The knot span containing `t`.
-    fn find_span(&self, t: f64) -> usize {
-        let count = self.control.len();
-        let [low, high] = self.domain();
-        if t >= high {
-            return count - 1;
-        }
-        if t <= low {
-            return self.degree;
-        }
-        let mut low_index = self.degree;
-        let mut high_index = count;
-        let mut middle = (low_index + high_index) / 2;
-        while t < self.knots[middle] || t >= self.knots[middle + 1] {
-            if t < self.knots[middle] {
-                high_index = middle;
+/// Rational de Boor in 3D. Lift just the active control points when evaluating a planar curve.
+pub(crate) fn curve_point_at<P: Copy>(
+    control: &[P],
+    weights: &[f64],
+    knots: &[f64],
+    degree: usize,
+    t: f64,
+    lift: impl Fn(P) -> Point3,
+) -> Point3 {
+    let t = t.clamp(knots[degree], knots[knots.len() - degree - 1]);
+    let span = find_span(knots, degree, control.len(), t);
+    let mut work: Vec<[f64; 4]> = (0..=degree)
+        .map(|index| {
+            let control = lift(control[span - degree + index]);
+            let weight = weights[span - degree + index];
+            [
+                control.x * weight,
+                control.y * weight,
+                control.z * weight,
+                weight,
+            ]
+        })
+        .collect();
+    for level in 1..=degree {
+        for index in (level..=degree).rev() {
+            let at = span - degree + index;
+            let weight = knots[at + degree + 1 - level];
+            let previous = knots[at];
+            let denominator = weight - previous;
+            let alpha = if denominator.abs() <= f64::MIN_POSITIVE {
+                0.0
             } else {
-                low_index = middle;
+                (t - previous) / denominator
+            };
+            let before = work[index - 1];
+            let current = work[index];
+            for (slot, (low, high)) in work[index].iter_mut().zip(before.iter().zip(current)) {
+                *slot = (1.0 - alpha) * low + alpha * high;
             }
-            middle = (low_index + high_index) / 2;
         }
-        middle
     }
+    let last = work[degree];
+    let weight = if last[3].abs() <= f64::MIN_POSITIVE {
+        1.0
+    } else {
+        last[3]
+    };
+    Point3::new(last[0] / weight, last[1] / weight, last[2] / weight)
+}
+
+/// The knot span containing `t`.
+fn find_span(knots: &[f64], degree: usize, count: usize, t: f64) -> usize {
+    let low = knots[degree];
+    let high = knots[knots.len() - degree - 1];
+    if t >= high {
+        return count - 1;
+    }
+    if t <= low {
+        return degree;
+    }
+    let mut low_index = degree;
+    let mut high_index = count;
+    let mut middle = (low_index + high_index) / 2;
+    while t < knots[middle] || t >= knots[middle + 1] {
+        if t < knots[middle] {
+            high_index = middle;
+        } else {
+            low_index = middle;
+        }
+        middle = (low_index + high_index) / 2;
+    }
+    middle
 }
 
 impl NurbsSurface {

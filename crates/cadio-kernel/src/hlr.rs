@@ -17,11 +17,14 @@ use cadio_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::classify::{PreparedRayFace, point_in_face_uv};
+use crate::classify::PreparedFaceTrim;
 use crate::error::KernelError;
 use crate::spatial::{Aabb3, Bvh};
 use crate::surface_eval::SurfaceEval;
 use crate::tessellate::{Triangle, rings_of, tessellate_faces};
+
+mod occlusion;
+use occlusion::OccludingFace;
 
 /// Orthographic or custom camera view direction for 2D drawing projection.
 ///
@@ -716,18 +719,6 @@ impl CameraBasis {
     }
 }
 
-struct OccludingFace<'a> {
-    body_index: usize,
-    body: &'a Body,
-    face: &'a Face,
-    surface: &'a SurfaceDef,
-    is_planar: bool,
-    min_2d: [f64; 2],
-    max_2d: [f64; 2],
-    min_depth: f64,
-    ray_face: Option<PreparedRayFace<'a>>,
-}
-
 struct CutCapOccluder {
     body_index: usize,
     face_id: EntityId,
@@ -958,27 +949,14 @@ fn collect_occluding_faces<'a>(
                 else {
                     continue;
                 };
-                let ray_face = matches!(
-                    surface,
-                    SurfaceDef::Torus { .. }
-                        | SurfaceDef::Revolution { .. }
-                        | SurfaceDef::Extrusion { .. }
-                        | SurfaceDef::Offset { .. }
-                        | SurfaceDef::Nurbs(_)
-                )
-                .then(|| PreparedRayFace::new(body, face, tol))
-                .flatten();
-                faces.push(OccludingFace {
+                faces.push(OccludingFace::new(
                     body_index,
                     body,
                     face,
                     surface,
-                    is_planar: matches!(surface, SurfaceDef::Plane { .. }),
-                    min_2d,
-                    max_2d,
-                    min_depth,
-                    ray_face,
-                });
+                    (min_2d, max_2d, min_depth),
+                    tol,
+                ));
             }
         }
     }
@@ -2024,13 +2002,12 @@ fn extract_curved_surface_silhouettes(
 
     let has_trim = !face.loops.is_empty();
     let prepared_trim = (has_trim && !uv_chains.is_empty())
-        .then(|| PreparedRayFace::new(body, face, tol))
+        .then(|| PreparedFaceTrim::new(body, face, tol))
         .flatten();
-    let in_face_uv = |uv: (f64, f64)| -> bool {
-        match &prepared_trim {
-            Some(prepared) => prepared.contains_uv(uv),
-            None => point_in_face_uv(body, face, uv, tol),
-        }
+    let in_face_uv = |uv| {
+        prepared_trim
+            .as_ref()
+            .is_some_and(|trim| trim.contains_uv(uv))
     };
     let mut polylines_3d: Vec<Vec<Point3>> = Vec::new();
     let eval_pt = |uv: (f64, f64)| -> Point3 { surface.eval(uv.0, uv.1).point };
@@ -3274,7 +3251,7 @@ fn ray_hits_occluding_face(
         if adj_curved && occ.surface.eval(u, v).normal.dot(ray_dir).abs() <= 0.1 {
             return false;
         }
-        point_in_face_uv(occ.body, occ.face, (u, v), face_index.tol)
+        occ.contains_uv((u, v), face_index.tol)
     };
 
     match occ.surface {

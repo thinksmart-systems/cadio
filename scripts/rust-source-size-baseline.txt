@@ -25,13 +25,12 @@ crates/cadio-exchange/tests/step_interop_corpus.rs 2593
 crates/cadio-kernel/src/blend.rs 18553
 crates/cadio-kernel/src/boolean.rs 2532
 crates/cadio-kernel/src/cellular_partition.rs 1562
-crates/cadio-kernel/src/classify.rs 1502
 crates/cadio-kernel/src/constraint.rs 5220
 crates/cadio-kernel/src/direct.rs 2868
 crates/cadio-kernel/src/extrude.rs 1612
 crates/cadio-kernel/src/face_split.rs 1915
 crates/cadio-kernel/src/heal.rs 3544
-crates/cadio-kernel/src/hlr.rs 5870
+crates/cadio-kernel/src/hlr.rs 5847
 crates/cadio-kernel/src/loft.rs 1740
 crates/cadio-kernel/src/mass.rs 2622
 crates/cadio-kernel/src/nurbs_ops.rs 2483
