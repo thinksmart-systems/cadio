@@ -22,13 +22,40 @@ env:
   CARGO_TARGET_DIR: ${{ github.workspace }}/target
 
 jobs:
+  changes:
+    name: Detect Changed Paths
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Classify changed paths
+        id: filter
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}")"
+          if printf '%s\n' "$changed" | grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|deny\.toml|clippy\.toml|rustfmt\.toml|justfile|crates/|fixtures/|formal/|fuzz/|openspec/|scripts/|\.github/workflows/(ci|native-desktop)\.yml|\.github/actions/)'; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+          fi
+
   native-desktop:
     name: PR native desktop
-    if: github.event_name == 'pull_request'
+    needs: [changes]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true'
     uses: ./.github/workflows/native-desktop.yml
 
   fast-gate:
     name: Fast Gate (just test-fast + fmt)
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -49,12 +76,15 @@ jobs:
         env:
           CADIO_QUALITY_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
           CARGO_NET_OFFLINE: "false"
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           just fmt-check deterministic-collections ui-tokens ui-type ui-layering test-layout \
             source-size arch-check governance-test spec-check deny unused-deps formal-check fuzz-check
 
   macos-check:
     name: macOS Workspace Check (cargo check --workspace)
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -63,6 +93,8 @@ jobs:
 
   workspace-check:
     name: Workspace Clippy & Docs
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -77,6 +109,8 @@ jobs:
 
   core-tests:
     name: Core and design tests (${{ matrix.shard }}/2)
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -94,6 +128,8 @@ jobs:
 
   gpu-display:
     name: GPU Display (gpu_display)
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -108,6 +144,8 @@ jobs:
 
   ui-ux:
     name: UI & UX (${{ matrix.batch }})
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -134,6 +172,8 @@ jobs:
 
   agent-and-demo:
     name: Agent, MCP & Worked Demo (just test-agent + just agent-demo)
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -148,6 +188,8 @@ jobs:
 
   dsl-suite:
     name: Desktop DSL & Golden Corpus (${{ matrix.shard }}/3)
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -166,6 +208,8 @@ jobs:
 
   app-modeling:
     name: App ${{ matrix.suite }} tests
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -191,6 +235,8 @@ jobs:
   step-transfer:
     name: Independent Open CASCADE STEP transfer
     # Keep the independent reader on the same LTS baseline as Linux packaging.
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -203,12 +249,18 @@ jobs:
     name: CI required
     runs-on: ubuntu-latest
     if: always()
-    needs: [native-desktop, fast-gate, macos-check, workspace-check, core-tests, gpu-display, ui-ux, agent-and-demo, dsl-suite, app-modeling, step-transfer]
+    needs: [changes, native-desktop, fast-gate, macos-check, workspace-check, core-tests, gpu-display, ui-ux, agent-and-demo, dsl-suite, app-modeling, step-transfer]
     steps:
-      - name: Require every job to pass
+      - name: Require every applicable job to pass
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
+          RUST_CHANGED: ${{ needs.changes.outputs.rust }}
         run: |
-          jq -e --arg event "$GITHUB_EVENT_NAME" \
-            'all(to_entries[]; .value.result == (if .key == "native-desktop" and $event == "push" then "skipped" else "success" end))' \
-            <<< "$JOB_RESULTS"
+          jq -e --arg event "$GITHUB_EVENT_NAME" --arg rust "$RUST_CHANGED" '
+            .changes.result == "success" and (
+              if $rust != "true" and $event == "pull_request" then
+                all(to_entries[] | select(.key != "changes"); .value.result == "skipped")
+              else
+                all(to_entries[] | select(.key != "changes"); .value.result == (if .key == "native-desktop" and $event == "push" then "skipped" else "success" end))
+              end
+            )' <<< "$JOB_RESULTS"
