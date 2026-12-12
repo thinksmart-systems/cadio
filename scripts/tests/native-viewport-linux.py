@@ -232,7 +232,14 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
             full=display.dims(wid)
             display.resize(wid,930,700)
             wait(lambda:int(display.dims(wid)["WIDTH"])==930)
-            wait(lambda:handle("toolbar:sketch.begin"))
+            # GTK can resize the surface before the app publishes new hit
+            # targets, especially on the software renderer. Wait for both.
+            def compact_ready():
+                vx,vy,vw,vh=call("observe.ui")["viewport"]
+                trigger=handle("workspace:ribbon")
+                return (vx==0 and vy==72 and vw<=930 and vh<700 and trigger
+                        and trigger["x"]+trigger["width"]<=930 and handle("toolbar:sketch.begin"))
+            wait(compact_ready)
             click_handle("workspace:ribbon")
             wait(lambda:call("observe.ui")["viewport"][1]==149)
             frame=display.dims(wid)
