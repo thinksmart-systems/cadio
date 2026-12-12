@@ -620,7 +620,12 @@ pub(super) fn trim_select_of(text: &str) -> Result<(Option<u64>, Option<f64>), S
     Ok((point, param))
 }
 
-/// The pcurves each edge states, grouped per surface, gathered once for the whole body.
+pub(super) fn uses_vertex_loop(body: &Body, face: &Face) -> bool {
+    matches!(body.surface(face.surface), Some(SurfaceDef::Sphere { .. }))
+        && face.is_pure_seam_loop()
+}
+
+/// Only edges used by exported edge loops, including those with no stated pcurves.
 ///
 /// An edge may be bounded by several faces, each with its own rim in its own parameters; a normal
 /// edge states one pcurve per surface (`SURFACE_CURVE`), while a seam edge on a closed periodic or
@@ -630,11 +635,14 @@ pub(super) fn collect_edge_pcurves(
 ) -> Result<BTreeMap<u64, BTreeMap<usize, Vec<PCurve>>>, StepError> {
     let mut edge_pcurves: BTreeMap<u64, BTreeMap<usize, Vec<PCurve>>> = BTreeMap::new();
     for face in body.shells.iter().flat_map(|shell| &shell.faces) {
+        if uses_vertex_loop(body, face) {
+            continue;
+        }
         for coedge in face.loops.iter().flat_map(|loop_| &loop_.coedges) {
+            let stated = edge_pcurves.entry(coedge.edge.value()).or_default();
             let Some(pcurve) = &coedge.pcurve else {
                 continue;
             };
-            let stated = edge_pcurves.entry(coedge.edge.value()).or_default();
             let list = stated.entry(face.surface.0).or_default();
             if !list.iter().any(|existing| existing == pcurve) {
                 if list.len() >= 2 {
@@ -677,6 +685,9 @@ pub(super) fn emit_edge_curves(
     let mut reversed_curve_refs: BTreeMap<usize, u64> = BTreeMap::new();
     let mut edge_refs = BTreeMap::new();
     for edge in &body.edges {
+        let Some(stated) = edge_pcurves.get(&edge.id.value()) else {
+            continue;
+        };
         let mut curve = *curve_refs.get(edge.curve.0).ok_or_else(|| {
             StepError::Unsupported(format!(
                 "EDGE_CURVE: edge {} lies on curve {}, and the body has no such curve",
@@ -716,7 +727,7 @@ pub(super) fn emit_edge_curves(
             entities,
             edge,
             curve,
-            edge_pcurves.get(&edge.id.value()),
+            stated,
             &mut PcurveWrite {
                 body,
                 surface_refs,
@@ -739,12 +750,12 @@ pub(super) fn edge_geometry(
     entities: &mut Entities,
     edge: &Edge,
     curve: u64,
-    stated: Option<&BTreeMap<usize, Vec<PCurve>>>,
+    stated: &BTreeMap<usize, Vec<PCurve>>,
     write: &mut PcurveWrite<'_>,
 ) -> Result<u64, StepError> {
-    let Some(stated) = stated else {
+    if stated.is_empty() {
         return Ok(curve);
-    };
+    }
     let context = match *write.context {
         Some(context) => context,
         None => {

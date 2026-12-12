@@ -1466,9 +1466,7 @@ fn tilted_cap_cylinder(radius: f64, tilt_deg: f64) -> (Body, EntityId) {
         id: b.id(),
         kind: BodyKind::Solid,
         sweep: None,
-        shells: vec![Shell {
-            faces: vec![f_bot, f_wall, f_top],
-        }],
+        shells: vec![Shell::new(vec![f_bot, f_wall, f_top])],
         edges: vec![
             Edge {
                 id: e_bot,

@@ -261,7 +261,7 @@ fn planar_body(defs: &[PlanarFace]) -> Body {
         id: builder.id(),
         kind: BodyKind::Solid,
         sweep: None,
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         edges,
         vertices,
         surfaces,

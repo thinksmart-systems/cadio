@@ -508,11 +508,11 @@ pub(super) fn emit_placement_frame(
     Ok(entities.add("AXIS2_PLACEMENT_3D", format!("'',#{pt},#{z_ref},#{x_ref}")))
 }
 
-/// Without a solid-to-shell ownership map, only closed, outward shells can be exported
-/// as separate solids. An inward shell bounds empty space in some other solid.
+/// Only infer independence for shells without an explicit solid owner.
+/// Display tessellation cannot establish ownership of a trimmed imported shell.
 fn require_independent_shells(body: &Body) -> Result<(), StepError> {
     use cadio_kernel::tessellate::{is_closed, mesh_volume, tessellate_faces};
-    if body.shells.len() < 2 {
+    if body.shells.len() < 2 || body.shells.iter().all(|s| s.boundary.is_some()) {
         return Ok(());
     }
     let mut faces = tessellate_faces(body, body.tolerance)
@@ -526,6 +526,9 @@ fn require_independent_shells(body: &Body) -> Result<(), StepError> {
             .take(shell.faces.len())
             .flat_map(|(_, mesh)| mesh)
             .collect::<Vec<_>>();
+        if shell.boundary.is_some() {
+            continue;
+        }
         // Evaluate in the shell's own frame to keep distant placements out of the sign test.
         let Some(origin) = triangles.first().map(|t| t.a) else {
             return Err(StepError::Unsupported(
@@ -600,7 +603,8 @@ pub(super) fn emit_body_brep(
         scale,
     )?;
 
-    let mut solids = Vec::with_capacity(body.shells.len());
+    let mut outer_shells = Vec::new();
+    let mut voids: BTreeMap<EntityId, Vec<u64>> = BTreeMap::new();
     for shell in &body.shells {
         if shell.faces.is_empty() {
             return Err(StepError::Unsupported(format!(
@@ -624,6 +628,17 @@ pub(super) fn emit_body_brep(
             })?;
             let mut bounds = Vec::with_capacity(face.loops.len());
             for (index, loop_of_coedges) in face.loops.iter().enumerate() {
+                // A seam used in both directions is an internal parameter cut.
+                // A whole sphere has a pole bound in STEP, not a circular trim.
+                if uses_vertex_loop(body, face) {
+                    let pole = body
+                        .edge(loop_of_coedges.coedges[0].edge)
+                        .and_then(|edge| vertex_refs.get(&edge.vertices[0]))
+                        .ok_or_else(|| StepError::Unsupported("sphere seam has no pole".into()))?;
+                    let vertex_loop = entities.add("VERTEX_LOOP", format!("'',#{pole}"));
+                    bounds.push(entities.add("FACE_BOUND", format!("'',#{vertex_loop},.T.")));
+                    continue;
+                }
                 let mut oriented = Vec::with_capacity(loop_of_coedges.coedges.len());
                 for coedge in &loop_of_coedges.coedges {
                     let edge = *edge_refs.get(&coedge.edge).ok_or_else(|| {
@@ -669,14 +684,49 @@ pub(super) fn emit_body_brep(
                 format!(
                     "'',{},#{surface},{}",
                     references(&bounds),
-                    flag(matches!(face.sense, Sense::Forward))
+                    flag(
+                        matches!(face.sense, Sense::Forward)
+                            != matches!(shell.boundary, Some(SolidBoundary::Void(_)))
+                    )
                 ),
             ));
         }
         let shell_ref = entities.add("CLOSED_SHELL", format!("'',{}", references(&face_refs)));
-        solids.push(entities.add("MANIFOLD_SOLID_BREP", format!("'',#{shell_ref}")));
+        match shell.boundary {
+            Some(SolidBoundary::Void(owner)) => {
+                // Write the underlying shell outward. The oriented use reverses it once.
+                let inner = entities.add("ORIENTED_CLOSED_SHELL", format!("'',*,#{shell_ref},.F."));
+                voids.entry(owner).or_default().push(inner);
+            }
+            Some(SolidBoundary::Outer(owner)) => outer_shells.push((Some(owner), shell_ref)),
+            None => outer_shells.push((None, shell_ref)),
+        }
     }
 
+    let mut solids = Vec::with_capacity(outer_shells.len());
+    let mut seen = BTreeSet::new();
+    for (owner, outer) in outer_shells {
+        if let Some(id) = owner
+            && !seen.insert(id)
+        {
+            return Err(StepError::Unsupported(
+                "multiple outer shells for one solid".into(),
+            ));
+        }
+        let solid = match owner.and_then(|id| voids.remove(&id)) {
+            Some(inner) => entities.add(
+                "BREP_WITH_VOIDS",
+                format!("'',#{outer},{}", references(&inner)),
+            ),
+            None => entities.add("MANIFOLD_SOLID_BREP", format!("'',#{outer}")),
+        };
+        solids.push(solid);
+    }
+    if !voids.is_empty() {
+        return Err(StepError::Unsupported(
+            "BREP_WITH_VOIDS: missing outer shell".into(),
+        ));
+    }
     Ok(solids)
 }
 

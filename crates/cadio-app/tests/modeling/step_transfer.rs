@@ -745,3 +745,81 @@ fn unsupported_sweep_preserves_instances_and_never_reports_partial_mass() {
             .contains("swept face")
     );
 }
+
+#[test]
+fn enclosed_void_survives_save_reopen_and_assembly_placement() {
+    use cadio_kernel::{Limit, extrude};
+    use cadio_model::{Profile, Tolerance, Unit};
+
+    let tmp = super::support::TempDirGuard::new("step-void");
+    let cube = |side| {
+        let half = Limit::offset(side / 2.);
+        let body = extrude(
+            &Profile::rectangle(side, side),
+            half,
+            half,
+            Tolerance::default(),
+        )
+        .unwrap();
+        cadio_exchange::step::step_text(&body, Unit::Millimetre).unwrap()
+    };
+    // Two concentric shells. Prefix the inner cube's references to keep them disjoint.
+    let small = cube(2.);
+    let inner = small
+        .split_once("DATA;")
+        .unwrap()
+        .1
+        .split_once("=MANIFOLD_SOLID_BREP")
+        .unwrap()
+        .0;
+    let inner = inner.rsplit_once('#').unwrap().0.replace('#', "#80000");
+    let inner_id = inner
+        .lines()
+        .find_map(|l| l.split_once("=CLOSED_SHELL").map(|v| v.0))
+        .unwrap();
+    let large = cube(10.);
+    let brep = large
+        .lines()
+        .find(|l| l.contains("=MANIFOLD_SOLID_BREP"))
+        .unwrap();
+    let (id, shell) = brep.split_once("=MANIFOLD_SOLID_BREP('',").unwrap();
+    let outer = shell.trim_end_matches(");");
+    let source = large.replace(brep, &format!("{inner}#9000=ORIENTED_CLOSED_SHELL('',*,{inner_id},.F.);\n{id}=BREP_WITH_VOIDS('',{outer},(#9000));"));
+    let input = tmp.path("input.step");
+    fs::write(&input, source).unwrap();
+    let saved = tmp.path("box.cadio");
+    let single = tmp.path("box.step");
+    let placed = tmp.path("placed.step");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.import_step","params":{"path":input}},
+            {"id":"doc.heal","params":{"id":"f1"}},
+            {"id":"doc.save","params":{"path":saved}}
+        ]),
+    );
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":saved}},
+            {"id":"doc.export_step","params":{"id":"f1","path":single}},
+            {"id":"doc.occurrence","params":{"definition":"f1","x":25,"spin":90}},
+            {"id":"doc.export_step","params":{"path":placed}}
+        ]),
+    );
+    for (path, x) in [(single, "0"), (placed, "25")] {
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches("BREP_WITH_VOIDS(").count(), 1);
+        assert!(!text.contains("MANIFOLD_SOLID_BREP("));
+        if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
+            assert!(
+                Command::new(reader)
+                    .arg(path)
+                    .args(["12", "992", x, "0", "0", "--center-void"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    }
+}

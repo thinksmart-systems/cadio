@@ -433,7 +433,7 @@ fn build_profile(profile: &Profile, plane: cadio_model::Plane, below: f64, above
         top_loops,
     ));
 
-    body.shells.push(Shell { faces: laterals });
+    body.shells.push(Shell::new(laterals));
     body
 }
 

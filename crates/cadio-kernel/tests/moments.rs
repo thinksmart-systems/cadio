@@ -222,7 +222,7 @@ fn ball(centre: Point3, r: f64) -> cadio_model::Body {
         kind: cadio_model::BodyKind::Solid,
         id: EntityId::new(1),
         sweep: None,
-        shells: vec![Shell { faces: Vec::new() }],
+        shells: vec![Shell::default()],
         edges: Vec::new(),
         vertices: Vec::new(),
         surfaces: vec![SurfaceDef::Sphere { centre, radius: r }],
@@ -254,15 +254,11 @@ fn ball(centre: Point3, r: f64) -> cadio_model::Body {
             id: EntityId::new(10 + index as u64),
             surface: SurfaceRef(0),
             sense: Sense::Forward,
-            loops: vec![Loop {
-                internal: false,
-                split: None,
-                coedges: vec![Coedge {
-                    pcurve: None,
-                    edge,
-                    sense,
-                }],
-            }],
+            loops: vec![Loop::outer(vec![Coedge {
+                pcurve: None,
+                edge,
+                sense,
+            }])],
             domain: None,
             tolerance: Tolerance::default(),
         });
@@ -411,6 +407,7 @@ fn torus_body(
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(2),
                 surface: SurfaceRef(0),
@@ -629,7 +626,7 @@ fn spheres_body(
         kind: BodyKind::Solid,
         id: EntityId::new(1),
         sweep: None,
-        shells: vec![Shell { faces: Vec::new() }],
+        shells: vec![Shell::default()],
         edges: Vec::new(),
         vertices: Vec::new(),
         surfaces: vec![
@@ -725,7 +722,7 @@ fn a_hemispherical_cap_answers_its_closed_form() {
         kind: BodyKind::Solid,
         id: EntityId::new(1),
         sweep: None,
-        shells: vec![Shell { faces: Vec::new() }],
+        shells: vec![Shell::default()],
         edges: Vec::new(),
         vertices: vec![Vertex {
             id: rim,
@@ -840,7 +837,7 @@ fn revolved_solid(profile: &[(f64, f64)]) -> cadio_model::Body {
         kind: BodyKind::Solid,
         id: EntityId::new(1),
         sweep: None,
-        shells: vec![Shell { faces: Vec::new() }],
+        shells: vec![Shell::default()],
         edges: Vec::new(),
         vertices: Vec::new(),
         surfaces: Vec::new(),
@@ -1027,7 +1024,7 @@ fn dome(radius: f64, plane: f64) -> cadio_model::Body {
         kind: BodyKind::Solid,
         id: EntityId::new(1),
         sweep: None,
-        shells: vec![Shell { faces: Vec::new() }],
+        shells: vec![Shell::default()],
         edges: Vec::new(),
         vertices: vec![Vertex {
             id: vertex,
@@ -1426,6 +1423,7 @@ fn a_thickened_spherical_cap_answers_exact_volume_and_closed_mesh() {
         id: EntityId::new(3),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(4),
                 surface: SurfaceRef(0),
@@ -1602,6 +1600,7 @@ fn partial_torus_and_reversed_toroidal_fillet_match_closed_form() {
         kind: BodyKind::Sheet,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(2),
                 surface: SurfaceRef(0),
@@ -1786,18 +1785,12 @@ fn loop_trimmed_torus_with_pcurve_and_hole_matches_closed_form() {
         kind: BodyKind::Sheet,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(2),
                 surface: SurfaceRef(0),
                 sense: Sense::Forward,
-                loops: vec![
-                    Loop {
-                        internal: false,
-                        split: None,
-                        coedges: outer_coedges,
-                    },
-                    hole_loop,
-                ],
+                loops: vec![Loop::outer(outer_coedges), hole_loop],
                 domain: Some(Domain::new(u0, u1, v0, v1)),
                 tolerance: Tolerance::default(),
             }],
@@ -1865,15 +1858,12 @@ fn loop_trimmed_torus_with_pcurve_and_hole_matches_closed_form() {
             kind: BodyKind::Sheet,
             sweep: None,
             shells: vec![Shell {
+                boundary: None,
                 faces: vec![Face {
                     id: EntityId::new(2),
                     surface: SurfaceRef(0),
                     sense: Sense::Forward,
-                    loops: vec![Loop {
-                        internal: false,
-                        split: None,
-                        coedges: t_coedges,
-                    }],
+                    loops: vec![Loop::outer(t_coedges)],
                     domain: Some(Domain::new(u0, u1, v0, v1)),
                     tolerance: Tolerance::default(),
                 }],
@@ -1898,6 +1888,7 @@ fn loop_trimmed_torus_with_pcurve_and_hole_matches_closed_form() {
         kind: BodyKind::Sheet,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(2),
                 surface: SurfaceRef(0),
@@ -1961,6 +1952,7 @@ fn loop_trimmed_torus_with_pcurve_and_hole_matches_closed_form() {
         kind: BodyKind::Sheet,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(2),
                 surface: SurfaceRef(0),
@@ -2024,6 +2016,7 @@ fn loop_trimmed_torus_with_pcurve_and_hole_matches_closed_form() {
         kind: BodyKind::Sheet,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(2),
                 surface: SurfaceRef(0),
@@ -2044,6 +2037,7 @@ fn loop_trimmed_torus_with_pcurve_and_hole_matches_closed_form() {
         kind: BodyKind::Sheet,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(2),
                 surface: SurfaceRef(0),

@@ -1,0 +1,2 @@
+- [x] Associate material boundaries by solid identity through import, transforms and export.
+- [x] Verify part and assembly transfer with an independent reader, including the independent-solid and open-bore controls.

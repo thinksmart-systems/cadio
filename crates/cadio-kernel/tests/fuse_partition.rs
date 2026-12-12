@@ -97,6 +97,7 @@ fn planar_sheet(z: f64, x0: f64, x1: f64, y0: f64, y1: f64) -> Body {
         kind: BodyKind::Sheet,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(20),
                 surface: SurfaceRef(0),
@@ -194,6 +195,7 @@ fn cylindrical_sheet(radius: f64, z0: f64, z1: f64) -> Body {
         kind: BodyKind::Sheet,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(20),
                 surface: SurfaceRef(0),
@@ -347,6 +349,7 @@ fn periodic_seam_crossing_split_on_cylinder_and_torus() {
         kind: BodyKind::Sheet,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: torus_face_id,
                 surface: SurfaceRef(0),

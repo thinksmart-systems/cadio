@@ -152,6 +152,7 @@ fn ring(minor: f64, major: f64) -> cadio_model::Body {
         id: EntityId::new(1),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(2),
                 surface: SurfaceRef(0),
@@ -234,7 +235,7 @@ fn ball(radius: f64) -> cadio_model::Body {
         kind: BodyKind::Solid,
         id: EntityId::new(1),
         sweep: None,
-        shells: vec![Shell { faces: Vec::new() }],
+        shells: vec![Shell::default()],
         edges: Vec::new(),
         vertices: vec![Vertex {
             id: vertex,

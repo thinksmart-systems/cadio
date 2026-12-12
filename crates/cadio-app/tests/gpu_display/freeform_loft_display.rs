@@ -231,6 +231,7 @@ fn cylinder_seam_edges_emit_multi_segment_chords() {
         id: builder.id(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: f0,
                 surface: SurfaceRef(0),

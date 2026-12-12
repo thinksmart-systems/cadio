@@ -601,7 +601,7 @@ fn split_shells(mut body: Body) -> Body {
             let group = root(&mut parent, index);
             pieces.entry(group).or_default().push(face);
         }
-        shells.extend(pieces.into_values().map(|faces| Shell { faces }));
+        shells.extend(pieces.into_values().map(Shell::new));
     }
     body.shells = shells;
     body
@@ -1440,7 +1440,7 @@ fn body_from_polygons(
         kind: cadio_model::BodyKind::Solid,
         id: builder.id(),
         sweep: None,
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         edges,
         vertices,
         surfaces,

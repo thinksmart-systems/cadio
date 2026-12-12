@@ -977,7 +977,7 @@ fn combine_disjoint_solids(first: &Body, second: &Body, tolerance: Tolerance) ->
                 tolerance: f.tolerance,
             });
         }
-        shells.push(Shell { faces });
+        shells.push(Shell::new(faces));
     }
     vertices.sort_by_key(|v| v.id.value());
     edges.sort_by_key(|e| e.id.value());
@@ -1267,7 +1267,7 @@ fn bicylinder_lenses(a: &Body, b: &Body, tolerance: Tolerance) -> Option<FuseRes
         id: builder.id(),
         tolerance,
         sweep: None,
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         edges,
         vertices,
         surfaces,

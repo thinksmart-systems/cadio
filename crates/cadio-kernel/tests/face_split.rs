@@ -82,7 +82,7 @@ fn sheet(surface: SurfaceDef, loops: Vec<Vec<CurveDef>>) -> (Body, EntityId) {
         });
         next += 1;
     }
-    body.shells.push(Shell { faces });
+    body.shells.push(Shell::new(faces));
     let face = body.shells[0].faces[0].id;
     pcurve::fill_pcurves(&mut body);
     (body, face)
@@ -654,6 +654,7 @@ fn loop_chart_area(loop_: &Loop) -> f64 {
 fn face_area_of(body: &Body, face: &Face) -> f64 {
     let one = Body {
         shells: vec![Shell {
+            boundary: None,
             faces: vec![face.clone()],
         }],
         ..body.clone()

@@ -317,7 +317,7 @@ pub(super) fn split_band_levels(
         id: builder.id(),
         tolerance,
         sweep: None,
-        shells: vec![Shell { faces }],
+        shells: vec![Shell::new(faces)],
         edges,
         vertices,
         surfaces: vec![surface.clone()],

@@ -304,7 +304,7 @@ pub(super) fn assemble_cells(
     let mut slot: BTreeMap<usize, usize> = BTreeMap::new();
     for (index, group) in shell_of_face.iter().enumerate() {
         let entry = *slot.entry(*group).or_insert_with(|| {
-            shells.push(Shell { faces: Vec::new() });
+            shells.push(Shell::default());
             shells.len() - 1
         });
         shells[entry].faces.push(face_entities[index].clone());

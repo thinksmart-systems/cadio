@@ -439,6 +439,7 @@ fn cone_and_sphere_silhouettes_and_orthographic_sheet() {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     domain: None,
@@ -826,6 +827,7 @@ fn single_face_body(surface: SurfaceDef, domain: Option<Domain>) -> Body {
         curves: Vec::new(),
         surfaces: vec![surface],
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(2),
                 surface: SurfaceRef(0),
@@ -1144,6 +1146,7 @@ fn make_trimmed_half_torus_body(major: f64, minor: f64) -> Body {
         curves: vec![outer_curve, inner_curve],
         surfaces: vec![SurfaceDef::torus(centre, axis, major, minor)],
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(15),
                 surface: SurfaceRef(0),

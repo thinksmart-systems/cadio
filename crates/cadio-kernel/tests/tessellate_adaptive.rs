@@ -79,6 +79,7 @@ fn build_single_face_nurbs_sheet(surface: NurbsSurface) -> Body {
         kind: BodyKind::Sheet,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(20),
                 surface: SurfaceRef(0),
@@ -314,6 +315,7 @@ fn narrow_sliver_trimmed_rational_patch_completes_fast_and_bounded() {
         kind: BodyKind::Sheet,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(20),
                 surface: SurfaceRef(0),

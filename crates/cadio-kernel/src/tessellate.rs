@@ -416,7 +416,7 @@ fn face_triangles(
         // ring of triangles (ADR 0039).
         SurfaceDef::Torus { .. } => {
             let domain = stated_domain(surface, face);
-            let seam_only = is_pure_seam_loop(face);
+            let seam_only = face.is_pure_seam_loop();
             let partial = (domain.u1 - domain.u0) < std::f64::consts::TAU - 1e-6
                 || (domain.v1 - domain.v0) < std::f64::consts::TAU - 1e-6
                 || (!face.loops.is_empty() && !seam_only);
@@ -4597,7 +4597,7 @@ pub(crate) fn sphere_cap(
     let refuse =
         |reason: &'static str| KernelError::unsupported(Capability::MassProperties, reason);
     let rings = rings_of_cached(body, face, edge_cache, tolerance);
-    if rings.is_empty() {
+    if rings.is_empty() || face.is_pure_seam_loop() {
         let surface = SurfaceDef::Sphere { centre, radius };
         let domain = cadio_model::Domain::new(
             0.0,
@@ -5464,27 +5464,6 @@ fn sphere_multi_loop(
         triangles.push(tri);
     }
     Ok(triangles)
-}
-
-/// Whether a face has a single loop where every edge is traversed both forward and reversed (a
-/// pure seam slit on a closed periodic surface such as a whole torus).
-fn is_pure_seam_loop(face: &cadio_model::Face) -> bool {
-    if face.loops.len() != 1 {
-        return false;
-    }
-    let coedges = &face.loops[0].coedges;
-    if coedges.is_empty() {
-        return false;
-    }
-    let mut seen: BTreeMap<EntityId, (bool, bool)> = BTreeMap::new();
-    for c in coedges {
-        let entry = seen.entry(c.edge).or_insert((false, false));
-        match c.sense {
-            Sense::Forward => entry.0 = true,
-            Sense::Reversed => entry.1 = true,
-        }
-    }
-    seen.values().all(|&(f, r)| f && r)
 }
 
 /// Compute a `[0, TAU] x [v_min, v_max]` parameter domain from a face's vertices and cached

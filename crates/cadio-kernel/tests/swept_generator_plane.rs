@@ -21,6 +21,7 @@ fn wall_at(generator_z: f64) -> Body {
         id: EntityId::new(1),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: EntityId::new(2),
                 surface: SurfaceRef(0),

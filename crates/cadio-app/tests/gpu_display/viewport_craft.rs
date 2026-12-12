@@ -487,6 +487,7 @@ fn triangulated_sphere_shades_smoothly_across_curvature_in_capture() {
         id: b.id(),
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: f0,

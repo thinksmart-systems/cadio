@@ -89,7 +89,7 @@ fn make_planar_sheet(
         kind: BodyKind::Sheet,
         id: b.id(),
         sweep: None,
-        shells: vec![Shell { faces: vec![face] }],
+        shells: vec![Shell::new(vec![face])],
         edges,
         vertices: verts,
         surfaces,

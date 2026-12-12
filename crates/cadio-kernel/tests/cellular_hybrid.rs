@@ -64,6 +64,7 @@ fn make_z_plane_sheet(z: f64, half: f64) -> Body {
         kind: BodyKind::Sheet,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: f0,
                 surface: SurfaceRef(0),

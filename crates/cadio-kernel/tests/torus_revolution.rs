@@ -1036,6 +1036,7 @@ fn torus_body(centre: Point3, axis: Vector3, major: f64, minor: f64) -> Body {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: id(2),
                 surface: SurfaceRef(0),
@@ -1138,6 +1139,7 @@ fn a_revolution_of_the_same_meridian_weighs_what_the_ring_weighs() {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![Face {
                 id: id(12),
                 surface: SurfaceRef(0),

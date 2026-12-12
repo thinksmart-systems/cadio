@@ -245,18 +245,26 @@ fn brep_with_voids_and_oriented_closed_shell_computes_outer_minus_void_volume() 
     let (rep_body, report) = read_step_with_report(&path).expect("with report");
     assert_eq!(rep_body.kind, BodyKind::Solid);
     assert!(report.diagnostic.closed, "cavity solid should be closed");
-    // Turning the inner boundary into another positive solid would deliver 1000 + 8.
-    // Refuse both writers before creating or replacing the destination.
+    // Reordering shells cannot change which region is empty.
     use cadio_exchange::{
         StepError, StepExportAssembly, StepPartSpec, write_step, write_step_assembly,
     };
     use cadio_model::{OccurrencePlacement, Unit};
     let output = path.with_file_name("void-output.step");
-    let _ = std::fs::remove_file(&output);
+    let mut body = body;
+    body.shells.reverse();
+    write_step(&output, &body, Unit::Millimetre).unwrap();
+    let restored = read_step(&output).unwrap().0;
+    assert!((mass::volume(&restored) - 992.).abs() < 1e-6);
+    // Without the owner an inward shell must never turn into positive material.
+    for shell in &mut body.shells {
+        shell.boundary = None;
+    }
+    std::fs::remove_file(&output).unwrap();
     let refused = write_step(&output, &body, Unit::Millimetre);
     assert!(
         matches!(refused, Err(StepError::Unsupported(e)) if e.contains("BREP_WITH_VOIDS")),
-        "standalone cavity must refuse"
+        "a standalone unowned cavity must refuse"
     );
     assert!(!output.exists());
     std::fs::write(&output, "keep existing file").unwrap();
@@ -273,7 +281,7 @@ fn brep_with_voids_and_oriented_closed_shell_computes_outer_minus_void_volume() 
     let refused = write_step_assembly(&output, &assembly);
     assert!(
         matches!(refused, Err(StepError::Unsupported(e)) if e.contains("BREP_WITH_VOIDS")),
-        "assembly cavity must refuse"
+        "an unowned assembly cavity must refuse"
     );
     assert_eq!(
         std::fs::read_to_string(&output).unwrap(),
@@ -392,6 +400,27 @@ END-ISO-10303-21;
         "expected VERTEX_LOOP warning, got {:?}",
         report.diagnostic.warnings
     );
+    let expected = 4. * std::f64::consts::PI * 5_f64.powi(3) / 3.;
+    assert!((mass::volume(&body) - expected).abs() < 1e-8);
+    assert!((mass::area(&body) - 100. * std::f64::consts::PI).abs() < 1e-8);
+    let output = path.with_file_name("sphere-transfer.step");
+    cadio_exchange::write_step(&output, &body, cadio_model::Unit::Millimetre).unwrap();
+    let (again, report) = read_step_with_report(&output).unwrap();
+    assert_eq!(again.kind, BodyKind::Solid);
+    assert!(report.diagnostic.closed);
+    assert_eq!(again.edges.len(), body.edges.len());
+    assert!((mass::volume(&again) - expected).abs() < 1e-8);
+    if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
+        assert!(
+            std::process::Command::new(reader)
+                .arg(&output)
+                .arg("1")
+                .arg(expected.to_string())
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     let _ = std::fs::remove_file(&path);
 }
 

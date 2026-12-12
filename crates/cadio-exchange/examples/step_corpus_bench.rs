@@ -1632,7 +1632,7 @@ fn synth_sphere_ball(radius: f64) -> Body {
         id: EntityId::new(1),
         tolerance: Tolerance::for_scale(radius),
         sweep: None,
-        shells: vec![Shell { faces: Vec::new() }],
+        shells: vec![Shell::default()],
         edges: Vec::new(),
         vertices: Vec::new(),
         surfaces: vec![SurfaceDef::Sphere { centre, radius }],
@@ -1699,6 +1699,7 @@ fn synth_hemisphere(radius: f64) -> Body {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: EntityId::new(10),
@@ -1800,7 +1801,7 @@ fn synth_torus(major: f64, minor: f64) -> Body {
         id: EntityId::new(1),
         kind: BodyKind::Solid,
         sweep: None,
-        shells: vec![Shell { faces: Vec::new() }],
+        shells: vec![Shell::default()],
         edges: Vec::new(),
         vertices: Vec::new(),
         surfaces: vec![surface],
@@ -2165,16 +2166,13 @@ fn synth_nurbs_pillow(half: f64, rise: f64, center_weight: f64) -> Result<Body, 
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: builder.id(),
                     surface: SurfaceRef(0),
                     sense: Sense::Forward,
-                    loops: vec![Loop {
-                        internal: false,
-                        split: None,
-                        coedges: forward,
-                    }],
+                    loops: vec![Loop::outer(forward)],
                     domain: None,
                     tolerance: Tolerance::default(),
                 },
@@ -2279,6 +2277,7 @@ fn synth_bicubic_pillow(half: f64, rise: f64) -> Result<Body, String> {
         kind: BodyKind::Solid,
         sweep: None,
         shells: vec![Shell {
+            boundary: None,
             faces: vec![
                 Face {
                     id: builder.id(),

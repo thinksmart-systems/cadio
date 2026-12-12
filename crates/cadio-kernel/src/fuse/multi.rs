@@ -754,7 +754,7 @@ pub(super) fn merge_disjoint_results(results: &[FuseResult]) -> FuseResult {
                     tolerance: face.tolerance,
                 });
             }
-            shells.push(Shell { faces });
+            shells.push(Shell::new(faces));
         }
 
         if res.journal.changes().is_empty() {

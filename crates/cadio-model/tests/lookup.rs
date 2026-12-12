@@ -95,6 +95,7 @@ fn the_body_answers_which_faces_use_an_edge_and_which_edges_touch_a_vertex() {
     };
     let mut body = body_with(vec![(1, [1, 2]), (2, [2, 3]), (3, [3, 1])]);
     body.shells = vec![Shell {
+        boundary: None,
         faces: vec![face(10, [1, 2]), face(11, [2, 3]), face(12, [3, 1])],
     }];
 

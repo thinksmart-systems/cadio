@@ -405,6 +405,41 @@ impl Part21 {
             edge_ids.insert(edge.number, id);
         }
 
+        // Bind roles before resolving oriented shells. An oriented use and the
+        // CLOSED_SHELL it reverses have distinct identities in the source.
+        let mut boundaries = BTreeMap::new();
+        if shell_refs.len() > 1 {
+            let selected: BTreeSet<_> = shell_refs.iter().copied().collect();
+            for shells in self.solid_shells.values() {
+                let Some((&outer, voids)) = shells.split_first() else {
+                    continue;
+                };
+                if !selected.contains(&outer) {
+                    continue;
+                }
+                let solid = builder.id();
+                if boundaries
+                    .insert(outer, SolidBoundary::Outer(solid))
+                    .is_some()
+                {
+                    return Err(StepError::Unsupported(
+                        "a shell belongs to multiple STEP solids".into(),
+                    ));
+                }
+                for &inner in voids {
+                    if !selected.contains(&inner)
+                        || !matches!(self.oriented_shells.get(&inner), Some((_, false)))
+                        || boundaries
+                            .insert(inner, SolidBoundary::Void(solid))
+                            .is_some()
+                    {
+                        return Err(StepError::Unsupported(format!(
+                            "BREP_WITH_VOIDS: invalid inner shell #{inner}"
+                        )));
+                    }
+                }
+            }
+        }
         for shell_ref in shell_refs {
             let (actual_shell_ref, flip_shell) = match self.oriented_shells.get(shell_ref) {
                 Some(&(target, orientation)) => (target, !orientation),
@@ -664,7 +699,9 @@ impl Part21 {
                             .unwrap_or(Vector3::new(0.0, 1.0, 0.0));
                         let (bx, by) = CurveDef::basis(circle_normal);
                         let start = radial.dot(by).atan2(radial.dot(bx));
-                        let span = (1e-5 / radius).clamp(1e-7, 1e-4);
+                        // The seam starts and ends at the same vertex, so its geometry
+                        // is a complete great circle. It does not trim the sphere.
+                        let span = std::f64::consts::TAU;
                         let curve_ref = CurveRef(body.curves.len());
                         body.curves.push(CurveDef::Circle {
                             centre,
@@ -1107,7 +1144,10 @@ impl Part21 {
                 });
                 body.edges.retain(|e| e.id != orig_edge_id);
             }
-            body.shells.push(Shell { faces });
+            body.shells.push(Shell {
+                faces,
+                boundary: boundaries.get(shell_ref).copied(),
+            });
         }
         if body.shells.is_empty() {
             return Err(StepError::Unsupported(
@@ -1294,7 +1334,7 @@ impl Part21 {
                 "AP242 tessellation: skipped {skipped_degenerate} degenerate triangles"
             ));
         }
-        body.shells.push(Shell { faces });
+        body.shells.push(Shell::new(faces));
         body.tolerance = Tolerance::for_scale(2.0 * body.extent());
         cadio_kernel::pcurve::fill_pcurves(&mut body);
         Ok((body, import_warnings))
