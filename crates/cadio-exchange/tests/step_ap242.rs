@@ -47,11 +47,11 @@ fn three_level_nested_assembly_round_trips_with_composed_world_transforms() {
     let fastener_cluster = StepAssemblyNode::SubAssembly {
         name: "fastener_cluster".to_owned(),
         children: vec![StepAssemblyChild {
-            node: StepAssemblyNode::Part {
+            node: std::sync::Arc::new(StepAssemblyNode::Part {
                 name: "pin".to_owned(),
                 body: Box::new(pin.clone()),
                 color_rgb: Some([0.8, 0.2, 0.2]),
-            },
+            }),
             placements: vec![
                 OccurrencePlacement {
                     x: 5.0,
@@ -78,15 +78,15 @@ fn three_level_nested_assembly_round_trips_with_composed_world_transforms() {
         name: "bracket_module".to_owned(),
         children: vec![
             StepAssemblyChild {
-                node: StepAssemblyNode::Part {
+                node: std::sync::Arc::new(StepAssemblyNode::Part {
                     name: "plate".to_owned(),
                     body: Box::new(plate.clone()),
                     color_rgb: Some([0.2, 0.4, 0.8]),
-                },
+                }),
                 placements: vec![OccurrencePlacement::at_origin()],
             },
             StepAssemblyChild {
-                node: fastener_cluster,
+                node: std::sync::Arc::new(fastener_cluster),
                 placements: vec![OccurrencePlacement {
                     x: 10.0,
                     y: 0.0,
@@ -104,7 +104,7 @@ fn three_level_nested_assembly_round_trips_with_composed_world_transforms() {
         name: "top_assembly".to_owned(),
         unit: Unit::Millimetre,
         children: vec![StepAssemblyChild {
-            node: bracket_module,
+            node: std::sync::Arc::new(bracket_module),
             placements: vec![
                 OccurrencePlacement {
                     x: 100.0,
@@ -193,14 +193,14 @@ fn three_level_nested_assembly_round_trips_with_composed_world_transforms() {
 #[test]
 fn nested_products_with_the_same_display_name_keep_distinct_definition_ids() {
     let module = |radius, x| StepAssemblyChild {
-        node: StepAssemblyNode::SubAssembly {
+        node: std::sync::Arc::new(StepAssemblyNode::SubAssembly {
             name: "module".to_owned(),
             children: vec![StepAssemblyChild {
-                node: StepAssemblyNode::Part {
+                node: std::sync::Arc::new(StepAssemblyNode::Part {
                     name: "pin".to_owned(),
                     body: Box::new(cyl_body(radius, 4.0)),
                     color_rgb: None,
-                },
+                }),
                 placements: vec![
                     OccurrencePlacement::at_origin(),
                     OccurrencePlacement {
@@ -209,7 +209,7 @@ fn nested_products_with_the_same_display_name_keep_distinct_definition_ids() {
                     },
                 ],
             }],
-        },
+        }),
         placements: vec![OccurrencePlacement {
             x,
             ..OccurrencePlacement::at_origin()
@@ -239,10 +239,13 @@ fn nested_products_with_the_same_display_name_keep_distinct_definition_ids() {
     assert!((mass::volume(&instances[2].body) - 16.0 * std::f64::consts::PI).abs() < 1e-6);
 
     // Changing emitted topology and record numbers must not renumber product identities.
-    let StepAssemblyNode::SubAssembly { children, .. } = &mut assembly.children[0].node else {
+    let StepAssemblyNode::SubAssembly { children, .. } =
+        std::sync::Arc::make_mut(&mut assembly.children[0].node)
+    else {
         unreachable!()
     };
-    let StepAssemblyNode::Part { body, .. } = &mut children[0].node else {
+    let StepAssemblyNode::Part { body, .. } = std::sync::Arc::make_mut(&mut children[0].node)
+    else {
         unreachable!()
     };
     **body = box_body(2.0, 2.0, 4.0);
@@ -267,7 +270,7 @@ fn cyclic_multi_node_assembly_is_refused() {
         name: "cycle_root".to_owned(),
         unit: Unit::Millimetre,
         children: vec![StepAssemblyChild {
-            node: flat,
+            node: std::sync::Arc::new(flat),
             placements: vec![OccurrencePlacement::at_origin()],
         }],
     };
@@ -494,11 +497,11 @@ fn cross_unit_nested_assembly_with_pmi_round_trips() {
         name: "inch_asm".to_owned(),
         unit: Unit::Millimetre,
         children: vec![StepAssemblyChild {
-            node: StepAssemblyNode::Part {
+            node: std::sync::Arc::new(StepAssemblyNode::Part {
                 name: "inch_plate".to_owned(),
                 body: Box::new(plate.clone()),
                 color_rgb: None,
-            },
+            }),
             placements: vec![OccurrencePlacement {
                 x: 25.4,
                 y: 50.8,

@@ -53,8 +53,9 @@ pub use mate::{
 };
 pub use nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 pub use occurrence::{
-    DocumentLink, ExternalLink, Occurrence, OccurrenceError, OccurrencePlacement, SourceError,
-    SourceFileKind, SourcePath, SubassemblyRef, content_digest, external_cycle, is_content_digest,
+    AssemblyFrame, DocumentLink, ExternalLink, Occurrence, OccurrenceError, OccurrencePlacement,
+    SourceError, SourceFileKind, SourcePath, SubassemblyRef, content_digest, external_cycle,
+    is_content_digest,
 };
 pub use pcurve::{NurbsCurve2, PCurve};
 pub use plane::Plane;

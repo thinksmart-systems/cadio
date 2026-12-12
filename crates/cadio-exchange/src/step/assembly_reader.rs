@@ -169,10 +169,96 @@ impl Part21 {
             parent_rot: [[f64; 3]; 3],
             parent_pos: [f64; 3],
             usage_path: &mut Vec<String>,
+            parents: &mut Vec<cadio_model::AssemblyFrame>,
         ) -> Result<(), StepError> {
-            let Some(edges) = ctx.children_by_parent.get(&node_pd) else {
-                return Ok(());
-            };
+            let children = ctx.children_by_parent.get(&node_pd);
+            let (product_id, name) = &ctx.products[&node_pd];
+            if let Some(shape) = ctx.part.definition_shape(node_pd) {
+                let body = {
+                    let cache_key = match &shape {
+                        DefinitionShape::Shells(key, _, _) => *key,
+                        DefinitionShape::Wire(key, _) => *key,
+                    };
+                    if let Some((cached, _)) = ctx.part_cache.get(&cache_key) {
+                        cached.clone()
+                    } else {
+                        let (built_body, diag) = match shape {
+                            DefinitionShape::Shells(_, shell_refs, false) => {
+                                match ctx.part.build_solid_shells(ctx.unit, &shell_refs) {
+                                    Ok(valid_body) => {
+                                        let d = diagnose_body(&valid_body);
+                                        (valid_body, d)
+                                    }
+                                    Err(_) => {
+                                        let mut raw = ctx
+                                            .part
+                                            .build_shells_unchecked(ctx.unit, &shell_refs)?;
+                                        prune_unused_entities(&mut raw);
+                                        let mut d = diagnose_body(&raw);
+                                        if d.open_edges > 0 {
+                                            raw.kind = BodyKind::Sheet;
+                                        }
+                                        d.closed = false;
+                                        (raw, d)
+                                    }
+                                }
+                            }
+                            DefinitionShape::Shells(_, shell_refs, true) => {
+                                let mut raw =
+                                    ctx.part.build_shells_unchecked(ctx.unit, &shell_refs)?;
+                                prune_unused_entities(&mut raw);
+                                raw.kind = BodyKind::Sheet;
+                                let mut d = diagnose_body(&raw);
+                                d.closed = false;
+                                (raw, d)
+                            }
+                            DefinitionShape::Wire(_, item_refs) => {
+                                let (raw, import_warnings) = ctx
+                                    .part
+                                    .build_wire_unchecked_with_warnings(ctx.unit, &item_refs)?;
+                                let mut d = diagnose_body(&raw);
+                                d.warnings.extend(import_warnings);
+                                (raw, d)
+                            }
+                        };
+                        if ctx.seen_parts.insert(cache_key) {
+                            *ctx.total_edges += diag.total_edges;
+                            *ctx.paired_edges += diag.paired_edges;
+                            *ctx.open_edges += diag.open_edges;
+                            *ctx.all_closed &= diag.closed;
+                            ctx.warnings.extend(diag.warnings.clone());
+                        }
+                        ctx.part_cache.insert(cache_key, (built_body.clone(), diag));
+                        built_body
+                    }
+                };
+                let (spin, tilt, roll) = decompose_euler_zyx(parent_rot, node_pd)?;
+                let [x, y, z] = parent_pos;
+                ctx.instances.push(Instance {
+                    name: if children.is_some() {
+                        "SOLID".into()
+                    } else {
+                        name.clone()
+                    },
+                    parents: parents.clone(),
+                    product_id: product_id.clone(),
+                    usage_path: usage_path.clone(),
+                    placement: OccurrencePlacement {
+                        x,
+                        y,
+                        z,
+                        spin,
+                        tilt,
+                        roll,
+                    },
+                    body,
+                });
+            } else if children.is_none() {
+                return Err(StepError::Unsupported(format!(
+                    "PRODUCT_DEFINITION #{node_pd} ({name}) has no supported shape representation"
+                )));
+            }
+            let Some(edges) = children else { return Ok(()) };
             for (usage, child, usage_id) in edges {
                 usage_path.push(usage_id.clone());
                 let (local_pos, local_rot, transform_id) =
@@ -193,77 +279,16 @@ impl Part21 {
                         + parent_rot[2][1] * local_pos[1]
                         + parent_rot[2][2] * local_pos[2],
                 ];
-                if ctx.children_by_parent.contains_key(child) {
-                    walk(ctx, *child, world_rot, world_pos, usage_path)?;
-                } else {
-                    let (product_id, name) = &ctx.products[child];
-                    let body = {
-                        let shape = ctx.part.definition_shape(*child).ok_or_else(|| {
-                            StepError::Unsupported(format!("PRODUCT_DEFINITION #{child} ({name}) has no supported shape representation"))
-                        })?;
-                        let cache_key = match &shape {
-                            DefinitionShape::Shells(key, _, _) => *key,
-                            DefinitionShape::Wire(key, _) => *key,
-                        };
-                        if let Some((cached, _)) = ctx.part_cache.get(&cache_key) {
-                            cached.clone()
-                        } else {
-                            let (built_body, diag) = match shape {
-                                DefinitionShape::Shells(_, shell_refs, false) => {
-                                    match ctx.part.build_solid_shells(ctx.unit, &shell_refs) {
-                                        Ok(valid_body) => {
-                                            let d = diagnose_body(&valid_body);
-                                            (valid_body, d)
-                                        }
-                                        Err(_) => {
-                                            let mut raw = ctx
-                                                .part
-                                                .build_shells_unchecked(ctx.unit, &shell_refs)?;
-                                            prune_unused_entities(&mut raw);
-                                            let mut d = diagnose_body(&raw);
-                                            if d.open_edges > 0 {
-                                                raw.kind = BodyKind::Sheet;
-                                            }
-                                            d.closed = false;
-                                            (raw, d)
-                                        }
-                                    }
-                                }
-                                DefinitionShape::Shells(_, shell_refs, true) => {
-                                    let mut raw =
-                                        ctx.part.build_shells_unchecked(ctx.unit, &shell_refs)?;
-                                    prune_unused_entities(&mut raw);
-                                    raw.kind = BodyKind::Sheet;
-                                    let mut d = diagnose_body(&raw);
-                                    d.closed = false;
-                                    (raw, d)
-                                }
-                                DefinitionShape::Wire(_, item_refs) => {
-                                    let (raw, import_warnings) = ctx
-                                        .part
-                                        .build_wire_unchecked_with_warnings(ctx.unit, &item_refs)?;
-                                    let mut d = diagnose_body(&raw);
-                                    d.warnings.extend(import_warnings);
-                                    (raw, d)
-                                }
-                            };
-                            if ctx.seen_parts.insert(cache_key) {
-                                *ctx.total_edges += diag.total_edges;
-                                *ctx.paired_edges += diag.paired_edges;
-                                *ctx.open_edges += diag.open_edges;
-                                *ctx.all_closed &= diag.closed;
-                                ctx.warnings.extend(diag.warnings.clone());
-                            }
-                            ctx.part_cache.insert(cache_key, (built_body.clone(), diag));
-                            built_body
-                        }
-                    };
-                    let (spin, tilt, roll) = decompose_euler_zyx(world_rot, transform_id)?;
-                    let [x, y, z] = world_pos;
-                    ctx.instances.push(Instance {
+                let branch = ctx.children_by_parent.contains_key(child);
+                if branch {
+                    let (spin, tilt, roll) = decompose_euler_zyx(local_rot, transform_id)?;
+                    let [x, y, z] = local_pos;
+                    let (product, name) = &ctx.products[child];
+                    parents.push(cadio_model::AssemblyFrame {
+                        quantity: 1,
+                        product: product.clone(),
                         name: name.clone(),
-                        product_id: product_id.clone(),
-                        usage_path: usage_path.clone(),
+                        usage: usage_id.clone(),
                         placement: OccurrencePlacement {
                             x,
                             y,
@@ -272,8 +297,11 @@ impl Part21 {
                             tilt,
                             roll,
                         },
-                        body,
                     });
+                }
+                walk(ctx, *child, world_rot, world_pos, usage_path, parents)?;
+                if branch {
+                    parents.pop();
                 }
                 usage_path.pop();
             }
@@ -304,6 +332,13 @@ impl Part21 {
                 identity_rot,
                 identity_pos,
                 &mut vec![products[&root].0.clone()],
+                &mut vec![cadio_model::AssemblyFrame {
+                    quantity: 1,
+                    product: products[&root].0.clone(),
+                    name: products[&root].1.clone(),
+                    usage: products[&root].0.clone(),
+                    placement: OccurrencePlacement::at_origin(),
+                }],
             )?;
         }
 
@@ -349,7 +384,14 @@ impl Part21 {
             let identity = [product.as_str(), formation.as_str(), definition.as_str()]
                 .map(|field| format!("{}:{field}", field.len()))
                 .concat();
-            Some((identity, name))
+            Some((
+                identity,
+                if name.trim().is_empty() {
+                    product
+                } else {
+                    name
+                },
+            ))
         };
         read().ok_or_else(|| {
             StepError::Unsupported(format!(
