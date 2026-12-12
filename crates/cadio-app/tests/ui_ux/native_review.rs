@@ -98,7 +98,7 @@ fn the_mounted_review_panel_accepts_one_change_and_returns_to_saved_comparison()
     let tmp = super::tab_contract::TempDirGuard::new("native-review");
     cadio_app::session::program::with_data_dir(&tmp.0, || {
         use nsh_core::prelude::*;
-        use nsh_ui_nsh::{AgentCoreHarness, AgentSnapshotOptions, AgentStep};
+        use nsh_ui_sdk::{AgentCoreHarness, AgentSnapshotOptions, AgentStep};
         let path = Proposal::new();
         path.write("added by patch");
         let file = path.0.clone();

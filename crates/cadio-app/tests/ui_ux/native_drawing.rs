@@ -61,7 +61,7 @@ fn entering_a_sketch_reveals_its_viewport_from_the_drawing_workspace() {
 #[test]
 fn the_mounted_drawing_toolbar_exports_the_document_sheet_and_returns_to_model() {
     use nsh_core::prelude::*;
-    use nsh_ui_nsh::{AgentCoreHarness, AgentStep};
+    use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
     let tmp = super::tab_contract::TempDirGuard::new("native-drawing");
     let temp = &tmp.0;
     cadio_app::session::program::with_data_dir(temp, || {

@@ -1,6 +1,6 @@
 use cadio_app::shell_nsh::state::Workbench;
 use nsh_core::prelude::*;
-use nsh_ui_nsh::{AgentCoreHarness, AgentStep};
+use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
 use serde_json::json;
 #[path = "../support/design_fixture.rs"]
 mod fixture;
