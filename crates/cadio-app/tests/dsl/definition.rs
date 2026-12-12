@@ -81,3 +81,31 @@ fn placing_an_edited_part_references_the_body_instead_of_the_edit() {
         10
     );
 }
+
+#[test]
+fn a_mirror_creates_the_placed_body_and_a_datum_leaves_it_alone() {
+    for suffix in ["", r#".datum_plane("reference", "xy", 3.0)"#] {
+        let mut d = Driver::new();
+        let source = r#"
+            use cadio_design::{Assembly, Part, Placement};
+            pub fn plate() -> Part {
+                Part::new("plate")
+                    .box_("base", 20.0, 10.0, 2.0, 8.0)
+                    .mirror_on("copy", "base", "xy")SUFFIX
+            }
+            pub fn product() -> Result<Assembly, String> {
+                let mut assembly = Assembly::new("product");
+                assembly = assembly.place("plate", Placement::origin(), 1)?;
+                Ok(assembly)
+            }
+        "#
+        .replace("SUFFIX", suffix);
+        d.call("doc.apply_rust_dsl", json!({"source":source}))
+            .unwrap();
+        let occurrence = d.session().program().last().unwrap();
+        assert_eq!(occurrence.params["definition"], "plate/copy");
+        let body = d.session().document_feature(&occurrence.id).unwrap();
+        let (centre, _) = body.moments().unwrap();
+        assert!((centre[2] + 3.).abs() < 1e-6, "{centre:?}");
+    }
+}

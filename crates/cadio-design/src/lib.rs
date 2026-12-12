@@ -132,7 +132,11 @@ fn definition_of(parts: &[Part], name: &str) -> Option<String> {
         .rfind(|feature| {
             !matches!(
                 feature.command.as_str(),
-                cadio_model::commands::DIMENSION | SET_CONSTRAINTS | SET_HIDDEN
+                cadio_model::commands::DIMENSION
+                    | cadio_model::commands::DATUM_PLANE
+                    | cadio_model::commands::DATUM_AXIS
+                    | SET_CONSTRAINTS
+                    | SET_HIDDEN
             )
         })
         .map(|feature| {

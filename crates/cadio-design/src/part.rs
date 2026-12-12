@@ -2080,7 +2080,7 @@ impl Part {
     pub fn mirror_on(self, id: &str, target: &str, plane: &str) -> Self {
         let qualified = self.resolve(target);
         let params = MirrorParams {
-            id: qualified.clone(),
+            id: qualified,
             name: None,
             plane: Some(plane.to_owned()),
             origin: None,
@@ -2088,7 +2088,7 @@ impl Part {
             unit: None,
         };
         let value = serde_json::to_value(params).expect("MirrorParams serializes");
-        self.push_infallible(id, MIRROR, value, Some(qualified))
+        self.push_infallible(id, MIRROR, value, None)
     }
 
     /// Fallible version of [`Part::mirror`] that validates the mirror plane immediately.
@@ -2100,11 +2100,11 @@ impl Part {
         plane: cadio_model::Plane,
     ) -> Result<Self, FeatureError> {
         let qualified = self.resolve(target);
-        let params = mirror_params(qualified.clone(), None, plane);
+        let params = mirror_params(qualified, None, plane);
         let value = serde_json::to_value(&params)
             .map_err(|error| FeatureError::Invalid(error.to_string()))?;
         cadio_model::commands::validate_record(MIRROR, &value).map_err(FeatureError::Invalid)?;
-        self.push_feature(id, MIRROR, value, Some(qualified))
+        self.push_feature(id, MIRROR, value, None)
     }
 
     #[track_caller]
@@ -2116,9 +2116,9 @@ impl Part {
         plane: cadio_model::Plane,
     ) -> Self {
         let qualified = self.resolve(target);
-        let params = mirror_params(qualified.clone(), name, plane);
+        let params = mirror_params(qualified, name, plane);
         let value = serde_json::to_value(params).expect("MirrorParams serializes");
-        self.push_infallible(id, MIRROR, value, Some(qualified))
+        self.push_infallible(id, MIRROR, value, None)
     }
 
     /// Cut a placed tool from a target using the same journalled operation as the document.
@@ -2565,23 +2565,7 @@ impl Part {
                                 current: &mut Option<Body>,
                                 body: Body| {
                 built.insert(identity.clone(), (body.clone(), key));
-                if let Some(target) = &feature.target
-                    && matches!(
-                        feature.command.as_str(),
-                        FILLET
-                            | CHAMFER
-                            | FILLET_VARIABLE
-                            | DRAFT
-                            | OFFSET_FACES
-                            | MOVE_FACES
-                            | REPLACE_FACE
-                            | DELETE_FACES
-                            | DEFEATURE
-                            | HEAL
-                            | CUT_HOLE
-                            | PLACE
-                    )
-                {
+                if let Some(target) = &feature.target {
                     built.insert(self.resolve(target), (body.clone(), key));
                 }
                 *current = Some(body);
