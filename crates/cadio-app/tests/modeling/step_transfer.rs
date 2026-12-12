@@ -6,6 +6,8 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
+mod chamfer;
+
 struct TempDir(PathBuf);
 
 impl Drop for TempDir {

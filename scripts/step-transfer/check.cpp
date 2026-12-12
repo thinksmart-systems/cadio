@@ -32,6 +32,9 @@ int main(int argc, char** argv) {
         std::cerr << argv[1] << " offered " << roots << " roots and transferred " << transferred << '\n';
         return 1;
     }
+    // Fixed quadrature can miss the ends of small blends on long planar trims.
+    // Use adaptive integration for both centroid and total volume.
+    constexpr double integrationPrecision = 1e-10;
     std::vector<gp_Pnt> centers;
     for (int i = 4; i < argc; i += 3)
         centers.emplace_back(std::stod(argv[i]), std::stod(argv[i + 1]), std::stod(argv[i + 2]));
@@ -41,7 +44,7 @@ int main(int argc, char** argv) {
         ++solids;
         if (argc == 4) continue;
         GProp_GProps solid;
-        BRepGProp::VolumeProperties(it.Current(), solid);
+        BRepGProp::VolumeProperties(it.Current(), solid, integrationPrecision);
         const auto p = solid.CentreOfMass();
         const auto match = std::find_if(centers.begin(), centers.end(),
             [&](const gp_Pnt& expected) { return expected.Distance(p) < 1e-6; });
@@ -63,7 +66,7 @@ int main(int argc, char** argv) {
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) ++faces;
     const bool valid = BRepCheck_Analyzer(shape).IsValid();
     GProp_GProps mass;
-    BRepGProp::VolumeProperties(shape, mass);
+    BRepGProp::VolumeProperties(shape, mass, integrationPrecision);
     const double volume = mass.Mass();
     std::cout << std::setprecision(15) << argv[1] << " roots=" << roots << " transferred=" << transferred
               << " solids=" << solids << " faces=" << faces << " valid=" << valid

@@ -1065,56 +1065,37 @@ impl Session {
             CHAMFER,
             &mut rebinds,
         )?;
-        let result = if let (Some(d_a), Some(d_b)) = (params.distance_a, params.distance_b) {
-            let face_a = match params.face_a {
-                Some(sel) => super::m5::resolve_face_selector(
-                    &body,
-                    sel,
-                    &self.brep_scope,
-                    &params.id,
-                    CHAMFER,
-                    &mut rebinds,
-                )?,
-                None => default_face_a_for_edge(&body, edge_ids[0])?,
-            };
-            cadio_kernel::blend::chamfer_edges_asymmetric(
+        use super::m5::Chamfer;
+        let mut reference = || match params.face_a {
+            Some(sel) => super::m5::resolve_face_selector(
                 &body,
-                &edge_ids,
-                face_a,
-                d_a,
-                d_b,
-                Tolerance::default(),
-            )
-        } else if let Some(angle_deg) = params.angle {
-            let face_a = match params.face_a {
-                Some(sel) => super::m5::resolve_face_selector(
-                    &body,
-                    sel,
-                    &self.brep_scope,
-                    &params.id,
-                    CHAMFER,
-                    &mut rebinds,
-                )?,
-                None => default_face_a_for_edge(&body, edge_ids[0])?,
-            };
-            cadio_kernel::blend::chamfer_edges_distance_angle(
-                &body,
-                &edge_ids,
-                face_a,
-                params.distance,
-                angle_deg.to_radians(),
-                Tolerance::default(),
-            )
+                sel,
+                &self.brep_scope,
+                &params.id,
+                CHAMFER,
+                &mut rebinds,
+            ),
+            None => default_face_a_for_edge(&body, edge_ids[0]),
+        };
+        let bevel = if let (Some(a), Some(b)) = (params.distance_a, params.distance_b) {
+            Chamfer::Asymmetric {
+                face: reference()?,
+                a,
+                b,
+            }
+        } else if let Some(angle) = params.angle {
+            Chamfer::Angled {
+                face: reference()?,
+                distance: params.distance,
+                angle: angle.to_radians(),
+            }
         } else {
-            cadio_kernel::blend::chamfer_edges(
-                &body,
-                &edge_ids,
-                params.distance,
-                Tolerance::default(),
-            )
-        }
-        .map_err(|error| blend_refusal(error, &edge_ids))?;
-        let updated = self.apply_body_edit(index, result.body, None, Some(&result.journal))?;
+            Chamfer::Equal(params.distance)
+        };
+        let result = bevel
+            .apply(&body, &edge_ids)
+            .map_err(|error| blend_refusal(error, &edge_ids))?;
+        let updated = self.commit_chamfer(index, result, edge_ids, bevel)?;
         for record in rebinds {
             self.brep_scope.record_rebind(record);
         }
