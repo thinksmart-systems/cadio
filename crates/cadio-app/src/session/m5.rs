@@ -406,11 +406,21 @@ impl Session {
             &mut rebinds,
         )?;
         let surface = params.surface.to_surface_def()?;
-        let (next_body, journal) =
-            cadio_kernel::direct::replace_face_journalled(&body, face_id, surface, params.sense)
-                .map_err(|error| error.to_string())?;
-        let updated =
-            self.apply_body_edit(index, next_body, params.name.as_deref(), Some(&journal))?;
+        let name = params.name.as_deref();
+        let updated = if let Some(change) =
+            FaceChange::parallel_replacement(&body, face_id, &surface, params.sense)
+        {
+            self.edit_faces(index, &body, &[face_id], change, name)?
+        } else {
+            let (next_body, journal) = cadio_kernel::direct::replace_face_journalled(
+                &body,
+                face_id,
+                surface,
+                params.sense,
+            )
+            .map_err(|error| error.to_string())?;
+            self.apply_body_edit(index, next_body, name, Some(&journal))?
+        };
         for record in rebinds {
             self.brep_scope.record_rebind(record);
         }

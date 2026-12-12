@@ -12,9 +12,32 @@ pub enum FaceChange {
     Offset(f64),
     /// A translation in body coordinates.
     Move(Vector3),
+    /// A parallel replacement stays at an absolute position when the source changes.
+    ToPlane(Plane),
 }
 
 impl FaceChange {
+    /// Capture a single support that can be pushed up to the stated plane.
+    pub fn parallel_replacement(
+        body: &Body,
+        id: EntityId,
+        surface: &SurfaceDef,
+        sense: Sense,
+    ) -> Option<Self> {
+        let SurfaceDef::Plane { origin, normal } = *surface else {
+            return None;
+        };
+        let face = super::find_face(body, id).ok()?;
+        let SurfaceDef::Plane { normal: source, .. } = *body.surface(face.surface)? else {
+            return None;
+        };
+        if face.sense != sense || (source - normal).length() > body.tolerance.angular {
+            return None;
+        }
+        let (_, plane) = support_planes(body).find(|(fid, _)| *fid == id)?;
+        Some(Self::ToPlane(Plane { origin, ..plane }))
+    }
+
     /// Apply the change to a boundary without a rectangular construction history.
     pub fn apply(
         self,
@@ -24,6 +47,17 @@ impl FaceChange {
         match self {
             Self::Offset(d) => super::offset_faces_journalled(body, ids, d),
             Self::Move(v) => super::move_faces_journalled(body, ids, v),
+            Self::ToPlane(target) => {
+                let (_, plane) = support_planes(body)
+                    .find(|(id, plane)| {
+                        ids == [*id]
+                            && (plane.normal - target.normal).length() <= body.tolerance.angular
+                    })
+                    .ok_or(KernelError::Degenerate {
+                        what: "replacement plane lost its parallel support",
+                    })?;
+                super::offset_faces_journalled(body, ids, plane.offset_of(target.origin))
+            }
         }
     }
 }
@@ -43,11 +77,19 @@ pub fn support_planes(body: &Body) -> impl Iterator<Item = (EntityId, Plane)> + 
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct Boundary {
+    axis: usize,
+    high: bool,
+    coordinate: f64,
+}
+
 /// Signed changes to the low and high bounds in sketch coordinates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Shift {
     low: Vector3,
     high: Vector3,
+    fixed: Option<Boundary>,
     bore_offset: f64,
     bore_translation: Vector3,
 }
@@ -77,15 +119,12 @@ impl Shift {
                 match change {
                     FaceChange::Offset(distance) => shift.bore_offset = distance,
                     FaceChange::Move(delta) => shift.bore_translation = delta,
+                    FaceChange::ToPlane(_) => return None,
                 }
                 continue;
             }
             let (_, plane) = support_planes(body).find(|(id, _)| *id == face)?;
             let n = plane.normal;
-            let amount = match change {
-                FaceChange::Offset(d) => d,
-                FaceChange::Move(delta) => delta.dot(n),
-            };
             let (axis, sign) = [frame.x_axis, frame.y_axis(), frame.normal]
                 .into_iter()
                 .enumerate()
@@ -93,6 +132,21 @@ impl Shift {
                     let dot = n.dot(axis);
                     (n.cross(axis).length() <= body.tolerance.angular).then_some((i, dot.signum()))
                 })?;
+            let amount = match change {
+                FaceChange::Offset(d) => d,
+                FaceChange::Move(delta) => delta.dot(n),
+                FaceChange::ToPlane(target) => {
+                    if faces.len() != 1 || (target.normal - n).length() > body.tolerance.angular {
+                        return None;
+                    }
+                    shift.fixed = Some(Boundary {
+                        axis,
+                        high: sign > 0.,
+                        coordinate: (target.origin - frame.origin).dot(n) * sign,
+                    });
+                    return Some(shift);
+                }
+            };
             let side = if sign > 0. {
                 &mut shift.high
             } else {
@@ -135,6 +189,19 @@ pub fn rectangle(
     for shift in shifts {
         low = low + shift.low;
         high = high + shift.high;
+        if let Some(boundary) = shift.fixed {
+            let side = if boundary.high { &mut high } else { &mut low };
+            match boundary.axis {
+                0 => side.x = boundary.coordinate,
+                1 => side.y = boundary.coordinate,
+                2 => side.z = boundary.coordinate,
+                _ => {
+                    return Err(KernelError::Degenerate {
+                        what: "invalid plate boundary axis",
+                    });
+                }
+            }
+        }
         if high.x <= low.x || high.y <= low.y || high.z <= low.z {
             return Err(KernelError::Degenerate {
                 what: "direct edit would collapse the plate",
