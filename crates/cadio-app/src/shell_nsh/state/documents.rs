@@ -1,6 +1,58 @@
 //! Visible controls may offer a confirmation. Direct commands keep requiring explicit discard.
 use super::*;
 impl Workbench {
+    /// A fresh launch offers quick actions until the first document or editing task.
+    pub fn at_start() -> Self {
+        let mut workbench = Self::new();
+        workbench.start = true;
+        workbench
+    }
+
+    /// Check the concrete reader under the caller's policy. A failed import never
+    /// replaces the active document or inherits the STEP file as a save target.
+    pub(super) fn read_document(
+        &self,
+        path: &str,
+        policy: Option<&Policy>,
+    ) -> Result<Session, CommandError> {
+        let load = |id: &str| {
+            let mut candidate = Session::new();
+            let params = json!({"path":path});
+            if let Some(policy) = policy {
+                let command = self
+                    .registry
+                    .get(id)
+                    .ok_or_else(|| CommandError::UnknownCommand(id.into()))?;
+                policy
+                    .check_command(&command.params_schema(), &params, id, &candidate)
+                    .map_err(refusal)?;
+            }
+            let result = self
+                .registry
+                .call(id, params, &mut candidate, &self.command_snapshot());
+            Ok(result.map(|_| candidate))
+        };
+        let file = Path::new(path);
+        if !file
+            .extension()
+            .and_then(|v| v.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("step") || ext.eq_ignore_ascii_case("stp"))
+        {
+            return load("doc.open")?;
+        }
+        match load("doc.import_step")? {
+            Err(_)
+                if matches!(
+                    cadio_exchange::read_step(file),
+                    Err(cadio_exchange::StepError::IsAssembly)
+                ) =>
+            {
+                load("doc.import_assembly")?
+            }
+            result => result,
+        }
+    }
+
     pub(in crate::shell_nsh) fn closing_tab(&self) -> Option<(usize, String)> {
         let id = self.pending_close?;
         self.tabs
@@ -81,6 +133,31 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn applying_a_program_edit_preserves_the_inspection_view() {
+        use crate::session::MaterialPreset;
+        use cadio_viewer::Projection;
+        let mut w = Workbench::at_start();
+        w.resize_viewport(900., 680.);
+        let text = include_str!("../../../../../examples/gallery/motor_plate.cadio");
+        w.call("doc.load_text", json!({"text":text})).unwrap();
+        assert!(w.motor_visible());
+        assert!(w.bore_selected());
+        assert!(w.session().view().camera().z_up());
+        let view = w.session_mut().view_mut();
+        view.set_material(MaterialPreset::Slate);
+        view.camera_mut().set_projection(Projection::Perspective);
+        view.camera_mut().orbit(0.27, -0.32);
+        view.camera_mut().dolly(0.7);
+        let camera = *view.camera();
+        let edit = text.replace("bore = 21", "bore = 23");
+        w.call("doc.load_text", json!({"text":edit})).unwrap();
+        assert_eq!(w.session().evaluated_parameters()["bore"], 23.);
+        assert_eq!(*w.session().view().camera(), camera);
+        assert_eq!(w.session().view().material(), MaterialPreset::Slate);
+        assert!(w.motor_visible());
+    }
+
     #[test]
     fn save_dialog_keeps_its_originating_tab_and_agent_save_does_not_open_a_dialog() {
         let mut w = Workbench::new();

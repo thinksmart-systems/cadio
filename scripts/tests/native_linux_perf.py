@@ -38,7 +38,7 @@ def timings(display, wid, pid, call, log, legacy, period_ms):
         return round((time.monotonic()-t)*1000,1)
     size=(900,600)
     resize(size,layout()); wait(lambda:at_size(size))
-    call("view.named",{"name":"front"}); call("view.fit")
+    call("view.named",{"name":"front" if legacy else "top"}); call("view.fit")
     x,y,w,h=box=rect()
     display.move(x+w*.07,y+h*.14)
     def stable():
@@ -47,7 +47,7 @@ def timings(display, wid, pid, call, log, legacy, period_ms):
         return before if delta(before,thumbnail(box))<.5 else None
     wait(stable)
     distance=call("observe.ui")["camera"]["distance"]
-    px_per_mm=h/(2*math.tan(math.radians(35)/2)*(distance-3))
+    px_per_mm=h/(2*math.tan(math.radians(35)/2)*(distance-(3 if legacy else 0)))
     def plate():
         image=display.image()
         at=lambda a,b: image.getpixel((round(a),round(b)))
@@ -128,7 +128,7 @@ def timings(display, wid, pid, call, log, legacy, period_ms):
             assert current["camera"] == reference["camera"], (reference["camera"], current["camera"])
         panels = frames()-start
         assert panels == 0, f"inspector/read commands encoded {panels} redundant GPU frames"
-    call("view.named", {"name":"front"})
+    call("view.named", {"name":"front" if legacy else "top"})
     wait(stable)
     resize_ms=[]
     for target in [(1050,670),size]*10:
