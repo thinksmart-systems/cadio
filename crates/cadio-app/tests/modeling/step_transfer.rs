@@ -746,25 +746,24 @@ fn unsupported_sweep_preserves_instances_and_never_reports_partial_mass() {
     );
 }
 
-#[test]
-fn enclosed_void_survives_save_reopen_and_assembly_placement() {
+fn cube_step(side: f64) -> String {
     use cadio_kernel::{Limit, extrude};
     use cadio_model::{Profile, Tolerance, Unit};
 
-    let tmp = super::support::TempDirGuard::new("step-void");
-    let cube = |side| {
-        let half = Limit::offset(side / 2.);
-        let body = extrude(
-            &Profile::rectangle(side, side),
-            half,
-            half,
-            Tolerance::default(),
-        )
-        .unwrap();
-        cadio_exchange::step::step_text(&body, Unit::Millimetre).unwrap()
-    };
-    // Two concentric shells. Prefix the inner cube's references to keep them disjoint.
-    let small = cube(2.);
+    let half = Limit::offset(side / 2.);
+    let body = extrude(
+        &Profile::rectangle(side, side),
+        half,
+        half,
+        Tolerance::default(),
+    )
+    .unwrap();
+    cadio_exchange::step::step_text(&body, Unit::Millimetre).unwrap()
+}
+
+fn cube_with_void(side: f64, small: &str) -> String {
+    // Prefix the inner shell's references to keep them disjoint.
+
     let inner = small
         .split_once("DATA;")
         .unwrap()
@@ -777,14 +776,48 @@ fn enclosed_void_survives_save_reopen_and_assembly_placement() {
         .lines()
         .find_map(|l| l.split_once("=CLOSED_SHELL").map(|v| v.0))
         .unwrap();
-    let large = cube(10.);
+    let large = cube_step(side);
     let brep = large
         .lines()
         .find(|l| l.contains("=MANIFOLD_SOLID_BREP"))
         .unwrap();
     let (id, shell) = brep.split_once("=MANIFOLD_SOLID_BREP('',").unwrap();
     let outer = shell.trim_end_matches(");");
-    let source = large.replace(brep, &format!("{inner}#9000=ORIENTED_CLOSED_SHELL('',*,{inner_id},.F.);\n{id}=BREP_WITH_VOIDS('',{outer},(#9000));"));
+    large.replace(brep, &format!("{inner}#9000=ORIENTED_CLOSED_SHELL('',*,{inner_id},.F.);\n{id}=BREP_WITH_VOIDS('',{outer},(#9000));"))
+}
+
+#[test]
+fn an_inverted_solid_cannot_hide_in_a_positive_total() {
+    let tmp = super::support::TempDirGuard::new("step-inverted");
+    let input = tmp.path("pair.step");
+    fs::write(&input, cube_with_void(10., &cube_step(2.))).unwrap();
+    let (mut body, unit) = cadio_exchange::read_step(&input).unwrap();
+    // The inner shell now denotes a separate solid with an invalid orientation.
+    for shell in &mut body.shells {
+        shell.boundary = Some(cadio_model::SolidBoundary::Outer(shell.faces[0].id));
+    }
+    cadio_exchange::write_step(&input, &body, unit).unwrap();
+    let out = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.import_step","params":{"path":input}},
+            {"id":"observe.report","params":{}}
+        ]),
+    );
+    for step in out["steps"].as_array().unwrap() {
+        assert!(step["result"]["volume"].is_null());
+        assert!(
+            step["result"]["mass_unavailable"]
+                .to_string()
+                .contains("shell")
+        );
+    }
+}
+
+#[test]
+fn enclosed_void_survives_save_reopen_and_assembly_placement() {
+    let tmp = super::support::TempDirGuard::new("step-void");
+    let source = cube_with_void(10., &cube_step(2.));
     let input = tmp.path("input.step");
     fs::write(&input, source).unwrap();
     let saved = tmp.path("box.cadio");
@@ -811,20 +844,64 @@ fn enclosed_void_survives_save_reopen_and_assembly_placement() {
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(text.matches("BREP_WITH_VOIDS(").count(), 1);
         assert!(!text.contains("MANIFOLD_SOLID_BREP("));
-        if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
-            assert!(
-                Command::new(reader)
-                    .arg(path)
-                    .args(["12", "992", x, "0", "0", "--center-void"])
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-        }
+        check_transfer(&path, &["12", "992", x, "0", "0", "--center-void"]);
     }
 }
 
-fn check_assembly_transfer(file: &Path, args: &[&str]) {
+#[test]
+fn a_round_rim_keeps_its_band_instead_of_a_whole_torus() {
+    use cadio_kernel::{Limit, blend::fillet_edges, extrude, mass};
+    use cadio_model::{CurveDef, Profile, Tolerance, Unit};
+    let tmp = super::support::TempDirGuard::new("step-rim");
+    let half = Limit::offset(5.);
+    let tol = Tolerance::default();
+    let mut boss = extrude(&Profile::circle(5.), half, half, tol).unwrap();
+    boss.sweep = None;
+    let input = tmp.path("rim.step");
+    let output = tmp.path("out.step");
+    let rims: Vec<_> = boss
+        .edges
+        .iter()
+        .filter(|edge| matches!(boss.curve(edge.curve), Some(CurveDef::Circle { .. })))
+        .collect();
+    assert_eq!(rims.len(), 2);
+    for rim in rims {
+        let rounded = fillet_edges(&boss, &[rim.id], 1., tol).unwrap().body;
+        let expected = mass::volume(&rounded);
+        cadio_exchange::write_step(&input, &rounded, Unit::Millimetre).unwrap();
+        check_band(&input, &output, 4, expected);
+    }
+}
+
+#[test]
+fn a_quarter_bend_has_a_full_tube_and_a_quarter_turn() {
+    let tmp = super::support::TempDirGuard::new("quarter-bend");
+    let input = tmp.path("bend.step");
+    let bend = include_str!("../../../../fixtures/exchange/quarter-bend.step");
+    fs::write(&input, bend).unwrap();
+    // Radius 1 disk swept along a 90 degree arc of radius 5.
+    let volume = 2.5 * std::f64::consts::PI.powi(2);
+    check_band(&input, &tmp.path("out.step"), 3, volume);
+    fs::write(&input, cube_with_void(20., bend)).unwrap();
+    check_band(&input, &tmp.path("hollow.step"), 9, 8000. - volume);
+}
+
+fn check_band(input: &Path, output: &Path, faces: usize, expected: f64) {
+    let out = run_plan(
+        input.parent().unwrap(),
+        json!([
+            {"id":"doc.import_step","params":{"path":input}},
+            {"id":"doc.export_step","params":{"id":"f1","path":output}}
+        ]),
+    );
+    let actual = out["steps"][0]["result"]["volume"].as_f64().unwrap();
+    assert!((actual - expected).abs() < 1e-6, "{actual} vs {expected}");
+    check_transfer(output, &[&faces.to_string(), &expected.to_string()]);
+    let restored = cadio_exchange::read_step(output).unwrap().0;
+    assert!((cadio_kernel::mass::volume(&restored) - expected).abs() < 1e-6);
+}
+
+fn check_transfer(file: &Path, args: &[&str]) {
     if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
         let status = Command::new(reader).arg(file).args(args).status().unwrap();
         assert!(status.success(), "failed to transfer {}", file.display());
@@ -924,7 +1001,7 @@ fn shared_products_keep_their_parents_and_local_placements_after_replay() {
                 (branch.placement.x - x).abs() < 1e-9 && (branch.placement.y - 4.).abs() < 1e-9
             );
         }
-        check_assembly_transfer(
+        check_transfer(
             &output,
             &["18", "24", "0", "0", "0", "10", "4", "0", "20", "4", "0"],
         );
@@ -978,7 +1055,7 @@ fn a_product_can_hold_geometry_alongside_child_usages() {
             .iter()
             .any(|part| part.placement == Default::default())
     );
-    check_assembly_transfer(
+    check_transfer(
         &output,
         &["18", "6000", "0", "0", "0", "30", "0", "0", "0", "40", "0"],
     );

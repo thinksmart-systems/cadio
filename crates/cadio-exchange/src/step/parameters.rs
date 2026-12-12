@@ -1,5 +1,5 @@
 //! Convert surface parameters between Cadio and STEP.
-use super::{CurveDef, Point2, StepError, SurfaceDef};
+use super::{Body, CurveDef, Loop, Point2, Sense, StepError, SurfaceDef, SurfaceRef};
 
 /// The numbers a STEP pcurve states for a point of a surface's parameter plane.
 ///
@@ -88,4 +88,88 @@ pub(super) fn isotropic_factor(surface: &SurfaceDef, scale: f64) -> Result<f64, 
                 .to_owned(),
         )),
     }
+}
+
+/// Two circular rims can bound a fillet (full u) or a pipe bend (full v).
+/// The oriented bounds select the arc even across a seam or beyond half a turn.
+pub(super) fn torus_band(
+    body: &Body,
+    surface: SurfaceRef,
+    loops: &[Loop],
+    forward: bool,
+) -> Option<cadio_model::Domain> {
+    use std::f64::consts::TAU;
+    let SurfaceDef::Torus {
+        centre,
+        axis,
+        major_radius,
+        minor_radius,
+    } = *body.surface(surface)?
+    else {
+        return None;
+    };
+    let [a, b] = loops else { return None };
+    let axis = axis.normalized()?;
+    let rim = |ring: &Loop| {
+        let [coedge] = ring.coedges.as_slice() else {
+            return None;
+        };
+        let edge = body.edge(coedge.edge)?;
+        let CurveDef::Circle {
+            centre: origin,
+            normal,
+            radius,
+            span,
+            ..
+        } = *body.curve(edge.curve)?
+        else {
+            return None;
+        };
+        let tol = edge.tolerance;
+        if edge.vertices[0] != edge.vertices[1] || (span.abs() - TAU).abs() > tol.angular {
+            return None;
+        }
+        let offset = origin - centre;
+        let z = offset.dot(axis);
+        let r = radius - major_radius;
+        let radial = offset - axis * z;
+        // At the lower v bound the rim runs along +u. At the lower u
+        // bound it runs along -v, around the tangent to the major circle.
+        let (full_u, angle, positive) =
+            if radial.length() <= tol.linear && (z.hypot(r) - minor_radius).abs() <= tol.linear {
+                (true, z.atan2(r), axis)
+            } else if z.abs() <= tol.linear
+                && (radial.length() - major_radius).abs() <= tol.linear
+                && (radius - minor_radius).abs() <= tol.linear
+            {
+                let (x, y) = CurveDef::basis(axis);
+                (
+                    false,
+                    radial.dot(y).atan2(radial.dot(x)),
+                    axis.cross(radial).normalized()?,
+                )
+            } else {
+                return None;
+            };
+        if normal.cross(positive).length() > tol.angular {
+            return None;
+        }
+        let along = (span * normal.dot(positive) > 0.) == (coedge.sense == Sense::Forward);
+        Some((full_u, angle, along == forward))
+    };
+    let (full_u, a, low) = rim(a)?;
+    let (other_u, b, other_low) = rim(b)?;
+    if full_u != other_u || low == other_low {
+        return None;
+    }
+    let (lo, hi) = if low { (a, b) } else { (b, a) };
+    let hi = lo + (hi - lo).rem_euclid(TAU);
+    if hi == lo {
+        return None;
+    }
+    Some(if full_u {
+        cadio_model::Domain::new(0., TAU, lo, hi)
+    } else {
+        cadio_model::Domain::new(lo, hi, 0., TAU)
+    })
 }

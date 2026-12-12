@@ -548,7 +548,9 @@ impl Part21 {
                             },
                         });
                     }
-                    if !bound.oriented {
+                    // An inverted shell reverses the face and its boundary walk
+                    // together. Reversing only the face selects the opposite band.
+                    if bound.oriented == flip_shell {
                         coedges.reverse();
                         seam_choices.reverse();
                         for coedge in &mut coedges {
@@ -886,7 +888,7 @@ impl Part21 {
                     cone_apex_splits.push((faces.len(), v_apex_id));
                 }
                 faces.push(Face {
-                    domain: None,
+                    domain: parameters::torus_band(&body, surface, &loops, same_sense),
                     id,
                     surface,
                     sense: if same_sense {

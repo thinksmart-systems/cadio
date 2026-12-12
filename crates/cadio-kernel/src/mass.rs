@@ -1,8 +1,4 @@
-//! Volume and area from the precise model.
-//!
-//! Computed per surface type with the divergence theorem, not from a
-//! tessellation: a tessellated volume changes when the display tolerance does,
-//! and a measurement that moves when the display does is not a measurement.
+//! Boundary integrals for volume and area independent of display tolerance.
 
 use cadio_model::{Body, CurveDef, Face, Point3, Sense, SurfaceDef, Vector3};
 
@@ -14,10 +10,15 @@ use crate::tessellate::{is_closed, tessellate};
 fn refuse_unanswerable_face(body: &Body) -> Result<(), KernelError> {
     for shell in &body.shells {
         for face in &shell.faces {
-            if let Some(SurfaceDef::Extrusion {
+            let surface = body
+                .surface(face.surface)
+                .ok_or(KernelError::InvalidTopology {
+                    check: "surface for mass integral",
+                })?;
+            if let SurfaceDef::Extrusion {
                 generator,
                 direction,
-            }) = body.surface(face.surface)
+            } = surface
             {
                 // Only a perpendicular sweep has a zero wall contribution.
                 let normal = match **generator {
@@ -44,15 +45,13 @@ fn refuse_unanswerable_face(body: &Body) -> Result<(), KernelError> {
                     ));
                 }
             }
-            // A torus and a surface of revolution are integrated over the piece of themselves their
-            // face states, so a statement that names no surface has no integral to write.
-            match body.surface(face.surface) {
-                Some(SurfaceDef::Torus {
+            match surface {
+                SurfaceDef::Torus {
                     axis,
                     major_radius,
                     minor_radius,
                     ..
-                }) => {
+                } => {
                     if axis.normalized().is_none()
                         || !major_radius.is_finite()
                         || !minor_radius.is_finite()
@@ -74,11 +73,11 @@ fn refuse_unanswerable_face(body: &Body) -> Result<(), KernelError> {
                         ));
                     }
                 }
-                Some(SurfaceDef::Revolution {
+                SurfaceDef::Revolution {
                     axis_dir,
                     generator,
                     ..
-                }) => {
+                } => {
                     let start = generator.point_at(0.0);
                     let end = generator.point_at(1.0);
                     let finite = |point: Point3| {
@@ -99,30 +98,31 @@ fn refuse_unanswerable_face(body: &Body) -> Result<(), KernelError> {
     Ok(())
 }
 
-/// The boundary integral over the body's faces: a volume when those faces close a region, and a number that means
-/// nothing where they do not. `moments` is the checked answer — it refuses a boundary that is not closed, because a
-/// centroid and an inertia are statements about the region and not about the boundary's arithmetic.
+/// Signed boundary integral. Only a closed region defines a volume.
 pub fn volume(body: &Body) -> f64 {
     try_volume(body).expect("a body the kernel built has only surfaces the integrator answers for")
 }
 
 /// Measure volume on an arbitrary body, including imported surfaces outside the integrator's domain.
 pub fn try_volume(body: &Body) -> Result<f64, KernelError> {
+    Ok(try_shell_volumes(body)?.sum())
+}
+
+/// Signed contributions in shell order. A void subtracts from its owner.
+/// Check each solid before combining physical volumes across a product.
+pub fn try_shell_volumes(body: &Body) -> Result<impl Iterator<Item = f64> + '_, KernelError> {
     refuse_unanswerable_face(body)?;
-    let mut total = 0.0;
-    for shell in &body.shells {
+    Ok(body.shells.iter().map(|shell| {
+        let mut total = 0.;
         for face in &shell.faces {
-            let Some(surface) = body.surface(face.surface) else {
-                continue;
+            let term = volume_term(body, face, &body.surfaces[face.surface.0]);
+            total += match face.sense {
+                Sense::Forward => term,
+                Sense::Reversed => -term,
             };
-            let sign = match face.sense {
-                Sense::Forward => 1.0,
-                Sense::Reversed => -1.0,
-            };
-            total += sign * volume_term(body, face, surface);
         }
-    }
-    Ok(total)
+        total
+    }))
 }
 
 /// Where the body's material balances.
@@ -610,6 +610,60 @@ pub fn try_area(body: &Body) -> Result<f64, KernelError> {
     Ok(total)
 }
 
+/// Gauss–Bonnet for a spherical patch bounded by circular arcs. Each arc
+/// contributes its signed sweep times the height of its plane on the unit
+/// sphere. Corners alone lose small circles and antipodal endpoints.
+fn spherical_arc_terms(
+    body: &Body,
+    face: &Face,
+    centre: Point3,
+    radius: f64,
+) -> Option<(f64, f64)> {
+    use std::f64::consts::TAU;
+    let [ring] = face.loops.as_slice() else {
+        return None;
+    };
+    let arc = |c: &cadio_model::Coedge| {
+        let edge = body.edge(c.edge)?;
+        let CurveDef::Circle {
+            centre: origin,
+            normal,
+            span,
+            ..
+        } = *body.curve(edge.curve)?
+        else {
+            return None;
+        };
+        let reversed = c.sense == Sense::Reversed;
+        let point = body.vertex(edge.vertices[usize::from(reversed)])?.point;
+        let sweep = if reversed { -span } else { span };
+        Some((point, origin, normal * sweep.signum(), sweep.abs()))
+    };
+    let (_, mut last_origin, mut last_axis, _) = arc(ring.coedges.last()?)?;
+    let mut turning = 0.;
+    for c in &ring.coedges {
+        let (point, origin, axis, angle) = arc(c)?;
+        let before = last_axis.cross(point - last_origin).normalized()?;
+        let after = axis.cross(point - origin).normalized()?;
+        let outward = (point - centre).normalized()?;
+        turning += outward.dot(before.cross(after)).atan2(before.dot(after));
+        turning += angle * (origin - centre).dot(axis) / radius;
+        last_axis = axis;
+        last_origin = origin;
+    }
+    let direction = if face.sense == Sense::Forward {
+        1.
+    } else {
+        -1.
+    };
+    let area = radius * radius * (TAU - direction * turning).rem_euclid(2. * TAU);
+    let integral = loop_vector_area(body, ring) * direction;
+    Some((
+        area,
+        (Vector3::from(centre).dot(integral) + radius * area) / 3.,
+    ))
+}
+
 /// `(1/3) * surface integral of x . n dA` for one face.
 fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
     match surface {
@@ -639,15 +693,16 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
                     * rim_span(body, face).unwrap_or(0.0)
             }
         }
-        // A spherical patch: `x . n = centre . u + radius`, and both the area and ∫u dA come
-        // from its boundary's corners (`crate::sphere`), so the term is exact and needs no
-        // quadrature. `volume` already multiplies by `face.sense`, so `volume_term` returns the
-        // forward-oriented surface integral.
+        // The face sense is applied by the caller. Compute forward flux
+        // using the actual arcs before trying a great-circle polygon.
         SurfaceDef::Sphere { centre, radius } => {
             if let Some(term) = cap_volume_term(body, face, *centre, *radius) {
                 if face.sense == Sense::Reversed && !is_true_reversed_sphere(body, face) {
                     return -term;
                 }
+                return term;
+            }
+            if let Some((_, term)) = spherical_arc_terms(body, face, *centre, *radius) {
                 return term;
             }
             let corners = corner_points(body, face);
@@ -787,14 +842,15 @@ fn face_area(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
         SurfaceDef::Sphere { radius, .. } if face.is_pure_seam_loop() => {
             4. * std::f64::consts::PI * radius.powi(2)
         }
-        // A spherical patch's area is Girard's angle defect over its boundary's corners: exact,
-        // and the same corners the volume term uses. A spherical belt between two parallel rings
-        // (either 2 loops or 1 seam-split loop) has exact area `2 π R h`.
+        // Use the same boundary classification as the volume integral.
         SurfaceDef::Sphere { centre, radius } => {
             if let Some((belt_area, _)) = sphere_belt_terms(body, face, *centre, *radius) {
                 return belt_area;
             }
             if let Some(area) = cap_face_area(body, face, *centre, *radius) {
+                return area;
+            }
+            if let Some((area, _)) = spherical_arc_terms(body, face, *centre, *radius) {
                 return area;
             }
             let corners = corner_points(body, face);
@@ -886,13 +942,18 @@ fn torus_is_box_patch(body: &Body, face: &Face, domain: cadio_model::Domain) -> 
     {
         return true;
     }
-    // A periodic band (full turn in `u`) bounded solely by two full-turn iso-`v` rims.
-    if (domain.u1 - domain.u0 - std::f64::consts::TAU).abs() <= 1e-9
+    // A full turn along one axis, bounded by two circles along the other.
+    let full_u = (domain.u1 - domain.u0 - std::f64::consts::TAU).abs() <= 1e-9;
+    let full_v = (domain.v1 - domain.v0 - std::f64::consts::TAU).abs() <= 1e-9;
+    if (full_u || full_v)
         && face.loops.len() == 2
         && face.loops.iter().all(|loop_| {
             loop_.coedges.len() == 1
                 && match &loop_.coedges[0].pcurve {
-                    Some(cadio_model::PCurve::Line2 { from, to }) => (from.y - to.y).abs() <= 1e-9,
+                    Some(cadio_model::PCurve::Line2 { from, to }) => {
+                        (full_u && (from.y - to.y).abs() <= 1e-9)
+                            || (full_v && (from.x - to.x).abs() <= 1e-9)
+                    }
                     Some(_) => false,
                     None => body
                         .edge(loop_.coedges[0].edge)
@@ -1186,7 +1247,7 @@ fn parameter_integrals(surface: &SurfaceDef, face: &Face) -> (f64, f64) {
 /// A cylindrical patch's area and its `∫ n dA`, both from the loop in the cylinder's own
 /// `(theta, x)` coordinates.
 ///
-/// On a cylinder `dA = r dtheta dx`, so the area is `r ∮ theta dx` and the normal integral is
+/// On a cylinder `dA = r dtheta dx`, so the area is `−r ∮ x dtheta` and the normal integral is
 /// `r (u ∮ sin(theta) dx - v ∮ cos(theta) dx)` by Green's theorem, with `u, v` the circle's own
 /// frame. Both are closed-form line integrals over the boundary curves the face already carries;
 /// the sampling is only in how finely each curve is walked.
@@ -1213,105 +1274,34 @@ fn cylinder_patch_with(
     radius: f64,
     steps: usize,
 ) -> Option<(f64, Vector3)> {
-    let (u, v) = CurveDef::basis(axis);
-    // The loop as a polygon in the cylinder's own `(theta, x)` coordinates, with `theta`
-    // unwrapped around the loop so the branch cut is not a jump.
-    let mut polygon: Vec<(f64, f64)> = Vec::new();
+    // Integrate -z dθ along each oriented edge, including full turns. Never
+    // connect independent rims or the arbitrary starts of periodic curves.
+    let mut area = 0.;
+    let mut normal = Vector3::ZERO;
     let steps = steps.max(4);
-    for loop_ in &face.loops {
-        let mut previous: Option<(f64, f64, f64)> = None;
-        for coedge in &loop_.coedges {
-            let edge = body.edge(coedge.edge)?;
-            let curve = body.curve(edge.curve)?;
-            for step in 0..steps {
-                let mut t = step as f64 / steps as f64;
-                if coedge.sense == cadio_model::Sense::Reversed {
-                    t = 1.0 - t;
-                }
-                let point = curve.point_at(t);
-                let offset = point - origin;
-                let across = offset - axis * offset.dot(axis);
-                let raw = across.dot(v).atan2(across.dot(u));
-                let along = offset.dot(axis);
-                let running = match previous {
-                    None => raw,
-                    Some((last_running, _, last_raw)) => {
-                        let mut delta = raw - last_raw;
-                        while delta > std::f64::consts::PI {
-                            delta -= std::f64::consts::TAU;
-                        }
-                        while delta < -std::f64::consts::PI {
-                            delta += std::f64::consts::TAU;
-                        }
-                        last_running + delta
-                    }
-                };
-                polygon.push((running, along));
-                previous = Some((running, along, raw));
-            }
+    for coedge in face.loops.iter().flat_map(|ring| &ring.coedges) {
+        let edge = body.edge(coedge.edge)?;
+        let curve = body.curve(edge.curve)?;
+        let sample = |t| {
+            let offset = curve.point_at(t) - origin;
+            (offset.cross(axis).normalized(), offset.dot(axis))
+        };
+        let direction = if coedge.sense == Sense::Forward {
+            1.
+        } else {
+            -1.
+        };
+        let mut previous = sample(0.);
+        for step in 1..=steps {
+            let next = sample(step as f64 / steps as f64);
+            let (a, b) = (previous.0?, next.0?);
+            let turn = axis.dot(a.cross(b)).atan2(a.dot(b));
+            area -= direction * (previous.1 + next.1) * 0.5 * turn;
+            normal = normal + (a + b) * (direction * (next.1 - previous.1) * 0.5);
+            previous = next;
         }
     }
-    if polygon.len() < 3 {
-        return None;
-    }
-    // Quadrature over the polygon, not an integral round its boundary: a corner piece's loop
-    // crosses the branch cut of `theta`, and a boundary integral then needs the branch to be
-    // right at every sample. A grid only needs to know which cells are inside.
-    let low_theta = polygon
-        .iter()
-        .map(|(theta, _)| *theta)
-        .fold(f64::MAX, f64::min);
-    let high_theta = polygon
-        .iter()
-        .map(|(theta, _)| *theta)
-        .fold(f64::MIN, f64::max);
-    let low_x = polygon.iter().map(|(_, x)| *x).fold(f64::MAX, f64::min);
-    let high_x = polygon.iter().map(|(_, x)| *x).fold(f64::MIN, f64::max);
-    // The region is a simple polygon in `(theta, x)` now that every seam ends on its own
-    // vertex, so both integrals are the polygon's own: the area by the shoelace formula, and
-    // `∫∫ n dθ dx` by Green's theorem. No grid, no membership test, no branch.
-    let mut twice_area = 0.0;
-    let mut along_u = 0.0;
-    let mut along_v = 0.0;
-    for index in 0..polygon.len() {
-        let (theta_a, x_a) = polygon[index];
-        let (theta_b, x_b) = polygon[(index + 1) % polygon.len()];
-        twice_area += theta_a * x_b - theta_b * x_a;
-        along_u += (theta_a.sin() + theta_b.sin()) * 0.5 * (x_b - x_a);
-        along_v -= (theta_a.cos() + theta_b.cos()) * 0.5 * (x_b - x_a);
-    }
-    let area = twice_area.abs() * 0.5;
-    let normal = Vector3::new(0.0, 0.0, 0.0) + u * along_u + v * along_v;
-    let normal = if twice_area >= 0.0 {
-        normal
-    } else {
-        normal * -1.0
-    };
-    let _ = (low_theta, high_theta, low_x, high_x);
-    // `dA = r dtheta dx`, and the outward side is the one the surface's own normal points to.
-    let area = area * radius;
-    let normal = normal * radius;
-    let outward = {
-        let centre = polygon
-            .iter()
-            .fold((0.0, 0.0), |sum, (theta, x)| (sum.0 + theta, sum.1 + x));
-        let count = polygon.len() as f64;
-        let theta = centre.0 / count;
-        u * theta.cos() + v * theta.sin()
-    };
-    // The surface's normal points away from its axis; the *material* may be on the other side —
-    // a hole's wall is — and the face's sense says which. Ignoring it inverted every inner wall
-    // and put a plate's boss-and-hole volume 74 mm³ out.
-    let normal = if normal.dot(outward) >= 0.0 {
-        normal
-    } else {
-        normal * -1.0
-    };
-    let normal = match face.sense {
-        cadio_model::Sense::Forward => normal,
-        cadio_model::Sense::Reversed => normal * -1.0,
-    };
-    Some((area, normal))
+    Some((radius * area.abs(), normal * (radius * area.signum())))
 }
 
 /// The area of one trimmed cylindrical face, walked at a chosen fineness, so a test can measure
