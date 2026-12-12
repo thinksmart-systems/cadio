@@ -19,7 +19,8 @@ use crate::pcurve::{fill_pcurves, parameters};
 use crate::recognition;
 use crate::ssi::{self, SsiOutcome};
 use crate::surface_eval::SurfaceEval;
-use crate::validate::{ValidationError, validate};
+mod validation;
+use validation::validate_body;
 
 /// Push or pull selected faces along their outward surface normals by `distance`.
 ///
@@ -507,17 +508,6 @@ fn check_face_outward_orientation(
         });
     }
     Ok(())
-}
-
-fn validate_body(body: &Body) -> Result<(), KernelError> {
-    validate(body).map_err(|err| match err {
-        ValidationError::PositiveVolume | ValidationError::DegenerateEdge => {
-            KernelError::Degenerate { what: err.check() }
-        }
-        other => KernelError::InvalidTopology {
-            check: other.check(),
-        },
-    })
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -2634,7 +2624,7 @@ pub(crate) fn evolve_topology_after_surface_edits(
 
     fill_pcurves(&mut out);
     update_face_domains(&mut out, &final_affected_faces);
-    validate_body(&out)?;
+    validation::validate_edit(&out, &final_affected_faces)?;
     Ok(out)
 }
 

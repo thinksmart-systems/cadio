@@ -1,0 +1,3 @@
+- [x] Check the edited planar faces after surface intersection and domain updates.
+- [x] Exercise opening growth, side movement, jumping outside the plate and clearance to another opening.
+- [x] Verify refusal leaves the document intact and a nearby valid edit still exports the correct solid.

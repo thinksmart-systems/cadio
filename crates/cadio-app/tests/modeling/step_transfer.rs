@@ -1104,3 +1104,114 @@ fn a_product_can_hold_geometry_alongside_child_usages() {
         &["18", "6000", "0", "0", "0", "30", "0", "0", "0", "40", "0"],
     );
 }
+
+#[test]
+fn a_direct_edit_keeps_the_whole_bore_inside_the_plate() {
+    use cadio_app::session::driver::Driver;
+
+    let mut driver = Driver::new();
+    for (command, params) in [
+        (
+            "doc.create_body",
+            json!({"width":20,"height":10,"below":5,"above":5}),
+        ),
+        ("doc.create_cylinder", json!({"radius":2,"height":24})),
+        ("doc.place", json!({"id":"f2","x":7})),
+        ("doc.cut", json!({"target":"f1","tool":"f2"})),
+    ] {
+        driver.call(command, params).unwrap();
+    }
+    let before = driver.call("observe.document", json!({})).unwrap().result;
+    // At x=7 the nearest side is 3 mm away. Contact, crossing and
+    // jumping clear of that side would all require a topology change.
+    for (command, params) in [
+        (
+            "doc.offset_faces",
+            json!({"id":"f3","faces":[2],"distance":-1}),
+        ),
+        (
+            "doc.offset_faces",
+            json!({"id":"f3","faces":[2],"distance":-2}),
+        ),
+        (
+            "doc.move_faces",
+            json!({"id":"f3","faces":[2],"translation":[8,0,0]}),
+        ),
+        (
+            "doc.offset_faces",
+            json!({"id":"f3","faces":[4],"distance":-1.5}),
+        ),
+    ] {
+        let error = driver.call(command, params).expect_err("lost clearance");
+        assert!(error.to_string().contains("circular opening"), "{error}");
+        assert_eq!(
+            driver.call("observe.document", json!({})).unwrap().result,
+            before
+        );
+    }
+    driver
+        .call(
+            "doc.offset_faces",
+            json!({"id":"f3","faces":[2],"distance":-0.9}),
+        )
+        .unwrap();
+    let tmp = super::support::TempDirGuard::new("edited-rim");
+    let file = tmp.path("bore.step");
+    driver
+        .call("doc.export_step", json!({"id":"f3","path":file}))
+        .unwrap();
+    let bore = std::f64::consts::PI * 2.9_f64.powi(2) * 10.;
+    checked_step_solid(&file, 7, 2000. - bore, -7. * bore / (2000. - bore));
+}
+
+#[test]
+fn a_direct_edit_cannot_merge_adjacent_bores_by_crossing_their_rims() {
+    use cadio_app::session::driver::Driver;
+    let mut driver = Driver::new();
+    driver
+        .call(
+            "doc.create_body",
+            json!({"width":20,"height":10,"below":5,"above":5}),
+        )
+        .unwrap();
+    for (stock, tool, x) in [("f1", "f2", 3), ("f3", "f4", -3)] {
+        driver
+            .call("doc.create_cylinder", json!({"radius":2,"height":24}))
+            .unwrap();
+        driver.call("doc.place", json!({"id":tool,"x":x})).unwrap();
+        driver
+            .call("doc.cut", json!({"target":stock,"tool":tool}))
+            .unwrap();
+    }
+    let before = driver.call("observe.document", json!({})).unwrap().result;
+    let edit = |distance: f64| json!({"id":"f5","faces":[2],"distance":distance});
+    let error = driver
+        .call("doc.offset_faces", edit(-2.2))
+        .expect_err("overlapping holes");
+    assert!(error.to_string().contains("circular opening"), "{error}");
+    assert_eq!(
+        driver.call("observe.document", json!({})).unwrap().result,
+        before
+    );
+    driver.call("doc.offset_faces", edit(-1.9)).unwrap();
+    let body = driver
+        .session()
+        .features()
+        .last()
+        .unwrap()
+        .body
+        .as_deref()
+        .unwrap();
+    let mut radii: Vec<_> = body
+        .shells
+        .iter()
+        .flat_map(|shell| &shell.faces)
+        .filter_map(|face| match body.surface(face.surface)? {
+            cadio_model::SurfaceDef::Cylinder { radius, .. } => Some(*radius),
+            _ => None,
+        })
+        .collect();
+    radii.sort_by(f64::total_cmp);
+    assert_eq!(radii.len(), 2);
+    assert!((radii[0] - 2.).abs() < 1e-9 && (radii[1] - 3.9).abs() < 1e-9);
+}
