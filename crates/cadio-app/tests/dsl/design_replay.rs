@@ -135,6 +135,14 @@ fn cases() -> Vec<(&'static str, Part)> {
                 .expect("the combination"),
         ),
         (
+            "cut",
+            Part::new("cut_part")
+                .box_("plate", 20., 20., 1., 1.)
+                .feature("tool", Command::CreateProfile(disc(4., 5., 5.)))
+                .expect("the cutter")
+                .cut("drilled", "plate", "tool"),
+        ),
+        (
             "partition",
             Part::new("partition_part")
                 .feature("plate", body_command(20.0, 20.0, 1.0, 1.0))
