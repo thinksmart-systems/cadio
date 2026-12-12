@@ -1,5 +1,5 @@
 //! Replay planar displacements in the local frame of a rectangular sweep.
-use crate::{Limit, error::KernelError};
+use crate::{Hole, Limit, error::KernelError};
 use cadio_model::{
     Body, EntityId, Plane, Profile, Sense, SurfaceDef, Tolerance, TopologyJournal, Vector3,
 };
@@ -48,14 +48,38 @@ pub fn support_planes(body: &Body) -> impl Iterator<Item = (EntityId, Plane)> + 
 pub struct Shift {
     low: Vector3,
     high: Vector3,
+    bore_offset: f64,
+    bore_translation: Vector3,
 }
 
 impl Shift {
     /// Identify each selected support before the body is rebuilt.
     pub fn capture(body: &Body, faces: &[EntityId], change: FaceChange) -> Option<Self> {
-        let frame = body.sweep?.plane;
+        Self::capture_in(body, body.sweep?.plane, faces, change)
+    }
+
+    /// The original sketch frame still governs the plate after drilling consumes the sweep.
+    pub fn capture_in(
+        body: &Body,
+        frame: Plane,
+        faces: &[EntityId],
+        change: FaceChange,
+    ) -> Option<Self> {
         let mut shift = Self::default();
         for face in super::collect_selected_faces(body, faces).ok()? {
+            let selected = super::find_face(body, face).ok()?;
+            if selected.sense == Sense::Reversed
+                && matches!(
+                    body.surface(selected.surface),
+                    Some(SurfaceDef::Cylinder { .. })
+                )
+            {
+                match change {
+                    FaceChange::Offset(distance) => shift.bore_offset = distance,
+                    FaceChange::Move(delta) => shift.bore_translation = delta,
+                }
+                continue;
+            }
             let (_, plane) = support_planes(body).find(|(id, _)| *id == face)?;
             let n = plane.normal;
             let amount = match change {
@@ -81,6 +105,14 @@ impl Shift {
             }
         }
         Some(shift)
+    }
+
+    /// A positive offset into the void reduces the drill radius.
+    pub fn apply_to_drill(self, mut hole: Hole) -> Hole {
+        hole.radius -= self.bore_offset;
+        hole.centre_x += self.bore_translation.x;
+        hole.centre_y += self.bore_translation.y;
+        hole
     }
 }
 
