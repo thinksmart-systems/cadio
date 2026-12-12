@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, reason = "integration test fixtures fail fast")]
 
+mod definition;
 mod design_pane;
 mod design_project;
 mod design_replay;

@@ -114,26 +114,33 @@ pub fn emit_with_assemblies(
             document.push(record);
         }
     }
-    // An occurrence names the part it places; the program names the statement whose body is the
-    // part, so the window and a replay resolve it without guessing which feature was meant.
-    let definition_of = |name: &str| -> Option<String> {
-        parts
-            .iter()
-            .filter(|part| part.name() == name)
-            .flat_map(|part| part.features().iter())
-            .rfind(|feature| {
-                !matches!(
-                    feature.command.as_str(),
-                    cadio_model::commands::DIMENSION | SET_CONSTRAINTS | SET_HIDDEN
-                )
-            })
-            .map(|feature| feature.id.qualified())
-    };
-    emit_assemblies_into(&mut document, assemblies, &definition_of);
+    emit_assemblies_into(&mut document, assemblies, &|name| {
+        definition_of(parts, name)
+    });
     if !document.parameters.is_empty() || !document.bindings.is_empty() {
         let _ = document.resolve_bindings();
     }
     document
+}
+
+/// An in-place edit changes its target. Its own statement ID never creates a body.
+fn definition_of(parts: &[Part], name: &str) -> Option<String> {
+    parts
+        .iter()
+        .filter(|part| part.name() == name)
+        .flat_map(|part| part.features().iter())
+        .rfind(|feature| {
+            !matches!(
+                feature.command.as_str(),
+                cadio_model::commands::DIMENSION | SET_CONSTRAINTS | SET_HIDDEN
+            )
+        })
+        .map(|feature| {
+            feature
+                .target
+                .clone()
+                .unwrap_or_else(|| feature.id.qualified())
+        })
 }
 
 pub(crate) fn emit_assemblies_into(

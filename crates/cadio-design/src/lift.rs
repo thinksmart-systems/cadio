@@ -187,7 +187,7 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
         ..UsedImports::default()
     };
 
-    let bindings = LiftContext::new(document);
+    let mut bindings = LiftContext::new(document);
     let param_order = topological_param_order(&document.parameters);
     let (part_params, assembly_params) = partition_parameters(
         document,
@@ -229,7 +229,7 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
             body.push_line("");
         } else {
             body.push_line("");
-            emit_part_body(&mut body, &mut imports, &bindings, part_name, items);
+            emit_part_body(&mut body, &mut imports, &mut bindings, part_name, items);
         }
         body.push_line("}");
     }
@@ -382,50 +382,16 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
     }
 }
 
+mod identity;
+
 fn emit_part_body(
     w: &mut SourceWriter,
     imports: &mut UsedImports,
-    bindings: &LiftContext<'_>,
+    bindings: &mut LiftContext<'_>,
     part_name: &str,
     items: &[(usize, &Record, String)],
 ) {
-    // Choose stable, collision-free Rust feature IDs, preferring the created entity ID
-    // (e.g. `f1`, `f2`) for creation commands so downstream targets match directly.
-    let mut used_ids = BTreeSet::new();
-    let mut chosen_ids: BTreeMap<usize, String> = BTreeMap::new();
-    for &(record_index, record, ref raw_feat_id) in items {
-        let is_creator = matches!(
-            record.command.as_str(),
-            CREATE_BODY
-                | CREATE_PROFILE
-                | CREATE_CYLINDER
-                | CREATE_SLOT
-                | REVOLVE
-                | BOOLEAN
-                | CUT
-                | SHELL
-                | MIRROR
-                | DATUM_PLANE
-                | DATUM_AXIS
-                | SWEEP
-                | LOFT
-        );
-        let preferred = if is_creator
-            && let Some(created) = record.resolved.get("created")
-            && created.len() == 1
-        {
-            let candidate = strip_part_prefix(part_name, &created[0]);
-            if !candidate.is_empty() && !candidate.contains('/') && !used_ids.contains(candidate) {
-                candidate.to_owned()
-            } else {
-                raw_feat_id.clone()
-            }
-        } else {
-            raw_feat_id.clone()
-        };
-        let final_id = unique_feature_id(&preferred, &mut used_ids);
-        chosen_ids.insert(record_index, final_id);
-    }
+    let chosen_ids = bindings.choose_ids(part_name, items);
 
     // Pre-pair `doc.create_profile` with its matching `doc.set_constraints` in the same part.
     let mut profile_by_key: BTreeMap<String, usize> = BTreeMap::new();
@@ -3436,7 +3402,7 @@ fn emit_assembly_step(
             let start_line = w.current_line();
             w.push_str(&format!(
                 "    assembly = assembly.place({}, ",
-                rust_str(&p.definition)
+                rust_str(bindings.definition(&p.definition)?)
             ));
             emit_placement_expr(
                 w,
@@ -3513,7 +3479,7 @@ fn emit_assembly_step(
             let start_line = w.current_line();
             w.push_str(&format!(
                 "    assembly = assembly.pattern_linear({}, ",
-                rust_str(&p.definition)
+                rust_str(bindings.definition(&p.definition)?)
             ));
             emit_placement_expr(
                 w,
@@ -3555,7 +3521,7 @@ fn emit_assembly_step(
             let start_line = w.current_line();
             w.push_str(&format!(
                 "    assembly = assembly.pattern_circular({}, Placement::origin(), [",
-                rust_str(&p.definition)
+                rust_str(bindings.definition(&p.definition)?)
             ));
             for (idx, val) in p.origin.iter().enumerate() {
                 if idx > 0 {
@@ -4090,6 +4056,7 @@ fn unique_ident(base: &str, used: &mut BTreeSet<String>) -> String {
 }
 
 struct LiftContext<'a> {
+    definitions: BTreeMap<String, Option<String>>,
     bindings_by_record: BTreeMap<&'a str, BTreeMap<&'a str, &'a str>>,
 }
 
@@ -4104,7 +4071,10 @@ impl<'a> LiftContext<'a> {
                     .insert(field_path, expr.as_str());
             }
         }
-        Self { bindings_by_record }
+        Self {
+            bindings_by_record,
+            definitions: BTreeMap::new(),
+        }
     }
 
     fn get(&self, record_id: &str, field_path: &str) -> Option<&'a str> {
