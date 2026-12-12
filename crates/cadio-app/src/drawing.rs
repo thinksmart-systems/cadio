@@ -316,7 +316,7 @@ fn resolve_section_spec(
     }
 }
 
-#[cfg(feature = "nsh")]
+#[cfg(feature = "nsh-workbench")]
 impl DrawingViewState {
     /// Update the window-owned drawing after the command registry validates the request.
     pub(crate) fn update(

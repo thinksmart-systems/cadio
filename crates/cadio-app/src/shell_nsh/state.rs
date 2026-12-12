@@ -276,6 +276,7 @@ impl Workbench {
     pub(super) fn sketch_open(&self) -> bool {
         self.tabs[self.active].sketch.is_some()
     }
+    #[cfg(feature = "nsh")]
     pub(super) fn has_sketch_drafts(&self) -> bool {
         self.tabs.iter().any(|tab| tab.sketch.is_some())
     }
