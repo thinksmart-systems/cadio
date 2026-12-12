@@ -124,3 +124,72 @@ fn fixed_limits_use_the_sketch_origin_after_the_sweep_recenters() {
     );
     check_transfer(&plate, &["10", &volume.to_string(), "-1", "0", "-3"]);
 }
+
+#[test]
+fn replacing_and_shifting_a_beveled_side_regenerates_the_bevel() {
+    use cadio_app::session::driver::Driver;
+    let tmp = crate::support::TempDirGuard::new("beveled-side");
+    let saved = tmp.path("plate.cadio");
+    let plate = tmp.path("plate.step");
+    let mut d = Driver::new();
+    d.call(
+        "doc.create_body",
+        json!({"width":60,"height":36,"below":4,"above":4}),
+    )
+    .unwrap();
+    d.call("doc.chamfer", json!({"id":"f1","edges":[0],"distance":1}))
+        .unwrap();
+    let low = |d: &Driver| {
+        let body = d
+            .session()
+            .document_feature("f1")
+            .unwrap()
+            .body
+            .as_deref()
+            .unwrap();
+        cadio_kernel::direct::prism::support_planes(body)
+            .find(|(_, p)| p.normal.y < -0.99)
+            .unwrap()
+            .0
+            .value()
+    };
+    let face = low(&d);
+    d.call("doc.replace_face",json!({"id":"f1","face":face,"surface":{"kind":"plane","origin":[0,-21,0],"normal":[0,-1,0]},"sense":"forward"})).unwrap();
+    let face = low(&d);
+    d.call(
+        "doc.offset_faces",
+        json!({"id":"f1","faces":[face],"distance":1}),
+    )
+    .unwrap();
+    let face = low(&d);
+    d.call(
+        "doc.move_faces",
+        json!({"id":"f1","faces":[face],"translation":[0,-1,0]}),
+    )
+    .unwrap();
+    d.call("doc.save", json!({"path":saved})).unwrap();
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":saved}},
+            {"id":"doc.set_params","params":{"id":"f1","params":{"width":70,"height":40}}},
+            {"id":"doc.export_step","params":{"id":"f1","path":plate}}
+        ]),
+    );
+    // Y spans [-23, 20]. The triangular setback stays on the lower Y and Z edge.
+    let volume = 70. * (43. * 8. - 0.5);
+    let y = -1.5 + 35. * (21.5 - 1. / 3.) / volume;
+    let z = 35. * (4. - 1. / 3.) / volume;
+    let body = cadio_exchange::read_step(&plate).unwrap().0;
+    assert!((cadio_kernel::mass::volume(&body) - volume).abs() < 1e-8);
+    check_transfer(
+        &plate,
+        &[
+            "7",
+            &volume.to_string(),
+            "0",
+            &y.to_string(),
+            &z.to_string(),
+        ],
+    );
+}

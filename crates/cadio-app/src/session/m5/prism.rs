@@ -143,7 +143,14 @@ impl Session {
             && let Some(shift) = recipe.plate_shift(self, body, ids, change)
         {
             let mut recipe = recipe.clone();
-            recipe.direct_edits.push(DirectEdit::Prism(shift));
+            // Stock limits compose in edit order. The bevels depend on those
+            // limits and keep their setbacks when the stock changes.
+            let index_of_finish = recipe
+                .direct_edits
+                .partition_point(|edit| matches!(edit, DirectEdit::Prism(_)));
+            recipe
+                .direct_edits
+                .insert(index_of_finish, DirectEdit::Prism(shift));
             let next = self.rounded_body(&recipe, feature.fillet.clone(), None, None)?;
             let size = Self::body_extent(&next) as f32;
             return self.commit_body_edit(index, next, None, |feature| {
