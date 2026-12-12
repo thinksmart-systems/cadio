@@ -4,7 +4,7 @@
 
 Load these installed ThinkSmart Systems skills before starting work:
 
-- **`thinksmart-workflow`**: shared lifecycle (worktree-first, PR + green CI before squash merge), 7-layer verification ladder, Change Impact Gate, `Operated runtime:` reporting, Rust guardrails, and OpenSpec discipline.
+- **`tm`** (`thinksmart-systems/skills`): shared lifecycle (worktree-first, PR + green CI before squash merge), 7-layer verification ladder, Change Impact Gate, `Operated runtime:` reporting, Rust guardrails, and OpenSpec discipline.
 - **`nsh-desktop`**: shared desktop architecture and testing invariants for Cadio's GPUI -> Longbridge NSH + embedded `wgpu` + `nsh-ui-sdk` migration (core/UI crate isolation, isolated macOS/ObjC FFI adapters, thin view layers, headless UI verification).
 
 ## Start here
@@ -32,7 +32,7 @@ Every Cadio action is a typed command reached over a Unix socket rather than pix
 
 ## Verification & Change Impact Gate
 
-Follow the 7-layer verification ladder and `Operated runtime:` contract in `thinksmart-workflow` using Cadio's commands and ratchets:
+Follow the 7-layer verification ladder and `Operated runtime:` contract in `tm` using Cadio's commands and ratchets:
 
 - **Static & architecture gates (always)**: `just fmt-check`, `just source-size`, `just arch-check`, `just deterministic-collections`, `just ui-tokens`, `just ui-type`, `just ui-layering`, `just test-layout`.
 - **Specs, deps & governance**: `just spec-check`, `just deny`, `just unused-deps`, `just governance-test`, `just formal-check` (Quint specs, when `quint` is installed).
