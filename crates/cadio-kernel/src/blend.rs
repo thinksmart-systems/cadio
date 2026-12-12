@@ -5052,9 +5052,8 @@ fn ruled(
             let frame = *model.frames.get(&face.id.value()).ok_or_else(|| {
                 refuse("a face a blend would trim is not a plane, which is outside this closure")
             })?;
-            let limits: Vec<Loop> = face.loops.clone();
-            let mut loops = Vec::with_capacity(limits.len());
-            for limit in &limits {
+            let mut loops = Vec::with_capacity(face.loops.len());
+            for limit in &face.loops {
                 loops.push(cutter.rebuilt(frame, face.id, limit)?);
             }
             let domain = loop_domain(frame, &loops, &cutter.sink);
@@ -5167,6 +5166,7 @@ fn ruled(
     crate::validate::validate(&out).map_err(|error| KernelError::InvalidTopology {
         check: error.check(),
     })?;
+    crate::classify::validate_openings(&out, |id| model.affected.contains(&id.value()))?;
     Ok(BlendResult { body: out, journal })
 }
 

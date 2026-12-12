@@ -6,7 +6,7 @@ crates/cadio-app/src/session/builtin.rs 13084
 crates/cadio-app/src/session/command/tests.rs 3741
 crates/cadio-app/src/session/m4.rs 2419
 crates/cadio-app/src/session/mate_solver.rs 2225
-crates/cadio-app/src/session/mod.rs 8126
+crates/cadio-app/src/session/mod.rs 8076
 crates/cadio-app/src/session/sketch_constraints.rs 3526
 crates/cadio-app/tests/agent/command_contract_matrix.rs 4355
 crates/cadio-app/tests/benchmarks/mechanical_benchmarks.rs 1761
@@ -23,7 +23,7 @@ crates/cadio-exchange/src/pdf.rs 2017
 crates/cadio-exchange/src/svg.rs 2737
 crates/cadio-exchange/tests/step_interop_corpus.rs 2593
 crates/cadio-kernel/src/blend.rs 18553
-crates/cadio-kernel/src/boolean.rs 2532
+crates/cadio-kernel/src/boolean.rs 2501
 crates/cadio-kernel/src/cellular_partition.rs 1562
 crates/cadio-kernel/src/constraint.rs 5220
 crates/cadio-kernel/src/direct.rs 2858

@@ -1,0 +1,111 @@
+//! Persist prism edits and regenerate the plate before reapplying its rounds.
+use super::{Body, DirectEdit, EntityId, FaceChange, Feature, Session};
+use crate::session::{Fillet, Recipe, TopFillet};
+use cadio_kernel::direct::prism::{self, Shift};
+use cadio_model::{Plane, commands::CREATE_BODY};
+
+impl Recipe {
+    pub(in crate::session) fn rectangle(
+        &self,
+        plane: Plane,
+        value: impl Fn(&str, f64) -> f64,
+    ) -> Result<Body, String> {
+        let shifts = self
+            .direct_edits
+            .iter()
+            .map(|edit| match edit {
+                DirectEdit::Prism(shift) => Ok(*shift),
+                _ => Err("cannot reconstruct this plate edit"),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        prism::rectangle(
+            plane,
+            value("width", 2.),
+            value("height", 3.),
+            value("below", 1.),
+            value("above", 1.),
+            &shifts,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+impl Session {
+    pub(in crate::session) fn rounded_body(
+        &self,
+        recipe: &Recipe,
+        fillet: Option<Fillet>,
+        top: Option<TopFillet>,
+        four: Option<f64>,
+    ) -> Result<Body, String> {
+        let body = self.build_recipe(recipe)?;
+        if recipe.command == "doc.cut_hole"
+            && let Some(round) = &fillet
+        {
+            let plane = self.resolve_plane_word(recipe.params["plane"].as_str())?;
+            let corners = prism::drilled_corners(&body, plane).map_err(|e| e.to_string())?;
+            let chosen = match &round.edges {
+                None => corners,
+                Some(indices) => indices
+                    .iter()
+                    .map(|&i| {
+                        corners
+                            .get(i)
+                            .copied()
+                            .ok_or_else(|| format!("no plate corner {i}"))
+                    })
+                    .collect::<Result<_, _>>()?,
+            };
+            return cadio_kernel::blend::fillet_edges(&body, &chosen, round.radius, body.tolerance)
+                .map(|result| result.body)
+                .map_err(|error| error.to_string());
+        }
+        Self::with_four_edge(Self::with_top_fillet(Ok(body), fillet, top), recipe, four)
+    }
+
+    pub(in crate::session) fn finish_plate(
+        &mut self,
+        index: usize,
+        mut recipe: Recipe,
+        command: &str,
+    ) -> Result<Feature, String> {
+        let plate = &self.document.features[index];
+        if plate.four_edge.is_some()
+            || plate.top_fillet.is_some()
+            || (command == "doc.union_rod" && plate.fillet.is_some())
+        {
+            return Err("this operation requires an unrounded plate".into());
+        }
+        recipe.command = command.into();
+        let body = self.rounded_body(&recipe, plate.fillet.clone(), None, None)?;
+        self.commit_body_edit(index, body, None, |feature| {
+            feature.recipe = Some(recipe);
+        })
+    }
+
+    pub(super) fn edit_faces(
+        &mut self,
+        index: usize,
+        body: &Body,
+        ids: &[EntityId],
+        change: FaceChange,
+        name: Option<&str>,
+    ) -> Result<Feature, String> {
+        let feature = &self.document.features[index];
+        if feature.four_edge.is_none()
+            && feature.top_fillet.is_none()
+            && let Some(mut recipe) = feature.recipe.clone().filter(|r| r.command == CREATE_BODY)
+            && let Some(shift) = Shift::capture(body, ids, change)
+        {
+            recipe.direct_edits.push(DirectEdit::Prism(shift));
+            let next = Self::with_fillet(self.build_recipe(&recipe), feature.fillet.clone())?;
+            let size = Self::body_extent(&next) as f32;
+            return self.commit_body_edit(index, next, None, |feature| {
+                feature.recipe = Some(recipe);
+                feature.update_after_edit(size, name);
+            });
+        }
+        let (next, journal) = change.apply(body, ids).map_err(|error| error.to_string())?;
+        self.commit_direct_edit(index, next, name, Some(&journal), Some((ids, change)))
+    }
+}

@@ -1,0 +1,3 @@
+- [x] Record displacements of the sides and caps and rebuild the plate before rounding.
+- [x] Preserve the plate when drilling and refuse an unrepresentable rebuild atomically.
+- [x] Verify public commands, undo, persistence and independent STEP measurements.

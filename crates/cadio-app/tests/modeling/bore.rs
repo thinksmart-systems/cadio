@@ -322,3 +322,109 @@ fn the_bore_is_drawn_and_shades_as_a_curve() {
         "and it changes by at most one tone per sample: worst step {worst:.0}"
     );
 }
+
+#[test]
+fn a_bore_must_stay_inside_the_final_rounded_outline() {
+    use cadio_app::session::driver::Driver;
+    use serde_json::json;
+
+    let plate = |width, height| json!({"width":width,"height":height,"below":5,"above":5});
+    let round = |radius| json!({"id":"f1","radius":radius});
+    let drill = json!({"id":"f1","radius":0.5,"hole_x":9.25,"hole_y":4.25});
+    // The disk fits the rectangle. R4 removes even the nearest point of the disk.
+    for (width, height, radius, command, params) in [
+        (20, 10, 4, "doc.cut_hole", drill.clone()),
+        (20, 10, 1, "doc.fillet", round(4)),
+        (
+            24,
+            14,
+            4,
+            "doc.set_params",
+            json!({"id":"f1","params":{"width":20,"height":10}}),
+        ),
+    ] {
+        let mut driver = Driver::new();
+        driver
+            .call("doc.create_body", plate(width, height))
+            .unwrap();
+        driver.call("doc.fillet", round(radius)).unwrap();
+        if command != "doc.cut_hole" {
+            driver.call("doc.cut_hole", drill.clone()).unwrap();
+        }
+        let before = driver.call("observe.document", json!({})).unwrap().result;
+        let undo = driver.session().undo_depth();
+        let err = driver
+            .call(command, params)
+            .expect_err("bore outside the material");
+        assert!(format!("{err:?}").contains("clearance"), "{err:?}");
+        assert_eq!(driver.session().undo_depth(), undo);
+        assert_eq!(
+            driver.call("observe.document", json!({})).unwrap().result,
+            before
+        );
+    }
+}
+
+#[test]
+fn oriented_stock_is_never_replaced_by_its_bounding_box() {
+    use cadio_app::session::driver::Driver;
+    use serde_json::json;
+
+    let mut driver = Driver::new();
+    driver
+        .call(
+            "doc.create_datum_plane",
+            json!({"name":"Diagonal","x_axis":[1,1,0]}),
+        )
+        .unwrap();
+    driver
+        .call(
+            "doc.create_body",
+            json!({"plane":"Diagonal","width":20,"height":10,"below":5,"above":5}),
+        )
+        .unwrap();
+    let before = driver.call("observe.document", json!({})).unwrap().result;
+    let undo = driver.session().undo_depth();
+    for command in ["doc.cut_hole", "doc.union_rod"] {
+        let err = driver
+            .call(command, json!({"id":"f2","radius":1}))
+            .unwrap_err();
+        assert!(format!("{err:?}").contains("axis-aligned"), "{err:?}");
+        assert_eq!(driver.session().undo_depth(), undo);
+        assert_eq!(
+            driver.call("observe.document", json!({})).unwrap().result,
+            before
+        );
+    }
+}
+
+#[test]
+fn oriented_corner_number_stays_in_the_original_sketch() {
+    use cadio_app::session::driver::Driver;
+    use serde_json::json;
+    let mut driver = Driver::new();
+    driver
+        .call(
+            "doc.create_datum_plane",
+            json!({"name":"Quarter","x_axis":[0,1,0]}),
+        )
+        .unwrap();
+    driver
+        .call(
+            "doc.create_body",
+            json!({"plane":"Quarter","width":20,"height":10,"below":5,"above":5}),
+        )
+        .unwrap();
+    driver
+        .call("doc.fillet", json!({"id":"f2","edges":[0],"radius":2}))
+        .unwrap();
+    driver
+        .call("doc.cut_hole", json!({"id":"f2","radius":1}))
+        .unwrap();
+    // In the sketch the lower left R2 centre is (-8, -3). The datum rotates it to (3, -8).
+    let body = driver.session().features()[1].body.as_ref().unwrap();
+    assert!(body.surfaces.iter().any(|surface| matches!(surface,
+        cadio_model::SurfaceDef::Cylinder {origin,radius,axis}
+        if (radius-2.).abs()<1e-9 && (origin.x-3.).abs()<1e-9 && (origin.y+8.).abs()<1e-9 && axis.z.abs()>0.999999
+    )));
+}

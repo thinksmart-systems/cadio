@@ -50,7 +50,7 @@ fn circle(rim: &super::Rim, tolerance: f64) -> Option<(Point3, f64)> {
 /// Re-intersection can leave every edge on both carriers while an opening
 /// crosses another trim. A circular boundary's sampled chords can also cut
 /// through a valid web, so compare the actual disks wherever possible.
-pub(crate) fn circular_openings_fit(body: &Body, face: &Face) -> bool {
+fn circular_openings_fit(body: &Body, face: &Face) -> bool {
     if face.loops.len() < 2 || !matches!(body.surface(face.surface), Some(SurfaceDef::Plane { .. }))
     {
         return true;
@@ -96,4 +96,19 @@ pub(crate) fn circular_openings_fit(body: &Body, face: &Face) -> bool {
         }
     }
     true
+}
+
+/// A changed planar outline must still contain each circular opening.
+pub(crate) fn validate_openings(
+    body: &Body,
+    affected: impl Fn(cadio_model::EntityId) -> bool,
+) -> Result<(), crate::error::KernelError> {
+    for face in body.shells.iter().flat_map(|shell| &shell.faces) {
+        if affected(face.id) && !circular_openings_fit(body, face) {
+            return Err(crate::error::KernelError::InvalidTopology {
+                check: "edit leaves no clearance around a circular opening",
+            });
+        }
+    }
+    Ok(())
 }

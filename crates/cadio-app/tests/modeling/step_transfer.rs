@@ -1322,3 +1322,109 @@ fn a_bore_edit_that_would_close_the_hole_refuses_the_tool_resize_atomically() {
         .unwrap();
     assert!((volume - (2000. - 40. * std::f64::consts::PI)).abs() < 1e-8);
 }
+
+#[test]
+fn rounded_plate_rebuilds_its_moved_sides_caps_and_tangent_corners() {
+    let tmp = super::support::TempDirGuard::new("rounded-plate");
+    let changed = tmp.path("changed.step");
+    let resized = tmp.path("resized.step");
+    let saved = tmp.path("plate.cadio");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.create_body","params":{"width":20,"height":10,"below":5,"above":5}},
+            {"id":"doc.fillet","params":{"id":"f1","radius":1.5}},
+            {"id":"doc.offset_faces","params":{"id":"f1","faces":[2],"distance":1}},
+            {"id":"doc.move_faces","params":{"id":"f1","faces":[9],"translation":[0,0,2]}},
+            {"id":"doc.set_params","params":{"id":"f1","params":{"width":24}}},
+            {"id":"doc.export_step","params":{"id":"f1","path":changed}},
+            {"id":"doc.save","params":{"path":saved}}
+        ]),
+    );
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":saved}},
+            {"id":"doc.fillet","params":{"id":"f1","radius":2}},
+            {"id":"doc.set_params","params":{"id":"f1","params":{"height":12}}},
+            {"id":"doc.export_step","params":{"id":"f1","path":resized}}
+        ]),
+    );
+    for (file, height, radius) in [(changed, 10., 1.5), (resized, 12., 2.)] {
+        let volume = (25. * height - (4. - std::f64::consts::PI) * radius * radius) * 12.;
+        let body = cadio_exchange::read_step(&file).unwrap().0;
+        cadio_kernel::validate::validate(&body).unwrap();
+        assert_eq!(body.face_count(), 10);
+        assert!((cadio_kernel::mass::volume(&body) - volume).abs() < 1e-8);
+        check_transfer(&file, &["10", &volume.to_string(), "0.5", "0", "1"]);
+    }
+}
+
+#[test]
+fn rounded_plate_refuses_a_resize_that_cannot_keep_both_corner_radii() {
+    use cadio_app::session::driver::Driver;
+    let mut driver = Driver::new();
+    for (command, params) in [
+        (
+            "doc.create_body",
+            json!({"width":20,"height":10,"below":5,"above":5}),
+        ),
+        ("doc.fillet", json!({"id":"f1","radius":2})),
+        (
+            "doc.offset_faces",
+            json!({"id":"f1","faces":[2],"distance":-2}),
+        ),
+    ] {
+        driver.call(command, params).unwrap();
+    }
+    let before = driver.call("observe.document", json!({})).unwrap().result;
+    let undo = driver.session().undo_depth();
+    // Five millimetres would fit the rounds without the two-millimetre push.
+    driver
+        .call("doc.set_params", json!({"id":"f1","params":{"width":5}}))
+        .expect_err("corners would overlap");
+    assert_eq!(driver.session().undo_depth(), undo);
+    assert_eq!(
+        driver.call("observe.document", json!({})).unwrap().result,
+        before
+    );
+    driver.call("doc.undo", json!({})).unwrap();
+    driver
+        .call("doc.set_params", json!({"id":"f1","params":{"width":5}}))
+        .unwrap();
+    let plate = driver.session().document_feature("f1").unwrap();
+    assert!(
+        (plate.volume().unwrap() - (50. - (4. - std::f64::consts::PI) * 4.) * 10.).abs() < 1e-8
+    );
+}
+
+#[test]
+fn a_bore_on_an_edited_plate_keeps_the_extra_material_after_replay() {
+    let tmp = super::support::TempDirGuard::new("shifted-bore");
+    let saved = tmp.path("bore.cadio");
+    let file = tmp.path("resized.step");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.create_body","params":{"width":20,"height":10,"below":5,"above":5}},
+            {"id":"doc.move_faces","params":{"id":"f1","faces":[1],"translation":[2,0,0]}},
+            {"id":"doc.fillet","params":{"id":"f1","radius":1.5}},
+            {"id":"doc.cut_hole","params":{"id":"f1","radius":2}},
+            {"id":"doc.save","params":{"path":saved}}
+        ]),
+    );
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":saved}},
+            {"id":"doc.set_params","params":{"id":"f1","params":{"width":24}}},
+            {"id":"doc.fillet","params":{"id":"f1","radius":2}},
+            {"id":"doc.export_step","params":{"id":"f1","path":file}}
+        ]),
+    );
+    let plate = 2600. - 40. * (4. - std::f64::consts::PI);
+    let volume = plate - 40. * std::f64::consts::PI;
+    checked_step_solid(&file, 11, volume, plate / volume);
+}
+
+mod oriented_plate;
