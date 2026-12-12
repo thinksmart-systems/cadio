@@ -3,6 +3,7 @@
 
 mod patch;
 mod sketch_pointer;
+mod step_export;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -674,17 +675,6 @@ pub struct ExportStlResult {
     pub format: String,
 }
 
-/// The result of writing a body as STEP.
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct ExportStepResult {
-    /// The file that was written.
-    pub path: String,
-    /// How many faces the file states.
-    pub faces: usize,
-    /// Which body was written.
-    pub id: String,
-}
-
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportStepParams {
@@ -720,7 +710,7 @@ pub struct CutBodiesParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportStepParams {
-    /// The body to write; absent means the selected one, or the last one.
+    /// A part in local coordinates. Omit to write the assembly, or the selected/last standalone part.
     #[serde(default)]
     pub id: Option<String>,
     /// Where to write. Absent means the document's own name with a `.step` suffix.
@@ -9986,7 +9976,7 @@ pub fn builtin() -> Vec<Command> {
         .off_tile(),
         command::<ImportStepParams, ImportStepResult>(
             "doc.import_step",
-            "Read a body out of a STEP file",
+            "Read one STEP part; use doc.import_assembly for placed instances",
             "Import STEP",
             Group::Document,
             None,
@@ -10022,25 +10012,13 @@ pub fn builtin() -> Vec<Command> {
         )
         .recorded()
         .off_tile(),
-        command::<ExportStepParams, ExportStepResult>(
+        command::<ExportStepParams, step_export::ExportStepResult>(
             "doc.export_step",
-            "Write a body out as a STEP file",
+            "Write the document assembly or a single part as STEP",
             "STEP",
             Group::Document,
             None,
-            |ctx, params| {
-                let (id, body) = export_body(ctx, params.id.as_deref())?;
-                let path = export_path(ctx, params.path.clone(), "step")?;
-                // The subset's refusals travel unchanged: a surface this writer cannot
-                // state is named, never approximated.
-                cadio_exchange::write_step(std::path::Path::new(&path), &body, ctx.session.unit())
-                    .map_err(|error| CommandError::Refused(error.to_string()))?;
-                Ok(ExportStepResult {
-                    path,
-                    faces: body.face_count(),
-                    id,
-                })
-            },
+            step_export::run,
         )
         .recorded(),
         command::<Export3mfParams, Export3mfResult>(

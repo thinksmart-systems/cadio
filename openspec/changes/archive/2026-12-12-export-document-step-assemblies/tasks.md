@@ -1,0 +1,3 @@
+- [x] Resolve the assembly relationship against its participating products.
+- [x] Route document export through evaluated occurrences and single-body import through its explicit scope.
+- [x] Verify public round trips against an independent STEP reader.

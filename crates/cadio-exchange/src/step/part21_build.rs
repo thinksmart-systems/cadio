@@ -1,8 +1,21 @@
 use super::*;
 
 impl Part21 {
+    fn require_single_part(&self) -> Result<(), StepError> {
+        if self.records.values().any(|(kind, _)| {
+            matches!(
+                kind.as_str(),
+                "NEXT_ASSEMBLY_USAGE_OCCURRENCE" | "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION"
+            )
+        }) {
+            return Err(StepError::IsAssembly);
+        }
+        Ok(())
+    }
+
     /// The body the file states, in `unit`.
     pub(super) fn build(&self, unit: Unit) -> Result<Body, StepError> {
+        self.require_single_part()?;
         let body = self.build_shells_unchecked(unit, &self.solids)?;
         cadio_kernel::validate::validate(&body).map_err(|error| {
             StepError::Unsupported(format!(
@@ -47,6 +60,7 @@ impl Part21 {
         &self,
         unit: Unit,
     ) -> Result<(Body, StepSewingDiagnostic), StepError> {
+        self.require_single_part()?;
         if self.solids.is_empty() && !self.surface_models.is_empty() {
             let (mut body, import_warnings) =
                 self.build_shells_unchecked_with_warnings(unit, &self.surface_models)?;

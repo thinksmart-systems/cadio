@@ -23,6 +23,69 @@ fn with_entity(tag: &str, entity: &str) -> PathBuf {
     path
 }
 
+// This hand-authored fixture is independent of the assembly writer. Reverse both the
+// representation endpoints and their corresponding transform frames as external writers do.
+#[test]
+fn child_first_relationships_preserve_the_same_rigid_placement() {
+    let original = std::fs::read_to_string(fixture("assembly-two-plates.step")).unwrap();
+    let foreign = original
+        .replace("#334,#347)", "#347,#334)")
+        .replace("#310,#312);", "#312,#310);")
+        .replace("#311,#312);", "#312,#311);")
+        .replace(
+            "#303=CARTESIAN_POINT('',(0.0,0.0,0.0));",
+            "#303=CARTESIAN_POINT('',(2.,3.,4.));",
+        )
+        .replace(
+            "#303,#304,#305);",
+            "#303,#304,#350);\n#350=DIRECTION('',(0.,1.,0.));",
+        );
+    let path = std::env::temp_dir().join(format!("cadio-child-first-{}.step", std::process::id()));
+    std::fs::write(&path, &foreign).unwrap();
+    let assembly = read_assembly(&path).unwrap();
+    // A +90 degree datum on the child at (2,3,4) coincides with each parent frame.
+    let [a, b] = &assembly.instances[..] else {
+        panic!("two plates")
+    };
+    let v = 3_f64.sqrt();
+    for (pose, expected) in [
+        (a.placement, [27., 2., -4., -90.]),
+        (b.placement, [-1. - 1.5 * v, 38.5 + v, -4., -60.]),
+    ] {
+        let actual = [pose.x, pose.y, pose.z, pose.spin];
+        assert!(
+            actual
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < 1e-8),
+            "{actual:?} vs {expected:?}"
+        );
+    }
+    std::fs::write(&path, foreign.replace("#347,#334)", "#347,#347)")).unwrap();
+    assert!(
+        matches!(read_assembly(&path), Err(StepError::Unsupported(e)) if e.contains("parent") && e.contains("child"))
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn single_body_readers_refuse_an_occurrence_graph() {
+    use cadio_exchange::step::*;
+    let path = fixture("assembly-two-plates.step");
+    let unit = cadio_model::Unit::Millimetre;
+    for result in [
+        read_step(&path).map(|_| ()),
+        read_step_as(&path, unit).map(|_| ()),
+        read_step_with_report(&path).map(|_| ()),
+        read_step_with_report_as(&path, unit).map(|_| ()),
+        read_step_with_pmi(&path).map(|_| ()),
+        read_step_with_pmi_as(&path, unit).map(|_| ()),
+    ] {
+        let reason = result.expect_err("a part import would discard placed occurrences");
+        assert_eq!(reason, StepError::IsAssembly);
+    }
+}
+
 #[test]
 fn a_tipped_occurrence_keeps_the_same_definition_body() {
     let text = std::fs::read_to_string(fixture("assembly-two-plates.step")).unwrap();

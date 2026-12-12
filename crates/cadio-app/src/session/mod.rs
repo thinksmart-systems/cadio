@@ -4028,10 +4028,7 @@ impl Session {
         self.boolean(a, b, operation).cloned()
     }
 
-    /// Read a body out of a STEP file, keeping the path so a rebuild re-reads it.
-    ///
-    /// The file's unit has to be the document's: importing across units is a conversion this
-    /// closure does not have, and a silent one would be a number nothing else agrees with.
+    /// Import one STEP part and retain its source for rebuild.
     pub fn import_step(&mut self, path: &str) -> Result<Feature, String> {
         let (feature, _) = self.import_step_with_report(path)?;
         Ok(feature)
@@ -4043,7 +4040,12 @@ impl Session {
         path: &str,
     ) -> Result<(Feature, cadio_exchange::StepImportReport), String> {
         let (body, report) = cadio_exchange::read_step_with_report(std::path::Path::new(path))
-            .map_err(|error| format!("{path}: {error}"))?;
+            .map_err(|error| match error {
+                cadio_exchange::StepError::IsAssembly => {
+                    format!("{path}: use doc.import_assembly to retain placed instances")
+                }
+                other => format!("{path}: {other}"),
+            })?;
         if report.unit != self.unit() {
             return Err(format!(
                 "{path} is in {} and the document is in {}: importing across units needs a \
@@ -4165,10 +4167,7 @@ impl Session {
 
     /// Read one definition per STEP product and one occurrence per placed instance.
     ///
-    /// The product chain states a part and where each copy of it sits, so that is what the document
-    /// gets: the part once, hidden, and an occurrence of it at each placed position. Copying the body
-    /// per instance would draw the right picture and lose the structure — `observe.bom` would answer
-    /// nothing, because a bill is the occurrences of a definition summed, not a list of bodies.
+    /// Keep each definition hidden and let its placed occurrences drive the bill of materials.
     pub fn import_assembly(&mut self, path: &str) -> Result<Vec<Feature>, String> {
         let assembly = cadio_exchange::read_assembly(std::path::Path::new(path))
             .map_err(|error| format!("{path}: {error}"))?;
@@ -5714,6 +5713,12 @@ impl Session {
             body: cadio_model::Body,
             placement: cadio_model::OccurrencePlacement,
         }
+        let fallback_name = path_obj
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("subassembly")
+            .to_owned();
         let (parts, default_name) = match ext.as_str() {
             "cadio" => {
                 let text = std::fs::read_to_string(path_obj)
@@ -5750,12 +5755,6 @@ impl Session {
                         params.path
                     ));
                 }
-                let fallback_name = path_obj
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or("subassembly")
-                    .to_owned();
                 let doc_name = if doc.name.trim().is_empty() || doc.name == "Untitled document" {
                     fallback_name
                 } else {
@@ -5791,8 +5790,7 @@ impl Session {
                 let default_name = report
                     .part_name
                     .filter(|s| !s.trim().is_empty())
-                    .or_else(|| assembly.instances.first().map(|i| i.name.clone()))
-                    .unwrap_or_else(|| "subassembly".to_owned());
+                    .unwrap_or(fallback_name);
                 let extracted = assembly
                     .instances
                     .into_iter()

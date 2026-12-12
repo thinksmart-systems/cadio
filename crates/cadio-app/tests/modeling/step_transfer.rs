@@ -118,6 +118,107 @@ fn single_part_export() {
 }
 
 #[test]
+fn assembly_import_and_export_transfer_the_same_world_instances() {
+    let tmp = super::support::TempDirGuard::new("step-assembly");
+    let input = tmp.path("input.step");
+    let output = tmp.path("output.step");
+    // Both representation orders are legal. Here the second usage relates child to parent.
+    let text = include_str!("../../../../fixtures/exchange/assembly-two-plates.step")
+        .replace(
+            "#334,#347)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#343)",
+            "#347,#334)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#343)",
+        )
+        .replace("('','',#311,#312)", "('','',#312,#311)");
+    let text = text
+        .replace("PRODUCT('plate','plate'", "PRODUCT('plate',''")
+        .replace("PRODUCT('root','root'", "PRODUCT('root',''");
+    fs::write(&input, text).unwrap();
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.import_assembly","params":{"path":input}},
+            {"id":"doc.export_step","params":{"path":output}}
+        ]),
+    );
+    let subassembly = tmp.path("subassembly.step");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.import_subassembly","params":{"path":input}},
+            {"id":"doc.export_step","params":{"path":subassembly}}
+        ]),
+    );
+    for file in [&input, &output, &subassembly] {
+        let assembly = cadio_exchange::read_assembly(file).unwrap();
+        assert_eq!(assembly.instances.len(), 2);
+        assert_eq!(
+            assembly.instances[0].product_id,
+            assembly.instances[1].product_id
+        );
+        let rotated = assembly
+            .instances
+            .iter()
+            .find(|i| (i.placement.y - 40.0).abs() < 1e-8)
+            .unwrap();
+        assert!((rotated.placement.spin - 30.0).abs() < 1e-8);
+        if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
+            assert!(
+                Command::new(reader)
+                    .arg(file)
+                    .args(["12", "4000", "30", "0", "0", "0", "40", "0"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    }
+}
+
+#[test]
+fn assembly_export_multiplies_nested_quantities_and_keeps_same_named_parts_distinct() {
+    let tmp = super::support::TempDirGuard::new("step-quantity");
+    let output = tmp.path("assembly.step");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.create_body","params":{"name":"plate","width":10,"height":10,"below":1,"above":1}},
+            {"id":"doc.occurrence","params":{"definition":"f1","x":2,"quantity":2}},
+            {"id":"doc.occurrence","params":{"definition":"f2","y":20,"spin":90,"quantity":2}},
+            {"id":"doc.create_body","params":{"name":"plate","width":4,"height":4,"below":1,"above":1}},
+            {"id":"doc.occurrence","params":{"definition":"f4","x":8}},
+            {"id":"doc.export_step","params":{"path":output}}
+        ]),
+    );
+    let assembly = cadio_exchange::read_assembly(&output).unwrap();
+    let mut counts = BTreeMap::new();
+    for instance in assembly.instances {
+        assert_eq!(instance.name, "plate");
+        *counts.entry(instance.product_id).or_insert(0) += 1;
+        assert!(if (instance.placement.x - 8.0).abs() < 1e-8 {
+            instance.placement.y.abs() < 1e-8
+        } else {
+            instance.placement.x.abs() < 1e-8 && (instance.placement.y - 22.0).abs() < 1e-8
+        });
+    }
+    let mut counts: Vec<_> = counts.into_values().collect();
+    counts.sort();
+    assert_eq!(counts, [1, 4]);
+    if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
+        assert!(
+            Command::new(reader)
+                .arg(output)
+                .args([
+                    "30", "832", "0", "22", "0", "0", "22", "0", "0", "22", "0", "0", "22", "0",
+                    "8", "0", "0"
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+#[test]
 fn partial_revolves_remain_solids_after_edit_save_and_reopen() {
     let root = std::env::temp_dir().join(format!("cadio-partial-revolve-{}", std::process::id()));
     fs::create_dir(&root).unwrap();

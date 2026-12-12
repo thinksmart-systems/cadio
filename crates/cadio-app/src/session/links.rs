@@ -373,6 +373,28 @@ fn read_cadio(
     let child =
         program::replay_in_project(registry, &document, Some(parent.as_path()), Some(project))
             .map_err(|error| format!("{}: {error}", declared.as_str()))?;
+    let loaded = document_parts(&child, &format!("{link_id}/"))?;
+    if loaded.definitions.is_empty() {
+        return Err(format!(
+            "{} states no solid part to link: a linked component is a document that holds a body",
+            declared.as_str()
+        ));
+    }
+    Ok(loaded)
+}
+
+/// Imported definitions supply geometry to occurrences; an unplaced definition is not a loose part.
+pub(super) fn is_assembly_definition(feature: &Feature) -> bool {
+    feature.recipe.as_ref().is_some_and(|r| {
+        matches!(
+            r.command.as_str(),
+            "doc.import_assembly" | cadio_model::commands::IMPORT_SUBASSEMBLY | LINK_COMPONENT
+        )
+    })
+}
+
+/// Resolve the evaluated occurrence graph once, for both linked documents and STEP export.
+pub(super) fn document_parts(child: &Session, prefix: &str) -> Result<LoadedFile, String> {
     let mut definitions = Vec::new();
     let mut parts = Vec::new();
     let referenced: std::collections::BTreeSet<_> = child
@@ -386,7 +408,7 @@ fn read_cadio(
             && let Some(body) = &feature.body
         {
             definitions.push(LinkedDefinition {
-                id: format!("{link_id}/{}", feature.id),
+                id: format!("{prefix}{}", feature.id),
                 name: feature.name.clone(),
                 body: body.clone(),
             });
@@ -402,7 +424,9 @@ fn read_cadio(
                 at: OccurrencePlacement::at_origin(),
                 quantity: 1,
             };
-            while let Some(occurrence) = current.occurrence() {
+            while !current.suppressed
+                && let Some(occurrence) = current.occurrence()
+            {
                 member_path.push(current.id.clone());
                 if let Some(source) = current
                     .recipe
@@ -440,31 +464,25 @@ fn read_cadio(
                     }
                     let mut leaf = joined.place(&member)?;
                     leaf.member = member_path.iter().cloned().chain(member.member).collect();
-                    leaf.definition = format!("{link_id}/{}", leaf.definition);
+                    leaf.definition = format!("{prefix}{}", leaf.definition);
                     parts.push(leaf);
                 }
             } else {
                 parts.push(LinkedPart {
                     member: member_path,
-                    definition: format!("{link_id}/{}", current.id),
+                    definition: format!("{prefix}{}", current.id),
                     quantity: joined.quantity,
                     placement: joined.at,
                 });
             }
-        } else if link_of(feature).is_none() && feature.body.is_some() {
+        } else if !is_assembly_definition(feature) && feature.body.is_some() {
             parts.push(LinkedPart {
                 member: vec![feature.id.clone()],
-                definition: format!("{link_id}/{}", feature.id),
+                definition: format!("{prefix}{}", feature.id),
                 quantity: 1,
                 placement: feature.placement.to_occurrence_placement(),
             });
         }
-    }
-    if definitions.is_empty() {
-        return Err(format!(
-            "{} states no solid part to link: a linked component is a document that holds a body",
-            declared.as_str()
-        ));
     }
     Ok(LoadedFile { definitions, parts })
 }

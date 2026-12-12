@@ -118,3 +118,41 @@ fn a_file_that_is_not_an_assembly_is_refused_in_the_readers_words() {
     let document = answer(&mut driver, r#"{"id":"observe.document","params":{}}"#);
     assert_eq!(document["result"]["features"], json!([]));
 }
+
+#[test]
+fn single_body_import_refuses_an_assembly_without_adding_a_partial_result() {
+    let mut driver = Driver::new();
+    let made = answer(
+        &mut driver,
+        &json!({"id":"doc.import_step","params":{"path":fixture()}}).to_string(),
+    );
+    assert_eq!(made["ok"], false, "{made}");
+    assert!(
+        made["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("doc.import_assembly")
+    );
+    let document = answer(&mut driver, r#"{"id":"observe.document","params":{}}"#);
+    assert_eq!(document["result"]["features"], json!([]));
+}
+
+#[test]
+fn deleting_the_last_imported_occurrence_does_not_export_its_unplaced_definition() {
+    let tmp = super::support::TempDirGuard::new("removed-instances");
+    let output = tmp.path("removed.step");
+    let mut driver = Driver::new();
+    for event in [
+        json!({"id":"doc.import_assembly","params":{"path":fixture()}}),
+        json!({"id":"doc.delete_features","params":{"ids":["f2","f3"]}}),
+    ] {
+        let response = answer(&mut driver, &event.to_string());
+        assert_eq!(response["ok"], true, "{response}");
+    }
+    let exported = answer(
+        &mut driver,
+        &json!({"id":"doc.export_step","params":{"path":output}}).to_string(),
+    );
+    assert_eq!(exported["ok"], false, "{exported}");
+    assert!(!output.exists());
+}

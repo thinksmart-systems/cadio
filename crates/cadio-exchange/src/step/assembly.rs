@@ -1,3 +1,4 @@
+use super::assembly_reader::RepresentationOwners;
 use super::*;
 
 /// One instance of a part in an assembly, as the file places it.
@@ -365,7 +366,7 @@ pub(super) fn emit_assembly_children(
                     )));
                 }
                 *ctx.tol = body.tolerance;
-                let solid_ref = emit_body_brep(ctx.entities, body, ctx.scale)?;
+                let mut solids = emit_body_brep(ctx.entities, body, ctx.scale)?;
 
                 if let Some([r, g, b]) = color_rgb {
                     for ch in [*r, *g, *b] {
@@ -397,8 +398,10 @@ pub(super) fn emit_assembly_children(
                     let psa = ctx
                         .entities
                         .add("PRESENTATION_STYLE_ASSIGNMENT", format!("(#{style_usage})"));
-                    ctx.entities
-                        .add("STYLED_ITEM", format!("'',(#{psa}),#{solid_ref}"));
+                    for solid in &solids {
+                        ctx.entities
+                            .add("STYLED_ITEM", format!("'',(#{psa}),#{solid}"));
+                    }
                 }
 
                 let pname = name.replace('\'', "''");
@@ -410,12 +413,10 @@ pub(super) fn emit_assembly_children(
                     ctx.prod_ctx,
                     ctx.pd_ctx,
                 );
+                solids.push(ctx.origin_frame);
                 let part_rep = ctx.entities.add(
-                    "SHAPE_REPRESENTATION",
-                    format!(
-                        "'{pname}',(#{solid_ref},#{}),#{}",
-                        ctx.origin_frame, ctx.rep_context
-                    ),
+                    "ADVANCED_BREP_SHAPE_REPRESENTATION",
+                    format!("'{pname}',{},#{}", references(&solids), ctx.rep_context),
                 );
                 product::bind(ctx.entities, part_pd, part_rep);
                 (pname, part_pd, part_rep)
@@ -507,11 +508,59 @@ pub(super) fn emit_placement_frame(
     Ok(entities.add("AXIS2_PLACEMENT_3D", format!("'',#{pt},#{z_ref},#{x_ref}")))
 }
 
+/// Without a solid-to-shell ownership map, only closed, outward shells can be exported
+/// as separate solids. An inward shell bounds empty space in some other solid.
+fn require_independent_shells(body: &Body) -> Result<(), StepError> {
+    use cadio_kernel::tessellate::{is_closed, mesh_volume, tessellate_faces};
+    if body.shells.len() < 2 {
+        return Ok(());
+    }
+    let mut faces = tessellate_faces(body, body.tolerance)
+        .map_err(|e| {
+            StepError::Unsupported(format!("cannot determine STEP shell orientation: {e}"))
+        })?
+        .into_iter();
+    for shell in &body.shells {
+        let mut triangles = faces
+            .by_ref()
+            .take(shell.faces.len())
+            .flat_map(|(_, mesh)| mesh)
+            .collect::<Vec<_>>();
+        // Evaluate in the shell's own frame to keep distant placements out of the sign test.
+        let Some(origin) = triangles.first().map(|t| t.a) else {
+            return Err(StepError::Unsupported(
+                "cannot determine orientation of an empty shell".into(),
+            ));
+        };
+        for triangle in &mut triangles {
+            for point in [&mut triangle.a, &mut triangle.b, &mut triangle.c] {
+                *point = Point3::default() + (*point - origin);
+            }
+        }
+        let signed = mesh_volume(&triangles);
+        if !is_closed(&triangles)
+            || !signed.is_finite()
+            || signed.abs() <= body.tolerance.resolution.powi(3)
+        {
+            return Err(StepError::Unsupported(
+                "cannot establish a closed oriented shell for multi-shell STEP export".into(),
+            ));
+        }
+        if signed < 0. {
+            return Err(StepError::Unsupported("BREP_WITH_VOIDS requires an owning solid for each inward shell. This body does not record which solid contains the cavity.".into()));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn emit_body_brep(
     entities: &mut Entities,
     body: &Body,
     scale: f64,
-) -> Result<u64, StepError> {
+) -> Result<Vec<u64>, StepError> {
+    require_independent_shells(body)?;
+    // Vertices first, in the body's order: the file states them once and the reader takes
+    // them in the order it meets them.
     let mut vertex_refs = BTreeMap::new();
     for vertex in &body.vertices {
         let point = entities.point(vertex.point, scale);
@@ -539,6 +588,9 @@ pub(super) fn emit_body_brep(
         )?);
     }
 
+    // Emit `EDGE_CURVE` oriented along `edge.vertices[0] -> edge.vertices[1]`. When an edge's
+    // stored curve runs backwards (`edge.vertices[0]` is closer to the curve end than its start),
+    // emit a reversed curve definition so STEP readers and round-trips see `.T.` alignment.
     let edge_refs = emit_edge_curves(
         entities,
         body,
@@ -548,7 +600,7 @@ pub(super) fn emit_body_brep(
         scale,
     )?;
 
-    let mut last_solid = None;
+    let mut solids = Vec::with_capacity(body.shells.len());
     for shell in &body.shells {
         if shell.faces.is_empty() {
             return Err(StepError::Unsupported(format!(
@@ -558,6 +610,12 @@ pub(super) fn emit_body_brep(
         }
         let mut face_refs = Vec::with_capacity(shell.faces.len());
         for face in &shell.faces {
+            if face.loops.is_empty() {
+                return Err(StepError::Unsupported(format!(
+                    "ADVANCED_FACE: face {} has no loop, so it has no boundary",
+                    face.id
+                )));
+            }
             let surface = *surface_refs.get(face.surface.0).ok_or_else(|| {
                 StepError::Unsupported(format!(
                     "ADVANCED_FACE: face {} lies on surface {}, and the body has no such surface",
@@ -583,6 +641,11 @@ pub(super) fn emit_body_brep(
                     ));
                 }
                 let edge_loop = entities.add("EDGE_LOOP", format!("'',{}", references(&oriented)));
+                // A face that states its own holes says which loop is which; one written before the flag
+                // existed keeps the old order — the first loop bounds it and the rest are holes in it.
+                //
+                // A **band** is neither: its rims are all boundary, so writing one as the outer bound and the
+                // next as a hole tells a reader that a cylindrical wall is a plate with a bore in it.
                 let band = !face.states_holes()
                     && face.loops.len() > 1
                     && !matches!(body.surface(face.surface), Some(SurfaceDef::Plane { .. }));
@@ -611,11 +674,10 @@ pub(super) fn emit_body_brep(
             ));
         }
         let shell_ref = entities.add("CLOSED_SHELL", format!("'',{}", references(&face_refs)));
-        last_solid = Some(entities.add("MANIFOLD_SOLID_BREP", format!("'',#{shell_ref}")));
+        solids.push(entities.add("MANIFOLD_SOLID_BREP", format!("'',#{shell_ref}")));
     }
 
-    last_solid
-        .ok_or_else(|| StepError::Unsupported("a body with no shell states no solid".to_owned()))
+    Ok(solids)
 }
 
 /// Read an assembly: one or more products placed by transforms.
@@ -783,10 +845,16 @@ impl Part21 {
             }
             let items = named(rep_args, 2).ok()?;
             let rep_items = references_of(items[0]).ok()?;
+            let solids: Vec<_> = rep_items
+                .iter()
+                .filter_map(|item| self.solid_shells.get(item))
+                .flatten()
+                .copied()
+                .collect();
+            if !solids.is_empty() {
+                return Some(DefinitionShape::Shells(rep_id, solids, false));
+            }
             for item in &rep_items {
-                if let Some(shells) = self.solid_shells.get(item) {
-                    return Some(DefinitionShape::Shells(*item, shells.clone(), false));
-                }
                 if let Some(shells) = self.surface_model_shells.get(item) {
                     return Some(DefinitionShape::Shells(*item, shells.clone(), true));
                 }
@@ -830,7 +898,14 @@ impl Part21 {
     }
 
     /// Where one usage places its part: rigid translation in `scale` units, 3x3 rotation, and transform id.
-    pub(super) fn transform_of(&self, usage: u64, scale: f64) -> Result<RigidTransform, StepError> {
+    pub(super) fn transform_of(
+        &self,
+        usage: u64,
+        parent: u64,
+        child: u64,
+        owners: &RepresentationOwners,
+        scale: f64,
+    ) -> Result<RigidTransform, StepError> {
         let unsupported = |what: String| StepError::Unsupported(what);
         let shape = self
             .records
@@ -869,7 +944,7 @@ impl Part21 {
                      CONTEXT_DEPENDENT_SHAPE_REPRESENTATION says where it sits"
                 ))
             })?;
-        let transform = self
+        let (representations, transform) = self
             .complex_transforms
             .get(&relationship)
             .copied()
@@ -880,7 +955,11 @@ impl Part21 {
                         if name != "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION" {
                             return None;
                         }
-                        reference_of(named(arguments, 4).ok()?[3]).ok()
+                        let items = named(arguments, 4).ok()?;
+                        Some((
+                            [reference_of(items[1]).ok()?, reference_of(items[2]).ok()?],
+                            reference_of(items[3]).ok()?,
+                        ))
                     })
             })
             .ok_or_else(|| {
@@ -889,7 +968,7 @@ impl Part21 {
                      ITEM_DEFINED_TRANSFORMATION, so the instance is not placed"
                 ))
             })?;
-        let (parent_frame, part_frame) = self
+        let (first, second) = self
             .records
             .get(&transform)
             .and_then(|(name, arguments)| {
@@ -906,6 +985,26 @@ impl Part21 {
                 ))
             })?;
 
+        // ITEM_DEFINED_TRANSFORMATION items belong to rep_1 and rep_2 respectively.
+        // Either representation may be the assembly parent.
+        let [a, b] = representations;
+        let owns = |definition, representation| {
+            owners
+                .get(&representation)
+                .is_some_and(|definitions| definitions.contains(&definition))
+        };
+        let (parent_frame, part_frame) = match (
+            owns(parent, a) && owns(child, b),
+            owns(child, a) && owns(parent, b),
+        ) {
+            (true, false) => (first, second),
+            (false, true) => (second, first),
+            _ => {
+                return Err(unsupported(format!(
+                    "usage #{usage}: representation relationship #{relationship} does not uniquely connect parent #{parent} and child #{child}"
+                )));
+            }
+        };
         let (parent_at, parent_basis) = self.basis_of(parent_frame, scale)?;
         let (part_at, part_basis) = self.basis_of(part_frame, scale)?;
         let rotation = multiply(parent_basis, transpose(part_basis));
