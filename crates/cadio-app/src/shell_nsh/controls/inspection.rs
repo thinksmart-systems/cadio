@@ -4,25 +4,18 @@ use crate::{session::Session, theme::type_scale};
 
 use crate::icons::CadioIcon;
 mod step;
-pub(super) fn action(
-    w: Window,
-    name: &str,
-    label: &str,
-    body: View,
-    act: impl Fn() + Send + Sync + 'static,
-) -> View {
+pub(super) fn press(w: Window, name: &'static str, label: &str, body: View) -> View {
     let t = w.colors();
     let parts = use_button_parts(ButtonPartsConfig::new(
         format!("cadio.{name}"),
         label.to_owned(),
-        move || {
-            act();
-            Ok(())
-        },
+        move || w.run("system.press", json!({"name":name})),
     ));
-    pane(
+    named(
         w,
-        name,
+        name.into(),
+        Some("system.press".into()),
+        Some(json!({"name":name})),
         parts.bind_trigger(
             body.hover(move |v| v.bg(color!(t, hover)))
                 .tooltip(tooltip_text(t, label.into())),
@@ -191,7 +184,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     );
             }
             if imported {
-                return group.child(step::actions(w, d, measure));
+                return group.child(step::actions(w, d));
             }
             group
         })

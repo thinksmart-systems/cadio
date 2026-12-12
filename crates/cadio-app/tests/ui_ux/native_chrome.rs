@@ -149,6 +149,28 @@ fn drawing_tasks_and_wide_source_resizing_keep_their_controls() {
     assert!(a.has("drawing:close"));
 }
 #[test]
+fn step_inspector_publishes_callable_details_and_pair_handles() {
+    let temp = super::tab_contract::TempDirGuard::new("inspect-step");
+    cadio_app::session::program::with_data_dir(&temp.0, || {
+        let mut a = app();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/exchange/assembly-two-plates.step");
+        a.call("ui.open_tab", json!({"path":path})).unwrap();
+        for name in ["inspect:pair", "inspector:details"] {
+            let h = a.handle(name);
+            assert_eq!(h.command.as_deref(), Some("system.press"));
+            assert_eq!(h.params, Some(json!({"name":name})));
+            a.press(name).unwrap();
+        }
+        assert!(a.text_count("50.00 mm") > 0);
+        assert!(a.has("inspector:sweep:run"));
+        a.click("inspector:details");
+        assert!(!a.has("inspector:sweep:run"));
+        a.click("inspect:pair");
+        assert!(a.text_count("50.00 mm") > 0);
+    });
+}
+#[test]
 fn a_narrow_divider_drag_updates_and_preserves_the_visible_width() {
     let mut a = app();
     a.resize(820., 720.);

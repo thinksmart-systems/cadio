@@ -2,6 +2,18 @@ use super::*;
 use crate::workspace::{Mode, Sheet};
 
 impl Workbench {
+    pub(in crate::shell_nsh) fn measurement_pair(d: &Session) -> Option<[String; 2]> {
+        if d.view().isolated().is_some() {
+            return None;
+        }
+        let mut placed = d
+            .computed_features()
+            .iter()
+            .filter(|f| !f.hidden && !f.suppressed && f.occurrence().is_some());
+        let pair = [placed.next()?.id.clone(), placed.next()?.id.clone()];
+        placed.next().is_none().then_some(pair)
+    }
+
     pub(in crate::shell_nsh) fn mode_tools(&self, mode: Mode) -> bool {
         !self.workspace.expanded && self.ribbon == "Model" && self.mode() == mode
     }
@@ -41,6 +53,10 @@ impl Workbench {
         let mode = self.mode();
         let ws = &mut self.workspace;
         match name {
+            "inspector:details" => {
+                let details = &mut self.tabs[self.active].panels.details;
+                *details = !*details;
+            }
             "workspace:new" if self.start => self.start = false,
             "workspace:model" | "workspace:code" | "workspace:review" => {
                 self.start = false;

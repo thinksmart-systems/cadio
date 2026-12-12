@@ -82,19 +82,14 @@ pub(super) fn summary(w: Window, d: &Session) -> View {
     group
 }
 
-pub(super) fn actions(w: Window, d: &Session, measuring: bool) -> View {
+pub(super) fn actions(w: Window, d: &Session) -> View {
     let t = w.colors();
     let isolated = d.view().isolated().is_some();
-    let mut placed = d
-        .computed_features()
-        .iter()
-        .filter(|f| !f.hidden && !f.suppressed && f.occurrence().is_some());
     let mut actions = col().px(px(5.)).mt(px(20.)).mb(px(6.));
-    if !isolated && let (Some(a), Some(b), None) = (placed.next(), placed.next(), placed.next()) {
-        let ids = [a.id.clone(), b.id.clone()];
+    if Workbench::measurement_pair(d).is_some() {
         let label = "Measure both";
         actions = actions.child(
-            action(
+            press(
                 w,
                 "inspect:pair",
                 label,
@@ -116,18 +111,6 @@ pub(super) fn actions(w: Window, d: &Session, measuring: bool) -> View {
                             .text_size(px(t.text_body))
                             .text_color(color!(t, card)),
                     ),
-                move || {
-                    for (index, id) in ids.iter().enumerate() {
-                        if w.run("select.entity", json!({"entity":id,"additive":index!=0}))
-                            .is_err()
-                        {
-                            return;
-                        }
-                    }
-                    if !measuring {
-                        let _ = w.run("ui.toggle_measure", json!({}));
-                    }
-                },
             )
             .hover(move |v| v.bg(color!(t, dim))),
         );

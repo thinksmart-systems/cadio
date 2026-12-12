@@ -29,6 +29,7 @@ pub(super) struct Panels {
     pub source_draft: Option<String>,
     pub bom: bool,
     pub measure: bool,
+    pub details: bool,
     pub marquee: bool,
     pub explode: bool,
     pub motor: bool,
@@ -1203,6 +1204,23 @@ impl Workbench {
                         self.compare_task(seq, revision, p.name.starts_with("agent:before:"))?;
                     }
                     return Ok(done(json!({"name":p.name,"command":"system.press"})));
+                }
+                if p.name == "inspect:pair" {
+                    let ids = Self::measurement_pair(self.session())
+                        .ok_or_else(|| refusal("Expected two visible occurrences"))?;
+                    for (i, id) in ids.iter().enumerate() {
+                        self.press_control(
+                            "select.entity",
+                            json!({"entity":id,"additive":i!=0}),
+                            policy,
+                        )?;
+                    }
+                    if !self.panels().measure {
+                        self.press_control("ui.toggle_measure", json!({}), policy)?;
+                    }
+                    return Ok(done(
+                        json!({"name":p.name,"command":"system.press","entities":ids}),
+                    ));
                 }
                 if self.workspace_action(&p.name) {
                     return Ok(done(json!({"name":p.name,"command":"system.press"})));

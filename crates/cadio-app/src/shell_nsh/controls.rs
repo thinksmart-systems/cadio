@@ -554,7 +554,10 @@ fn browser(w: Window) -> View {
 }
 
 fn properties(w: Window) -> View {
-    let details = signal(false);
+    let details = computed(move || {
+        w.changed.get();
+        w.read(|s| s.panels().details)
+    });
     let focus = computed(move || {
         w.changed.get();
         w.read(|s| {
@@ -645,7 +648,7 @@ fn properties(w: Window) -> View {
                     } else {
                         "Show document details"
                     };
-                    inspection::action(
+                    inspection::press(
                         w,
                         "inspector:details",
                         hint,
@@ -663,7 +666,6 @@ fn properties(w: Window) -> View {
                                     .text_size(px(t.text_micro))
                                     .text_color(color!(t, dim)),
                             ),
-                        move || details.update(|open| *open = !*open),
                     )
                 })),
         )
