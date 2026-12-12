@@ -135,3 +135,21 @@ fn a_clamped_end_may_repeat_degree_plus_one_times_and_no_more() {
         "seven knots for three control points is a count error"
     );
 }
+
+#[test]
+fn rotating_an_elliptical_arc_preserves_its_parameter() {
+    let arc = CurveDef::Ellipse {
+        centre: point(5., -2., 3.),
+        normal: Vector3::new(0., 0., 1.),
+        x_axis: Vector3::new(1., 0., 0.),
+        major: 4.,
+        minor: 2.,
+        start: 0.4,
+        span: -1.7,
+    };
+    let turned = arc.rotated_about(cadio_model::Axis::Z, 90.);
+    for t in [0., 0.5, 1.] {
+        let p = arc.point_at(t);
+        assert!(turned.point_at(t).distance(point(-p.y, p.x, p.z)) < 1e-12);
+    }
+}

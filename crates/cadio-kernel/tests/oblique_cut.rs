@@ -50,16 +50,21 @@ fn a_slanted_cylinder_through_a_plate_removes_its_own_volume() {
     let rim = PI * (2.0 * std::f64::consts::SQRT_2) * 2.0;
     let wall = 2.0 * PI * 2.0 * length;
     let area = 2.0 * 400.0 + 4.0 * 20.0 * 4.0 - 2.0 * rim + wall;
-    let measured = mass::volume(&holed);
-    assert!(
-        (measured - volume).abs() <= 1e-6,
-        "the volume is {measured} against {volume}"
-    );
-    let measured_area = mass::area(&holed);
-    assert!(
-        (measured_area - area).abs() <= 1e-6,
-        "the area is {measured_area} against {area}"
-    );
+    let placed = holed
+        .rotated_about(cadio_model::Axis::Y, 31.)
+        .translated([7., -4., 11.]);
+    for body in [&holed, &placed] {
+        let measured = mass::volume(body);
+        assert!(
+            (measured - volume).abs() <= 1e-6,
+            "the volume is {measured} against {volume}"
+        );
+        let measured_area = mass::area(body);
+        assert!(
+            (measured_area - area).abs() <= 1e-6,
+            "the area is {measured_area} against {area}"
+        );
+    }
     validate::validate(&holed).expect("a closed solid");
 }
 

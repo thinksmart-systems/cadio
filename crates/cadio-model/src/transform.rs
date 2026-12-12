@@ -469,15 +469,16 @@ impl CurveDef {
                 x_axis,
                 major,
                 minor,
+                start,
                 span,
-                ..
             } => CurveDef::Ellipse {
                 centre: turn.point(*centre),
                 normal: turn.vector(*normal),
                 x_axis: turn.vector(*x_axis),
                 major: *major,
                 minor: *minor,
-                start: start_after(turn, *centre, *normal, self.point_at(0.0)),
+                // The ellipse carries its major axis through the turn, so its parameter stays put.
+                start: *start,
                 span: *span,
             },
         }
