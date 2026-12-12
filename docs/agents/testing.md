@@ -34,7 +34,7 @@ Do **not** create loose top-level `crates/cadio-app/tests/*.rs` binaries; add mo
 
 ## Mounted workbench and shipping host
 
-The `nsh-workbench` Cargo feature builds the NSH workbench and its wgpu renderer for mounted tests. The default `nsh` feature also links the platform window host. PR CI uses the mounted workbench for UI, GPU and DSL tests, including the live DSL editor and GPU readback. DSL subprocesses run the same `init`, `run` and `lsp` command handlers as the shipping binary. A separate macOS job builds the complete default workspace and executes the shipping binary. Release qualification runs the suites with the shipping `nsh` feature. Linux PR CI exercises the shipping executable under both X11 and Wayland.
+The `nsh-workbench` Cargo feature builds the NSH workbench and its wgpu renderer for mounted tests. The default `nsh` feature also links the platform window host. Linux PR CI uses the mounted workbench for UI, GPU and DSL tests, including the live DSL editor and GPU readback. DSL subprocesses run the same `init`, `run` and `lsp` command handlers as the shipping binary. One macOS runner builds the default workspace, exercises the shipping binary and reuses the full NSH build for UI, Metal and installer checks. Release qualification runs the suites with the shipping `nsh` feature. Linux PR CI exercises the shipping executable under both X11 and Wayland.
 
 ## Independent STEP transfer
 

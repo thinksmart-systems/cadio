@@ -8,59 +8,25 @@ permissions:
   contents: read
 
 jobs:
-  design-test-deps:
-    name: macOS design SDK for fixture projects
-    if: github.event_name == 'pull_request'
-    runs-on: macos-latest
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-ci
-        with:
-          cache-group: macos-check
-          cache-writer: "false"
-      - name: Compile the design SDK for the fixture projects
-        run: bash scripts/tests/build-design-test-deps.sh "$RUNNER_TEMP/design-test-deps.tar.zst"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: design-test-deps-${{ runner.os }}-${{ runner.arch }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/design-test-deps.tar.zst
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
-
   native:
-    name: native (${{ matrix.label }})
+    name: native (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-latest
-            label: macos-latest GPU
-            suite: gpu_display
-          - os: macos-latest
-            label: macos-latest UI
-            suite: ui_ux
-          - os: ubuntu-24.04
-            label: ubuntu-24.04
+        os: [macos-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     env:
-      # Project builders launched by the UI must reuse the outer Cargo target.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
-      CADIO_NATIVE_FEATURE: ${{ github.event_name == 'pull_request' && 'nsh-workbench' || 'nsh' }}
-      CADIO_NATIVE_SUITE: ${{ matrix.suite }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: native-contracts
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.suite != 'ui_ux' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install GTK and GPU test runtime
         if: runner.os == 'Linux'
         run: |
@@ -85,28 +51,13 @@ jobs:
         run: |
           CADIO_DATA_HOME=$(mktemp -d) CADIO_REQUIRE_GPU=1 xvfb-run -a \
             cargo test --offline --locked -p cadio-app --no-default-features --features nsh --test gpu_display --test ui_ux -- --test-threads=1
-      - name: Build the macOS native test suite
-        if: runner.os == 'macOS'
-        run: bash scripts/tests/native-macos.sh build "$CADIO_NATIVE_FEATURE" "$CADIO_NATIVE_SUITE"
-      - uses: actions/download-artifact@v4
-        if: matrix.suite == 'ui_ux' && github.event_name == 'pull_request'
-        with:
-          pattern: design-test-deps-${{ runner.os }}-${{ runner.arch }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/design-test-deps
-          merge-multiple: true
-      - name: Restore available design SDK dependencies
-        if: matrix.suite == 'ui_ux' && github.event_name == 'pull_request'
-        run: bash scripts/tests/restore-design-test-deps.sh
-      - name: Run macOS native desktop contracts
+      - name: Build the workspace and run the shipping binary, Metal, UI and installer tests
         if: runner.os == 'macOS'
         env:
           WGPU_BACKEND: metal
           CADIO_REQUIRE_GPU: "1"
           CARGO_NET_OFFLINE: "true"
-        run: bash scripts/tests/native-macos.sh test "$CADIO_NATIVE_FEATURE" "$CADIO_NATIVE_SUITE"
-      - name: Test the macOS installer
-        if: matrix.suite == 'ui_ux'
-        run: python3 scripts/tests/test_installer.py
+        run: bash scripts/tests/desktop-suites.sh macos
       - name: Build the production app for the Linux window probes
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         run: cargo build --offline --locked --no-default-features --features nsh -p cadio-app --bin cadio
