@@ -780,7 +780,10 @@ fn the_two_pick_wizard_builds_a_real_mate_and_scalar_preview_is_one_undoable_edi
     let undo = w.session().undo_depth();
     w.call("ui.mate_preview", json!({"id":"joint","value":8.}))
         .unwrap();
-    assert!(w.task_preview_scene().is_some());
+    w.call("ui.isolate", json!({"id":"f2"})).unwrap();
+    assert!(!w.task_preview_scene().unwrap()[0].visible);
+    w.call("ui.unisolate", json!({})).unwrap();
+    assert!(w.task_preview_scene().unwrap()[0].visible);
     assert_eq!(w.session().mates()[0].kind.scalar_value(), Some(0.));
     assert_eq!(w.session().undo_depth(), undo);
     w.call(

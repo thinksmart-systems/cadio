@@ -61,7 +61,7 @@ impl Workbench {
             &self.command_snapshot(),
         ) {
             Ok(_) => {
-                self.task_scene = Some(scratch.scene());
+                self.task_scene = Some(self.session().preview_scene(&scratch));
                 self.task_generation = self.task_generation.wrapping_add(1);
             }
             Err(e) => {

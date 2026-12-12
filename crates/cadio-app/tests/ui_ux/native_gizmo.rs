@@ -262,3 +262,41 @@ fn body_actions_stay_distinct_from_face_actions() {
     assert!(app.has("context:action:push"));
     assert!(!app.has("context:action:difference"));
 }
+
+#[test]
+fn preview_tracks_isolation_and_explode_before_during_and_after_an_edit() {
+    let mut bench = Workbench::new();
+    for _ in 0..2 {
+        bench.call("doc.create_body", json!({})).unwrap();
+    }
+    bench.call("doc.place", json!({"id":"f2","x":80})).unwrap();
+    let undo = bench.session().undo_depth();
+    bench.call("ui.isolate", json!({"id":"f1"})).unwrap();
+    bench
+        .call(
+            "ui.begin_push_pull",
+            json!({"id":"f1","faces":[1],"distance":2}),
+        )
+        .unwrap();
+    let preview = bench.task_preview_scene().unwrap();
+    assert!(preview[0].visible);
+    assert!(!preview[1].visible);
+    bench.call("ui.unisolate", json!({})).unwrap();
+    let preview = bench.task_preview_scene().unwrap();
+    assert!(preview[1].visible);
+    let original = preview[1].bounds().unwrap().center();
+    bench.call("view.explode", json!({"factor":75})).unwrap();
+    let preview = bench.task_preview_scene().unwrap().to_vec();
+    assert!(preview[1].bounds().unwrap().center().x > original.x);
+    assert_eq!(bench.session().undo_depth(), undo);
+    bench
+        .call("ui.begin_push_pull", json!({"commit":true}))
+        .unwrap();
+    let scene = bench.session().scene();
+    assert_eq!(scene.len(), preview.len());
+    for (after, before) in scene.iter().zip(preview) {
+        assert_eq!(after.visible, before.visible);
+        assert_eq!(after.faces, before.faces);
+    }
+    assert_eq!(bench.session().undo_depth(), undo + 1);
+}
