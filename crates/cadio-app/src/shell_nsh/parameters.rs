@@ -172,22 +172,12 @@ fn parameter_focus(w: Window, owner: &str, is_first: bool, field: Input) -> Inpu
 }
 
 fn edit(w: Window, id: &str, row: &ParamRow, value: f32) -> Result<(&'static str, Value), String> {
-    if !value.is_finite() {
-        return Err("Enter a finite number".into());
-    }
     w.read(|s| {
         let doc = s.session();
         if doc.selected_feature_id() != Some(id) {
             return Err("The selection changed".into());
         }
-        if let Some(source) = doc.authored_rust_source()
-            && let Some((_, owner)) = doc.ast_ownership_for_feature_param(id, &row.key)
-        {
-            let next = cadio_design::rewrite_ast_binding(source, owner, f64::from(value))
-                .map_err(|e| e.to_string())?;
-            return Ok(("doc.apply_rust_dsl", json!({"source":next})));
-        }
-        Ok((row.command, row.parameters(value)))
+        crate::dimension_edit::resolve(doc, row, value)
     })
 }
 
@@ -397,7 +387,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 }
                 let field = parameter_focus(w, &id, std::mem::take(&mut first_editable), input())
                     .test_id(&format!("{key}:input"))
-                    .default_value(format!("{current:.2}"))
+                    .value(move || format!("{current:.2}"))
                     .w(px(53.))
                     .h(px(t.control_height - 2.))
                     .px(px(0.))

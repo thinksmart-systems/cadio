@@ -98,3 +98,45 @@ fn a_mounted_handle_accepts_mouse_drag_or_inline_numeric_input_as_one_edit() {
         moved
     );
 }
+
+#[test]
+fn dragging_a_driven_radius_edits_the_named_diameter_and_preserves_rust_projection() {
+    use super::native_gestures::Mounted;
+    let temp = super::tab_contract::TempDirGuard::new("driven-radius");
+    cadio_app::session::program::with_data_dir(&temp.0, || {
+        let mut app = Mounted::new(Workbench::new());
+        app.call(
+            "ui.open_tab",
+            json!({"path":super::gallery::gallery_path("motor_plate.cadio")}),
+        )
+        .unwrap();
+        app.call("select.entity", json!({"entity":"f1"})).unwrap();
+        let before = app.call("observe.rust_dsl", json!({})).unwrap();
+        assert_eq!(
+            app.state.borrow().session().evaluated_parameters()["clearance"],
+            -0.5
+        );
+        let undo = app.state.borrow().session().undo_depth();
+        app.call(
+            "ui.gizmo_set",
+            json!({"handle":"gizmo:radius","value":11.2}),
+        )
+        .unwrap();
+        let rust = app.call("observe.rust_dsl", json!({})).unwrap();
+        assert_eq!(rust["complete"], true, "{rust}");
+        assert!(rust["source"].as_str().unwrap().contains("22.4"));
+        assert!(
+            (app.state.borrow().session().evaluated_parameters()["clearance"] - 0.2).abs() < 1e-8
+        );
+        assert_eq!(app.input_value("inspector:param:bore:input"), "22.4");
+        assert_eq!(app.input_value("param:radius:input"), "11.20");
+        assert_eq!(app.state.borrow().session().undo_depth(), undo + 1);
+        let report = app.call("observe.report", json!({})).unwrap();
+        assert!((report["volume"].as_f64().unwrap() - 10331.511705).abs() < 1e-5);
+        app.click("appbar:undo");
+        let restored = app.call("observe.rust_dsl", json!({})).unwrap();
+        assert_eq!(before["source"], restored["source"]);
+        assert_eq!(app.input_value("inspector:param:bore:input"), "21");
+        assert_eq!(app.input_value("param:radius:input"), "10.50");
+    })
+}

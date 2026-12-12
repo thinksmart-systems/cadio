@@ -629,6 +629,11 @@ impl Workbench {
         if let Some(result) = self.review_command(id, &params, policy) {
             return result;
         }
+        let prior = if id.starts_with("select.") && params["additive"] == true {
+            self.session().view().selection().picks().to_vec()
+        } else {
+            vec![]
+        };
         let result = match id {
             "ui.tab"
                 if params
@@ -1222,18 +1227,12 @@ impl Workbench {
                     self.task = None;
                     self.clear_task_scene();
                 }
-                "select.face" => self.tabs[self.active].gizmo.face = true,
-                "select.at" | "select.box" | "select.marquee" => {
-                    self.tabs[self.active].gizmo.face = self
-                        .session()
-                        .view()
-                        .selection()
-                        .picks()
-                        .iter()
-                        .any(|p| p.kind == cadio_viewer::PickKind::Face)
+                "select.face" | "select.at" | "select.box" | "select.marquee" | "select.entity"
+                | "select.next" | "select.clear" | "select.all" | "doc.open" | "doc.new" => {
+                    let tab = &mut self.tabs[self.active];
+                    tab.gizmo
+                        .update_picks(id, &prior, tab.session.view().selection().picks());
                 }
-                "select.entity" | "select.next" | "select.clear" | "select.all" | "doc.open"
-                | "doc.new" => self.tabs[self.active].gizmo.face = false,
                 _ => {}
             }
         }

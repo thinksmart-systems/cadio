@@ -325,13 +325,19 @@ fn push_dimension_handles(
             if let Some(row) = find_row(rows, "radius") {
                 let hx = params.get("hole_x").and_then(Value::as_f64).unwrap_or(0.0) as f32;
                 let hy = params.get("hole_y").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-                let anchor = place_point(placement, Vec3::new(hx + row.value, hy, 0.0));
-                let rim = Vec3::new(anchor.x, anchor.y, max.z);
+                let above = params
+                    .get("above")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(f64::from(max.z)) as f32;
+                let radial = Vec3::new(0.54, 0.84, 0.)
+                    .normalize()
+                    .unwrap_or(Vec3::new(1., 0., 0.));
+                let rim = place_point(placement, Vec3::new(hx, hy, above) + radial * row.value);
                 out.push(dim_handle(
                     "gizmo:radius".to_owned(),
                     "Hole R".to_owned(),
                     rim,
-                    place_dir(placement, Vec3::new(1.0, 0.0, 0.0)),
+                    place_dir(placement, radial),
                     1.0,
                     GizmoColor::AxisX,
                     row,

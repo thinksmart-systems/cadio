@@ -8,13 +8,47 @@ pub(in crate::shell_nsh) struct GizmoState {
     pub(in crate::shell_nsh) inline: Option<(String, String)>,
     pub(in crate::shell_nsh) hover: Option<String>,
     pub(in crate::shell_nsh) drag: Option<GizmoDrag>,
-    pub(super) face: bool,
+    faces: Vec<cadio_viewer::Pick>,
     preview: Option<Vec<SceneEntity>>,
     generation: u64,
     revision: u64,
     error: Option<CommandError>,
 }
+impl GizmoState {
+    // An entity pick is represented by face zero, which is also a valid face.
+    // Track the origin of surviving picks through additive selection and removal.
+    pub(super) fn update_picks(
+        &mut self,
+        id: &str,
+        prior: &[cadio_viewer::Pick],
+        now: &[cadio_viewer::Pick],
+    ) {
+        let direct = matches!(
+            id,
+            "select.face" | "select.at" | "select.box" | "select.marquee"
+        );
+        self.faces.retain(|p| prior.contains(p) && now.contains(p));
+        if direct {
+            self.faces.extend(
+                now.iter()
+                    .filter(|p| p.kind == cadio_viewer::PickKind::Face && !prior.contains(p))
+                    .cloned(),
+            );
+        }
+    }
+}
 impl Workbench {
+    pub(in crate::shell_nsh) fn face_count(&self) -> usize {
+        let faces = &self.gizmo().faces;
+        self.session()
+            .view()
+            .selection()
+            .picks()
+            .iter()
+            .filter(|p| faces.contains(p))
+            .count()
+    }
+
     pub(in crate::shell_nsh) fn gizmo(&self) -> &GizmoState {
         &self.tabs[self.active].gizmo
     }
@@ -40,7 +74,7 @@ impl Workbench {
             self.gizmo().mode,
             self.task.as_ref().map(|t| (t.command.as_str(), &t.params)),
             feature,
-            self.gizmo().face,
+            self.face_count() > 0,
         );
         if self.task.is_some() {
             for h in &mut handles {
@@ -176,7 +210,9 @@ impl Workbench {
         if (next - h.row.value).abs() > 1e-6
             || (!h.is_session_edit && h.name != "gizmo:face_offset")
         {
-            self.dispatch(h.row.command, h.row.parameters(next), policy)?;
+            let (id, params) =
+                crate::dimension_edit::resolve(self.session(), &h.row, next).map_err(refusal)?;
+            self.dispatch(id, params, policy)?;
         }
         Ok(())
     }
@@ -256,8 +292,9 @@ impl Workbench {
                 self.registry
                     .call(&task.command, values, &mut scratch, &ui)?;
             } else {
-                self.registry
-                    .call(h.row.command, h.row.parameters(next), &mut scratch, &ui)?;
+                let (id, params) =
+                    crate::dimension_edit::resolve(&tab.session, &h.row, next).map_err(refusal)?;
+                self.registry.call(id, params, &mut scratch, &ui)?;
             }
             Ok(())
         })();
@@ -288,13 +325,14 @@ impl Workbench {
         }
         if d.moved {
             if (d.current_value - d.handle.row.value).abs() > 1e-6 {
-                self.call(
-                    d.handle.row.command,
-                    d.handle.row.parameters(d.current_value),
-                )?;
+                let (id, params) =
+                    crate::dimension_edit::resolve(&tab.session, &d.handle.row, d.current_value)
+                        .map_err(refusal)?;
+                self.call(id, params)?;
             }
         } else {
-            tab.gizmo.inline = Some((d.handle.name, d.handle.row.value.to_string()));
+            let factor = d.handle.input_scale();
+            tab.gizmo.inline = Some((d.handle.name, (factor * d.handle.row.value).to_string()));
         }
         Ok(())
     }
