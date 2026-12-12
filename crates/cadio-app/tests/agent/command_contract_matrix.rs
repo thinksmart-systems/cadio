@@ -1919,7 +1919,7 @@ fn contract_matrix() -> Vec<ContractSpec> {
             valid_params: |c| json!({ "path": c.subassembly_file.display().to_string() }),
             invalid_params: |c| json!({ "path": c.tmp.path("missing_sub.cadio").display().to_string() }),
             expect_result_keys: &[
-                "definition",
+                "definitions",
                 "occurrences",
                 "created",
                 "subassembly",

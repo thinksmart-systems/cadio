@@ -76,7 +76,7 @@ fn a_record_whose_quantity_is_not_a_whole_number_is_refused() {
 
 #[test]
 fn subassembly_ref_validates_round_trips_and_rejects_unknown_fields() {
-    let sub = SubassemblyRef::new("sub_1", "Gearbox", "/assemblies/gearbox.step", 4, "mm")
+    let sub = SubassemblyRef::new("Gearbox", "/assemblies/gearbox.step", 4, "mm")
         .expect("valid SubassemblyRef");
     assert_eq!(sub.parsed_unit(), Some(Unit::Millimetre));
 
@@ -89,7 +89,7 @@ fn subassembly_ref_validates_round_trips_and_rejects_unknown_fields() {
 
     assert!(
         serde_json::from_value::<SubassemblyRef>(json!({
-            "id": "sub_1",
+            "id": sub.id,
             "name": "Gearbox",
             "source_path": "/assemblies/gearbox.step",
             "occurrence_count": 2,
@@ -99,9 +99,15 @@ fn subassembly_ref_validates_round_trips_and_rejects_unknown_fields() {
         .is_err()
     );
 
-    assert!(SubassemblyRef::new(" ", "Gearbox", "/a.cadio", 1, "mm").is_err());
-    assert!(SubassemblyRef::new("sub_1", "", "/a.cadio", 1, "mm").is_err());
-    assert!(SubassemblyRef::new("sub_1", "Gearbox", "  ", 1, "mm").is_err());
-    assert!(SubassemblyRef::new("sub_1", "Gearbox", "/a.cadio", 0, "mm").is_err());
-    assert!(SubassemblyRef::new("sub_1", "Gearbox", "/a.cadio", 1, "km").is_err());
+    let repeated = SubassemblyRef::new("Other name", &sub.source_path, 1, "mm").unwrap();
+    assert!(sub.id.starts_with("subassembly:"));
+    assert_eq!(repeated.id, sub.id);
+    let mut other = SubassemblyRef::new("Gearbox", "/other/gearbox.step", 4, "mm").unwrap();
+    assert_ne!(other.id, sub.id);
+    other.id = sub.id;
+    assert!(other.validate().is_err());
+    assert!(SubassemblyRef::new("", "/a.cadio", 1, "mm").is_err());
+    assert!(SubassemblyRef::new("Gearbox", "  ", 1, "mm").is_err());
+    assert!(SubassemblyRef::new("Gearbox", "/a.cadio", 0, "mm").is_err());
+    assert!(SubassemblyRef::new("Gearbox", "/a.cadio", 1, "km").is_err());
 }

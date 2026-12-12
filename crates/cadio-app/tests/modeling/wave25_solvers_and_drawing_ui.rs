@@ -551,6 +551,29 @@ fn wave25_import_subassembly_cadio_step_policy_and_scoped_allowlist() {
     assert!(allowed.ok, "allowed path must succeed: {allowed:?}");
     let res = allowed.result.unwrap();
     assert_eq!(res["occurrences"].as_array().unwrap().len(), 2);
+    assert_eq!(res["definitions"], json!(["f1", "f2"]));
+    assert!(res.get("definition").is_none());
+    let source = res["subassembly"]["id"].as_str().unwrap();
+    assert!(source.starts_with("subassembly:"));
+    let group_as_part = host.call(Request {
+        id: "doc.occurrence".to_owned(),
+        params: json!({"definition":source}),
+        token: String::new(),
+        if_revision: None,
+        allow_paths: vec![],
+    });
+    assert!(
+        !group_as_part.ok,
+        "a source identifier is not a placeable feature"
+    );
+    let leaf = host.call(Request {
+        id: "doc.occurrence".to_owned(),
+        params: json!({"definition":res["definitions"][1]}),
+        token: String::new(),
+        if_revision: None,
+        allow_paths: vec![],
+    });
+    assert!(leaf.ok, "{leaf:?}");
     assert_eq!(res["subassembly"]["name"], json!("bracket_asm"));
 
     // 4. Direct session import of both `.cadio` and STEP `fixtures/exchange/assembly-two-plates.step`
@@ -590,6 +613,11 @@ fn wave25_import_subassembly_cadio_step_policy_and_scoped_allowlist() {
     )
     .expect("import STEP subassembly");
     assert!(step_imp["occurrences"].as_array().unwrap().len() >= 2);
+    assert_eq!(step_imp["definitions"].as_array().unwrap().len(), 1);
+    assert_ne!(
+        step_imp["subassembly"]["id"],
+        cadio_imp["subassembly"]["id"]
+    );
     assert_eq!(session.subassemblies().len(), 2);
 
     let bom = call_session(&registry, &mut session, "observe.bom", json!({})).expect("bom");
@@ -614,10 +642,7 @@ fn wave25_import_subassembly_cadio_step_policy_and_scoped_allowlist() {
         json!({ "path": parent_path.to_string_lossy() }),
     )
     .expect("reload parent asm");
-    assert_eq!(
-        reloaded.subassemblies().len(),
-        session.subassemblies().len()
-    );
+    assert_eq!(reloaded.subassemblies(), session.subassemblies());
     assert_eq!(reloaded.features().len(), session.features().len());
 }
 

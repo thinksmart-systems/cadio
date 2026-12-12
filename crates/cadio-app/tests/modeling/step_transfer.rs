@@ -268,10 +268,13 @@ fn a_saved_native_subassembly_reuses_all_placed_copies_in_the_parent_frame() {
     let bom = report["steps"][1]["result"].as_array().unwrap();
     assert_eq!(bom.len(), 1);
     assert_eq!(bom[0]["quantity"], 5);
-    assert_eq!(
-        report["steps"][4]["result"]["definition"],
-        imported["definition"]
-    );
+    let repeated = &report["steps"][4]["result"];
+    assert_eq!(imported["definitions"], json!(["f1"]));
+    assert_eq!(repeated["definitions"], imported["definitions"]);
+    assert!(imported.get("definition").is_none());
+    let source_id = imported["subassembly"]["id"].as_str().unwrap();
+    assert!(source_id.starts_with("subassembly:"));
+    assert_eq!(repeated["subassembly"]["id"], source_id);
     let stacked = report["steps"][5]["result"].as_array().unwrap();
     assert_eq!(stacked.len(), 1);
     assert_eq!(stacked[0]["quantity"], 10);

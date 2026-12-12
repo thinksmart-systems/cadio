@@ -3252,11 +3252,11 @@ pub struct LinkComponentInfo {
     pub revision: u64,
 }
 
-/// Result of `doc.import_subassembly`: reusable definition, placed occurrences, and metadata.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportSubassemblyInfo {
-    pub definition: String,
+    /// Distinct leaf feature IDs placed by this import. Each can be placed separately with doc.occurrence.
+    pub definitions: Vec<String>,
     pub occurrences: Vec<String>,
     pub created: Vec<String>,
     pub subassembly: cadio_model::SubassemblyRef,
@@ -9896,7 +9896,7 @@ pub fn builtin() -> Vec<Command> {
         .off_tile(),
         command::<ImportSubassemblyParams, ImportSubassemblyInfo>(
             cadio_model::commands::IMPORT_SUBASSEMBLY,
-            "Import an external .cadio or STEP sub-assembly as a reusable definition and placed occurrence",
+            "Place every part from a .cadio or STEP assembly. Import the same path again to place the whole set, or use doc.occurrence with one returned leaf definition.",
             "Import subassembly",
             Group::Document,
             None,
@@ -9906,7 +9906,7 @@ pub fn builtin() -> Vec<Command> {
                     .import_subassembly(ctx.registry, &params)
                     .map_err(CommandError::Refused)?;
                 Ok(ImportSubassemblyInfo {
-                    definition: out.definition,
+                    definitions: out.definitions,
                     occurrences: out.occurrences,
                     created: out.created,
                     subassembly: out.subassembly,

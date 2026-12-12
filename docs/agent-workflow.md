@@ -88,3 +88,9 @@ control's name and rectangle; `system.press {name}` presses one by name, which i
 the interface without owning the mouse.
 
 An authenticated window request that saves to the document’s existing path or undoes a project source edit must include that directory in its `allow_paths`. A parameter-free undo can still write files. In-memory document undo needs no file scope.
+
+## Placing an imported assembly again
+
+Call `doc.import_subassembly` with the source path and the placement of the complete set. The result lists the distinct leaf feature IDs in `definitions` and the placed feature IDs in `occurrences`. The `subassembly.id` field identifies the source for provenance.
+
+To place the whole set a second time, call `doc.import_subassembly` with the same path and the new placement. To place one part separately, pass its ID from `definitions` to `doc.occurrence`.

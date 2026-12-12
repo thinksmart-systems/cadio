@@ -5853,10 +5853,11 @@ impl Session {
             });
             def_entries.push((id.clone(), placement, quantity));
         }
-        let primary_def_id = def_entries[0].0.clone();
+        let mut leaf_ids = std::collections::BTreeSet::new();
         let mut occurrences = Vec::with_capacity(def_entries.len());
         let mut total_volume = 0.0_f64;
         for (def_id, local, quantity) in &def_entries {
+            leaf_ids.insert(def_id.clone());
             let composed = compose_occurrence_placements(parent_place, *local);
             let placed = self
                 .occurrence_inner(def_id, composed, *quantity, None, false)?
@@ -5866,18 +5867,13 @@ impl Session {
             created.push(placed.id);
         }
 
-        let sub_ref = cadio_model::SubassemblyRef::new(
-            primary_def_id.clone(),
-            sub_name,
-            &params.path,
-            count,
-            self.unit().as_str(),
-        )?;
+        let sub_ref =
+            cadio_model::SubassemblyRef::new(sub_name, &params.path, count, self.unit().as_str())?;
         self.document.subassemblies.push(sub_ref.clone());
         self.invalidate_caches();
 
         Ok(SubassemblyImportOutput {
-            definition: primary_def_id,
+            definitions: leaf_ids.into_iter().collect(),
             occurrences,
             created,
             subassembly: sub_ref,
@@ -7920,7 +7916,7 @@ fn pattern_matrix_to_euler(m: [[f64; 3]; 3]) -> (f64, f64, f64) {
 /// Output returned by [`Session::import_subassembly`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubassemblyImportOutput {
-    pub definition: String,
+    pub definitions: Vec<String>,
     pub occurrences: Vec<String>,
     pub created: Vec<String>,
     pub subassembly: cadio_model::SubassemblyRef,

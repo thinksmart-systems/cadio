@@ -1788,12 +1788,19 @@ The command registry SHALL expose path-free `.off_tile()` `#[serde(deny_unknown_
 
 ### Requirement: Reviewed path-scoped doc.import_subassembly command
 
-The command registry SHALL register `#[serde(deny_unknown_fields)]` recorded command `doc.import_subassembly` (`IMPORT_SUBASSEMBLY`, declaring `"format": "path"` on `path`, added to `the_scoped_commands_are_the_reviewed_ones`) importing an external `.cadio` Document Program or `.step`/`.stp` assembly file as a reusable assembly definition and placed `Occurrence`, enforcing channel `allow_paths` policy before reading disk.
+The command registry SHALL register `#[serde(deny_unknown_fields)]` recorded command `doc.import_subassembly` (`IMPORT_SUBASSEMBLY`, declaring `"format": "path"` on `path`, added to `the_scoped_commands_are_the_reviewed_ones`) importing the placed leaves of an external `.cadio` Document Program or `.step`/`.stp` assembly file, enforcing channel `allow_paths` policy before reading disk.
 
 #### Scenario: Import external .cadio or STEP sub-assembly within allow_paths and refuse out-of-scope paths
 
 - **WHEN** `doc.import_subassembly` executes with an allowed `.cadio` or `.step`/`.stp` path (and optional placement) vs. a disallowed/relative path or unknown JSON field
-- **THEN** allowed sub-assemblies instantiate one reusable definition plus placed `Occurrence` counted cleanly by `observe.bom` in one undoable step (`doc.undo` / `doc.redo`), `the_scoped_commands_are_the_reviewed_ones` includes `"doc.import_subassembly"`, and disallowed paths, unit mismatches, or invalid files refuse cleanly without reading outside scope or mutating `Session`
+- **THEN** an allowed import SHALL return `definitions` (distinct placeable leaf feature IDs), `occurrences` (placed feature IDs), and `subassembly.id` (a namespaced source metadata identifier).
+- **AND** it SHALL reuse each source leaf definition and preserve the physical quantity and composed placement of each occurrence. The bill of materials SHALL reflect the import in one undoable step.
+- **AND** disallowed paths, unit mismatches and invalid files SHALL be refused without reading outside scope or mutating the session. The reviewed path-command allowlist SHALL include `doc.import_subassembly`.
+
+#### Scenario: Use a complete group again or place one leaf separately
+
+- **WHEN** the same source path is imported again with a different parent placement
+- **THEN** the result SHALL keep the same source identifier and reuse the leaf definitions, with a new occurrence for each placement. A caller SHALL use the source path with `doc.import_subassembly` to place the complete set and a leaf ID from `definitions` with `doc.occurrence` to place one part. The source identifier SHALL identify provenance only.
 
 ### Requirement: Toggleable interactive 2D engineering drawing preview view (ui.drawing_view)
 
