@@ -1,0 +1,3 @@
+- [x] Reproduce the arbitrary half-plate push and reject it before applying the edit.
+- [x] Use the same rule for face and edge selections, keeping the live target explicit.
+- [x] Exercise tied signatures, explicit selection and atomic refusal.

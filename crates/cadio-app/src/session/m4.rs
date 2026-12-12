@@ -58,15 +58,6 @@ fn blend_refusal(error: cadio_kernel::KernelError, entities: &[EntityId]) -> Str
     blend_refusal_string(error.to_string(), entities)
 }
 
-fn rebind_method_from_str(method: &str) -> super::brep_scope::RebindMethod {
-    match method {
-        "direct_identity" => super::brep_scope::RebindMethod::DirectIdentity,
-        "lineage" => super::brep_scope::RebindMethod::Lineage,
-        "signature_fallback" => super::brep_scope::RebindMethod::SignatureFallback,
-        _ => super::brep_scope::RebindMethod::Unresolved,
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_edge_list(
     body: &Body,
@@ -90,34 +81,18 @@ pub(super) fn resolve_edge_list(
     let mut seeds = Vec::new();
     if let Some(ids) = edge_ids {
         for &raw in ids {
-            let eid = EntityId::new(raw);
-            if body.edge(eid).is_some() {
-                if !seeds.contains(&eid) {
-                    seeds.push(eid);
-                }
-            } else {
-                let (resolved, method) = brep_scope.resolve_typed_entity(
+            let id = brep_scope
+                .edit_target(
                     feature_id,
-                    eid,
+                    EntityId::new(raw),
                     super::brep_scope::EntityCategory::Edge,
                     body,
-                );
-                if resolved.is_empty() {
-                    return Err(format!("edge id {raw} does not exist on target body"));
-                }
-                rebinds.push(super::brep_scope::RebindRecord {
-                    consumer_feature: consumer_feature.to_owned(),
-                    target_feature: feature_id.to_owned(),
-                    origin_id: raw,
-                    resolved_ids: resolved.iter().map(|id| id.value()).collect(),
-                    method: rebind_method_from_str(method),
-                    category: super::brep_scope::EntityCategory::Edge,
-                });
-                for id in resolved {
-                    if !seeds.contains(&id) {
-                        seeds.push(id);
-                    }
-                }
+                    consumer_feature,
+                    rebinds,
+                )?
+                .ok_or_else(|| format!("edge id {raw} does not exist on target body"))?;
+            if !seeds.contains(&id) {
+                seeds.push(id);
             }
         }
     }
@@ -170,28 +145,16 @@ pub(super) fn resolve_single_edge(
     rebinds: &mut Vec<super::brep_scope::RebindRecord>,
 ) -> Result<EntityId, String> {
     if let Some(raw) = edge_id {
-        let eid = EntityId::new(raw);
-        if body.edge(eid).is_some() {
-            return Ok(eid);
-        }
-        let (resolved, method) = brep_scope.resolve_typed_entity(
-            feature_id,
-            eid,
-            super::brep_scope::EntityCategory::Edge,
-            body,
-        );
-        let Some(&first) = resolved.first() else {
-            return Err(format!("edge id {raw} does not exist on target body"));
-        };
-        rebinds.push(super::brep_scope::RebindRecord {
-            consumer_feature: consumer_feature.to_owned(),
-            target_feature: feature_id.to_owned(),
-            origin_id: raw,
-            resolved_ids: resolved.iter().map(|id| id.value()).collect(),
-            method: rebind_method_from_str(method),
-            category: super::brep_scope::EntityCategory::Edge,
-        });
-        return Ok(first);
+        return brep_scope
+            .edit_target(
+                feature_id,
+                EntityId::new(raw),
+                super::brep_scope::EntityCategory::Edge,
+                body,
+                consumer_feature,
+                rebinds,
+            )?
+            .ok_or_else(|| format!("edge id {raw} does not exist on target body"));
     }
     if let Some(idx) = edge {
         return body
@@ -220,34 +183,18 @@ pub(super) fn resolve_face_list(
     let mut resolved = Vec::new();
     if let Some(ids) = face_ids {
         for &raw in ids {
-            let fid = EntityId::new(raw);
-            if all_faces.iter().any(|face| face.id == fid) {
-                if !resolved.contains(&fid) {
-                    resolved.push(fid);
-                }
-            } else {
-                let (rebound, method) = brep_scope.resolve_typed_entity(
+            let id = brep_scope
+                .edit_target(
                     feature_id,
-                    fid,
+                    EntityId::new(raw),
                     super::brep_scope::EntityCategory::Face,
                     body,
-                );
-                if rebound.is_empty() {
-                    return Err(format!("face id {raw} does not exist on target body"));
-                }
-                rebinds.push(super::brep_scope::RebindRecord {
-                    consumer_feature: consumer_feature.to_owned(),
-                    target_feature: feature_id.to_owned(),
-                    origin_id: raw,
-                    resolved_ids: rebound.iter().map(|id| id.value()).collect(),
-                    method: rebind_method_from_str(method),
-                    category: super::brep_scope::EntityCategory::Face,
-                });
-                for id in rebound {
-                    if !resolved.contains(&id) {
-                        resolved.push(id);
-                    }
-                }
+                    consumer_feature,
+                    rebinds,
+                )?
+                .ok_or_else(|| format!("face id {raw} does not exist on target body"))?;
+            if !resolved.contains(&id) {
+                resolved.push(id);
             }
         }
     }

@@ -380,7 +380,7 @@ fn unresolved_deleted_and_wrong_category_ids_are_refused() {
             .brep_scope()
             .resolve_typed_entity(&fid, face_id, EntityCategory::Edge, &body);
     assert!(resolved.is_empty());
-    assert_eq!(method, RebindMethod::Unresolved.as_str());
+    assert_eq!(method, RebindMethod::Unresolved);
 
     // Passing an Edge ID where Face is required resolves to Unresolved.
     let (resolved_f, method_f) =
@@ -388,7 +388,7 @@ fn unresolved_deleted_and_wrong_category_ids_are_refused() {
             .brep_scope()
             .resolve_typed_entity(&fid, edge_id, EntityCategory::Face, &body);
     assert!(resolved_f.is_empty());
-    assert_eq!(method_f, RebindMethod::Unresolved.as_str());
+    assert_eq!(method_f, RebindMethod::Unresolved);
 
     // 3. Explicitly deleted edge (after chamfer replaces edge_id without replacement) is refused.
     dispatch(
@@ -404,4 +404,77 @@ fn unresolved_deleted_and_wrong_category_ids_are_refused() {
         json!({ "id": fid, "edge_ids": [edge_id.value()], "radius": 0.5 }),
     );
     assert!(matches!(err_deleted, CommandError::Refused(_)));
+}
+
+#[test]
+fn a_split_plate_requires_a_specific_successor_before_pushing_a_face() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    for (command, params) in [
+        (
+            "doc.create_body",
+            json!({"width":20,"height":20,"above":5,"below":5}),
+        ),
+        (
+            "doc.create_body",
+            json!({"width":4,"height":24,"above":12,"below":12}),
+        ),
+        ("doc.place", json!({"id":"f2","x":0})),
+        (
+            "doc.boolean",
+            json!({"a":"f1","b":"f2","operation":"difference","fuzzy_tolerance":1e-6}),
+        ),
+    ] {
+        dispatch(&registry, &mut session, command, params);
+    }
+    let stock = feature_body(&session, "f1");
+    let cut = feature_body(&session, "f3");
+    let top = stock.shells[0].faces.iter().find(|f|matches!(stock.surface(f.surface),Some(cadio_model::SurfaceDef::Plane{normal,..}) if normal.z>0.99)).unwrap().id;
+    let (children, _) =
+        session
+            .brep_scope()
+            .resolve_typed_entity("f3", top, EntityCategory::Face, &cut);
+    assert_eq!(children.len(), 2);
+    let offset = |id: u64| json!({"id":"f3","faces":[id],"distance":1});
+    let scope = session.brep_scope().clone();
+    let undo = session.undo_depth();
+    let program = session.program().to_vec();
+    let error = dispatch_err(
+        &registry,
+        &mut session,
+        "doc.offset_faces",
+        offset(top.value()),
+    );
+    assert!(error.to_string().contains("ambiguous"), "{error}");
+    // The slot also breaks a long edge into two equal candidates.
+    // Its signature alone cannot establish which half to chamfer.
+    let edge = stock
+        .edges
+        .iter()
+        .find(|e| {
+            matches!(stock.curve(e.curve),
+        Some(cadio_model::CurveDef::Line { direction, .. }) if direction.x.abs()>0.99)
+        })
+        .unwrap();
+    let error = dispatch_err(
+        &registry,
+        &mut session,
+        "doc.chamfer",
+        json!({"id":"f3","edge_ids":[edge.id.value()],"distance":0.5}),
+    );
+    assert!(error.to_string().contains("no unique successor"), "{error}");
+    assert_eq!(session.brep_scope(), &scope);
+    assert_eq!(session.undo_depth(), undo);
+    assert_eq!(session.program(), program);
+    assert_eq!(feature_body(&session, "f3"), cut);
+    dispatch(
+        &registry,
+        &mut session,
+        "doc.offset_faces",
+        offset(children[1].value()),
+    );
+    let updated = session.document_feature("f3").unwrap();
+    assert!((updated.volume().unwrap() - 3360.).abs() < 1e-6);
+    dispatch(&registry, &mut session, "doc.undo", json!({}));
+    assert_eq!(feature_body(&session, "f3"), cut);
 }
