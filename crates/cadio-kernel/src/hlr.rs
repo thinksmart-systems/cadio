@@ -17,11 +17,14 @@ use cadio_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::classify::{PreparedFaceTrim, PreparedRayFace};
+use crate::classify::PreparedFaceTrim;
 use crate::error::KernelError;
 use crate::spatial::{Aabb3, Bvh};
 use crate::surface_eval::SurfaceEval;
 use crate::tessellate::{Triangle, rings_of, tessellate_faces};
+
+mod occlusion;
+use occlusion::OccludingFace;
 
 /// Orthographic or custom camera view direction for 2D drawing projection.
 ///
@@ -716,19 +719,6 @@ impl CameraBasis {
     }
 }
 
-struct OccludingFace<'a> {
-    body_index: usize,
-    body: &'a Body,
-    face: &'a Face,
-    surface: &'a SurfaceDef,
-    is_planar: bool,
-    min_2d: [f64; 2],
-    max_2d: [f64; 2],
-    min_depth: f64,
-    ray_face: Option<PreparedRayFace<'a>>,
-    analytic_trim: std::cell::OnceCell<Option<PreparedFaceTrim<'a>>>,
-}
-
 struct CutCapOccluder {
     body_index: usize,
     face_id: EntityId,
@@ -959,28 +949,14 @@ fn collect_occluding_faces<'a>(
                 else {
                     continue;
                 };
-                let ray_face = matches!(
-                    surface,
-                    SurfaceDef::Torus { .. }
-                        | SurfaceDef::Revolution { .. }
-                        | SurfaceDef::Extrusion { .. }
-                        | SurfaceDef::Offset { .. }
-                        | SurfaceDef::Nurbs(_)
-                )
-                .then(|| PreparedRayFace::new(body, face, tol))
-                .flatten();
-                faces.push(OccludingFace {
+                faces.push(OccludingFace::new(
                     body_index,
                     body,
                     face,
                     surface,
-                    is_planar: matches!(surface, SurfaceDef::Plane { .. }),
-                    min_2d,
-                    max_2d,
-                    min_depth,
-                    ray_face,
-                    analytic_trim: std::cell::OnceCell::new(),
-                });
+                    (min_2d, max_2d, min_depth),
+                    tol,
+                ));
             }
         }
     }
@@ -3275,10 +3251,7 @@ fn ray_hits_occluding_face(
         if adj_curved && occ.surface.eval(u, v).normal.dot(ray_dir).abs() <= 0.1 {
             return false;
         }
-        occ.analytic_trim
-            .get_or_init(|| PreparedFaceTrim::new(occ.body, occ.face, face_index.tol))
-            .as_ref()
-            .is_some_and(|trim| trim.contains_uv((u, v)))
+        occ.contains_uv((u, v), face_index.tol)
     };
 
     match occ.surface {

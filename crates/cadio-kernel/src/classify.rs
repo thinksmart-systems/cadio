@@ -28,6 +28,9 @@ use crate::error::KernelError;
 use crate::spatial::{Aabb3, Bvh};
 use crate::surface_eval::SurfaceEval;
 
+mod trim;
+pub(crate) use trim::PreparedFaceTrim;
+
 /// Where a point stands against a closed solid.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PointLocation {
@@ -103,34 +106,6 @@ const PARITY_SLOPE: f64 = INV_PI;
 /// rim is judged in space, so a periodic parameter and a curved chart need no separate rule.
 pub fn point_in_face_uv(body: &Body, face: &Face, uv: (f64, f64), tolerance: Tolerance) -> bool {
     PreparedFaceTrim::new(body, face, tolerance).is_some_and(|trim| trim.contains_uv(uv))
-}
-
-/// The trim chart for repeated containment queries against the same face.
-pub(crate) struct PreparedFaceTrim<'a> {
-    surface: &'a SurfaceDef,
-    chart: Chart,
-    bound: f64,
-}
-
-impl<'a> PreparedFaceTrim<'a> {
-    pub(crate) fn new(body: &'a Body, face: &Face, tolerance: Tolerance) -> Option<Self> {
-        Some(Self {
-            surface: body.surface(face.surface)?,
-            chart: chart_of(body, face, tolerance)?,
-            bound: linear(tolerance),
-        })
-    }
-
-    pub(crate) fn contains_uv(&self, uv: (f64, f64)) -> bool {
-        if !(uv.0.is_finite() && uv.1.is_finite()) {
-            return false;
-        }
-        if covers_uv(&self.chart, uv) {
-            return true;
-        }
-        let at = self.surface.eval(uv.0, uv.1).point;
-        self.chart.rim_within(at, self.bound)
-    }
 }
 
 /// A point strictly inside the face, as far from every rim of the trim as this build can place it.
