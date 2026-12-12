@@ -285,6 +285,7 @@ impl Part21 {
                     let [x, y, z] = local_pos;
                     let (product, name) = &ctx.products[child];
                     parents.push(cadio_model::AssemblyFrame {
+                        quantity: 1,
                         product: product.clone(),
                         name: name.clone(),
                         usage: usage_id.clone(),
@@ -332,6 +333,7 @@ impl Part21 {
                 identity_pos,
                 &mut vec![products[&root].0.clone()],
                 &mut vec![cadio_model::AssemblyFrame {
+                    quantity: 1,
                     product: products[&root].0.clone(),
                     name: products[&root].1.clone(),
                     usage: products[&root].0.clone(),

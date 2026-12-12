@@ -51,10 +51,10 @@ pub(super) fn run(
         });
     }
 
-    let model = document_parts(ctx.session, "").map_err(CommandError::Refused)?;
+    let mut model = document_parts(ctx.session, "").map_err(CommandError::Refused)?;
     let mut products = Products::default();
     let mut instances = 0usize;
-    for part in &model.parts {
+    for part in &mut model.parts {
         // STEP requires a separate usage record and frame for each physical copy.
         // Bound the expansion before allocating for a compact document quantity.
         const MAX_INSTANCES: usize = 100_000;
@@ -66,6 +66,15 @@ pub(super) fn run(
             )));
         }
         instances += count;
+        // Count physical leaves once, then emit the multiplicity at its owning level.
+        for frame in &part.parents {
+            if part.quantity < 1 || frame.quantity < 1 || part.quantity % frame.quantity != 0 {
+                return Err(CommandError::Refused(
+                    "invalid assembly mount quantity".into(),
+                ));
+            }
+            part.quantity /= frame.quantity;
+        }
     }
     let used: std::collections::BTreeSet<_> = model.parts.iter().map(|p| &p.definition).collect();
     for def in model.definitions {
@@ -160,7 +169,7 @@ impl Products {
             let node = self.product(frame, content);
             children.push(Child {
                 node,
-                placements: vec![frame.placement],
+                placements: vec![frame.placement; frame.quantity as usize],
             });
         }
         Ok(children)
