@@ -22,6 +22,83 @@ fn a_box_the_kernel_built_passes() {
 }
 
 #[test]
+fn rejects_euler_counts_above_the_closed_shell_limit_or_of_wrong_parity() {
+    let mut extra_vertices = box_body();
+    // Two unused vertices keep parity even but make the implied genus negative.
+    for id in [9000, 9001] {
+        let mut orphan = extra_vertices.vertices[0].clone();
+        orphan.id = cadio_model::EntityId::new(id);
+        extra_vertices.vertices.push(orphan);
+    }
+    assert_eq!(validate(&extra_vertices), Err(ValidationError::Euler));
+
+    let mut extra_edge = box_body();
+    let mut orphan = extra_edge.edges[0].clone();
+    orphan.id = cadio_model::EntityId::new(9000);
+    extra_edge.edges.push(orphan);
+    assert_eq!(validate(&extra_edge), Err(ValidationError::Euler));
+}
+
+#[test]
+fn a_square_hole_keeps_the_shell_euler_characteristic() {
+    use cadio_kernel::{extrude, mass};
+    use cadio_model::{Point2, Segment};
+    let line = |a: (f64, f64), b: (f64, f64)| Segment::Line {
+        from: Point2::new(a.0, a.1),
+        to: Point2::new(b.0, b.1),
+    };
+    // a hole is written clockwise: right, down, left, up
+    let hole = vec![
+        line((2.0, 2.0), (2.0, 4.0)),
+        line((2.0, 4.0), (4.0, 4.0)),
+        line((4.0, 4.0), (4.0, 2.0)),
+        line((4.0, 2.0), (2.0, 2.0)),
+    ];
+    let profile = Profile::rectangle(20.0, 10.0).with_holes(vec![hole]);
+    let body = extrude(
+        &profile,
+        Limit::offset(1.0),
+        Limit::offset(1.0),
+        Tolerance::default(),
+    )
+    .expect("a plate with a square hole extrudes");
+    validate(&body).expect("genus one passes the Euler check");
+    let area = 200.0 - 4.0;
+    assert!((mass::volume(&body) - area * 2.0).abs() < 1e-9);
+    assert_eq!(body.face_count(), 10);
+}
+
+#[test]
+fn each_disconnected_solid_contributes_one_shell_to_the_euler_count() {
+    use cadio_kernel::capability::BooleanOperation;
+    use cadio_kernel::solid_boolean::combine_bodies;
+
+    let left = box_body();
+    let right = left.translated([100.0, 0.0, 0.0]);
+    let union = combine_bodies(&left, &right, BooleanOperation::Union, Tolerance::default())
+        .expect("disjoint boxes produce separate shells");
+    assert_eq!(union.shells.len(), 2);
+    assert_eq!(validate(&union), Ok(()));
+}
+
+#[test]
+fn closed_shell_requires_volume_relative_to_its_cubed_extent() {
+    let profile = Profile::rectangle(1000.0, 0.001);
+    let plate = |depth| {
+        let half = Limit::offset(depth / 2.0);
+        extrude_on(&profile, Plane::xy(), half, half, Tolerance::default())
+    };
+    // At this extent the volume threshold is about 0.001.
+    plate(0.01).expect("enough enclosed volume");
+    assert!(matches!(
+        plate(0.0005),
+        Err(cadio_kernel::KernelError::InvalidTopology {
+            check: "no enclosed volume"
+        })
+    ));
+}
+
+#[test]
 fn two_distinct_vertices_on_one_point_are_a_degenerate_edge() {
     let mut body = box_body();
     let [first, second] = [body.vertices[0].id, body.vertices[1].id];
@@ -56,17 +133,19 @@ fn a_vertex_that_has_drifted_off_its_edge_is_refused() {
     // characteristic still holds. The corner has simply stopped standing on the curve that runs through it.
     let mut body = box_body();
     let vertex = body.edges[0].vertices[0];
-    let found = body
+    let index = body
         .vertices
-        .iter_mut()
-        .find(|candidate| candidate.id == vertex)
+        .iter()
+        .position(|candidate| candidate.id == vertex)
         .expect("the vertex");
-    found.point = Point3::new(found.point.x + 1.0, found.point.y + 1.0, found.point.z);
-    assert_eq!(
-        validate(&body),
-        Err(ValidationError::VertexOffCurve),
-        "a corner one millimetre off its own edge is not a corner"
-    );
+    let original = body.vertices[index].point;
+    let drifted = Point3::new(original.x + 1.0, original.y + 1.0, original.z);
+    for _ in 0..2 {
+        body.vertices[index].point = drifted;
+        assert_eq!(validate(&body), Err(ValidationError::VertexOffCurve));
+        body.vertices[index].point = original;
+        validate(&body).expect("restoring the vertex restores valid geometry");
+    }
 }
 
 #[test]
@@ -221,6 +300,30 @@ fn circle_from(start: f64, span: f64) -> cadio_model::CurveDef {
         radius: 1.0,
         start,
         span,
+    }
+}
+
+#[test]
+fn arc_distance_uses_the_angular_tolerance_only_near_the_swept_end() {
+    let centre = Point3::new(0.0, 0.0, 0.0);
+    let axis = Vector3::new(0.0, 0.0, 1.0);
+    // At this radius the angular tolerance is much larger than floating-point coordinate noise.
+    let radius = 1e10;
+    let circle = cadio_model::CurveDef::circle(centre, axis, radius);
+    let point_at_angle = |angle| circle.point_at(angle / std::f64::consts::TAU);
+    let start = 0.7;
+    for span in [1.0_f64, -1.0, 0.0] {
+        let arc = cadio_model::CurveDef::arc(centre, axis, radius, start, span);
+        let just_inside = point_at_angle(start + span + 0.5e-12_f64.copysign(span));
+        assert!(distance_to_curve(&arc, just_inside) < 1e-5, "span {span}");
+
+        let just_outside = point_at_angle(start + span + 2e-12_f64.copysign(span));
+        let end_distance = just_outside.distance(arc.point_at(1.0));
+        assert!(end_distance > 0.01);
+        assert!(
+            (distance_to_curve(&arc, just_outside) - end_distance).abs() < 1e-5,
+            "span {span}"
+        );
     }
 }
 
@@ -458,6 +561,92 @@ fn an_edge_that_leaves_a_spheres_radius_is_off_the_sphere() {
         Err(ValidationError::CurveOffSurface),
         "a chord through a sphere is off it"
     );
+}
+
+#[test]
+fn a_face_accepts_its_exact_surface_distance_limit() {
+    use cadio_model::{CurveDef, SurfaceDef};
+
+    let origin = Point3::new(0.0, 0.0, 0.0);
+    let axis = Vector3::new(0.0, 0.0, 1.0);
+    let plane = SurfaceDef::plane(origin, axis);
+    let p = Point3::new;
+    for (surface, a, b, limit) in [
+        (plane.clone(), p(0.0, 0.0, 0.125), p(2.0, 0.0, 0.125), 0.125),
+        (
+            SurfaceDef::cylinder(origin, axis, 4.0),
+            p(4.125, 0.0, 0.0),
+            p(4.125, 0.0, 2.0),
+            0.125,
+        ),
+        (
+            SurfaceDef::offset(plane, 2.0),
+            p(0.0, 0.0, 2.125),
+            p(2.0, 0.0, 2.125),
+            0.125,
+        ),
+        (
+            SurfaceDef::sphere(origin, 4.875),
+            p(4.0, 0.0, 0.0),
+            p(5.0, 0.0, 0.0),
+            0.875,
+        ),
+    ] {
+        let mut body = carrier(surface, CurveDef::line(a, b), a, b);
+        body.kind = cadio_model::BodyKind::Sheet;
+        body.shells[0].faces.truncate(1);
+        body.shells[0].faces[0].tolerance.linear = limit;
+        for edge in &mut body.edges {
+            edge.tolerance.linear = limit;
+        }
+        for vertex in &mut body.vertices {
+            vertex.tolerance.linear = limit;
+        }
+        assert_eq!(validate(&body), Ok(()), "{:?}", body.surfaces[0]);
+        body.shells[0].faces[0].tolerance.linear = limit - 0.0625;
+        assert_eq!(validate(&body), Err(ValidationError::CurveOffSurface));
+    }
+}
+
+#[test]
+fn surface_checks_see_a_curve_that_leaves_the_face_between_its_ends() {
+    use cadio_model::{CurveDef, NurbsCurve, SurfaceDef};
+
+    let origin = Point3::new(0.0, 0.0, 0.0);
+    let axis = Vector3::new(0.0, 0.0, 1.0);
+    let p = Point3::new;
+    for (surface, controls) in [
+        (
+            SurfaceDef::cylinder(origin, axis, 4.0),
+            [p(4.0, 0.0, 0.0), p(5.0, 0.0, 1.0), p(4.0, 0.0, 2.0)],
+        ),
+        (
+            SurfaceDef::offset(SurfaceDef::plane(origin, axis), 2.0),
+            [p(0.0, 0.0, 2.0), p(1.0, 0.0, 3.0), p(2.0, 0.0, 2.0)],
+        ),
+        (
+            SurfaceDef::sphere(origin, 4.0),
+            [p(4.0, 0.0, 0.0), p(2.0, 2.0, 0.0), p(0.0, 4.0, 0.0)],
+        ),
+    ] {
+        let [a, _, b] = controls;
+        let curve = NurbsCurve::new(
+            2,
+            controls.to_vec(),
+            vec![1.0; 3],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        )
+        .expect("quadratic test curve");
+        let mut body = carrier(surface, CurveDef::Nurbs(curve), a, b);
+        body.kind = cadio_model::BodyKind::Sheet;
+        body.shells[0].faces.truncate(1);
+        assert_eq!(
+            validate(&body),
+            Err(ValidationError::CurveOffSurface),
+            "{:?}",
+            body.surfaces[0]
+        );
+    }
 }
 
 #[test]
