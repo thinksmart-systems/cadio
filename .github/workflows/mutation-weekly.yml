@@ -48,7 +48,7 @@ jobs:
               --file "$MUTATE_FILE" \
               --timeout 60 \
               --no-shuffle \
-              -- --test geometric_validate --test body_kind --test tolerance_order --test orientation --locked
+              -- --test curve_distance --test geometric_validate --test body_kind --test tolerance_order --test orientation --locked
           else
             mkdir -p mutants.out
             cargo mutants \
@@ -64,7 +64,7 @@ jobs:
               --timeout 60 \
               --no-shuffle \
               --output mutants.out/kernel \
-              -- --test geometric_validate --test body_kind --test tolerance_order --test proptest_invariants --locked
+              -- --test curve_distance --test geometric_validate --test body_kind --test tolerance_order --test proptest_invariants --locked
           fi
       - name: Upload mutants.out artifact
         if: always()
