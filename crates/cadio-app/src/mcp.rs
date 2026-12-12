@@ -1,8 +1,7 @@
 //! `cadio mcp`: the registry, spoken as MCP on stdio.
 //!
-//! A client launches this, so this is a server; the window is the thing being driven. The tool list is
-//! not written here — it is `system.commands` read from whichever session the bridge is attached to, so
-//! a command registered today is a tool today and there is no second vocabulary to drift.
+//! The client launches this server to drive a window or a headless session. The tool list comes from
+//! this build's command registry, so each registered command has a corresponding tool.
 //!
 //! Framing is one JSON-RPC 2.0 message per line, which is the stdio transport MCP states.
 
@@ -13,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::agent::journal::digest;
 use crate::agent::{Host, Request, Response, channel};
+use crate::session::{Registry, builtin};
 
 /// The protocol version this server implements.
 const PROTOCOL: &str = "2025-06-18";
@@ -108,36 +108,27 @@ impl Backend {
             }),
         }
     }
+}
 
-    /// The tool list.
-    ///
-    /// It is read from *this build's* registry rather than asked of the session, because it is the
-    /// same registry on both sides of the socket — and because asking cost more than a round trip: a
-    /// `system.commands` request is a call like any other, so a client that had just sent `agent.stop`
-    /// had the stop spent on the bridge's own lookup, and the tool it then asked for looked missing.
-    fn tools(&mut self) -> Result<Vec<Value>, String> {
-        let _ = self;
-        let registry = crate::session::Registry::new(crate::session::builtin());
-        Ok(registry
-            .commands()
-            .iter()
-            .map(|command| {
-                let name = command.id.to_owned();
-                let label = command.label;
-                let short = command.short;
-                json!({
-                    "name": name,
-                    "title": label,
-                    "description": if short.is_empty() {
-                        label.to_owned()
-                    } else {
-                        format!("{label} ({short})")
-                    },
-                    "inputSchema": command.params_schema(),
-                })
+fn tool_descriptions(registry: &Registry) -> Vec<Value> {
+    registry
+        .commands()
+        .iter()
+        .map(|command| {
+            let label = command.label;
+            let short = command.short;
+            json!({
+                "name": command.id,
+                "title": label,
+                "description": if short.is_empty() {
+                    label.to_owned()
+                } else {
+                    format!("{label} ({short})")
+                },
+                "inputSchema": command.params_schema(),
             })
-            .collect())
-    }
+        })
+        .collect()
 }
 
 /// Answer requests until the input ends. One line in, one line out.
@@ -147,6 +138,9 @@ pub fn serve<R: BufRead, W: Write>(
     backend: &mut Backend,
     allow: &[PathBuf],
 ) -> std::io::Result<()> {
+    // Discovering tools through the bridge's local registry leaves the session untouched.
+    // A system.commands request would consume a pending agent.stop.
+    let registry = Registry::new(builtin());
     let mut line = String::new();
     loop {
         line.clear();
@@ -185,17 +179,10 @@ pub fn serve<R: BufRead, W: Write>(
             )),
             "notifications/initialized" | "notifications/cancelled" => None,
             "ping" => Some(ok_answer(id.clone().unwrap_or(Value::Null), json!({}))),
-            "tools/list" => match backend.tools() {
-                Ok(tools) => Some(ok_answer(
-                    id.clone().unwrap_or(Value::Null),
-                    json!({ "tools": tools }),
-                )),
-                Err(message) => Some(error_answer(
-                    id.clone().unwrap_or(Value::Null),
-                    -32603,
-                    &message,
-                )),
-            },
+            "tools/list" => Some(ok_answer(
+                id.clone().unwrap_or(Value::Null),
+                json!({ "tools": tool_descriptions(&registry) }),
+            )),
             "tools/call" => {
                 let params = message.get("params").cloned().unwrap_or(json!({}));
                 let name = params
@@ -210,15 +197,7 @@ pub fn serve<R: BufRead, W: Write>(
                         -32602,
                         "tools/call needs `name`",
                     ))
-                } else if !backend
-                    .tools()
-                    .map(|tools| {
-                        tools
-                            .iter()
-                            .any(|tool| tool["name"].as_str() == Some(name.as_str()))
-                    })
-                    .unwrap_or(false)
-                {
+                } else if registry.get(&name).is_none() {
                     // No command, no tool: this is a protocol error, not a refusal.
                     Some(error_answer(
                         id.clone().unwrap_or(Value::Null),
