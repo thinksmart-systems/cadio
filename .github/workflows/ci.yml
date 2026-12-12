@@ -100,7 +100,8 @@ jobs:
       - uses: ./.github/actions/setup-ci
       - name: Build the entire workspace and exercise the shipping binary
         run: |
-          cargo build --workspace --locked
+          cargo build --workspace --locked \
+            --config profile.dev.codegen-units=4 --config profile.dev.build-override.codegen-units=4
           "$CARGO_TARGET_DIR/debug/cadio" --version
 
   workspace-check:
@@ -284,15 +285,29 @@ jobs:
           system: desktop
           cache-group: desktop-ci
       - name: Compile both suites against the shipping app
-        id: build
         run: cargo test --locked --profile ci -p cadio-app --test modeling --test benchmarks --no-run
-      - name: Run modeling tests
+      - name: Run both suites on independent displays
         run: |
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test --locked --profile ci -p cadio-app --test modeling -- --test-threads=1
-      - name: Run mechanical benchmarks
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          CADIO_DATA_HOME=$(mktemp -d) xvfb-run -a cargo test --locked --profile ci -p cadio-app --test benchmarks -- --test-threads=1
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          suites=(modeling benchmarks)
+          pids=()
+          for index in "${!suites[@]}"; do
+            suite=${suites[index]}
+            mkdir "$work/$suite"
+            CADIO_DATA_HOME="$work/$suite" XDG_CACHE_HOME="$work/$suite/cache" \
+              xvfb-run --server-num="$((100 + index))" \
+              cargo test --locked --profile ci -p cadio-app --test "$suite" -- --test-threads=1 \
+              > "$work/$suite.log" 2>&1 &
+            pids+=("$!")
+          done
+
+          status=0
+          for index in "${!suites[@]}"; do
+            wait "${pids[index]}" || status=$?
+            cat "$work/${suites[index]}.log"
+          done
+          exit "$status"
 
   step-transfer:
     name: Independent Open CASCADE STEP transfer
