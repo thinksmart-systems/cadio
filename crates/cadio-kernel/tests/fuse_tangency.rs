@@ -4,6 +4,8 @@
 //! 3. `FuseOptions::fuzzy_tolerance` pre-boolean alignment
 //! 4. `general_fuse_many` (connected components, balanced Union tree, ascending-volume Intersection, Removal)
 
+#![allow(clippy::unwrap_used, reason = "integration test fixtures fail fast")]
+
 use cadio_kernel::capability::BooleanOperation;
 use cadio_kernel::classify::{TangentCellClass, classify_tangent_junction};
 use cadio_kernel::fuse::{FuseOptions, general_fuse_many, general_fuse_with_options};

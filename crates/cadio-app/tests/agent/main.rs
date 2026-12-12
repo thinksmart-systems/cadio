@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, reason = "integration test fixtures fail fast")]
+
 mod agent_channel;
 mod agent_mcp;
 mod agent_presence;

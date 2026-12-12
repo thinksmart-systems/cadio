@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, reason = "integration test fixtures fail fast")]
+
 mod annulus;
 mod band_orientation;
 mod band_side;

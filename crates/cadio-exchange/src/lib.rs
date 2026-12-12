@@ -9,8 +9,6 @@
 //! engineering drawing sheets.
 //! No proprietary CAD runtime is a dependency.
 
-#![deny(clippy::unwrap_used)]
-
 mod contour2d;
 pub mod dxf;
 pub mod gltf;

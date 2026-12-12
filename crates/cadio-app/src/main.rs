@@ -1,5 +1,3 @@
-#![deny(clippy::unwrap_used)]
-
 use cadio_app::distribution;
 
 fn main() -> std::process::ExitCode {

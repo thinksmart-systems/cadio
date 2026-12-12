@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, reason = "integration test fixtures fail fast")]
+
 mod gallery;
 
 #[cfg(feature = "nsh")]
