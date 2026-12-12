@@ -582,9 +582,10 @@ pub(crate) fn sketch_sections<N: From<String>>(
         label,
         glyph_id: "sketch.constrain",
         glyph_params: json!({ "kind": key }),
-        available: registry
-            .get("sketch.constrain")
-            .is_some_and(|c| c.available(session)),
+        available: state.constraints.iter().any(|p| p["kind"] == key)
+            && registry
+                .get("sketch.constrain")
+                .is_some_and(|c| c.available(session)),
         chosen: false,
     };
 
@@ -763,118 +764,6 @@ pub(crate) fn sketch_sections<N: From<String>>(
                     false,
                 )),
             ],
-        },
-    ]
-}
-
-pub(crate) fn drawing_sections<N: From<String>>(
-    registry: &Registry,
-    session: &Session,
-    zoom: f32,
-    section_on: bool,
-) -> Vec<ContextualSection<N>> {
-    let zoom_in = (zoom * 1.25).clamp(0.25, 8.);
-    let zoom_out = (zoom / 1.25).clamp(0.25, 8.);
-    let drawing_cmd = |name: &'static str,
-                       target: &'static str,
-                       params: Value,
-                       label: &'static str,
-                       glyph_id: &'static str,
-                       chosen: bool| ResolvedTile {
-        name: name.to_owned().into(),
-        target,
-        params,
-        label,
-        glyph_id,
-        glyph_params: json!({}),
-        available: registry.get(target).is_some_and(|c| c.available(session)),
-        chosen,
-    };
-
-    vec![
-        ContextualSection {
-            key: "DrawingView",
-            label: "Sheet View",
-            slots: vec![
-                ContextualSlot::Hero(drawing_cmd(
-                    "toolbar:drawing.fit",
-                    "ui.drawing_view",
-                    json!({ "open": true, "reset": true }),
-                    "Fit",
-                    "view.fit",
-                    false,
-                )),
-                ContextualSlot::Stack(vec![
-                    drawing_cmd(
-                        "toolbar:drawing.zoom_in",
-                        "ui.drawing_view",
-                        json!({ "open": true, "zoom": zoom_in }),
-                        "Zoom In",
-                        "view.zoom_feature",
-                        false,
-                    ),
-                    drawing_cmd(
-                        "toolbar:drawing.zoom_out",
-                        "ui.drawing_view",
-                        json!({ "open": true, "zoom": zoom_out }),
-                        "Zoom Out",
-                        "ui.unisolate",
-                        false,
-                    ),
-                ]),
-                ContextualSlot::Hero(drawing_cmd(
-                    "toolbar:drawing.section",
-                    "ui.drawing_view",
-                    json!({ "open": true, "include_section": !section_on }),
-                    "Section",
-                    "view.section",
-                    section_on,
-                )),
-            ],
-        },
-        ContextualSection {
-            key: "DrawingExport",
-            label: "Export",
-            slots: vec![
-                ContextualSlot::Hero(drawing_cmd(
-                    "toolbar:drawing.export_pdf",
-                    "doc.export_pdf",
-                    json!({ "include_section": section_on }),
-                    "PDF",
-                    "doc.export_pdf",
-                    false,
-                )),
-                ContextualSlot::Stack(vec![
-                    drawing_cmd(
-                        "toolbar:drawing.export_dxf",
-                        "doc.export_dxf",
-                        json!({ "sheet": true }),
-                        "DXF",
-                        "doc.export_dxf",
-                        false,
-                    ),
-                    drawing_cmd(
-                        "toolbar:drawing.export_svg",
-                        "doc.export_svg",
-                        json!({ "sheet": true }),
-                        "SVG",
-                        "doc.export_svg",
-                        false,
-                    ),
-                ]),
-            ],
-        },
-        ContextualSection {
-            key: "DrawingSession",
-            label: "Sheet",
-            slots: vec![ContextualSlot::Hero(drawing_cmd(
-                "toolbar:drawing.close",
-                "ui.drawing_view",
-                json!({ "open": false }),
-                "Close 2D",
-                "doc.cancel_body",
-                false,
-            ))],
         },
     ]
 }

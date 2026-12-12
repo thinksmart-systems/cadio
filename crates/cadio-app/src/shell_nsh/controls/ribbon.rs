@@ -547,7 +547,15 @@ pub(super) fn render(w: Window) -> View {
         ));
     }
     if !full {
-        tabs = tabs.child(compact::tools(w, active));
+        if active == RibbonTab::Sketch {
+            tabs = tabs.child(view().flex_1())
+        } else if active == RibbonTab::Drawing {
+            tabs = tabs
+                .child(super::super::drawing::tools(w))
+                .child(view().flex_1());
+        } else {
+            tabs = tabs.child(compact::tools(w, active));
+        }
     } else {
         tabs = tabs.child(view().flex_1());
     }
@@ -563,6 +571,14 @@ pub(super) fn render(w: Window) -> View {
     if !full {
         return tabs;
     }
+    if active == RibbonTab::Drawing {
+        return col().child(tabs).child(
+            row()
+                .px(px(8.))
+                .bg(color!(t, card))
+                .child(super::super::drawing::tools(w)),
+        );
+    }
     let selection = computed(move || {
         w.changed.get();
         w.read(|s| (s.active_tab_id(), s.session().selected_feature_ids()))
@@ -572,16 +588,6 @@ pub(super) fn render(w: Window) -> View {
         w.read(|s| {
             if active == RibbonTab::Sketch {
                 s.sketch_draft().map(|d| d.ribbon(s.sketch_grid_snap))
-            } else {
-                None
-            }
-        })
-    });
-    let drawing = computed(move || {
-        w.changed.get();
-        w.read(|s| {
-            if active == RibbonTab::Drawing {
-                Some(s.drawing().ribbon())
             } else {
                 None
             }
@@ -620,8 +626,6 @@ pub(super) fn render(w: Window) -> View {
         };
         let contextual = if let Some(state) = sketch.get() {
             w.read(|s| ribbon::sketch_sections(&s.registry, s.session(), &state))
-        } else if let Some((zoom, section)) = drawing.get() {
-            w.read(|s| ribbon::drawing_sections(&s.registry, s.session(), zoom, section))
         } else {
             Vec::new()
         };

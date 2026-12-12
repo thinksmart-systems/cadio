@@ -5,9 +5,17 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
         w.changed.get();
         w.read(|s| s.typed.active())
     });
-    let command_id = computed(move || active.with(|task| task.as_ref().map(|(id, _)| *id)));
+    // Only a change of mode changes the field set. Retargeting or typing must
+    // preserve both the focused input and its current numeric draft.
+    let command_id = computed(move || {
+        active.with(|task| {
+            task.as_ref()
+                .map(|(id, info)| (*id, info["mode"].as_str().unwrap_or_default().to_owned()))
+        })
+    });
+    let advanced = signal(false);
     col().child(mate_preview_buttons(w)).child(dynamic(move || {
-        let Some(id) = command_id.get() else {
+        let Some((id, mode)) = command_id.get() else {
             return view();
         };
         let t = w.colors();
@@ -19,12 +27,91 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
             return view();
         };
         let short = id.trim_start_matches("ui.begin_");
+        let label = match short {
+            "push_pull" => "Push / pull",
+            "chamfer" => "Chamfer",
+            _ => label,
+        };
         let mut rows = col()
             .gap(px(4.))
             .child(text(label).text_color(color!(t, ink)));
+        let modes: &[(&str, &str)] = match short {
+            "push_pull" => &[("offset", "Offset"), ("move", "Move"), ("delete", "Delete")],
+            "chamfer" => &[
+                ("symmetric", "Equal"),
+                ("asymmetric", "Two sides"),
+                ("distance_angle", "Angle"),
+            ],
+            _ => &[],
+        };
+        if !modes.is_empty() {
+            let mut choices = row().gap(px(2.));
+            for &(value, caption) in modes {
+                choices = choices.child(
+                    button(
+                        w,
+                        format!("task:{short}:choose:{value}"),
+                        caption,
+                        id,
+                        json!({"mode":value}),
+                    )
+                    .px(px(5.))
+                    .bg(if mode == value {
+                        color!(t, accent_soft)
+                    } else {
+                        color!(t, chip)
+                    }),
+                );
+            }
+            rows = rows.child(pane(w, format!("task:{short}:mode"), choices));
+        }
+        if short == "push_pull" {
+            rows = rows
+                .child(local_button(
+                    w,
+                    "task:push_pull:advanced",
+                    if advanced.get() {
+                        "Hide target fields"
+                    } else {
+                        "Edit target fields"
+                    },
+                    move || advanced.set(!advanced.get_untracked()),
+                ))
+                .child(
+                    text(move || {
+                        active.with(|a| {
+                            a.as_ref()
+                                .map(|(_, p)| {
+                                    format!(
+                                        "{}  ·  Faces {}",
+                                        p["id"].as_str().unwrap_or("Select a body"),
+                                        p["faces"]
+                                    )
+                                })
+                                .unwrap_or_default()
+                        })
+                    })
+                    .truncate()
+                    .text_color(color!(t, dim)),
+                );
+        }
         if let Some(fields) = schema["properties"].as_object() {
             for (key, spec) in fields {
                 if matches!(key.as_str(), "open" | "commit" | "cancel") {
+                    continue;
+                }
+                let show = match (short, key.as_str()) {
+                    ("push_pull" | "chamfer", "mode") => false,
+                    ("push_pull", "distance") => mode == "offset",
+                    ("push_pull", "dx" | "dy" | "dz") => mode == "move",
+                    ("push_pull", "translation") => mode == "move" && advanced.get(),
+                    ("push_pull", "id" | "faces") => advanced.get(),
+                    ("chamfer", "distance_a" | "distance_b") => mode == "asymmetric",
+                    ("chamfer", "angle") => mode == "distance_angle",
+                    ("chamfer", "distance") => mode != "asymmetric",
+                    _ => true,
+                };
+                if !show {
                     continue;
                 }
                 let key = key.clone();
@@ -33,7 +120,12 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     active.with(|task| {
                         task.as_ref()
                             .filter(|(command, _)| *command == id)
-                            .and_then(|(_, info)| info.get(&field))
+                            .and_then(|(_, info)| match (id, field.as_str()) {
+                                ("ui.begin_push_pull", "dx") => info["translation"].get(0),
+                                ("ui.begin_push_pull", "dy") => info["translation"].get(1),
+                                ("ui.begin_push_pull", "dz") => info["translation"].get(2),
+                                _ => info.get(&field),
+                            })
                             .cloned()
                             .unwrap_or_default()
                     })
@@ -43,7 +135,28 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     || kind
                         .as_array()
                         .is_some_and(|kinds| kinds.iter().any(|kind| kind == "string"));
-                let title = spec["title"].as_str().unwrap_or(&key).to_string();
+                let unit = w.read(|s| s.session().unit().as_str());
+                let title = match key.as_str() {
+                    "id" => "Target",
+                    "dx" => "X",
+                    "dy" => "Y",
+                    "dz" => "Z",
+                    "distance" => "Distance",
+                    "distance_a" => "First setback",
+                    "distance_b" => "Second setback",
+                    "angle" => "Angle · °",
+                    "tangent_chain" => "Tangent chain",
+                    "seed_edge" => "Seed edge",
+                    _ => spec["title"].as_str().unwrap_or(&key),
+                };
+                let title = if matches!(
+                    key.as_str(),
+                    "dx" | "dy" | "dz" | "distance" | "distance_a" | "distance_b"
+                ) {
+                    format!("{title} · {unit}")
+                } else {
+                    title.to_string()
+                };
                 rows = rows.child(pane(
                     w,
                     format!("task:{short}:{key}"),

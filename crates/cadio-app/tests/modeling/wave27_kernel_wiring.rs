@@ -518,7 +518,7 @@ fn wave27_ribbon_tiles_and_task_cards_at_1280x720() {
         json!({ "name": "toolbar:ui.begin_chamfer" }),
     )
     .expect("open chamfer task");
-    visual.submit("task:chamfer:mode:input", "asymmetric");
+    visual.press("task:chamfer:choose:asymmetric").unwrap();
     let h_ch = visual.handles();
     assert!(h_ch.iter().any(|h| h.name == "task:chamfer:distance_a"));
     assert!(h_ch.iter().any(|h| h.name == "task:chamfer:distance_b"));
