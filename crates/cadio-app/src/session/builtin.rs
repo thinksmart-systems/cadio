@@ -2283,7 +2283,7 @@ fn default_sketch_input_commit() -> bool {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SketchInputParams {
-    /// Numeric length/radius (`12`, `4.5`) or pair (`12, 8`, `8x4`).
+    /// Length/radius, XY (`12, 8`), or dimensions (`8x4` starts a centered profile on an empty sketch).
     pub value: String,
     /// Commit immediately (`true` by default), or update `sketch:typed` preview only (`false`).
     #[serde(default = "default_sketch_input_commit")]
@@ -2559,7 +2559,7 @@ fn canonical_sketch_tool(word: Option<&str>) -> Result<&'static str, String> {
 fn validate_sketch_input_syntax(raw: &str) -> Result<(), String> {
     let parts: Vec<&str> = raw
         .trim()
-        .split(|c: char| c == ',' || c == 'x' || c == 'X' || c.is_ascii_whitespace())
+        .split(|c: char| c == ',' || matches!(c, 'x' | 'X' | '×') || c.is_ascii_whitespace())
         .filter(|s| !s.is_empty())
         .collect();
     if !(1..=2).contains(&parts.len()) {

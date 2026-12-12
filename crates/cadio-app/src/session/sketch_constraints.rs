@@ -12,6 +12,9 @@ use cadio_model::{Point2, Profile, Segment, Turn};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod profile;
+pub(crate) use profile::segments_from_loop;
+
 const MIN_EXTENT: f64 = 0.05;
 const MIN_OFFSET_DISTANCE: f64 = 1e-6;
 const EARLY_STOP_TOL: f64 = 1e-8;
@@ -217,6 +220,9 @@ pub struct SolveReport {
     /// is inconsistent. They index the constraint system the kernel built from this sketch's
     /// constraints in order, and are empty whenever the system is not inconsistent.
     pub conflicting_constraints: Vec<usize>,
+    /// Draft indices for highlighting. Kernel indices remain unchanged on the wire.
+    #[serde(skip)]
+    pub(crate) conflict_sources: Vec<usize>,
 }
 
 /// Canonical snake_case status label for [`ConstraintStatus`].
@@ -388,48 +394,6 @@ fn point_to_line_signed_clearance(
     let dist = cross(sub(centre, l0), dir).abs();
     let f = dist - radius;
     f.is_finite().then_some(f)
-}
-
-fn segments_from_loop(points: &[Point2], arcs: &[(usize, Point2)]) -> Result<Vec<Segment>, String> {
-    let count = points.len();
-    if count < 2 {
-        return Err("a closed profile needs at least two vertices".to_owned());
-    }
-    for (idx, pt) in points.iter().enumerate() {
-        if !point_is_finite(*pt) {
-            return Err(format!("vertex {idx} has non-finite coordinates"));
-        }
-    }
-    let mut seen_arcs = Vec::with_capacity(arcs.len());
-    for &(after, through) in arcs {
-        if after >= count {
-            return Err(format!(
-                "an arc starts at point {after}, and the outline has {count} points"
-            ));
-        }
-        if !point_is_finite(through) {
-            return Err(format!("arc {after} has non-finite through point"));
-        }
-        if seen_arcs.contains(&after) {
-            return Err(format!("duplicate arc on segment {after}"));
-        }
-        seen_arcs.push(after);
-    }
-    let mut segments = Vec::with_capacity(count);
-    for index in 0..count {
-        let from = points[index];
-        let to = points[(index + 1) % count];
-        let through = arcs
-            .iter()
-            .find(|(after, _)| *after == index)
-            .map(|(_, pt)| *pt);
-        let segment = match through {
-            Some(pt) => Segment::arc_through(from, pt, to).map_err(|e| e.words().to_owned())?,
-            None => Segment::Line { from, to },
-        };
-        segments.push(segment);
-    }
-    Ok(segments)
 }
 
 /// Generate a CCW 4-corner rectangle centered at `center` with half-extents `(half_w, half_h)`.
@@ -1937,6 +1901,7 @@ pub fn solve_mixed_system2(
             residual: if had_non_finite { 1.0 } else { 0.0 },
             iterations: 0,
             conflicting_constraints: Vec::new(),
+            conflict_sources: Vec::new(),
         };
     }
 
@@ -2099,16 +2064,16 @@ pub fn solve_mixed_system2(
             );
         }
     }
-    for c in constraints {
+    // Fixed points are emitted before the remaining sketch relations. A radius
+    // or concentric relation can emit several auxiliary kernel constraints.
+    // Track range starts so an anchor without a sketch owner stays unassigned.
+    let mut sources = Vec::with_capacity(constraints.len());
+    for (index, c) in constraints.iter().enumerate() {
         if let ConstraintKind::Fixed { vertex, x, y } = c.kind {
+            sources.push((sys.constraints().len(), index));
             if vertex < points.len() && x.is_finite() && y.is_finite() {
-                if fixed_vertices.insert(vertex) {
-                    let _ = sys.fixed_point(vertex, KernelPoint2::new(x, y));
-                } else {
-                    // Explicit second Fixed on same vertex (or anchored vertex): add directly so
-                    // conflicting targets are detected by `SketchSystem2` as Inconsistent.
-                    let _ = sys.fixed_point(vertex, KernelPoint2::new(x, y));
-                }
+                // Keep duplicate explicit targets so the solver can report conflicts.
+                let _ = sys.fixed_point(vertex, KernelPoint2::new(x, y));
             } else {
                 had_non_finite = true;
             }
@@ -2160,7 +2125,11 @@ pub fn solve_mixed_system2(
         Some(lid)
     };
 
-    for c in constraints {
+    for (index, c) in constraints.iter().enumerate() {
+        if matches!(c.kind, ConstraintKind::Fixed { .. }) {
+            continue;
+        }
+        sources.push((sys.constraints().len(), index));
         match c.kind {
             ConstraintKind::Horizontal { segment } => {
                 if let Some(lid) = ensure_line(&mut sys, &mut seg_lines, segment, points, arcs) {
@@ -2343,6 +2312,7 @@ pub fn solve_mixed_system2(
                 residual: 1.0,
                 iterations: 0,
                 conflicting_constraints: Vec::new(),
+                conflict_sources: Vec::new(),
             };
         }
     };
@@ -2435,8 +2405,18 @@ pub fn solve_mixed_system2(
         ConstraintStatus::UnderConstrained(kernel_report.dof)
     };
 
+    let conflict_sources = conflicting_constraints
+        .iter()
+        .filter_map(|&id| {
+            let end = sources.partition_point(|&(start, _)| start <= id);
+            sources[..end].last().map(|&(_, index)| index)
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     SolveReport {
         status,
+        conflict_sources,
         dof: kernel_report.dof,
         rank: kernel_report.rank,
         residual,

@@ -15,7 +15,7 @@ pub(crate) enum SketchInputValue {
 pub(crate) fn parse_sketch_input(raw: &str) -> Result<SketchInputValue, String> {
     let parts: Vec<&str> = raw
         .trim()
-        .split(|c: char| c == ',' || c == 'x' || c == 'X' || c.is_ascii_whitespace())
+        .split(|c: char| c == ',' || matches!(c, 'x' | 'X' | '×') || c.is_ascii_whitespace())
         .filter(|s| !s.is_empty())
         .collect();
     match parts.as_slice() {
