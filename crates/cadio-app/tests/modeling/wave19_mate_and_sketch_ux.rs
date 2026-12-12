@@ -440,14 +440,18 @@ fn wave19_doc_mate_from_picks_and_ui_mate_wizard_flow_undo_and_escape() {
         .expect("pick child");
 
     // An incomplete mate cannot silently commit the previous kind.
-    let kind = "task:ui.mate_wizard:kind:input";
-    visual.submit(kind, "distance");
+    visual
+        .press("task:ui.mate_wizard:kind:distance")
+        .expect("choose a distance mate");
+    let field = "task:ui.mate_wizard:value";
+    visual.change_text(field, "-");
     visual
         .press("task:ui.mate_wizard:confirm")
         .expect_err("distance needs a value");
     assert!(handle.borrow().session().mates().is_empty());
     assert_eq!(handle.borrow().session().undo_depth(), undo_before);
-    visual.submit(kind, r#"{"kind":"distance","value":2.5}"#);
+    visual.change_text(field, "2.5");
+    assert_eq!(visual.input_value(field), "2.5");
     visual
         .press("task:ui.mate_wizard:confirm")
         .expect("confirm mate wizard");

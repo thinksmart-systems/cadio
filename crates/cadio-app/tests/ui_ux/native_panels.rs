@@ -744,3 +744,42 @@ fn typing_a_pattern_mode_keeps_the_same_input_until_confirmation() {
     );
     assert_eq!(state.session().undo_depth(), undo + 1);
 }
+
+#[test]
+fn choosing_coincident_overrides_the_cylindrical_mate_suggestion() {
+    use super::native_gestures::Mounted;
+    let mut app = Mounted::new(Workbench::new());
+    for _ in 0..2 {
+        app.call("doc.create_cylinder", json!({"radius":4,"height":12}))
+            .unwrap();
+    }
+    let wall = {
+        let bench = app.state.borrow();
+        let body = bench.session().features()[0].body.as_ref().unwrap();
+        body.shells[0]
+            .faces
+            .iter()
+            .position(|f| {
+                matches!(
+                    body.surface(f.surface),
+                    Some(cadio_model::SurfaceDef::Cylinder { .. })
+                )
+            })
+            .unwrap()
+    };
+    app.call("ui.mate_wizard", json!({})).unwrap();
+    for entity in ["f1", "f2"] {
+        app.call("select.face", json!({"entity":entity,"index":wall}))
+            .unwrap();
+    }
+    assert_eq!(
+        app.call("ui.mate_wizard", json!({})).unwrap()["kind"]["kind"],
+        "concentric"
+    );
+    app.press("task:ui.mate_wizard:kind:coincident").unwrap();
+    app.press("task:ui.mate_wizard:confirm").unwrap();
+    assert_eq!(
+        app.state.borrow().session().mates()[0].kind,
+        cadio_model::mate::MateKind::Coincident
+    );
+}
