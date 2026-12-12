@@ -15,6 +15,8 @@ pub mod drawing;
 pub mod driver;
 pub mod fixture;
 pub mod links;
+mod placement;
+use placement::compose_occurrence_placements;
 pub mod m4;
 pub mod m5;
 mod mass;
@@ -4201,7 +4203,9 @@ impl Session {
         self.checkpoint();
         let mut made = Vec::new();
         let mut definitions = std::collections::BTreeMap::new();
-        for instance in assembly.instances {
+        let scope = format!("import:{}", self.document.next_feature);
+        for mut instance in assembly.instances {
+            links::mount(&mut instance.parents, Default::default(), &scope);
             let def = definitions
                 .entry(instance.product_id.clone())
                 .or_insert_with(|| {
@@ -4212,11 +4216,8 @@ impl Session {
                         instance.name,
                         instance.body,
                     );
-                    made.push(
-                        self.document_feature(&id)
-                            .expect("pushed definition")
-                            .clone(),
-                    );
+                    let added = self.document_feature(&id).expect("pushed definition");
+                    made.push(added.clone());
                     id
                 });
             let at = instance.placement;
@@ -4226,6 +4227,7 @@ impl Session {
                 1,
                 None,
                 false,
+                &instance.parents,
             )?;
             made.push(placed.clone());
         }
@@ -4746,7 +4748,7 @@ impl Session {
         quantity: i64,
         unit: Option<&str>,
     ) -> Result<&Feature, String> {
-        self.occurrence_inner(definition, placement, quantity, unit, true)
+        self.occurrence_inner(definition, placement, quantity, unit, true, &[])
     }
 
     fn occurrence_inner(
@@ -4756,6 +4758,7 @@ impl Session {
         quantity: i64,
         unit: Option<&str>,
         checkpoint: bool,
+        parents: &[cadio_model::AssemblyFrame],
     ) -> Result<&Feature, String> {
         // The placement numbers are in the document's unit unless the record says
         // otherwise, and a record that says otherwise is refused rather than quietly
@@ -4831,6 +4834,9 @@ impl Session {
         });
         if let Some(name) = unit {
             params["unit"] = serde_json::Value::from(name);
+        }
+        if !parents.is_empty() {
+            params["assembly_path"] = serde_json::json!(parents);
         }
         let recipe = Recipe::new("doc.occurrence", params);
         if checkpoint {
@@ -5722,6 +5728,7 @@ impl Session {
                             body.clone(),
                             part.placement,
                             part.quantity,
+                            part.parents,
                         ))
                     })
                     .collect::<Result<Vec<_>, String>>()?;
@@ -5758,7 +5765,16 @@ impl Session {
                 let extracted = assembly
                     .instances
                     .into_iter()
-                    .map(|i| (i.product_id, i.name, Arc::new(i.body), i.placement, 1))
+                    .map(|i| {
+                        (
+                            i.product_id,
+                            i.name,
+                            Arc::new(i.body),
+                            i.placement,
+                            1,
+                            i.parents,
+                        )
+                    })
                     .collect();
                 (extracted, default_name)
             }
@@ -5775,7 +5791,7 @@ impl Session {
         }
         let count = parts
             .iter()
-            .try_fold(0usize, |n, (_, _, _, _, q)| {
+            .try_fold(0usize, |n, (_, _, _, _, q, _)| {
                 usize::try_from(*q).ok().and_then(|q| n.checked_add(q))
             })
             .ok_or("sub-assembly occurrence count exceeds the supported range")?;
@@ -5808,7 +5824,9 @@ impl Session {
         self.checkpoint();
         let mut created = Vec::new();
         let mut def_entries = Vec::new();
-        for (source, name, body, placement, quantity) in parts {
+        let scope = format!("import:{}", self.document.next_feature);
+        for (source, name, body, placement, quantity, mut parents) in parts {
+            links::mount(&mut parents, parent_place, &scope);
             let id = definitions.entry(source.clone()).or_insert_with(|| {
                 let id = self.imported_definition(
                     cadio_model::commands::IMPORT_SUBASSEMBLY,
@@ -5820,16 +5838,16 @@ impl Session {
                 created.push(id.clone());
                 id
             });
-            def_entries.push((id.clone(), placement, quantity));
+            def_entries.push((id.clone(), placement, quantity, parents));
         }
         let mut leaf_ids = std::collections::BTreeSet::new();
         let mut occurrences = Vec::with_capacity(def_entries.len());
         let mut total = mass::VolumeTotal::default();
-        for (def_id, local, quantity) in &def_entries {
+        for (def_id, local, quantity, parents) in &def_entries {
             leaf_ids.insert(def_id.clone());
             let composed = compose_occurrence_placements(parent_place, *local);
             let placed = self
-                .occurrence_inner(def_id, composed, *quantity, None, false)?
+                .occurrence_inner(def_id, composed, *quantity, None, false, parents)?
                 .clone();
             total.add(&placed, *quantity);
             occurrences.push(placed.id.clone());
@@ -7944,25 +7962,6 @@ impl LinkReloadReport {
     pub fn is_clean(&self) -> bool {
         self.failures.is_empty()
     }
-}
-
-fn compose_occurrence_placements(
-    parent: cadio_model::OccurrencePlacement,
-    local: cadio_model::OccurrencePlacement,
-) -> Placement {
-    let rp = mate_solver::euler_to_rotation_matrix(parent.spin, parent.tilt, parent.roll);
-    let rl = mate_solver::euler_to_rotation_matrix(local.spin, local.tilt, local.roll);
-    let rc = pattern_mat_mul(rp, rl);
-    let (spin, tilt, roll) = mate_solver::rotation_matrix_to_euler(rc);
-    let offset = pattern_mat_vec(rp, [local.x, local.y, local.z]);
-    Placement::from_degrees(
-        parent.x + offset[0],
-        parent.y + offset[1],
-        parent.z + offset[2],
-        spin,
-        tilt,
-        roll,
-    )
 }
 
 #[cfg(test)]

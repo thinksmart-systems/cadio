@@ -823,3 +823,151 @@ fn enclosed_void_survives_save_reopen_and_assembly_placement() {
         }
     }
 }
+
+#[test]
+fn shared_products_keep_their_parents_and_local_placements_after_replay() {
+    use cadio_exchange::step::{
+        StepAssemblyChild as Child, StepAssemblyNode as Node, StepNestedAssembly,
+        write_step_nested_assembly,
+    };
+    use cadio_kernel::{Limit, extrude};
+    use cadio_model::{OccurrencePlacement as At, Profile, Tolerance, Unit};
+    use std::sync::Arc;
+    let tmp = super::support::TempDirGuard::new("step-tree");
+    let input = tmp.path("source.step");
+    let saved = tmp.path("tree.cadio");
+    let body = extrude(
+        &Profile::rectangle(2., 2.),
+        Limit::offset(1.),
+        Limit::offset(1.),
+        Tolerance::default(),
+    )
+    .unwrap();
+    let pin = Arc::new(Node::Part {
+        name: "Pin".into(),
+        body: Box::new(body),
+        color_rgb: None,
+    });
+    let local = At {
+        x: 4.,
+        ..Default::default()
+    };
+    let cluster = Arc::new(Node::SubAssembly {
+        name: "Cluster".into(),
+        children: vec![Child {
+            node: pin.clone(),
+            placements: vec![local],
+        }],
+    });
+    let source = StepNestedAssembly {
+        name: "Fixture".into(),
+        unit: Unit::Millimetre,
+        children: vec![
+            Child {
+                node: cluster,
+                placements: vec![
+                    At {
+                        x: 10.,
+                        spin: 90.,
+                        ..Default::default()
+                    },
+                    At {
+                        x: 20.,
+                        spin: 90.,
+                        ..Default::default()
+                    },
+                ],
+            },
+            Child {
+                node: pin,
+                placements: vec![At::at_origin()],
+            },
+        ],
+    };
+    write_step_nested_assembly(&input, &source).unwrap();
+    for command in ["doc.import_assembly", "doc.import_subassembly"] {
+        run_plan(
+            &tmp.path(""),
+            json!([
+                {"id":command,"params":{"path":input}},
+                {"id":"doc.save","params":{"path":saved}}
+            ]),
+        );
+        let output = tmp.path("delivered.step");
+        run_plan(
+            &tmp.path(""),
+            json!([
+                {"id":"doc.open","params":{"path":saved}},
+                {"id":"doc.export_step","params":{"path":output}}
+            ]),
+        );
+        let text = fs::read_to_string(&output).unwrap();
+        assert_eq!(text.matches("=PRODUCT(").count(), 3);
+        assert_eq!(text.matches("=NEXT_ASSEMBLY_USAGE_OCCURRENCE(").count(), 4);
+        let parts = cadio_exchange::read_assembly(&output).unwrap().instances;
+        assert_eq!(parts.len(), 3);
+        assert!(
+            parts
+                .iter()
+                .all(|p| p.product_id == parts[0].product_id && p.parents[0].name == "Fixture")
+        );
+        assert_eq!(parts.iter().filter(|p| p.parents.len() == 1).count(), 1);
+        for x in [10., 20.] {
+            let branch = parts
+                .iter()
+                .find(|p| p.parents.get(1).is_some_and(|f| f.placement.x == x))
+                .unwrap();
+            let parent = &branch.parents[1];
+            assert_eq!(parent.name, "Cluster");
+            assert!((parent.placement.spin - 90.).abs() < 1e-9);
+            assert!(
+                (branch.placement.x - x).abs() < 1e-9 && (branch.placement.y - 4.).abs() < 1e-9
+            );
+        }
+        if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
+            assert!(
+                Command::new(reader)
+                    .arg(output)
+                    .args(["18", "24", "0", "0", "0", "10", "4", "0", "20", "4", "0"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_product_can_hold_geometry_alongside_child_usages() {
+    let tmp = super::support::TempDirGuard::new("step-mixed");
+    let input = tmp.path("hybrid.step");
+    let output = tmp.path("assembly.step");
+    let source = include_str!("../../../../fixtures/exchange/assembly-two-plates.step")
+        .replace("'assembly',(#310,#311)", "'assembly',(#153,#310,#311)");
+    fs::write(&input, source).unwrap();
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.import_assembly","params":{"path":input}},
+            {"id":"doc.export_step","params":{"path":output}}
+        ]),
+    );
+    let assembly = cadio_exchange::read_assembly(&output).unwrap();
+    assert_eq!(assembly.instances.len(), 3);
+    assert!(
+        assembly
+            .instances
+            .iter()
+            .any(|part| part.placement == Default::default())
+    );
+    if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
+        assert!(
+            Command::new(reader)
+                .arg(output)
+                .args(["18", "6000", "0", "0", "0", "30", "0", "0", "0", "40", "0"])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}

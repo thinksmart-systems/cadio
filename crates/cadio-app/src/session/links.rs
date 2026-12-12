@@ -92,6 +92,7 @@ pub(super) struct LinkedDefinition {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct LinkedPart {
+    pub parents: Vec<cadio_model::AssemblyFrame>,
     member: Vec<String>,
     pub definition: String,
     pub quantity: i64,
@@ -132,11 +133,29 @@ impl LinkPlacement {
 
     fn place(self, local: &LinkedPart) -> Result<LinkedPart, String> {
         let world = self.compose(local.placement, local.quantity)?;
+        let mut parents = local.parents.clone();
+        mount(&mut parents, self.at, "");
         Ok(LinkedPart {
+            parents,
             quantity: world.quantity,
             placement: world.at,
             ..local.clone()
         })
+    }
+}
+
+/// Mount the entire source product without changing any of its internal placements.
+pub(super) fn mount(
+    parents: &mut [cadio_model::AssemblyFrame],
+    at: OccurrencePlacement,
+    scope: &str,
+) {
+    if let Some(root) = parents.first_mut() {
+        root.placement =
+            compose_occurrence_placements(at, root.placement).to_occurrence_placement();
+        if !scope.is_empty() {
+            root.usage = format!("{scope}/{}", root.usage);
+        }
     }
 }
 
@@ -420,6 +439,7 @@ pub(super) fn document_parts(child: &Session, prefix: &str) -> Result<LoadedFile
         if feature.occurrence().is_some() {
             let mut current = feature;
             let mut member_path = Vec::new();
+            let mut parents = Vec::new();
             let mut joined = LinkPlacement {
                 at: OccurrencePlacement::at_origin(),
                 quantity: 1,
@@ -427,6 +447,14 @@ pub(super) fn document_parts(child: &Session, prefix: &str) -> Result<LoadedFile
             while !current.suppressed
                 && let Some(occurrence) = current.occurrence()
             {
+                if let Some(value) = current
+                    .recipe
+                    .as_ref()
+                    .and_then(|r| r.params.get("assembly_path"))
+                {
+                    parents = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                    mount(&mut parents, joined.at, &member_path.join("/"));
+                }
                 member_path.push(current.id.clone());
                 if let Some(source) = current
                     .recipe
@@ -463,12 +491,18 @@ pub(super) fn document_parts(child: &Session, prefix: &str) -> Result<LoadedFile
                         continue;
                     }
                     let mut leaf = joined.place(&member)?;
+                    mount(
+                        &mut leaf.parents,
+                        OccurrencePlacement::at_origin(),
+                        &member_path.join("/"),
+                    );
                     leaf.member = member_path.iter().cloned().chain(member.member).collect();
                     leaf.definition = format!("{prefix}{}", leaf.definition);
                     parts.push(leaf);
                 }
             } else {
                 parts.push(LinkedPart {
+                    parents,
                     member: member_path,
                     definition: format!("{prefix}{}", current.id),
                     quantity: joined.quantity,
@@ -477,6 +511,7 @@ pub(super) fn document_parts(child: &Session, prefix: &str) -> Result<LoadedFile
             }
         } else if !is_assembly_definition(feature) && feature.body.is_some() {
             parts.push(LinkedPart {
+                parents: Vec::new(),
                 member: vec![feature.id.clone()],
                 definition: format!("{prefix}{}", feature.id),
                 quantity: 1,
@@ -521,6 +556,7 @@ fn read_step(
                     });
                 }
                 parts.push(LinkedPart {
+                    parents: instance.parents,
                     member: instance.usage_path,
                     definition: id,
                     quantity: 1,
@@ -541,6 +577,7 @@ fn read_step(
                 body: Arc::new(body),
             });
             parts.push(LinkedPart {
+                parents: Vec::new(),
                 member: vec![link_id.to_owned()],
                 definition: link_id.to_owned(),
                 quantity: 1,
@@ -801,10 +838,12 @@ fn place(
             .document_feature(&part.definition)
             .expect("the linked definition was just installed");
         let (body, name) = (definition.body.clone(), definition.name.clone());
+        let mut parents = part.parents.clone();
+        mount(&mut parents, OccurrencePlacement::at_origin(), link_id);
         let mut recipe = Recipe::new(
             cadio_model::commands::OCCURRENCE,
             serde_json::json!({
-                "definition": part.definition, "source_member": part.member, "x": at.x, "y": at.y, "z": at.z, "spin": at.spin,
+                "definition": part.definition, "source_member": part.member, "assembly_path": parents, "x": at.x, "y": at.y, "z": at.z, "spin": at.spin,
                 "tilt": at.tilt, "roll": at.roll, "quantity": part.quantity
             }),
         );
