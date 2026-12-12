@@ -35,6 +35,9 @@ jobs:
         run: cargo fetch --locked
       - name: Run cargo mutants
         env:
+          # Each mutation rebuilds the kernel; reuse codegen and avoid relinking debug symbols.
+          CARGO_INCREMENTAL: "1"
+          CARGO_PROFILE_TEST_DEBUG: "0"
           MUTATE_FILE: ${{ inputs.mutate_file }}
         run: |
           set -euo pipefail
