@@ -37,21 +37,30 @@ jobs:
         env:
           MUTATE_FILE: ${{ inputs.mutate_file }}
         run: |
+          set -euo pipefail
           if [ -n "$MUTATE_FILE" ]; then
             cargo mutants \
               -p cadio-kernel \
               -p cadio-model \
               --file "$MUTATE_FILE" \
-              --timeout 120 \
-              -- --locked
+              --timeout 60 \
+              --no-shuffle \
+              -- --test geometric_validate --test body_kind --test tolerance_order --test orientation --locked
           else
             cargo mutants \
-              -p cadio-kernel \
               -p cadio-model \
-              --file crates/cadio-kernel/src/validate.rs \
               --file crates/cadio-model/src/orientation.rs \
-              --timeout 120 \
-              -- --locked
+              --timeout 60 \
+              --no-shuffle \
+              --output mutants.out/model \
+              -- --lib --locked
+            cargo mutants \
+              -p cadio-kernel \
+              --file crates/cadio-kernel/src/validate.rs \
+              --timeout 60 \
+              --no-shuffle \
+              --output mutants.out/kernel \
+              -- --test geometric_validate --test body_kind --test tolerance_order --test proptest_invariants --locked
           fi
       - name: Upload mutants.out artifact
         if: always()
