@@ -32,8 +32,8 @@ run_batch() {
 case "$suite" in
   ui_ux)
     run_batch design native_design::
-    run_batch gallery gallery:: --skip native_design::
-    run_batch remaining --skip native_design:: --skip gallery::
+    run_batch workbench gallery:: native_workbench:: --skip native_design::
+    run_batch remaining --skip native_design:: --skip gallery:: --skip native_workbench::
     ;;
   gpu_display)
     run_batch surfaces surface_display_matrix::
