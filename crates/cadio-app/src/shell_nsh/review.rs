@@ -89,7 +89,10 @@ fn patch_rows(p: &PendingPatchReview, reasons: Vec<String>) -> Vec<(String, Stri
     rows.extend([
         (
             "diff:patch_delta_volume".into(),
-            format!("Δ volume   {:+.2} {}³", review.volume_delta, review.unit),
+            review.volume_delta.map_or_else(
+                || "Δ volume   Unavailable".into(),
+                |v| format!("Δ volume   {v:+.2} {}³", review.unit),
+            ),
         ),
         (
             "diff:patch_delta_faces".into(),

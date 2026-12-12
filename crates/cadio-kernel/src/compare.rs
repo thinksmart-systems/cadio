@@ -111,7 +111,7 @@ pub fn difference_volumes_at(
     let exact = |one: &Body, other: &Body| -> Option<f64> {
         match crate::solid_boolean::combine_bodies(one, other, BooleanOperation::Removal, tolerance)
         {
-            Ok(body) => Some(crate::mass::volume(&body)),
+            Ok(body) => crate::mass::try_volume(&body).ok(),
             Err(error) => error.to_string().contains("leaves nothing").then_some(0.0),
         }
     };

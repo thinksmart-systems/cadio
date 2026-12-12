@@ -17,6 +17,7 @@ pub mod fixture;
 pub mod links;
 pub mod m4;
 pub mod m5;
+mod mass;
 pub mod mate_solver;
 pub mod measure;
 pub mod params;
@@ -711,9 +712,10 @@ pub struct BomRow {
     /// The document's unit, which the volume and the area are written in.
     pub unit: String,
     /// Every instance's volume added up, in the document's unit cubed.
-    pub volume: f64,
+    pub volume: Option<f64>,
     /// Every instance's area added up, in the document's unit squared.
-    pub area: f64,
+    pub area: Option<f64>,
+    pub mass_unavailable: Option<String>,
     /// The external file this part is read from, when it is not this document's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_path: Option<String>,
@@ -761,19 +763,6 @@ impl Feature {
 
     pub fn vertex_count(&self) -> Option<usize> {
         self.body.as_ref().map(|body| body.vertices.len())
-    }
-
-    /// The volume of the feature's body, when the kernel built it.
-    pub fn volume(&self) -> Option<f64> {
-        self.body
-            .as_ref()
-            .map(|body| cadio_kernel::mass::volume(body.as_ref()))
-    }
-
-    pub fn area(&self) -> Option<f64> {
-        self.body
-            .as_ref()
-            .map(|body| cadio_kernel::mass::area(body.as_ref()))
     }
 
     /// Where the feature's body balances and how it resists turning, when the kernel can measure
@@ -5030,13 +5019,14 @@ impl Session {
                     }
                     None => {
                         if !definition.suppressed {
-                            let volume = definition.volume().unwrap_or(0.0) * quantity as f64;
-                            let area = definition.area().unwrap_or(0.0) * quantity as f64;
+                            let measured = definition.measured_volume();
+                            let volume = measured.as_ref().ok().map(|v| v * quantity as f64);
+                            let area = definition.area().map(|v| v * quantity as f64);
                             match rows.iter_mut().find(|row| row.definition == definition.id) {
                                 Some(row) => {
                                     row.quantity += quantity;
-                                    row.volume += volume;
-                                    row.area += area;
+                                    row.volume = row.volume.zip(volume).map(|(a, b)| a + b);
+                                    row.area = row.area.zip(area).map(|(a, b)| a + b);
                                 }
                                 None => rows.push(BomRow {
                                     definition: definition.id.clone(),
@@ -5045,6 +5035,7 @@ impl Session {
                                     unit: self.unit().as_str().to_owned(),
                                     volume,
                                     area,
+                                    mass_unavailable: measured.err(),
                                     source_path: links::link_of(definition)
                                         .map(|link| link.path.as_str().to_owned()),
                                     part_label: {
@@ -5833,14 +5824,14 @@ impl Session {
         }
         let mut leaf_ids = std::collections::BTreeSet::new();
         let mut occurrences = Vec::with_capacity(def_entries.len());
-        let mut total_volume = 0.0_f64;
+        let mut total = mass::VolumeTotal::default();
         for (def_id, local, quantity) in &def_entries {
             leaf_ids.insert(def_id.clone());
             let composed = compose_occurrence_placements(parent_place, *local);
             let placed = self
                 .occurrence_inner(def_id, composed, *quantity, None, false)?
                 .clone();
-            total_volume += placed.volume().unwrap_or(0.0) * *quantity as f64;
+            total.add(&placed, *quantity);
             occurrences.push(placed.id.clone());
             created.push(placed.id);
         }
@@ -5855,7 +5846,8 @@ impl Session {
             occurrences,
             created,
             subassembly: sub_ref,
-            volume: total_volume,
+            volume: total.value(),
+            mass_unavailable: total.unavailable,
         })
     }
 
@@ -7889,7 +7881,8 @@ pub struct SubassemblyImportOutput {
     pub occurrences: Vec<String>,
     pub created: Vec<String>,
     pub subassembly: cadio_model::SubassemblyRef,
-    pub volume: f64,
+    pub volume: Option<f64>,
+    pub mass_unavailable: std::collections::BTreeMap<String, String>,
 }
 
 /// What `doc.link_component` created: the link's own definition, the definitions it imported, and

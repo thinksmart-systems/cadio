@@ -172,19 +172,25 @@ impl Observation {
             (
                 "numbers.volume",
                 self.reference.numbers.volume,
-                mass::volume(body),
+                mass::try_volume(body),
             ),
             (
                 "numbers.area",
                 self.reference.numbers.area,
-                mass::area(body),
+                mass::try_area(body),
             ),
         ] {
-            if !tolerance.accepts(expected, actual) {
+            if !actual
+                .as_ref()
+                .is_ok_and(|&value| tolerance.accepts(expected, value))
+            {
                 mismatches.push(Mismatch {
                     field,
                     expected: format!("{expected}"),
-                    actual: format!("{actual}"),
+                    actual: match actual {
+                        Ok(value) => value.to_string(),
+                        Err(error) => error.to_string(),
+                    },
                 });
             }
         }

@@ -57,8 +57,16 @@ pub(super) fn card(w: Window) -> impl IntoElement {
                         .child(badge(&t, counts[1], "Faces"))
                         .child(badge(&t, counts[2], "Edges")),
                 )
-                .child(data(&t, "Volume", format!("{volume:.3} {unit}³")))
-                .child(data(&t, "Area", format!("{area:.3} {unit}²")))
+                .child(data(
+                    &t,
+                    "Volume",
+                    volume.map_or_else(|| "Unavailable".into(), |v| format!("{v:.3} {unit}³")),
+                ))
+                .child(data(
+                    &t,
+                    "Area",
+                    area.map_or_else(|| "Unavailable".into(), |v| format!("{v:.3} {unit}²")),
+                ))
                 .child(data(&t, "Document", document))
                 .child(data(&t, "Source", source))
                 .child(data(&t, "Features", features.to_string()));

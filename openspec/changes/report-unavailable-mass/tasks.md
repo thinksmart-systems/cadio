@@ -1,0 +1,2 @@
+- [x] Propagate the kernel's measurement refusal through import and observation.
+- [x] Verify single-part, assembly and subassembly commands with an independently checkable swept wall.

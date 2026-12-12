@@ -221,7 +221,10 @@ pub(super) fn bill(w: Window) -> View {
             list = list.child(text("No occurrences yet").text_color(color!(t, muted)));
         }
         for r in rows {
-            let label = format!("{} ×{} · {:.2} {}³", r.name, r.quantity, r.volume, r.unit);
+            let volume = r
+                .volume
+                .map_or_else(|| "Unavailable".into(), |v| format!("{v:.2} {}³", r.unit));
+            let label = format!("{} ×{} · {volume}", r.name, r.quantity);
             list = list.child(pane(
                 w,
                 format!("bom:row:{}", r.definition),
