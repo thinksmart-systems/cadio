@@ -13,7 +13,8 @@ pub(super) fn mesh(
     rim: &[Point3],
     polar: PolarRim,
 ) -> Vec<Triangle> {
-    let (nu, nv) = ChordalPatchSampler::new(tolerance).iso_steps(surface);
+    let sampler = ChordalPatchSampler::new(tolerance);
+    let (nu, nv) = sampler.iso_steps(surface);
     let (u, v) = surface.domain();
     let us = c0_interior_knots(&surface.knots_u, surface.degree_u, u);
     let vs = c0_interior_knots(&surface.knots_v, surface.degree_v, v);
@@ -22,6 +23,18 @@ pub(super) fn mesh(
     } else {
         (v, nv, nu, vs, us)
     };
+    // A crease can meet a straight rim between cached corners. Probe
+    // those meridians too, so the first strip resolves the turn away
+    // from the rim without adding unmatched vertices to its neighbour.
+    let steps = angles.iter().fold(steps, |n, &angle| {
+        n.max(sampler.curve_steps(
+            surface,
+            !polar.along_u,
+            polar.rim.min(polar.pole),
+            polar.rim.max(polar.pole),
+            angle,
+        ))
+    });
     rows.extend((1..steps).map(|i| polar.rim + (polar.pole - polar.rim) * i as f64 / steps as f64));
     rows.sort_by(f64::total_cmp);
     rows.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
@@ -45,6 +58,18 @@ pub(super) fn mesh(
     samples.sort_by(f64::total_cmp);
     samples.dedup_by(|a, b| (*a - *b).abs() <= 1e-12 * period);
     samples.retain(|d| period - d > 1e-12 * period);
+    // Where several angular sectors share one cached chord, confine
+    // the transition to a fraction of the first radial interval.
+    let mut sectors = 1;
+    let mut begin = 0;
+    for end in outer.iter().copied().skip(1).chain([period]) {
+        let next = samples.partition_point(|d| *d < end - 1e-12 * period);
+        sectors = sectors.max(next - begin);
+        begin = next;
+    }
+    if sectors > 1 {
+        rows.insert(0, polar.rim + (rows[0] - polar.rim) / sectors as f64);
+    }
     let point = |angle, radial| {
         let (u, v) = polar.uv(angle, radial);
         evaluate(surface, u, v).0

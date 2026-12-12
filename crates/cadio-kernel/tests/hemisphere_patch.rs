@@ -398,7 +398,9 @@ fn the_polar_interior_keeps_a_ridge_missing_from_the_square_rim() {
     // above both adjacent meridians halfway to the pole.
     let points = [
         (-2., -2.),
+        (-1., -2.),
         (0., -2.),
+        (1., -2.),
         (2., -2.),
         (2., 2.),
         (-2., 2.),
@@ -410,7 +412,7 @@ fn the_polar_interior_keeps_a_ridge_missing_from_the_square_rim() {
         .map(|(i, &(x, y))| {
             vec![
                 Point3::new(x, y, 1.),
-                Point3::new(x / 2., y / 2., if i == 1 { 2.25 } else { 2. }),
+                Point3::new(x / 2., y / 2., if i == 2 { 2.25 } else { 2. }),
                 Point3::new(0., 0., 3.),
             ]
         })
@@ -419,14 +421,17 @@ fn the_polar_interior_keeps_a_ridge_missing_from_the_square_rim() {
         1,
         1,
         net,
-        vec![vec![1.; 3]; 6],
-        vec![0., 0., 0.125, 0.25, 0.5, 0.75, 1., 1.],
+        vec![vec![1.; 3]; 8],
+        vec![0., 0., 0.0625, 0.125, 0.1875, 0.25, 0.5, 0.75, 1., 1.],
         vec![0., 0., 0.5, 1., 1.],
     )
     .unwrap();
     let body = capped_plate(Profile::rectangle(4., 4.), patch);
     let mesh = tessellate::tessellate(&body, body.tolerance).unwrap();
     assert!(is_closed(&mesh));
+    let volume = mass::volume(&body);
+    let measured = tessellate::mesh_volume(&mesh);
+    assert!((measured - volume).abs() < 0.001, "{measured} vs {volume}");
     let ridge = Point3::new(0., -1., 2.25);
     assert!(
         mesh.iter()
