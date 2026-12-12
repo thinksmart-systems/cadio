@@ -63,6 +63,7 @@ Dependency direction flows strictly downward toward `cadio-model` (`cadio-model`
 
 ## Documentation & Specifications
 
+- [Brand design](docs/brand.md) covers the original wordmark, typography, color, motion and product examples.
 - [CONTEXT.md](CONTEXT.md): domain glossary and shared vocabulary.
 - [docs/architecture.md](docs/architecture.md): crate boundaries, dependency direction, and kernel contracts.
 - [docs/adr/](docs/adr/): architecture decision records.
