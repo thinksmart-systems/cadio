@@ -140,6 +140,9 @@ impl Session {
         if feature.four_edge.is_none()
             && feature.top_fillet.is_none()
             && let Some(recipe) = &feature.recipe
+            // A direct edit outside this recipe can change the plate itself.
+            // Continue from the live boundary instead of redrawing the stock.
+            && !recipe.direct_edits.contains(&DirectEdit::Untracked)
             && let Some(shift) = recipe.plate_shift(self, body, ids, change)
         {
             let mut recipe = recipe.clone();

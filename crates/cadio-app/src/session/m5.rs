@@ -309,7 +309,7 @@ impl Session {
             };
             Some(tracked.unwrap_or(DirectEdit::Untracked))
         } else if feature.recipe.as_ref().is_some_and(|r| {
-            (change.is_some() || !r.direct_edits.is_empty())
+            !r.direct_edits.contains(&DirectEdit::Untracked)
                 && matches!(
                     r.command.as_str(),
                     cadio_model::commands::CREATE_BODY | "doc.cut_hole" | "doc.union_rod"

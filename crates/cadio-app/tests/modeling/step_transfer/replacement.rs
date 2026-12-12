@@ -193,3 +193,53 @@ fn replacing_and_shifting_a_beveled_side_regenerates_the_bevel() {
         ],
     );
 }
+
+#[test]
+fn a_side_replacement_preserves_an_earlier_tilted_cap() {
+    use cadio_app::session::driver::Driver;
+    let tmp = crate::support::TempDirGuard::new("tilted-cap");
+    let saved = tmp.path("plate.cadio");
+    let plate = tmp.path("plate.step");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.create_body","params":{"width":20,"height":12,"above":4,"below":4}},
+            {"id":"doc.replace_face","params":{"id":"f1","face":5,"surface":{"kind":"plane","origin":[0,0,5],"normal":[0.1,0,1]},"sense":"forward"}},
+            {"id":"doc.save","params":{"path":saved}}
+        ]),
+    );
+    let mut d = Driver::new();
+    d.call("doc.open", json!({"path":saved})).unwrap();
+    d.call("doc.replace_face", json!({"id":"f1","face":1,"surface":{"kind":"plane","origin":[12,0,0],"normal":[1,0,0]},"sense":"forward"})).unwrap();
+    // Thickness is 9 - x/10 across [-10, 12]. Integrate the linear wedge.
+    let volume = 22. * 12. * 8.9;
+    let actual = d
+        .session()
+        .document_feature("f1")
+        .unwrap()
+        .volume()
+        .unwrap();
+    assert!((actual - volume).abs() < 1e-8, "got {actual}");
+    let before = d.call("observe.document", json!({})).unwrap().result;
+    let undo = d.session().undo_depth();
+    d.call("doc.set_params", json!({"id":"f1","params":{"width":22}}))
+        .expect_err("resizing the rectangle would discard the tilted cap");
+    assert_eq!(d.session().undo_depth(), undo);
+    assert_eq!(
+        d.call("observe.document", json!({})).unwrap().result,
+        before
+    );
+    d.call("doc.export_step", json!({"id":"f1","path":plate}))
+        .unwrap();
+    let shift = 22. * 22. / (12. * 10. * 8.9);
+    check_transfer(
+        &plate,
+        &[
+            "6",
+            &volume.to_string(),
+            &(1. - shift).to_string(),
+            "0",
+            &(0.45 + shift / 20.).to_string(),
+        ],
+    );
+}
