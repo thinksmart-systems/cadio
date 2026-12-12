@@ -898,7 +898,7 @@ fn an_implicit_diameter_tracks_the_hole_in_a_rounded_plate_and_refuses_two_holes
     assert!(std::fs::read_to_string(output).unwrap().contains("Ø10.00"));
 
     for (cmd, p) in [
-        ("doc.create_cylinder", json!({"radius":4,"height":20})),
+        ("doc.create_cylinder", json!({"radius":3.5,"height":20})),
         ("doc.place", json!({"id":"f4","x":-15})),
         ("doc.cut", json!({"target":"f3","tool":"f4"})),
     ] {
@@ -917,9 +917,19 @@ fn an_implicit_diameter_tracks_the_hole_in_a_rounded_plate_and_refuses_two_holes
         .body
         .as_ref()
         .unwrap();
-    let rim=body.edges.iter().find(|e|matches!(body.curve(e.curve),Some(cadio_model::CurveDef::Circle{centre,radius,..}) if centre.x<0. && (*radius-4.).abs()<1e-4)).unwrap();
+    let rim = body
+        .edges
+        .iter()
+        .find(|edge| {
+            matches!(
+                body.curve(edge.curve),
+                Some(cadio_model::CurveDef::Circle { centre, radius, .. })
+                    if centre.x < 0. && (*radius - 3.5).abs() < 1e-4
+            )
+        })
+        .expect("second bore");
     let mut target = diameter("f5");
     target["entity_id"] = json!(rim.id.value());
     let selected = call_session(&registry, &mut session, add, target).unwrap();
-    assert_eq!(selected["label"], "Ø8.00");
+    assert_eq!(selected["label"], "Ø7.00");
 }
