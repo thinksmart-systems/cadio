@@ -1279,6 +1279,10 @@ fn a_bore_edit_that_would_close_the_hole_refuses_the_tool_resize_atomically() {
             "doc.offset_faces",
             json!({"id":"f3","faces":[2],"distance":1}),
         ),
+        (
+            "doc.move_faces",
+            json!({"id":"f3","faces":[2],"translation":[2,0,0]}),
+        ),
     ] {
         driver.call(command, params).unwrap();
     }
@@ -1290,6 +1294,14 @@ fn a_bore_edit_that_would_close_the_hole_refuses_the_tool_resize_atomically() {
     assert!(
         missing.to_string().contains("no unique surviving face"),
         "{missing}"
+    );
+    // The raw tool still fits, but the moved wall would cross the side.
+    let crossing = driver
+        .call("doc.place", json!({"id":"f2","x":7.5}))
+        .expect_err("lost clearance on replay");
+    assert!(
+        crossing.to_string().contains("circular opening"),
+        "{crossing}"
     );
     let resize = |radius| json!({"id":"f2","params":{"radius":radius}});
     let error = driver
