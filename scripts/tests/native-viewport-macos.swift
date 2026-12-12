@@ -237,7 +237,8 @@ func run() throws {
   let deviceViewport = vp.map { $0 * backing }
   let docInfo = try call("observe.document")
   try require(docInfo["path"] as? String == doc.path, "CLI did not open the fixture")
-  _ = try call("view.named", #"{"name":"front"}"#)
+  _ = try call("view.named", #"{"name":"top"}"#)
+  _ = try call("view.fit")
   let ui = try call("observe.ui")
   if ui["grid"] as? Bool == true { _ = try call("view.toggle_grid") }
   let marker = cpu ? "software" : "native-gpu"
@@ -254,11 +255,11 @@ func run() throws {
   let title = rect.height - frame.height
   let midX = vp[0] + vp[2] / 2
   let midY = title + vp[1] + vp[3] / 2
-  // A front view looks at the cap of the plate along z. Normals and dimensions are
+  // The Z-up orthographic top view looks down the bore. Normals and dimensions are
   // independent of the displayed pixels. The bore, cap, outside and HUD are sampled separately.
   guard let camera = ui["camera"] as? Object, let distanceToTarget = camera["distance"] as? Double
   else { throw Failure("no camera") }
-  let scale = vp[3] / (2 * tan(35 * Double.pi / 360) * (distanceToTarget - 3))
+  let scale = vp[3] / (2 * tan(35 * Double.pi / 360) * distanceToTarget)
   let faceX = midX + 8 * scale
   let bgX = vp[0] + vp[2] * 0.05
   let bgY = title + vp[1] + vp[3] * 0.12

@@ -133,7 +133,8 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
         ui = wait(lambda: (r if (r:=call("observe.ui")).get("viewport") else None))
         if legacy: call("doc.open", {"path":str(doc)})
         assert call("observe.document")["path"] == str(doc)
-        call("view.named", {"name":"front"})
+        # A file opens in the Z-up orthographic studio. Look down the bore axis.
+        call("view.named", {"name":"front" if legacy else "top"})
         if ui["grid"]: call("view.toggle_grid")
         call("view.fit")
         ui = call("observe.ui")
@@ -237,7 +238,8 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
             x,y,w,h = ui["viewport"]
             x += float(dims["X"]); y += float(dims["Y"])
             mx, my = x+w/2, y+h/2
-            scale = h/(2*math.tan(math.radians(35)/2)*(ui["camera"]["distance"]-3))
+            depth = ui["camera"]["distance"] - (3 if legacy else 0)
+            scale = h/(2*math.tan(math.radians(35)/2)*depth)
             return (mx,my), (mx+8*scale,my+2*scale), (x+w*.05,y+h*.12)
 
         points = geometry(ui)
@@ -252,7 +254,10 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
         def move_off_model():
             display.move(*points[2])
         move_off_model()
-        pixels = wait(plate)
+        try:
+            pixels = wait(plate)
+        except RuntimeError as err:
+            raise AssertionError({"camera":ui["camera"], "points":points, "pixels":colours()}) from err
         if software:
             # A flat physical face is one fill. Interior tessellation diagonals
             # must not introduce dark seams on an otherwise uniform plate.
