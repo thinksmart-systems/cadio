@@ -84,6 +84,7 @@ pub struct CameraState {
     yaw: f32,
     pitch: f32,
     projection: Projection,
+    z_up: bool,
 }
 
 impl Default for CameraState {
@@ -115,6 +116,7 @@ impl CameraState {
             yaw: 0.0,
             pitch: 0.0,
             projection: Projection::Perspective,
+            z_up: false,
         }
     }
 
@@ -162,6 +164,24 @@ impl CameraState {
 
     pub fn eye(&self) -> Vec3 {
         self.target + self.eye_direction() * self.distance
+    }
+
+    /// Use the XY construction plane as the floor. Camera rays, overlays,
+    /// picking and GPU projection all share the resulting basis.
+    pub fn set_z_up(&mut self, enabled: bool) {
+        self.z_up = enabled;
+    }
+
+    pub fn z_up(&self) -> bool {
+        self.z_up
+    }
+
+    fn orient(&self, v: Vec3) -> Vec3 {
+        if self.z_up {
+            Vec3::new(v.x, -v.z, v.y)
+        } else {
+            v
+        }
     }
 
     /// Point the camera along a canonical direction without moving it.
@@ -230,6 +250,11 @@ impl CameraState {
         }
         let Some(n) = normal.normalize() else {
             return false;
+        };
+        let n = if self.z_up {
+            Vec3::new(n.x, n.z, -n.y)
+        } else {
+            n
         };
         let pitch = n.y.clamp(-1.0, 1.0).asin().clamp(-PITCH_LIMIT, PITCH_LIMIT);
         let yaw = if n.x.hypot(n.z) > 1e-5 {
@@ -442,7 +467,11 @@ impl CameraState {
     fn eye_direction(&self) -> Vec3 {
         let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
         let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
-        Vec3::new(cos_pitch * sin_yaw, sin_pitch, cos_pitch * cos_yaw)
+        self.orient(Vec3::new(
+            cos_pitch * sin_yaw,
+            sin_pitch,
+            cos_pitch * cos_yaw,
+        ))
     }
 
     /// Unit axes in (forward, right, up) order, for both projection and orientation controls.
@@ -452,7 +481,7 @@ impl CameraState {
     pub fn basis(&self) -> (Vec3, Vec3, Vec3) {
         let to_eye = self.eye_direction();
         let forward = to_eye * -1.0;
-        let right = Vec3::new(self.yaw.cos(), 0.0, -self.yaw.sin());
+        let right = self.orient(Vec3::new(self.yaw.cos(), 0.0, -self.yaw.sin()));
         (forward, right, to_eye.cross(right))
     }
 }
@@ -460,6 +489,29 @@ impl CameraState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn z_up_named_views_and_normal_to_agree_with_picking() {
+        let origin = Vec3::new(0., 0., 0.);
+        let mut camera = CameraState::new(origin, 90.);
+        camera.set_z_up(true);
+        camera.set_projection(Projection::Orthographic);
+        let vp = Viewport::new(880., 640.);
+        for (view, normal) in [
+            (NamedView::Front, Vec3::new(0., -1., 0.)),
+            (NamedView::Right, Vec3::new(1., 0., 0.)),
+            (NamedView::Top, Vec3::new(0., 0., 1.)),
+        ] {
+            camera.set_named_view(view);
+            let (forward, right, up) = camera.basis();
+            assert!(forward.dot(normal) < -0.999);
+            let point = right * 6. + up * 3.;
+            let screen = camera.project(point, vp).unwrap().screen;
+            assert!(camera.look_normal_to(origin, normal));
+            let hit = camera.on_plane(screen, vp, origin, normal).unwrap();
+            assert!((hit - point).length() < 0.005);
+        }
+    }
 
     #[test]
     fn a_ray_through_a_projected_point_lands_where_the_point_was() {

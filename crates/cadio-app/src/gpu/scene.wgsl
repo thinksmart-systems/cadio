@@ -17,7 +17,7 @@ struct Uniforms {
     material_params: vec4<f32>,
     material_extra: vec4<f32>,
     highlight_count: u32,
-    pad0: u32,
+    studio_z: f32,
     pad1: u32,
     pad2: u32,
     highlights: array<Highlight, 64u>,
@@ -118,6 +118,7 @@ struct Out {
     @builtin(position) clip: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) world_pos: vec3<f32>,
+    @location(2) tint: vec3<f32>,
 };
 
 struct HOut {
@@ -125,6 +126,7 @@ struct HOut {
     @location(0) @interpolate(flat) id: u32,
     @location(1) @interpolate(flat) edge_id: u32,
     @location(2) world_pos: vec3<f32>,
+    @location(3) normal: vec3<f32>,
 };
 
 @vertex
@@ -133,6 +135,7 @@ fn vs_face_identity(in: In) -> HOut {
     out.clip = uniforms.view_projection * vec4<f32>(in.position, 1.0);
     out.id = in.id;
     out.edge_id = in.edge_id;
+    out.normal = in.normal;
     out.world_pos = in.position;
     return out;
 }
@@ -157,6 +160,12 @@ fn fs_highlight_face(in: HOut) -> @location(0) vec4<f32> {
     }
     if (!hit) {
         discard;
+    }
+    if (colour.a > 0.95 && uniforms.material_extra.x > 0.6) {
+        // The selected wall reflects the same strip as the body. Keep its warm
+        // fill visible even where the cylindrical surface faces away from the key.
+        let base = satin(normalize(in.normal), in.world_pos, colour.rgb * vec3<f32>(1., 0.68, 0.9));
+        return vec4<f32>(base + vec3<f32>(0.94, 0.17, 0.002) * 0.32, 1.0);
     }
     return colour;
 }
@@ -191,6 +200,7 @@ fn vs_surface(in: In) -> Out {
     var out: Out;
     out.clip = uniforms.view_projection * vec4<f32>(in.position, 1.0);
     out.normal = in.normal;
+    out.tint = select(vec3<f32>(0.0), in.other, in.id == 0u);
     out.world_pos = in.position;
     return out;
 }
@@ -223,6 +233,7 @@ fn expand(in: In, nudge: f32) -> HOut {
     out.clip = expanded;
     out.id = in.id;
     out.edge_id = in.edge_id;
+    out.normal = in.normal;
     out.world_pos = in.position;
     return out;
 }
@@ -285,7 +296,22 @@ fn fs_edge(in: HOut) -> @location(0) vec4<f32> {
     if (clipped(in.world_pos)) {
         discard;
     }
-    return vec4<f32>(uniforms.edge_colour.rgb, 1.0);
+    return uniforms.edge_colour;
+}
+
+// Satin finish shared with the workbench study. A broad reflected strip
+// follows the surface under orbit. Grain remains attached to world space.
+fn satin(n: vec3<f32>, p: vec3<f32>, tint: vec3<f32>) -> vec3<f32> {
+    let eye = view_dir(p);
+    let r = reflect(-eye,n);
+    let band = dot(p + vec3<f32>(0., 0., uniforms.studio_z),vec3<f32>(0.035,0.024,0.008))+0.7*r.x+0.16*r.y;
+    let strip = exp(-4.84*(band+0.17)*(band+0.17));
+    let diffuse = 0.19+0.40*max(0.0,dot(n,normalize(vec3<f32>(-0.6,-0.3,1.0))))+0.14*n.z+0.09*n.x;
+    let sheen = 0.13*sin(5.0*r.x)+0.05*cos(r.z*10.0)+0.42*strip+0.11*smoothstep(0.55,0.9,abs(band));
+    let grain = fract(sin(dot(floor(vec2<f32>(p.x*0.46,(p.y+p.z)*42.0)),vec2<f32>(12.9898,78.233)))*43758.545);
+    let rim = pow(max(0.0,1.0-abs(dot(eye,n))),5.0)*0.105;
+    let glint = pow(max(0.0,dot(r,normalize(vec3<f32>(-0.5,-0.6,0.6)))),26.0)*0.24;
+    return tint * max(0.095,diffuse+sheen+(grain-0.5)*0.008)*vec3<f32>(0.96,0.985,1.04)+vec3<f32>(rim+glint);
 }
 
 @fragment
@@ -294,6 +320,12 @@ fn fs_surface(in: Out) -> @location(0) vec4<f32> {
         discard;
     }
     let n = normalize(in.normal);
+    if (any(in.tint > vec3<f32>(0.0))) {
+        return vec4<f32>(satin(n,in.world_pos,in.tint),1.0);
+    }
+    if (uniforms.material_extra.x > 0.6) {
+        return vec4<f32>(satin(n,in.world_pos,uniforms.material_albedo.rgb),1.0);
+    }
     let shade = shade_studio(n, in.world_pos);
     return vec4<f32>(shade, 1.0);
 }
@@ -370,7 +402,7 @@ fn fs_section_cap(in: CapOut) -> @location(0) vec4<f32> {
 struct ShadowOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) inner: vec2<f32>,
+    @location(1) inner: vec3<f32>,
 };
 
 @vertex
@@ -378,12 +410,20 @@ fn vs_shadow(in: In) -> ShadowOut {
     var out: ShadowOut;
     out.clip = uniforms.view_projection * vec4<f32>(in.position, 1.0);
     out.uv = in.normal.xy;
-    out.inner = in.other.xy;
+    out.inner = in.other;
     return out;
 }
 
 @fragment
 fn fs_ground_shadow(in: ShadowOut) -> @location(0) vec4<f32> {
+    if (in.inner.z > 0.5) {
+        // The transparent viewport is composited over the shell's dot grid.
+        // Leave the grid visible through the penumbra, including through holes.
+        let radius = length(in.uv);
+        if (radius >= 1.0) { discard; }
+        let alpha = 0.29 * (1.0 - radius);
+        return vec4<f32>(0.004, 0.005, 0.006, alpha);
+    }
     let a = abs(in.uv);
     let d_contact = pow(pow(a.x, 2.4) + pow(a.y, 2.4), 1.0 / 2.4);
     let inner = clamp(min(in.inner.x, in.inner.y) * 0.35, 0.10, 0.45);
