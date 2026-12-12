@@ -1,3 +1,4 @@
 - [x] Reproduce the drift on a clipped rational sphere with an analytic volume.
 - [x] Integrate the numerical boundary in a moving local frame and avoid redundant geometry copies.
 - [x] Exercise pure translation and combined rotation and translation independently of the absolute integration tolerance.
+- [x] Close two-rim periodic spline trims with the same boundary samples as adjacent faces and verify the volume after placement.

@@ -37,8 +37,8 @@ crates/cadio-kernel/src/nurbs_ops.rs 2483
 crates/cadio-kernel/src/shell.rs 4437
 crates/cadio-kernel/src/solid_boolean.rs 1593
 crates/cadio-kernel/src/ssi.rs 2742
-crates/cadio-kernel/src/tessellate.rs 6232
-crates/cadio-kernel/tests/blend.rs 1656
+crates/cadio-kernel/src/tessellate.rs 6231
+crates/cadio-kernel/tests/blend.rs 1655
 crates/cadio-kernel/tests/blend_l5.rs 1880
 crates/cadio-kernel/tests/classify.rs 1561
 crates/cadio-kernel/tests/kernel.rs 2309
