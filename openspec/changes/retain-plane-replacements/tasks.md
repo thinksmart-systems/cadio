@@ -1,2 +1,2 @@
 - [x] Apply an absolute plane in the ordered plate or Boolean edit history.
-- [ ] Verify refusal on collapse and check the reloaded STEP geometry independently.
+- [x] Verify refusal on collapse and check the reloaded STEP geometry independently.
