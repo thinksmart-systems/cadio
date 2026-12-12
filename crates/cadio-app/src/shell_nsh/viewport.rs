@@ -518,15 +518,7 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
     let caption_state = state.clone();
     let caption = computed(move || {
         changed.get();
-        let wb = caption_state.borrow();
-        if wb.sketch_open()
-            && wb.session().features().is_empty()
-            && wb.session().pending().is_none()
-        {
-            String::new()
-        } else {
-            geometry_caption(wb.session())
-        }
+        geometry_caption(caption_state.borrow().session())
     });
     let pointer = Rc::new(RefCell::new(Pointer::default()));
     let marquee = signal(None::<([f32; 2], [f32; 2])>);
@@ -594,14 +586,7 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
         .prop("revision", move || json!(paint_revision.get()));
     let gpu = gpu.prop("pointer", move || json!(wake.get()));
     let gpu = gpu.on_layout(move |b: &nsh_core::geometry::Bounds<Points>| {
-        // The layout pass can run after a workspace change. Publish the final size to
-        // both the overlay and renderer before measuring projected controls again.
-        let size = [b.size.width.0, b.size.height.0];
-        if bounds.get_untracked() != size {
-            size_state.borrow_mut().resize_viewport(size[0], size[1]);
-            bounds.set(size);
-            changed.update(|n| *n = n.wrapping_add(1));
-        }
+        bounds.set([b.size.width.0, b.size.height.0]);
         let state = size_state.clone();
         spawn(async move {
             if let Some(measured) = surface.measure().await {
@@ -918,7 +903,7 @@ fn geometry_caption(session: &crate::session::Session) -> String {
     let bodies = if count == 1 { "body" } else { "bodies" };
     match session.source() {
         Source::Empty => format!("no geometry yet · {count} {bodies}"),
-        Source::Kernel => String::new(),
+        Source::Kernel => format!("kernel geometry · {count} {bodies}"),
         Source::Fixture => format!("fixture geometry · {count} {bodies} · not a modelled solid"),
         Source::Mixed => format!("kernel + fixture · {count} {bodies}"),
     }
