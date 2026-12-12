@@ -73,17 +73,18 @@ impl Workspace {
             .left_width
             .get_or_insert((width * 0.145).clamp(182., 236.).round() - 1.);
         if (1.0..970.0).contains(&width) {
-            layout.browser = self.sheet == Sheet::Browser;
+            layout.browser = !task && self.sheet == Sheet::Browser;
             layout.side = !layout.browser
                 && (self.sheet == Sheet::Side
                     || task
                     || (self.sheet == Sheet::Auto && width >= 760.));
             layout.left_width = layout.left_width.map(|v| v.min(width * 0.35));
-            layout.right_width = Some(if mode == Mode::Code {
+            let limit = if mode == Mode::Code {
                 (width * 0.56).min(480.)
             } else {
                 (width * 0.41).min(288.)
-            });
+            };
+            layout.right_width = Some(layout.right_width.unwrap_or(limit).min(limit));
         } else if task {
             layout.side = true;
         }

@@ -93,6 +93,10 @@ fn mode_buttons(w: Window, mode: Mode) -> View {
         ))
 }
 
+pub(super) fn has_task(s: &Workbench) -> bool {
+    s.task.is_some() || s.typed.active().is_some() || s.typed_preview_error.is_some()
+}
+
 pub(super) fn layout(w: Window) -> Memo<Layout> {
     computed(move || {
         w.changed.get();
@@ -100,7 +104,7 @@ pub(super) fn layout(w: Window) -> Memo<Layout> {
             s.workspace.visible(
                 s.mode(),
                 s.window_width,
-                s.task.is_some() || s.typed.active().is_some() || s.typed_preview_error.is_some(),
+                has_task(s),
                 s.imported_workspace(),
             )
         })

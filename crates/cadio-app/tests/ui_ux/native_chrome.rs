@@ -113,6 +113,36 @@ fn the_compact_workbench_reserves_the_center_for_the_model() {
     }
 }
 #[test]
+fn a_task_temporarily_takes_priority_over_the_journal_and_browser() {
+    let mut a = app();
+    for mode in ["workspace:review", "workspace:code", "workspace:model"] {
+        a.click(mode);
+        if mode == "workspace:model" {
+            a.resize(800., 720.);
+            a.click("workspace:browser");
+            assert!(a.has("card:browser"));
+        }
+        assert!(!a.has("panel:properties"));
+        a.call("ui.task", json!({"command":"doc.create_body"}))
+            .unwrap();
+        assert!(a.has("task:commit") && !a.has("card:browser"));
+        a.press("task:cancel").unwrap();
+        assert!(!a.has("panel:properties"));
+    }
+    assert!(a.has("card:browser"));
+    assert_eq!(a.state.borrow().session().revision(), 0);
+}
+#[test]
+fn a_narrow_divider_drag_updates_and_preserves_the_visible_width() {
+    let mut a = app();
+    a.resize(820., 720.);
+    let before = a.handle("panel:properties").width;
+    drag(&mut a, "split:properties", 40.);
+    assert_eq!(a.handle("panel:properties").width, before - 40.);
+    a.resize(1280., 720.);
+    assert_eq!(a.handle("panel:properties").width, before - 40.);
+}
+#[test]
 fn dragging_a_divider_rebalances_the_window() {
     let mut a = app();
     let b = a.handle("card:browser");

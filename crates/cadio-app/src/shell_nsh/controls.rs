@@ -1093,10 +1093,14 @@ pub fn workbench(
         Design,
         Properties,
     }
+    let task_open = computed(move || {
+        changed.get();
+        w.read(workspace::has_task)
+    });
     let side = computed(move || {
         if !side_open.get() {
             Side::Closed
-        } else if drawing_open.get() {
+        } else if drawing_open.get() || task_open.get() {
             Side::Properties
         } else if source_open.get().0 && !split.get() {
             Side::Source
