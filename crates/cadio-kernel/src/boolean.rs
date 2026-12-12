@@ -62,8 +62,23 @@ impl Rod {
 /// Merge a cylindrical rod that passes entirely through an axis-aligned box, with
 /// both of the rod's ends outside it.
 pub fn union_through_rod(target: &Body, rod: Rod) -> Result<Body, KernelError> {
+    let bounds = plate_of(target, BooleanOperation::Union, target.tolerance.linear)?;
+    union_rod(target, bounds, rod)
+}
+
+/// Extend a Z-parallel rod past both stock faces, independent of the sketch axis.
+pub fn union_rod_with_reach(target: &Body, hole: Hole, reach: f64) -> Result<Body, KernelError> {
+    let bounds = plate_of(target, BooleanOperation::Union, target.tolerance.linear)?;
+    let rod = Rod::new(hole, bounds.4 - reach, bounds.5 + reach);
+    union_rod(target, bounds, rod)
+}
+
+fn union_rod(
+    target: &Body,
+    bounds: (f64, f64, f64, f64, f64, f64),
+    rod: Rod,
+) -> Result<Body, KernelError> {
     let operation = BooleanOperation::Union;
-    let bounds = bounds_of(target, operation)?;
     let Hole {
         centre_x,
         centre_y,
@@ -105,7 +120,7 @@ pub fn union_through_rod(target: &Body, rod: Rod) -> Result<Body, KernelError> {
 
 /// Remove a cylindrical hole that passes entirely through an axis-aligned box.
 pub fn cut_through_hole(target: &Body, hole: Hole) -> Result<Body, KernelError> {
-    let bounds = bounds_of(target, BooleanOperation::Removal)?;
+    let bounds = plate_of(target, BooleanOperation::Removal, target.tolerance.linear)?;
     if !(hole.radius.is_finite() && hole.radius > 0.0) {
         return Err(KernelError::Degenerate {
             what: "the hole radius must be a positive distance",
@@ -1629,6 +1644,7 @@ fn plate_of(
         bounds.4 = bounds.4.min(point.z);
         bounds.5 = bounds.5.max(point.z);
     }
+    let misaligned = || unsupported("the target must be an axis-aligned plate");
     for x in [bounds.0, bounds.1] {
         for y in [bounds.2, bounds.3] {
             for z in [bounds.4, bounds.5] {
@@ -1638,7 +1654,7 @@ fn plate_of(
                     .iter()
                     .any(|vertex| vertex.point.distance(corner) <= tolerance)
                 {
-                    return Err(must_be_a_plate());
+                    return Err(misaligned());
                 }
             }
         }
@@ -1679,7 +1695,7 @@ fn plate_of(
         });
         match found {
             Some(index) if !matched[index] => matched[index] = true,
-            _ => return Err(must_be_a_plate()),
+            _ => return Err(misaligned()),
         }
     }
     Ok(bounds)
@@ -1972,53 +1988,6 @@ fn build_through(
     faces.extend(box_sides(&mut builder, &mut body, &frame));
     body.shells.push(Shell::new(faces));
     body
-}
-
-/// The box's extents, or a refusal naming what the target is.
-///
-/// The closure is checked by structure, not by trust: six planar faces, twelve
-/// line edges and eight vertices is a box, and anything else is reported.
-fn bounds_of(
-    target: &Body,
-    operation: BooleanOperation,
-) -> Result<(f64, f64, f64, f64, f64, f64), KernelError> {
-    let unsupported =
-        |reason: &'static str| KernelError::unsupported(Capability::Boolean(operation), reason);
-    if target.shells.len() != 1 || target.face_count() != 6 || target.vertices.len() != 8 {
-        return Err(unsupported("the target must be a box"));
-    }
-    if target
-        .surfaces
-        .iter()
-        .any(|surface| !matches!(surface, SurfaceDef::Plane { .. }))
-    {
-        return Err(unsupported("the target must be bounded by planes"));
-    }
-    if target
-        .curves
-        .iter()
-        .any(|curve| !matches!(curve, CurveDef::Line { .. }))
-    {
-        return Err(unsupported("the target's edges must be straight"));
-    }
-    let mut bounds = (
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-    );
-    for vertex in &target.vertices {
-        let point = vertex.point;
-        bounds.0 = bounds.0.min(point.x);
-        bounds.1 = bounds.1.max(point.x);
-        bounds.2 = bounds.2.min(point.y);
-        bounds.3 = bounds.3.max(point.y);
-        bounds.4 = bounds.4.min(point.z);
-        bounds.5 = bounds.5.max(point.z);
-    }
-    Ok(bounds)
 }
 
 /// The box's own edges, shared by both operations: twelve lines joining eight

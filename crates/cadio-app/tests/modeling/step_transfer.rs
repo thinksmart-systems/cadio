@@ -1426,3 +1426,5 @@ fn a_bore_on_an_edited_plate_keeps_the_extra_material_after_replay() {
     let volume = plate - 40. * std::f64::consts::PI;
     checked_step_solid(&file, 11, volume, plate / volume);
 }
+
+mod oriented_plate;

@@ -42,7 +42,8 @@ impl Session {
         if recipe.command == "doc.cut_hole"
             && let Some(round) = &fillet
         {
-            let corners = prism::drilled_corners(&body);
+            let plane = self.resolve_plane_word(recipe.params["plane"].as_str())?;
+            let corners = prism::drilled_corners(&body, plane).map_err(|e| e.to_string())?;
             let chosen = match &round.edges {
                 None => corners,
                 Some(indices) => indices

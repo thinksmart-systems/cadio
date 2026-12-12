@@ -364,3 +364,67 @@ fn a_bore_must_stay_inside_the_final_rounded_outline() {
         );
     }
 }
+
+#[test]
+fn oriented_stock_is_never_replaced_by_its_bounding_box() {
+    use cadio_app::session::driver::Driver;
+    use serde_json::json;
+
+    let mut driver = Driver::new();
+    driver
+        .call(
+            "doc.create_datum_plane",
+            json!({"name":"Diagonal","x_axis":[1,1,0]}),
+        )
+        .unwrap();
+    driver
+        .call(
+            "doc.create_body",
+            json!({"plane":"Diagonal","width":20,"height":10,"below":5,"above":5}),
+        )
+        .unwrap();
+    let before = driver.call("observe.document", json!({})).unwrap().result;
+    let undo = driver.session().undo_depth();
+    for command in ["doc.cut_hole", "doc.union_rod"] {
+        let err = driver
+            .call(command, json!({"id":"f2","radius":1}))
+            .unwrap_err();
+        assert!(format!("{err:?}").contains("axis-aligned"), "{err:?}");
+        assert_eq!(driver.session().undo_depth(), undo);
+        assert_eq!(
+            driver.call("observe.document", json!({})).unwrap().result,
+            before
+        );
+    }
+}
+
+#[test]
+fn oriented_corner_number_stays_in_the_original_sketch() {
+    use cadio_app::session::driver::Driver;
+    use serde_json::json;
+    let mut driver = Driver::new();
+    driver
+        .call(
+            "doc.create_datum_plane",
+            json!({"name":"Quarter","x_axis":[0,1,0]}),
+        )
+        .unwrap();
+    driver
+        .call(
+            "doc.create_body",
+            json!({"plane":"Quarter","width":20,"height":10,"below":5,"above":5}),
+        )
+        .unwrap();
+    driver
+        .call("doc.fillet", json!({"id":"f2","edges":[0],"radius":2}))
+        .unwrap();
+    driver
+        .call("doc.cut_hole", json!({"id":"f2","radius":1}))
+        .unwrap();
+    // In the sketch the lower left R2 centre is (-8, -3). The datum rotates it to (3, -8).
+    let body = driver.session().features()[1].body.as_ref().unwrap();
+    assert!(body.surfaces.iter().any(|surface| matches!(surface,
+        cadio_model::SurfaceDef::Cylinder {origin,radius,axis}
+        if (radius-2.).abs()<1e-9 && (origin.x-3.).abs()<1e-9 && (origin.y+8.).abs()<1e-9 && axis.z.abs()>0.999999
+    )));
+}

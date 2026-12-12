@@ -6360,15 +6360,7 @@ impl Session {
                     cadio_kernel::cut_through_hole(&base, hole)
                 } else {
                     let reach = value("reach", 5.);
-                    let sweep = base.sweep.ok_or("a rod requires a swept plate")?;
-                    cadio_kernel::union_through_rod(
-                        &base,
-                        cadio_kernel::Rod::new(
-                            hole,
-                            sweep.plane.origin.z - sweep.below - reach,
-                            sweep.plane.origin.z + sweep.above + reach,
-                        ),
-                    )
+                    cadio_kernel::boolean::union_rod_with_reach(&base, hole, reach)
                 }
             }
             "doc.create_slot" => {
