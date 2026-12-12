@@ -1460,5 +1460,6 @@ fn a_bore_on_an_edited_plate_keeps_the_extra_material_after_replay() {
 }
 
 mod drilling;
+mod motor_mount;
 mod oriented_plate;
 mod replacement;
