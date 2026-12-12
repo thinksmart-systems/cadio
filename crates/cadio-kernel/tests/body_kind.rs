@@ -214,6 +214,16 @@ fn a_sheet_whose_edge_is_over_used_is_refused() {
 }
 
 #[test]
+fn every_solid_edge_must_be_walked_once_in_each_sense() {
+    // Duplicate the entire face so each edge has two uses; count alone is not enough.
+    let mut doubled = sheet_of(&square(), &[&[0, 1, 2, 3], &[0, 1, 2, 3]]);
+    doubled.kind = BodyKind::Solid;
+    let error = validate(&doubled).expect_err("same-sense coedges do not enclose a solid");
+    assert_eq!(error, ValidationError::EdgeUse);
+    assert_eq!(error.check(), "edge use");
+}
+
+#[test]
 fn a_sheet_whose_pcurve_disagrees_with_its_edge_is_refused() {
     let mut sheet = sheet_of(&square(), &[&[0, 1, 2, 3]]);
     let surface = sheet.surfaces[0].clone();
@@ -289,6 +299,22 @@ fn a_wire_has_edges_and_no_faces() {
         Err(ValidationError::UnexpectedFaceInWire),
         "a wire owns no face"
     );
+}
+
+#[test]
+fn a_wires_circle_may_use_one_vertex_but_distinct_vertices_cannot_coincide() {
+    let origin = Point3::new(0.0, 0.0, 0.0);
+    let circle = CurveDef::circle(origin, Vector3::new(0.0, 0.0, 1.0), 1.0);
+    let mut wire = wire_of(&[circle.point_at(0.0), circle.point_at(0.5)], false);
+    wire.curves[0] = circle;
+    let corner = wire.vertices[0].point;
+
+    wire.vertices[1].point = corner;
+    assert_eq!(validate(&wire), Err(ValidationError::DegenerateEdge));
+
+    wire.edges[0].vertices[1] = wire.vertices[0].id;
+    wire.vertices.pop();
+    assert_eq!(validate(&wire), Ok(()));
 }
 
 #[test]

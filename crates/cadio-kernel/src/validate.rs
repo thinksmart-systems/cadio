@@ -70,6 +70,7 @@ impl ValidationError {
 /// A solid is closed, a sheet is open along the rims it stops at, and a wire has no faces at all: one
 /// topology under three contracts (docs/adr/0038). Everything a body says about its geometry — a corner
 /// on its curve, a rim on its surface, tolerances in order, loops that close — is checked for all three.
+#[tracing::instrument(level = "debug", skip(body), fields(kind = ?body.kind))]
 pub fn validate(body: &Body) -> Result<(), ValidationError> {
     match body.kind {
         BodyKind::Solid => validate_solid(body),
@@ -155,7 +156,7 @@ fn validate_solid(body: &Body) -> Result<(), ValidationError> {
         .max(1);
     let expected = edges + 2 * shells;
     // The genus has to come out as a whole number of handles, and it cannot be negative.
-    if chi > expected || !(expected - chi).is_multiple_of(2) {
+    if chi > expected || chi.is_multiple_of(2) != expected.is_multiple_of(2) {
         return Err(ValidationError::Euler);
     }
     Ok(())
@@ -243,11 +244,13 @@ fn walk_faces(body: &Body, rule: EdgeRule) -> Result<(), ValidationError> {
     }
 
     for (edge, count) in &uses {
-        let both_ways = forward.get(edge).copied().unwrap_or(0) == 1
-            && reversed.get(edge).copied().unwrap_or(0) == 1;
+        let forward_count = forward.get(edge).copied().unwrap_or(0);
+        let reversed_count = reversed.get(edge).copied().unwrap_or(0);
+        debug_assert_eq!(*count, forward_count + reversed_count);
+        let opposite_pair = matches!((*count, forward_count), (2, 1));
         let held = match rule {
-            EdgeRule::Closed => *count == 2 && both_ways,
-            EdgeRule::Open => *count < 2 || (*count == 2 && both_ways),
+            EdgeRule::Closed => opposite_pair,
+            EdgeRule::Open => *count == 1 || opposite_pair,
             EdgeRule::NonManifold => *count >= 1,
         };
         if !held {
@@ -542,25 +545,13 @@ pub fn distance_to_curve(curve: &CurveDef, point: Point3) -> f64 {
 
 /// Whether `angle` lies inside the sweep that starts at `start` and turns by `span`, whichever way it turns.
 fn in_sweep(angle: f64, start: f64, span: f64) -> bool {
-    if span.abs() >= std::f64::consts::TAU - 1e-12 {
-        return true;
-    }
-    // A clockwise arc sweeps the other way round, so the angle is measured in that direction too.
-    let turn = if span >= 0.0 {
-        turned_from(start, angle)
+    let delta = if span >= 0.0 {
+        angle - start
     } else {
-        turned_from(angle, start)
+        start - angle
     };
-    turn <= span.abs() + 1e-12
-}
-
-/// How far `angle` stands from `from`, going anticlockwise, in `[0, TAU)`.
-fn turned_from(from: f64, angle: f64) -> f64 {
-    let mut turn = (angle - from) % std::f64::consts::TAU;
-    if turn < 0.0 {
-        turn += std::f64::consts::TAU;
-    }
-    turn
+    // A wrapped angle cannot exceed a full turn; the same bound covers full circles.
+    delta.rem_euclid(std::f64::consts::TAU) <= span.abs() + 1e-12
 }
 
 /// The distance from a point to a segment.

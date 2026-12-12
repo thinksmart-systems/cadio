@@ -41,7 +41,7 @@ crates/cadio-kernel/src/tessellate.rs 6238
 crates/cadio-kernel/tests/blend.rs 1656
 crates/cadio-kernel/tests/blend_l5.rs 1880
 crates/cadio-kernel/tests/classify.rs 1561
-crates/cadio-kernel/tests/kernel.rs 2309
+crates/cadio-kernel/tests/kernel.rs 2279
 crates/cadio-kernel/tests/moments.rs 2090
 crates/cadio-kernel/tests/nurbs_ops.rs 1620
 crates/cadio-kernel/tests/shell.rs 1835
