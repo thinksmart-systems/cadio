@@ -11,16 +11,17 @@ use std::panic::Location;
 
 use cadio_model::commands::{
     BOOLEAN, BlendContinuityMode, BooleanParams, CHAMFER, CONCATENATE_SURFACES, CREATE_BODY,
-    CREATE_PROFILE, ChamferParams, Command, ConcatenateSurfacesParams, CreateBodyParams,
-    CreateProfileParams, DATUM_AXIS, DATUM_PLANE, DEFEATURE, DELETE_FACES, DRAFT, DatumAxisParams,
-    DatumPlaneParams, DefeatureMode, DefeatureParams, DeleteFacesParams, DimensionParams,
-    DirectionRef, DraftParams, EXTRUDE_TO_LIMIT, ExplicitPlane, ExtrudeToLimitParams, FILL_N_SIDED,
-    FILLET, FILLET_TRITANGENT, FILLET_VARIABLE, FillNSidedParams, FilletParams, FilletRadiusLaw,
-    FilletTritangentParams, FilletVariableParams, HEAL, HealParams, LOFT, LimitKind, LoftParams,
-    LoftSectionSpec, MIRROR, MOVE_FACES, MirrorParams, MoveFacesParams, NurbsCurveSpec,
-    NurbsSurfaceSpec, OFFSET_FACES, OffsetFacesParams, OverflowMode, PARTITION, PartitionKeepMode,
-    PartitionParams, PlaneRef, ProfileArc, REPLACE_FACE, ReplaceFaceParams, SWEEP, ShellParams,
-    SweepCurve, SweepParams, SweepPath,
+    CREATE_PROFILE, CUT, ChamferParams, Command, ConcatenateSurfacesParams, CreateBodyParams,
+    CreateProfileParams, CutBodiesParams, DATUM_AXIS, DATUM_PLANE, DEFEATURE, DELETE_FACES, DRAFT,
+    DatumAxisParams, DatumPlaneParams, DefeatureMode, DefeatureParams, DeleteFacesParams,
+    DimensionParams, DirectionRef, DraftParams, EXTRUDE_TO_LIMIT, ExplicitPlane,
+    ExtrudeToLimitParams, FILL_N_SIDED, FILLET, FILLET_TRITANGENT, FILLET_VARIABLE,
+    FillNSidedParams, FilletParams, FilletRadiusLaw, FilletTritangentParams, FilletVariableParams,
+    HEAL, HealParams, LOFT, LimitKind, LoftParams, LoftSectionSpec, MIRROR, MOVE_FACES,
+    MirrorParams, MoveFacesParams, NurbsCurveSpec, NurbsSurfaceSpec, OFFSET_FACES,
+    OffsetFacesParams, OverflowMode, PARTITION, PartitionKeepMode, PartitionParams, PlaneRef,
+    ProfileArc, REPLACE_FACE, ReplaceFaceParams, SWEEP, ShellParams, SweepCurve, SweepParams,
+    SweepPath,
 };
 use cadio_model::{
     Body, Document, DocumentId, NurbsCurve, NurbsSurface, Profile, Record, SourceLocation,
@@ -2120,106 +2121,54 @@ impl Part {
         self.push_infallible(id, MIRROR, value, Some(qualified))
     }
 
+    /// Cut a placed tool from a target using the same journalled operation as the document.
+    #[track_caller]
+    pub fn cut(self, id: &str, target: &str, tool: &str) -> Self {
+        let command = self.cut_command(target, tool);
+        self.push_command(id, command)
+    }
+
+    pub(crate) fn cut_command(&self, target: &str, tool: &str) -> Command {
+        Command::Cut(CutBodiesParams {
+            target: self.resolve(target),
+            tool: self.resolve(tool),
+        })
+    }
+
     /// Combine bodies `a` and `b` by boolean union (`doc.boolean`).
     #[track_caller]
     pub fn union(self, id: &str, a: &str, b: &str) -> Self {
-        let qa = self.resolve(a);
-        let qb = self.resolve(b);
-        self.push_command(
-            id,
-            Command::Boolean(BooleanParams {
-                a: qa,
-                b: qb,
-                operation: "union".to_owned(),
-                fuzzy_tolerance: None,
-                tools: Vec::new(),
-            }),
-        )
+        self.fuse_many(id, "union", a, b, [], None)
     }
 
     /// Combine bodies `a` and `b` by fuzzy-tolerance boolean union (`doc.boolean`).
     #[track_caller]
     pub fn union_fuzzy(self, id: &str, a: &str, b: &str, fuzzy_tolerance: f64) -> Self {
-        let qa = self.resolve(a);
-        let qb = self.resolve(b);
-        self.push_command(
-            id,
-            Command::Boolean(BooleanParams {
-                a: qa,
-                b: qb,
-                operation: "union".to_owned(),
-                fuzzy_tolerance: Some(fuzzy_tolerance),
-                tools: Vec::new(),
-            }),
-        )
+        self.fuse_many(id, "union", a, b, [], Some(fuzzy_tolerance))
     }
 
     /// Subtract body `b` from body `a` (`doc.boolean` difference).
     #[track_caller]
     pub fn subtract(self, id: &str, a: &str, b: &str) -> Self {
-        let qa = self.resolve(a);
-        let qb = self.resolve(b);
-        self.push_command(
-            id,
-            Command::Boolean(BooleanParams {
-                a: qa,
-                b: qb,
-                operation: "difference".to_owned(),
-                fuzzy_tolerance: None,
-                tools: Vec::new(),
-            }),
-        )
+        self.fuse_many(id, "difference", a, b, [], None)
     }
 
     /// Subtract body `b` from body `a` with fuzzy alignment tolerance (`doc.boolean` difference).
     #[track_caller]
     pub fn subtract_fuzzy(self, id: &str, a: &str, b: &str, fuzzy_tolerance: f64) -> Self {
-        let qa = self.resolve(a);
-        let qb = self.resolve(b);
-        self.push_command(
-            id,
-            Command::Boolean(BooleanParams {
-                a: qa,
-                b: qb,
-                operation: "difference".to_owned(),
-                fuzzy_tolerance: Some(fuzzy_tolerance),
-                tools: Vec::new(),
-            }),
-        )
+        self.fuse_many(id, "difference", a, b, [], Some(fuzzy_tolerance))
     }
 
     /// Intersect bodies `a` and `b` (`doc.boolean` intersection).
     #[track_caller]
     pub fn intersect(self, id: &str, a: &str, b: &str) -> Self {
-        let qa = self.resolve(a);
-        let qb = self.resolve(b);
-        self.push_command(
-            id,
-            Command::Boolean(BooleanParams {
-                a: qa,
-                b: qb,
-                operation: "intersection".to_owned(),
-                fuzzy_tolerance: None,
-                tools: Vec::new(),
-            }),
-        )
+        self.fuse_many(id, "intersection", a, b, [], None)
     }
 
     /// Intersect bodies `a` and `b` with fuzzy alignment tolerance (`doc.boolean` intersection).
     #[track_caller]
     pub fn intersect_fuzzy(self, id: &str, a: &str, b: &str, fuzzy_tolerance: f64) -> Self {
-        let qa = self.resolve(a);
-        let qb = self.resolve(b);
-        self.push_command(
-            id,
-            Command::Boolean(BooleanParams {
-                a: qa,
-                b: qb,
-                operation: "intersection".to_owned(),
-                fuzzy_tolerance: Some(fuzzy_tolerance),
-                tools: Vec::new(),
-            }),
-        )
+        self.fuse_many(id, "intersection", a, b, [], Some(fuzzy_tolerance))
     }
 
     /// Multi-body boolean (`doc.boolean` with `tools` dispatched via `general_fuse_many`).
@@ -2233,19 +2182,25 @@ impl Part {
         tools: impl IntoIterator<Item = &'a str>,
         fuzzy_tolerance: Option<f64>,
     ) -> Self {
-        let qa = self.resolve(a);
-        let qb = self.resolve(b);
-        let resolved_tools = tools.into_iter().map(|t| self.resolve(t)).collect();
-        self.push_command(
-            id,
-            Command::Boolean(BooleanParams {
-                a: qa,
-                b: qb,
-                operation: operation.to_owned(),
-                fuzzy_tolerance,
-                tools: resolved_tools,
-            }),
-        )
+        let command = self.boolean_command(operation, a, b, tools, fuzzy_tolerance);
+        self.push_command(id, command)
+    }
+
+    pub(crate) fn boolean_command<'a>(
+        &self,
+        operation: &str,
+        a: &str,
+        b: &str,
+        tools: impl IntoIterator<Item = &'a str>,
+        fuzzy_tolerance: Option<f64>,
+    ) -> Command {
+        Command::Boolean(BooleanParams {
+            a: self.resolve(a),
+            b: self.resolve(b),
+            operation: operation.to_owned(),
+            fuzzy_tolerance,
+            tools: tools.into_iter().map(|t| self.resolve(t)).collect(),
+        })
     }
 
     /// Decompose `bodies` into disjoint cellular regions and selectively retain cells (`doc.partition`).
@@ -2757,6 +2712,15 @@ impl Part {
                         .tilted(params.tilt)
                         .rolled(params.roll)
                         .apply(target)
+                }
+                CUT => {
+                    let p: CutBodiesParams = serde_json::from_value(feature.params.clone())
+                        .map_err(|e| self.refusal("params", feature, e.to_string()))?;
+                    let target = self.built_body(&built, feature, &p.target)?;
+                    let tool = self.built_body(&built, feature, &p.tool)?;
+                    cadio_kernel::boolean::cut_journalled(target, tool)
+                        .map_err(|error| self.refusal(CUT, feature, error.to_string()))?
+                        .0
                 }
                 BOOLEAN => {
                     cadio_model::commands::validate_record(BOOLEAN, &feature.params)
@@ -3505,6 +3469,11 @@ impl Part {
                 {
                     push_datum(plane, &mut keys);
                 }
+            }
+            CUT => {
+                let p: CutBodiesParams = serde_json::from_value(feature.params.clone())
+                    .map_err(|e| self.refusal("params", feature, e.to_string()))?;
+                body_names.extend([p.target, p.tool]);
             }
             BOOLEAN => {
                 let params: BooleanParams = serde_json::from_value(feature.params.clone())

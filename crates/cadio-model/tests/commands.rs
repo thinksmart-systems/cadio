@@ -1,9 +1,9 @@
 //! The shared command vocabulary: the names, and the defaults a record omits.
 
 use cadio_model::commands::{
-    BOOLEAN, CONCATENATE_SURFACES, CREATE_BODY, CREATE_PROFILE, DIMENSION, FILL_N_SIDED, FILLET,
-    NAMES, PARTITION, SHELL, boolean_word, default_depth, default_height, default_operation,
-    default_width, dimension_kind, plane,
+    BOOLEAN, CONCATENATE_SURFACES, CREATE_BODY, CREATE_PROFILE, CUT, DIMENSION, FILL_N_SIDED,
+    FILLET, NAMES, PARTITION, SHELL, boolean_word, default_depth, default_height,
+    default_operation, default_width, dimension_kind, plane,
 };
 
 #[test]
@@ -14,6 +14,7 @@ fn the_vocabulary_states_the_commands_the_front_end_writes() {
             CREATE_BODY,
             CREATE_PROFILE,
             BOOLEAN,
+            CUT,
             FILLET,
             DIMENSION,
             SHELL,
@@ -24,6 +25,21 @@ fn the_vocabulary_states_the_commands_the_front_end_writes() {
     );
     assert_eq!(CREATE_BODY, "doc.create_body");
     assert_eq!(BOOLEAN, "doc.boolean");
+    assert_eq!(CUT, "doc.cut");
+}
+
+#[test]
+fn a_recorded_cut_requires_two_distinct_operands() {
+    use cadio_model::commands::validate_record;
+    use serde_json::json;
+    validate_record(CUT, &json!({"target":"plate","tool":"cutter"})).unwrap();
+    for params in [
+        json!({"target":"plate"}),
+        json!({"target":"plate","tool":"plate"}),
+        json!({"target":"plate","tool":"cutter","extra":42}),
+    ] {
+        assert!(validate_record(CUT, &params).is_err());
+    }
 }
 
 #[test]
@@ -137,12 +153,11 @@ fn an_assembly_record_is_validated_where_it_is_written() {
 fn wave23_m4_command_constants_and_fillet_backwards_compatibility() {
     use cadio_model::commands::{
         CHAMFER, Command, DATUM_AXIS, DATUM_PLANE, DRAFT, FILLET, FILLET_VARIABLE, FilletParams,
-        LOFT, NAMES, SWEEP, validate, validate_record,
+        LOFT, SWEEP, validate, validate_record,
     };
     use cadio_model::{Document, DocumentId, Record, Unit};
     use serde_json::json;
 
-    assert_eq!(NAMES.len(), 9);
     assert_eq!(DATUM_PLANE, "doc.create_datum_plane");
     assert_eq!(DATUM_AXIS, "doc.create_datum_axis");
     assert_eq!(CHAMFER, "doc.chamfer");
@@ -683,13 +698,12 @@ fn wave23_m4_command_round_trips_deterministically_through_cadio_document() {
 fn wave24_m5_command_constants_defaults_and_schemas_reject_unknown_fields() {
     use cadio_model::commands::{
         Command, DEFEATURE, DELETE_FACES, DefeatureMode, DefeatureParams, DeleteFacesParams, HEAL,
-        HealParams, MOVE_FACES, MoveFacesParams, NAMES, OFFSET_FACES, OffsetFacesParams,
-        REPLACE_FACE, ReplaceFaceParams, ReplaceSurface, validate_record,
+        HealParams, MOVE_FACES, MoveFacesParams, OFFSET_FACES, OffsetFacesParams, REPLACE_FACE,
+        ReplaceFaceParams, ReplaceSurface, validate_record,
     };
     use cadio_model::{Point3, Sense, SurfaceDef, Vector3};
     use serde_json::json;
 
-    assert_eq!(NAMES.len(), 9);
     assert_eq!(OFFSET_FACES, "doc.offset_faces");
     assert_eq!(MOVE_FACES, "doc.move_faces");
     assert_eq!(REPLACE_FACE, "doc.replace_face");

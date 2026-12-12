@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use cadio_model::commands::{
-    ACTIVATE_CONFIGURATION, ASSEMBLY, ActivateConfigurationParams, MIRROR, MirrorParams, NAMES,
+    ACTIVATE_CONFIGURATION, ASSEMBLY, ActivateConfigurationParams, MIRROR, MirrorParams,
     PATTERN_CIRCULAR, PATTERN_LINEAR, PatternCircularParams, PatternLinearParams,
     REMOVE_CONFIGURATION, RemoveConfigurationParams, SET_CONFIGURATION, SetConfigurationParams,
     validate_record,
@@ -618,8 +618,6 @@ fn split_loop_index_adjusts_across_mirror_involution() {
 
 #[test]
 fn wave20_command_schemas_are_closed_path_free_and_validated() {
-    // Existing slices remain untouched; ASSEMBLY now includes DRAG_DOF.
-    assert_eq!(NAMES.len(), 9);
     assert_eq!(ASSEMBLY.len(), 6);
     assert_eq!(MIRROR, "doc.mirror");
     assert_eq!(PATTERN_LINEAR, "doc.pattern_linear");

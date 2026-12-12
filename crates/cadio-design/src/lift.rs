@@ -11,9 +11,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use cadio_model::commands::{
-    BOOLEAN, BlendContinuityMode, BooleanParams, CHAMFER, CREATE_BODY, CREATE_PROFILE,
-    ChamferParams, CreateBodyParams, CreateProfileParams, DATUM_AXIS, DATUM_PLANE, DEFEATURE,
-    DELETE_FACES, DIMENSION, DRAFT, DatumAxisParams, DatumPlaneParams, DefeatureMode,
+    BOOLEAN, BlendContinuityMode, BooleanParams, CHAMFER, CREATE_BODY, CREATE_PROFILE, CUT,
+    ChamferParams, CreateBodyParams, CreateProfileParams, CutBodiesParams, DATUM_AXIS, DATUM_PLANE,
+    DEFEATURE, DELETE_FACES, DIMENSION, DRAFT, DatumAxisParams, DatumPlaneParams, DefeatureMode,
     DefeatureParams, DeleteFacesParams, DimensionParams, DirectionRef, DraftParams, FILLET,
     FILLET_VARIABLE, FIT, FilletParams, FilletRadiusLaw, FilletVariableParams, FitParams, HEAL,
     HealParams, LOFT, LoftParams, MATE, MIRROR, MOVE_FACES, MateParams, MirrorParams,
@@ -402,6 +402,7 @@ fn emit_part_body(
                 | CREATE_SLOT
                 | REVOLVE
                 | BOOLEAN
+                | CUT
                 | SHELL
                 | MIRROR
                 | DATUM_PLANE
@@ -1111,65 +1112,39 @@ fn emit_part_feature(
             w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
             Ok(None)
         }
+        CUT => {
+            let p: CutBodiesParams = serde_json::from_value(record.params.clone())
+                .map_err(|e| format!("invalid {CUT} params: {e}"))?;
+            let line = w.current_line();
+            w.push_line(&format!(
+                "        .cut({}, {}, {})",
+                rust_str(feature_id),
+                rust_str(strip_part_prefix(part_name, &p.target)),
+                rust_str(strip_part_prefix(part_name, &p.tool))
+            ));
+            w.record_line_range(line, line, record_index, &record.id, entity_ids);
+            Ok(Some(feature_id.to_owned()))
+        }
         BOOLEAN => {
             let p: BooleanParams = serde_json::from_value(record.params.clone())
                 .map_err(|e| format!("invalid {BOOLEAN} params: {e}"))?;
             let a = strip_part_prefix(part_name, &p.a);
             let b = strip_part_prefix(part_name, &p.b);
             let start_line = w.current_line();
-            if p.fuzzy_tolerance.is_none() && p.tools.is_empty() {
-                match boolean_word(&p.operation) {
-                    Ok("union") => {
-                        w.push_line(&format!(
-                            "        .union({}, {}, {})",
-                            rust_str(feature_id),
-                            rust_str(a),
-                            rust_str(b)
-                        ));
-                    }
-                    Ok("difference") => {
-                        w.push_line(&format!(
-                            "        .subtract({}, {}, {})",
-                            rust_str(feature_id),
-                            rust_str(a),
-                            rust_str(b)
-                        ));
-                    }
-                    Ok("intersection") => {
-                        w.push_line(&format!(
-                            "        .intersect({}, {}, {})",
-                            rust_str(feature_id),
-                            rust_str(a),
-                            rust_str(b)
-                        ));
-                    }
-                    _ => {
-                        imports.cmd_imports.insert("Command");
-                        imports.cmd_imports.insert("BooleanParams");
-                        w.push_line(&format!(
-                            "        .feature({}, Command::Boolean(BooleanParams {{ a: {}.to_owned(), b: {}.to_owned(), operation: {}.to_owned(), fuzzy_tolerance: None, tools: Vec::new() }}))",
-                            rust_str(feature_id),
-                            rust_str(&p.a),
-                            rust_str(&p.b),
-                            rust_str(&p.operation)
-                        ));
-                        w.push_line("        .expect(\"valid unique feature id\")");
-                    }
-                }
-            } else if let Some(ft) = p.fuzzy_tolerance
-                && p.tools.is_empty()
-                && matches!(
-                    boolean_word(&p.operation),
-                    Ok("union" | "difference" | "intersection")
-                )
+            if p.tools.is_empty()
+                && let Ok(op) = boolean_word(&p.operation)
             {
-                let method = match boolean_word(&p.operation) {
-                    Ok("union") => "union_fuzzy",
-                    Ok("difference") => "subtract_fuzzy",
-                    _ => "intersect_fuzzy",
+                let method = match op {
+                    "union" => "union",
+                    "difference" => "subtract",
+                    _ => "intersect",
+                };
+                let (suffix, tolerance) = match p.fuzzy_tolerance {
+                    Some(ft) => ("_fuzzy", format!(", {ft:?}")),
+                    None => ("", String::new()),
                 };
                 w.push_line(&format!(
-                    "        .{method}({}, {}, {}, {ft:?})",
+                    "        .{method}{suffix}({}, {}, {}{tolerance})",
                     rust_str(feature_id),
                     rust_str(a),
                     rust_str(b)

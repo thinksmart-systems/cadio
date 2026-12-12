@@ -1465,15 +1465,9 @@ fn open_replayed_session(
         .map_err(|error| CommandError::Refused(format!("cannot read {path}: {error}")))?;
     let document = cadio_model::Document::parse(&text)
         .map_err(|error| CommandError::Refused(error.to_string()))?;
-    let resolved = super::program::resolve_document(&document)
+    let parent = std::path::Path::new(path).parent();
+    let mut replayed = super::program::replay_editable(registry, &document, parent)
         .map_err(|error| CommandError::Refused(error.to_string()))?;
-    let parent = std::path::Path::new(path)
-        .parent()
-        .map(std::path::Path::to_path_buf);
-    let mut replayed = super::program::replay_at(registry, &resolved.document, parent.as_deref())
-        .map_err(|error| CommandError::Refused(error.to_string()))?;
-    replayed.set_recording(true);
-    replayed.set_program(resolved.document.program);
     replayed.mark_saved(path.to_owned());
     replayed.view_mut().reset_inspection();
     super::program::remember(path);
@@ -10624,7 +10618,7 @@ pub fn builtin() -> Vec<Command> {
         .recorded()
         .off_tile(),
         command::<CutBodiesParams, FeatureInfo>(
-            "doc.cut",
+            cadio_model::commands::CUT,
             "Remove one body from another",
             "Cut",
             Group::Modify,
@@ -11531,13 +11525,9 @@ fn read_records(
     text: &str,
 ) -> Result<RunResult, CommandError> {
     let document = parse_document_text(text)?;
-    let resolved = super::program::resolve_document(&document)
+    let ran = document.program.len();
+    let replayed = super::program::replay_editable(registry, &document, None)
         .map_err(|error| CommandError::Refused(error.to_string()))?;
-    let ran = resolved.document.program.len();
-    let mut replayed = super::program::replay(registry, &resolved.document)
-        .map_err(|error| CommandError::Refused(error.to_string()))?;
-    replayed.set_recording(true);
-    replayed.set_program(resolved.document.program);
     session.replace_with(replayed);
     Ok(RunResult {
         ran,
@@ -11554,16 +11544,12 @@ fn apply_rust_dsl_source(
 ) -> Result<ApplyRustDslInfo, CommandError> {
     let evaluated = cadio_design::eval_rust_dsl(source)
         .map_err(|error| CommandError::Refused(error.to_string()))?;
-    let resolved = super::program::resolve_document(&evaluated.document)
-        .map_err(|error| CommandError::Refused(error.to_string()))?;
-    let records = resolved.document.program.len();
-    let parameters = resolved.document.parameters.len();
-    let bindings = resolved.document.bindings.len();
+    let records = evaluated.document.program.len();
+    let parameters = evaluated.document.parameters.len();
+    let bindings = evaluated.document.bindings.len();
     let ownership_entries = evaluated.bindings.len();
-    let mut replayed = super::program::replay(registry, &resolved.document)
+    let mut replayed = super::program::replay_editable(registry, &evaluated.document, None)
         .map_err(|error| CommandError::Refused(error.to_string()))?;
-    replayed.set_recording(true);
-    replayed.set_program(resolved.document.program);
     replayed.set_rust_dsl_state(Some(source.to_owned()), Some(evaluated.bindings));
     session.replace_with(replayed);
     Ok(ApplyRustDslInfo {
