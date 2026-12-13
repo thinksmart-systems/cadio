@@ -441,7 +441,7 @@ fn emit_part_body(
     let mut last_created_id: Option<String> = None;
     let mut known_datums: BTreeSet<String> = BTreeSet::new();
     let mut deferred_unlifted: Vec<(usize, &Record, String, Vec<String>)> = Vec::new();
-    let mut emitted_any_feature = false;
+    let mut emitted = BTreeSet::new();
 
     for &(record_index, record, _) in items {
         if consumed_constraints.contains(&record_index) {
@@ -466,9 +466,10 @@ fn emit_part_body(
             paired,
             last_created_id.as_deref(),
             &known_datums,
+            &emitted,
         ) {
             Ok(created_target) => {
-                emitted_any_feature = true;
+                emitted.insert(feature_id);
                 if record.command == DATUM_PLANE {
                     known_datums.insert(feature_id.to_owned());
                     known_datums.insert(record.id.clone());
@@ -485,7 +486,7 @@ fn emit_part_body(
                 }
             }
             Err(reason) => {
-                if emitted_any_feature {
+                if !emitted.is_empty() {
                     emit_unlifted_comment(
                         w,
                         "        ",
@@ -504,7 +505,7 @@ fn emit_part_body(
     for (record_index, record, reason, entity_ids) in deferred_unlifted {
         emit_unlifted_comment(
             w,
-            if emitted_any_feature {
+            if !emitted.is_empty() {
                 "    "
             } else {
                 "        "
@@ -670,6 +671,7 @@ fn emit_part_feature(
     paired_constraints: Option<&(usize, &Record, SetConstraintsParams)>,
     last_created_id: Option<&str>,
     known_datums: &BTreeSet<String>,
+    emitted: &BTreeSet<&str>,
 ) -> Result<Option<String>, String> {
     match record.command.as_str() {
         CREATE_BODY => {
@@ -728,6 +730,9 @@ fn emit_part_feature(
         CREATE_PROFILE => {
             let p: CreateProfileParams = serde_json::from_value(record.params.clone())
                 .map_err(|e| format!("invalid {CREATE_PROFILE} params: {e}"))?;
+            for link in &p.projections {
+                identity::require_local(&link.entity, part_name, emitted)?;
+            }
             let datum_plane_name = p
                 .plane
                 .as_deref()

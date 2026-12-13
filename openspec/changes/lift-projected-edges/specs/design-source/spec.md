@@ -18,3 +18,7 @@ A lifted sketch SHALL retain the source body, edge identity and endpoint mapping
 - **WHEN** a user projects an edge and draws a contour away from both endpoints
 - **THEN** the sketch retains the association without moving any contour vertices
 - **AND** a missing edge still prevents evaluation
+
+#### Scenario: A source lies outside the part
+- **WHEN** a sketch references a body that the current Rust part cannot build
+- **THEN** the lift reports the sketch and its unavailable source as incomplete, even if a local body has the same short name

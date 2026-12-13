@@ -265,6 +265,19 @@ fn a_projected_outline_follows_a_mated_child_when_its_parent_moves() {
     )
     .unwrap();
     projected_triangle(&registry, &mut session, "f2");
+    let check_lift = |session: &mut Session| {
+        let lifted = call_session(&registry, session, "observe.rust_dsl", json!({})).unwrap();
+        assert_eq!(lifted["complete"], false, "{lifted}");
+        assert!(
+            lifted["unlifted"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["command"] == "doc.create_profile"
+                    && item["reason"].as_str().unwrap().contains("f2"))
+        );
+    };
+    check_lift(&mut session);
     let expect_link = |session: &Session| {
         let outline = session.sketch_edit_data("f3").unwrap();
         let child_min = session.features()[1].placement.x - 10.0;
@@ -288,6 +301,7 @@ fn a_projected_outline_follows_a_mated_child_when_its_parent_moves() {
         }),
     )
     .unwrap();
+    check_lift(&mut session);
     expect_link(&session);
     call_session(
         &registry,
