@@ -342,3 +342,80 @@ fn successive_offsets_on_one_body_compose_in_program_order() {
     let result = merge(&base, &a, &b).unwrap();
     assert_eq!(&result.program[1..], &[edit("h2", 2), edit("h3", 3)]);
 }
+
+#[test]
+fn constraints_share_the_same_target_inside_and_outside_a_recipe_edit() {
+    let mut base = plate();
+    let constraint = |segment| json!([{"kind":"horizontal","segment":segment}]);
+    base.program[0].command = "doc.create_profile".into();
+    base.program[0].params = json!({"points":[[0,0],[20,0],[20,10],[0,10]],"above":4,"below":4});
+    base.push(Record::new(
+        "h2",
+        "doc.set_params",
+        json!({"id":"f1","params":{"above":6},"constraints":constraint(0)}),
+    ));
+    let mut a = base.clone();
+    a.program[1].params["constraints"] = constraint(2);
+    for command in ["doc.set_params", "doc.set_constraints"] {
+        let mut b = base.clone();
+        let mut params = json!({"id":"f1","constraints":[]});
+        if command == "doc.set_params" {
+            params["params"] = json!({"above":8});
+        }
+        b.push(Record::new("h3", command, params));
+        assert_eq!(
+            merge(&base, &a, &b).unwrap_err().target,
+            "feature.f1.constraints"
+        );
+        if command == "doc.set_params" {
+            b.program[2].params["constraints"] = json!(null);
+            assert_eq!(
+                merge(&base, &a, &b).unwrap().program[1].params["constraints"],
+                constraint(2)
+            );
+        }
+    }
+}
+
+#[test]
+fn mate_scalar_edits_share_an_identity_with_the_declaration() {
+    for (kind, field) in [
+        ("distance", "value"),
+        ("angle", "degrees"),
+        ("revolute", "angle"),
+        ("slider", "offset"),
+    ] {
+        let mut base = plate();
+        base.push(Record::new(
+            "h2",
+            "doc.mate",
+            json!({"id":"joint","child":{"entity":"f2"},"kind":{"kind":kind,(field):10}}),
+        ));
+        let (mut a, mut b) = (base.clone(), base.clone());
+        a.program[1].params["kind"][field] = json!(20);
+        b.push(Record::new(
+            "h3",
+            "doc.set_mate_value",
+            json!({"id":"joint","value":30}),
+        ));
+        assert_eq!(merge(&base, &a, &b).unwrap_err().target, "mate.joint.value");
+        assert_eq!(merge(&base, &b, &a).unwrap_err().target, "mate.joint.value");
+        b.program[2].command = "doc.drag_dof".into();
+        b.program[2].params = json!({"target":"f2","value":30,"commit":true});
+        assert_eq!(merge(&base, &a, &b).unwrap_err().target, "mate.joint.value");
+        assert_eq!(merge(&base, &base, &b).unwrap(), b);
+    }
+}
+
+#[test]
+fn a_recorded_deletion_cannot_hide_a_concurrent_size_change() {
+    let base = plate();
+    let (mut a, mut b) = (base.clone(), base.clone());
+    a.program[0].params["width"] = json!(70);
+    b.push(
+        Record::new("h2", "doc.delete_feature", json!({"id":"f1"}))
+            .resolving("deleted", ["f1".into()]),
+    );
+    assert_eq!(merge(&base, &a, &b).unwrap_err().target, "feature.f1.width");
+    assert_eq!(merge(&base, &base, &b).unwrap(), b);
+}

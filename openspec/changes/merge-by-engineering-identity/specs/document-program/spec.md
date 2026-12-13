@@ -29,3 +29,8 @@ The model SHALL reconcile independent edits by stable record and input identity 
 - **WHEN** one author changes a position and another appends a placement that replaces or resets that coordinate
 - **THEN** the merge names the overwritten axis and refuses the candidate
 - **AND** successive relative offsets remain distinct operations in program order
+
+#### Scenario: Two commands replace one engineering value
+- **WHEN** concurrent changes replace the same sketch constraints or the same scalar mate value through different commands
+- **THEN** the conflict identifies the constraint list or joint value
+- **AND** omitting the optional constraint list leaves it intact
