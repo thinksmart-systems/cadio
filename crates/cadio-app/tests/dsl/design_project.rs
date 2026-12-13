@@ -236,44 +236,39 @@ fn repo_root() -> std::path::PathBuf {
 fn an_initialised_project_builds_and_answers_its_check() {
     let dir = std::env::temp_dir().join(format!("cadio-init-build-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let cadio = env!("CARGO_BIN_EXE_cadio");
-    let init = std::process::Command::new(cadio)
-        .arg("init")
-        .arg(&dir)
-        .output()
-        .expect("init runs");
-    assert!(init.status.success(), "{init:?}");
+    let init = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_cadio"))
+            .arg("init")
+            .arg(&dir)
+            .output()
+            .expect("init runs")
+    };
+    let first = init();
+    assert!(first.status.success(), "{first:?}");
     assert!(dir.join("Cargo.toml").is_file(), "a project is a crate");
-
-    let again = std::process::Command::new(cadio)
-        .arg("init")
-        .arg(&dir)
-        .output()
-        .expect("init runs again");
-    assert!(!again.status.success(), "a project is not overwritten");
+    assert!(!init().status.success(), "a project is not overwritten");
 
     // The generated project runs its own check, and a finding is what stops it.
-    let _holding = hold_the_builder();
-    let run = std::process::Command::new("cargo")
-        .args([
-            "run",
-            "-q",
-            "--offline",
-            "--bin",
-            &its_builder(&dir),
-            "--",
-            "check",
-        ])
-        .current_dir(&dir)
-        .output()
-        .expect("the generated builder runs");
-    let answer = String::from_utf8_lossy(&run.stdout);
-    let complaints = String::from_utf8_lossy(&run.stderr);
+    let (code, answer, complaints) = run_check(&dir);
     assert!(
         answer.contains("min_wall(1.3)") && answer.contains("FAIL"),
         "stdout: {answer}\nstderr: {complaints}"
     );
-    assert_eq!(run.status.code(), Some(1), "{answer}");
+    assert_eq!(code, 1, "{answer}");
+
+    let file = dir.join("Cadio.toml");
+    let text = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("[\"frame\"]", "[\"frame\", \"ghost\"]");
+    std::fs::write(file, format!("{text}\n[configurations.standard]\n")).unwrap();
+    for verb in ["emit", "check"] {
+        let (code, output, error) = run_builder(&dir, verb);
+        assert_eq!(code, 2, "{verb}: {output} {error}");
+        assert!(
+            output.is_empty() && error.contains("ghost") && error.contains("does not build"),
+            "{error}"
+        );
+    }
 }
 
 /// An edit to a real project reloads it, and the finding it changed flips.
@@ -457,10 +452,14 @@ fn buildable_copy(tag: &str, fixture: &str) -> std::path::PathBuf {
 }
 
 fn run_check(dir: &std::path::Path) -> (i32, String, String) {
+    run_builder(dir, "check")
+}
+
+fn run_builder(dir: &Path, verb: &str) -> (i32, String, String) {
     let bin = its_builder(dir);
     let _holding = hold_the_builder();
     let run = std::process::Command::new("cargo")
-        .args(["run", "-q", "--offline", "--bin", &bin, "--", "check"])
+        .args(["run", "-q", "--offline", "--bin", &bin, "--", verb])
         .current_dir(dir)
         .output()
         .expect("the project's builder runs");

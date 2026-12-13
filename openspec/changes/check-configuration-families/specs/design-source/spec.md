@@ -7,3 +7,7 @@ A generated project SHALL display the selected dimensions and report a named res
 #### Scenario: Review a family from the workbench
 - **WHEN** the selected configuration passes a mass limit and another exceeds it
 - **THEN** both outcomes identify their configurations, project status reports findings and the selected body remains displayed
+
+#### Scenario: An entry is missing after a rename
+- **WHEN** a generated project names an entry that matches neither an evaluated part nor an assembly
+- **THEN** emission and checking fail with the missing name before producing a document, findings or exports

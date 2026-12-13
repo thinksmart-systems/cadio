@@ -139,6 +139,23 @@ impl std::error::Error for ManifestError {}
 const SECTIONS: &[&str] = &["project", "design", "check", "export"];
 
 impl Manifest {
+    pub(crate) fn validate_entries(
+        &self,
+        parts: &[crate::Part],
+        assemblies: &[crate::Assembly],
+    ) -> Result<(), String> {
+        for entry in &self.entries {
+            if !parts.iter().any(|part| part.name() == entry)
+                && !assemblies.iter().any(|assembly| assembly.name() == entry)
+            {
+                return Err(format!(
+                    "`{entry}` is named in Cadio.toml and this builder does not build it"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Read a project file.
     ///
     /// A key this build does not know is refused with its line, because a policy silently
@@ -487,7 +504,7 @@ pub const DESIGN_BIN: &str = r#"//! The builder binary: `cargo run --bin design 
 
 use std::collections::BTreeMap;
 
-use cadio_design::{Context, Manifest, emit, rules::check};
+use cadio_design::{Context, Manifest, emit_with_assemblies, rules::check};
 
 fn main() {
     let verb = std::env::args().nth(1).unwrap_or_else(|| "emit".to_owned());
@@ -503,18 +520,8 @@ fn main() {
     }
 
     let parts = vec![__PACKAGE__::frame()];
-    for entry in &manifest.entries {
-        if !parts.iter().any(|part| part.name() == entry) {
-            eprintln!(
-                "`{entry}` is named in Cadio.toml and this builder does not build it; the \
-                 entries are {:?}",
-                parts.iter().map(|part| part.name()).collect::<Vec<_>>()
-            );
-            std::process::exit(2);
-        }
-    }
-
-    let document = emit(&parts, &manifest);
+    let document = emit_with_assemblies(&parts, &[], &manifest)
+        .unwrap_or_else(|error| { eprintln!("{error}"); std::process::exit(2) });
     match verb.as_str() {
         "emit" => print!("{}", document.to_text()),
         "check" => {

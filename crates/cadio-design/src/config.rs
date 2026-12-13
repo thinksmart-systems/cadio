@@ -125,7 +125,7 @@ pub fn configured_project(source: &str, manifest: &Manifest) -> Result<Evaluated
     doc.configurations.clone_from(&manifest.configurations);
     doc.active_configuration
         .clone_from(&manifest.active_configuration);
-    match &manifest.active_configuration {
+    let design = match &manifest.active_configuration {
         Some(name) => {
             let row = manifest
                 .configurations
@@ -136,7 +136,9 @@ pub fn configured_project(source: &str, manifest: &Manifest) -> Result<Evaluated
         }
         None => crate::eval::evaluate_source(source, &BTreeMap::new(), Some(doc))
             .map_err(|error| error.to_string()),
-    }
+    }?;
+    manifest.validate_entries(&design.parts, &design.assemblies)?;
+    Ok(design)
 }
 
 /// Run a configured project's generated builder. The selected row drives the viewport,
@@ -377,6 +379,7 @@ fn evaluate_single_configuration(
 ) -> Result<ConfigurationOutcome, String> {
     let design =
         eval_rust_dsl_with_overrides(source, &config.parameters).map_err(|err| err.to_string())?;
+    manifest.validate_entries(&design.parts, &design.assemblies)?;
     let parts = attach_rules(&design.parts, extra_rules);
 
     let mut bodies = BTreeMap::new();
