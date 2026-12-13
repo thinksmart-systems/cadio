@@ -237,12 +237,34 @@ pub fn export_configurations(
         .with_project(&manifest.name)
         .with_configuration(&outcome.name);
         let sku_dir = out_dir.join(&outcome.name);
-        let files = checked
+        let mut files = checked
             .prepare_formats(&sku_dir, &manifest.exports.formats)
             .map_err(|err| ExportError {
                 part: format!("{}/{}", outcome.name, err.part),
                 reason: err.reason,
             })?;
+        if !outcome.design.assemblies.is_empty()
+            && manifest
+                .exports
+                .formats
+                .contains(&crate::ExportFormat::Step)
+        {
+            let path = sku_dir.join("assembly.step");
+            if files.iter().any(|(_, file, _)| {
+                file.file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("assembly.step"))
+            }) {
+                return Err(ExportError {
+                    part: outcome.name.clone(),
+                    reason: "assembly.step conflicts with a part export".into(),
+                });
+            }
+            let text = assembly_step(&outcome, manifest).map_err(|reason| ExportError {
+                part: outcome.name.clone(),
+                reason,
+            })?;
+            files.push(("assembly".into(), path, text.into_bytes()));
+        }
         prepared_skus.push(PreparedSku {
             outcome,
             sku_dir,
@@ -273,6 +295,32 @@ pub fn export_configurations(
     }
 
     Ok(exports)
+}
+
+fn assembly_step(outcome: &ConfigurationOutcome, manifest: &Manifest) -> Result<String, String> {
+    use cadio_exchange::step::{StepOccurrence, step_nested_assembly_text, step_products};
+    let assemblies = &outcome.design.assemblies;
+    let placements: Vec<_> = Assembly::try_leaves(assemblies)?
+        .into_iter()
+        .map(|leaf| StepOccurrence {
+            parents: leaf.frames(assemblies),
+            definition: leaf.definition,
+            placement: leaf.placement.to_occurrence_placement(),
+            quantity: i64::from(leaf.quantity),
+        })
+        .collect();
+    let definitions = outcome
+        .bodies
+        .iter()
+        .map(|(id, body)| (id.clone(), id.clone(), std::sync::Arc::new(body.clone())));
+    let products = step_products(
+        manifest.name.clone(),
+        manifest.units,
+        &placements,
+        definitions,
+    )
+    .map_err(|e| e.to_string())?;
+    step_nested_assembly_text(&products.assembly).map_err(|e| e.to_string())
 }
 
 fn evaluate_single_configuration(
