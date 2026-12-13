@@ -128,7 +128,11 @@ pub(super) fn bar(w: Window) -> View {
         .child(
             text(move || {
                 w.changed.get();
-                w.read(|s| s.sketch_draft().map(|d| d.title()).unwrap_or_default())
+                w.read(|s| {
+                    s.sketch_draft()
+                        .map(|d| d.context().title)
+                        .unwrap_or_default()
+                })
             })
             .text_color(color!(t, ink)),
         )
@@ -152,7 +156,18 @@ pub(super) fn bar(w: Window) -> View {
     actions = actions.child(
         text(move || {
             w.changed.get();
-            w.read(|s| s.sketch_draft().map(|d| d.detail()).unwrap_or_default())
+            w.read(|s| {
+                s.sketch_draft()
+                    .map(|d| {
+                        d.context()
+                            .facts
+                            .into_iter()
+                            .map(|(key, value)| format!("{key} {value}"))
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    })
+                    .unwrap_or_default()
+            })
         })
         .text_color(color!(t, muted))
         .text_size(px(t.text_ui)),

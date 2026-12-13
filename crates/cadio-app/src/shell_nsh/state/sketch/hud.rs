@@ -59,9 +59,47 @@ impl Draft {
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|x| x.0)
     }
+    fn preview_corner(&self) -> Option<Point2> {
+        if self.anchor.is_some()
+            && self.freeform.editing.is_none()
+            && matches!(self.tool.as_str(), "rect" | "center_rect")
+            && !self.freeform.typed.is_empty()
+        {
+            let mut preview = self.clone();
+            preview.numeric(&self.freeform.typed).ok()?;
+            return preview.points.get(2).copied();
+        }
+        self.cursor
+    }
+    pub(in crate::shell_nsh) fn rectangle(&self) -> Option<(f64, f64)> {
+        if self.entering_depth() {
+            return Some(crate::sketch_tools::points_span(&self.points));
+        }
+        if let Some((w, h)) = self.initial_size(&self.freeform.typed) {
+            return (w >= 0.05 && h >= 0.05).then_some((w, h));
+        }
+        if !matches!(self.tool.as_str(), "rect" | "center_rect") {
+            return None;
+        }
+        let a = self.anchor?;
+        let b = self.preview_corner()?;
+        let k = if self.tool == "center_rect" { 2. } else { 1. };
+        Some(((a.x - b.x).abs() * k, (a.y - b.y).abs() * k))
+    }
     pub(in crate::shell_nsh) fn hud(&self, c: &CameraState, v: Viewport) -> Hud {
         let mut contour = self.outline(c, v);
-        if let (Some(a), Some(b)) = (self.anchor, self.cursor) {
+        if let Some((w, h)) = self.initial_size(&self.freeform.typed)
+            && w >= 0.05
+            && h >= 0.05
+            && let Ok(pts) =
+                rectangle_points(Point2::new(-w / 2., -h / 2.), Point2::new(w / 2., h / 2.))
+        {
+            contour = pts
+                .iter()
+                .chain(pts.first())
+                .filter_map(|&p| self.screen(p, c, v))
+                .collect();
+        } else if let (Some(a), Some(b)) = (self.anchor, self.preview_corner()) {
             let shape = match self.tool.as_str() {
                 "rect" => rectangle_points(a, b).ok().map(|p| (p, vec![])),
                 "center_rect" => rectangle_points(Point2::new(2. * a.x - b.x, 2. * a.y - b.y), b)
@@ -105,11 +143,7 @@ impl Draft {
     }
     pub(in crate::shell_nsh) fn readout(&self) -> String {
         let Some(p) = self.cursor else {
-            return format!(
-                "{} · {} mm deep",
-                self.plane_name.to_uppercase(),
-                self.depth
-            );
+            return String::new();
         };
         let mut s = format!(
             "{}  ({:.2}, {:.2})",
@@ -117,37 +151,40 @@ impl Draft {
             p.x,
             p.y
         );
-        if let Some(prev) = self.points.last() {
+        if !self.freeform.closed
+            && let Some(prev) = self.points.last()
+        {
             let a = (p.y - prev.y).atan2(p.x - prev.x).to_degrees();
             s.push_str(&format!("   {:.2} mm   {a:.1}°", prev.distance(p)));
-        }
-        if let Some(snap) = self.snap {
-            s.push_str(&format!("   {snap:?}"));
         }
         s
     }
     pub(in crate::shell_nsh) fn telemetry(&self, which: &str) -> String {
         let r = self.status.as_ref();
         match which {
-            "dof" => format!("DOF {}", r.map_or(0, |r| r.dof)),
+            "dof" if self.points.is_empty() => String::new(),
+            "dof" => r.map(|r| format!("DOF {}", r.dof)).unwrap_or_default(),
+            "status" if self.points.is_empty() => String::new(),
             "status" => r
-                .map(|r| crate::sketch_tools::inference::status_text(r.status))
+                .map(|r| {
+                    use crate::session::sketch_constraints::ConstraintStatus;
+                    match r.status {
+                        ConstraintStatus::UnderConstrained(_) => "Under-constrained".to_owned(),
+                        _ => crate::sketch_tools::inference::status_text(r.status),
+                    }
+                })
                 .unwrap_or_default(),
-            "state" => r
-                .map(|r| crate::session::sketch_constraints::constraint_status_label(r.status))
-                .unwrap_or("under_constrained")
-                .into(),
-            "conflicts" => r
-                .filter(|r| !r.conflicting_constraints.is_empty())
-                .map(|r| format!("Conflicting constraints {:?}", r.conflicting_constraints))
-                .unwrap_or_default(),
+            "conflicts" if self.conflict() => {
+                "Select a constraint to locate it, or undo the last change.".into()
+            }
+            "conflicts" => String::new(),
             _ => self
                 .snap
                 .map(|snap| match snap {
-                    crate::sketch_tools::SketchSnapKind::CloseLoop => "close_loop".to_owned(),
-                    kind => format!("{kind:?}").to_lowercase(),
+                    crate::sketch_tools::SketchSnapKind::CloseLoop => "Close loop".to_owned(),
+                    kind => format!("{kind:?}"),
                 })
-                .unwrap_or_else(|| "No snap".into()),
+                .unwrap_or_default(),
         }
     }
     pub(in crate::shell_nsh) fn dimension_label(
@@ -156,7 +193,13 @@ impl Draft {
         v: Viewport,
     ) -> Option<([f32; 2], String)> {
         let a = self.anchor.or_else(|| self.points.last().copied())?;
-        let cursor = self.cursor?;
+        let cursor = self.preview_corner()?;
+        if let Some((width, height)) = self.rectangle() {
+            return Some((
+                self.screen(a.midpoint(cursor), c, v)?,
+                format!("{width:.2} × {height:.2} mm"),
+            ));
+        }
         let len = a.distance(cursor);
         if len <= 1e-6 || self.freeform.closed {
             return None;
@@ -173,10 +216,16 @@ impl Draft {
 
 impl Draft {
     pub(in crate::shell_nsh) fn constraint_actions(&self) -> Vec<(&'static str, Value)> {
-        if self.selected_segments.is_empty() {
+        let selected = &self.selected_segments;
+        if !(1..=2).contains(&selected.len()) || self.freeform.editing.is_some() || self.conflict()
+        {
             return vec![];
         }
-        let last = self.selected_segments.last().copied().unwrap_or_default();
+        let last = selected[selected.len() - 1];
+        let arc_count = selected
+            .iter()
+            .filter(|&&i| self.arcs.iter().any(|(n, _)| *n == i))
+            .count();
         let pair = self.contour().segment_endpoints(last);
         let mut actions = vec![];
         for (name, kind) in [
@@ -184,13 +233,26 @@ impl Draft {
             ("v", "vertical"),
             ("dist", "distance"),
             ("radius", "radius"),
-            ("eq", "equal"),
             ("parallel", "parallel"),
             ("perpendicular", "perpendicular"),
+            ("eq", "equal"),
             ("fixed", "fixed"),
             ("concentric", "concentric"),
             ("tangent", "tangent"),
         ] {
+            let applicable = match (selected.len(), arc_count) {
+                (1, 0) => matches!(name, "h" | "v" | "dist" | "fixed"),
+                (1, 1) => {
+                    name == "radius" || (name == "concentric" && self.projected_circles.len() == 1)
+                }
+                (2, 0) => matches!(name, "parallel" | "perpendicular" | "eq"),
+                (2, 1) => name == "tangent",
+                (2, 2) => matches!(name, "concentric" | "eq"),
+                _ => false,
+            };
+            if !applicable {
+                continue;
+            }
             let mut p = json!({"kind":kind});
             if let Some((a, b)) = pair {
                 if kind == "distance" {
@@ -207,7 +269,21 @@ impl Draft {
                     p["value"] = json!(radius);
                 }
             }
-            if crate::sketch_tools::constraints::parse(&self.contour(), &p).is_ok() {
+            use crate::session::sketch_constraints::ConstraintKind as K;
+            use crate::sketch_tools::constraints::{parse, same_constraint_target};
+            if let Ok(candidate) = parse(&self.contour(), &p)
+                && !self.constraints.iter().any(|c| {
+                    let opposite = match c.kind {
+                        K::Horizontal { segment } => K::Vertical { segment },
+                        K::Vertical { segment } => K::Horizontal { segment },
+                        K::Parallel { a, b } => K::Perpendicular { a, b },
+                        K::Perpendicular { a, b } => K::Parallel { a, b },
+                        _ => c.kind,
+                    };
+                    same_constraint_target(c.kind, candidate)
+                        || same_constraint_target(opposite, candidate)
+                })
+            {
                 actions.push((name, p));
             }
         }

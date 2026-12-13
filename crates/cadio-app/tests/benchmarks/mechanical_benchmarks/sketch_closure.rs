@@ -95,7 +95,20 @@ fn stage1_sketch_closure_to_solid_benchmark() {
             json!({ "value": format!("{x}, {y}"), "commit": true }),
         );
     }
-    call(cx, "view.zoom", json!({ "factor": 4.0 }));
+    // Keep distinct inference targets outside the 12 px loop capture radius
+    // regardless of the initial camera framing or workspace dimensions.
+    let (x0, y0) = plane_to_screen(&view, cx, 0., 0.);
+    let (x1, y1) = plane_to_screen(&view, cx, 1., 0.);
+    let factor = (x1 - x0).hypot(y1 - y0) / 24.;
+    call(cx, "view.zoom", json!({ "factor": factor }));
+    let (sx, sy) = plane_to_screen(&view, cx, 0., 0.);
+    cx.viewport_hover(sx + 2., sy);
+    cx.frame();
+    assert_eq!(
+        call(cx, "observe.sketch", json!({}))["snap"].as_str(),
+        Some("closeloop"),
+        "hovering near the first point should offer to close the loop"
+    );
     let (hx, hy) = plane_to_screen(&view, cx, 1.3, 2.02);
     cx.viewport_hover(hx, hy);
     cx.frame();

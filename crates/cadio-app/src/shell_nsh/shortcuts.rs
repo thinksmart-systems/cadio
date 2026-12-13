@@ -121,7 +121,12 @@ pub(super) fn action(s: &Workbench, id: &'static str) -> Option<(&'static str, V
                 .parse::<f64>()
                 .ok()
                 .filter(|v| v.is_finite())
-                .map(|v| ("ui.gizmo_set", json!({"handle":name,"value":v})))
+                .map(|v| {
+                    (
+                        "ui.gizmo_set",
+                        json!({"handle":name,"value":s.inline_gizmo_value(name,v)}),
+                    )
+                })
         } else {
             None
         };

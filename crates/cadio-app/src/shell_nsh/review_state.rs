@@ -1,6 +1,9 @@
 use super::*;
 impl Workbench {
     pub(in crate::shell_nsh) fn control_available(&self, id: &str, params: Option<&Value>) -> bool {
+        if id == "ui.isolate" && params.and_then(|p| p["id"].as_str()).is_none() {
+            return false;
+        }
         if matches!(id, "ui.task" | "ui.palette_run")
             && let Some(target) = params.and_then(|p| p["command"].as_str())
         {
@@ -25,6 +28,8 @@ impl Workbench {
             c.unavailable_reason_with_params(self.session(), overrides)
                 .is_none()
         }) && match id {
+            "sketch.undo_point" => self.sketch_draft().is_some_and(|d| d.undo_depth() > 0),
+            "doc.redo" if self.sketch_open() => false,
             "edit.undo" => self.session().has_design_undo() || self.command_available("doc.undo"),
             "ui.patch_accept" => self
                 .review()

@@ -5,6 +5,7 @@ use crate::sketch_tools::{SketchInputValue, circle_profile, parse_sketch_input, 
 use cadio_model::{Plane, Point2};
 use cadio_viewer::{CameraState, Vec3, Viewport};
 use serde_json::{Value, json};
+pub(in crate::shell_nsh) mod adaptive;
 mod dimensions;
 mod freeform;
 mod hud;
@@ -35,6 +36,7 @@ pub(in crate::shell_nsh) struct Draft {
     cursor: Option<Point2>,
     snap: Option<crate::sketch_tools::SketchSnapKind>,
     previous_camera: CameraState,
+    preview_camera: Option<CameraState>,
     history: std::collections::VecDeque<Step>,
 }
 
@@ -53,9 +55,6 @@ struct Step {
     anchor: Option<Point2>,
 }
 impl Draft {
-    pub(in crate::shell_nsh) fn plane_label(&self) -> String {
-        self.plane_name.to_uppercase()
-    }
     fn projected_vertices(&self) -> Vec<usize> {
         crate::session::projection::profile_anchors(&self.points, &self.links)
             .into_iter()
@@ -72,14 +71,7 @@ impl Draft {
             can_undo: !self.history.is_empty(),
             projected_edges: !self.projected_edges.is_empty(),
             projected_circles: !self.projected_circles.is_empty(),
-            offset_dist: self
-                .freeform
-                .typed
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite() && v.abs() >= 1e-6)
-                .unwrap_or(1.),
+            offset_dist: self.offset_input(),
             constraints: self
                 .constraint_actions()
                 .into_iter()
@@ -87,13 +79,80 @@ impl Draft {
                 .collect(),
         }
     }
+    fn offset_input(&self) -> f64 {
+        self.freeform
+            .typed
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && v.abs() >= 1e-6)
+            .unwrap_or(1.)
+    }
+    pub(in crate::shell_nsh) fn active_tool(&self) -> String {
+        if self.freeform.armed {
+            "arc".into()
+        } else if self.sizing_rectangle() || self.entering_depth() {
+            "center_rect".into()
+        } else {
+            self.tool.clone()
+        }
+    }
+    pub(in crate::shell_nsh) fn plane_label(&self) -> String {
+        self.plane_name.to_uppercase()
+    }
     pub(in crate::shell_nsh) fn title(&self) -> String {
-        format!(
-            "Sketch   ·   {}   ·   {}   ·   {} points",
-            self.plane_name,
-            self.tool,
-            self.points.len()
-        )
+        if let Some(i) = self.freeform.projection
+            && let Some(link) = self.links.get(i)
+        {
+            return format!(
+                "Projection of {} / edge {} · {} sampled points",
+                link.entity,
+                link.edge,
+                link.points.len()
+            );
+        }
+        if let Some(i) = self.freeform.editing {
+            return format!("Edit dimension {} · enter a number or =expression", i + 1);
+        }
+        if self.entering_depth() {
+            return format!("Extrude · enter depth or use {} mm", self.depth);
+        }
+        if self.points.is_empty()
+            && self.anchor.is_none()
+            && self.tool == "line"
+            && !self.freeform.armed
+            && !self.freeform.construction
+        {
+            return "Type width × height for a centred rectangle, or pick the first point.".into();
+        }
+        if self.freeform.closed
+            && self.tool == "line"
+            && !self.freeform.construction
+            && !self.freeform.armed
+        {
+            return match self.selection_count() {
+                0 => "Select an edge to constrain it.".into(),
+                1 => "Enter a dimension or pick a second edge.".into(),
+                _ => "Esc clears the selection.".into(),
+            };
+        }
+        match self.active_tool().as_str() {
+            "arc" if self.points.is_empty() => "Pick the start of the arc.",
+            "arc" if self.freeform.through.is_none() => "Pick a point on the arc.",
+            "arc" => "Pick the end of the arc.",
+            "rect" if self.anchor.is_none() => "Pick the first corner.",
+            "center_rect" | "circle" if self.anchor.is_none() => "Pick the centre point.",
+            "rect" | "center_rect" => "Pick a corner or type width × height.",
+            "circle" => "Pick the rim or enter a radius.",
+            "trim" => "Pick the segment to trim.",
+            "mirror" => "Pick a straight mirror axis.",
+            "slot" if self.freeform.slot_end.is_some() => "Enter the slot width.",
+            "slot" if self.anchor.is_none() => "Pick the first slot centre.",
+            "slot" => "Pick the second slot centre.",
+            _ if self.freeform.construction => "Pick points for construction geometry.",
+            _ => "Pick the next point or type coordinates.",
+        }
+        .into()
     }
     fn step(&self) -> Step {
         Step {
@@ -111,6 +170,13 @@ impl Draft {
         }
     }
     fn remember(&mut self, step: Step) {
+        if self.points != step.points
+            || self.arcs != step.arcs
+            || self.links != step.links
+            || self.constraints != step.constraints
+        {
+            self.status = Some(self.measure_constraints());
+        }
         if self.history.len() >= 64 {
             self.history.pop_front();
         }
@@ -187,6 +253,17 @@ impl Draft {
             .collect();
         Ok(out)
     }
+    // Evaluate the same unpinned system as observe.sketch without moving
+    // the draft or adding an undo step. Hover and selection never solve.
+    fn measure_constraints(&self) -> crate::session::sketch_constraints::SolveReport {
+        crate::session::sketch_constraints::solve_constraints(
+            &mut self.points.clone(),
+            &mut self.arcs.clone(),
+            &self.constraints,
+            &self.projected_vertices(),
+            None,
+        )
+    }
     fn solve(&mut self, pinned: Option<usize>) -> crate::session::sketch_constraints::SolveReport {
         let anchors = self.projected_vertices();
         let r = crate::session::sketch_constraints::solve_constraints(
@@ -203,6 +280,9 @@ impl Draft {
         json!({"open":true,"plane":self.plane_name,"at":self.offset,"tool":self.tool,"depth":self.depth,"points":self.points.len(),"face":self.face})
     }
     fn select_tool(&mut self, tool: &str) {
+        self.freeform.entering_depth = false;
+        self.selected_segments.clear();
+        self.freeform.projection = None;
         tool.clone_into(&mut self.tool);
         self.anchor = None;
         self.snap = None;
@@ -284,7 +364,65 @@ impl Draft {
             }
         }
     }
+    // A dimension pair at the start of a blank profile is distinct from an XY coordinate.
+    fn initial_size(&self, raw: &str) -> Option<(f64, f64)> {
+        if self.edit_id.is_some()
+            || self.anchor.is_some()
+            || !self.points.is_empty()
+            || self.freeform.construction
+            || self.freeform.editing.is_some()
+            || !matches!(self.tool.as_str(), "line" | "rect" | "center_rect")
+        {
+            return None;
+        }
+        let (w, h) =
+            raw.split_once(crate::session::sketch_constraints::profile::DIMENSION_SEPARATORS)?;
+        let (w, h) = (w.trim().parse::<f64>().ok()?, h.trim().parse::<f64>().ok()?);
+        (w.is_finite() && h.is_finite()).then_some((w, h))
+    }
+    // Auto-frame only while the user has left the new sketch camera untouched.
+    fn frame_input(&mut self, doc: &mut crate::session::Session) {
+        let v = doc.view_mut();
+        if self.preview_camera.as_ref() != Some(v.camera()) {
+            self.preview_camera = None;
+            return;
+        }
+        let Some((w, h)) = self.initial_size(&self.freeform.typed) else {
+            return;
+        };
+        let vp = v.viewport();
+        if w < 0.05 || h < 0.05 || vp.width <= 0. || vp.height <= 0. {
+            return;
+        }
+        let scale = (w.max(h) as f32 * 1.96).max(5.) * if vp.height < 500. { 1.15 } else { 1. };
+        let distance = scale * vp.height
+            / vp.width.min(vp.height)
+            / (2. * (cadio_viewer::FIELD_OF_VIEW_Y * 0.5).tan());
+        let camera = v.camera_mut();
+        camera.dolly(distance / camera.distance());
+        self.preview_camera = Some(*camera);
+    }
+    pub(in crate::shell_nsh) fn sizing_rectangle(&self) -> bool {
+        self.initial_size(&self.freeform.typed)
+            .is_some_and(|(w, h)| w >= 0.05 && h >= 0.05)
+    }
+    pub(in crate::shell_nsh) fn entering_depth(&self) -> bool {
+        self.freeform.entering_depth
+            && self.freeform.editing.is_none()
+            && self.selected_segments.is_empty()
+    }
     fn numeric(&mut self, value: &str) -> Result<(), CommandError> {
+        if let Some((w, h)) = self.initial_size(value) {
+            if w < 0.05 || h < 0.05 {
+                return Err(refusal("width and height must each be at least 0.05"));
+            }
+            let pts = rectangle_points(Point2::new(-w / 2., -h / 2.), Point2::new(w / 2., h / 2.))
+                .map_err(refusal)?;
+            self.select_tool("line");
+            self.install_loop((pts, vec![]));
+            self.freeform.entering_depth = true;
+            return Ok(());
+        }
         if self.tool == "slot" {
             return self.slot_input(value);
         }
@@ -419,7 +557,7 @@ impl Draft {
             points.push(anchor);
         }
         if let Some(cursor) = self.cursor
-            && (self.tool == "line" || self.anchor.is_some())
+            && ((!closed && self.tool == "line") || self.anchor.is_some())
         {
             points.push(cursor);
         }
@@ -515,15 +653,7 @@ impl Workbench {
             .registry
             .call("observe.sketch", params, &mut tab.session, &ui)?;
         if let Some(d) = &mut tab.sketch {
-            let mut pts = d.points.clone();
-            let mut arcs = d.arcs.clone();
-            let r = crate::session::sketch_constraints::solve_constraints(
-                &mut pts,
-                &mut arcs,
-                &d.constraints,
-                &d.projected_vertices(),
-                None,
-            );
+            let r = d.measure_constraints();
             for (key,value) in [
               ("constraints",json!(d.constraints.iter().map(|c|json!({"kind":crate::sketch_tools::constraints::constraint_kind_name(c.kind),"label":c.glyph_label()})).collect::<Vec<_>>())),
               ("vertices",json!(d.points.iter().map(|p| [p.x,p.y]).collect::<Vec<_>>())),("arcs",json!(d.arcs.iter().map(|(segment,p)| json!({"segment":segment,"through":[p.x,p.y]})).collect::<Vec<_>>())),("selected_segments",json!(d.selected_segments)),("cursor",json!(d.cursor)),("snap",json!(d.snap.map(|s|format!("{s:?}").to_lowercase()))),("editing_dimension",json!(d.freeform.editing)),("selected_projection",json!(d.freeform.projection)),("projected_edge_links",json!(d.links)),("constraint_bindings",json!(d.freeform.bindings)),("auto_constrain",json!(d.auto_constrain)),("tool",json!(d.tool)),("plane",json!(d.plane_name)),("point_count",json!(d.points.len())),("extra_contours",json!(d.freeform.copies.len())),("construction",json!(d.freeform.lines.len())),("projected",json!(d.projected_edges.len())),("edit_target",json!(d.edit_id)),
@@ -663,6 +793,11 @@ impl Workbench {
                 .as_ref()
                 .map(|h| (h.origin, h.normal))
                 .unwrap_or((plane.origin, plane.normal));
+            if tab.session.features().is_empty() && tab.sketch.is_none() {
+                let c = tab.session.view_mut().camera_mut();
+                c.set_projection(cadio_viewer::Projection::Orthographic);
+                c.dolly(70. / (2. * (cadio_viewer::FIELD_OF_VIEW_Y * 0.5).tan()) / c.distance());
+            }
             tab.session.view_mut().camera_mut().look_normal_to(
                 world(origin),
                 Vec3::new(normal.x as f32, normal.y as f32, normal.z as f32),
@@ -722,6 +857,11 @@ impl Workbench {
                 cursor: None,
                 snap: None,
                 previous_camera,
+                preview_camera: tab
+                    .session
+                    .features()
+                    .is_empty()
+                    .then(|| *tab.session.view().camera()),
                 history: Default::default(),
             });
             if let Some(d) = tab.sketch.as_mut() {
@@ -815,6 +955,10 @@ impl Workbench {
                         draft.selected_segments.push(index);
                     }
                 }
+                draft.freeform.projection = None;
+                if draft.freeform.editing.take().is_some() {
+                    draft.freeform.typed.clear();
+                }
                 return Ok(done(
                     json!({"segment":out.result["segment"],"clear":out.result["clear"],"selected_segments":draft.selected_segments,"count":draft.selected_segments.len()}),
                 ));
@@ -854,6 +998,13 @@ impl Workbench {
                         return self.sketch_command(
                             "sketch.select_segment",
                             json!({"segment":segment}),
+                            policy,
+                        );
+                    }
+                    if !draft.selected_segments.is_empty() || draft.freeform.projection.is_some() {
+                        return self.sketch_command(
+                            "sketch.select_segment",
+                            json!({"clear":true}),
                             policy,
                         );
                     }
@@ -995,6 +1146,16 @@ impl Workbench {
                 draft.snap = None;
                 let raw = out.result["value"].as_str().unwrap_or_default();
                 if out.result["commit"].as_bool().unwrap_or(true) {
+                    if draft.entering_depth() {
+                        let depth = raw
+                            .trim()
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|v| v.is_finite() && *v > 0.)
+                            .ok_or_else(|| refusal("enter a positive extrusion depth"))?;
+                        draft.depth = depth;
+                        return self.sketch_command("sketch.close", json!({}), policy);
+                    }
                     let before = draft.step();
                     if let Err(error) =
                         draft.dimension_input(raw, tab.session.evaluated_parameters())
@@ -1005,6 +1166,7 @@ impl Workbench {
                     draft.remember(before);
                 } else {
                     draft.freeform.typed = raw.trim().to_owned();
+                    draft.frame_input(&mut tab.session);
                 }
             }
             "sketch.tool" => {
@@ -1039,6 +1201,7 @@ impl Workbench {
                 }
                 if !draft.constraints.is_empty() {
                     draft.solve(Some(index));
+                    draft.status = Some(draft.measure_constraints());
                 }
             }
             "sketch.offset" => {
@@ -1050,6 +1213,8 @@ impl Workbench {
                 .map_err(refusal)?;
                 draft.remember(draft.step());
                 (draft.points, draft.arcs) = next;
+                draft.freeform.typed.clear();
+                draft.status = Some(draft.measure_constraints());
             }
             "sketch.plane" => {
                 if draft.face.is_some()

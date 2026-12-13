@@ -8,6 +8,7 @@ pub(super) struct Freeform {
     pub(super) typed: String,
     pub(super) slot_end: Option<Point2>,
     pub(super) closed: bool,
+    pub(super) entering_depth: bool,
     pub(super) copies: Vec<crate::session::sketch_constraints::ProfileLoop>,
     pub(super) armed: bool,
     pub(super) through: Option<Point2>,
