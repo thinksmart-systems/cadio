@@ -1,0 +1,3 @@
+- [x] Use the same camera convention in native rendering and capture.
+- [x] Compare actual shaded pixels from both projections on the same part.
+- [x] Check all four finishes on the visible exterior of a section and verify removal of the other side.

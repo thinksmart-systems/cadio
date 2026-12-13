@@ -176,8 +176,7 @@ fn material_presets_render_distinct_studio_profiles() {
     let viewport = Viewport::new(width as f32, height as f32);
     let mut camera = CameraState::new(Vec3::ZERO, 26.0);
     camera.set_named_view(NamedView::Iso);
-    let eye = camera.eye();
-    renderer.set_camera_eye([eye.x, eye.y, eye.z]);
+    renderer.set_camera(&camera);
     let matrix = camera.view_projection(viewport).expect("matrix");
     let mesh = renderer.upload(&[entity], &camera, viewport);
 
@@ -333,8 +332,7 @@ fn section_cap_renders_hatched_solid_and_leaves_through_hole_uncapped() {
     let viewport = Viewport::new(width as f32, height as f32);
     let mut camera = CameraState::new(Vec3::ZERO, 34.0);
     camera.set_named_view(NamedView::Iso);
-    let eye = camera.eye();
-    renderer.set_camera_eye([eye.x, eye.y, eye.z]);
+    renderer.set_camera(&camera);
     let matrix = camera.view_projection(viewport).expect("matrix");
     let mesh = renderer.upload(&scene, &camera, viewport);
 
@@ -438,8 +436,7 @@ fn gizmos_preserve_axis_colours_foreshorten_in_3d_and_xray_when_occluded() {
     // Empty scene mesh to test standalone 3D gizmos + sweep wedge and axis colour.
     let mut camera = CameraState::new(Vec3::ZERO, 12.0);
     camera.set_named_view(NamedView::Iso);
-    let eye = camera.eye();
-    renderer.set_camera_eye([eye.x, eye.y, eye.z]);
+    renderer.set_camera(&camera);
     let matrix = camera.view_projection(viewport).expect("matrix");
     let empty_mesh = renderer.upload(&[], &camera, viewport);
 
@@ -568,8 +565,7 @@ fn gizmos_preserve_axis_colours_foreshorten_in_3d_and_xray_when_occluded() {
     let span_for = |cam: CameraState| -> u32 {
         let mut c = cam;
         c.set_projection(Projection::Perspective);
-        let e = c.eye();
-        renderer.set_camera_eye([e.x, e.y, e.z]);
+        renderer.set_camera(&c);
         let m = c.view_projection(viewport).expect("m");
         let frame = renderer.render(&empty_mesh, m);
         let mut min_x = width;
@@ -602,8 +598,7 @@ fn gizmos_preserve_axis_colours_foreshorten_in_3d_and_xray_when_occluded() {
     let wall = box_entity(Vec3::new(-4.0, -3.0, -1.0), Vec3::new(4.0, 3.0, 1.0));
     let mut front_cam = CameraState::new(Vec3::ZERO, 16.0);
     front_cam.set_named_view(NamedView::Front);
-    let fe = front_cam.eye();
-    renderer.set_camera_eye([fe.x, fe.y, fe.z]);
+    renderer.set_camera(&front_cam);
     renderer.set_parts(true, false);
     let wall_mesh = renderer.upload(&[wall], &front_cam, viewport);
     let wall_matrix = front_cam.view_projection(viewport).expect("wall matrix");
@@ -655,4 +650,40 @@ fn gizmos_preserve_axis_colours_foreshorten_in_3d_and_xray_when_occluded() {
         redness(behind_rgba) * 2 < redness(front_rgba),
         "Occluded X-ray arrow must be substantially dimmer/blended than unoccluded front arrow: front={front_rgba:?}, behind={behind_rgba:?}"
     );
+}
+
+#[test]
+fn section_preserves_the_finish_on_surviving_exterior_faces() {
+    let renderer = Renderer::new(128, 128).expect("GPU required");
+    let vp = Viewport::new(128., 128.);
+    let mut camera = CameraState::new(Vec3::ZERO, 24.);
+    camera.set_named_view(NamedView::Front);
+    camera.set_projection(Projection::Orthographic);
+    renderer.set_camera(&camera);
+    renderer.set_parts(true, false);
+    let body = box_entity(Vec3::new(-5., -5., -1.), Vec3::new(5., 5., 1.));
+    let mesh = renderer.upload(&[body], &camera, vp);
+    let matrix = camera.view_projection(vp).unwrap();
+    for material in [
+        MaterialPreset::Aluminum,
+        MaterialPreset::Clay,
+        MaterialPreset::Acrylic,
+        MaterialPreset::Slate,
+    ] {
+        renderer.set_material(material);
+        renderer.set_section_plane([0.; 4]);
+        let solid = renderer.render(&mesh, matrix);
+        renderer.set_section_plane([1., 0., 0., 0.]);
+        let cut = renderer.render(&mesh, matrix);
+        for x in 32..56 {
+            let a = bgra_to_rgba(&solid, 128, x, 64);
+            let b = bgra_to_rgba(&cut, 128, x, 64);
+            assert_eq!(a[3], 255);
+            assert!(
+                a.iter().zip(b).all(|(l, r)| l.abs_diff(r) <= 1),
+                "{material:?} {x} {a:?} {b:?}"
+            );
+            assert_eq!(bgra_to_rgba(&cut, 128, 127 - x, 64)[3], 0);
+        }
+    }
 }

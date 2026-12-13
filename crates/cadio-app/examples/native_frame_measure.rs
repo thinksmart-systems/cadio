@@ -66,8 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let matrix = camera
             .view_projection(vp)
             .ok_or("invalid viewport projection")?;
-        let eye = camera.eye();
-        renderer.set_camera_eye([eye.x, eye.y, eye.z]);
+        renderer.set_camera(&camera);
         for native in [i % 2 == 0, i % 2 != 0] {
             let clock = Instant::now();
             if native {

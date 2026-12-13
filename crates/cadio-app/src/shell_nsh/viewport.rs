@@ -269,22 +269,9 @@ impl GpuRenderer for ModelRenderer {
             ));
         }
         let mesh = &self.mesh.as_ref().expect("uploaded mesh").3;
-        // Orthographic framing has no physical eye distance. Use a consistent
-        // studio reflection distance relative to the visible span, independent
-        // of the field of view used internally to parameterize orthographic zoom.
-        let eye = if camera.z_up()
-            && camera.projection() == cadio_viewer::Projection::Orthographic
-            && snapshot.material == MaterialPreset::Aluminum
-        {
-            let span = 2. * (cadio_viewer::FIELD_OF_VIEW_Y * 0.5).tan() * vp.width.min(vp.height)
-                / vp.height;
-            camera.target() + (camera.eye() - camera.target()) * (1.95 * span)
-        } else {
-            camera.eye()
-        };
         let style = snapshot.display;
         renderer.set_line_scale(frame.scale());
-        renderer.set_camera_eye([eye.x, eye.y, eye.z]);
+        renderer.set_camera(camera);
         renderer.set_material(match snapshot.material {
             MaterialPreset::Clay => gpu::MaterialPreset::Clay,
             MaterialPreset::Slate => gpu::MaterialPreset::Slate,
