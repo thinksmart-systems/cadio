@@ -30,6 +30,7 @@ pub(super) struct Panels {
     pub bom: bool,
     pub measure: bool,
     pub details: bool,
+    pub navigation: bool,
     pub fit_collapsed: bool,
     pub blank_collapsed: bool,
     pub dimension_focus: (u64, String),
@@ -1228,6 +1229,10 @@ impl Workbench {
                     return Ok(done(
                         json!({"name":p.name,"command":"system.press","entities":ids}),
                     ));
+                }
+                if p.name == "context:edit_bore" {
+                    self.edit_selected_bore()?;
+                    return Ok(done(json!({"name":p.name,"command":"system.press"})));
                 }
                 if self.workspace_action(&p.name) {
                     return Ok(done(json!({"name":p.name,"command":"system.press"})));

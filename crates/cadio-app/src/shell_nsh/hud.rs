@@ -1,5 +1,5 @@
 //! The orientation cube uses the viewport camera basis and the same named-view commands as the ribbon.
-use super::controls::{Window, button, context as actions, local_button, metrics, pane, sketch};
+use super::controls::{Window, button, context as actions, metrics, pane, sketch};
 use cadio_viewer::{NamedView, Vec3};
 use nsh_core::prelude::*;
 use serde_json::json;
@@ -316,7 +316,10 @@ fn view_number(
 /// The original navigation strip stays centered under the model. The wrapper is transparent to
 /// hit testing except at its controls, so it leaves the viewport available for CAD input.
 fn nav(w: Window) -> View {
-    let more = signal(false);
+    let more = computed(move || {
+        w.changed.get();
+        w.read(|s| s.panels().navigation)
+    });
     let suggestions = computed(move || {
         w.changed.get();
         w.read(actions::suggestions)
@@ -369,16 +372,12 @@ fn nav(w: Window) -> View {
         let (projection, section, measure, grid, marquee, gizmo, explode, factor, preview, bore) =
             states.get();
         if preview.is_some() {
-            let back = local_button(w, "context:return_current", "Current model", move || {
-                w.workbench_event(|s| {
-                    s.end_task_preview();
-                    Ok(())
-                });
-            })
-            .h(px(25.))
-            .items_center()
-            .bg(color!(t, card))
-            .hover(move |v| v.bg(color!(t, hover)));
+            let back = actions::command(w, "context:return_current", "Current model")
+                .w_full()
+                .h(px(25.))
+                .items_center()
+                .bg(color!(t, card))
+                .hover(move |v| v.bg(color!(t, hover)));
             return view()
                 .flex()
                 .flex_col()
@@ -584,37 +583,34 @@ fn nav(w: Window) -> View {
                 on,
             ));
         }
-        if bore && !measure && !marquee && !section.enabled && !explode {
+        let (centres, width) = context.get();
+        if let Some(c) = w.sketch_context.get() {
+            if more.get() {
+                column = column.child(pane(w, "viewport:navigation", strip));
+            }
+            strip = sketch::context_bar(w, c, width);
+        } else if bore && !measure && !marquee && !section.enabled && !explode {
+            if more.get() {
+                column = column.child(pane(w, "viewport:navigation", strip));
+            }
             strip = view()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(2.))
                 .p(px(2.))
-                .w(px(192.))
+                .w(px(if more.get() { 196. } else { 224. }))
                 .h(px(31.))
                 .justify_center()
                 .border(px(1.))
                 .border_color(color!(t, rule))
                 .bg(color!(t, card))
                 .child(
-                    super::controls::local_button(w, "context:edit_bore", "Edit bore", move || {
-                        w.workbench_event(|s| {
-                            if let Some(h) = s
-                                .projected_gizmos()
-                                .into_iter()
-                                .find(|g| g.handle.is_bore())
-                            {
-                                s.begin_gizmo(&h.handle.name, h.start)?;
-                                s.end_gizmo()?;
-                            }
-                            Ok(())
-                        })
-                    })
-                    .bg(color!(t, card))
-                    .h(px(25.))
-                    .w(px(80.))
-                    .justify_center(),
+                    actions::command(w, "context:edit_bore", "Edit bore")
+                        .bg(color!(t, card))
+                        .h(px(25.))
+                        .w(px(80.))
+                        .justify_center(),
                 )
                 .child(
                     button(
@@ -628,20 +624,16 @@ fn nav(w: Window) -> View {
                     .h(px(25.))
                     .bg(color!(t, card))
                     .justify_center(),
-                )
-                .child(
+                );
+            if !more.get() {
+                strip = strip.child(
                     button(w, "nav:measure", "Measure", "ui.toggle_measure", json!({}))
                         .h(px(25.))
                         .w(px(26.))
                         .bg(color!(t, card)),
                 );
-        }
-        let (centres, width) = context.get();
-        if let Some(c) = w.sketch_context.get() {
-            if more.get() {
-                column = column.child(pane(w, "viewport:navigation", strip));
             }
-            strip = sketch::context_bar(w, c, width, more);
+            strip = strip.child(actions::navigation(w));
         } else if !bore
             && !measure
             && !marquee
@@ -652,7 +644,7 @@ fn nav(w: Window) -> View {
             if more.get() {
                 column = column.child(pane(w, "viewport:navigation", strip));
             }
-            strip = actions::bar(w, model, width, more);
+            strip = actions::bar(w, model, width);
         } else if width >= 260.
             && !marquee
             && !section.enabled
@@ -681,12 +673,7 @@ fn nav(w: Window) -> View {
                         .text_size(px(t.text_caption))
                         .text_color(color!(t, ink)),
                 )
-                .child(
-                    local_button(w, "context:navigation", "⋯", move || {
-                        more.set(!more.get_untracked())
-                    })
-                    .bg(color!(t, card)),
-                );
+                .child(actions::navigation(w));
             strip = strip.child(
                 button(
                     w,

@@ -2,6 +2,16 @@ use super::*;
 use crate::workspace::{Mode, Sheet};
 
 impl Workbench {
+    pub(super) fn edit_selected_bore(&mut self) -> Result<(), CommandError> {
+        let h = self
+            .projected_gizmos()
+            .into_iter()
+            .find(|g| g.handle.is_bore() && self.bore_selected())
+            .ok_or_else(|| refusal("Select an editable bore"))?;
+        self.begin_gizmo(&h.handle.name, h.start)?;
+        self.end_gizmo()
+    }
+
     pub(in crate::shell_nsh) fn measurement_pair(d: &Session) -> Option<[String; 2]> {
         if d.view().isolated().is_some() {
             return None;
@@ -53,6 +63,11 @@ impl Workbench {
         let mode = self.mode();
         let ws = &mut self.workspace;
         match name {
+            "context:navigation" => {
+                let panels = &mut self.tabs[self.active].panels;
+                panels.navigation = !panels.navigation;
+            }
+            "context:return_current" => self.end_task_preview(),
             "inspector:fit" => {
                 let panels = &mut self.tabs[self.active].panels;
                 panels.fit_collapsed = !panels.fit_collapsed;

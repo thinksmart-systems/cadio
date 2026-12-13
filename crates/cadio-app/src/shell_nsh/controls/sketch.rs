@@ -276,12 +276,7 @@ fn constraint(w: Window, scope: &str, key: &str, params: Value, compact: bool) -
     if compact { b.w(px(28.)) } else { b.px(px(6.)) }
 }
 
-pub(in crate::shell_nsh) fn context_bar(
-    w: Window,
-    c: SketchContext,
-    width: f32,
-    more: Signal<bool>,
-) -> View {
+pub(in crate::shell_nsh) fn context_bar(w: Window, c: SketchContext, width: f32) -> View {
     use SketchPhase::*;
     let t = w.colors();
     let compact = width < 620.;
@@ -398,13 +393,7 @@ pub(in crate::shell_nsh) fn context_bar(
             .h(px(25.)),
         );
     }
-    strip = strip.child(
-        local_button(w, "context:navigation", "⋯", move || {
-            more.set(!more.get_untracked())
-        })
-        .bg(color!(t, card))
-        .tooltip(tooltip_text(t, "View controls".into())),
-    );
+    strip = strip.child(context::navigation(w));
     if c.phase != Selection {
         strip = strip.child(
             button(w, "sketch:cancel", "Cancel", "sketch.cancel", json!({})).bg(color!(t, card)),

@@ -259,7 +259,7 @@ pub(in crate::shell_nsh) fn suggestions(s: &Workbench) -> Option<Actions> {
     (!a.items.is_empty()).then_some(a)
 }
 
-pub(in crate::shell_nsh) fn bar(w: Window, model: Actions, width: f32, more: Signal<bool>) -> View {
+pub(in crate::shell_nsh) fn bar(w: Window, model: Actions, width: f32) -> View {
     let t = w.colors();
     let mut bar = row()
         .gap(px(2.))
@@ -296,12 +296,30 @@ pub(in crate::shell_nsh) fn bar(w: Window, model: Actions, width: f32, more: Sig
             b.px(px(5.))
         });
     }
-    bar.child(
-        local_button(w, "context:navigation", "⋯", move || {
-            more.set(!more.get_untracked())
-        })
-        .h(px(25.))
-        .bg(color!(t, card))
-        .tooltip(tooltip_text(t, "View controls".into())),
+    bar.child(navigation(w))
+}
+
+pub(in crate::shell_nsh) fn navigation(w: Window) -> View {
+    workspace::action(
+        w,
+        "context:navigation",
+        "⋯",
+        w.read(|s| s.panels().navigation),
+    )
+    .w(px(28.))
+    .tooltip(tooltip_text(w.colors(), "View controls".into()))
+}
+
+pub(in crate::shell_nsh) fn command(w: Window, id: &str, label: &str) -> View {
+    let t = w.colors();
+    inspection::press(
+        w,
+        id,
+        label,
+        row().justify_center().h(px(25.)).child(
+            text(label.to_owned())
+                .text_size(px(t.text_ui))
+                .text_color(color!(t, ink)),
+        ),
     )
 }
