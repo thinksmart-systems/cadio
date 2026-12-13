@@ -403,6 +403,7 @@ pub struct Sketch {
     datum_plane: Option<String>,
     at: f64,
     name: Option<String>,
+    projections: Vec<cadio_model::sketch::ProfileProjection>,
     points: Vec<[f64; 2]>,
     arcs: Vec<ProfileArc>,
     dimensions: Vec<ProfileDimension>,
@@ -420,6 +421,7 @@ impl Sketch {
             datum_plane: None,
             at: 0.0,
             name: None,
+            projections: Vec::new(),
             points: Vec::new(),
             arcs: Vec::new(),
             dimensions: Vec::new(),
@@ -475,6 +477,23 @@ impl Sketch {
         self.points(points)
     }
 
+    /// Drive optional start and end vertices of this outline from a source edge.
+    pub fn project_edge(
+        mut self,
+        entity: &str,
+        edge: u64,
+        start: Option<usize>,
+        end: Option<usize>,
+    ) -> Self {
+        self.projections
+            .push(cadio_model::sketch::ProfileProjection {
+                entity: entity.to_owned(),
+                edge,
+                vertices: [start, end],
+            });
+        self
+    }
+
     /// Mark segment starting at vertex `after` as a circular arc passing through `through`.
     pub fn arc(mut self, after: usize, through: [f64; 2]) -> Self {
         self.arcs.push(ProfileArc { after, through });
@@ -521,7 +540,7 @@ impl Sketch {
     pub fn extrude(self, below: impl IntoMm, above: impl IntoMm) -> ExtrudedSketch {
         ExtrudedSketch {
             profile: CreateProfileParams {
-                projections: Vec::new(),
+                projections: self.projections,
                 points: self.points,
                 arcs: self.arcs,
                 dimensions: self.dimensions,

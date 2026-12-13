@@ -1045,3 +1045,29 @@ fn an_ambiguous_local_assembly_definition_is_not_guessed() {
         lifted.unlifted
     );
 }
+
+#[test]
+fn a_part_cannot_build_a_projection_from_another_parts_private_history() {
+    let mut doc = Document::new(DocumentId::new("mount").unwrap(), "Mount", Unit::Millimetre);
+    for id in ["plate/base", "rib/base"] {
+        doc.push(Record::new(
+            id,
+            CREATE_BODY,
+            json!({"width":20,"height":8,"below":1,"above":1}),
+        ));
+    }
+    doc.push(Record::new(
+        "rib/section",
+        CREATE_PROFILE,
+        json!({
+            "points":[[-10,-4],[10,-4],[0,4]],"above":1,"below":1,
+            "projections":[{"entity":"plate/base","edge":10,"vertices":[0,1]}]
+        }),
+    ));
+    let lifted = lift_document(&doc);
+    assert!(!lifted.is_complete(), "{}", lifted.source);
+    assert_eq!(lifted.unlifted.len(), 1);
+    assert_eq!(lifted.unlifted[0].record_id, "rib/section");
+    assert!(lifted.unlifted[0].reason.contains("plate/base"));
+    assert!(!lifted.source.contains(".closed_loop("));
+}

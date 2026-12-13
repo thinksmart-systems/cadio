@@ -345,3 +345,50 @@ fn two_processes_missing_one_key_at_once_build_it_once() {
     assert_eq!(locks, 0, "the key is released when the body is written");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_projected_profile_drives_later_extrusions_even_when_the_sketch_body_is_cached() {
+    use cadio_design::{LoftSection, Plane, Sketch, part::ExtrudeToLimitOptions};
+    use cadio_kernel::mass::volume;
+
+    let cache = scratch("projection");
+    let plate = |width| Part::new("mount").box_("plate", width, 20., 2., 2.);
+    let body = plate(20.).body().unwrap();
+    let edge = body
+        .edges
+        .iter()
+        .find(|edge| {
+            let [a, b] = edge.vertices.map(|id| body.vertex(id).unwrap().point);
+            a.y == -10. && b.y == -10. && a.x < b.x
+        })
+        .unwrap()
+        .id
+        .value();
+    for width in [20., 30.] {
+        let rib = plate(width).sketch(
+            "rib",
+            Sketch::on(Plane::XY)
+                .closed_loop([[-10., -10.], [10., -10.], [0., 0.]])
+                .project_edge("plate", edge, Some(0), Some(1))
+                .extrude(1., 1.),
+        );
+        let initial = rib.body_with(Some(&cache)).unwrap();
+        assert!((volume(&initial.body) - width * 10.).abs() < 1e-6);
+        let extended = rib.extrude_to_limit(
+            "extend",
+            LoftSection::feature("rib"),
+            ExtrudeToLimitOptions::new().offset(8.),
+        );
+        for storage in [None, Some(&cache)] {
+            let build = extended.body_with(storage).unwrap();
+            let actual = volume(&build.body);
+            assert!(
+                (actual - width * 40.).abs() < 1e-6,
+                "width {width}, volume {actual}"
+            );
+            if storage.is_some() {
+                assert_eq!(build.reused, 2);
+            }
+        }
+    }
+}

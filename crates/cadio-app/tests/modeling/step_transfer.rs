@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 mod chamfer;
 mod cut_dsl;
+mod projected_dsl;
 mod selection;
 
 struct TempDir(PathBuf);

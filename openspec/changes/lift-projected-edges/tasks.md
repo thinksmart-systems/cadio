@@ -1,0 +1,2 @@
+- [x] Preserve the source edge and endpoint mapping through Sketch, lifting and safe evaluation.
+- [x] Share endpoint ownership validation and test resize, failure, reopen and STEP transfer.

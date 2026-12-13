@@ -991,6 +991,28 @@ pub struct ProfileProjection {
     pub vertices: [Option<usize>; 2],
 }
 
+/// Resolve each owned endpoint once before the outline is solved or extruded.
+pub fn projected_points(
+    mut points: Vec<[f64; 2]>,
+    projections: &[ProfileProjection],
+    mut resolve: impl FnMut(&ProfileProjection) -> Result<[Point2; 2], String>,
+) -> Result<Vec<[f64; 2]>, String> {
+    let mut claimed = std::collections::BTreeSet::new();
+    for projection in projections {
+        for (vertex, point) in projection.vertices.into_iter().zip(resolve(projection)?) {
+            let Some(vertex) = vertex else { continue };
+            if !claimed.insert(vertex) {
+                return Err(format!("profile vertex {vertex} already has a projection"));
+            }
+            *points
+                .get_mut(vertex)
+                .ok_or_else(|| format!("projected profile vertex {vertex} is out of bounds"))? =
+                [point.x, point.y];
+        }
+    }
+    Ok(points)
+}
+
 /// Associative reference geometry projected from a 3D edge onto a sketch plane.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

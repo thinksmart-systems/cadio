@@ -383,6 +383,7 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
 }
 
 mod identity;
+mod outline;
 
 fn emit_part_body(
     w: &mut SourceWriter,
@@ -440,7 +441,7 @@ fn emit_part_body(
     let mut last_created_id: Option<String> = None;
     let mut known_datums: BTreeSet<String> = BTreeSet::new();
     let mut deferred_unlifted: Vec<(usize, &Record, String, Vec<String>)> = Vec::new();
-    let mut emitted_any_feature = false;
+    let mut emitted = BTreeSet::new();
 
     for &(record_index, record, _) in items {
         if consumed_constraints.contains(&record_index) {
@@ -465,9 +466,10 @@ fn emit_part_body(
             paired,
             last_created_id.as_deref(),
             &known_datums,
+            &emitted,
         ) {
             Ok(created_target) => {
-                emitted_any_feature = true;
+                emitted.insert(feature_id);
                 if record.command == DATUM_PLANE {
                     known_datums.insert(feature_id.to_owned());
                     known_datums.insert(record.id.clone());
@@ -484,7 +486,7 @@ fn emit_part_body(
                 }
             }
             Err(reason) => {
-                if emitted_any_feature {
+                if !emitted.is_empty() {
                     emit_unlifted_comment(
                         w,
                         "        ",
@@ -503,7 +505,7 @@ fn emit_part_body(
     for (record_index, record, reason, entity_ids) in deferred_unlifted {
         emit_unlifted_comment(
             w,
-            if emitted_any_feature {
+            if !emitted.is_empty() {
                 "    "
             } else {
                 "        "
@@ -669,6 +671,7 @@ fn emit_part_feature(
     paired_constraints: Option<&(usize, &Record, SetConstraintsParams)>,
     last_created_id: Option<&str>,
     known_datums: &BTreeSet<String>,
+    emitted: &BTreeSet<&str>,
 ) -> Result<Option<String>, String> {
     match record.command.as_str() {
         CREATE_BODY => {
@@ -727,6 +730,9 @@ fn emit_part_feature(
         CREATE_PROFILE => {
             let p: CreateProfileParams = serde_json::from_value(record.params.clone())
                 .map_err(|e| format!("invalid {CREATE_PROFILE} params: {e}"))?;
+            for link in &p.projections {
+                identity::require_local(&link.entity, part_name, emitted)?;
+            }
             let datum_plane_name = p
                 .plane
                 .as_deref()
@@ -759,18 +765,7 @@ fn emit_part_feature(
                 w.push_field(p.at, record, record_index, "at", "at", bindings);
                 w.push_line(")");
             }
-            w.push_str("                .closed_loop([");
-            for (idx, pt) in p.points.iter().enumerate() {
-                if idx > 0 {
-                    w.push_str(", ");
-                }
-                w.push_str("[");
-                w.push_coord(pt[0], record, &format!("points[{idx}][0]"), bindings);
-                w.push_str(", ");
-                w.push_coord(pt[1], record, &format!("points[{idx}][1]"), bindings);
-                w.push_str("]");
-            }
-            w.push_line("])");
+            outline::emit(w, bindings, part_name, record, &p);
             for (arc_idx, arc) in p.arcs.iter().enumerate() {
                 w.push_str(&format!("                .arc({}, [", arc.after));
                 w.push_coord(

@@ -57,3 +57,18 @@ impl LiftContext<'_> {
         }
     }
 }
+
+/// A standalone Part can only evaluate references to its own preceding features.
+pub(super) fn require_local(
+    entity: &str,
+    part: &str,
+    emitted: &BTreeSet<&str>,
+) -> Result<(), String> {
+    let id = strip_part_prefix(part, entity);
+    if id.contains('/') || !emitted.contains(id) {
+        return Err(format!(
+            "projection source `{entity}` must be built earlier in part `{part}`"
+        ));
+    }
+    Ok(())
+}
