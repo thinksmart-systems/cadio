@@ -33,8 +33,8 @@ mod kani_proofs;
 pub use curve::CurveDef;
 pub use diff::{DiffError, DocumentDiff, ParameterChange, diff};
 pub use document::{
-    AnchorCurveKind, AnchorKind, AnchorSurfaceKind, Digest, Document, DocumentError, DocumentId,
-    Record, SCHEMA, SignatureAnchor, SourceLocation, Unit,
+    AnchorCurveKind, AnchorKind, AnchorSurfaceKind, Configuration, Digest, Document, DocumentError,
+    DocumentId, Record, SCHEMA, SignatureAnchor, SourceLocation, Unit,
 };
 pub use drawing::{
     AnnotationGeometry, AssociativeTarget, DatumSymbol, DetailCrop, DrawingAnnotation,

@@ -219,3 +219,61 @@ fn bound_edit_reuses_no_plate_from_a_moved_datum_with_the_same_name() {
         .unwrap();
     check_transfer(&out, &["6", "320", "0", "0", "9"]);
 }
+
+#[test]
+fn a_motor_variant_can_only_override_declared_inputs() {
+    let dir = TempDirGuard::new("motor-variant");
+    let source = dir.path("mount.cadio");
+    let mut d = Driver::new();
+    for (cmd, params) in [
+        (
+            "doc.create_body",
+            json!({"width":60,"height":36,"below":4,"above":4}),
+        ),
+        ("doc.set_parameter", json!({"name":"span","expr":"60"})),
+        ("doc.set_parameter", json!({"name":"reserve","expr":"1"})),
+        (
+            "doc.bind_parameter",
+            json!({"target":"h1.width","expr":"span"}),
+        ),
+        (
+            "doc.set_configuration",
+            json!({"name":"wide","parameters":{"span":70,"reserve":2}}),
+        ),
+        ("doc.save", json!({"path":source})),
+    ] {
+        d.call(cmd, params).unwrap();
+    }
+    let typo = std::fs::read_to_string(&source)
+        .unwrap()
+        .replace("span=70", "spam=70");
+    let baseline = (d.session().revision(), d.session().undo_depth());
+    for (cmd, params) in [
+        (
+            "doc.set_configuration",
+            json!({"name":"wide","parameters":{"spam":70}}),
+        ),
+        ("doc.remove_parameter", json!({"name":"reserve"})),
+        ("doc.load_text", json!({"text":typo})),
+    ] {
+        let error = d.call(cmd, params).unwrap_err().to_string();
+        assert!(error.contains("wide"), "{error}");
+        assert_eq!((d.session().revision(), d.session().undo_depth()), baseline);
+    }
+    d.call("doc.activate_configuration", json!({"name":"wide"}))
+        .unwrap();
+    d.call("doc.set_parameter", json!({"name":"span","expr":"span+1"}))
+        .unwrap_err();
+    for (name, volume) in [("wide", "20160"), ("base", "17280")] {
+        let out = dir.path(&format!("{name}.step"));
+        d.call("doc.export_step", json!({"path":out})).unwrap();
+        assert_eq!(
+            d.session().features()[0].volume(),
+            Some(volume.parse().unwrap())
+        );
+        check_transfer(&out, &["6", volume, "0", "0", "0"]);
+        if name == "wide" {
+            d.call("edit.undo", json!({})).unwrap();
+        }
+    }
+}

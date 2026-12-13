@@ -1,0 +1,3 @@
+- [x] Store the description and override values together in the document.
+- [x] Check the base graph and declared inputs during editing and replay.
+- [x] Verify the switcher, background rebuild, refusal paths, undo and STEP dimensions.

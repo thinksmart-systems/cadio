@@ -293,6 +293,42 @@ pub struct SignatureAnchor {
     pub size: i64,
 }
 
+/// A named set of overrides on the document's declared scalar inputs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Configuration {
+    pub parameters: BTreeMap<String, f64>,
+    pub description: Option<String>,
+}
+
+impl Configuration {
+    pub fn validate(
+        &self,
+        name: &str,
+        declared: &BTreeMap<String, String>,
+    ) -> Result<(), ExpressionError> {
+        if !is_valid_config_name(name) {
+            return Err(ExpressionError::InvalidTarget {
+                target: name.to_owned(),
+                reason: "invalid configuration name".to_owned(),
+            });
+        }
+        for (key, value) in &self.parameters {
+            if !declared.contains_key(key) {
+                return Err(ExpressionError::InvalidTarget {
+                    target: name.to_owned(),
+                    reason: format!(
+                        "configuration `{name}` overrides undeclared parameter `{key}`"
+                    ),
+                });
+            }
+            if !value.is_finite() {
+                return Err(ExpressionError::NonFiniteResult);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A document: identity, declared units, window layout, and an ordered program.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Document {
@@ -307,7 +343,7 @@ pub struct Document {
     pub bindings: BTreeMap<String, String>,
     /// Named parameter configurations mapping parameter names to finite scalar overrides,
     /// emitted in sorted order when non-empty.
-    pub configurations: BTreeMap<String, BTreeMap<String, f64>>,
+    pub configurations: BTreeMap<String, Configuration>,
     /// Active configuration name whose overrides apply during parameter evaluation, if any.
     pub active_configuration: Option<String>,
     /// Persistent geometric signature anchors for entity IDs referenced by program records,
@@ -427,8 +463,14 @@ impl Document {
     /// Evaluate all declared document parameters in topological dependency order, applying
     /// overrides from [`Self::active_configuration`] when one is active.
     pub fn evaluate_parameters(&self) -> Result<BTreeMap<String, f64>, ExpressionError> {
+        // Validate every row, including inactive overrides. A selected value must
+        // never mask a cycle or an unknown name in the base parameter graph.
+        let base = crate::expression::evaluate_parameters(&self.parameters)?;
+        for (name, config) in &self.configurations {
+            config.validate(name, &self.parameters)?;
+        }
         let Some(active) = &self.active_configuration else {
-            return crate::expression::evaluate_parameters(&self.parameters);
+            return Ok(base);
         };
         let overrides =
             self.configurations
@@ -438,10 +480,7 @@ impl Document {
                     reason: format!("unknown active configuration {active:?}"),
                 })?;
         let mut merged = self.parameters.clone();
-        for (name, value) in overrides {
-            if !value.is_finite() {
-                return Err(ExpressionError::NonFiniteResult);
-            }
+        for (name, value) in &overrides.parameters {
             let clean = if *value == 0.0 { 0.0 } else { *value };
             merged.insert(name.clone(), clean.to_string());
         }
@@ -508,9 +547,13 @@ impl Document {
         }
         for (cfg_name, overrides) in &self.configurations {
             out.push_str(&format!("! config {cfg_name}"));
-            for (param_name, value) in overrides {
+            for (param_name, value) in &overrides.parameters {
                 let clean = if *value == 0.0 { 0.0 } else { *value };
                 out.push_str(&format!(" {param_name}={clean}"));
+            }
+            if let Some(description) = &overrides.description {
+                out.push_str(" | ");
+                out.push_str(&serde_json::Value::String(description.clone()).to_string());
             }
             out.push('\n');
         }
@@ -583,7 +626,7 @@ impl Document {
         let mut layout = None;
         let mut parameters = BTreeMap::new();
         let mut bindings = BTreeMap::new();
-        let mut configurations: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
+        let mut configurations: BTreeMap<String, Configuration> = BTreeMap::new();
         let mut active_configuration: Option<(String, usize)> = None;
         let mut anchors: Vec<SignatureAnchor> = Vec::new();
         let mut seen_anchors: BTreeSet<(String, u64)> = BTreeSet::new();
@@ -702,6 +745,18 @@ impl Document {
                         bindings.insert(target.to_owned(), expr.to_owned());
                     }
                     "config" => {
+                        let (value, description) = match value.split_once(" | ") {
+                            Some((row, text)) => {
+                                let label = serde_json::from_str::<String>(text).map_err(|_| {
+                                    DocumentError::InvalidValue {
+                                        what: "configuration description",
+                                        line: number,
+                                    }
+                                })?;
+                                (row, Some(label))
+                            }
+                            None => (value, None),
+                        };
                         let mut parts = value.split_whitespace();
                         let cfg_name = parts.next().ok_or(DocumentError::InvalidValue {
                             what: "configuration name",
@@ -749,7 +804,13 @@ impl Document {
                                 });
                             }
                         }
-                        configurations.insert(cfg_name.to_owned(), overrides);
+                        configurations.insert(
+                            cfg_name.to_owned(),
+                            Configuration {
+                                parameters: overrides,
+                                description,
+                            },
+                        );
                     }
                     "active_config" => {
                         let active = value.trim();

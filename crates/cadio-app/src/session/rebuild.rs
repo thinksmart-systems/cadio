@@ -81,7 +81,7 @@ pub struct EvaluatedDocument {
     pub program: Vec<cadio_model::Record>,
     pub parameters: std::collections::BTreeMap<String, String>,
     pub bindings: std::collections::BTreeMap<String, String>,
-    pub configurations: std::collections::BTreeMap<String, std::collections::BTreeMap<String, f64>>,
+    pub configurations: std::collections::BTreeMap<String, cadio_model::Configuration>,
     pub active_configuration: Option<String>,
     pub evaluated_parameters: std::collections::BTreeMap<String, f64>,
     pub evaluated_bindings: std::collections::BTreeMap<String, f64>,

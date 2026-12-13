@@ -462,8 +462,14 @@ fn wave20_configurations_switcher_persistence_and_undo() {
         let shell = &mut *handle.borrow_mut();
         program::save(shell.session()).to_text()
     };
-    assert!(saved_text.contains("! config small w=12\n"), "{saved_text}");
-    assert!(saved_text.contains("! config large w=40\n"), "{saved_text}");
+    assert!(
+        saved_text.contains("! config small w=12 | \"Compact SKU\"\n"),
+        "{saved_text}"
+    );
+    assert!(
+        saved_text.contains("! config large w=40 | \"Wide SKU\"\n"),
+        "{saved_text}"
+    );
     assert!(
         saved_text.contains("! active_config large\n"),
         "{saved_text}"
@@ -471,6 +477,10 @@ fn wave20_configurations_switcher_persistence_and_undo() {
     let parsed = cadio_model::Document::parse(&saved_text).expect("parse saved");
     let replayed = program::replay(&strict_registry(), &parsed).expect("replay saved");
     assert_eq!(replayed.active_configuration(), Some("large"));
+    assert_eq!(
+        replayed.configurations()["large"].description.as_deref(),
+        Some("Wide SKU")
+    );
     assert!((replayed.features()[0].volume().unwrap() - 4000.0).abs() < 1e-4);
 
     // Activate `small` -> volume updates 4000 -> 1200; 1 undo reverts back to `large` (4000).

@@ -208,7 +208,7 @@ struct SessionSnapshot {
     program_len: usize,
     parameters: BTreeMap<String, String>,
     bindings: BTreeMap<String, String>,
-    configurations: BTreeMap<String, BTreeMap<String, f64>>,
+    configurations: BTreeMap<String, cadio_model::Configuration>,
     active_configuration: Option<String>,
     mate_ids: Vec<String>,
     title_block: String,
