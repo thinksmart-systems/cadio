@@ -1,0 +1,602 @@
+use super::*;
+
+/// Triangulate a trimmed `SurfaceDef::Torus` face from its boundary rings so shared edges keep
+/// the exact vertices drawn by adjacent planar or analytic faces.
+pub(super) fn trimmed_torus(
+    body: &Body,
+    face: &cadio_model::Face,
+    surface: &SurfaceDef,
+    domain: cadio_model::Domain,
+    sense: Sense,
+    edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
+    tolerance: Tolerance,
+) -> Result<Option<Vec<Triangle>>, KernelError> {
+    trimmed_parameter_surface(
+        body, face, surface, domain, sense, edge_cache, tolerance, true,
+    )
+}
+
+/// Triangulate a trimmed `SurfaceDef::Revolution` face from its boundary rings so shared edges
+/// keep the exact vertices drawn by adjacent planar or analytic faces.
+pub(super) fn trimmed_revolution(
+    body: &Body,
+    face: &cadio_model::Face,
+    surface: &SurfaceDef,
+    domain: cadio_model::Domain,
+    sense: Sense,
+    edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
+    tolerance: Tolerance,
+) -> Result<Option<Vec<Triangle>>, KernelError> {
+    trimmed_parameter_surface(
+        body, face, surface, domain, sense, edge_cache, tolerance, false,
+    )
+}
+
+/// Triangulate a loop-trimmed periodic parameter surface (`Torus` or `Revolution`) from its
+/// boundary rings so shared edges keep exact vertices.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn trimmed_parameter_surface(
+    body: &Body,
+    face: &cadio_model::Face,
+    surface: &SurfaceDef,
+    domain: cadio_model::Domain,
+    sense: Sense,
+    edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
+    tolerance: Tolerance,
+    unwrap_v: bool,
+) -> Result<Option<Vec<Triangle>>, KernelError> {
+    let rings = rings_of_cached(body, face, edge_cache, tolerance);
+    if rings.is_empty() {
+        return Ok(None);
+    }
+    let tau = std::f64::consts::TAU;
+    let unwrap_into = |value: f64, previous: Option<f64>, low: f64, high: f64| -> f64 {
+        let mut angle = value;
+        match previous {
+            Some(prev) => {
+                while angle - prev > std::f64::consts::PI {
+                    angle -= tau;
+                }
+                while prev - angle > std::f64::consts::PI {
+                    angle += tau;
+                }
+            }
+            None => {
+                let mid = 0.5 * (low + high);
+                while angle - mid > std::f64::consts::PI {
+                    angle -= tau;
+                }
+                while mid - angle > std::f64::consts::PI {
+                    angle += tau;
+                }
+            }
+        }
+        angle
+    };
+    let (period_u, _period_v) = crate::surface_eval::SurfaceEval::period(surface);
+    let mut parameter: Vec<Vec<Point3>> = Vec::with_capacity(rings.len());
+    for ring in &rings {
+        let mut loop_ = Vec::with_capacity(ring.len());
+        let mut prev_u: Option<f64> = None;
+        let mut prev_v: Option<f64> = None;
+        for point in ring {
+            let mut admitted = tolerance.linear.max(1e-12);
+            let inverted = loop {
+                match crate::surface_eval::SurfaceEval::invert(
+                    surface,
+                    *point,
+                    Some(domain),
+                    admitted,
+                ) {
+                    Some(found) => break Some(found),
+                    None if admitted < 1e-2 => admitted *= 10.0,
+                    None => break None,
+                }
+            };
+            let Some((raw_u, raw_v)) = inverted else {
+                return Ok(None);
+            };
+            let u = if period_u.is_some() {
+                unwrap_into(raw_u, prev_u, domain.u0, domain.u1)
+            } else {
+                raw_u
+            };
+            let v = if unwrap_v {
+                unwrap_into(raw_v, prev_v, domain.v0, domain.v1)
+            } else {
+                raw_v
+            };
+            prev_u = Some(u);
+            prev_v = Some(v);
+            loop_.push(Point3::new(u, v, 0.0));
+        }
+        if loop_.len() < 3 {
+            return Ok(None);
+        }
+        parameter.push(loop_);
+    }
+    if period_u.is_some()
+        && let Some(band_tris) =
+            trimmed_periodic_band(surface, domain, sense, &rings, &parameter, tolerance)
+    {
+        return Ok(Some(band_tris));
+    }
+    if period_u.is_some()
+        && face.loops.len() == 1
+        && let Some((seam_rings, seam_params)) =
+            split_seam_periodic_rings(body, face, surface, domain, edge_cache, tolerance, unwrap_v)
+        && let Some(band_tris) =
+            trimmed_periodic_band(surface, domain, sense, &seam_rings, &seam_params, tolerance)
+    {
+        return Ok(Some(band_tris));
+    }
+    if parameter.len() == 1 && signed_parameter_area(&parameter[0]).abs() <= 1e-12 {
+        return Ok(None);
+    }
+    let (span_u, span_v) = (
+        parameter_span(&parameter, true),
+        parameter_span(&parameter, false),
+    );
+    if span_u <= 1e-12 || span_v <= 1e-12 {
+        return Ok(None);
+    }
+    let mut originals: std::collections::BTreeMap<(i64, i64), Point3> =
+        std::collections::BTreeMap::new();
+    for (ring, points) in parameter.iter().zip(&rings) {
+        for (point, stated) in ring.iter().zip(points) {
+            originals.insert(parameter_key(point.x, point.y), *stated);
+        }
+    }
+    let extent = domain_extent(surface, domain);
+    let (u_steps, v_steps) = match surface {
+        SurfaceDef::Torus {
+            major_radius,
+            minor_radius,
+            ..
+        } => {
+            let su = ((steps_for(major_radius.abs() + minor_radius.abs(), tolerance) as f64)
+                * span_u
+                / tau)
+                .ceil() as usize;
+            let sv = ((steps_for(*minor_radius, tolerance) as f64) * span_v / tau).ceil() as usize;
+            (su.clamp(4, 64), sv.clamp(4, 32))
+        }
+        SurfaceDef::Cylinder { radius, .. } => {
+            let su = ((steps_for(*radius, tolerance) as f64) * span_u / tau).ceil() as usize;
+            (su.clamp(4, 32), 2)
+        }
+        SurfaceDef::Cone { .. } => {
+            let su = (patch_steps_of(extent, tolerance) as f64 * span_u / tau).ceil() as usize;
+            (su.clamp(4, 32), 2)
+        }
+        _ => {
+            let s = patch_steps_of(extent, tolerance).clamp(2, 48);
+            (s, s)
+        }
+    };
+    let target = (span_u * span_v / (2 * u_steps * v_steps) as f64).max(1e-300);
+    let area_floor = 1e-18 * extent * extent;
+    let max_ring_rows = (matches!(surface, SurfaceDef::Torus { .. })
+        && span_u <= std::f64::consts::PI + 1e-6
+        && span_v <= std::f64::consts::PI + 1e-6)
+        .then_some(2);
+    let filled = (parameter.len() == 1)
+        .then(|| {
+            ring_fill(
+                &parameter[0],
+                RingRows::AreaTarget {
+                    target,
+                    small_dense_cap: max_ring_rows,
+                },
+            )
+        })
+        .flatten();
+    let corners = match filled {
+        Some(corners) => corners,
+        None => {
+            let clipped = triangulate_rings(&parameter, Vector3::new(0.0, 0.0, 1.0))?;
+            let mut rim: BTreeSet<RimEdge> = BTreeSet::new();
+            for ring in &parameter {
+                for index in 0..ring.len() {
+                    let one = parameter_key(ring[index].x, ring[index].y);
+                    let next = ring[(index + 1) % ring.len()];
+                    let two = parameter_key(next.x, next.y);
+                    rim.insert(if one < two { (one, two) } else { (two, one) });
+                }
+            }
+            refine_parameter_mesh(
+                clipped
+                    .into_iter()
+                    .map(|triangle| [triangle.a, triangle.b, triangle.c])
+                    .collect(),
+                &rim,
+                target,
+            )
+        }
+    };
+    let mut triangles = Vec::with_capacity(corners.len());
+    for corners in corners {
+        let mut placed = [Point3::new(0.0, 0.0, 0.0); 3];
+        for (slot, corner) in corners.iter().enumerate() {
+            let key = parameter_key(corner.x, corner.y);
+            placed[slot] = match originals.get(&key) {
+                Some(point) => *point,
+                None => crate::surface_eval::SurfaceEval::eval(surface, corner.x, corner.y).point,
+            };
+        }
+        let mut triangle = Triangle {
+            a: placed[0],
+            b: placed[1],
+            c: placed[2],
+        };
+        if sense == Sense::Reversed {
+            std::mem::swap(&mut triangle.b, &mut triangle.c);
+        }
+        if triangle.area_vector().length() > area_floor {
+            triangles.push(triangle);
+        }
+    }
+    Ok(Some(triangles))
+}
+
+type SeamRingPair = (Vec<Vec<Point3>>, Vec<Vec<Point3>>);
+
+/// Split a single loop containing repeated seam edges (traversed both forward and reversed)
+/// into two periodic rings and their unwrapped `(u, v)` parameter coordinates.
+fn split_seam_periodic_rings(
+    body: &Body,
+    face: &cadio_model::Face,
+    surface: &SurfaceDef,
+    domain: cadio_model::Domain,
+    edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
+    tolerance: Tolerance,
+    unwrap_v: bool,
+) -> Option<SeamRingPair> {
+    let loop_ = face.loops.first()?;
+    let mut dir_seen: BTreeMap<EntityId, (bool, bool)> = BTreeMap::new();
+    for c in &loop_.coedges {
+        let entry = dir_seen.entry(c.edge).or_insert((false, false));
+        match c.sense {
+            Sense::Forward => entry.0 = true,
+            Sense::Reversed => entry.1 = true,
+        }
+    }
+    let seam_edges: BTreeSet<EntityId> = dir_seen
+        .into_iter()
+        .filter_map(|(id, (f, r))| (f && r).then_some(id))
+        .collect();
+    if seam_edges.is_empty() {
+        return None;
+    }
+
+    // Group contiguous non-seam coedges (wrapping around the loop if needed).
+    let n = loop_.coedges.len();
+    let first_seam = loop_
+        .coedges
+        .iter()
+        .position(|c| seam_edges.contains(&c.edge))?;
+    let mut chains: Vec<Vec<&cadio_model::Coedge>> = Vec::new();
+    let mut current: Vec<&cadio_model::Coedge> = Vec::new();
+    for offset in 0..n {
+        let c = &loop_.coedges[(first_seam + 1 + offset) % n];
+        if seam_edges.contains(&c.edge) {
+            if !current.is_empty() {
+                chains.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(c);
+        }
+    }
+    if !current.is_empty() {
+        chains.push(current);
+    }
+    if chains.len() != 2 {
+        return None;
+    }
+
+    let tau = std::f64::consts::TAU;
+    let unwrap_into = |value: f64, previous: Option<f64>, low: f64, high: f64| -> f64 {
+        let mut angle = value;
+        match previous {
+            Some(prev) => {
+                while angle - prev > std::f64::consts::PI {
+                    angle -= tau;
+                }
+                while prev - angle > std::f64::consts::PI {
+                    angle += tau;
+                }
+            }
+            None => {
+                let mid = 0.5 * (low + high);
+                while angle - mid > std::f64::consts::PI {
+                    angle -= tau;
+                }
+                while mid - angle > std::f64::consts::PI {
+                    angle += tau;
+                }
+            }
+        }
+        angle
+    };
+
+    let mut rings = Vec::with_capacity(2);
+    let mut params = Vec::with_capacity(2);
+    for chain in chains {
+        let mut pts = Vec::new();
+        for coedge in chain {
+            if let Some(sampled) = edge_cache.get(&coedge.edge) {
+                match coedge.sense {
+                    Sense::Forward => {
+                        for p in sampled {
+                            push_new(&mut pts, *p, tolerance);
+                        }
+                    }
+                    Sense::Reversed => {
+                        for p in sampled.iter().rev() {
+                            push_new(&mut pts, *p, tolerance);
+                        }
+                    }
+                }
+            } else if let Some(edge) = body.edge(coedge.edge)
+                && let Some(mut sampled) = discretize_edge(body, edge, tolerance)
+            {
+                if coedge.sense == Sense::Reversed {
+                    sampled.reverse();
+                }
+                for p in sampled {
+                    push_new(&mut pts, p, tolerance);
+                }
+            }
+        }
+        if let (Some(first), Some(last)) = (pts.first(), pts.last())
+            && pts.len() > 2
+            && (Vector3::from(*first) - Vector3::from(*last)).length() <= tolerance.linear
+        {
+            pts.pop();
+        }
+        if pts.len() < 3 {
+            return None;
+        }
+        let mut uv_loop = Vec::with_capacity(pts.len());
+        let mut prev_u: Option<f64> = None;
+        let mut prev_v: Option<f64> = None;
+        for pt in &pts {
+            let mut admitted = tolerance.linear.max(1e-12);
+            let inverted = loop {
+                match crate::surface_eval::SurfaceEval::invert(surface, *pt, Some(domain), admitted)
+                {
+                    Some(found) => break Some(found),
+                    None if admitted < 1e-2 => admitted *= 10.0,
+                    None => break None,
+                }
+            }?;
+            let u = unwrap_into(inverted.0, prev_u, domain.u0, domain.u1);
+            let v = if unwrap_v {
+                unwrap_into(inverted.1, prev_v, domain.v0, domain.v1)
+            } else {
+                inverted.1
+            };
+            prev_u = Some(u);
+            prev_v = Some(v);
+            uv_loop.push(Point3::new(u, v, 0.0));
+        }
+        rings.push(pts);
+        params.push(uv_loop);
+    }
+    Some((rings, params))
+}
+
+/// Join two rims that wind around a closed u direction, preserving cached boundary vertices.
+pub(super) fn trimmed_periodic_band(
+    surface: &SurfaceDef,
+    domain: cadio_model::Domain,
+    sense: Sense,
+    rings: &[Vec<Point3>],
+    parameter: &[Vec<Point3>],
+    tolerance: Tolerance,
+) -> Option<Vec<Triangle>> {
+    if rings.len() != 2 || parameter.len() != 2 {
+        return None;
+    }
+    let tau = match surface {
+        SurfaceDef::Nurbs(_) => domain.u1 - domain.u0,
+        _ => std::f64::consts::TAU,
+    };
+    let ring_turn = |ring: &[Point3]| -> f64 {
+        let mut turn = 0.0;
+        for i in 0..ring.len() {
+            let step = ring[(i + 1) % ring.len()].x - ring[i].x;
+            turn += step - tau * (step / tau).round();
+        }
+        turn
+    };
+    let turn0 = ring_turn(&parameter[0]);
+    let turn1 = ring_turn(&parameter[1]);
+    if (turn0.abs() - tau).abs() > tau * 0.25 || (turn1.abs() - tau).abs() > tau * 0.25 {
+        return None;
+    }
+
+    let normalize_ring = |pts3d: &[Point3], uv: &[Point3], turn: f64| -> Vec<(f64, f64, Point3)> {
+        let mut out: Vec<(f64, f64, Point3)> = uv
+            .iter()
+            .zip(pts3d.iter())
+            .map(|(p, p3)| ((p.x - domain.u0).rem_euclid(tau), p.y, *p3))
+            .collect();
+        if turn < 0.0 {
+            out.reverse();
+        }
+        if let Some((min_idx, _)) = out
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| a.0.total_cmp(&b.0))
+        {
+            out.rotate_left(min_idx);
+        }
+        out
+    };
+    let ring0 = normalize_ring(&rings[0], &parameter[0], turn0);
+    let ring1 = normalize_ring(&rings[1], &parameter[1], turn1);
+    if ring0.len() < 3 || ring1.len() < 3 {
+        return None;
+    }
+
+    let v0_avg = ring0.iter().map(|x| x.1).sum::<f64>() / ring0.len() as f64;
+    let v1_avg = ring1.iter().map(|x| x.1).sum::<f64>() / ring1.len() as f64;
+    let v_span = (v1_avg - v0_avg).abs();
+    if v_span <= 1e-12 {
+        return None;
+    }
+
+    let v_steps = match surface {
+        SurfaceDef::Torus { minor_radius, .. } => {
+            let m = ((steps_for(*minor_radius, tolerance) as f64) * v_span / tau).ceil() as usize;
+            m.clamp(4, 19)
+        }
+        _ => {
+            let p_a = crate::surface_eval::SurfaceEval::eval(surface, domain.u0, v0_avg).point;
+            let p_b =
+                crate::surface_eval::SurfaceEval::eval(surface, domain.u0, 0.5 * (v0_avg + v1_avg))
+                    .point;
+            let p_c = crate::surface_eval::SurfaceEval::eval(surface, domain.u0, v1_avg).point;
+            let chord = p_a.distance(p_c);
+            let arc_est = p_a.distance(p_b) + p_b.distance(p_c);
+            let bow = (arc_est - chord).max(0.0);
+            if bow <= tolerance.linear * 0.5 {
+                4
+            } else {
+                let m = (arc_est / tolerance.linear.max(1e-9)).sqrt().ceil() as usize;
+                m.clamp(4, 19)
+            }
+        }
+    };
+    let u_int = ring0.len().max(ring1.len()).clamp(16, 132);
+
+    let sample_v = |ring: &[(f64, f64, Point3)], u: f64| -> f64 {
+        let n = ring.len();
+        let pos = ring.partition_point(|x| x.0 <= u);
+        let (prev_idx, next_idx) = if pos == 0 || pos >= n {
+            (n - 1, 0)
+        } else {
+            (pos - 1, pos)
+        };
+        let u0 = ring[prev_idx].0;
+        let mut u1 = ring[next_idx].0;
+        if u1 <= u0 {
+            u1 += tau;
+        }
+        let mut u_q = u;
+        if u_q < u0 {
+            u_q += tau;
+        }
+        let span = u1 - u0;
+        let t = if span > 1e-12 {
+            ((u_q - u0) / span).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        ring[prev_idx].1 * (1.0 - t) + ring[next_idx].1 * t
+    };
+
+    let mut rows: Vec<Vec<(f64, f64, Point3)>> = Vec::with_capacity(v_steps + 1);
+    rows.push(ring0);
+    for step in 1..v_steps {
+        let t = step as f64 / v_steps as f64;
+        let mut row = Vec::with_capacity(u_int);
+        for k in 0..u_int {
+            let u_local = tau * (k as f64 / u_int as f64);
+            let v = sample_v(&rows[0], u_local) * (1.0 - t) + sample_v(&ring1, u_local) * t;
+            let p = crate::surface_eval::SurfaceEval::eval(surface, domain.u0 + u_local, v).point;
+            row.push((u_local, v, p));
+        }
+        rows.push(row);
+    }
+    rows.push(ring1);
+
+    let mut triangles =
+        Vec::with_capacity(v_steps * u_int * 2 + rows[0].len() + rows[v_steps].len());
+    for r in 0..v_steps {
+        stitch_periodic_rings(
+            surface,
+            domain.u0,
+            sense,
+            &rows[r],
+            &rows[r + 1],
+            tau,
+            &mut triangles,
+        );
+    }
+    Some(triangles)
+}
+
+/// Stitch two `u`-periodic rings into a conformal triangle strip oriented by `surface` normal.
+fn stitch_periodic_rings(
+    surface: &SurfaceDef,
+    u_origin: f64,
+    sense: Sense,
+    a: &[(f64, f64, Point3)],
+    b_in: &[(f64, f64, Point3)],
+    tau: f64,
+    out: &mut Vec<Triangle>,
+) {
+    let n_a = a.len();
+    let n_b = b_in.len();
+    let mut b = b_in.to_vec();
+    let ang_dist = |x: f64, y: f64| -> f64 {
+        let d = (x - y).abs();
+        d.min(tau - d)
+    };
+    if let Some((best_j, _)) = b
+        .iter()
+        .enumerate()
+        .min_by(|(_, p), (_, q)| ang_dist(p.0, a[0].0).total_cmp(&ang_dist(q.0, a[0].0)))
+    {
+        b.rotate_left(best_j);
+    }
+    let shift = ((a[0].0 - b[0].0) / tau).round() * tau;
+    for item in &mut b {
+        item.0 += shift;
+    }
+    for j in 1..n_b {
+        while b[j].0 < b[j - 1].0 - 1e-12 {
+            b[j].0 += tau;
+        }
+    }
+
+    let u_a = |i: usize| if i < n_a { a[i].0 } else { a[0].0 + tau };
+    let u_b = |j: usize| if j < n_b { b[j].0 } else { b[0].0 + tau };
+
+    let mut push_tri = |p0: (f64, f64, Point3), p1: (f64, f64, Point3), p2: (f64, f64, Point3)| {
+        if (p1.2 - p0.2).cross(p2.2 - p0.2).length() <= 1e-18 {
+            return;
+        }
+        let u_mid = u_origin + ((p0.0 + p1.0 + p2.0) / 3.0).rem_euclid(tau);
+        let v_mid = (p0.1 + p1.1 + p2.1) / 3.0;
+        let mut facing = crate::surface_eval::SurfaceEval::eval(surface, u_mid, v_mid).normal;
+        if facing == Vector3::ZERO {
+            facing = (p1.2 - p0.2).cross(p2.2 - p0.2);
+        }
+        if sense == Sense::Reversed {
+            facing = facing * -1.0;
+        }
+        out.push(oriented(p0.2, p1.2, p2.2, facing));
+    };
+
+    let (mut i, mut j) = (0usize, 0usize);
+    let pt_a = |idx: usize| (u_a(idx), a[idx % n_a].1, a[idx % n_a].2);
+    let pt_b = |idx: usize| (u_b(idx), b[idx % n_b].1, b[idx % n_b].2);
+    while i < n_a || j < n_b {
+        if i == n_a {
+            push_tri(pt_a(n_a), pt_b(j), pt_b(j + 1));
+            j += 1;
+        } else if j == n_b {
+            push_tri(pt_a(i), pt_a(i + 1), pt_b(n_b));
+            i += 1;
+        } else if u_a(i + 1) <= u_b(j + 1) {
+            push_tri(pt_a(i), pt_a(i + 1), pt_b(j));
+            i += 1;
+        } else {
+            push_tri(pt_a(i), pt_b(j + 1), pt_b(j));
+            j += 1;
+        }
+    }
+}
