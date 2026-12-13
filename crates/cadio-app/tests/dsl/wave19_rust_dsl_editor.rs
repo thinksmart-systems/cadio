@@ -200,3 +200,33 @@ fn unavailable_projection_identifies_its_source_in_the_rust_editor() {
         "{err}"
     );
 }
+
+#[test]
+fn a_staged_program_cannot_hide_new_drawing_records_from_the_rust_editor() {
+    let mut app = super::mounted();
+    app.call("doc.create_body", json!({})).unwrap();
+    let state = app.state.clone();
+    let snapshot = || cadio_app::session::program::save(state.borrow().session()).to_text();
+    let body_only = snapshot();
+    app.call("ui.set_text", json!({"text":body_only})).unwrap();
+    app.call("ui.rust_edit", json!({"active":true})).unwrap();
+    app.call(
+        "doc.create_drawing_sheet",
+        json!({"name":"layout","size":"a4"}),
+    )
+    .unwrap();
+
+    let before = snapshot();
+    app.click("source:rust:apply");
+    assert_eq!(snapshot(), before);
+    assert!(app.keyboard_chord("ctrl+enter"));
+    assert_eq!(snapshot(), before);
+    app.click("source:rust:cancel");
+    let err = app
+        .call("ui.rust_edit", json!({"active":true}))
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("doc.create_drawing_sheet"),
+        "{err}"
+    );
+}

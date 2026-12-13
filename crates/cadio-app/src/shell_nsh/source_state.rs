@@ -142,8 +142,16 @@ impl Workbench {
     }
 
     fn editor_source(&mut self) -> Result<String, CommandError> {
-        let (text, lifted, _) = source::rust_source_snapshot(self.session(), &self.source_text());
-        if let Some(record) = lifted.as_ref().and_then(|lift| lift.unlifted.first()) {
+        let (text, visible, _) = source::rust_source_snapshot(self.session(), &self.source_text());
+        // A staged Program or a project file can describe a different model.
+        // Reuse the visible lift only when it came from the live session.
+        let live = (self.panels().source_draft.is_some() || visible.is_none())
+            .then(|| cadio_design::lift_document(&crate::session::program::save(self.session())));
+        if let Some(record) = live
+            .iter()
+            .chain(&visible)
+            .find_map(|lift| lift.unlifted.first())
+        {
             let reason = format!(
                 "Read-only Rust view. Edit {} in Program. {}",
                 record.record_id, record.reason
