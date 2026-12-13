@@ -30,17 +30,23 @@ fn edits_after_drilling_survive_a_plate_and_hole_resize() {
         ),
         ("doc.fillet", json!({"id":"f1","radius":3})),
         ("doc.cut_hole", json!({"id":"f1","radius":4,"hole_x":10})),
+    ] {
+        driver.call(command, params).unwrap();
+    }
+    let side = right_side(&driver, "f1");
+    let bore = super::bore_at(&driver, "f1", 10.);
+    for (command, params) in [
         (
             "doc.offset_faces",
-            json!({"id":"f1","faces":[4],"distance":2}),
+            json!({"id":"f1","faces":[side],"distance":2}),
         ),
         (
             "doc.offset_faces",
-            json!({"id":"f1","faces":[2],"distance":1}),
+            json!({"id":"f1","faces":[bore],"distance":1}),
         ),
         (
             "doc.move_faces",
-            json!({"id":"f1","faces":[2],"translation":[2,0,0]}),
+            json!({"id":"f1","faces":[bore],"translation":[2,0,0]}),
         ),
     ] {
         driver.call(command, params).unwrap();
@@ -156,13 +162,16 @@ fn a_bore_offset_requires_a_surviving_cylinder_at_the_drilling_step() {
             json!({"width":20,"height":36,"below":4,"above":4}),
         ),
         ("doc.cut_hole", json!({"id":"f1","radius":4})),
-        (
-            "doc.offset_faces",
-            json!({"id":"f1","faces":[2],"distance":2}),
-        ),
     ] {
         driver.call(command, args).unwrap();
     }
+    let bore = super::bore_at(&driver, "f1", 0.);
+    driver
+        .call(
+            "doc.offset_faces",
+            json!({"id":"f1","faces":[bore],"distance":2}),
+        )
+        .unwrap();
     let before = driver.call("observe.document", json!({})).unwrap().result;
     let depth = driver.session().undo_depth();
     driver
