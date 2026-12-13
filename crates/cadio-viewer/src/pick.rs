@@ -53,10 +53,11 @@ pub enum MarqueeMode {
 impl PickFilter {
     /// Whether a pick of `kind` belongs under this filter.
     pub fn allows(self, kind: PickKind) -> bool {
-        match self {
-            Self::Faces => kind == PickKind::Face,
-            Self::Edges => kind == PickKind::Edge,
-            Self::Both => true,
+        // The filter limits pointer geometry. Tree selections name the entire entity.
+        match kind {
+            PickKind::Entity => true,
+            PickKind::Face => self != Self::Edges,
+            PickKind::Edge => self != Self::Faces,
         }
     }
 }

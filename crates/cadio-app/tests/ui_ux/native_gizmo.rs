@@ -167,6 +167,31 @@ fn inline_bore_diameter_round_trips_and_scales_only_once() {
 }
 
 #[test]
+fn display_and_mate_filter_changes_keep_the_selected_body_as_the_gizmo_target() {
+    let mut bench = Workbench::new();
+    bench.call("doc.create_body", json!({})).unwrap();
+    bench.call("select.entity", json!({"entity":"f1"})).unwrap();
+    let body = bench.session().view().selection().picks().to_vec();
+    let undo = bench.session().undo_depth();
+    for style in ["shaded", "wireframe"] {
+        bench.call("view.style", json!({"style":style})).unwrap();
+        assert_eq!(bench.session().view().selection().picks(), body);
+        bench.call("ui.mate_wizard", json!({})).unwrap();
+        assert!(bench.session().view().selection().picks().is_empty());
+        bench
+            .call("ui.mate_wizard", json!({"cancel":true}))
+            .unwrap();
+        assert_eq!(bench.session().view().selection().picks(), body);
+        assert!(bench.session().selected_planar_face(None).is_none());
+    }
+    assert_eq!(bench.session().undo_depth(), undo);
+    bench
+        .call("ui.gizmo_set", json!({"handle":"gizmo:above","value":12.5}))
+        .unwrap();
+    assert_eq!(bench.session().undo_depth(), undo + 1);
+}
+
+#[test]
 fn picking_a_body_never_implies_pushing_face_zero() {
     let mut bench = Workbench::new();
     bench
