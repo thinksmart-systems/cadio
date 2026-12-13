@@ -779,3 +779,12 @@ fn an_assembly_path_collision_blocks_every_sku() {
     assert!(error.reason.contains("assembly.step"), "{error:?}");
     assert!(!dir.exists());
 }
+
+#[test]
+fn unequal_counts_under_repeated_mounts_cannot_lift_as_a_flat_assembly() {
+    let mut doc = cadio_design::eval_rust_dsl(NESTED).unwrap().document;
+    doc.program.last_mut().unwrap().params["quantity"] = 5.into();
+    let lifted = cadio_design::lift_document(&doc);
+    assert!(!lifted.is_complete());
+    assert!(!lifted.source.contains("assembly.place("));
+}

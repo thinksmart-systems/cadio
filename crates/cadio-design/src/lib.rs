@@ -157,17 +157,7 @@ pub(crate) fn emit_assemblies_into(
     // every parent's placement and declared mate composed, so a replay and a check read one level
     // of instances.
     for leaf in Assembly::try_leaves(assemblies)? {
-        let occurrence = leaf.placement.occurrence(&leaf.definition, leaf.quantity);
-        let mut params = serde_json::to_value(occurrence).unwrap_or(serde_json::Value::Null);
-        if let Some(resolved) = definition_of(&leaf.definition)
-            && let Some(slot) = params.get_mut("definition")
-        {
-            *slot = serde_json::Value::from(resolved);
-        }
-        document.push(
-            Record::new(leaf.id.clone(), cadio_model::commands::OCCURRENCE, params)
-                .at(leaf.at.clone()),
-        );
+        document.push(leaf.record(assemblies, definition_of(&leaf.definition))?);
     }
     for assembly in assemblies {
         for (index, fit) in assembly.fits().iter().enumerate() {

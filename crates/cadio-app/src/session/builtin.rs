@@ -19,10 +19,10 @@ pub use cadio_model::commands::{
     DeleteFacesParams, DimensionParams, DirectionRef, DraftParams, DragDofParams,
     ExtrudeToLimitParams, FillNSidedParams, FilletParams, FilletTritangentParams,
     FilletVariableParams, HealParams, ImportSubassemblyParams, LoftParams, LoftSectionSpec,
-    MirrorParams, MoveFacesParams, OffsetFacesParams, PartitionParams, PatternCircularParams,
-    PatternLinearParams, ProfileArc, ProfileDimension, RemoveConfigurationParams,
-    ReplaceFaceParams, SetConfigurationParams, SweepParams, default_depth, default_height,
-    default_operation, default_width,
+    MirrorParams, MoveFacesParams, OccurrenceParams, OffsetFacesParams, PartitionParams,
+    PatternCircularParams, PatternLinearParams, ProfileArc, ProfileDimension,
+    RemoveConfigurationParams, ReplaceFaceParams, SetConfigurationParams, SweepParams,
+    default_depth, default_height, default_operation, default_width,
 };
 
 use cadio_viewer::{NamedView, PickFilter, Projection};
@@ -4085,46 +4085,6 @@ pub struct PlaceParams {
     pub roll: f64,
 }
 
-/// A part seen in a position: a definition's body, placed, this many times.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct OccurrenceParams {
-    /// The part this one shows: a feature that has a body.
-    pub definition: String,
-    #[serde(default)]
-    #[schemars(title = "X", range(min = -1000.0, max = 1000.0))]
-    pub x: f64,
-    #[serde(default)]
-    #[schemars(title = "Y", range(min = -1000.0, max = 1000.0))]
-    pub y: f64,
-    #[serde(default)]
-    #[schemars(title = "Z", range(min = -1000.0, max = 1000.0))]
-    pub z: f64,
-    /// Degrees about z, applied first.
-    #[serde(default)]
-    #[schemars(title = "Spin", range(min = -180.0, max = 180.0))]
-    pub spin: f64,
-    /// Degrees about x, applied after the spin.
-    #[serde(default)]
-    #[schemars(title = "Tilt", range(min = -180.0, max = 180.0))]
-    pub tilt: f64,
-    /// Degrees about y, applied last.
-    #[serde(default)]
-    #[schemars(title = "Roll", range(min = -180.0, max = 180.0))]
-    pub roll: f64,
-    /// How many of the part sit here; at least one.
-    #[serde(default = "default_quantity")]
-    #[schemars(title = "Quantity", range(min = 1))]
-    pub quantity: i64,
-    /// The unit the placement is written in; absent means the document's own. A record
-    /// from a document in another unit is refused rather than quietly moved.
-    #[serde(default)]
-    pub unit: Option<String>,
-}
-
-fn default_quantity() -> i64 {
-    1
-}
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetPendingParamParams {
@@ -9429,9 +9389,10 @@ pub fn builtin() -> Vec<Command> {
             Group::Document,
             None,
             |ctx, params| {
+                params.validate_path().map_err(CommandError::Refused)?;
                 let feature = ctx
                     .session
-                    .occurrence(
+                    .occurrence_inner(
                         &params.definition,
                         Placement::from_degrees(
                             params.x,
@@ -9442,7 +9403,7 @@ pub fn builtin() -> Vec<Command> {
                             params.roll,
                         ),
                         params.quantity,
-                        params.unit.as_deref(),
+                        params.unit.as_deref(),true,&params.assembly_path,
                     )
                     .map_err(CommandError::Refused)?;
                 Ok(FeatureInfo::of(feature))

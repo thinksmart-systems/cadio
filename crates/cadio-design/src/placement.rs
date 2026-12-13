@@ -118,6 +118,7 @@ impl Placement {
             tilt: self.tilt,
             roll: self.roll,
             quantity: i64::from(quantity),
+            assembly_path: Vec::new(),
             unit: None,
         }
     }

@@ -1,0 +1,2 @@
+- [x] Share occurrence parameters across the front ends.
+- [x] Verify save, reopen, public STEP export and rejection before mutation.

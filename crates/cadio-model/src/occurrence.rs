@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 /// Where an occurrence sits, and how many of the part are there.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OccurrencePlacement {
     pub x: f64,
@@ -66,7 +66,8 @@ impl OccurrencePlacement {
 
 /// One assembly on the path from a product root to an occurrence.
 /// Its usage distinguishes siblings of the same product. The placement is parent-local.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AssemblyFrame {
     pub product: String,
     pub name: String,

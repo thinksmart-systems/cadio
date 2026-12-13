@@ -991,37 +991,8 @@ pub fn open_face(word: Option<&str>) -> Result<&'static str, String> {
     }
 }
 
-/// A definition placed in the document.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct OccurrenceParams {
-    /// The definition this instance shows.
-    pub definition: String,
-    /// Where the instance sits, along x.
-    #[serde(default)]
-    pub x: f64,
-    /// Where the instance sits, along y.
-    #[serde(default)]
-    pub y: f64,
-    /// Where the instance sits, along z.
-    #[serde(default)]
-    pub z: f64,
-    /// Degrees about z, applied first.
-    #[serde(default)]
-    pub spin: f64,
-    /// Degrees about x, applied after the spin.
-    #[serde(default)]
-    pub tilt: f64,
-    /// Degrees about y, applied last.
-    #[serde(default)]
-    pub roll: f64,
-    /// How many of the definition are here: one or more.
-    #[serde(default = "one")]
-    pub quantity: i64,
-    /// The unit the placement numbers are in, when it is not the document's.
-    #[serde(default)]
-    pub unit: Option<String>,
-}
+mod occurrence;
+pub use occurrence::OccurrenceParams;
 
 /// A fit declared between two parts.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
@@ -2536,6 +2507,7 @@ pub fn validate_assembly(name: &str, params: &serde_json::Value) -> Result<(), S
         OCCURRENCE => {
             let occurrence: OccurrenceParams =
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            occurrence.validate_path()?;
             if occurrence.definition.trim().is_empty() {
                 return Err(
                     "an occurrence names the definition it places, and this one names none"
