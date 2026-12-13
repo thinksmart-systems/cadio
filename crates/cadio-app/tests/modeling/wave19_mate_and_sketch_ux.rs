@@ -456,8 +456,8 @@ fn wave19_doc_mate_from_picks_and_ui_mate_wizard_flow_undo_and_escape() {
     let viewport = find_handle(&mut visual, "viewport");
     let history = find_handle(&mut visual, "history");
     assert!(
-        viewport.y >= 72.0 && viewport.y < 114.0,
-        "72 px chrome plus 36 px sketch toolbar: {}",
+        (viewport.y - 95.).abs() <= 0.5,
+        "72 px chrome plus 23 px message row: {}",
         viewport.y
     );
     assert!(
@@ -774,10 +774,8 @@ fn wave19_sketch_bar_controls_and_multi_resolution_hud_isolation() {
         let viewport = find_handle(&mut vis, "viewport");
         let history = find_handle(&mut vis, "history");
         assert!(
-            (viewport.y - (vis.handle("sketch:bar").y + vis.handle("sketch:bar").height)).abs()
-                <= 0.5,
-            "[{label}] 72 px chrome plus 36 px sketch toolbar: {}",
-            viewport.y
+            (viewport.y - 72.).abs() <= 0.5,
+            "[{label}] sketch tools share the command row: {viewport:?}"
         );
         assert!(
             (history.height - 36.0).abs() <= 0.5
@@ -789,9 +787,11 @@ fn wave19_sketch_bar_controls_and_multi_resolution_hud_isolation() {
         let compass = find_handle(&mut vis, "viewport:compass");
         let nav = find_handle(&mut vis, "viewport:nav");
         assert!(
-            (bar.width - win_w).abs() <= 1.0,
-            "[{label}] sketch:bar width {} must span the window",
-            bar.width
+            bar.x >= vis.handle("appbar:redo").x + vis.handle("appbar:redo").width
+                && bar.x + bar.width <= vis.handle("workspace:ribbon").x + 1.
+                && bar.width >= win_w - 260.
+                && bar.y + bar.height <= viewport.y,
+            "[{label}] sketch tools must fit between redo and the full ribbon: {bar:?}"
         );
         assert!(
             !boxes_overlap(&bar, &compass),
@@ -800,6 +800,11 @@ fn wave19_sketch_bar_controls_and_multi_resolution_hud_isolation() {
         assert!(!boxes_overlap(&bar, &nav), "[{label}] bar vs nav");
         assert!(!boxes_overlap(&compass, &nav), "[{label}] compass vs nav");
 
+        let content = find_handle(&mut vis, "sketch:commands");
+        assert!((content.x - bar.x).abs() < 1. && (content.width - bar.width).abs() < 1.);
+        assert!(vis.horizontal_scroll_ranges(&bar).is_empty());
+        assert!(!has_handle(&mut vis, "sketch:constrain:parallel"));
+        assert!(!has_handle(&mut vis, "sketch:offset"));
         let bar_controls = [
             "sketch:tool:line",
             "sketch:tool:rect",
@@ -808,22 +813,10 @@ fn wave19_sketch_bar_controls_and_multi_resolution_hud_isolation() {
             "sketch:tool:circle",
             "sketch:arc",
             "sketch:construction",
-            "sketch:project_edges",
-            "sketch:project_ref",
-            "sketch:offset",
+            "sketch:snap",
             "sketch:tool:trim",
             "sketch:tool:mirror",
-            "sketch:project_pick",
-            "sketch:constrain:h",
-            "sketch:constrain:v",
-            "sketch:constrain:eq",
-            "sketch:constrain:concentric",
-            "sketch:constrain:dist",
-            "sketch:constrain:parallel",
-            "sketch:constrain:perpendicular",
-            "sketch:constrain:fixed",
-            "sketch:constrain:tangent",
-            "sketch:constrain:radius",
+            "sketch:auto_constrain",
         ];
         let btns: Vec<HandleInfo> = bar_controls
             .iter()
@@ -834,10 +827,10 @@ fn wave19_sketch_bar_controls_and_multi_resolution_hud_isolation() {
                 b.width > 0.0
                     && b.height > 0.0
                     && b.x >= bar.x - 0.5
-                    && b.x + b.width <= bar.x + bar.width + 0.5
+                    && b.x + b.width <= content.x + content.width + 0.5
                     && b.y >= bar.y - 0.5
                     && b.y + b.height <= bar.y + bar.height + 0.5,
-                "[{label}] `{}` outside sketch:bar {bar:?}: {b:?}",
+                "[{label}] `{}` outside fixed sketch bar {content:?}: {b:?}",
                 b.name
             );
         }

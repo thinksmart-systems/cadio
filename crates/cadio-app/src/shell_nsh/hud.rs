@@ -247,6 +247,7 @@ fn compass_body(w: Window) -> View {
 /// The original navigation strip stays centered under the model. The wrapper is transparent to
 /// hit testing except at its controls, so it leaves the viewport available for CAD input.
 fn nav(w: Window) -> View {
+    let more = signal(false);
     let states = computed(move || {
         w.changed.get();
         w.read(|s| {
@@ -443,6 +444,17 @@ fn nav(w: Window) -> View {
                 button(w, format!("nav:{name}"), label, id, json!({})),
                 on,
             ));
+        }
+        if let Some(c) = w.sketch_context.get() {
+            if more.get() {
+                column = column.child(pane(w, "viewport:navigation", strip));
+            }
+            strip = super::controls::sketch::context_bar(
+                w,
+                c,
+                w.read(|s| s.session().view().viewport().width),
+                more,
+            );
         }
         column.child(pane(w, "viewport:nav", strip))
     }))

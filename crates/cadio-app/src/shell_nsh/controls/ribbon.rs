@@ -443,7 +443,7 @@ fn section_container(w: Window, key: &str, label: &str, strip: View) -> View {
 #[path = "ribbon_compact.rs"]
 mod compact;
 
-pub(super) fn render(w: Window) -> View {
+pub(super) fn render(w: Window, inspector: Memo<bool>) -> View {
     let t = w.colors();
     let active = w.read(|s| match s.ribbon.as_str() {
         "View" => RibbonTab::View,
@@ -548,7 +548,7 @@ pub(super) fn render(w: Window) -> View {
     }
     if !full {
         if active == RibbonTab::Sketch {
-            tabs = tabs.child(view().flex_1())
+            tabs = tabs.child(sketch::bar(w, inspector))
         } else if active == RibbonTab::Drawing {
             tabs = tabs
                 .child(super::super::drawing::tools(w))

@@ -49,6 +49,15 @@ impl Draft {
     pub(in crate::shell_nsh) fn selection_count(&self) -> usize {
         self.selected_segments.len()
     }
+    pub(in crate::shell_nsh) fn drawing_state(&self) -> (String, bool, bool) {
+        (
+            self.active_tool(),
+            self.freeform.construction,
+            self.points.len() > 1
+                || !self.freeform.lines.is_empty()
+                || !self.projected_edges.is_empty(),
+        )
+    }
     fn relation_segments(&self, kind: K) -> Vec<usize> {
         match kind {
             K::Horizontal { segment }
@@ -143,7 +152,7 @@ impl Draft {
         let profile = self.freeform.closed
             && self.anchor.is_none()
             && !self.freeform.construction
-            && self.tool == "line"
+            && matches!(self.tool.as_str(), "line" | "rect" | "circle")
             && !self.freeform.armed;
         let phase = if conflict {
             Conflict
@@ -240,7 +249,13 @@ impl Draft {
             can_undo: !self.history.is_empty(),
             offset: self.offset_input(),
             editing_body: self.edit_id.is_some(),
-            profile_depth: (profile || phase == Depth).then(|| self.depth()),
+            // Rectangles and circles finish on the second point.
+            profile_depth: (profile
+                || phase == Depth
+                || (self.anchor.is_some()
+                    && !self.freeform.construction
+                    && matches!(self.tool.as_str(), "rect" | "circle")))
+            .then(|| self.depth()),
             has_input: !self.freeform.typed.trim().is_empty(),
         }
     }

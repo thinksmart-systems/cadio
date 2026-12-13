@@ -1470,6 +1470,7 @@ impl Workbench {
 }
 
 mod sketch;
+pub(super) use sketch::adaptive::{SketchContext, SketchPhase};
 
 #[path = "review_state.rs"]
 mod review_state;
