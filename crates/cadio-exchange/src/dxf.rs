@@ -677,6 +677,14 @@ pub fn dxf_engineering_drawing_annotated_text(
         );
     }
 
+    // Keep the title below the lower row and its dimension leaders.
+    let width = (left_col_w + right_col_w + gap).max(120.0);
+    emit_title_block(
+        &mut entities,
+        &drawing.title_block,
+        (0.0, -gap - 24.0, width, 24.0),
+        2.5,
+    );
     render_dxf(unit, &entities)
 }
 
@@ -709,6 +717,28 @@ pub fn write_dxf_resolved_sheet(sheet: &ResolvedSheet, path: &Path) -> Result<()
         DxfSheetError::Invalid(what) => DxfError::InvalidProfile(what),
     })?;
     std::fs::write(path, text).map_err(|error| DxfError::Io(format!("{}: {error}", path.display())))
+}
+
+fn emit_title_block(
+    entities: &mut Vec<DxfEntity>,
+    block: &cadio_kernel::hlr::TitleBlock,
+    (x, y, w, h): (f64, f64, f64, f64),
+    text_h: f64,
+) {
+    emit_dxf_box(x, y, w, h, LAYER_SHEET, entities);
+    let mid = y + h * 0.5;
+    entities.push(sheet_line([x, mid], [x + w, mid], LAYER_SHEET, 1.0));
+    let revision = format!(
+        "{} {} | {}",
+        block.revision, block.unit_label, block.scale_label
+    );
+    for (at, height, text) in [
+        ([x + 3.0, y + h * 0.62], text_h * 1.15, &block.title),
+        ([x + 3.0, y + h * 0.16], text_h, &block.part_number),
+        ([x + w * 0.55, y + h * 0.16], text_h * 0.85, &revision),
+    ] {
+        entities.push(sheet_text(at, height, text, LAYER_SHEET, 1.0));
+    }
 }
 
 /// The title block rectangle in sheet millimetres: lower-left `x`, `y`, then width and height.
@@ -797,52 +827,13 @@ pub fn dxf_resolved_sheet_text(sheet: &ResolvedSheet) -> Result<String, DxfSheet
     let text_h = (height_mm * 0.008).clamp(2.2, 3.6);
     let mut entities = Vec::new();
 
-    // Sheet border.
-    for (from, to) in [
-        ([0.0, 0.0], [width_mm, 0.0]),
-        ([width_mm, 0.0], [width_mm, height_mm]),
-        ([width_mm, height_mm], [0.0, height_mm]),
-        ([0.0, height_mm], [0.0, 0.0]),
-    ] {
-        entities.push(sheet_line(from, to, LAYER_SHEET, scale));
-    }
-
-    // Title block frame, a rule between its rows, and its stated metadata.
-    let (tb_x, tb_y, tb_w, tb_h) = title_block_box(width_mm, height_mm);
-    for (from, to) in [
-        ([tb_x, tb_y], [tb_x + tb_w, tb_y]),
-        ([tb_x + tb_w, tb_y], [tb_x + tb_w, tb_y + tb_h]),
-        ([tb_x + tb_w, tb_y + tb_h], [tb_x, tb_y + tb_h]),
-        ([tb_x, tb_y + tb_h], [tb_x, tb_y]),
-        ([tb_x, tb_y + tb_h * 0.5], [tb_x + tb_w, tb_y + tb_h * 0.5]),
-    ] {
-        entities.push(sheet_line(from, to, LAYER_SHEET, scale));
-    }
-    entities.push(sheet_text(
-        [tb_x + 3.0, tb_y + tb_h * 0.62],
-        text_h * 1.15,
-        &sheet.title_block.title,
-        LAYER_SHEET,
-        scale,
-    ));
-    entities.push(sheet_text(
-        [tb_x + 3.0, tb_y + tb_h * 0.16],
+    emit_dxf_box(0.0, 0.0, width_mm, height_mm, LAYER_SHEET, &mut entities);
+    emit_title_block(
+        &mut entities,
+        &sheet.title_block,
+        title_block_box(width_mm, height_mm),
         text_h,
-        &sheet.title_block.part_number,
-        LAYER_SHEET,
-        scale,
-    ));
-    let revision = format!(
-        "{} {} | {}",
-        sheet.title_block.revision, sheet.title_block.unit_label, sheet.title_block.scale_label
     );
-    entities.push(sheet_text(
-        [tb_x + tb_w * 0.55, tb_y + tb_h * 0.16],
-        text_h * 0.85,
-        &revision,
-        LAYER_SHEET,
-        scale,
-    ));
 
     for view in &sheet.views {
         for curve in &view.curves {

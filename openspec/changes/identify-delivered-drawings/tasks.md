@@ -1,0 +1,2 @@
+- [x] Prepare each drawing once and use its title block in all three writers.
+- [x] Read the titles and width dimensions from both variants and exercise policy refusal.

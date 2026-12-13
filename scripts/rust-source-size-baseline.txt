@@ -18,7 +18,7 @@ crates/cadio-design/src/lift.rs 4456
 crates/cadio-design/src/part.rs 5139
 crates/cadio-design/tests/dsl_feature_matrix.rs 1702
 crates/cadio-exchange/examples/step_corpus_bench.rs 3109
-crates/cadio-exchange/src/dxf.rs 2472
+crates/cadio-exchange/src/dxf.rs 2463
 crates/cadio-exchange/src/pdf.rs 2017
 crates/cadio-exchange/src/svg.rs 2737
 crates/cadio-exchange/tests/step_interop_corpus.rs 2593
