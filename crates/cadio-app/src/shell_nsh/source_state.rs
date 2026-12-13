@@ -403,7 +403,7 @@ impl Workbench {
                         })
                         .map(|f| f.id.clone())
                         .collect();
-                    tab.source.preview = Some(scratch.scene());
+                    tab.source.preview = Some(tab.session.preview_scene(&scratch));
                     tab.source.refusal = None;
                 }
                 Err(error) => {

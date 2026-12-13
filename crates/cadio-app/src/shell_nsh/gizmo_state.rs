@@ -290,7 +290,7 @@ impl Workbench {
         }
         tab.gizmo.error = None;
         d.current_value = next;
-        tab.gizmo.preview = Some(scratch.scene());
+        tab.gizmo.preview = Some(tab.session.preview_scene(&scratch));
         tab.gizmo.generation = tab.gizmo.generation.wrapping_add(1);
         Ok(())
     }
@@ -413,6 +413,8 @@ pub fn plate() -> Part {
             .unwrap()
             .result["id"]
             .clone();
+        w.call("doc.create_body", json!({})).unwrap();
+        w.call("ui.isolate", json!({"id":entity})).unwrap();
         w.call("select.entity", json!({"entity":entity})).unwrap();
         w.session_mut().view_mut().set_viewport(800., 600.);
         w.call("ui.gizmo_mode", json!({"mode":"rotate"})).unwrap();
@@ -447,7 +449,7 @@ pub fn plate() -> Part {
         assert!(w.begin_ring_at([start.x, start.y]));
         w.move_gizmo(end, true).unwrap();
         assert_eq!(w.session().features()[0].placement.spin, 0.);
-        assert!(w.gizmo_preview_scene().is_some());
+        assert!(!w.gizmo_preview_scene().unwrap()[1].visible);
         let mesh = w.gizmo_primitives(w.gizmo_preview_scene().unwrap());
         assert!(mesh.iter().any(|p|p.active && matches!(p.kind,crate::gpu::GizmoMeshKind::Ring{sweep:Some((_,arc)),..} if (arc.to_degrees()-15.).abs()<0.01)));
         w.end_gizmo().unwrap();

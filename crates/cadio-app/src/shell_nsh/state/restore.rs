@@ -189,7 +189,7 @@ impl Workbench {
                 task.bindings.clone(),
             )
             .map_err(refusal)?;
-        let scene = preview.scene();
+        let scene = self.session().preview_scene(&preview);
         // Resolve the annotation against rebuilt geometry. It has no hit target.
         let bore = if self.motor_available()
             && task.changes.contains_key("bore")

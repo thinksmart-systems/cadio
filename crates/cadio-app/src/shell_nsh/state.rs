@@ -671,12 +671,8 @@ impl Workbench {
             };
         }
         if result.is_ok() {
-            if edited_tab {
-                if self.task.is_some() {
-                    self.refresh_task_scene();
-                } else if self.typed.active().is_some() {
-                    self.refresh_typed_preview();
-                }
+            if edited_tab || matches!(id, "ui.isolate" | "ui.unisolate" | "view.explode") {
+                self.refresh_active_preview()?;
             }
             self.after_edit(id, before);
         }

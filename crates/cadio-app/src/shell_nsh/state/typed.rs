@@ -187,7 +187,7 @@ impl Workbench {
             .run(&mut host, name, &json!({"commit":true}))
         {
             Ok(_) => {
-                self.task_scene = Some(host.session.scene());
+                self.task_scene = Some(self.session().preview_scene(&host.session));
                 self.task_generation = self.task_generation.wrapping_add(1);
             }
             Err(error) => self.typed_preview_error = Some(error.to_string()),
@@ -238,26 +238,29 @@ impl Workbench {
         if p.cancel || p.commit {
             self.mate_preview = None;
         } else if let Some(value) = p.value {
-            let map = self
-                .session()
-                .preview_mate_value(&p.id, value)
-                .map_err(refusal)?
-                .placements
-                .into_iter()
-                .map(|(id, p)| {
-                    (
-                        id,
-                        crate::session::Placement::from_degrees(
-                            p.x, p.y, p.z, p.spin, p.tilt, p.roll,
-                        ),
-                    )
-                })
-                .collect();
-            self.task_scene = Some(self.session().scene_with_placement_overrides(&map));
+            self.preview_joint(&p.id, value)?;
             self.mate_preview = Some((p.id, value));
-            self.task_generation = self.task_generation.wrapping_add(1);
         }
         Ok(out)
+    }
+
+    pub(super) fn preview_joint(&mut self, id: &str, value: f64) -> Result<(), CommandError> {
+        let map = self
+            .session()
+            .preview_mate_value(id, value)
+            .map_err(refusal)?
+            .placements
+            .into_iter()
+            .map(|(id, p)| {
+                (
+                    id,
+                    crate::session::Placement::from_degrees(p.x, p.y, p.z, p.spin, p.tilt, p.roll),
+                )
+            })
+            .collect();
+        self.task_scene = Some(self.session().scene_with_placement_overrides(&map));
+        self.task_generation = self.task_generation.wrapping_add(1);
+        Ok(())
     }
     pub(super) fn typed_pick(&mut self, policy: Option<&Policy>) -> Result<(), CommandError> {
         let Some(w) = self.typed.mate_wizard.as_ref() else {
