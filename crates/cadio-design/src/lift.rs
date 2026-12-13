@@ -149,13 +149,9 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
     let mut part_records: BTreeMap<String, Vec<(usize, &Record, String)>> = BTreeMap::new();
     let mut assembly_records: Vec<(usize, &Record)> = Vec::new();
 
+    let projected = identity::projection_sources(document);
     for (index, record) in document.program.iter().enumerate() {
-        if record.command == OCCURRENCE
-            || record.command == FIT
-            || record.command == MATE
-            || record.command == PATTERN_LINEAR
-            || record.command == PATTERN_CIRCULAR
-        {
+        if identity::is_assembly_record(record, &projected) {
             assembly_records.push((index, record));
             continue;
         }
@@ -1347,15 +1343,20 @@ fn emit_part_feature(
             w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
             Ok(Some(feature_id.to_owned()))
         }
-        PLACE => {
-            let p = PlaceParams::from_json(&record.params)?;
-            let target = strip_part_prefix(part_name, &p.id);
+        PLACE | OCCURRENCE => {
+            let (p, quantity) = PlaceParams::read(&record.command, &record.params)?;
+            let method = if quantity.is_some() {
+                identity::require_local(&p.id, part_name, emitted)?;
+                "occurrence"
+            } else {
+                "place_feature"
+            };
             imports.placement = true;
             let start_line = w.current_line();
             w.push_str(&format!(
-                "        .place_feature({}, {}, ",
+                "        .{method}({}, {}, ",
                 rust_str(feature_id),
-                rust_str(target)
+                rust_str(strip_part_prefix(part_name, &p.id))
             ));
             emit_placement_expr(
                 w,
@@ -1363,14 +1364,14 @@ fn emit_part_feature(
                 bindings,
                 record,
                 record_index,
-                p.x,
-                p.y,
-                p.z,
-                p.spin,
-                p.tilt,
-                p.roll,
+                [p.x, p.y, p.z],
+                [p.spin, p.tilt, p.roll],
             );
-            w.push_line(")");
+            if let Some(quantity) = quantity {
+                w.push_line(&format!(", {quantity}).expect(\"valid occurrence\")"));
+            } else {
+                w.push_line(")");
+            }
             let end_line = w.current_line() - 1;
             w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
             Ok(None)
@@ -3333,19 +3334,14 @@ fn emit_constraint_calls(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn emit_placement_expr(
     w: &mut SourceWriter,
     imports: &mut UsedImports,
     bindings: &LiftContext<'_>,
     record: &Record,
     record_index: usize,
-    x: f64,
-    y: f64,
-    z: f64,
-    spin: f64,
-    tilt: f64,
-    roll: f64,
+    [x, y, z]: [f64; 3],
+    [spin, tilt, roll]: [f64; 3],
 ) {
     if x == 0.0
         && y == 0.0
@@ -3405,12 +3401,8 @@ fn emit_assembly_step(
                 bindings,
                 record,
                 record_index,
-                p.x,
-                p.y,
-                p.z,
-                p.spin,
-                p.tilt,
-                p.roll,
+                [p.x, p.y, p.z],
+                [p.spin, p.tilt, p.roll],
             );
             w.push_line(&format!(", {})?;", p.quantity.max(1)));
             let end_line = w.current_line() - 1;
@@ -3476,19 +3468,7 @@ fn emit_assembly_step(
                 "    assembly = assembly.pattern_linear({}, ",
                 rust_str(bindings.definition(&p.definition)?)
             ));
-            emit_placement_expr(
-                w,
-                imports,
-                bindings,
-                record,
-                record_index,
-                off[0],
-                off[1],
-                off[2],
-                0.0,
-                0.0,
-                0.0,
-            );
+            emit_placement_expr(w, imports, bindings, record, record_index, off, [0.; 3]);
             w.push_str(", [");
             for (idx, val) in p.direction.iter().enumerate() {
                 if idx > 0 {

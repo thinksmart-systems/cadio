@@ -14,7 +14,8 @@ impl LiftContext<'_> {
         for &(record_index, record, ref raw_feat_id) in items {
             let is_creator = matches!(
                 record.command.as_str(),
-                CREATE_BODY
+                OCCURRENCE
+                    | CREATE_BODY
                     | CREATE_PROFILE
                     | CREATE_CYLINDER
                     | CREATE_SLOT
@@ -55,6 +56,44 @@ impl LiftContext<'_> {
             Some(None) => Err(format!("more than one part defines `{name}`")),
             None => Ok(name),
         }
+    }
+}
+
+/// Projected instances have an identity in the feature history. Moving them to
+/// the final assembly would rename them and build them after their consumers.
+pub(super) fn projection_sources(document: &Document) -> BTreeSet<&str> {
+    let mut sources: BTreeSet<_> = document
+        .program
+        .iter()
+        .filter(|record| record.command == CREATE_PROFILE)
+        .filter_map(|record| record.params.get("projections")?.as_array())
+        .flatten()
+        .filter_map(|link| link.get("entity")?.as_str())
+        .collect();
+    // The mate solver owns these placements. A standalone part cannot
+    // project from a solved pose until it can evaluate the entire assembly.
+    for mate in document.program.iter().filter(|r| r.command == MATE) {
+        for end in ["parent", "child"] {
+            if let Some(entity) = mate.params[end]["entity"].as_str() {
+                sources.remove(entity);
+            }
+        }
+    }
+    sources
+}
+
+pub(super) fn is_assembly_record(record: &Record, projected: &BTreeSet<&str>) -> bool {
+    match record.command.as_str() {
+        OCCURRENCE => {
+            let entity = record
+                .resolved
+                .get("created")
+                .and_then(|ids| ids.first())
+                .unwrap_or(&record.id);
+            !projected.contains(entity.as_str())
+        }
+        FIT | MATE | PATTERN_LINEAR | PATTERN_CIRCULAR => true,
+        _ => false,
     }
 }
 

@@ -6,6 +6,7 @@
 //! line is what the source editor reports as the place to change (`crates/cadio-design/src/
 //! source.rs`), because one statement builds one feature per iteration.
 
+mod instance;
 mod outline;
 
 use std::collections::BTreeMap;
@@ -20,10 +21,10 @@ use cadio_model::commands::{
     ExtrudeToLimitParams, FILL_N_SIDED, FILLET, FILLET_TRITANGENT, FILLET_VARIABLE,
     FillNSidedParams, FilletParams, FilletRadiusLaw, FilletTritangentParams, FilletVariableParams,
     HEAL, HealParams, LOFT, LimitKind, LoftParams, LoftSectionSpec, MIRROR, MOVE_FACES,
-    MirrorParams, MoveFacesParams, NurbsCurveSpec, NurbsSurfaceSpec, OFFSET_FACES,
-    OffsetFacesParams, OverflowMode, PARTITION, PartitionKeepMode, PartitionParams, PlaneRef,
-    ProfileArc, REPLACE_FACE, ReplaceFaceParams, SWEEP, ShellParams, SweepCurve, SweepParams,
-    SweepPath,
+    MirrorParams, MoveFacesParams, NurbsCurveSpec, NurbsSurfaceSpec, OCCURRENCE, OFFSET_FACES,
+    OccurrenceParams, OffsetFacesParams, OverflowMode, PARTITION, PartitionKeepMode,
+    PartitionParams, PlaneRef, ProfileArc, REPLACE_FACE, ReplaceFaceParams, SWEEP, ShellParams,
+    SweepCurve, SweepParams, SweepPath,
 };
 use cadio_model::{
     Body, Document, DocumentId, NurbsCurve, NurbsSurface, Profile, Record, SourceLocation,
@@ -2278,23 +2279,6 @@ impl Part {
         )
     }
 
-    /// Position an existing feature's body within this part (`doc.place`).
-    #[track_caller]
-    pub fn place_feature(self, id: &str, target: &str, placement: Placement) -> Self {
-        let qualified = self.resolve(target);
-        let offset = placement.offset();
-        let params = PlaceParams {
-            id: qualified.clone(),
-            x: offset[0],
-            y: offset[1],
-            z: offset[2],
-            spin: placement.turn(),
-            tilt: placement.tilt(),
-            roll: placement.roll(),
-        };
-        self.push_infallible(id, PLACE, params.to_json(), Some(qualified))
-    }
-
     /// Toggle visibility of `target` (`doc.set_hidden`).
     #[track_caller]
     pub fn hide(self, id: &str, target: &str, hidden: bool) -> Self {
@@ -2463,6 +2447,8 @@ impl Part {
             }
         }
         let mut built: BTreeMap<String, (Body, u64)> = BTreeMap::new();
+        // Absolute placements read the definition in local coordinates, including on cache hits.
+        let mut instances = instance::Instances::default();
         let mut datum_planes: BTreeMap<String, cadio_model::Plane> = BTreeMap::new();
         let mut datum_axes: BTreeMap<String, ([f64; 3], [f64; 3])> = BTreeMap::new();
         let mut datum_keys: BTreeMap<String, u64> = BTreeMap::new();
@@ -2554,6 +2540,17 @@ impl Part {
                 continue;
             }
             let identity = feature.id.qualified();
+            let placement = if matches!(feature.command.as_str(), PLACE | OCCURRENCE) {
+                let (params, _) = PlaceParams::read(&feature.command, &feature.params)
+                    .map_err(|error| self.refusal("params", feature, error))?;
+                let target = self.built_body(&built, feature, &params.id)?;
+                Some(instances.place(feature, self.resolve(&params.id), target, params))
+            } else {
+                if let Some(target) = &feature.target {
+                    instances.begin_edit(&self.resolve(target), &mut built);
+                }
+                None
+            };
             let key = crate::cache::key(
                 cadio_kernel::VERSION,
                 &self.parents(feature, &built, &datum_keys, &profile_keys)?,
@@ -2576,13 +2573,17 @@ impl Part {
                 profiles.insert(identity.clone(), section);
                 profile_keys.insert(identity.clone(), key);
             }
-            let record_built = |built: &mut BTreeMap<String, (Body, u64)>,
-                                current: &mut Option<Body>,
-                                body: Body| {
-                built.insert(identity.clone(), (body.clone(), key));
+            let mut record_built = |built: &mut BTreeMap<String, (Body, u64)>,
+                                    current: &mut Option<Body>,
+                                    mut body: Body| {
                 if let Some(target) = &feature.target {
-                    built.insert(self.resolve(target), (body.clone(), key));
+                    let target = self.resolve(target);
+                    if feature.command != PLACE {
+                        body = instances.refresh(&target, body, key, built);
+                    }
+                    built.insert(target, (body.clone(), key));
                 }
+                built.insert(identity.clone(), (body.clone(), key));
                 *current = Some(body);
             };
             if let Some(body) = cache.and_then(|cache| cache.get(key)) {
@@ -2710,20 +2711,9 @@ impl Part {
                     )
                     .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))?
                 }
-                PLACE => {
-                    let params = PlaceParams::from_json(&feature.params).map_err(|error| {
-                        self.refusal(
-                            "params",
-                            feature,
-                            format!("`{}`: {error}", feature.id.qualified()),
-                        )
-                    })?;
-                    let target = self.built_body(&built, feature, &params.id)?;
-                    Placement::at(mm(params.x), mm(params.y), mm(params.z))
-                        .turned(params.spin)
-                        .tilted(params.tilt)
-                        .rolled(params.roll)
-                        .apply(target)
+                PLACE | OCCURRENCE => {
+                    let (pose, target) = placement.expect("resolved placement");
+                    pose.apply(&target)
                 }
                 CUT => {
                     let p: CutBodiesParams = serde_json::from_value(feature.params.clone())
@@ -3724,14 +3714,9 @@ impl Part {
                     body_names.push(id);
                 }
             }
-            PLACE => {
-                let params = PlaceParams::from_json(&feature.params).map_err(|error| {
-                    self.refusal(
-                        "params",
-                        feature,
-                        format!("`{}`: {error}", feature.id.qualified()),
-                    )
-                })?;
+            PLACE | OCCURRENCE => {
+                let (params, _) = PlaceParams::read(&feature.command, &feature.params)
+                    .map_err(|error| self.refusal("params", feature, error))?;
                 body_names.push(params.id);
             }
             MIRROR => {
