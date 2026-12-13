@@ -3126,14 +3126,11 @@ fn wave11_patch_review_deltas_single_step_undo_and_load_text_undo() {
 
     // 4. doc.apply_patch applies in ONE undoable step, preserving dirty=false & path,
     //    and doc.undo restores BOTH geometry AND Document Program text!
+    let mut args =
+        json!({"path":patch_path,"base_digest":base_digest,"expected_digest":review["digest"]});
     let applied = registry
-        .call(
-            "doc.apply_patch",
-            json!({ "path": patch_path.to_string_lossy() }),
-            &mut session,
-            &ui,
-        )
-        .expect("doc.apply_patch")
+        .call("doc.apply_patch", args.clone(), &mut session, &ui)
+        .unwrap()
         .result;
     assert_eq!(applied["dirty"], json!(false));
     assert!(!session.is_dirty(), "replace_with_patch sets dirty=false");
@@ -3227,26 +3224,22 @@ fn wave11_patch_review_deltas_single_step_undo_and_load_text_undo() {
         before_bad
     );
     assert!(session.is_dirty(), "doc.undo left session dirty");
+    registry
+        .call("doc.redo", json!({}), &mut session, &ui)
+        .unwrap();
+    args["base_digest"] = json!(crate::session::program::save(&session).digest().to_string());
     let dirty_refused = registry
-        .call(
-            "doc.apply_patch",
-            json!({ "path": patch_path.to_string_lossy() }),
-            &mut session,
-            &ui,
-        )
+        .call("doc.apply_patch", args.clone(), &mut session, &ui)
         .unwrap_err();
     assert!(
         matches!(dirty_refused, CommandError::Refused(ref msg) if msg.contains("unsaved changes"))
     );
+    args["discard"] = json!(true);
     let applied_discard = registry
-        .call(
-            "doc.apply_patch",
-            json!({ "path": patch_path.to_string_lossy(), "discard": true }),
-            &mut session,
-            &ui,
-        )
-        .expect("doc.apply_patch with discard");
-    assert_eq!(applied_discard.result["dirty"], json!(false));
+        .call("doc.apply_patch", args, &mut session, &ui)
+        .unwrap()
+        .result;
+    assert_eq!(applied_discard["dirty"], json!(false));
     assert!(!session.is_dirty());
 
     let _ = std::fs::remove_dir_all(&dir);

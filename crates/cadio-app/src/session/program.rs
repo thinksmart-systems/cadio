@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use cadio_model::{Document, DocumentId};
+use cadio_model::Document;
 
 use super::{Registry, Session, UiSnapshot};
 
@@ -101,11 +101,7 @@ impl std::error::Error for ProgramError {}
 
 /// Authored scalar inputs, without computing anchors or copying geometry records.
 pub(super) fn inputs(session: &Session) -> Document {
-    let mut document = Document::new(
-        DocumentId::new("document").expect("a constant id is valid"),
-        session.name(),
-        session.unit(),
-    );
+    let mut document = Document::new(session.document.id.clone(), session.name(), session.unit());
     document.parameters = session.parameters().clone();
     document.bindings = session.bindings().clone();
     copy_configurations(session, &mut document);
@@ -615,6 +611,7 @@ pub(super) fn prepare_replay_session(document: &Document) -> Session {
     session.set_recording(false);
     // The name travels with the document, so a reopened part is called what it
     // was called rather than "Untitled document".
+    session.document.id = document.id.clone();
     session.set_name(document.name.clone());
     // The unit travels with the document too: a part written in centimetres reopens
     // in centimetres, and its bare numbers mean what they meant when it was saved.
@@ -827,6 +824,7 @@ pub(crate) fn rust_edit(
 ) -> Result<(Document, cadio_design::AstBindingMap), String> {
     let evaluated = cadio_design::eval_rust_dsl(source).map_err(|error| error.to_string())?;
     let mut document = evaluated.document;
+    document.id = session.document.id.clone();
     copy_configurations(session, &mut document);
     Ok((document, evaluated.bindings))
 }
@@ -903,7 +901,7 @@ mod tests {
 
     use super::super::builtin;
     use super::*;
-    use cadio_model::Record;
+    use cadio_model::{DocumentId, Record};
 
     fn registry() -> Registry {
         Registry::new(builtin())

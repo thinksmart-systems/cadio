@@ -1,0 +1,2 @@
+- [x] Require both digests in the command and pass the reviewed values from the desktop.
+- [x] Exercise stale base, proposal change, missing fields, retry, discard and undo through the public commands.

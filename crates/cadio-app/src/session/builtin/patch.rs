@@ -10,30 +10,42 @@ pub(super) struct ApplyPatchParams {
     /// Explicitly allow replacing unsaved work.
     #[serde(default)]
     discard: bool,
-    /// If supplied, only apply the proposal with this reviewed document digest.
-    #[serde(default)]
-    expected_digest: Option<String>,
+    /// Digest of the open document at review time.
+    base_digest: String,
+    /// Digest of the proposed document at review time.
+    expected_digest: String,
 }
 
 pub(super) fn apply(
     ctx: &mut CallCtx<'_>,
     params: ApplyPatchParams,
 ) -> Result<DocumentPath, CommandError> {
-    let (review, replayed, proposed) = review_patch_inner(ctx, &params.path)?;
-    if params
-        .expected_digest
-        .as_ref()
-        .is_some_and(|digest| digest != &review.digest)
-    {
-        return Err(CommandError::Refused(
-            "the proposed file changed since review; review it again before applying".into(),
-        ));
+    let (review, replayed) = review_patch_inner(ctx, &params.path)?;
+    if params.expected_digest != review.digest {
+        return Err(CommandError::Refused(format!(
+            "the proposed file changed since review: expected {}, found {}",
+            params.expected_digest, review.digest
+        )));
     }
     if !review.drift.is_empty() {
         return Err(CommandError::Refused(format!(
             "the patch was written against a document that has moved on, so nothing \
          was applied: {}",
             review.drift.join("; ")
+        )));
+    }
+    let replayed = replayed
+        .ok_or_else(|| CommandError::Refused("the proposed document did not replay".into()))?;
+    // Bindings and topology selectors can resolve to different saved values on replay.
+    // Compare the two editable documents only after checking the original proposal.
+    let destination = crate::session::program::save(&replayed);
+    if review.base_digest == destination.digest().to_string() {
+        return Ok(document_path(ctx.session));
+    }
+    if params.base_digest != review.base_digest {
+        return Err(CommandError::Refused(format!(
+            "the open document changed since review: expected {}, found {}",
+            params.base_digest, review.base_digest
         )));
     }
     // The same rule as opening: a patch replaces what is here, and unsaved work is
@@ -45,20 +57,9 @@ pub(super) fn apply(
                 .to_owned(),
         ));
     }
-    // Replay into a session of its own and swap it in as one undoable step: a patch
-    // that cannot be applied leaves the open document exactly as it was.
-    let replayed = replayed
-        .ok_or_else(|| CommandError::Refused("the proposed document did not replay".into()))?;
     crate::session::program::remember(&params.path);
-    let name = proposed.name;
-    ctx.session
-        .replace_with_patch(replayed, params.path.clone());
-    Ok(DocumentPath {
-        path: Some(params.path),
-        name,
-        dirty: ctx.session.is_dirty(),
-        records: ctx.session.program().len(),
-    })
+    ctx.session.replace_with_patch(replayed, params.path);
+    Ok(document_path(ctx.session))
 }
 
 pub(super) fn input_changes(

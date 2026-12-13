@@ -106,7 +106,8 @@ fn monotonic_generation_drops_stale_progress_and_completions() {
     let undo_before = session.undo_depth();
 
     let slow_doc = build_box_document("slow", &[18.0, 20.0, 22.0]);
-    let fast_doc = build_box_document("fast", &[42.0]);
+    let mut fast_doc = build_box_document("fast", &[42.0]);
+    fast_doc.id = cadio_model::DocumentId::new("plate").unwrap();
 
     let mut scheduler = RebuildScheduler::new();
     let gen1 = scheduler.submit(slow_doc, 600);
@@ -147,6 +148,7 @@ fn monotonic_generation_drops_stale_progress_and_completions() {
     // Applying the evaluated document is one undoable step.
     session.apply_evaluated(evaluated);
     assert_eq!(session.name(), "fast");
+    assert_eq!(program::save(&session).id, fast_doc.id);
     assert_eq!(session.features().len(), 1);
     assert_eq!(session.program().len(), 1);
     assert_eq!(session.rollback(), 1);

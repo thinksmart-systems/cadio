@@ -495,9 +495,7 @@ fn build_patch(
     after_session: &Session,
     registry: &Registry,
 ) -> Result<Value, String> {
-    let mut after_doc = super::program::save(after_session);
-    // Keep the base document's identity so an empty plan yields an identical digest.
-    after_doc.id = base_doc.id.clone();
+    let after_doc = super::program::save(after_session);
 
     let (replay_ok, drift) = match super::builtin::replay_patch_document(
         registry,

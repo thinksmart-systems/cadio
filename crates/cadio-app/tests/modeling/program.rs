@@ -222,13 +222,8 @@ fn four_clicks_arrive_as_one_patch_and_apply_exactly_those_changes() {
     // A session holding only the base, as a reviewer would have it.
     let mut session = Session::new();
     registry
-        .call(
-            "doc.apply_patch",
-            json!({ "path": base_path.to_string_lossy(), "discard": true }),
-            &mut session,
-            &ui,
-        )
-        .expect("the base document opens as a patch");
+        .call("doc.open", json!({"path":base_path}), &mut session, &ui)
+        .expect("open the base document");
     assert_eq!(save(&session).program.len(), before.program.len());
 
     // The review is the model's own identity-level diff: additions, removals and changed values.
@@ -293,7 +288,7 @@ fn four_clicks_arrive_as_one_patch_and_apply_exactly_those_changes() {
     registry
         .call(
             "doc.apply_patch",
-            json!({ "path": patched_path.to_string_lossy(), "discard": true }),
+            json!({"path":patched_path,"base_digest":review["base_digest"],"expected_digest":review["digest"],"discard":true}),
             &mut session,
             &ui,
         )
@@ -363,7 +358,7 @@ fn a_patch_written_against_a_moved_document_is_refused_and_applies_nothing() {
     let refused = registry
         .call(
             "doc.apply_patch",
-            json!({ "path": patch.to_string_lossy(), "discard": true }),
+            json!({"path":patch,"base_digest":review["base_digest"],"expected_digest":review["digest"],"discard":true}),
             &mut session,
             &ui,
         )

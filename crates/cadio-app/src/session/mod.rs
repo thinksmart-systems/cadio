@@ -860,6 +860,7 @@ pub struct EvaluatedParameters {
 /// by anything else.
 #[derive(Clone, Debug, PartialEq)]
 struct Document {
+    id: cadio_model::DocumentId,
     name: String,
     /// Dock widths this document remembers, if it has been arranged.
     layout: Option<cadio_model::document::Layout>,
@@ -891,6 +892,7 @@ struct Document {
 impl Default for Document {
     fn default() -> Self {
         Self {
+            id: cadio_model::DocumentId::new("document").expect("a constant id is valid"),
             name: "Untitled document".to_owned(),
             layout: None,
             units: Unit::Millimetre,
@@ -1451,6 +1453,7 @@ impl Session {
             return;
         }
         let document = Document {
+            id: evaluated.id,
             name: evaluated.name,
             layout: evaluated.layout,
             units: evaluated.units,
@@ -3569,22 +3572,11 @@ impl Session {
         configurations: std::collections::BTreeMap<String, cadio_model::Configuration>,
         active_configuration: Option<String>,
     ) -> cadio_model::Document {
-        let mut doc = cadio_model::Document::new(
-            cadio_model::DocumentId::new("document").expect("a constant id is valid"),
-            self.name(),
-            self.unit(),
-        );
-        doc.layout = self
-            .layout()
-            .map(|(browser, properties)| cadio_model::document::Layout {
-                browser,
-                properties,
-            });
+        let mut doc = program::save(self);
         doc.parameters = parameters;
         doc.bindings = bindings;
         doc.configurations = configurations;
         doc.active_configuration = active_configuration;
-        doc.program = self.program.clone();
         doc
     }
 

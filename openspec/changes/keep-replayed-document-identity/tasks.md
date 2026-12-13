@@ -1,0 +1,2 @@
+- [x] Keep the identity with the document state across replacement and undo.
+- [x] Compare the saved text and proposed text before and after acceptance and verify background adoption.

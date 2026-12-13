@@ -2596,6 +2596,15 @@ pub struct DocumentPath {
     pub records: usize,
 }
 
+fn document_path(session: &Session) -> DocumentPath {
+    DocumentPath {
+        path: session.path().map(str::to_owned),
+        name: session.name().to_owned(),
+        dirty: session.is_dirty(),
+        records: session.program().len(),
+    }
+}
+
 /// A patch to review or apply: the document text a change would leave behind.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -8606,12 +8615,7 @@ pub fn builtin() -> Vec<Command> {
                 };
                 ctx.session.new_document_in(unit);
                 ctx.session.view_mut().reset_inspection();
-                Ok(DocumentPath {
-                    path: None,
-                    name: ctx.session.name().to_owned(),
-                    dirty: ctx.session.is_dirty(),
-                    records: ctx.session.program().len(),
-                })
+                Ok(document_path(ctx.session))
             },
         )
         .off_tile(),
@@ -8637,12 +8641,7 @@ pub fn builtin() -> Vec<Command> {
                 })?;
                 ctx.session.mark_saved(path.clone());
                 super::program::remember(&path);
-                Ok(DocumentPath {
-                    path: Some(path),
-                    name: ctx.session.name().to_owned(),
-                    dirty: ctx.session.is_dirty(),
-                    records: ctx.session.program().len(),
-                })
+                Ok(document_path(ctx.session))
             },
         ),
         command::<PathParams, DocumentPath>(
@@ -11778,13 +11777,13 @@ pub(super) fn build_patch_review(
 /// Nothing is applied here. The proposed text is parsed and replayed into a session of its own,
 /// so a review says whether it would apply; the open document is untouched either way.
 fn review_patch(ctx: &CallCtx<'_>, path: &str) -> Result<PatchReview, CommandError> {
-    review_patch_inner(ctx, path).map(|(review, _, _)| review)
+    review_patch_inner(ctx, path).map(|(review, _)| review)
 }
 
 fn review_patch_inner(
     ctx: &CallCtx<'_>,
     path: &str,
-) -> Result<(PatchReview, Option<Session>, cadio_model::Document), CommandError> {
+) -> Result<(PatchReview, Option<Session>), CommandError> {
     let text = std::fs::read_to_string(path)
         .map_err(|error| CommandError::Refused(format!("cannot read {path}: {error}")))?;
     let proposed = cadio_model::Document::parse(&text)
@@ -11810,7 +11809,7 @@ fn review_patch_inner(
         drift,
     )
     .map_err(CommandError::Refused)?;
-    Ok((review, replayed, proposed))
+    Ok((review, replayed))
 }
 
 fn compare_features(

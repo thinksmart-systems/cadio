@@ -620,7 +620,7 @@ fn doc_compare_patch_and_apply_patch_reflect_constraint_driven_3d_changes() {
         registry
             .call(
                 "doc.apply_patch",
-                json!({ "path": patch_str, "discard": true }),
+                json!({"path":patch_str,"base_digest":review["base_digest"],"expected_digest":review["digest"],"discard":true}),
                 &mut base,
                 &ui,
             )

@@ -398,7 +398,7 @@ fn cli_cadio_run_plan_against_base_emits_diff_and_patch_that_applies_cleanly() {
     let data_home = dir.path().join("data");
     std::fs::create_dir_all(&data_home).expect("data dir");
 
-    let base_text = build_saved_box_document();
+    let base_text = build_saved_box_document().replace("! id document", "! id mount");
     let expected_base_digest = Document::parse(&base_text)
         .expect("parse base")
         .digest()
@@ -495,6 +495,7 @@ fn cli_cadio_run_plan_against_base_emits_diff_and_patch_that_applies_cleanly() {
                 &ui,
             )
             .expect("open saved.cadio");
+        assert_eq!(program::save(&session).to_text(), base_text);
         let review = registry
             .call(
                 "doc.patch",
@@ -511,11 +512,12 @@ fn cli_cadio_run_plan_against_base_emits_diff_and_patch_that_applies_cleanly() {
         registry
             .call(
                 "doc.apply_patch",
-                json!({ "path": patch_file.to_str().unwrap(), "discard": true }),
+                json!({"path":patch_file,"base_digest":patch["base_digest"],"expected_digest":patch["digest"]}),
                 &mut session,
                 &ui,
             )
             .expect("doc.apply_patch succeeds");
+        assert_eq!(program::save(&session).to_text(), patch_text);
     });
 
     assert_eq!(session.features().len(), 1);
@@ -729,7 +731,7 @@ fn cli_cadio_run_plan_against_constrained_base_updates_constraints_and_applies_p
         registry
             .call(
                 "doc.apply_patch",
-                json!({ "path": patch_file.to_str().unwrap(), "discard": true }),
+                json!({"path":patch_file,"base_digest":patch["base_digest"],"expected_digest":patch["digest"]}),
                 &mut session,
                 &ui,
             )
@@ -906,7 +908,7 @@ fn cli_plan_review_and_apply_read_the_part_beside_the_document() {
     target
         .call(
             "doc.apply_patch",
-            json!({"path":proposal,"expected_digest":review["digest"]}),
+            json!({"path":proposal,"base_digest":review["base_digest"],"expected_digest":review["digest"]}),
         )
         .unwrap();
     assert_eq!(
@@ -917,4 +919,115 @@ fn cli_plan_review_and_apply_read_the_part_beside_the_document() {
     let before = program::save(target.session()).to_text();
     assert!(target.call("doc.patch", json!({"path":proposal})).is_err());
     assert_eq!(program::save(target.session()).to_text(), before);
+}
+
+#[test]
+fn retry_recognises_resolved_dimensions_but_still_checks_the_proposed_source() {
+    let dir = TempDir::new("resolved-retry");
+    let path = dir.path().join("proposal.cadio");
+    let mut proposal = Document::parse(&build_saved_box_document()).unwrap();
+    let width = format!("{}.width", proposal.program[0].id);
+    proposal.parameters.insert("span".into(), "35".into());
+    proposal.bindings.insert(width, "span".into());
+    std::fs::write(&path, proposal.to_text()).unwrap();
+
+    let mut driver = cadio_app::session::driver::Driver::new();
+    let review = driver
+        .call("doc.patch", json!({"path":path}))
+        .unwrap()
+        .result;
+    let args = json!({"path":path, "base_digest":review["base_digest"], "expected_digest":review["digest"]});
+    driver.call("doc.apply_patch", args.clone()).unwrap();
+    let resolved = program::save(driver.session());
+    assert_eq!(resolved.program[0].params["width"], 35.);
+    assert_ne!(resolved.digest(), proposal.digest());
+    let revision = driver.session().revision();
+    driver.call("doc.apply_patch", args.clone()).unwrap();
+    assert_eq!(driver.session().revision(), revision);
+    assert_eq!(driver.session().undo_depth(), 1);
+
+    // Different recorded inputs that replay to the very same geometry are still a substitution.
+    std::fs::write(&path, resolved.to_text()).unwrap();
+    let error = driver.call("doc.apply_patch", args).unwrap_err();
+    assert!(
+        error.to_string().contains("proposed file changed"),
+        "{error}"
+    );
+    assert_eq!(driver.session().revision(), revision);
+    assert_eq!(driver.session().undo_depth(), 1);
+}
+
+#[test]
+fn patch_acceptance_checks_both_reviewed_versions_and_retry_preserves_history() {
+    use cadio_app::session::driver::Driver;
+    let dir = TempDir::new("reviewed-versions");
+    let base = dir.path().join("base.cadio");
+    let proposal = dir.path().join("proposal.cadio");
+    let mut driver = Driver::new();
+    let snapshot = |s: &Session| {
+        (
+            program::save(s).to_text(),
+            s.path().map(str::to_owned),
+            s.is_dirty(),
+            s.revision(),
+            s.undo_depth(),
+            s.redo_depth(),
+        )
+    };
+    let edit = |width: f64| json!({"id":"f1","params":{"width":width}});
+    driver
+        .call(
+            "doc.create_body",
+            json!({"width":60,"height":36,"below":4,"above":4}),
+        )
+        .unwrap();
+    driver.call("doc.save", json!({"path":base})).unwrap();
+    driver.call("doc.set_params", edit(70.)).unwrap();
+    let mut proposed = program::save(driver.session());
+    proposed.id = cadio_model::DocumentId::new("motor_mount").unwrap();
+    std::fs::write(&proposal, proposed.to_text()).unwrap();
+    driver
+        .call("doc.open", json!({"path":base,"discard":true}))
+        .unwrap();
+    let review = driver
+        .call("doc.patch", json!({"path":proposal}))
+        .unwrap()
+        .result;
+    let args = json!({"path":proposal,"base_digest":review["base_digest"],"expected_digest":review["digest"],"discard":true});
+    for field in ["base_digest", "expected_digest"] {
+        let mut missing = args.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(driver.call("doc.apply_patch", missing).is_err());
+    }
+    driver.call("doc.set_params", edit(65.)).unwrap();
+    driver.call("doc.save", json!({"path":base})).unwrap();
+    let moved = snapshot(driver.session());
+    let refused = driver
+        .call("doc.apply_patch", args.clone())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains(review["base_digest"].as_str().unwrap()),
+        "{refused}"
+    );
+    assert!(refused.contains(&program::save(driver.session()).digest().to_string()));
+    assert_eq!(snapshot(driver.session()), moved);
+    let next = driver
+        .call("doc.patch", json!({"path":proposal}))
+        .unwrap()
+        .result;
+    let mut apply = args;
+    apply["base_digest"] = next["base_digest"].clone();
+    std::fs::copy(&base, &proposal).unwrap();
+    assert!(driver.call("doc.apply_patch", apply.clone()).is_err());
+    assert_eq!(snapshot(driver.session()), moved);
+    std::fs::write(&proposal, next["text"].as_str().unwrap()).unwrap();
+    driver.call("doc.apply_patch", apply.clone()).unwrap();
+    let applied = snapshot(driver.session());
+    assert_eq!(applied.4, moved.4 + 1);
+    driver.call("doc.apply_patch", apply).unwrap();
+    assert_eq!(snapshot(driver.session()), applied);
+    assert_eq!(applied.0, next["text"]);
+    driver.call("doc.undo", json!({})).unwrap();
+    assert_eq!(program::save(driver.session()).to_text(), moved.0);
 }
