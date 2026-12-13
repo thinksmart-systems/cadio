@@ -1,0 +1,2 @@
+- [x] Compare relative execution order while ignoring insertion and deletion shifts.
+- [x] Verify the public patch and undo paths and a reference-only volume change.

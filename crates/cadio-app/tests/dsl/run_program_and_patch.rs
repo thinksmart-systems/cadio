@@ -1132,3 +1132,67 @@ fn patch_pins_each_link_including_the_parts_inside_a_subassembly() {
         target = Driver::new();
     }
 }
+
+#[test]
+fn patch_review_explains_a_placement_changed_by_record_order_alone() {
+    use cadio_app::session::driver::Driver;
+    let dir = TempDir::new("placement-order");
+    let path = dir.path().join("mount.cadio");
+    let mut d = Driver::new();
+    d.call(
+        "doc.create_body",
+        json!({"width":60,"height":36,"below":4,"above":4}),
+    )
+    .unwrap();
+    for x in [12, 80] {
+        d.call("doc.place", json!({"id":"f1","x":x})).unwrap();
+    }
+    let mut after = program::save(d.session());
+    after.program.swap(1, 2);
+    std::fs::write(&path, after.to_text()).unwrap();
+    let review = d.call("doc.patch", json!({"path":path})).unwrap().result;
+    assert_eq!(review["volume_delta"], 0.);
+    let changes = review["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0]["parameter"], "program.after");
+    assert_eq!(changes[0]["entity"], "h2");
+    assert_eq!(changes[0]["before"], "h1");
+    assert_eq!(changes[0]["after"], "h3");
+    d.call("doc.apply_patch",json!({"path":path,"base_digest":review["base_digest"],"expected_digest":review["digest"],"discard":true})).unwrap();
+    assert_eq!(d.session().features()[0].placement.x, 12.);
+    d.call("doc.undo", json!({})).unwrap();
+    assert_eq!(d.session().features()[0].placement.x, 80.);
+}
+
+#[test]
+fn patch_review_names_the_component_even_when_only_its_contents_changed() {
+    use cadio_app::session::driver::Driver;
+    let dir = TempDir::new("changed-source");
+    let mut d = Driver::new();
+    let leaf = dir.path().join("plate.cadio");
+    let root = dir.path().join("mount.cadio");
+    let mut plate = Document::parse(&build_saved_box_document()).unwrap();
+    std::fs::write(&leaf, plate.to_text()).unwrap();
+    d.call("doc.save", json!({"path":root})).unwrap();
+    d.call(
+        "doc.link_component",
+        json!({"definition":"plate","path":"plate.cadio","place":true}),
+    )
+    .unwrap();
+    d.call("doc.save", json!({"path":root})).unwrap();
+    plate.program[0].params["width"] = json!(30.);
+    std::fs::write(&leaf, plate.to_text()).unwrap();
+    let mut updated = Driver::new();
+    updated.call("doc.open", json!({"path":root})).unwrap();
+    updated.call("doc.save", json!({"path":root})).unwrap();
+    let review = d.call("doc.patch", json!({"path":root})).unwrap().result;
+    assert_eq!(review["volume_delta"], 1500.);
+    let changes = review["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["entity"], "! link plate");
+    assert_eq!(changes[0]["before"]["path"], "plate.cadio");
+    assert_ne!(
+        changes[0]["before"]["digest"],
+        changes[0]["after"]["digest"]
+    );
+}
