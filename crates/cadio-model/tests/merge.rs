@@ -419,3 +419,54 @@ fn a_recorded_deletion_cannot_hide_a_concurrent_size_change() {
     assert_eq!(merge(&base, &a, &b).unwrap_err().target, "feature.f1.width");
     assert_eq!(merge(&base, &base, &b).unwrap(), b);
 }
+
+#[test]
+fn deletion_discards_the_targets_in_place_history_and_mate_anchors() {
+    let mut base = plate();
+    base.push(
+        Record::new(
+            "h2",
+            "doc.offset_faces",
+            json!({"id":"f1","faces":[1],"distance":1}),
+        )
+        .resolving("target", ["f1".into()]),
+    );
+    let mut a = base.clone();
+    a.program[1].params["distance"] = json!(2);
+    for command in ["doc.delete_feature", "doc.delete_features"] {
+        let mut b = base.clone();
+        let params = if command == "doc.delete_feature" {
+            json!({"id":"f1"})
+        } else {
+            json!({"ids":["f1"]})
+        };
+        b.push(Record::new("h3", command, params).resolving("deleted", ["f1".into()]));
+        assert!(
+            merge(&base, &a, &b)
+                .unwrap_err()
+                .target
+                .starts_with("feature.f1.")
+        );
+        assert_eq!(merge(&base, &base, &b).unwrap(), b);
+    }
+    for kind in [
+        json!({"kind":"coincident"}),
+        json!({"kind":"distance","value":10}),
+    ] {
+        base.program[1] = Record::new(
+            "h2",
+            "doc.mate",
+            json!({"id":"joint","parent":{"entity":"f1","origin":[0,0,0]},"child":{"entity":"f2"},"kind":kind}),
+        );
+        let (mut a, mut b) = (base.clone(), base.clone());
+        a.program[1].params["parent"]["origin"][0] = json!(5);
+        b.push(Record::new("h3", "doc.remove_mate", json!({"id":"joint"})));
+        assert!(
+            merge(&base, &b, &a)
+                .unwrap_err()
+                .target
+                .starts_with("mate.joint.")
+        );
+        assert_eq!(merge(&base, &base, &b).unwrap(), b);
+    }
+}

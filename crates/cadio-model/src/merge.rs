@@ -164,37 +164,46 @@ fn assignments<'a>(
     let mut values = BTreeMap::<String, _>::new();
     let mut joints = BTreeMap::new();
     for r in records {
-        for deleted in r.resolved.get("deleted").into_iter().flatten() {
-            let prefix = format!("feature.{deleted}.");
-            values.retain(|key, _| !key.starts_with(&prefix));
-        }
         let cmd = r.command.as_str();
+        let mut retire = |owner: String| values.retain(|key, _| !key.starts_with(&owner));
+        if matches!(cmd, "doc.delete_feature" | "doc.delete_features") {
+            let ids = r.params["ids"].as_array().into_iter().flatten();
+            let targets = r.params.get("id").into_iter().chain(ids);
+            for id in targets.filter_map(Value::as_str) {
+                retire(format!("feature.{id}."));
+            }
+            continue;
+        }
         let resolved = |role| r.resolved.get(role)?.first().map(String::as_str);
-
-        // Only replacements overwrite previous state. Relative offsets and
-        // cuts remain distinct operations even on the same target.
-        let id = match cmd {
+        let target = r.params["id"].as_str().or_else(|| resolved("target"));
+        let created = resolved("created")
+            .or_else(|| (r.at.is_some() && target.is_none()).then_some(r.id.as_str()));
+        let Some(id) = created.or(target).or_else(|| r.params["target"].as_str()) else {
+            continue;
+        };
+        let mut owner = format!("feature.{id}");
+        // Replacements share a key. Relative operations keep their own identity
+        // under the same owner, so deletion retires those operations too.
+        match cmd {
+            commands::MATE => owner = format!("mate.{id}"),
+            commands::REMOVE_MATE => {
+                joints.remove(id);
+                retire(format!("mate.{id}."));
+                continue;
+            }
+            "doc.place" => {
+                for axis in ["x", "y", "z", "spin", "tilt", "roll"] {
+                    values.remove(&format!("{owner}.{axis}"));
+                }
+            }
             "doc.set_params"
-            | "doc.place"
             | "doc.rename_feature"
             | "doc.set_feature"
             | "doc.set_hidden"
             | "doc.set_suppressed"
-            | "doc.set_constraints"
-            | commands::MATE
-            | commands::REMOVE_MATE
-            | commands::SET_MATE_VALUE => r.params["id"].as_str().or_else(|| resolved("target")),
-            commands::DRAG_DOF if r.params["commit"] == true => r.params["target"].as_str(),
-            _ => resolved("created").or_else(|| {
-                (r.at.is_some() && resolved("target").is_none()).then_some(r.id.as_str())
-            }),
-        };
-        let Some(id) = id else { continue };
-        // An absolute placement resets all omitted axes.
-        if cmd == "doc.place" {
-            for axis in ["x", "y", "z", "spin", "tilt", "roll"] {
-                values.remove(&format!("feature.{id}.{axis}"));
-            }
+            | "doc.set_constraints" => {}
+            _ if created.is_none() => owner = format!("{owner}.{}", r.id),
+            _ => {}
         }
         let mut write = |key: String, field: &str, value: &'a Value| {
             let path = format!("{}.{field}", r.id);
@@ -213,21 +222,18 @@ fn assignments<'a>(
             commands::MATE => {
                 let kind = &r.params["kind"];
                 let field = match kind["kind"].as_str() {
-                    Some("distance") => "value",
-                    Some("angle") => "degrees",
-                    Some("slider") => "offset",
-                    Some("revolute") => "angle",
-                    _ => continue,
+                    Some("distance") => Some("value"),
+                    Some("angle") => Some("degrees"),
+                    Some("slider") => Some("offset"),
+                    Some("revolute") => Some("angle"),
+                    _ => None,
                 };
-                joints.insert(id, r.params["child"]["entity"].as_str());
-                let path = format!("kind.{field}");
-                write(format!("mate.{id}.value"), &path, &kind[field]);
-                continue;
-            }
-            commands::REMOVE_MATE => {
-                joints.remove(id);
-                values.remove(&format!("mate.{id}.value"));
-                continue;
+                if let Some(field) = field {
+                    joints.insert(id, r.params["child"]["entity"].as_str());
+                    let path = format!("kind.{field}");
+                    write(format!("{owner}.value"), &path, &kind[field]);
+                }
+                (&r.params, "")
             }
             commands::SET_MATE_VALUE | commands::DRAG_DOF => {
                 // A scalar drag can name a joint or its uniquely driven child.
@@ -255,7 +261,7 @@ fn assignments<'a>(
         for (field, v) in fields {
             if field != "id" {
                 let path = format!("{prefix}{field}");
-                write(format!("feature.{id}.{field}"), &path, v);
+                write(format!("{owner}.{field}"), &path, v);
             }
         }
     }
@@ -307,11 +313,9 @@ pub fn merge(base: &Document, ours: &Document, theirs: &Document) -> Result<Docu
         }
     }
     let sequence = choose("program.order", order(base), order(ours), order(theirs))?;
-    let (original, left, right) = (
-        authored_records(base)?,
-        authored_records(ours)?,
-        authored_records(theirs)?,
-    );
+    let original = authored_records(base)?;
+    let left = authored_records(ours)?;
+    let right = authored_records(theirs)?;
     let mut doc = base.clone();
     doc.name = choose("! name", &base.name, &ours.name, &theirs.name)?.clone();
     doc.layout = choose("! layout", base.layout, ours.layout, theirs.layout)?;

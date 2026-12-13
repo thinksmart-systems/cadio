@@ -34,3 +34,7 @@ The model SHALL reconcile independent edits by stable record and input identity 
 - **WHEN** concurrent changes replace the same sketch constraints or the same scalar mate value through different commands
 - **THEN** the conflict identifies the constraint list or joint value
 - **AND** omitting the optional constraint list leaves it intact
+
+#### Scenario: A removed target has concurrent edits
+- **WHEN** one branch deletes a feature or mate whose operations or anchors changed on the other branch
+- **THEN** the merge reports the affected engineering target and preserves both alternatives
