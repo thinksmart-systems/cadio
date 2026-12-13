@@ -1,0 +1,452 @@
+use super::*;
+
+impl Session {
+    /// Named parameter expressions declared on this document.
+    pub fn parameters(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.document.parameters
+    }
+
+    /// Binding expressions (`<record_id>.<field_path> -> <expr>`) on this document.
+    pub fn bindings(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.document.bindings
+    }
+
+    /// Cached evaluated scalar values for all declared parameters.
+    pub fn evaluated_parameters(&self) -> &std::collections::BTreeMap<String, f64> {
+        &self.document.evaluated_parameters
+    }
+
+    /// Cached evaluated scalar values for all active bindings.
+    pub fn evaluated_bindings(&self) -> &std::collections::BTreeMap<String, f64> {
+        &self.document.evaluated_bindings
+    }
+
+    pub(crate) fn set_parameter_state(
+        &mut self,
+        parameters: std::collections::BTreeMap<String, String>,
+        bindings: std::collections::BTreeMap<String, String>,
+        evaluated_parameters: std::collections::BTreeMap<String, f64>,
+        evaluated_bindings: std::collections::BTreeMap<String, f64>,
+    ) {
+        self.document.parameters = parameters;
+        self.document.bindings = bindings;
+        self.document.evaluated_parameters = evaluated_parameters;
+        self.document.evaluated_bindings = evaluated_bindings;
+    }
+
+    /// Named parameter configurations declared on this document.
+    pub fn configurations(
+        &self,
+    ) -> &std::collections::BTreeMap<String, cadio_model::Configuration> {
+        &self.document.configurations
+    }
+
+    /// Active configuration name whose parameter overrides apply during evaluation, if any.
+    pub fn active_configuration(&self) -> Option<&str> {
+        self.document.active_configuration.as_deref()
+    }
+
+    pub(crate) fn set_configuration_state(
+        &mut self,
+        configurations: std::collections::BTreeMap<String, cadio_model::Configuration>,
+        active_configuration: Option<String>,
+    ) {
+        self.document.configurations = configurations;
+        self.document.active_configuration = active_configuration;
+    }
+
+    /// User-authored Rust DSL source buffer when the active document came from `doc.apply_rust_dsl`.
+    pub fn authored_rust_source(&self) -> Option<&str> {
+        self.document.authored_rust_source.as_deref()
+    }
+
+    /// Strict AST ownership map classifying every emitted numeric parameter in `authored_rust_source`.
+    pub fn ast_bindings(&self) -> Option<&cadio_design::AstBindingMap> {
+        self.document.ast_bindings.as_ref()
+    }
+
+    /// Store or clear the user-authored Rust DSL source buffer and AST ownership map.
+    pub fn set_rust_dsl_state(
+        &mut self,
+        authored_rust_source: Option<String>,
+        ast_bindings: Option<cadio_design::AstBindingMap>,
+    ) {
+        self.document.authored_rust_source = authored_rust_source;
+        self.document.ast_bindings = ast_bindings;
+    }
+
+    /// Look up the `(record_index, AstOwnership)` for `(feature_id, key)` when AST ownership is active.
+    pub fn ast_ownership_for_feature_param(
+        &self,
+        feature_id: &str,
+        key: &str,
+    ) -> Option<(usize, &cadio_design::AstOwnership)> {
+        let bindings = self.document.ast_bindings.as_ref()?;
+        for (record_index, record) in self.program.iter().enumerate().rev() {
+            let matches_record = record.id == feature_id
+                || record
+                    .resolved
+                    .get("created")
+                    .is_some_and(|ids| ids.iter().any(|id| id == feature_id))
+                || record
+                    .resolved
+                    .get("target")
+                    .is_some_and(|ids| ids.iter().any(|id| id == feature_id))
+                || record.params.get("id").and_then(serde_json::Value::as_str) == Some(feature_id);
+            if !matches_record {
+                continue;
+            }
+            if let Some(ownership) = bindings.get(record_index, key) {
+                return Some((record_index, ownership));
+            }
+        }
+        None
+    }
+
+    /// Return `(binding_target, expr)` when a feature parameter row (`feature_id`, `key`) is
+    /// driven by an active document parameter binding.
+    pub fn binding_for_feature_param(&self, feature_id: &str, key: &str) -> Option<(&str, &str)> {
+        for record in self.program.iter().rev() {
+            let matches_record = record.id == feature_id
+                || record
+                    .resolved
+                    .get("created")
+                    .is_some_and(|ids| ids.iter().any(|id| id == feature_id))
+                || record
+                    .resolved
+                    .get("target")
+                    .is_some_and(|ids| ids.iter().any(|id| id == feature_id));
+            if !matches_record {
+                continue;
+            }
+            let direct = format!("{}.{key}", record.id);
+            if let Some((target, expr)) = self.document.bindings.get_key_value(&direct) {
+                return Some((target.as_str(), expr.as_str()));
+            }
+            let nested = format!("{}.params.{key}", record.id);
+            if let Some((target, expr)) = self.document.bindings.get_key_value(&nested) {
+                return Some((target.as_str(), expr.as_str()));
+            }
+        }
+        let direct_feature = format!("{feature_id}.{key}");
+        self.document
+            .bindings
+            .get_key_value(&direct_feature)
+            .map(|(target, expr)| (target.as_str(), expr.as_str()))
+    }
+
+    fn resolve_binding_record_id(&self, raw_id: &str) -> Option<String> {
+        if self.program.iter().any(|record| record.id == raw_id) {
+            return Some(raw_id.to_owned());
+        }
+        self.program
+            .iter()
+            .find(|record| {
+                record
+                    .resolved
+                    .get("created")
+                    .is_some_and(|ids| ids.iter().any(|id| id == raw_id))
+            })
+            .map(|record| record.id.clone())
+    }
+
+    fn build_cadio_document(
+        &self,
+        parameters: std::collections::BTreeMap<String, String>,
+        bindings: std::collections::BTreeMap<String, String>,
+        configurations: std::collections::BTreeMap<String, cadio_model::Configuration>,
+        active_configuration: Option<String>,
+    ) -> cadio_model::Document {
+        let mut doc = program::save(self);
+        doc.parameters = parameters;
+        doc.bindings = bindings;
+        doc.configurations = configurations;
+        doc.active_configuration = active_configuration;
+        doc
+    }
+
+    fn apply_document_evaluation(
+        &mut self,
+        registry: &Registry,
+        mut doc: cadio_model::Document,
+    ) -> Result<EvaluatedParameters, String> {
+        let eval_params = doc.evaluate_parameters().map_err(|err| err.to_string())?;
+        let eval_bindings = doc.resolve_bindings().map_err(|err| err.to_string())?;
+
+        if doc.program != self.program {
+            let mut replayed =
+                program::rebuild(registry, &doc, self).map_err(|err| err.to_string())?;
+            replayed.document.parameters = doc.parameters;
+            replayed.document.bindings = doc.bindings;
+            replayed.document.configurations = doc.configurations;
+            replayed.document.active_configuration = doc.active_configuration;
+            replayed.document.evaluated_parameters = eval_params.clone();
+            replayed.document.evaluated_bindings = eval_bindings.clone();
+            replayed.program = doc.program;
+            self.replace_with(replayed);
+        } else {
+            self.checkpoint();
+            self.document.parameters = doc.parameters;
+            self.document.bindings = doc.bindings;
+            self.document.configurations = doc.configurations;
+            self.document.active_configuration = doc.active_configuration;
+            self.document.evaluated_parameters = eval_params.clone();
+            self.document.evaluated_bindings = eval_bindings.clone();
+        }
+        Ok(EvaluatedParameters {
+            parameters: eval_params,
+            bindings: eval_bindings,
+        })
+    }
+
+    /// Validate parameters and bindings, resolve binding values into matching `program` records,
+    /// and rebuild affected features atomically in one undo step.
+    pub fn apply_parameter_changes(
+        &mut self,
+        registry: &Registry,
+        next_parameters: std::collections::BTreeMap<String, String>,
+        next_bindings: std::collections::BTreeMap<String, String>,
+    ) -> Result<EvaluatedParameters, String> {
+        let doc = self.build_cadio_document(
+            next_parameters,
+            next_bindings,
+            self.document.configurations.clone(),
+            self.document.active_configuration.clone(),
+        );
+        self.apply_document_evaluation(registry, doc)
+    }
+
+    /// Create or update a named parameter configuration and rebuild active bindings if this
+    /// configuration is currently active, in one undo step.
+    pub fn set_configuration(
+        &mut self,
+        registry: &Registry,
+        name: &str,
+        parameters: std::collections::BTreeMap<String, f64>,
+        description: Option<&str>,
+    ) -> Result<(), String> {
+        let trimmed = name.trim();
+        let mut next_configs = self.document.configurations.clone();
+        let config = next_configs.entry(trimmed.to_owned()).or_default();
+        config.parameters = parameters;
+        config
+            .validate(trimmed, &self.document.parameters)
+            .map_err(|e| e.to_string())?;
+        if let Some(text) = description {
+            let text = text.trim();
+            config.description = (!text.is_empty()).then(|| text.to_owned());
+        }
+
+        if self.document.active_configuration.as_deref() == Some(trimmed) {
+            let doc = self.build_cadio_document(
+                self.document.parameters.clone(),
+                self.document.bindings.clone(),
+                next_configs,
+                self.document.active_configuration.clone(),
+            );
+            self.apply_document_evaluation(registry, doc)?;
+        } else {
+            self.checkpoint();
+            self.document.configurations = next_configs;
+        }
+        Ok(())
+    }
+
+    /// Remove a named configuration in one undo step, clearing `active_configuration` and
+    /// rebuilding dependent features when the removed configuration was active.
+    pub fn remove_configuration(
+        &mut self,
+        registry: &Registry,
+        name: &str,
+    ) -> Result<bool, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("configuration removal names no configuration identity".to_owned());
+        }
+        if !self.document.configurations.contains_key(trimmed) {
+            return Err(format!("no configuration `{trimmed}`"));
+        }
+        let mut next_configs = self.document.configurations.clone();
+        next_configs.remove(trimmed);
+        let was_active = self.document.active_configuration.as_deref() == Some(trimmed);
+        if was_active {
+            let doc = self.build_cadio_document(
+                self.document.parameters.clone(),
+                self.document.bindings.clone(),
+                next_configs,
+                None,
+            );
+            self.apply_document_evaluation(registry, doc)?;
+        } else {
+            self.checkpoint();
+            self.document.configurations = next_configs;
+        }
+        Ok(was_active)
+    }
+
+    /// Activate a declared configuration, applying its parameter overrides and rebuilding
+    /// dependent features atomically in one undo step.
+    pub fn activate_configuration(
+        &mut self,
+        registry: &Registry,
+        name: &str,
+    ) -> Result<EvaluatedParameters, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("configuration activation names no configuration identity".to_owned());
+        }
+        if !self.document.configurations.contains_key(trimmed) {
+            return Err(format!("unknown configuration `{trimmed}`"));
+        }
+        let mut doc = self.build_cadio_document(
+            self.document.parameters.clone(),
+            self.document.bindings.clone(),
+            self.document.configurations.clone(),
+            Some(trimmed.to_owned()),
+        );
+        if self.document.active_configuration.as_deref() == Some(trimmed) {
+            let eval_params = doc.evaluate_parameters().map_err(|err| err.to_string())?;
+            let eval_bindings = doc.resolve_bindings().map_err(|err| err.to_string())?;
+            if doc.program == self.program
+                && eval_params == self.document.evaluated_parameters
+                && eval_bindings == self.document.evaluated_bindings
+            {
+                return Ok(EvaluatedParameters {
+                    parameters: eval_params,
+                    bindings: eval_bindings,
+                });
+            }
+            let doc = self.build_cadio_document(
+                self.document.parameters.clone(),
+                self.document.bindings.clone(),
+                self.document.configurations.clone(),
+                Some(trimmed.to_owned()),
+            );
+            return self.apply_document_evaluation(registry, doc);
+        }
+        self.apply_document_evaluation(registry, doc)
+    }
+
+    /// Create or update a named parameter expression and rebuild any bound features atomically.
+    pub fn set_parameter(
+        &mut self,
+        registry: &Registry,
+        name: &str,
+        expr: &str,
+    ) -> Result<f64, String> {
+        if !cadio_model::is_valid_identifier(name) {
+            return Err(format!("invalid parameter identifier `{name}`"));
+        }
+        if name == "pi" || name == "PI" {
+            return Err(format!("cannot shadow built-in constant `{name}`"));
+        }
+        let expr = expr.trim();
+        if expr.is_empty() {
+            return Err("parameter expression must not be empty".to_owned());
+        }
+        let mut next_parameters = self.document.parameters.clone();
+        next_parameters.insert(name.to_owned(), expr.to_owned());
+        let evaluated = self.apply_parameter_changes(
+            registry,
+            next_parameters,
+            self.document.bindings.clone(),
+        )?;
+        evaluated
+            .parameters
+            .get(name)
+            .copied()
+            .ok_or_else(|| format!("parameter `{name}` failed to evaluate"))
+    }
+
+    /// Remove a declared parameter if it is not referenced by any other parameter or binding.
+    pub fn remove_parameter(&mut self, name: &str) -> Result<(), String> {
+        if !self.document.parameters.contains_key(name) {
+            return Err(format!("no parameter `{name}`"));
+        }
+        for (variant, config) in &self.document.configurations {
+            if config.parameters.contains_key(name) {
+                return Err(format!(
+                    "parameter `{name}` is still overridden by configuration `{variant}`"
+                ));
+            }
+        }
+        for (other_name, expr) in &self.document.parameters {
+            if other_name == name {
+                continue;
+            }
+            if let Ok(refs) = cadio_model::referenced_identifiers(expr)
+                && refs.iter().any(|ident| ident == name)
+            {
+                return Err(format!(
+                    "parameter `{name}` is still referenced by parameter `{other_name}`"
+                ));
+            }
+        }
+        for (target, expr) in &self.document.bindings {
+            if let Ok(refs) = cadio_model::referenced_identifiers(expr)
+                && refs.iter().any(|ident| ident == name)
+            {
+                return Err(format!(
+                    "parameter `{name}` is still referenced by binding `{target}`"
+                ));
+            }
+        }
+        self.checkpoint();
+        self.document.parameters.remove(name);
+        self.document.evaluated_parameters.remove(name);
+        Ok(())
+    }
+
+    /// Bind or unbind `<record_id>.<field_path>` to an expression and rebuild atomically.
+    pub fn bind_parameter(
+        &mut self,
+        registry: &Registry,
+        raw_target: &str,
+        expr: Option<&str>,
+    ) -> Result<(String, Option<f64>), String> {
+        let (raw_record, field_path) =
+            cadio_model::parse_binding_target(raw_target).ok_or_else(|| {
+                format!("binding target `{raw_target}` must be written `<record_id>.<field_path>`")
+            })?;
+        let mut next_bindings = self.document.bindings.clone();
+        match expr {
+            Some(expr_src) => {
+                let expr_src = expr_src.trim();
+                if expr_src.is_empty() {
+                    return Err("binding expression must not be empty".to_owned());
+                }
+                let record_id = self
+                    .resolve_binding_record_id(raw_record)
+                    .ok_or_else(|| format!("no record with id `{raw_record}`"))?;
+                let target = format!("{record_id}.{field_path}");
+                next_bindings.insert(target.clone(), expr_src.to_owned());
+                let evaluated = self.apply_parameter_changes(
+                    registry,
+                    self.document.parameters.clone(),
+                    next_bindings,
+                )?;
+                let value = evaluated.bindings.get(&target).copied();
+                Ok((target, value))
+            }
+            None => {
+                let exact = raw_target.to_owned();
+                let resolved = self
+                    .resolve_binding_record_id(raw_record)
+                    .map(|record_id| format!("{record_id}.{field_path}"));
+                let removed_key = if next_bindings.remove(&exact).is_some() {
+                    exact
+                } else if let Some(key) = resolved.filter(|k| next_bindings.remove(k).is_some()) {
+                    key
+                } else {
+                    return Err(format!("no binding for `{raw_target}`"));
+                };
+                self.apply_parameter_changes(
+                    registry,
+                    self.document.parameters.clone(),
+                    next_bindings,
+                )?;
+                Ok((removed_key, None))
+            }
+        }
+    }
+}
