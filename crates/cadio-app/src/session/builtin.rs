@@ -2839,7 +2839,7 @@ pub struct RustDslInfo {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyRustDslParams {
-    /// Rust DSL source text evaluated via `cadio_design::eval_rust_dsl`.
+    /// Base Rust DSL program. The document keeps its configuration table and selected row.
     pub source: String,
 }
 
@@ -11510,15 +11510,15 @@ fn apply_rust_dsl_source(
     session: &mut Session,
     source: &str,
 ) -> Result<ApplyRustDslInfo, CommandError> {
-    let evaluated = cadio_design::eval_rust_dsl(source)
+    let (document, ownership) =
+        super::program::rust_edit(session, source).map_err(CommandError::Refused)?;
+    let records = document.program.len();
+    let parameters = document.parameters.len();
+    let bindings = document.bindings.len();
+    let ownership_entries = ownership.len();
+    let mut replayed = replay_editable(registry, &document, ReplayLocation::of(session))
         .map_err(|error| CommandError::Refused(error.to_string()))?;
-    let records = evaluated.document.program.len();
-    let parameters = evaluated.document.parameters.len();
-    let bindings = evaluated.document.bindings.len();
-    let ownership_entries = evaluated.bindings.len();
-    let mut replayed = replay_editable(registry, &evaluated.document, ReplayLocation::of(session))
-        .map_err(|error| CommandError::Refused(error.to_string()))?;
-    replayed.set_rust_dsl_state(Some(source.to_owned()), Some(evaluated.bindings));
+    replayed.set_rust_dsl_state(Some(source.to_owned()), Some(ownership));
     session.replace_with(replayed);
     Ok(ApplyRustDslInfo {
         records,

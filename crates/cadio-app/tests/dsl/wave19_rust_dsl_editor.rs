@@ -230,3 +230,60 @@ fn a_staged_program_cannot_hide_new_drawing_records_from_the_rust_editor() {
         "{err}"
     );
 }
+
+#[test]
+fn applying_rust_changes_the_base_without_discarding_the_active_variant() {
+    let mut app = super::mounted();
+    for (id, args) in [
+        (
+            "doc.create_body",
+            json!({"width":60,"height":36,"below":4,"above":4}),
+        ),
+        ("doc.set_parameter", json!({"name":"span","expr":"60"})),
+        (
+            "doc.bind_parameter",
+            json!({"target":"h1.width","expr":"span"}),
+        ),
+        (
+            "doc.set_configuration",
+            json!({"name":"wide","description":"Motor plate","parameters":{"span":70}}),
+        ),
+        ("doc.activate_configuration", json!({"name":"wide"})),
+    ] {
+        app.call(id, args).unwrap();
+    }
+    let table = app.call("observe.configurations", json!({})).unwrap();
+    let source = app.call("observe.rust_dsl", json!({})).unwrap()["source"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let edited = source.replace("60.0", "62.0");
+    assert_ne!(edited, source);
+    app.call("ui.rust_edit", json!({"active":true,"text":edited}))
+        .unwrap();
+    app.click("source:rust:apply");
+    assert!(!app.has("source:rust:error"));
+    assert_eq!(
+        app.call("observe.configurations", json!({})).unwrap(),
+        table
+    );
+    assert_eq!(
+        app.call("observe.report", json!({})).unwrap()["volume"],
+        20160.
+    );
+    let before = app.state.borrow().session().undo_depth();
+    let error = app
+        .call(
+            "doc.apply_rust_dsl",
+            json!({"source":edited.replace("span","length")}),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("wide"), "{error}");
+    assert_eq!(app.state.borrow().session().undo_depth(), before);
+    app.call("doc.remove_configuration", json!({"name":"wide"}))
+        .unwrap();
+    assert_eq!(
+        app.call("observe.report", json!({})).unwrap()["volume"],
+        17856.
+    );
+}

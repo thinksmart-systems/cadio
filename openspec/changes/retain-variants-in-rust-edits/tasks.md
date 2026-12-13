@@ -1,0 +1,3 @@
+- [x] Share the configuration transfer between save, source preview and application.
+- [x] Exercise the mounted Rust editor and interactive preview with an active override.
+- [x] Verify refusal of a renamed input and the changed base after removing the override.
