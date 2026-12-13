@@ -104,6 +104,7 @@ struct SeedContext {
     tmp: TempDirGuard,
     saved_doc: PathBuf,
     patched_doc: PathBuf,
+    review: Value,
     autosave_file: PathBuf,
     step_solid: PathBuf,
     step_assembly: PathBuf,
@@ -164,6 +165,7 @@ impl SeedContext {
             tmp,
             saved_doc,
             patched_doc,
+            review: Value::Null,
             autosave_file,
             step_solid,
             step_assembly,
@@ -647,23 +649,11 @@ pub fn plate() -> Part {
                 "doc.create_body",
                 json!({ "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }),
             );
-            run(
-                "doc.save",
-                json!({ "path": ctx.saved_doc.display().to_string() }),
-            );
-            run(
-                "doc.set_params",
-                json!({ "id": "f1", "params": { "width": 30.0 } }),
-            );
-            run(
-                "doc.save",
-                json!({ "path": ctx.patched_doc.display().to_string() }),
-            );
-            // Reopen the base saved doc so doc.patch/doc.apply_patch see matching base digest.
-            run(
-                "doc.open",
-                json!({ "path": ctx.saved_doc.display().to_string() }),
-            );
+            run("doc.save", json!({"path": ctx.saved_doc}));
+            run("doc.set_params", json!({"id":"f1","params":{"width":30.0}}));
+            run("doc.save", json!({"path": ctx.patched_doc}));
+            run("doc.open", json!({"path": ctx.saved_doc}));
+            ctx.review = run("doc.patch", json!({"path": ctx.patched_doc}));
         }
         SeedKind::WithLinkedComponent => {
             // A document saved beside the parts it links. One of them is edited on disk and not
@@ -1694,8 +1684,8 @@ fn contract_matrix() -> Vec<ContractSpec> {
             id: "doc.apply_patch",
             seed: WithSavedDoc,
             undo: DocUndo,
-            valid_params: |c| json!({ "path": c.patched_doc.display().to_string(), "discard": true }),
-            invalid_params: |c| json!({ "path": c.tmp.path("no_patch.cadio").display().to_string(), "discard": true }),
+            valid_params: |c| json!({"path":c.patched_doc,"base_digest":c.review["base_digest"],"expected_digest":c.review["digest"]}),
+            invalid_params: |c| json!({"path":c.patched_doc,"base_digest":"stale","expected_digest":c.review["digest"]}),
             expect_result_keys: &["path", "name", "dirty", "records"],
             result_check: None,
             needs_allow_paths: true,

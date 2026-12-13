@@ -511,7 +511,7 @@ fn cli_cadio_run_plan_against_base_emits_diff_and_patch_that_applies_cleanly() {
         registry
             .call(
                 "doc.apply_patch",
-                json!({ "path": patch_file.to_str().unwrap(), "discard": true }),
+                json!({"path":patch_file,"base_digest":patch["base_digest"],"expected_digest":patch["digest"]}),
                 &mut session,
                 &ui,
             )
@@ -729,7 +729,7 @@ fn cli_cadio_run_plan_against_constrained_base_updates_constraints_and_applies_p
         registry
             .call(
                 "doc.apply_patch",
-                json!({ "path": patch_file.to_str().unwrap(), "discard": true }),
+                json!({"path":patch_file,"base_digest":patch["base_digest"],"expected_digest":patch["digest"]}),
                 &mut session,
                 &ui,
             )
@@ -906,7 +906,7 @@ fn cli_plan_review_and_apply_read_the_part_beside_the_document() {
     target
         .call(
             "doc.apply_patch",
-            json!({"path":proposal,"expected_digest":review["digest"]}),
+            json!({"path":proposal,"base_digest":review["base_digest"],"expected_digest":review["digest"]}),
         )
         .unwrap();
     assert_eq!(
@@ -917,4 +917,75 @@ fn cli_plan_review_and_apply_read_the_part_beside_the_document() {
     let before = program::save(target.session()).to_text();
     assert!(target.call("doc.patch", json!({"path":proposal})).is_err());
     assert_eq!(program::save(target.session()).to_text(), before);
+}
+
+#[test]
+fn patch_acceptance_checks_both_reviewed_versions_and_retry_preserves_history() {
+    use cadio_app::session::driver::Driver;
+    let dir = TempDir::new("reviewed-versions");
+    let base = dir.path().join("base.cadio");
+    let proposal = dir.path().join("proposal.cadio");
+    let mut driver = Driver::new();
+    let snapshot = |s: &Session| {
+        (
+            program::save(s).to_text(),
+            s.path().map(str::to_owned),
+            s.is_dirty(),
+            s.revision(),
+            s.undo_depth(),
+            s.redo_depth(),
+        )
+    };
+    let edit = |width: f64| json!({"id":"f1","params":{"width":width}});
+    driver
+        .call(
+            "doc.create_body",
+            json!({"width":60,"height":36,"below":4,"above":4}),
+        )
+        .unwrap();
+    driver.call("doc.save", json!({"path":base})).unwrap();
+    driver.call("doc.set_params", edit(70.)).unwrap();
+    driver.call("doc.save", json!({"path":proposal})).unwrap();
+    driver.call("doc.open", json!({"path":base})).unwrap();
+    let review = driver
+        .call("doc.patch", json!({"path":proposal}))
+        .unwrap()
+        .result;
+    let args = json!({"path":proposal,"base_digest":review["base_digest"],"expected_digest":review["digest"],"discard":true});
+    for field in ["base_digest", "expected_digest"] {
+        let mut missing = args.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(driver.call("doc.apply_patch", missing).is_err());
+    }
+    driver.call("doc.set_params", edit(65.)).unwrap();
+    driver.call("doc.save", json!({"path":base})).unwrap();
+    let moved = snapshot(driver.session());
+    let refused = driver
+        .call("doc.apply_patch", args.clone())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains(review["base_digest"].as_str().unwrap()),
+        "{refused}"
+    );
+    assert!(refused.contains(&program::save(driver.session()).digest().to_string()));
+    assert_eq!(snapshot(driver.session()), moved);
+    let next = driver
+        .call("doc.patch", json!({"path":proposal}))
+        .unwrap()
+        .result;
+    let mut apply = args;
+    apply["base_digest"] = next["base_digest"].clone();
+    std::fs::copy(&base, &proposal).unwrap();
+    assert!(driver.call("doc.apply_patch", apply.clone()).is_err());
+    assert_eq!(snapshot(driver.session()), moved);
+    std::fs::write(&proposal, next["text"].as_str().unwrap()).unwrap();
+    driver.call("doc.apply_patch", apply.clone()).unwrap();
+    let applied = snapshot(driver.session());
+    assert_eq!(applied.0, next["text"]);
+    assert_eq!(applied.4, moved.4 + 1);
+    driver.call("doc.apply_patch", apply).unwrap();
+    assert_eq!(snapshot(driver.session()), applied);
+    driver.call("doc.undo", json!({})).unwrap();
+    assert_eq!(program::save(driver.session()).to_text(), moved.0);
 }

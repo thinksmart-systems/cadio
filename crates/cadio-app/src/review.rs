@@ -11,8 +11,6 @@ pub(crate) const PATCH_MODIFIED_PREFIX: &str = "patch_mod:";
 pub(crate) struct PendingPatchReview {
     pub path: String,
     pub review: crate::session::builtin::PatchReview,
-    pub base_revision: u64,
-    pub base_digest: String,
     pub added_entities: Vec<SceneEntity>,
     pub modified_entities: Vec<SceneEntity>,
     pub hidden_sources: Vec<String>,
@@ -26,18 +24,19 @@ pub(crate) struct PendingPatchReview {
 impl PendingPatchReview {
     pub fn has_drift(&self, session: &crate::session::Session) -> bool {
         !self.review.drift.is_empty()
-            || session.revision() != self.base_revision
-            || crate::session::program::save(session).digest().to_string() != self.base_digest
+            || session.revision() != self.review.base_revision
+            || crate::session::program::save(session).digest().to_string()
+                != self.review.base_digest
     }
 
     pub fn drift_reasons(&self, session: &crate::session::Session) -> Vec<String> {
         let mut reasons = self.review.drift.clone();
         let current_rev = session.revision();
         let current_digest = crate::session::program::save(session).digest().to_string();
-        if current_rev != self.base_revision || current_digest != self.base_digest {
+        if current_rev != self.review.base_revision || current_digest != self.review.base_digest {
             reasons.push(format!(
                 "document mutated since patch creation (rev {} -> {current_rev})",
-                self.base_revision
+                self.review.base_revision
             ));
         }
         reasons
@@ -212,8 +211,6 @@ impl PendingPatchReview {
 
         PendingPatchReview {
             path,
-            base_revision: review.base_revision,
-            base_digest: review.base_digest.clone(),
             review,
             added_entities,
             modified_entities,

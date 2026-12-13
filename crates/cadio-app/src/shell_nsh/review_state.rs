@@ -120,12 +120,12 @@ impl Workbench {
                     return Err(refusal(p.drift_reasons(&tab.session).join("; ")));
                 }
                 let path = p.path.clone();
-                let digest = p.review.digest.clone();
-                let applied = self.dispatch(
-                    "doc.apply_patch",
-                    json!({"path":path,"discard":true,"expected_digest":digest}),
-                    policy,
-                )?;
+
+                let args = json!({
+                    "path":path, "discard":true,
+                    "base_digest":p.review.base_digest, "expected_digest":p.review.digest
+                });
+                let applied = self.dispatch("doc.apply_patch", args, policy)?;
                 self.dismiss_review();
                 return Ok(CallOutcome {
                     result: json!({"applied":true,"path":path,"revision":self.session().revision()}),

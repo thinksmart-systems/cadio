@@ -906,10 +906,7 @@ fn verify_benchmark_end_to_end(
             &registry,
             &mut target_session,
             "doc.apply_patch",
-            json!({
-                "path": patch_file.to_str().expect("utf8 patch path"),
-                "discard": true
-            }),
+            json!({"path":patch_file,"base_digest":review["base_digest"],"expected_digest":review["digest"]}),
         );
     });
 

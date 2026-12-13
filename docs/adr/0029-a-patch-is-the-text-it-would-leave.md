@@ -13,11 +13,11 @@ meet: the state a change would produce, reviewable before it is the state.
 - `doc.patch { path }` reviews one: it parses the file, names the identity-level changes
   (`added`, `removed`, `changed` with the parameter and both values), and says whether the text
   replays. Nothing is applied, so a review costs nothing to throw away.
-- `doc.apply_patch { path }` applies it in one step: the text is replayed into a session of its own
-  and that session replaces the open one only when the replay is whole. A patch that refuses leaves
-  the open document byte for byte as it was — atomicity falls out of replaying elsewhere first.
-- **Idempotence is the diff.** Applying the same patch twice leaves the same text, so the second
-  review finds nothing to change. There is no patch id to track and no journal to keep.
+- `doc.apply_patch { path, base_digest, expected_digest }` requires both digests from the review.
+  The reviewed base must match the open document and the proposed text must match the expected
+  digest. The new session replaces the old one in a single undo step after a successful replay.
+- Applying the same patch twice keeps the session, path and undo history intact on the second
+  call. The open document already matches the reviewed result.
 - **Drift is reported, not merged.** A patch is written against a version. If one of its statements
   resolves to a different entity than the open document's — the same id now naming another kind of
   statement, or a recorded creation the replay does not reproduce — the review lists it and the

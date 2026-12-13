@@ -10,24 +10,32 @@ pub(super) struct ApplyPatchParams {
     /// Explicitly allow replacing unsaved work.
     #[serde(default)]
     discard: bool,
-    /// If supplied, only apply the proposal with this reviewed document digest.
-    #[serde(default)]
-    expected_digest: Option<String>,
+    /// Digest of the open document at review time.
+    base_digest: String,
+    /// Digest of the proposed document at review time.
+    expected_digest: String,
 }
 
 pub(super) fn apply(
     ctx: &mut CallCtx<'_>,
     params: ApplyPatchParams,
 ) -> Result<DocumentPath, CommandError> {
-    let (review, replayed, proposed) = review_patch_inner(ctx, &params.path)?;
-    if params
-        .expected_digest
-        .as_ref()
-        .is_some_and(|digest| digest != &review.digest)
-    {
-        return Err(CommandError::Refused(
-            "the proposed file changed since review; review it again before applying".into(),
-        ));
+    let (review, replayed) = review_patch_inner(ctx, &params.path)?;
+    if params.expected_digest != review.digest {
+        return Err(CommandError::Refused(format!(
+            "the proposed file changed since review: expected {}, found {}",
+            params.expected_digest, review.digest
+        )));
+    }
+    // A retry after success has already reached its destination.
+    if review.base_digest == review.digest {
+        return Ok(document_path(ctx.session));
+    }
+    if params.base_digest != review.base_digest {
+        return Err(CommandError::Refused(format!(
+            "the open document changed since review: expected {}, found {}",
+            params.base_digest, review.base_digest
+        )));
     }
     if !review.drift.is_empty() {
         return Err(CommandError::Refused(format!(
@@ -50,15 +58,8 @@ pub(super) fn apply(
     let replayed = replayed
         .ok_or_else(|| CommandError::Refused("the proposed document did not replay".into()))?;
     crate::session::program::remember(&params.path);
-    let name = proposed.name;
-    ctx.session
-        .replace_with_patch(replayed, params.path.clone());
-    Ok(DocumentPath {
-        path: Some(params.path),
-        name,
-        dirty: ctx.session.is_dirty(),
-        records: ctx.session.program().len(),
-    })
+    ctx.session.replace_with_patch(replayed, params.path);
+    Ok(document_path(ctx.session))
 }
 
 pub(super) fn input_changes(
