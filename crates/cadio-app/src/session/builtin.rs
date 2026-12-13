@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 pub(crate) use sketch_pointer::SketchAddParams;
 use sketch_pointer::{SketchAddInfo, SketchHoverInfo};
 
-use super::command::{Requirement, command};
+use super::command::{Requirement, command, command_with_reply};
 use super::mate_solver::{KinematicSweepOutcome, ObserveKinematicSweepParams};
 use super::{
     BomRow, CallCtx, ClashPair, Command, CommandError, DisplayStyle, Group, HandleInfo, HealResult,
@@ -8741,28 +8741,28 @@ pub fn builtin() -> Vec<Command> {
             },
         )
         .off_tile(),
-        command::<CylinderParams, FeatureInfo>(
+        command_with_reply::<CylinderParams, FeatureInfo>(
             "doc.create_cylinder",
             "Create a cylinder",
             "Cylinder",
             Group::Document,
             None,
-            |ctx, params| {
+            |ctx, params, reply| {
                 let feature = ctx
                     .session
                     .create_cylinder(params.radius, params.height, params.name)
                     .map_err(CommandError::Refused)?;
-                Ok(FeatureInfo::of(feature))
+                Ok(reply.then(|| FeatureInfo::of(feature)))
             },
         )
         .recorded(),
-        command::<SlotParams, FeatureInfo>(
+        command_with_reply::<SlotParams, FeatureInfo>(
             "doc.create_slot",
             "Create a slot",
             "Slot",
             Group::Document,
             None,
-            |ctx, params| {
+            |ctx, params, reply| {
                 let feature = ctx
                     .session
                     .create_slot(
@@ -8773,17 +8773,17 @@ pub fn builtin() -> Vec<Command> {
                         params.name,
                     )
                     .map_err(CommandError::Refused)?;
-                Ok(FeatureInfo::of(feature))
+                Ok(reply.then(|| FeatureInfo::of(feature)))
             },
         )
         .recorded(),
-        command::<CreateProfileParams, FeatureInfo>(
+        command_with_reply::<CreateProfileParams, FeatureInfo>(
             cadio_model::commands::CREATE_PROFILE,
             "Create a body from a drawn outline",
             "Profile",
             Group::Document,
             None,
-            |ctx, params| {
+            |ctx, params, reply| {
                 let feature = ctx
                     .session
                     .create_profile(
@@ -8813,18 +8813,18 @@ pub fn builtin() -> Vec<Command> {
                         params.name,
                     )
                     .map_err(CommandError::Refused)?;
-                Ok(FeatureInfo::of(feature))
+                Ok(reply.then(|| FeatureInfo::of(feature)))
             },
         )
         .recorded()
         .off_tile(),
-        command::<RevolveParams, FeatureInfo>(
+        command_with_reply::<RevolveParams, FeatureInfo>(
             "doc.revolve",
             "Create a body of revolution",
             "Revolve",
             Group::Document,
             None,
-            |ctx, params| {
+            |ctx, params, reply| {
                 let feature = ctx
                     .session
                     .create_revolve(
@@ -8839,17 +8839,17 @@ pub fn builtin() -> Vec<Command> {
                         params.name,
                     )
                     .map_err(CommandError::Refused)?;
-                Ok(FeatureInfo::of(feature))
+                Ok(reply.then(|| FeatureInfo::of(feature)))
             },
         )
         .recorded(),
-        command::<CreateBodyParams, FeatureInfo>(
+        command_with_reply::<CreateBodyParams, FeatureInfo>(
             cadio_model::commands::CREATE_BODY,
             "Create a body by extrusion",
             "Box",
             Group::Document,
             Some("b"),
-            |ctx, params| {
+            |ctx, params, reply| {
                 let feature = ctx
                     .session
                     .create_body(
@@ -8861,7 +8861,7 @@ pub fn builtin() -> Vec<Command> {
                         params.name,
                     )
                     .map_err(CommandError::Refused)?;
-                Ok(FeatureInfo::of(feature))
+                Ok(reply.then(|| FeatureInfo::of(feature)))
             },
         )
         .recorded(),

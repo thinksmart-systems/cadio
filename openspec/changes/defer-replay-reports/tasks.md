@@ -1,0 +1,3 @@
+- [x] Defer primitive measurements during internal replay.
+- [x] Check command output, refusal and the command contract matrix.
+- [x] Measure successive parameter updates against identical final document and program observations.

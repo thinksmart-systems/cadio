@@ -703,7 +703,7 @@ pub fn replay_record(
         session.beside = Some(id.clone());
     }
     session.set_statement_record(record.at.is_some());
-    let outcome = registry.call(&record.command, params, session, ui);
+    let outcome = registry.replay(&record.command, params, session, ui);
     session.expect_id(None);
     session.set_statement_record(false);
     session.beside = None;
