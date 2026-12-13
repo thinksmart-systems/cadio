@@ -1347,7 +1347,7 @@ impl Part21 {
             if name == "PRODUCT"
                 && let Ok(items) = named(arguments, 1)
             {
-                let label = unquoted(items[0]);
+                let label = product::label(items[0]);
                 if !label.is_empty() {
                     return Some(label);
                 }

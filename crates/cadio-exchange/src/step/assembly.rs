@@ -257,7 +257,7 @@ pub fn step_nested_assembly_with_pmi(
         format!("'',#{origin_pt},#{origin_z},#{origin_x}"),
     );
 
-    let root_name = assembly.name.replace('\'', "''");
+    let root_name = product::encode_label(&assembly.name);
     let root_id = "assembly";
     let root_pd = product::definition(
         &mut entities,
@@ -387,7 +387,7 @@ fn emit_child(
                 }
             }
 
-            let pname = name.replace('\'', "''");
+            let pname = product::encode_label(name);
             let part_pd = product::definition(
                 ctx.entities,
                 child_id,
@@ -418,7 +418,7 @@ fn emit_child(
                     "STEP sub-assembly `{name}` must contain at least one child"
                 )));
             }
-            let sname = name.replace('\'', "''");
+            let sname = product::encode_label(name);
             let sub_pd = product::definition(
                 ctx.entities,
                 child_id,

@@ -4,10 +4,6 @@ use super::*;
 ///
 /// Comments and semicolons inside quoted strings are stepped over, so a statement ends only
 /// where the syntax says it does.
-///
-/// shortcut: an escape of two quotes inside one string is read as two delimiters rather
-/// than one quote, which only matters for a string holding a comment marker or a semicolon;
-/// upgrade when a file this module did not write has to be read.
 pub(super) fn statements(text: &str) -> Vec<(usize, String)> {
     let mut finished = Vec::new();
     let mut current = String::new();
@@ -172,8 +168,11 @@ pub(super) fn arguments_of(text: &str) -> Vec<&str> {
     let mut items = Vec::new();
     let mut depth = 0usize;
     let mut start = 0;
+    let mut quoted = false;
     for (index, character) in text.char_indices() {
         match character {
+            '\'' => quoted = !quoted,
+            _ if quoted => continue,
             '(' => depth += 1,
             ')' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {

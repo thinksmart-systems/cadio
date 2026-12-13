@@ -1,0 +1,2 @@
+- [x] Respect quoted arguments and encode and decode product labels.
+- [x] Verify a vendor-style name, a renamed part and stable product identity.
