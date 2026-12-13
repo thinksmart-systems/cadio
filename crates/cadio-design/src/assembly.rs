@@ -686,21 +686,8 @@ fn mat_mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
 }
 
 fn matrix_to_euler(m: [[f64; 3]; 3]) -> (f64, f64, f64) {
-    let sb = (-m[1][2]).clamp(-1.0, 1.0);
-    let tilt = sb.asin();
-    let cb = tilt.cos();
-    let (turn, roll) = if cb.abs() > 1e-12 {
-        (m[1][0].atan2(m[1][1]), m[0][2].atan2(m[2][2]))
-    } else if sb > 0.0 {
-        (0.0, m[0][1].atan2(m[0][0]))
-    } else {
-        (0.0, (-m[0][1]).atan2(m[0][0]))
-    };
-    (
-        clean_zero(turn.to_degrees()),
-        clean_zero(tilt.to_degrees()),
-        clean_zero(roll.to_degrees()),
-    )
+    let (spin, tilt, roll) = OccurrencePlacement::angles_from_rotation_matrix(m);
+    (clean_zero(spin), clean_zero(tilt), clean_zero(roll))
 }
 
 fn clean_zero(value: f64) -> f64 {

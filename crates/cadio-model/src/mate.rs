@@ -782,6 +782,28 @@ struct RigidTransform {
     trans: [f64; 3],
 }
 
+impl OccurrencePlacement {
+    /// Place a local occurrence in this parent's frame.
+    pub fn compose(self, local: Self) -> Self {
+        RigidTransform::from_placement(self)
+            .compose(RigidTransform::from_placement(local))
+            .to_placement()
+    }
+
+    /// Express this world placement in the immediate parent's frame.
+    pub fn relative_to(self, parent: Self) -> Self {
+        let mut local = RigidTransform::from_placement(self);
+        let outer = RigidTransform::from_placement(parent);
+        let inverse = transpose(outer.rot);
+        local.trans = mat_vec(
+            inverse,
+            std::array::from_fn(|i| local.trans[i] - outer.trans[i]),
+        );
+        local.rot = mat_mul(inverse, local.rot);
+        local.to_placement()
+    }
+}
+
 impl RigidTransform {
     fn from_placement(placement: OccurrencePlacement) -> Self {
         Self {

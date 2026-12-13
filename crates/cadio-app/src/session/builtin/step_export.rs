@@ -5,7 +5,6 @@ use super::{
 };
 use crate::session::links::LinkedPart;
 use crate::session::links::{document_parts, is_assembly_definition};
-use crate::session::placement::{compose_occurrence_placements, relative_to};
 use cadio_exchange::step::{
     StepAssemblyChild as Child, StepAssemblyNode as Node, StepNestedAssembly,
 };
@@ -144,7 +143,7 @@ impl Products {
                     .1
                     .push((part, copy / n));
             } else {
-                let local = relative_to(parent, part.placement);
+                let local = part.placement.relative_to(parent);
                 leaves
                     .entry(&part.definition)
                     .or_insert_with(Vec::new)
@@ -162,8 +161,7 @@ impl Products {
             });
         }
         for (frame, group) in branches.into_values() {
-            let world =
-                compose_occurrence_placements(parent, frame.placement).to_occurrence_placement();
+            let world = parent.compose(frame.placement);
             let content = self.children(group, depth + 1, world)?;
             let node = self.product(frame, content);
             children.push(Child {
@@ -207,7 +205,7 @@ impl Products {
 }
 
 fn same_placement(a: At, b: At) -> bool {
-    let delta = relative_to(a, b);
+    let delta = b.relative_to(a);
     [
         delta.x, delta.y, delta.z, delta.spin, delta.tilt, delta.roll,
     ]
