@@ -411,6 +411,25 @@ impl Draft {
             && self.freeform.editing.is_none()
             && self.selected_segments.is_empty()
     }
+    fn typed_corner(&self, origin: Point2, dims: SketchInputValue) -> Point2 {
+        let (x, y) = match dims {
+            SketchInputValue::Single(s) => (s, s),
+            SketchInputValue::Pair(x, y) => (x, y),
+        };
+        let sign = |size: f64, delta: f64| {
+            if size > 0. && delta < -1e-6 {
+                -size
+            } else {
+                size
+            }
+        };
+        let cursor = self.cursor.unwrap_or(origin);
+        let scale = if self.tool == "center_rect" { 0.5 } else { 1. };
+        Point2::new(
+            origin.x + scale * sign(x, cursor.x - origin.x),
+            origin.y + scale * sign(y, cursor.y - origin.y),
+        )
+    }
     fn numeric(&mut self, value: &str) -> Result<(), CommandError> {
         if let Some((w, h)) = self.initial_size(value) {
             if w < 0.05 || h < 0.05 {
@@ -433,23 +452,7 @@ impl Draft {
                 let origin = self
                     .anchor
                     .ok_or_else(|| refusal("enter the first corner or center coordinates first"))?;
-                let (x, y) = match dims {
-                    SketchInputValue::Single(s) => (s, s),
-                    SketchInputValue::Pair(x, y) => (x, y),
-                };
-                let sign = |size: f64, delta: f64| {
-                    if size > 0. && delta < -1e-6 {
-                        -size
-                    } else {
-                        size
-                    }
-                };
-                let cursor = self.cursor.unwrap_or(origin);
-                let scale = if self.tool == "center_rect" { 0.5 } else { 1. };
-                self.add(Point2::new(
-                    origin.x + scale * sign(x, cursor.x - origin.x),
-                    origin.y + scale * sign(y, cursor.y - origin.y),
-                ))
+                self.add(self.typed_corner(origin, dims))
             }
             SketchInputValue::Pair(x, y) if self.tool == "circle" => self.add(Point2::new(x, y)),
             SketchInputValue::Single(r) if self.tool == "circle" => {

@@ -65,9 +65,8 @@ impl Draft {
             && matches!(self.tool.as_str(), "rect" | "center_rect")
             && !self.freeform.typed.is_empty()
         {
-            let mut preview = self.clone();
-            preview.numeric(&self.freeform.typed).ok()?;
-            return preview.points.get(2).copied();
+            let dims = parse_sketch_input(&self.freeform.typed).ok()?;
+            return Some(self.typed_corner(self.anchor?, dims));
         }
         self.cursor
     }
@@ -164,6 +163,10 @@ impl Draft {
         match which {
             "dof" if self.points.is_empty() => String::new(),
             "dof" => r.map(|r| format!("DOF {}", r.dof)).unwrap_or_default(),
+            "state" => r
+                .map(|r| crate::session::sketch_constraints::constraint_status_label(r.status))
+                .unwrap_or("under_constrained")
+                .into(),
             "status" if self.points.is_empty() => String::new(),
             "status" => r
                 .map(|r| {
@@ -288,5 +291,21 @@ impl Draft {
             }
         }
         actions
+    }
+}
+
+#[test]
+fn typed_preview_keeps_the_requested_quadrant_and_reports_state_apart_from_snap() {
+    let mut w = Workbench::new();
+    w.call("sketch.begin", json!({"tool":"rect"})).unwrap();
+    let mut d = w.sketch_draft().unwrap().clone();
+    d.anchor = Some(Point2::new(0., 0.));
+    d.freeform.typed = "8x4".into();
+    d.snap = Some(crate::sketch_tools::SketchSnapKind::CloseLoop);
+    assert_eq!(d.telemetry("state"), "under_constrained");
+    for (x, y) in [(8., 4.), (-8., 4.), (8., -4.), (-8., -4.)] {
+        d.cursor = Some(Point2::new(x, y));
+        assert_eq!(d.preview_corner(), d.cursor);
+        assert_eq!(d.rectangle(), Some((8., 4.)));
     }
 }
