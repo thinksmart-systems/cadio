@@ -398,13 +398,14 @@ fn a_target_that_is_not_a_box_is_refused_rather_than_guessed_at() {
     ));
 }
 
+#[path = "kernel/frustum.rs"]
+mod frustum;
+
 mod a_cylinder_through_a_plate {
+    use super::frustum::frustum;
     use super::*;
     use cadio_kernel::{BooleanOperation, cut};
-    use cadio_model::{
-        Body, Builder, Coedge, CurveDef, CurveRef, Edge, Face, Loop, Sense, Shell, SurfaceDef,
-        SurfaceRef, Turn, Vertex,
-    };
+    use cadio_model::{Body, Turn};
 
     /// 20 by 10 on the xy plane, 10 thick: plan area 200, perimeter 60, caps at z = -5 and 5.
     fn plate() -> Body {
@@ -431,156 +432,6 @@ mod a_cylinder_through_a_plate {
         .expect("a cylindrical tool")
     }
 
-    /// A frustum: two planar ends and one conical wall, which is what a countersink tool
-    /// would present to the plate. The kernel has no constructor for one, so the test
-    /// states the three faces itself.
-    fn frustum(bottom_radius: f64, top_radius: f64, bottom_z: f64, top_z: f64) -> Body {
-        let axis = Vector3::new(0.0, 0.0, 1.0);
-        let mut builder = Builder::new();
-        let mut body = Body {
-            kind: cadio_model::BodyKind::Solid,
-            id: builder.id(),
-            sweep: None,
-            shells: Vec::new(),
-            edges: Vec::new(),
-            vertices: Vec::new(),
-            surfaces: Vec::new(),
-            curves: Vec::new(),
-            tolerance: Tolerance::for_scale(20.0),
-        };
-        let bottom_point = Point3::new(bottom_radius, 0.0, bottom_z);
-        let top_point = Point3::new(top_radius, 0.0, top_z);
-        let v_bottom = builder.id();
-        body.vertices.push(Vertex {
-            id: v_bottom,
-            point: bottom_point,
-            tolerance: cadio_model::Tolerance::default(),
-        });
-        let v_top = builder.id();
-        body.vertices.push(Vertex {
-            id: v_top,
-            point: top_point,
-            tolerance: cadio_model::Tolerance::default(),
-        });
-
-        let bottom_circle = CurveRef(body.curves.len());
-        body.curves.push(CurveDef::circle(
-            Point3::new(0.0, 0.0, bottom_z),
-            axis,
-            bottom_radius,
-        ));
-        let top_circle = CurveRef(body.curves.len());
-        body.curves.push(CurveDef::circle(
-            Point3::new(0.0, 0.0, top_z),
-            axis,
-            top_radius,
-        ));
-        let seam_curve = CurveRef(body.curves.len());
-        body.curves.push(CurveDef::line(bottom_point, top_point));
-
-        let bottom_edge = builder.id();
-        body.edges.push(Edge {
-            id: bottom_edge,
-            curve: bottom_circle,
-            vertices: [v_bottom, v_bottom],
-            tolerance: cadio_model::Tolerance::default(),
-        });
-        let top_edge = builder.id();
-        body.edges.push(Edge {
-            id: top_edge,
-            curve: top_circle,
-            vertices: [v_top, v_top],
-            tolerance: cadio_model::Tolerance::default(),
-        });
-        let seam_edge = builder.id();
-        body.edges.push(Edge {
-            id: seam_edge,
-            curve: seam_curve,
-            vertices: [v_bottom, v_top],
-            tolerance: cadio_model::Tolerance::default(),
-        });
-
-        let surface = |body: &mut Body, surface: SurfaceDef| {
-            let reference = SurfaceRef(body.surfaces.len());
-            body.surfaces.push(surface);
-            reference
-        };
-        let bottom_surface = surface(
-            &mut body,
-            SurfaceDef::plane(
-                Point3::new(0.0, 0.0, bottom_z),
-                Vector3::new(0.0, 0.0, -1.0),
-            ),
-        );
-        let bottom_face = builder.id();
-        let top_surface = surface(
-            &mut body,
-            SurfaceDef::plane(Point3::new(0.0, 0.0, top_z), Vector3::new(0.0, 0.0, 1.0)),
-        );
-        let top_face = builder.id();
-        let slope = (top_radius - bottom_radius) / (top_z - bottom_z);
-        let apex = Point3::new(0.0, 0.0, bottom_z - bottom_radius / slope);
-        let wall_surface = surface(&mut body, SurfaceDef::cone(apex, axis, slope));
-        let wall_face = builder.id();
-
-        let coedge = |edge| Coedge {
-            pcurve: None,
-            edge,
-            sense: Sense::Forward,
-        };
-        body.shells.push(Shell {
-            boundary: None,
-            faces: vec![
-                Face {
-                    domain: None,
-                    id: bottom_face,
-                    surface: bottom_surface,
-                    sense: Sense::Forward,
-                    loops: vec![Loop {
-                        internal: false,
-                        split: None,
-                        coedges: vec![coedge(bottom_edge)],
-                    }],
-                    tolerance: cadio_model::Tolerance::default(),
-                },
-                Face {
-                    domain: None,
-                    id: top_face,
-                    surface: top_surface,
-                    sense: Sense::Forward,
-                    loops: vec![Loop::outer(vec![coedge(top_edge)])],
-                    tolerance: cadio_model::Tolerance::default(),
-                },
-                Face {
-                    domain: None,
-                    id: wall_face,
-                    surface: wall_surface,
-                    sense: Sense::Forward,
-                    loops: vec![Loop {
-                        internal: false,
-                        split: None,
-                        coedges: vec![
-                            coedge(seam_edge),
-                            coedge(top_edge),
-                            Coedge {
-                                pcurve: None,
-                                edge: seam_edge,
-                                sense: Sense::Reversed,
-                            },
-                            Coedge {
-                                pcurve: None,
-                                edge: bottom_edge,
-                                sense: Sense::Reversed,
-                            },
-                        ],
-                    }],
-                    tolerance: cadio_model::Tolerance::default(),
-                },
-            ],
-        });
-        body
-    }
-
     fn assert_refused(plate: &Body, tool: &Body, expected: &str) {
         match cut(plate, tool) {
             Err(KernelError::Unsupported { capability, reason }) => {
@@ -601,21 +452,44 @@ mod a_cylinder_through_a_plate {
         );
         assert_eq!(
             holed.edges.len(),
-            15,
-            "twelve plate edges, the two rims and the seam"
+            14,
+            "twelve plate edges and two shared rims without an artificial seam"
         );
         assert_eq!(
             holed.vertices.len(),
             10,
-            "eight corners and the seam's two ends"
+            "eight corners and one vertex on each closed rim"
         );
         validate::validate(&holed).expect("the cut body is valid");
         let punctured = holed.shells[0]
             .faces
             .iter()
-            .filter(|face| face.loops.len() == 2)
+            .filter(|face| {
+                matches!(
+                    holed.surface(face.surface),
+                    Some(cadio_model::SurfaceDef::Plane { .. })
+                ) && face.loops.len() == 2
+                    && face.loops.iter().filter(|l| l.internal).count() == 1
+            })
             .count();
         assert_eq!(punctured, 2, "both caps carry the hole's rim");
+        let wall = holed.shells[0]
+            .faces
+            .iter()
+            .find(|f| {
+                matches!(
+                    holed.surface(f.surface),
+                    Some(cadio_model::SurfaceDef::Cylinder { .. })
+                )
+            })
+            .expect("one bore wall");
+        assert_eq!(wall.loops.len(), 2);
+        for rim in &wall.loops {
+            assert_eq!(rim.coedges.len(), 1);
+            let edge = holed.edge(rim.coedges[0].edge).unwrap();
+            assert_eq!(edge.vertices[0], edge.vertices[1]);
+            assert_eq!(holed.faces_of_edge(edge.id).len(), 2);
+        }
         let circles = holed
             .curves
             .iter()

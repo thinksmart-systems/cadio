@@ -165,3 +165,39 @@ fn a_plate_face_can_run_against_its_plane_as_in_a_step_import() {
     assert_eq!(cut.face_count(), 7);
     assert!((mass::volume(&cut) - (1600. - PI * 16. / 15_f64.to_radians().cos())).abs() < 1e-8);
 }
+
+#[test]
+fn tilted_sections_bound_a_thin_wall_even_when_their_height_ranges_overlap() {
+    let stock = extrude(
+        &Profile::rectangle(20., 20.),
+        Limit::offset(0.75),
+        Limit::offset(0.75),
+        Tolerance::default(),
+    )
+    .unwrap();
+    let cutter = tool_at(60., 0., 10.).rotated_about(cadio_model::Axis::Z, 27.);
+    let (bore, history) = cadio_kernel::boolean::cut_journalled(&stock, &cutter).unwrap();
+    let fused = cadio_kernel::fuse::general_fuse(
+        &stock,
+        &cutter,
+        cadio_kernel::BooleanOperation::Removal,
+        Tolerance::for_scale(stock.extent().max(cutter.extent())),
+    )
+    .unwrap();
+    assert_eq!(bore, fused.body);
+    assert_eq!(history.changes(), fused.journal.changes());
+    validate::validate(&bore).unwrap();
+    assert_eq!(bore.face_count(), 7);
+    let expected = 600. - PI * 4. * 3.;
+    assert!((mass::volume(&bore) - expected).abs() < 1e-8);
+}
+
+#[test]
+fn a_second_drill_preserves_the_first_bore_and_both_openings() {
+    let first = cut(&plate(), &tool_at(0., -5., 8.)).unwrap();
+    let second = cut(&first, &tool_at(15., 4., 8.)).unwrap();
+    validate::validate(&second).unwrap();
+    assert_eq!(second.face_count(), 8);
+    let expected = 1600. - PI * 16. * (1. + 1. / 15_f64.to_radians().cos());
+    assert!((mass::volume(&second) - expected).abs() < 1e-8);
+}

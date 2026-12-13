@@ -385,6 +385,17 @@ pub(super) fn assemble_cells(
     if micro_tol.is_finite() && micro_tol > 0.0 {
         collapse_micro_edges(&mut body, micro_tol);
     }
+    // Simplification can replace several arcs with one shared closed rim.
+    // Keep only curves that still support an edge of the final solid.
+    let curves = std::mem::take(&mut body.curves);
+    let mut remap = BTreeMap::new();
+    for edge in &mut body.edges {
+        let old = edge.curve.0;
+        edge.curve = *remap.entry(old).or_insert_with(|| {
+            body.curves.push(curves[old].clone());
+            CurveRef(body.curves.len() - 1)
+        });
+    }
     normalize_tolerances(&mut body);
     let mut journal = builder.take_journal().unwrap_or_default();
     record_face_lineage(
@@ -1159,9 +1170,6 @@ pub(super) fn orient_loops(body: &mut Body, probes: &BTreeMap<EntityId, Point3>)
             let (shell, face, loop_) = keys[index];
             let face_ = &body.shells[shell].faces[face];
             let loop_ref = &face_.loops[loop_];
-            if loop_ref.internal {
-                continue;
-            }
             // Decide for the whole connected component. Reversing a cap alone
             // after assembly can leave both uses of its rim facing the same way.
             let outward = match body.surface(face_.surface) {
@@ -1178,7 +1186,13 @@ pub(super) fn orient_loops(body: &mut Body, probes: &BTreeMap<EntityId, Point3>)
                 _ => continue,
             };
             let signed = crate::mass::loop_vector_area(body, loop_ref).dot(outward);
-            oriented_area += if turn[index] { -signed } else { signed };
+            // Inner rims run clockwise in the outward frame. Their component
+            // may contain only the two loops shared by a cap and a bore.
+            oriented_area += if turn[index] ^ loop_ref.internal {
+                -signed
+            } else {
+                signed
+            };
         }
         let flip_all = if oriented_area.abs() > body.tolerance.linear.powi(2) {
             oriented_area < 0.
