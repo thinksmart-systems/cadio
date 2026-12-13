@@ -166,6 +166,23 @@ mod tests {
     }
 
     #[test]
+    fn changing_subentity_filters_retains_bodies_and_drops_ineligible_geometry() {
+        let body = Pick::entity(EntityId::new("plate"));
+        let face = pick("mount", PickKind::Face, 0);
+        let edge = pick("mount", PickKind::Edge, 0);
+        let mut selection = Selection::new(PickFilter::Both);
+        selection.apply_box(vec![body.clone(), face.clone(), edge.clone()], false);
+        selection.hover(Some(edge));
+        assert!(selection.set_filter(PickFilter::Faces));
+        assert_eq!(selection.picks(), &[body.clone(), face]);
+        assert!(selection.preselect().is_none());
+        assert!(selection.set_filter(PickFilter::Edges));
+        assert_eq!(selection.picks(), std::slice::from_ref(&body));
+        assert!(!selection.set_filter(PickFilter::Faces));
+        assert_eq!(selection.picks(), &[body]);
+    }
+
+    #[test]
     fn apply_box_replaces_extends_dedups_and_enforces_filter() {
         let mut sel = Selection::new(PickFilter::Edges);
         sel.hover(Some(pick("f1", PickKind::Edge, 9)));

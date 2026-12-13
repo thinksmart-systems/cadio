@@ -268,12 +268,9 @@ impl Workbench {
                         }
                     })
                     .unwrap_or_default();
-                let pick = ids.first().map(|id| cadio_viewer::Pick {
-                    entity: cadio_viewer::EntityId::new(id),
-                    kind: cadio_viewer::PickKind::Face,
-                    index: 0,
-                    depth: 0.,
-                });
+                let pick = ids
+                    .first()
+                    .map(|id| cadio_viewer::Pick::entity(cadio_viewer::EntityId::new(id)));
                 tab.session.view_mut().selection_mut().hover(pick);
                 out.result = json!({"line":line,"entities":ids});
                 tab.source.hover = ids;

@@ -4504,10 +4504,10 @@ pub enum PickFilterName {
 #[serde(deny_unknown_fields)]
 pub struct PickInfo {
     pub entity: String,
-    /// `face` or `edge`.
+    /// `entity`, `face` or `edge`.
     pub kind: String,
-    /// Index of the face or edge in the body, as the scene lists it.
-    pub index: usize,
+    /// Scene index for a face or edge. Whole entities have no index.
+    pub index: Option<usize>,
     /// Mean depth in world units; larger is farther.
     pub depth: f32,
 }
@@ -7064,7 +7064,7 @@ pub fn builtin() -> Vec<Command> {
                         .view()
                         .selection()
                         .preselect()
-                        .filter(|pick| pick.entity.to_string() == entity)
+                        .filter(|pick| pick.kind == cadio_viewer::PickKind::Face && pick.entity.to_string() == entity)
                         .map(|pick| pick.index)
                         .ok_or_else(|| {
                             CommandError::Refused(format!(
@@ -11632,11 +11632,8 @@ fn pending_info(session: &Session) -> Option<PendingInfo> {
 fn pick_info(pick: &cadio_viewer::Pick) -> PickInfo {
     PickInfo {
         entity: pick.entity.to_string(),
-        kind: match pick.kind {
-            cadio_viewer::PickKind::Face => "face".to_owned(),
-            cadio_viewer::PickKind::Edge => "edge".to_owned(),
-        },
-        index: pick.index,
+        kind: pick.kind.as_str().to_owned(),
+        index: (pick.kind != cadio_viewer::PickKind::Entity).then_some(pick.index),
         depth: pick.depth,
     }
 }

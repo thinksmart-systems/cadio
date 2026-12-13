@@ -235,7 +235,9 @@ pub(super) fn panel(w: Window) -> View {
         w.read(|s| {
             let p = s.session().view().selection();
             p.preselect()
-                .or_else(|| p.picks().first())
+                .into_iter()
+                .chain(p.picks())
+                .find(|p| p.kind == cadio_viewer::PickKind::Face)
                 .map(|p| (p.entity.to_string(), p.index))
         })
     });

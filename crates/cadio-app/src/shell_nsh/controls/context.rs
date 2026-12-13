@@ -1,5 +1,4 @@
-//! Context actions bind explicit targets. A body pick also carries a synthetic
-//! face index, so it must never silently become a direct face edit.
+//! Context actions bind explicit geometry and preserve selection order.
 use super::*;
 use crate::workspace::Mode;
 use cadio_viewer::PickKind;
@@ -118,7 +117,7 @@ pub(in crate::shell_nsh) fn suggestions(s: &Workbench) -> Option<Actions> {
     });
     let count = s.face_count();
     let faces = count == picks.len();
-    let bodies = count == 0 && picks.iter().all(|p| p.kind == PickKind::Face);
+    let bodies = picks.iter().all(|p| p.kind == PickKind::Entity);
     if count > 0 && !faces {
         return None;
     }

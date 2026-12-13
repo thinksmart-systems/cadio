@@ -202,7 +202,6 @@ impl Workbench {
                 crate::manipulator::GizmoMode::Dimension,
                 None,
                 Some(feature),
-                &[],
             )
             .into_iter()
             .find(|h| h.is_bore())

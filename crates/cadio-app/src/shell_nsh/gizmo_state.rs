@@ -8,44 +8,19 @@ pub(in crate::shell_nsh) struct GizmoState {
     pub(in crate::shell_nsh) inline: Option<(String, String)>,
     pub(in crate::shell_nsh) hover: Option<String>,
     pub(in crate::shell_nsh) drag: Option<GizmoDrag>,
-    faces: Vec<cadio_viewer::Pick>,
     preview: Option<Vec<SceneEntity>>,
     generation: u64,
     revision: u64,
     error: Option<CommandError>,
 }
-impl GizmoState {
-    // An entity pick is represented by face zero, which is also a valid face.
-    // Track the origin of surviving picks through additive selection and removal.
-    pub(super) fn update_picks(
-        &mut self,
-        id: &str,
-        prior: &[cadio_viewer::Pick],
-        now: &[cadio_viewer::Pick],
-    ) {
-        let direct = matches!(
-            id,
-            "select.face" | "select.at" | "select.box" | "select.marquee"
-        );
-        self.faces.retain(|p| prior.contains(p) && now.contains(p));
-        if direct {
-            self.faces.extend(
-                now.iter()
-                    .filter(|p| p.kind == cadio_viewer::PickKind::Face && !prior.contains(p))
-                    .cloned(),
-            );
-        }
-    }
-}
 impl Workbench {
     pub(in crate::shell_nsh) fn face_count(&self) -> usize {
-        let faces = &self.gizmo().faces;
         self.session()
             .view()
             .selection()
             .picks()
             .iter()
-            .filter(|p| faces.contains(p))
+            .filter(|p| p.kind == cadio_viewer::PickKind::Face)
             .count()
     }
 
@@ -78,7 +53,6 @@ impl Workbench {
             self.gizmo().mode,
             self.task.as_ref().map(|t| (t.command.as_str(), &t.params)),
             feature,
-            &self.gizmo().faces,
         );
         if self.task.is_some() {
             for h in &mut handles {
@@ -393,15 +367,15 @@ pub fn plate() -> Part {
                 .ast_ownership_for_feature_param(&body, "distance")
                 .is_some()
         );
-        // Adding the body creates a synthetic face-zero pick, not a second offset target.
+        // Adding the body preserves the one explicit offset target.
         w.call("select.entity", json!({"entity":body,"additive":true}))
             .unwrap();
-        assert_eq!(w.session().selected_body_faces(&body).len(), 2);
+        assert_eq!(w.session().selected_body_faces(&body).len(), 1);
         let mixed = w.find_gizmo("gizmo:face_offset").unwrap();
         assert_eq!(mixed.row.base, handle.row.base);
         assert_eq!(mixed.origin, handle.origin);
         // The face must also own the handle origin when the body was picked first.
-        let index = w.gizmo().faces[0].index;
+        let index = w.session().selected_body_faces(&body)[0];
         w.call("select.entity", json!({"entity":body})).unwrap();
         assert!(w.find_gizmo("gizmo:face_offset").is_err());
         w.call(

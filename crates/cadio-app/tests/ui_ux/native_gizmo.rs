@@ -165,3 +165,100 @@ fn inline_bore_diameter_round_trips_and_scales_only_once() {
         }
     });
 }
+
+#[test]
+fn display_and_mate_filter_changes_keep_the_selected_body_as_the_gizmo_target() {
+    let mut bench = Workbench::new();
+    bench.call("doc.create_body", json!({})).unwrap();
+    bench.call("select.entity", json!({"entity":"f1"})).unwrap();
+    let body = bench.session().view().selection().picks().to_vec();
+    let undo = bench.session().undo_depth();
+    for style in ["shaded", "wireframe"] {
+        bench.call("view.style", json!({"style":style})).unwrap();
+        assert_eq!(bench.session().view().selection().picks(), body);
+        bench.call("ui.mate_wizard", json!({})).unwrap();
+        assert!(bench.session().view().selection().picks().is_empty());
+        bench
+            .call("ui.mate_wizard", json!({"cancel":true}))
+            .unwrap();
+        assert_eq!(bench.session().view().selection().picks(), body);
+        assert!(bench.session().selected_planar_face(None).is_none());
+    }
+    assert_eq!(bench.session().undo_depth(), undo);
+    bench
+        .call("ui.gizmo_set", json!({"handle":"gizmo:above","value":12.5}))
+        .unwrap();
+    assert_eq!(bench.session().undo_depth(), undo + 1);
+}
+
+#[test]
+fn picking_a_body_never_implies_pushing_face_zero() {
+    let mut bench = Workbench::new();
+    bench
+        .call(
+            "doc.create_body",
+            json!({"width":20,"height":14,"below":4,"above":4}),
+        )
+        .unwrap();
+    let before = bench.session().undo_depth();
+    let body = bench
+        .call("select.entity", json!({"entity":"f1"}))
+        .unwrap()
+        .result;
+    assert_eq!(body["picks"][0]["kind"], "entity");
+    assert!(body["picks"][0]["index"].is_null());
+    assert_eq!(
+        bench.call("observe.measure", json!({})).unwrap().result["kind"],
+        "none"
+    );
+    assert!(bench.session().selected_planar_face(None).is_none());
+    assert!(
+        bench
+            .call(
+                "ui.gizmo_set",
+                json!({"handle":"gizmo:face_offset","value":2})
+            )
+            .is_err()
+    );
+    bench
+        .call("ui.begin_push_pull", json!({"distance":2}))
+        .unwrap();
+    assert!(
+        bench
+            .call("ui.begin_push_pull", json!({"commit":true}))
+            .is_err()
+    );
+    assert_eq!(bench.session().undo_depth(), before);
+    assert!(bench.task_preview_scene().is_none());
+    let face = bench
+        .call("select.face", json!({"entity":"f1","index":0}))
+        .unwrap()
+        .result;
+    assert_eq!(face["picks"][0]["kind"], "face");
+    assert_eq!(face["picks"][0]["index"], 0);
+    assert!(bench.task_preview_scene().is_some());
+    bench
+        .call("ui.begin_push_pull", json!({"commit":true}))
+        .unwrap();
+    assert_eq!(bench.session().undo_depth(), before + 1);
+    bench.call("doc.undo", json!({})).unwrap();
+    assert_eq!(bench.session().undo_depth(), before);
+}
+
+#[test]
+fn body_actions_stay_distinct_from_face_actions() {
+    let mut app = super::native_gestures::Mounted::new(Workbench::new());
+    for _ in 0..2 {
+        app.call("doc.create_body", json!({})).unwrap();
+    }
+    app.call("select.entity", json!({"entity":"f2"})).unwrap();
+    assert!(app.has("context:action:isolate"));
+    assert!(!app.has("context:action:push"));
+    app.call("select.entity", json!({"entity":"f1","additive":true}))
+        .unwrap();
+    assert!(app.has("context:action:difference"));
+    app.call("select.face", json!({"entity":"f1","index":0}))
+        .unwrap();
+    assert!(app.has("context:action:push"));
+    assert!(!app.has("context:action:difference"));
+}

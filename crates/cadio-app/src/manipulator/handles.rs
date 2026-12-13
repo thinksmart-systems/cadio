@@ -477,7 +477,6 @@ pub(crate) fn handles(
     mode: GizmoMode,
     task: Option<(&str, &Value)>,
     selected_feature: Option<&Feature>,
-    explicit_faces: &[cadio_viewer::Pick],
 ) -> Vec<GizmoHandle> {
     if mode == GizmoMode::Off {
         return Vec::new();
@@ -578,20 +577,12 @@ pub(crate) fn handles(
     } else {
         push_move_triad(&mut out, &rows, min, max, true);
     }
-    push_context_direct_handles(
-        session,
-        explicit_faces,
-        &mut out,
-        feature,
-        entity,
-        (min, max),
-    );
+    push_context_direct_handles(session, &mut out, feature, entity, (min, max));
     out
 }
 
 fn push_context_direct_handles(
     session: &Session,
-    explicit_faces: &[cadio_viewer::Pick],
     out: &mut Vec<GizmoHandle>,
     feature: &Feature,
     entity: &SceneEntity,
@@ -703,14 +694,7 @@ fn push_context_direct_handles(
         }
     }
 
-    // Entity picks use face zero as a placeholder. Use only live, explicit face
-    // picks for both the operation targets and the origin of its handle.
-    let mut selected_faces = session.selected_body_faces(&feature.id);
-    selected_faces.retain(|index| {
-        explicit_faces
-            .iter()
-            .any(|p| p.entity == entity.id && p.index == *index)
-    });
+    let selected_faces = session.selected_body_faces(&feature.id);
     if let Some(&first) = selected_faces.first()
         && let Some(frame) = session.selected_planar_face(Some((&feature.id, first)))
     {

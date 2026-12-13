@@ -408,20 +408,14 @@ impl Projection<'_> {
                 .picks()
                 .iter()
                 .rev()
-                .find(|p| {
-                    let ent = p.entity.to_string();
-                    edit_id.as_deref() != Some(ent.as_str())
-                        && matches!(
-                            p.kind,
-                            cadio_viewer::PickKind::Face | cadio_viewer::PickKind::Edge
-                        )
-                })
+                .find(|p| edit_id.as_deref() != Some(p.entity.to_string().as_str()))
                 .cloned()
                 .ok_or_else(|| {
                     "pick a 3D body face or edge first, or specify `entity` and `face`/`edge`"
                         .to_owned()
                 })?;
             match pick.kind {
+                cadio_viewer::PickKind::Entity => PickTarget::Entity(pick.entity.to_string()),
                 cadio_viewer::PickKind::Face => {
                     PickTarget::Face(pick.entity.to_string(), pick.index)
                 }
