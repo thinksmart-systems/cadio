@@ -2637,21 +2637,21 @@ pub struct PatchReview {
     pub base_revision: u64,
     /// The document's unit.
     pub unit: String,
-    /// Aggregate volume of active bodies before the patch.
+    /// Aggregate volume of the placed product before the patch.
     pub volume_before: Option<f64>,
-    /// Aggregate volume of active bodies after the patch.
+    /// Aggregate volume of the placed product after the patch.
     pub volume_after: Option<f64>,
     /// Change in aggregate volume (`volume_after - volume_before`).
     pub volume_delta: Option<f64>,
-    /// Total faces across active bodies before the patch.
+    /// Total faces across placed copies before the patch.
     pub faces_before: usize,
-    /// Total faces across active bodies after the patch.
+    /// Total faces across placed copies after the patch.
     pub faces_after: usize,
     /// Change in face count (`faces_after - faces_before`).
     pub faces_delta: isize,
-    /// Total edges across active bodies before the patch.
+    /// Total edges across placed copies before the patch.
     pub edges_before: usize,
-    /// Total edges across active bodies after the patch.
+    /// Total edges across placed copies after the patch.
     pub edges_after: usize,
     /// Change in edge count (`edges_after - edges_before`).
     pub edges_delta: isize,
@@ -11630,15 +11630,9 @@ fn refused(reason: &str) -> CommandError {
 #[allow(dead_code)]
 fn _ctx_type_is_used(_: &CallCtx<'_>) {}
 
-fn active_feature_metrics(features: &[super::Feature]) -> (Option<f64>, usize, usize) {
-    let active = features
-        .iter()
-        .filter(|f| !f.suppressed && f.body.is_some());
-    (
-        active.clone().map(super::Feature::volume).sum(),
-        active.clone().filter_map(super::Feature::face_count).sum(),
-        active.filter_map(super::Feature::edge_count).sum(),
-    )
+fn product_metrics(session: &Session) -> Result<(Option<f64>, usize, usize), String> {
+    let product = super::mass::ProductMetrics::measure(session)?;
+    Ok((product.volume.value(), product.faces, product.edges))
 }
 
 /// Compare two sessions by feature identity, refusing cross-unit comparison.
@@ -11701,7 +11695,7 @@ pub(super) fn build_patch_review(
     base_digest: String,
     base_session: &Session,
     proposed: &cadio_model::Document,
-    after_features: Option<&[super::Feature]>,
+    after_session: Option<&Session>,
     mut drift: Vec<String>,
 ) -> Result<PatchReview, String> {
     // The same identity meaning a different kind of statement is the same divergence seen from
@@ -11753,10 +11747,10 @@ pub(super) fn build_patch_review(
             after: change.after.clone().map(AnyJson),
         });
     }
-    let (volume_before, faces_before, edges_before) =
-        active_feature_metrics(base_session.computed_features());
-    let (volume_after, faces_after, edges_after) = after_features
-        .map(active_feature_metrics)
+    let (volume_before, faces_before, edges_before) = product_metrics(base_session)?;
+    let (volume_after, faces_after, edges_after) = after_session
+        .map(product_metrics)
+        .transpose()?
         .unwrap_or((None, 0, 0));
     Ok(PatchReview {
         text: proposed.to_text(),
@@ -11815,7 +11809,7 @@ fn review_patch_inner(
         current.digest().to_string(),
         ctx.session,
         &proposed,
-        replayed.as_ref().map(|session| session.computed_features()),
+        replayed.as_ref(),
         drift,
     )
     .map_err(CommandError::Refused)?;

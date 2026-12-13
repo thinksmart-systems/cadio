@@ -522,7 +522,7 @@ fn build_patch(
         base_digest.to_owned(),
         base_snapshot,
         &after_doc,
-        Some(after_session.computed_features()),
+        Some(after_session),
         drift,
     )?;
     let valid = replay_ok && review.drift.is_empty();
