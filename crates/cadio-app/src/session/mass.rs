@@ -129,3 +129,25 @@ impl ProductMetrics {
         Ok(totals)
     }
 }
+
+impl super::BomRow {
+    /// Measure once per distinct definition, after counting its placements.
+    pub(super) fn of(part: &Feature, quantity: i64, unit: cadio_model::Unit) -> Self {
+        let volume = part.measured_volume();
+        let link = super::links::link_of(part);
+        let label = part.name.trim();
+        Self {
+            definition: part.id.clone(),
+            name: part.name.clone(),
+            quantity,
+            unit: unit.as_str().to_owned(),
+            volume: volume.as_ref().ok().map(|v| v * quantity as f64),
+            area: part.area().map(|v| v * quantity as f64),
+            mass_unavailable: volume.err(),
+            source_path: link.as_ref().map(|link| link.path.as_str().to_owned()),
+            source_configuration: link.and_then(|link| link.configuration),
+            part_label: (!label.is_empty() && label.rsplit('/').next() != Some(part.id.as_str()))
+                .then(|| part.name.clone()),
+        }
+    }
+}

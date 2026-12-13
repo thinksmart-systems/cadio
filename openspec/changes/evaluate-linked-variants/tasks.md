@@ -1,0 +1,3 @@
+- [x] Apply link selection before replay and include the selection in the BOM.
+- [x] Stage every changed link before solving and committing once.
+- [x] Exercise reopen, resize, missing row, undo and OCCT verification.

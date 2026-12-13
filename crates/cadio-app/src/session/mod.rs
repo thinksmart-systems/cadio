@@ -723,6 +723,9 @@ pub struct BomRow {
     /// The external file this part is read from, when it is not this document's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_path: Option<String>,
+    /// The configuration requested by the component link, when explicitly selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_configuration: Option<String>,
     /// The label the part carries where it is defined, when that is not its row name here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_label: Option<String>,
@@ -4767,7 +4770,7 @@ impl Session {
     /// editing the part changes the total and nothing here is maintained by hand. Rows
     /// come in the order the definitions are first placed, which is a stable order.
     pub fn bom(&self) -> Vec<BomRow> {
-        let mut rows: Vec<BomRow> = Vec::new();
+        let mut rows: Vec<(&Feature, i64)> = Vec::new();
         // An occurrence that another occurrence names as its definition is inside an assembly:
         // its parts are counted through the parent, so counting it here too would count them
         // twice.
@@ -4814,35 +4817,9 @@ impl Session {
                     }
                     None => {
                         if !definition.suppressed {
-                            let measured = definition.measured_volume();
-                            let volume = measured.as_ref().ok().map(|v| v * quantity as f64);
-                            let area = definition.area().map(|v| v * quantity as f64);
-                            match rows.iter_mut().find(|row| row.definition == definition.id) {
-                                Some(row) => {
-                                    row.quantity += quantity;
-                                    row.volume = row.volume.zip(volume).map(|(a, b)| a + b);
-                                    row.area = row.area.zip(area).map(|(a, b)| a + b);
-                                }
-                                None => rows.push(BomRow {
-                                    definition: definition.id.clone(),
-                                    name: definition.name.clone(),
-                                    quantity,
-                                    unit: self.unit().as_str().to_owned(),
-                                    volume,
-                                    area,
-                                    mass_unavailable: measured.err(),
-                                    source_path: links::link_of(definition)
-                                        .map(|link| link.path.as_str().to_owned()),
-                                    part_label: {
-                                        let label = definition.name.trim();
-                                        (!label.is_empty()
-                                            && label
-                                                .rsplit('/')
-                                                .next()
-                                                .is_none_or(|tail| tail != definition.id))
-                                        .then(|| definition.name.clone())
-                                    },
-                                }),
+                            match rows.iter_mut().find(|(part, _)| part.id == definition.id) {
+                                Some((_, count)) => *count += quantity,
+                                None => rows.push((definition, quantity)),
                             }
                         }
                         break;
@@ -4850,7 +4827,9 @@ impl Session {
                 }
             }
         }
-        rows
+        rows.into_iter()
+            .map(|(part, quantity)| BomRow::of(part, quantity, self.unit()))
+            .collect()
     }
 
     /// The chain of definitions starting at `definition`, ending at the first part that has a
@@ -5303,10 +5282,8 @@ impl Session {
 
     /// Reload every external link whose file's contents changed, and report what each one did.
     ///
-    /// A link whose file reads cleanly takes the new geometry on the definitions it already has,
-    /// so a mate recorded against a face of it re-attaches through [`brep_scope::BRepScope`]; a
-    /// link whose file no longer reads is reported and left exactly as it was, because replacing a
-    /// part with nothing would lose the assembly around it.
+    /// Apply all replacements together. A refusal must leave every definition
+    /// and the undo history untouched, including other variants of the same file.
     pub fn reload_links(
         &mut self,
         registry: &Registry,
@@ -5334,6 +5311,7 @@ impl Session {
         let project = links::project_root(self);
         let mut reloaded = Vec::new();
         let mut unchanged = Vec::new();
+        let mut pending = None;
         let mut failures = Vec::new();
         for link_id in &link_ids {
             let Some(feature) = self
@@ -5388,44 +5366,35 @@ impl Session {
                 unchanged.push(link_id.clone());
                 continue;
             }
-            // Validate each replacement, including mate anchors and projections, before
-            // opening the undo step shared by all successfully reloaded files.
-            let mut staged = self.clone_document();
-            let definitions_before = links::definition_faces(&staged, link_id);
+            let staged = pending.get_or_insert_with(|| self.clone_document());
+            let definitions_before = links::definition_faces(staged, link_id);
             links::apply_loaded(
-                &mut staged,
+                staged,
                 link_id,
                 &link.clone().with_digest(digest.as_deref()),
                 &loaded,
                 mount,
                 &placed,
             );
-            links::rebind_mates(&mut staged, &definitions_before);
-            staged.resolve_mates();
-            if let Err(reason) = self.evaluate_dependencies(&mut staged) {
-                failures.push(LinkReloadFailure {
-                    definition: link_id.clone(),
-                    path: link.path.as_str().to_owned(),
-                    reason,
-                });
-                continue;
-            }
-            staged.refresh_occurrence_bodies();
-            if reloaded.is_empty() {
-                self.checkpoint();
-            }
-            staged.document.authored_rust_source = None;
-            staged.document.ast_bindings = None;
-            self.document = staged.document;
-            self.brep_scope = staged.brep_scope;
-            self.rollback = staged.rollback;
+            links::rebind_mates(staged, &definitions_before);
             reloaded.push(LinkReloaded {
                 definition: link_id.clone(),
                 path: link.path.as_str().to_owned(),
                 digest,
             });
         }
-        if !reloaded.is_empty() {
+        if !failures.is_empty() {
+            reloaded.clear();
+        } else if let Some(mut staged) = pending {
+            staged.resolve_mates();
+            self.evaluate_dependencies(&mut staged)?;
+            staged.refresh_occurrence_bodies();
+            self.checkpoint();
+            staged.document.authored_rust_source = None;
+            staged.document.ast_bindings = None;
+            self.document = staged.document;
+            self.brep_scope = staged.brep_scope;
+            self.rollback = staged.rollback;
             self.invalidate_caches();
         }
         Ok(LinkReloadReport {
