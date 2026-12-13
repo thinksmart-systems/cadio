@@ -1664,7 +1664,8 @@ fn orient_ring(ring: &mut [Point3], axis: Vector3) {
     }
 }
 
-/// A band between two rings of the same length, cut into quads and then into triangles.
+/// Stitch both sampled rims in parameter order. Rounding a step count at
+/// either end of an arc can give the two sides different numbers of chords.
 fn band(
     low: &[Point3],
     high: &[Point3],
@@ -1673,37 +1674,33 @@ fn band(
     sense: Sense,
     closed: bool,
 ) -> Vec<Triangle> {
-    let mut triangles = Vec::new();
-    if low.len() != high.len() || low.len() < 3 {
-        return triangles;
+    if low.len() < 3 || high.len() < 3 || (closed && low.len() != high.len()) {
+        return Vec::new();
     }
-    let axis = axis.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0));
-    let origin_vec = Vector3::from(origin);
-    let count = low.len();
-    // A whole rim closes on itself; a partial one ends at its two seams, and the strip between
-    // them does not wrap: the last pair and the first are two different seams, not one edge.
-    let pairs = if closed { count } else { count - 1 };
-    let mut agreement = 0.0;
-    for index in 0..pairs {
-        let next = (index + 1) % count;
-        let (a, b, c, d) = (low[index], low[next], high[next], high[index]);
-        let va = Vector3::from(a);
-        let vb = Vector3::from(b);
-        let vc = Vector3::from(c);
-        let vd = Vector3::from(d);
-        let mid = (va + vb + vc + vd) * 0.25;
-        let offset = mid - origin_vec;
-        let radial = offset - axis * offset.dot(axis);
-        let geom = (vb - va).cross(vc - va) + (vc - va).cross(vd - va);
-        agreement += geom.dot(radial);
-        triangles.push(Triangle { a, b, c });
-        triangles.push(Triangle { a, b: c, c: d });
+    let axis = axis.normalized().unwrap_or(Vector3::new(0., 0., 1.));
+    let n = low.len() - usize::from(!closed);
+    let m = high.len() - usize::from(!closed);
+    let (mut i, mut j) = (0, 0);
+    let mut triangles = Vec::with_capacity(n + m);
+    let mut agreement = 0.;
+    while i < n || j < m {
+        let a = low[i % low.len()];
+        let c = high[j % high.len()];
+        let b = if (i + 1) * m < (j + 1) * n {
+            i += 1;
+            low[i % low.len()]
+        } else {
+            j += 1;
+            high[j % high.len()]
+        };
+        let t = Triangle { a, b, c };
+        let offset = ((t.a - origin) + (t.b - origin) + (t.c - origin)) * (1. / 3.);
+        agreement += t.area_vector().dot(offset - axis * offset.dot(axis));
+        triangles.push(t);
     }
-    // Every triangle in the band carries the same outward vs inward sense measured directly
-    // against `origin`/`axis`, so closed rings, split-arc bores, and mirrored bodies agree.
-    if (agreement > 0.0) != (sense == Sense::Forward) {
-        for triangle in &mut triangles {
-            std::mem::swap(&mut triangle.b, &mut triangle.c);
+    if (agreement > 0.) != (sense == Sense::Forward) {
+        for t in &mut triangles {
+            std::mem::swap(&mut t.b, &mut t.c);
         }
     }
     triangles

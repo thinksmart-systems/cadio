@@ -849,3 +849,36 @@ fn generalized_cut_and_combine_cylinder_route_curved_solids_deterministically() 
         volume(&two_holes_b).to_bits()
     );
 }
+
+#[test]
+fn the_feature_and_solid_commands_share_cellular_topology_after_each_cut() {
+    let tolerance = Tolerance::default();
+    let mut stock = plate();
+    for (operation, tool, extra) in [
+        (BooleanOperation::Union, cylinder(0., 5.), 75.),
+        (
+            BooleanOperation::Removal,
+            cylinder_at(0., 0., 2., -3., 6.),
+            47.,
+        ),
+        (
+            BooleanOperation::Removal,
+            cylinder_at(7., 0., 1., 1., 3.),
+            46.,
+        ),
+    ] {
+        let expected = cadio_kernel::fuse::general_fuse(&stock, &tool, operation, tolerance)
+            .unwrap()
+            .body;
+        let feature = combine_cylinder(&stock, &tool, operation, tolerance).unwrap();
+        let solid =
+            cadio_kernel::solid_boolean::combine_bodies(&stock, &tool, operation, tolerance)
+                .unwrap();
+        assert_eq!(feature, expected);
+        assert_eq!(solid, expected);
+        assert!((volume(&solid) - (PLATE + extra * PI)).abs() < 1e-9);
+        cadio_kernel::validate::validate(&solid).unwrap();
+        assert!(is_closed(&tessellate(&solid, tolerance).unwrap()));
+        stock = solid;
+    }
+}

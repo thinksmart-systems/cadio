@@ -16,7 +16,7 @@ use cadio_model::{
 
 use crate::capability::{BooleanOperation, Capability};
 use crate::error::KernelError;
-use crate::intersect::{IntersectError, IntersectionCurve, surface_intersection};
+use crate::intersect::{IntersectError, surface_intersection};
 
 /// A cylindrical tool, given by where it stands and how wide it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,12 +154,7 @@ pub fn cut_journalled(target: &Body, tool: &Body) -> Result<(Body, TopologyJourn
     let operation = BooleanOperation::Removal;
     let tolerance = Tolerance::for_scale(target.extent().max(tool.extent()));
     let plate_tol = Tolerance::for_scale(target.extent());
-    let simple = target.surfaces.iter().chain(&tool.surfaces).all(|s| {
-        matches!(
-            s,
-            SurfaceDef::Plane { .. } | SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. }
-        )
-    });
+    let simple = uses_round_surfaces(target) && uses_round_surfaces(tool);
     let mut plate_error = None;
     if simple {
         match plate_of(target, operation, plate_tol.linear) {
@@ -366,24 +361,13 @@ struct PlateLike {
     features: Vec<RoundFeature>,
 }
 
-fn cylinder_surface(centre: (f64, f64), z: f64, radius: f64) -> SurfaceDef {
-    SurfaceDef::Cylinder {
-        origin: Point3::new(centre.0, centre.1, z),
-        axis: Vector3::new(0.0, 0.0, 1.0),
-        radius,
-    }
-}
-
 fn same_point(centre: (f64, f64), other: (f64, f64), tolerance: f64) -> bool {
     (centre.0 - other.0).abs() <= tolerance && (centre.1 - other.1).abs() <= tolerance
 }
 
 /// Read a plate with round features out of a body.
 ///
-/// The closure builds these bodies itself, so reading one is a matter of naming the pieces it
-/// wrote: the box's two caps, the circles that bound the solid on every other horizontal plane,
-/// the holes those planes carry, and the walls between. A body with anything else in it is
-/// refused rather than interpreted.
+/// Recognize caps, openings and runs of walls for the command's admission checks.
 fn read_plate(
     body: &Body,
     operation: BooleanOperation,
@@ -678,262 +662,6 @@ fn read_plate(
     })
 }
 
-/// Build a plate with the round features it was read with.
-///
-/// Every horizontal plane becomes one face: the two caps, and the plane each boss ends at or each
-/// pocket ends at. A feature is a run of one or more walls along its axis: a hole that opens on a
-/// boss's top and ends in the plate crosses the plate's top face, and that face is a level of the
-/// run, with a circle the two walls share and no hole in the face itself.
-fn build_plate(
-    plate: &PlateLike,
-    operation: BooleanOperation,
-    tolerance: Tolerance,
-) -> Result<Body, KernelError> {
-    let (x0, x1, y0, y1, z0, z1) = plate.bounds;
-    let mut builder = Builder::new();
-    let mut body = Body {
-        kind: cadio_model::BodyKind::Solid,
-        id: EntityId::new(0),
-        // A boolean rebuilds faces and loops rather than sweeping a profile, so it has no
-        // sweep to record; that is what makes a fillet refuse it by name.
-        sweep: None,
-        shells: Vec::new(),
-        edges: Vec::new(),
-        vertices: Vec::new(),
-        surfaces: Vec::new(),
-        curves: Vec::new(),
-        tolerance: Tolerance::for_scale(2.0 * ((x1 - x0).max(y1 - y0).max(z1 - z0)).max(1.0)),
-    };
-    body.id = builder.id();
-    let frame = box_frame(&mut builder, &mut body, (x0, x1, y0, y1, z0, z1));
-    let up = Vector3::new(0.0, 0.0, 1.0);
-
-    // The heights a circle can sit at: the caps, and every plane a feature ends at.
-    let mut heights = vec![z0, z1];
-    for feature in &plate.features {
-        if let Some(end) = feature.end() {
-            heights.push(end);
-        }
-    }
-    heights.sort_by(f64::total_cmp);
-    heights.dedup_by(|one, other| (*one - *other).abs() <= 1e-9);
-
-    /// One plane's face: its outline circle (a disc) and the holes that open on it.
-    struct Plane {
-        z: f64,
-        outline: Option<EntityId>,
-        holes: Vec<EntityId>,
-    }
-    let mut planes: Vec<Plane> = vec![
-        Plane {
-            z: z0,
-            outline: None,
-            holes: Vec::new(),
-        },
-        Plane {
-            z: z1,
-            outline: None,
-            holes: Vec::new(),
-        },
-    ];
-
-    // The walls, each between two levels, and the plane faces they end at.
-    struct Wall {
-        lower: EntityId,
-        upper: EntityId,
-        seam: EntityId,
-        surface: SurfaceDef,
-        outward: bool,
-    }
-    let mut walls: Vec<Wall> = Vec::new();
-    for feature in &plate.features {
-        let (low, high) = match *feature {
-            RoundFeature::Boss { rim, top, .. } => (rim, top),
-            RoundFeature::Pocket { rim, floor, .. } => (floor, rim),
-            RoundFeature::Hole { top, bottom, .. } => (bottom, top),
-        };
-        let (centre, radius) = (feature.centre(), feature.radius());
-        let surface = cylinder_surface(centre, z0, radius);
-        // One rim, moved: every level of a run is sampled at the same angles, so a wall's two
-        // rims pair point for point and the strip between them does not twist.
-        let base = rim_at(&surface, low, up, tolerance, operation)?;
-        let mut levels: Vec<f64> = vec![low];
-        levels.extend(
-            heights
-                .iter()
-                .copied()
-                .filter(|height| *height > low + 1e-9 && *height < high - 1e-9),
-        );
-        levels.push(high);
-        let mut circles: Vec<(f64, EntityId, Point3)> = Vec::new();
-        for level in &levels {
-            let curve = shift_rim(base.clone(), *level);
-            let start = curve.point_at(0.0);
-            let edge = circle_edge(&mut builder, &mut body, &curve);
-            circles.push((*level, edge, start));
-        }
-        for pair in circles.windows(2) {
-            let (lower, upper) = (&pair[0], &pair[1]);
-            let seam = line(&mut builder, &mut body, lower.2, upper.2);
-            walls.push(Wall {
-                lower: lower.1,
-                upper: upper.1,
-                seam,
-                surface: surface.clone(),
-                outward: matches!(*feature, RoundFeature::Boss { .. }),
-            });
-        }
-        // The plane a run ends at carries its own circle as an outline: a boss's top, a pocket's
-        // floor. The plane a run opens on gets that circle as a hole, and a hole through both
-        // caps opens on each of them.
-        let openings: Vec<f64> = match *feature {
-            RoundFeature::Boss { rim, .. } => vec![rim],
-            RoundFeature::Pocket { rim, .. } => vec![rim],
-            RoundFeature::Hole { top, bottom, .. } => vec![top, bottom],
-        };
-        let disc = match *feature {
-            RoundFeature::Boss { top, .. } => Some(top),
-            RoundFeature::Pocket { floor, .. } => Some(floor),
-            RoundFeature::Hole { .. } => None,
-        };
-        let add_hole = |z: f64, edge: EntityId, planes: &mut Vec<Plane>| match planes
-            .iter_mut()
-            .find(|plane| (plane.z - z).abs() < 1e-9)
-        {
-            Some(plane) => plane.holes.push(edge),
-            None => planes.push(Plane {
-                z,
-                outline: None,
-                holes: vec![edge],
-            }),
-        };
-        for (level, edge, _) in &circles {
-            if let Some(disc) = disc
-                && (disc - level).abs() < 1e-9
-            {
-                match planes
-                    .iter_mut()
-                    .find(|plane| (plane.z - *level).abs() < 1e-9)
-                {
-                    Some(plane) => plane.outline = Some(*edge),
-                    None => planes.push(Plane {
-                        z: *level,
-                        outline: Some(*edge),
-                        holes: Vec::new(),
-                    }),
-                }
-                continue;
-            }
-            let opens_here = openings
-                .iter()
-                .any(|opening| (opening - level).abs() < 1e-9);
-            if opens_here {
-                add_hole(*level, *edge, &mut planes);
-            }
-        }
-    }
-
-    // The planes, one face each: the caps carry the box's rectangle, every other plane its own
-    // circle, and each carries the rims that open on it.
-    planes.sort_by(|one, other| one.z.total_cmp(&other.z));
-    let mut faces: Vec<Face> = Vec::new();
-    for plane in &planes {
-        let mut loops: Vec<Vec<(EntityId, Sense)>> = Vec::new();
-        match plane.outline {
-            Some(outline) => loops.push(vec![(outline, Sense::Forward)]),
-            None if (plane.z - z0).abs() < 1e-9 => loops.push(
-                frame
-                    .bottom
-                    .iter()
-                    .rev()
-                    .map(|id| (*id, Sense::Reversed))
-                    .collect(),
-            ),
-            None => loops.push(frame.top.iter().map(|id| (*id, Sense::Forward)).collect()),
-        }
-        // A hole runs against the curve on an upward face and with it on the bottom cap, which
-        // is the same rule that makes a wall's two circles opposite senses.
-        let hole_sense = if (plane.z - z0).abs() < 1e-9 {
-            Sense::Forward
-        } else {
-            Sense::Reversed
-        };
-        loops.extend(plane.holes.iter().map(|hole| vec![(*hole, hole_sense)]));
-        let normal = if (plane.z - z0).abs() < 1e-9 {
-            Vector3::new(0.0, 0.0, -1.0)
-        } else {
-            up
-        };
-        faces.push(face_with_loops(
-            &mut builder,
-            &mut body,
-            SurfaceDef::plane(Point3::new(0.0, 0.0, plane.z), normal),
-            Sense::Forward,
-            loops,
-        ));
-    }
-
-    // A wall's loop runs up one seam, around the upper rim, down the other seam and back along
-    // the lower one. Which circle runs with the curve depends on where the material is: a boss's
-    // material is inside its wall, so its top runs against the curve and its base with it; a
-    // pocket's material is outside, so the two swap. A level inside a run is then one wall's
-    // upper circle and the next wall's lower one, and the two senses meet there.
-    for wall in &walls {
-        let (lower, upper) = if wall.outward {
-            (Sense::Forward, Sense::Reversed)
-        } else {
-            (Sense::Reversed, Sense::Forward)
-        };
-        faces.push(face_with_loops(
-            &mut builder,
-            &mut body,
-            wall.surface.clone(),
-            if wall.outward {
-                Sense::Forward
-            } else {
-                Sense::Reversed
-            },
-            vec![vec![
-                (wall.seam, Sense::Forward),
-                (wall.upper, upper),
-                (wall.seam, Sense::Reversed),
-                (wall.lower, lower),
-            ]],
-        ));
-    }
-    faces.extend(box_sides(&mut builder, &mut body, &frame));
-    body.shells.push(Shell::new(faces));
-    crate::pcurve::fill_pcurves(&mut body);
-    Ok(body)
-}
-
-/// An edge on a rim, with the vertex its own parametrisation starts at.
-fn circle_edge(builder: &mut Builder, body: &mut Body, curve: &CurveDef) -> EntityId {
-    let start = vertex(builder, body, curve.point_at(0.0));
-    rim_curve(builder, body, curve, start)
-}
-
-/// The same rim at another height along its own axis: every level of a run is the rim moved, so
-/// the walls above and below it are sampled at the same points.
-fn shift_rim(rim: CurveDef, z: f64) -> CurveDef {
-    match rim {
-        CurveDef::Circle {
-            centre,
-            normal,
-            radius,
-            start,
-            span,
-        } => CurveDef::Circle {
-            centre: Point3::new(centre.x, centre.y, z),
-            normal,
-            radius,
-            start,
-            span,
-        },
-        other => other,
-    }
-}
-
 /// Every rim has to fit inside the face it opens on, and two rims on one plane must stand apart.
 ///
 /// This is what a pocket in the top of a boss needs: its rim is a hole in the boss's own face, so
@@ -1008,93 +736,40 @@ fn check_planes(
     Ok(())
 }
 
-/// The rim where a horizontal plane meets a cylinder's wall, read from the kernel's own section.
-fn rim_at(
-    surface: &SurfaceDef,
-    z: f64,
-    axis: Vector3,
-    tolerance: Tolerance,
-    operation: BooleanOperation,
-) -> Result<CurveDef, KernelError> {
-    let plane = SurfaceDef::plane(Point3::new(0.0, 0.0, z), axis);
-    let curves = surface_intersection(&plane, surface, tolerance.linear)
-        .map_err(|error| refused(error, operation))?;
-    Ok(cap_section(&curves, axis, tolerance.linear, operation)?.rim)
+fn uses_round_surfaces(body: &Body) -> bool {
+    body.surfaces.iter().all(|s| {
+        matches!(
+            s,
+            SurfaceDef::Plane { .. } | SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. }
+        )
+    })
 }
 
-/// Union or pocket between a plate and a cylinder standing on one of its caps.
-///
-/// The boundary this builds is the plate with a circular hole in its top cap for each round
-/// feature, the cylinder's wall from that rim to a disc, and the disc itself. Which tool end the
-/// disc is depends on the operation: a union raises the boss to the end that stands outside the
-/// plate, and a removal cuts the pocket down to the end that lies inside it. The other end is
-/// absorbed by the plate, which is why the volume is `plate ± π r² d` with `d` the distance from
-/// the top face to the disc, rather than a sum of two whole bodies.
-///
-/// A plate that already has features is read back and rebuilt with one more: the pieces the
-/// closure wrote are the pieces it can name, so a boss and then a pocket on one plate is a
-/// sequence rather than a second closure. Features must stand apart — two circles that overlap
-/// share a rim and are refused by name.
-///
-/// The closure is stated where it is checked: the target is a plate (with or without round
-/// features), the tool is one cylinder with two planar ends, its axis is perpendicular to the
-/// plate's caps, and the circle it sweeps is strictly inside the plate's outline. A tool that
-/// passes through both caps is a hole through both faces; otherwise one end lies strictly inside
-/// the plate and the other strictly outside it past the top cap. An oblique axis, an end in a
-/// cap plane, a tool that leaves the outline or touches a side wall, a conical tool, a feature on
-/// the bottom face, two features that overlap, and any operation other than union or removal are
-/// each refused by name.
-/// Combine `target` and `tool` under `operation`: uses the exact planar-plate cylinder
-/// fast-path when applicable, and routes out-of-shortcut solid operands through
-/// [`crate::fuse::general_fuse`].
+/// Check the feature command's admission rules, then use cellular fusion.
 pub fn combine_cylinder(
     target: &Body,
     tool: &Body,
     operation: BooleanOperation,
     tolerance: Tolerance,
 ) -> Result<Body, KernelError> {
-    let single_shell = target.shells.len() == 1;
-    let is_planar_plate = read_plate(target, operation, tolerance).is_ok();
-    let is_general_curved_tool = tool.surfaces.iter().any(|surface| {
-        !matches!(
-            surface,
-            SurfaceDef::Plane { .. } | SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. }
-        )
-    }) && crate::solid_boolean::is_closed_manifold(tool);
-    if single_shell && (!is_planar_plate || is_general_curved_tool) {
-        return crate::fuse::general_fuse(target, tool, operation, tolerance).map(|res| res.body);
+    match read_plate(target, operation, tolerance) {
+        Err(error) if target.shells.len() != 1 => return Err(error),
+        Ok(plate)
+            if uses_round_surfaces(tool) || !crate::solid_boolean::is_closed_manifold(tool) =>
+        {
+            check_cylinder(plate, tool, operation, tolerance)?;
+        }
+        _ => {}
     }
-    combine_cylinder_on_plate(target, tool, operation, tolerance)
+    crate::fuse::general_fuse(target, tool, operation, tolerance).map(|result| result.body)
 }
 
-/// Analytic cylinder-on-plate closure only (without falling back to `general_fuse`).
-pub(crate) fn combine_cylinder_closure(
-    target: &Body,
+fn check_cylinder(
+    plate: PlateLike,
     tool: &Body,
     operation: BooleanOperation,
     tolerance: Tolerance,
-) -> Result<Body, KernelError> {
-    let is_general_curved_tool = tool.surfaces.iter().any(|surface| {
-        !matches!(
-            surface,
-            SurfaceDef::Plane { .. } | SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. }
-        )
-    });
-    if is_general_curved_tool {
-        return Err(KernelError::unsupported(
-            Capability::Boolean(operation),
-            "general curved tools route through general_fuse",
-        ));
-    }
-    combine_cylinder_on_plate(target, tool, operation, tolerance)
-}
-
-fn combine_cylinder_on_plate(
-    target: &Body,
-    tool: &Body,
-    operation: BooleanOperation,
-    tolerance: Tolerance,
-) -> Result<Body, KernelError> {
+) -> Result<(), KernelError> {
     let unsupported =
         |reason: &'static str| KernelError::unsupported(Capability::Boolean(operation), reason);
     if !matches!(
@@ -1106,7 +781,6 @@ fn combine_cylinder_on_plate(
              outside this closure",
         ));
     }
-    let plate = read_plate(target, operation, tolerance)?;
     let (x0, x1, y0, y1, z0, z1) = plate.bounds;
 
     // A cone's radius changes along its axis, so the disc the operation would end at could not
@@ -1137,18 +811,12 @@ fn combine_cylinder_on_plate(
 
     // The circle the tool sweeps, from the tool itself: the axis is the plate's normal, so the
     // circle is its origin's x and y with its radius.
-    let (centre, radius) = match &cylinder.lateral {
-        SurfaceDef::Cylinder { origin, radius, .. } => ((origin.x, origin.y), *radius),
-        other => {
-            return Err(unsupported(match *other {
-                SurfaceDef::Cone { .. } => {
-                    "the tool's wall is conical: this closure builds a prism with a circular rim, \
-                     so the tool is a cylinder"
-                }
-                _ => "the tool must be a cylinder: one cylindrical wall and two planar ends",
-            }));
-        }
+    let SurfaceDef::Cylinder { origin, radius, .. } = cylinder.lateral else {
+        return Err(unsupported(
+            "the tool must be a cylinder: one cylindrical wall and two planar ends",
+        ));
     };
+    let centre = (origin.x, origin.y);
 
     // The circle has to stay strictly inside the plate's outline, and it may not touch it.
     let left = centre.0 - radius;
@@ -1282,11 +950,6 @@ fn combine_cylinder_on_plate(
                 let Some(top) = crossed.last().copied() else {
                     return Err(opens_on_nothing());
                 };
-                if plate.features.is_empty() {
-                    // The through-hole closure builds the same hole at any angle, so a plate is
-                    // left to it rather than rebuilt here.
-                    return cut(target, tool);
-                }
                 RoundFeature::Hole {
                     centre,
                     radius,
@@ -1311,20 +974,7 @@ fn combine_cylinder_on_plate(
 
     let mut grown = plate;
     grown.features.push(feature);
-    check_planes(&grown, operation, tolerance)?;
-    let mut body = build_plate(&grown, operation, tolerance)?;
-    crate::pcurve::fill_pcurves(&mut body);
-    // A result of two separate solids would be a body this closure does not return; the only
-    // way to ask for one is a feature that reaches the outline, which is refused above as
-    // tangent or as leaving it, so this names the outcome rather than expecting it.
-    crate::validate::validate(&body).map_err(|error| match error.check() {
-        "Euler characteristic" => unsupported(
-            "the result is more than one separate solid, which this closure does not return",
-        ),
-        other => KernelError::InvalidTopology { check: other },
-    })?;
-    crate::pcurve::fill_pcurves(&mut body);
-    Ok(body)
+    check_planes(&grown, operation, tolerance)
 }
 
 /// Whether two surfaces are one wall: the same radius about the same line.
@@ -1593,50 +1243,6 @@ struct CapSection {
     rim: CurveDef,
 }
 
-fn cap_section(
-    curves: &[IntersectionCurve],
-    axis: Vector3,
-    tolerance: f64,
-    operation: BooleanOperation,
-) -> Result<CapSection, KernelError> {
-    let perpendicular = || {
-        KernelError::unsupported(
-            Capability::Boolean(operation),
-            "the cap section is not a circle, so the tool's axis does not pass \
-             perpendicularly through both caps",
-        )
-    };
-    let mut closed = curves.iter().filter(|curve| curve.closed);
-    let (Some(curve), None) = (closed.next(), closed.next()) else {
-        return Err(perpendicular());
-    };
-    let count = curve.points.len();
-    if count < 4 || !count.is_multiple_of(2) {
-        return Err(perpendicular());
-    }
-    let first = curve.points[0];
-    let opposite = curve.points[count / 2];
-    let centre = first.midpoint(opposite);
-    let radius = first.distance(opposite) * 0.5;
-    if !(radius.is_finite() && radius > 0.0) {
-        return Err(perpendicular());
-    }
-    if curve.points.iter().any(|point| {
-        (point.distance(centre) - radius).abs() > tolerance
-            || (*point - centre).dot(axis).abs() > tolerance
-    }) {
-        return Err(perpendicular());
-    }
-    let (across, _) = CurveDef::basis(axis);
-    Ok(CapSection {
-        centre,
-        start: centre + across * radius,
-        rim: CurveDef::circle(centre, axis, radius),
-    })
-}
-
-/// Turn an intersection refusal into the kernel's own, quoting the module's words. A
-/// pair outside the closure is named by the module, never worked around here.
 fn refused(error: IntersectError, operation: BooleanOperation) -> KernelError {
     match error {
         IntersectError::Degenerate(what) => KernelError::Degenerate { what },
