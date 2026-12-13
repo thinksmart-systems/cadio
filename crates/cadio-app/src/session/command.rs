@@ -465,27 +465,13 @@ impl Registry {
 
         // Which features exist before the call, so a record can say what it made
         // even when the command reports only the feature it returns.
-        let known: Vec<String> = if command.records {
-            ctx.session
-                .features()
-                .iter()
-                .map(|feature| feature.id.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let known = (command.records && ctx.session.recording).then(|| ctx.session.feature_ids());
         let result = (command.run)(&mut ctx, params.clone())?;
         // A recorded command leaves a record of what it was asked for, what it
         // created and what it acted on, so the document is the programme and not a
         // memory.
-        if command.records {
-            let created = ctx
-                .session
-                .features()
-                .iter()
-                .map(|feature| feature.id.clone())
-                .filter(|id| !known.contains(id))
-                .collect::<Vec<_>>();
+        if let Some(known) = known {
+            let created = ctx.session.created_since(&known);
             ctx.session.record(command.id, params, &result, created);
         }
         Ok(CallOutcome { result, warnings })

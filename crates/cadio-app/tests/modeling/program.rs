@@ -409,3 +409,34 @@ fn replay_does_not_create_undo_steps_that_erase_the_saved_program() {
         assert_eq!(std::fs::read(&path).unwrap(), original);
     }
 }
+
+#[test]
+fn replay_checks_every_pattern_member_in_creation_order() {
+    let registry = registry();
+    let mut session = Session::new();
+    let ui = UiSnapshot::default();
+    registry
+        .call("doc.create_body", json!({}), &mut session, &ui)
+        .unwrap();
+    registry
+        .call(
+            "doc.pattern_linear",
+            json!({"definition":"f1","direction":[1,0,0],"count":12,"spacing":50}),
+            &mut session,
+            &ui,
+        )
+        .unwrap();
+    let mut doc = save(&session);
+    let ids: Vec<_> = (2..=13).map(|i| format!("f{i}")).collect();
+    assert_eq!(doc.program[1].resolved["created"], ids);
+    let replayed = replay(&registry, &doc).unwrap();
+    assert_eq!(replayed.features(), session.features());
+    doc.program[1]
+        .resolved
+        .get_mut("created")
+        .unwrap()
+        .swap(0, 11);
+    assert!(
+        matches!(replay(&registry,&doc), Err(ProgramError::IdentityMismatch {actual,..}) if actual == ids)
+    );
+}
