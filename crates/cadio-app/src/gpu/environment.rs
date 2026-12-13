@@ -1,0 +1,143 @@
+//! The fixed studio is baked once, in memory. Every mip represents a wider
+//! specular lobe, ending in the broad lighting used for diffuse bounce.
+use super::{dot, normalize};
+use wgpu::util::DeviceExt as _;
+
+const SIZE: u32 = 64;
+const LEVELS: u32 = 4;
+
+fn studio() -> Vec<u8> {
+    let mut pixels = Vec::new();
+    for face in 0..6 {
+        for level in 0..LEVELS {
+            let width = SIZE >> level;
+            let coord = |i: u32| (2 * i + 1) as f32 / width as f32 - 1.;
+            let roughness = level as f32 / (LEVELS - 1) as f32;
+            for y in 0..width {
+                for x in 0..width {
+                    let (u, v) = (coord(x), coord(y));
+                    let ray = normalize(match face {
+                        0 => [1., -v, -u],
+                        1 => [-1., -v, u],
+                        2 => [u, 1., v],
+                        3 => [u, -1., -v],
+                        4 => [u, -v, 1.],
+                        _ => [-u, -v, -1.],
+                    });
+                    // Spherical Gaussian softboxes. Broaden their variance
+                    // with the microfacet slope and reduce peak radiance.
+                    let panel = |axis, variance: f32| {
+                        let spread = variance + 0.5 * roughness.powi(4);
+                        variance / spread * ((dot(ray, normalize(axis)) - 1.) / spread).exp()
+                    };
+                    let key = panel([0.56, 0.76, 0.33], 0.14);
+                    let rim = panel([-0.48, 0.58, -0.66], 0.10);
+                    let fill = panel([-0.62, -0.28, 0.73], 0.18);
+                    let ambient = 0.48 + 0.17 * ray[1] * (1. - roughness * 0.4);
+                    let rgb = [
+                        ambient + 1.85 * key + 1.20 * rim + 0.76 * fill,
+                        ambient + 1.80 * key + 1.27 * rim + 0.84 * fill,
+                        ambient + 1.73 * key + 1.39 * rim + 0.96 * fill,
+                    ];
+                    // Store linear radiance in [0,3] using a filterable UNORM image.
+                    pixels.extend(rgb.map(|channel| (channel * 85.).round() as u8));
+                    pixels.push(255);
+                }
+            }
+        }
+    }
+    pixels
+}
+
+pub(super) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let fragment = |binding, ty| wgpu::BindGroupLayoutEntry {
+        binding,
+        ty,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        count: None,
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("cadio studio"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            fragment(
+                1,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::Cube,
+                    multisampled: false,
+                },
+            ),
+            fragment(
+                2,
+                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            ),
+        ],
+    })
+}
+
+pub(super) fn bind(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+    uniforms: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    static MAP: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(studio);
+    let cube = device
+        .create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("cadio studio radiance"),
+                size: wgpu::Extent3d {
+                    width: SIZE,
+                    height: SIZE,
+                    depth_or_array_layers: 6,
+                },
+                mip_level_count: LEVELS,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &MAP,
+        )
+        .create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::Cube),
+            ..Default::default()
+        });
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        ..Default::default()
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("cadio studio"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&cube),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+        ],
+    })
+}

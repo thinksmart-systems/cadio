@@ -19,6 +19,7 @@
 //! background as wall. The fixture ring, by contrast, is drawn as 48 flat quads and *should*
 //! look faceted; that is its geometry, and the CPU path drew it the same way.
 
+mod environment;
 mod presentation;
 mod studio;
 
@@ -59,31 +60,13 @@ impl MaterialPreset {
         }
     }
 
-    /// `(albedo_r, albedo_g, albedo_b, ambient_floor)`,
-    /// `(spec_strength, shininess, fresnel_strength, key_weight)`, and
-    /// `(metalness, rim_weight, broad_spec_strength, broad_shininess)` in linear space.
-    fn studio_uniforms(self) -> ([f32; 4], [f32; 4], [f32; 4]) {
+    /// Linear base colour and perceptual roughness, then metallic fraction.
+    fn studio_uniforms(self) -> ([f32; 4], f32) {
         match self {
-            Self::Clay => (
-                [0.65, 0.66, 0.69, 0.46],
-                [0.08, 18.0, 0.02, 0.30],
-                [0.00, 0.04, 0.01, 6.0],
-            ),
-            Self::Aluminum => (
-                [0.7305, 0.7529, 0.7758, 0.16],
-                [0.92, 46.0, 0.32, 0.54],
-                [0.68, 0.16, 0.28, 10.0],
-            ),
-            Self::Slate => (
-                [0.16, 0.19, 0.24, 0.26],
-                [0.24, 28.0, 0.16, 0.48],
-                [0.05, 0.12, 0.06, 8.0],
-            ),
-            Self::Acrylic => (
-                [0.28, 0.50, 0.76, 0.28],
-                [0.80, 108.0, 0.38, 0.48],
-                [0.00, 0.14, 0.10, 18.0],
-            ),
+            Self::Clay => ([0.65, 0.66, 0.69, 0.88], 0.),
+            Self::Aluminum => ([0.7305, 0.7529, 0.7758, 0.38], 1.),
+            Self::Slate => ([0.16, 0.19, 0.24, 0.49], 0.),
+            Self::Acrylic => ([0.28, 0.50, 0.76, 0.22], 0.),
         }
     }
 }
@@ -202,14 +185,9 @@ struct Uniforms {
     clip_plane: [f32; 4],
     /// Homogeneous eye. A perspective eye is a point, an orthographic eye a direction.
     camera_eye: [f32; 4],
-    /// Material base linear albedo `[r, g, b]` and ambient floor `a`.
-    material_albedo: [f32; 4],
-    /// Material parameters `[spec_strength, shininess, fresnel_strength, key_weight]`.
-    material_params: [f32; 4],
-    /// Secondary material studio parameters `[metalness, rim_weight, broad_spec_strength, broad_shininess]`.
-    material_extra: [f32; 4],
+    material: [f32; 4],
+    metallic: f32,
     highlight_count: u32,
-    studio_z: f32,
     _padding: [u32; 2],
     highlights: [GpuHighlight; MAX_HIGHLIGHTS],
 }
@@ -246,7 +224,6 @@ pub struct Mesh {
     bounds_min: [f32; 3],
     bounds_max: [f32; 3],
     shadows: (wgpu::Buffer, u32),
-    studio_z: f32,
 }
 
 impl Mesh {
@@ -478,19 +455,7 @@ impl Renderer {
             label: Some("cadio surface"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cadio uniforms"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
+        let bind_group_layout = environment::layout(device);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cadio"),
             bind_group_layouts: &[Some(&bind_group_layout)],
@@ -1220,14 +1185,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cadio"),
-            layout: &bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniforms.as_entire_binding(),
-            }],
-        });
+        let bind_group = environment::bind(device, queue, &bind_group_layout, &uniforms);
         let targets = Targets::new(device, width, height);
         Self {
             device: device.clone(),
@@ -1469,7 +1427,6 @@ impl Renderer {
             bounds_min,
             bounds_max,
             shadows,
-            studio_z: if reference { studio::MOUNT_Z } else { 0. },
         }
     }
 
@@ -1616,8 +1573,7 @@ impl Renderer {
         for (dst, src) in highlights.iter_mut().zip(stored.iter().copied()) {
             *dst = GpuHighlight::from(src);
         }
-        let (material_albedo, material_params, material_extra) =
-            self.material.get().studio_uniforms();
+        let (material, metallic) = self.material.get().studio_uniforms();
         let half_line = 0.625 * self.line_scale.get();
         Uniforms {
             // WGSL matrices are column-major and the viewer's is row-major, so it is
@@ -1639,11 +1595,9 @@ impl Renderer {
             ],
             clip_plane: self.section_plane.get(),
             camera_eye: self.camera_eye.get(),
-            material_albedo,
-            material_params,
-            material_extra,
+            material,
+            metallic,
             highlight_count,
-            studio_z: mesh.studio_z,
             _padding: [0; 2],
             highlights,
         }
@@ -2963,7 +2917,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<Vertex>(), 48);
         assert_eq!(std::mem::size_of::<GizmoVertex>(), 40);
         assert_eq!(std::mem::size_of::<GpuHighlight>(), 32);
-        assert_eq!(std::mem::size_of::<Uniforms>(), 2256);
+        assert_eq!(std::mem::offset_of!(Uniforms, highlights), 176);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 2224);
     }
 
     #[test]
