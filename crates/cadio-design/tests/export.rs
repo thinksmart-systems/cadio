@@ -347,7 +347,7 @@ fn a_checked_design_writes_an_svg_sheet() {
     assert!(svg.contains("<g id=\"silhouette\""), "{svg}");
     assert!(svg.contains("<g id=\"title-block\">"), "{svg}");
     assert!(svg.contains(">frame</text>"), "{svg}");
-    assert!(svg.contains("UNIT: mm"), "{svg}");
+    assert!(svg.contains(">mm</text>"), "{svg}");
 }
 
 #[test]

@@ -461,7 +461,7 @@ flange_h = 10.0
 }
 
 #[test]
-fn export_configurations_writes_pdf_per_sku_and_blocks_atomically_on_rule_fail() {
+fn export_configurations_writes_drawings_per_sku_and_blocks_atomically_on_rule_fail() {
     let pass_toml = r#"
 [project]
 name = "multi"
@@ -473,7 +473,7 @@ fail_on = ["rule_fail", "unallowed_refusal"]
 
 [export]
 dir = "out"
-formats = ["pdf"]
+formats = ["pdf", "svg", "dxf"]
 
 [configurations.compact]
 width = 20.0
@@ -486,7 +486,10 @@ wall = 3.0
 flange_h = 15.0
 "#;
     let pass_manifest = Manifest::parse(pass_toml).expect("manifest parses");
-    assert_eq!(pass_manifest.exports.formats, vec![ExportFormat::Pdf]);
+    assert_eq!(
+        pass_manifest.exports.formats,
+        vec![ExportFormat::Pdf, ExportFormat::Svg, ExportFormat::Dxf]
+    );
 
     let out_dir = scratch_dir("pdf-pass");
     let exports = export_configurations(
@@ -498,6 +501,26 @@ flange_h = 15.0
     .expect("all passing SKUs export pdf");
     assert_eq!(exports.len(), 2);
 
+    for (sku, width) in [("compact", "20.00"), ("wide", "40.00")] {
+        let dir = out_dir.join(sku);
+        let svg = std::fs::read_to_string(dir.join("bracket.svg")).unwrap();
+        assert!(svg.contains(&format!(">bracket-{sku}</text>")));
+        assert!(svg.contains(&format!(">{width}</text>")));
+        let dxf = cadio_exchange::read_dxf(&dir.join("bracket.dxf")).unwrap();
+        let texts: Vec<_> = dxf
+            .entities
+            .iter()
+            .filter_map(|entity| match entity {
+                cadio_exchange::DxfEntity::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.contains(&format!("bracket-{sku}").as_str()),
+            "{texts:?}"
+        );
+        assert!(texts.contains(&width), "{texts:?}");
+    }
     let compact_pdf = std::fs::read(out_dir.join("compact/bracket.pdf")).expect("compact pdf");
     assert!(compact_pdf.starts_with(b"%PDF-1.4\n"));
     assert!(compact_pdf.ends_with(b"%%EOF\n"));

@@ -136,16 +136,14 @@ impl Checked {
     ///
     /// Every part's mesh is verified closed and its HLR sheet rendered before any file is written.
     pub fn export_dxf(&self, dir: &Path) -> Result<Vec<PathBuf>, ExportError> {
-        let files = self.prepare_dxf(dir)?;
-        write_prepared(files)
+        self.export_formats(dir, &[ExportFormat::Dxf])
     }
 
     /// Write one 4-view third-angle SVG 1.1 drawing sheet per part into `dir`.
     ///
     /// Every part's mesh is verified closed and its HLR sheet rendered before any file is written.
     pub fn export_svg(&self, dir: &Path) -> Result<Vec<PathBuf>, ExportError> {
-        let files = self.prepare_svg(dir)?;
-        write_prepared(files)
+        self.export_formats(dir, &[ExportFormat::Svg])
     }
 
     /// Write one binary glTF 2.0 (`.glb`) asset per part into `dir`.
@@ -174,8 +172,7 @@ impl Checked {
     /// before any file is opened, so an unclosed solid or encoding refusal leaves zero files on
     /// disk.
     pub fn export_pdf(&self, dir: &Path) -> Result<Vec<PathBuf>, ExportError> {
-        let files = self.prepare_pdf(dir)?;
-        write_prepared(files)
+        self.export_formats(dir, &[ExportFormat::Pdf])
     }
 
     /// Write all requested `formats` into `dir` atomically across all parts and formats.
@@ -197,6 +194,7 @@ impl Checked {
         formats: &[ExportFormat],
     ) -> Result<Vec<(String, PathBuf, Vec<u8>)>, ExportError> {
         let mut seen = Vec::with_capacity(formats.len());
+        let mut drawings = Vec::new();
         let mut files = Vec::new();
         for &format in formats {
             if seen.contains(&format) {
@@ -207,13 +205,17 @@ impl Checked {
                 ExportFormat::Step => self.prepare_step(dir)?,
                 ExportFormat::Stl => self.prepare_stl(dir)?,
                 ExportFormat::ThreeMf => self.prepare_3mf(dir)?,
-                ExportFormat::Dxf => self.prepare_dxf(dir)?,
-                ExportFormat::Svg => self.prepare_svg(dir)?,
+                ExportFormat::Dxf | ExportFormat::Svg | ExportFormat::Pdf => {
+                    drawings.push(format);
+                    continue;
+                }
                 ExportFormat::Glb => self.prepare_glb(dir)?,
                 ExportFormat::Gltf => self.prepare_gltf(dir)?,
-                ExportFormat::Pdf => self.prepare_pdf(dir)?,
             };
             files.append(&mut prepared);
+        }
+        if !drawings.is_empty() {
+            files.extend(self.prepare_drawings(dir, &drawings)?);
         }
         Ok(files)
     }
@@ -275,40 +277,38 @@ impl Checked {
         Ok(files)
     }
 
-    fn prepare_dxf(&self, dir: &Path) -> Result<Vec<(String, PathBuf, Vec<u8>)>, ExportError> {
-        self.prepare_sheet(dir, "dxf", "no DXF is written for it", |_, sheet, units| {
-            cadio_exchange::dxf_sheet_text(sheet, units)
-        })
-    }
-
-    fn prepare_svg(&self, dir: &Path) -> Result<Vec<(String, PathBuf, Vec<u8>)>, ExportError> {
-        self.prepare_sheet(
-            dir,
-            "svg",
-            "no SVG is written for it",
-            |name, sheet, units| cadio_exchange::svg_sheet(sheet, name, units),
-        )
-    }
-
-    fn prepare_pdf(&self, dir: &Path) -> Result<Vec<(String, PathBuf, Vec<u8>)>, ExportError> {
-        let mut files = Vec::with_capacity(self.parts.len());
+    fn prepare_drawings(
+        &self,
+        dir: &Path,
+        formats: &[ExportFormat],
+    ) -> Result<Vec<(String, PathBuf, Vec<u8>)>, ExportError> {
+        let mut files = Vec::with_capacity(self.parts.len() * formats.len());
         for (name, body) in &self.parts {
-            let _ = closed_mesh(name, body, "no PDF is written for it")?;
-            let title_block = self.title_block_for(name);
+            let _ = closed_mesh(name, body, "no drawing is written for it")?;
             let drawing = cadio_kernel::hlr::build_engineering_drawing(
                 &[(name.as_str(), body)],
-                title_block,
+                self.title_block_for(name),
                 None,
                 Tolerance::default(),
             );
-            let bytes =
-                cadio_exchange::pdf::pdf_drawing_bytes(&drawing, self.units).map_err(|error| {
-                    ExportError {
-                        part: name.clone(),
-                        reason: error.to_string(),
+            for format in formats {
+                let bytes = match format {
+                    ExportFormat::Dxf => {
+                        cadio_exchange::dxf::dxf_engineering_drawing_text(&drawing, self.units)
+                            .into_bytes()
                     }
-                })?;
-            files.push((name.clone(), dir.join(format!("{name}.pdf")), bytes));
+                    ExportFormat::Svg => {
+                        cadio_exchange::svg_engineering_drawing(&drawing, self.units).into_bytes()
+                    }
+                    ExportFormat::Pdf => cadio_exchange::pdf_drawing_bytes(&drawing, self.units)
+                        .map_err(|error| ExportError {
+                            part: name.clone(),
+                            reason: error.to_string(),
+                        })?,
+                    _ => unreachable!("only drawing formats are collected"),
+                };
+                files.push((name.clone(), dir.join(format!("{name}.{format}")), bytes));
+            }
         }
         Ok(files)
     }
@@ -388,30 +388,6 @@ impl Checked {
                     reason: error.to_string(),
                 })?;
             files.push((name.clone(), dir.join(format!("{name}.{ext}")), bytes));
-        }
-        Ok(files)
-    }
-
-    fn prepare_sheet(
-        &self,
-        dir: &Path,
-        ext: &str,
-        refusal_tail: &str,
-        render: impl Fn(&str, &cadio_kernel::hlr::OrthographicSheet, Unit) -> String,
-    ) -> Result<Vec<(String, PathBuf, Vec<u8>)>, ExportError> {
-        let mut files = Vec::with_capacity(self.parts.len());
-        for (name, body) in &self.parts {
-            let _ = closed_mesh(name, body, refusal_tail)?;
-            let sheet = cadio_kernel::hlr::orthographic_sheet(
-                &[(name.as_str(), body)],
-                Tolerance::default(),
-            );
-            let text = render(name, &sheet, self.units);
-            files.push((
-                name.clone(),
-                dir.join(format!("{name}.{ext}")),
-                text.into_bytes(),
-            ));
         }
         Ok(files)
     }
