@@ -14,6 +14,7 @@ pub mod drawing;
 pub mod expression;
 pub mod geometry;
 pub mod mate;
+pub mod merge;
 pub mod nurbs;
 pub mod occurrence;
 pub mod orientation;

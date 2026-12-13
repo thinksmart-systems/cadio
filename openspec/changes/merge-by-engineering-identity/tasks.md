@@ -1,0 +1,2 @@
+- [x] Merge records, resolved targets, named inputs and operation sequence without synthesizing identities.
+- [x] Exercise opposing edits, deletion, id collision, input cycles, unit and document mismatch.
