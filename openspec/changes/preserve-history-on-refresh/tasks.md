@@ -1,0 +1,3 @@
+- [x] Reproduce a saved model acquiring an unsaved edit on background completion.
+- [x] Keep the live session for identical evaluated inputs and outputs.
+- [x] Verify changed text and changed linked geometry remain undoable.
