@@ -591,6 +591,7 @@ pub(super) fn rebuild(
         document,
         Some(current.brep_scope()),
         ReplayLocation::of(current),
+        current.primitives.clone(),
     )
     .map(|(session, _)| session)
 }
@@ -753,8 +754,14 @@ pub fn replay_at(
     document: &Document,
     parent: Option<&std::path::Path>,
 ) -> Result<Session, ProgramError> {
-    replay_inner(registry, document, None, ReplayLocation::new(parent, None))
-        .map(|(session, _)| session)
+    replay_inner(
+        registry,
+        document,
+        None,
+        ReplayLocation::new(parent, None),
+        Default::default(),
+    )
+    .map(|(session, _)| session)
 }
 
 /// Replay a document that is one file of a project rooted at `project`.
@@ -772,6 +779,7 @@ pub fn replay_in_project(
         document,
         None,
         ReplayLocation::new(parent, project),
+        Default::default(),
     )
     .map(|(session, _)| session)
 }
@@ -783,7 +791,14 @@ pub fn replay_with_prior_scope(
     document: &Document,
     prior: Option<&super::brep_scope::BRepScope>,
 ) -> Result<Session, ProgramError> {
-    replay_inner(registry, document, prior, ReplayLocation::default()).map(|(session, _)| session)
+    replay_inner(
+        registry,
+        document,
+        prior,
+        ReplayLocation::default(),
+        Default::default(),
+    )
+    .map(|(session, _)| session)
 }
 
 /// Install a program for further editing, retaining the references bound during replay.
@@ -792,7 +807,8 @@ pub(super) fn replay_editable(
     document: &Document,
     location: ReplayLocation,
 ) -> Result<Session, ProgramError> {
-    let (mut session, program) = replay_inner(registry, document, None, location)?;
+    let (mut session, program) =
+        replay_inner(registry, document, None, location, Default::default())?;
     session.set_recording(true);
     session.set_program(program);
     Ok(session)
@@ -803,11 +819,16 @@ fn replay_inner(
     document: &Document,
     prior: Option<&super::brep_scope::BRepScope>,
     location: ReplayLocation,
+    primitives: super::primitives::PrimitiveBodies,
 ) -> Result<(Session, Vec<cadio_model::Record>), ProgramError> {
     validate(registry, document)?;
     let mut resolved = resolve_document(document)?;
     let ui = UiSnapshot::default();
     let mut session = prepare_replay_session(&resolved.document);
+    session.primitives = primitives;
+    session
+        .primitives
+        .retain(|_, body| body.strong_count() != 0);
     location.install(&mut session);
     if !resolved.document.anchors.is_empty() {
         session.seed_signature_anchors(&resolved.document.anchors);

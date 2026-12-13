@@ -124,3 +124,98 @@ fn the_placed_motor_mount_and_its_drawing_follow_a_bound_hole_through_undo() {
         }
     }
 }
+
+#[test]
+fn bound_edit_reuses_the_unchanged_motor_parts_without_reusing_the_old_cut() {
+    use std::sync::Arc;
+    let dir = TempDirGuard::new("parameter-reuse");
+    let file = dir.path("plate.cadio");
+    let mut d = Driver::new();
+    for (command, params) in [
+        (
+            "doc.create_body",
+            json!({"width":60,"height":36,"below":4,"above":4}),
+        ),
+        ("doc.create_cylinder", json!({"radius":4,"height":20})),
+        ("doc.place", json!({"id":"f2","x":15})),
+        ("doc.cut", json!({"target":"f1","tool":"f2"})),
+        (
+            "doc.create_slot",
+            json!({"length":40,"width":8,"height":20}),
+        ),
+        ("doc.set_parameter", json!({"name":"bore","expr":"8"})),
+        (
+            "doc.bind_parameter",
+            json!({"target":"h2.radius","expr":"bore / 2"}),
+        ),
+        ("doc.save", json!({"path":file})),
+    ] {
+        d.call(command, params).unwrap();
+    }
+    let mut d = Driver::new();
+    d.call("doc.open", json!({"path":file})).unwrap();
+    let bodies = |d: &Driver| {
+        d.session()
+            .features()
+            .iter()
+            .map(|f| f.body.clone().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let original = bodies(&d);
+    for diameter in [10, 12] {
+        d.call(
+            "doc.set_parameter",
+            json!({"name":"bore","expr":diameter.to_string()}),
+        )
+        .unwrap();
+        let now = bodies(&d);
+        assert_eq!(
+            original
+                .iter()
+                .zip(&now)
+                .map(|(a, b)| Arc::ptr_eq(a, b))
+                .collect::<Vec<_>>(),
+            [true, false, false, true]
+        );
+        let out = dir.path(&format!("cut-{diameter}.step"));
+        d.call("doc.export_step", json!({"id":"f3","path":out}))
+            .unwrap();
+        let removed = std::f64::consts::PI * (diameter as f64 / 2.).powi(2) * 8.;
+        let volume = 60. * 36. * 8. - removed;
+        super::checked_step_solid(&out, 7, volume, -15. * removed / volume);
+    }
+    let before = d.session().revision();
+    d.call("doc.set_parameter", json!({"name":"bore","expr":"-1"}))
+        .unwrap_err();
+    assert_eq!(before, d.session().revision());
+    d.call("edit.undo", json!({})).unwrap();
+    assert_eq!(d.session().evaluated_parameters()["bore"], 10.);
+}
+
+#[test]
+fn bound_edit_reuses_no_plate_from_a_moved_datum_with_the_same_name() {
+    let mut d = Driver::new();
+    for (command, params) in [
+        (
+            "doc.create_datum_plane",
+            json!({"name":"Motor","plane":"xy","offset":3}),
+        ),
+        (
+            "doc.create_body",
+            json!({"plane":"Motor","width":20,"height":8,"below":1,"above":1}),
+        ),
+        ("doc.set_parameter", json!({"name":"standOff","expr":"3"})),
+        (
+            "doc.bind_parameter",
+            json!({"target":"h1.offset","expr":"standOff"}),
+        ),
+        ("doc.set_parameter", json!({"name":"standOff","expr":"9"})),
+    ] {
+        d.call(command, params).unwrap();
+    }
+    let dir = TempDirGuard::new("motor-datum");
+    let out = dir.path("plate.step");
+    d.call("doc.export_step", json!({"path":out,"id":"f2"}))
+        .unwrap();
+    check_transfer(&out, &["6", "320", "0", "0", "9"]);
+}
