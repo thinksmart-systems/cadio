@@ -23,7 +23,7 @@ mod presentation;
 mod studio;
 
 use crate::session::Capture;
-use presentation::{Presentation, SCENE_FORMAT, targets};
+use presentation::{Presentation, SCENE_FORMAT, Targets};
 use wgpu::util::DeviceExt as _;
 
 /// Maximum number of simultaneous highlights uploaded to the GPU uniform table.
@@ -300,16 +300,12 @@ pub struct Renderer {
     pick_cache: std::cell::RefCell<Option<PickCache>>,
     pick_readback: std::cell::RefCell<Option<wgpu::Buffer>>,
     frame_readback: std::cell::RefCell<Option<wgpu::Buffer>>,
+    targets: Targets,
     presentation: Presentation,
     capture_target: std::cell::OnceCell<wgpu::Texture>,
     pick_passes: std::cell::Cell<u64>,
-    ids: wgpu::Texture,
-    pick_depth: wgpu::Texture,
     uniforms: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    colour: wgpu::Texture,
-    depth: wgpu::Texture,
-    resolved: wgpu::Texture,
     width: u32,
     height: u32,
 }
@@ -1232,8 +1228,7 @@ impl Renderer {
                 resource: uniforms.as_entire_binding(),
             }],
         });
-        let (colour, depth, resolved) = targets(device, width, height);
-        let (ids, pick_depth) = pick_targets(device, width, height);
+        let targets = Targets::new(device, width, height);
         Self {
             device: device.clone(),
             queue: queue.clone(),
@@ -1267,16 +1262,12 @@ impl Renderer {
             pick_cache: std::cell::RefCell::new(None),
             pick_readback: std::cell::RefCell::new(None),
             frame_readback: std::cell::RefCell::new(None),
-            presentation: Presentation::new(device, &resolved, &depth, &uniforms),
+            presentation: Presentation::new(device, &targets, &uniforms),
+            targets,
             capture_target: std::cell::OnceCell::new(),
             pick_passes: std::cell::Cell::new(0),
-            ids,
-            pick_depth,
             uniforms,
             bind_group,
-            colour,
-            depth,
-            resolved,
             width,
             height,
         }
@@ -1300,10 +1291,9 @@ impl Renderer {
         }
         self.width = width;
         self.height = height;
-        (self.colour, self.depth, self.resolved) = targets(&self.device, width, height);
-        (self.ids, self.pick_depth) = pick_targets(&self.device, width, height);
+        self.targets = Targets::new(&self.device, width, height);
         self.presentation
-            .set_source(&self.device, &self.resolved, &self.depth, &self.uniforms);
+            .set_source(&self.device, &self.targets, &self.uniforms);
         self.capture_target.take();
         self.frame_readback.get_mut().take();
         self.pick_readback.get_mut().take();
@@ -1586,7 +1576,7 @@ impl Renderer {
         }]);
     }
 
-    /// How many GPU identity passes this renderer has executed.
+    /// How many identity passes have been read back for picking.
     pub fn pick_passes(&self) -> u64 {
         self.pick_passes.get()
     }
@@ -1719,46 +1709,12 @@ impl Renderer {
             0,
             bytemuck::bytes_of(&self.uniforms(mesh, view_projection)),
         );
-        let ids_view = self.ids.create_view(&Default::default());
-        let depth_view = self.pick_depth.create_view(&Default::default());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("cadio ids"),
             });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cadio ids"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &ids_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(if self.section_active() {
-                &self.picking_section
-            } else {
-                &self.picking
-            });
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-            pass.draw(0..mesh.count, 0..1);
-        }
+        self.encode_ids(mesh, &mut encoder);
 
         let unpadded = self.width * 4;
         let bytes_per_row = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
@@ -1770,7 +1726,7 @@ impl Renderer {
         );
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &self.ids,
+                texture: self.targets.ids.texture(),
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -1823,6 +1779,42 @@ impl Renderer {
         (self.width, self.height)
     }
 
+    // The single-sample pass supplies both unambiguous face IDs and a depth texture
+    // readable on every backend. Only an actual pick copies IDs back to the CPU.
+    fn encode_ids(&self, mesh: &Mesh, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("cadio ids"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.targets.ids,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.targets.pick_depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(if self.section_active() {
+            &self.picking_section
+        } else {
+            &self.picking
+        });
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+        pass.draw(0..mesh.count, 0..1);
+    }
+
     fn encode_scene(
         &self,
         mesh: &Mesh,
@@ -1835,6 +1827,9 @@ impl Renderer {
             bytemuck::bytes_of(&self.uniforms(mesh, view_projection)),
         );
 
+        if self.studio_shadows(mesh) {
+            self.encode_ids(mesh, encoder);
+        }
         let ghost = self.ghost.get();
         let faces = self.faces.get();
         let edges_on = self.edges_on.get();
@@ -1855,16 +1850,12 @@ impl Renderer {
             )
         };
 
-        let colour_view = self.colour.create_view(&Default::default());
-        let depth_view = self.depth.create_view(&Default::default());
-        let resolved_view = self.resolved.create_view(&Default::default());
-
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cadio"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &colour_view,
-                    resolve_target: Some(&resolved_view),
+                    view: &self.targets.colour,
+                    resolve_target: Some(&self.targets.resolved),
                     ops: wgpu::Operations {
                         // Transparent, not a colour: the frame is drawn *over* the sheet and the
                         // ground grid, and an opaque clear hides both — which is what a person
@@ -1875,10 +1866,10 @@ impl Renderer {
                     depth_slice: None,
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
+                    view: &self.targets.depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
+                        store: wgpu::StoreOp::Discard,
                     }),
                     stencil_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0),
@@ -2123,35 +2114,6 @@ const GIZMO_VERTEX_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBuffe
     ],
 };
 
-/// One integer per pixel: the face under the pointer, or zero for nothing.
-fn pick_targets(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wgpu::Texture) {
-    let size = wgpu::Extent3d {
-        width,
-        height,
-        depth_or_array_layers: 1,
-    };
-    let ids = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("cadio ids"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R32Uint,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let depth = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("cadio pick depth"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: PICK_DEPTH,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    (ids, depth)
-}
 const SAMPLES: u32 = 4;
 
 static SOFTWARE_ADAPTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

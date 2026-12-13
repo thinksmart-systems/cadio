@@ -1,6 +1,8 @@
 @group(0) @binding(0) var source: texture_2d<f32>;
 
-@group(0) @binding(1) var depth: texture_depth_multisampled_2d;
+// Read Depth32Float as unfiltered floats. GLSL cannot translate a depth
+// textureLoad, and a comparison sampler would discard the depth difference.
+@group(0) @binding(1) var depth: texture_2d<f32>;
 
 // Prefix of the scene uniforms.
 struct Frame {
@@ -15,7 +17,7 @@ fn shaded(p: vec2<i32>) -> vec4<f32> {
     let c = textureLoad(source, p, 0);
     let radius = frame.viewport.w;
     if radius <= 0. || c.a < 1. { return c; }
-    let z = textureLoad(depth, p, 0);
+    let z = textureLoad(depth, p, 0).x;
     if z >= 1. { return c; }
 
     // Express a local depth difference in pixels. Dividing the projected
@@ -30,7 +32,7 @@ fn shaded(p: vec2<i32>) -> vec4<f32> {
         let d = vec2<i32>(round(radius * offsets[i]));
         let extent = vec2<i32>(frame.viewport.xy);
         if any(p < abs(d)) || any(p + abs(d) >= extent) { continue; }
-        let pair = vec2(textureLoad(depth, p + d, 0), textureLoad(depth, p - d, 0));
+        let pair = vec2(textureLoad(depth, p + d, 0).x, textureLoad(depth, p - d, 0).x);
         if any(pair >= vec2(1.)) { continue; }
         // Opposed samples cancel the slope of a flat face. Fade out
         // unrelated layers of the assembly at large depth discontinuities.

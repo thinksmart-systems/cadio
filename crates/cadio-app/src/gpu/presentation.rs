@@ -12,12 +12,7 @@ pub(super) struct Presentation {
 }
 
 impl Presentation {
-    pub fn new(
-        device: &wgpu::Device,
-        texture: &wgpu::Texture,
-        depth: &wgpu::Texture,
-        uniforms: &wgpu::Buffer,
-    ) -> Self {
+    pub fn new(device: &wgpu::Device, targets: &Targets, uniforms: &wgpu::Buffer) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("resolved CAD colour"),
             entries: &[
@@ -35,9 +30,9 @@ impl Presentation {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: true,
+                        multisampled: false,
                     },
                     count: None,
                 },
@@ -54,7 +49,7 @@ impl Presentation {
             ],
         });
         Self {
-            source: source(device, &layout, texture, depth, uniforms),
+            source: source(device, &layout, targets, uniforms),
             layout,
             pipelines: RefCell::default(),
         }
@@ -63,11 +58,10 @@ impl Presentation {
     pub fn set_source(
         &mut self,
         device: &wgpu::Device,
-        texture: &wgpu::Texture,
-        depth: &wgpu::Texture,
+        targets: &Targets,
         uniforms: &wgpu::Buffer,
     ) {
-        self.source = source(device, &self.layout, texture, depth, uniforms);
+        self.source = source(device, &self.layout, targets, uniforms);
     }
 
     pub fn encode(
@@ -146,8 +140,7 @@ impl Presentation {
 fn source(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    texture: &wgpu::Texture,
-    depth: &wgpu::Texture,
+    targets: &Targets,
     uniforms: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -156,18 +149,11 @@ fn source(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::TextureView(
-                    &texture.create_view(&Default::default()),
-                ),
+                resource: wgpu::BindingResource::TextureView(&targets.resolved),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::TextureView(&depth.create_view(
-                    &wgpu::TextureViewDescriptor {
-                        aspect: wgpu::TextureAspect::DepthOnly,
-                        ..Default::default()
-                    },
-                )),
+                resource: wgpu::BindingResource::TextureView(&targets.pick_depth),
             },
             wgpu::BindGroupEntry {
                 binding: 2,
@@ -177,35 +163,51 @@ fn source(
     })
 }
 
-/// Resolved colour and the depth samples are both consumed by presentation.
-pub(super) fn targets(
-    device: &wgpu::Device,
-    width: u32,
-    height: u32,
-) -> (wgpu::Texture, wgpu::Texture, wgpu::Texture) {
-    let attachment = |label, format, sample_count, usage| {
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage,
-            view_formats: &[],
-        })
-    };
-    let render = wgpu::TextureUsages::RENDER_ATTACHMENT;
-    let sampled = render | wgpu::TextureUsages::TEXTURE_BINDING;
-    (
-        attachment("cadio colour", SCENE_FORMAT, super::SAMPLES, render),
-        attachment("cadio depth", super::DEPTH, super::SAMPLES, sampled),
-        attachment("cadio resolved", SCENE_FORMAT, 1, sampled),
-    )
+/// All frame attachments change size together. Only resolved colour and the
+/// single-sample depth are sampled in presentation.
+pub(super) struct Targets {
+    pub colour: wgpu::TextureView,
+    pub depth: wgpu::TextureView,
+    pub resolved: wgpu::TextureView,
+    pub ids: wgpu::TextureView,
+    pub pick_depth: wgpu::TextureView,
+}
+
+impl Targets {
+    pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
+        let attachment = |label, format, sample_count, usage| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let render = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let sampled = render | wgpu::TextureUsages::TEXTURE_BINDING;
+        Self {
+            colour: attachment("cadio colour", SCENE_FORMAT, super::SAMPLES, render),
+            depth: attachment("cadio depth", super::DEPTH, super::SAMPLES, render),
+            resolved: attachment("cadio resolved", SCENE_FORMAT, 1, sampled),
+            ids: attachment(
+                "cadio ids",
+                wgpu::TextureFormat::R32Uint,
+                1,
+                render | wgpu::TextureUsages::COPY_SRC,
+            ),
+            pick_depth: attachment("cadio pick depth", super::PICK_DEPTH, 1, sampled),
+        }
+    }
 }
 
 pub(super) fn capture_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {

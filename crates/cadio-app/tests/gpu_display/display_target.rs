@@ -219,6 +219,7 @@ fn nearby_step_shades_the_lower_face_but_a_distant_silhouette_does_not() {
                 Vec3::new(8., 8., height),
             );
             let mesh = renderer.upload(&[base, step], &camera, viewport);
+            let reads = renderer.pick_passes();
             let display = read_display(
                 &device,
                 &queue,
@@ -228,7 +229,9 @@ fn nearby_step_shades_the_lower_face_but_a_distant_silhouette_does_not() {
                 TextureFormat::Rgba8Unorm,
             );
             let capture = renderer.render(&mesh, matrix);
+            assert_eq!(renderer.pick_passes(), reads, "no implicit pick readback");
             assert_eq!(renderer.pick(&mesh, matrix, 30, 32), Some((0, 0)));
+            assert_eq!(renderer.pick_passes(), reads + 1);
             [30, 16, 34].map(|x| {
                 let i = 32 * SIDE as usize + x;
                 assert_eq!(display[i][3], 255);
