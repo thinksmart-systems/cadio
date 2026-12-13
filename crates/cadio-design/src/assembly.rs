@@ -30,6 +30,8 @@ pub struct Leaf {
     pub definition: String,
     /// Where it sits, with every parent's placement composed in.
     pub placement: Placement,
+    /// Coordinates in the immediate mount, retained for replay.
+    pub(crate) local: Placement,
     /// How many of it are there.
     pub quantity: u32,
     /// The statement that placed it, so a finding about it reveals the line.
@@ -44,7 +46,7 @@ impl Leaf {
         assemblies: &[Assembly],
         definition: Option<String>,
     ) -> Result<Record, String> {
-        let mut params = self.placement.occurrence(
+        let mut params = self.local.occurrence(
             definition.as_deref().unwrap_or(&self.definition),
             self.quantity,
         );
@@ -472,6 +474,7 @@ impl Assembly {
                     id: format!("{here}/{}#{count}", occ.definition),
                     definition: occ.definition.clone(),
                     placement: placed,
+                    local: occ.placement,
                     quantity,
                     at: occ.at.clone(),
                     path: source,
@@ -538,6 +541,9 @@ fn solve_leaves_with_mates(
     for leaf in leaves.iter_mut() {
         if let Some(&placement) = solved.placements.get(&leaf.id) {
             leaf.placement = Placement::from_occurrence_placement(placement);
+            leaf.local = Placement::from_occurrence_placement(
+                placement.in_parent_frame(&leaf.frames(assemblies)),
+            );
         }
     }
     let driven_by: BTreeMap<String, String> = solved

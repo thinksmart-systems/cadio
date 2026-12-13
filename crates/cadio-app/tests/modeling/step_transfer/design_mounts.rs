@@ -8,13 +8,16 @@ pub fn plate()->Part {
     Part::new("plate").box_("stock",width,36.0,4.0,4.0)
 }
 pub fn carrier()->Result<Assembly,String> {
+    let offset=12.0;
     let mut assembly=Assembly::new("carrier");
-    assembly=assembly.place("plate",Placement::at(mm(12.0),mm(0.0),mm(0.0)),2)?;
+    assembly=assembly.place("plate",Placement::at(mm(offset),mm(0.0),mm(0.0)),2)?;
     Ok(assembly)
 }
 pub fn module()->Result<Assembly,String> {
+    let station=80.0;
+    let angle=90.0;
     let mut assembly=Assembly::new("module");
-    assembly=assembly.place("carrier",Placement::at(mm(80.0),mm(0.0),mm(0.0)).turned(90.0),3)?;
+    assembly=assembly.place("carrier",Placement::at(mm(station),mm(0.0),mm(0.0)).turned(angle),3)?;
     Ok(assembly)
 }"#;
 
@@ -27,11 +30,37 @@ fn a_saved_sku_retains_its_carrier_mounts_and_placed_plates() {
         &dir.path(""),
         json!([
             {"id":"doc.apply_rust_dsl","params":{"source":SOURCE}},
-            {"id":"doc.set_configuration","params":{"name":"wide","parameters":{"width":70}}},
+            {"id":"doc.set_configuration","params":{"name":"standard","parameters":{"width":60}}},
+            {"id":"doc.set_configuration","params":{"name":"wide","parameters":{"width":70,"offset":22,"station":110,"angle":-90}}},
             {"id":"doc.activate_configuration","params":{"name":"wide"}},
             {"id":"doc.save","params":{"path":doc}}
         ]),
     );
+    let base = dir.path("base.step");
+    let wide = dir.path("wide.step");
+    run_plan(
+        &dir.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":doc}},
+            {"id":"doc.export_step","params":{"path":wide}},
+            {"id":"doc.activate_configuration","params":{"name":"standard"}},
+            {"id":"doc.export_step","params":{"path":base}}
+        ]),
+    );
+    for (path, volume, x, y) in [
+        (&wide, "120960", "110", "-22"),
+        (&base, "103680", "80", "12"),
+    ] {
+        let mut args = vec!["36", volume];
+        args.extend([x, y, "0"].repeat(6));
+        check_transfer(path, &args);
+        let model = cadio_exchange::read_assembly(path).unwrap();
+        assert_eq!(model.instances.len(), 6);
+        for part in model.instances {
+            assert!((part.placement.x - x.parse::<f64>().unwrap()).abs() < 1e-8);
+            assert!((part.placement.y - y.parse::<f64>().unwrap()).abs() < 1e-8);
+        }
+    }
     let lift = run_plan(
         &dir.path(""),
         json!([
@@ -62,11 +91,11 @@ fn a_saved_sku_retains_its_carrier_mounts_and_placed_plates() {
             .collect();
         assert_eq!(names, ["module", "carrier"]);
         mounts.insert(&leaf.parents[1].usage);
-        assert!((leaf.placement.spin - 90.).abs() < 1e-8);
+        assert!((leaf.placement.spin + 90.).abs() < 1e-8);
     }
     assert_eq!(mounts.len(), 3);
     let mut args = vec!["36", "120960"];
-    args.extend(["80", "12", "0"].repeat(6));
+    args.extend(["110", "-22", "0"].repeat(6));
     check_transfer(&out, &args);
 }
 

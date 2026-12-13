@@ -7491,21 +7491,8 @@ fn build_evaluated_design(
         let &(assembly, index) = leaf.path.last().expect("leaf has a source placement");
         let source = ctx.assemblies[assembly].occurrence_metas.get(index);
         let at_line = source.map_or(1, |m| m.line);
-        let meta_opt = if let Some(id) = driven_by.get(&leaf.id) {
-            Some(locked_placement_meta(
-                leaf.placement,
-                at_line,
-                &format!("solved by mate `{id}`"),
-            ))
-        } else if leaf.path.len() > 1 {
-            Some(locked_placement_meta(
-                leaf.placement,
-                at_line,
-                "composed nested assembly placement",
-            ))
-        } else {
-            source.cloned()
-        };
+        let meta_opt =
+            placement::mount_fields(&ctx.assemblies, &leaf, driven_by.get(&leaf.id), at_line);
         let record = leaf
             .record(
                 &raw_assemblies,

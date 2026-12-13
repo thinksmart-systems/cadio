@@ -27,6 +27,15 @@ pub struct OccurrencePlacement {
 }
 
 impl OccurrencePlacement {
+    /// Store the leaf in the same local coordinates as each mount in the path.
+    pub fn in_parent_frame(self, path: &[AssemblyFrame]) -> Self {
+        if path.is_empty() {
+            self
+        } else {
+            self.relative_to(AssemblyFrame::parent_pose(path))
+        }
+    }
+
     pub fn at_origin() -> Self {
         Self {
             x: 0.0,
@@ -75,6 +84,16 @@ pub struct AssemblyFrame {
     /// Copies of the whole product at this mount, included in each leaf's total.
     pub quantity: i64,
     pub placement: OccurrencePlacement,
+}
+
+impl AssemblyFrame {
+    /// World placement of the immediate parent of a leaf.
+    pub fn parent_pose(path: &[Self]) -> OccurrencePlacement {
+        path.iter()
+            .fold(OccurrencePlacement::at_origin(), |p, frame| {
+                p.compose(frame.placement)
+            })
+    }
 }
 
 /// A path to an external component file, written relative to the document that declares it.

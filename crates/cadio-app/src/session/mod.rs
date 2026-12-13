@@ -4619,15 +4619,11 @@ impl Session {
             name
         };
         let placement = placement.normalised();
+        let local = placement.to_occurrence_placement().in_parent_frame(parents);
         let mut params = serde_json::json!({
-            "definition": definition,
-            "x": placement.x,
-            "y": placement.y,
-            "z": placement.z,
-            "spin": placement.spin,
-            "tilt": placement.tilt,
-            "roll": placement.roll,
-            "quantity": quantity,
+            "definition": definition, "quantity":quantity,
+            "x":local.x, "y":local.y, "z":local.z,
+            "spin":local.spin,"tilt":local.tilt,"roll":local.roll,
         });
         if let Some(name) = unit {
             params["unit"] = serde_json::Value::from(name);

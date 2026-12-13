@@ -36,9 +36,24 @@ pub(super) fn emit(
             assembly_entries.push(name.clone());
             body.push_line("");
             body.push_line(&format!("pub fn {asm_fn}() -> Result<Assembly, String> {{"));
-            if steps.iter().any(|s| matches!(s, Step::Original(..))) {
-                emit_param_decls(body, &document.parameters, assembly_params);
-            }
+            let used = needed_parameters(
+                document,
+                steps.iter().flat_map(|step| {
+                    let fields = match step {
+                        Step::Place { fields, .. } => Some(fields),
+                        Step::Original(_, record) => {
+                            bindings.bindings_by_record.get(record.id.as_str())
+                        }
+                    };
+                    fields.into_iter().flat_map(|f| f.values().copied())
+                }),
+            );
+            let names: Vec<_> = assembly_params
+                .iter()
+                .copied()
+                .filter(|name| used.contains(name))
+                .collect();
+            emit_param_decls(body, &document.parameters, &names);
             body.push_line(&format!(
                 "    let mut assembly = Assembly::new({});",
                 rust_str(&name)
@@ -59,6 +74,7 @@ enum Step<'a> {
     Place {
         definition: String,
         at: At,
+        fields: BTreeMap<&'a str, &'a str>,
         quantity: i64,
         sources: Vec<(usize, &'a Record)>,
     },
@@ -76,25 +92,30 @@ impl Step<'_> {
             Self::Place {
                 definition,
                 at,
+                fields,
                 quantity,
                 sources,
             } => {
-                // Local coordinates are not editable world-space literals.
+                let value = |key: &str, n| {
+                    fields
+                        .get(key)
+                        .map_or_else(|| fmt_param_f64(n), |expr| format_rust_expr(expr))
+                };
                 let line = w.current_line();
                 w.push_str(&format!(
                     "    assembly = assembly.place({}, Placement::at(mm({}), mm({}), mm({}))",
                     rust_str(&definition),
-                    fmt_param_f64(at.x),
-                    fmt_param_f64(at.y),
-                    fmt_param_f64(at.z)
+                    value("x", at.x),
+                    value("y", at.y),
+                    value("z", at.z)
                 ));
-                for (method, degrees) in [
-                    ("turned", at.spin),
-                    ("tilted", at.tilt),
-                    ("rolled", at.roll),
+                for (method, key, degrees) in [
+                    ("turned", "spin", at.spin),
+                    ("tilted", "tilt", at.tilt),
+                    ("rolled", "roll", at.roll),
                 ] {
-                    if degrees != 0. {
-                        w.push_str(&format!(".{method}({})", fmt_param_f64(degrees)));
+                    if degrees != 0. || fields.contains_key(key) {
+                        w.push_str(&format!(".{method}({})", value(key, degrees)));
                     }
                 }
                 w.push_line(&format!(", {quantity})?;"));
@@ -110,12 +131,14 @@ impl Step<'_> {
             Self::Place {
                 definition: a,
                 at: p,
+                fields: left,
                 quantity: n,
                 ..
             },
             Self::Place {
                 definition: b,
                 at: q,
+                fields: right,
                 quantity: m,
                 ..
             },
@@ -125,6 +148,7 @@ impl Step<'_> {
         };
         let d = p.relative_to(*q);
         a == b
+            && left == right
             && n == m
             && [d.x, d.y, d.z, d.spin, d.tilt, d.roll]
                 .iter()
@@ -136,7 +160,7 @@ type Group<'a> = (String, Vec<Step<'a>>);
 
 fn collect<'a>(
     records: &[(usize, &'a Record)],
-    bindings: &LiftContext<'_>,
+    bindings: &LiftContext<'a>,
 ) -> Result<Vec<Group<'a>>, String> {
     if !records
         .iter()
@@ -159,17 +183,27 @@ fn collect<'a>(
         let Some(root) = p.assembly_path.first() else {
             return Err("mixed local and mounted placements need an explicit assembly".into());
         };
-        if root.placement != At::at_origin()
-            || root.quantity != 1
-            || bindings.bindings_by_record.contains_key(r.id.as_str())
-        {
+        if root.placement != At::at_origin() || root.quantity != 1 {
             return Err(format!("cannot recover the local placement of `{}`", r.id));
         }
         let mut path = Vec::new();
         let mut parent: Option<usize> = None;
-        let mut world = At::at_origin();
+        let mut fields = bindings
+            .bindings_by_record
+            .get(r.id.as_str())
+            .cloned()
+            .unwrap_or_default();
+        let mut take_fields = |prefix: &str| {
+            let mut selected = BTreeMap::new();
+            for key in ["x", "y", "z", "spin", "tilt", "roll"] {
+                if let Some(expr) = fields.remove(format!("{prefix}{key}").as_str()) {
+                    selected.insert(key, expr);
+                }
+            }
+            selected
+        };
         let mut quantity = p.quantity;
-        for frame in &p.assembly_path {
+        for (depth, frame) in p.assembly_path.iter().enumerate() {
             path.push(frame.usage.clone());
             if quantity % frame.quantity != 0 {
                 return Err(format!(
@@ -178,20 +212,24 @@ fn collect<'a>(
                 ));
             }
             quantity /= frame.quantity;
-            world = world.compose(frame.placement);
-            let (slot, first) = mounts.entry(path.clone()).or_insert_with(|| {
+            let mount_fields = take_fields(&format!("assembly_path[{depth}].placement."));
+            if depth == 0 && !mount_fields.is_empty() {
+                return Err(format!("root of `{}` has placement bindings", r.id));
+            }
+            let (slot, first, first_fields) = mounts.entry(path.clone()).or_insert_with(|| {
                 if let Some(i) = parent {
                     groups[i].1.push(Step::Place {
                         definition: frame.product.clone(),
                         at: frame.placement,
+                        fields: mount_fields.clone(),
                         quantity: frame.quantity,
                         sources: Vec::new(),
                     });
                 }
                 groups.push((frame.product.clone(), Vec::new()));
-                (groups.len() - 1, frame.clone())
+                (groups.len() - 1, frame.clone(), mount_fields.clone())
             });
-            if *first != *frame {
+            if *first != *frame || mount_fields != *first_fields {
                 return Err(format!(
                     "conflicting placements for mount `{}`",
                     frame.usage
@@ -212,14 +250,18 @@ fn collect<'a>(
             spin: p.spin,
             tilt: p.tilt,
             roll: p.roll,
+        };
+        let local = take_fields("");
+        if let Some(key) = fields.keys().next() {
+            return Err(format!("cannot lift placement binding `{}.{key}`", r.id));
         }
-        .relative_to(world);
         groups[parent.expect("non-empty mount path")]
             .1
             .push(Step::Place {
                 definition,
                 at,
                 quantity,
+                fields: local,
                 sources: vec![(index, r)],
             });
     }
