@@ -184,6 +184,7 @@ pub(crate) fn field_in_mode(command: &str, mode: &str, key: &str) -> bool {
         ("ui.begin_push_pull" | "ui.begin_chamfer", "mode") => false,
         ("ui.begin_push_pull", "distance") => mode == "offset",
         ("ui.begin_push_pull", "dx" | "dy" | "dz" | "translation") => mode == "move",
+        ("ui.begin_chamfer", "face_a") => mode != "symmetric",
         ("ui.begin_chamfer", "distance_a" | "distance_b") => mode == "asymmetric",
         ("ui.begin_chamfer", "angle") => mode == "distance_angle",
         ("ui.begin_chamfer", "distance") => mode != "asymmetric",

@@ -103,6 +103,12 @@ impl Workbench {
             return Err(refusal(error));
         }
         let mut pending = std::mem::take(&mut self.typed);
+        let retarget = params["id"].as_str().is_some_and(|target| {
+            !target.trim().is_empty()
+                && pending
+                    .active()
+                    .is_some_and(|(_, info)| info["id"] != target)
+        });
         let out = pending.run(&mut (&mut *self, policy), id, &params);
         if out.is_ok() {
             let card = &mut self.tabs[self.active].refusal;
@@ -115,6 +121,13 @@ impl Workbench {
                 pending.inputs.clear();
             } else {
                 pending.inputs.retain(|key, _| {
+                    // Subentity indices belong to a body. Keep independent
+                    // dimensions, including any unfinished numeric input.
+                    if retarget
+                        && matches!(key.as_str(), "faces" | "edges" | "seed_edge" | "face_a")
+                    {
+                        return false;
+                    }
                     if params.get(key).is_some()
                         || params["mode"]
                             .as_str()

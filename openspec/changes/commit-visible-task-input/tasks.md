@@ -6,3 +6,4 @@
 - [x] 1.5 Verify clearing both directions and optional names through mounted cards and recorded commands.
 - [x] 1.6 Check partial and complete pattern modes on one mounted input through Apply.
 - [x] 1.7 Exercise a single command toggle and a change followed by Return on the mounted pattern card.
+- [x] 1.8 Retarget a mounted chamfer with complete and incomplete references and check preview against Apply.

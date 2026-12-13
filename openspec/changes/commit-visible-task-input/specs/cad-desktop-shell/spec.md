@@ -30,3 +30,8 @@ A typed task SHALL evaluate the current input without requiring Return. Incomple
 #### Scenario: Submit the current mode without toggling it
 - **WHEN** a designer changes the pattern mode and presses Return before Apply
 - **THEN** the assigned mode remains selected and the toggle action is never rendered as an editable value
+
+#### Scenario: Retarget a task to another body
+- **WHEN** a designer changes the target of an open task
+- **THEN** face and edge references from the previous body disappear from both the inputs and the preview
+- **AND** independent dimensional inputs retain their values and unfinished dimensions still block Apply

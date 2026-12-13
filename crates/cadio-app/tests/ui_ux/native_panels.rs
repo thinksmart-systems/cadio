@@ -615,6 +615,52 @@ fn direct_mode_applies_the_visible_vector_after_switching_modes() {
 }
 
 #[test]
+fn retargeting_clears_body_specific_chamfer_references_but_keeps_setbacks() {
+    use super::native_gestures::Mounted;
+    let mut app = Mounted::new(Workbench::new());
+    for width in [20., 30.] {
+        app.call(
+            "doc.create_body",
+            json!({"width":width,"height":14.,"below":6.,"above":6.}),
+        )
+        .unwrap();
+    }
+    let cmd = "ui.begin_chamfer";
+    app.call(
+        cmd,
+        json!({"id":"f1","edges":[0],"mode":"asymmetric","distance_a":1,"distance_b":2}),
+    )
+    .unwrap();
+    let face = "task:chamfer:face_a:input";
+    let seed = "task:chamfer:seed_edge:input";
+    let setback = "task:chamfer:distance_a:input";
+    app.change_text(face, "0");
+    app.change_text(seed, "0");
+    app.change_text(setback, "1.25");
+    app.call(cmd, json!({"id":"f1"})).unwrap();
+    assert_eq!(app.input_value(face), "0");
+    assert_eq!(app.input_value(seed), "0");
+    app.call(cmd, json!({"id":"f2","edges":[0]})).unwrap();
+    assert_eq!(app.input_value(face), "");
+    assert_eq!(app.input_value(seed), "");
+    assert_eq!(app.input_value(setback), "1.25");
+    app.change_text(seed, "-");
+    app.change_text(setback, "-");
+    app.call(cmd, json!({"id":"f1","edges":[0]})).unwrap();
+    assert_eq!(app.input_value(seed), "");
+    assert_eq!(app.input_value(setback), "-");
+    assert!(app.press("task:chamfer:confirm").is_err());
+    app.call(cmd, json!({"id":"f2","edges":[0]})).unwrap();
+    app.change_text(setback, "1.25");
+    let preview = app.state.borrow().task_preview_scene().unwrap().to_vec();
+    let result = app.press("task:chamfer:confirm").unwrap();
+    assert_eq!(result["result"]["id"], "f2");
+    assert!(result["result"]["face_a"].is_null());
+    assert!(result["result"]["seed_edge"].is_null());
+    assert_eq!(app.state.borrow().session().scene(), preview);
+}
+
+#[test]
 fn changing_chamfer_mode_discards_an_inactive_setback_draft() {
     use super::native_gestures::Mounted;
     let mut app = Mounted::new(Workbench::new());
@@ -632,6 +678,7 @@ fn changing_chamfer_mode_discards_an_inactive_setback_draft() {
     assert!(app.press("task:chamfer:confirm").is_err());
     app.press("task:chamfer:choose:symmetric").unwrap();
     assert!(!app.has("task:chamfer:distance_b"));
+    assert!(!app.has("task:chamfer:face_a"));
     app.change_text("task:chamfer:distance:input", "1");
     app.press("task:chamfer:confirm").unwrap();
     assert!((app.state.borrow().session().features()[0].volume().unwrap() - 1990.).abs() < 1e-6);
