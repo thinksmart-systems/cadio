@@ -311,3 +311,400 @@ and SHA-256 `digest()` values. `Document::parse()` SHALL strictly validate ancho
 - **THEN** `BRepScope` is seeded from the persisted anchors
 - **AND** downstream modeling selectors re-attach via `signature_fallback` with auditable `RebindRecord`s
 - **AND** unanchored bogus entity IDs still refuse cleanly as `unresolved`
+
+### Requirement: Profile vertices driven by projected B-Rep endpoints
+
+A profile SHALL record the preceding source feature, persistent edge identity, and any outline vertices driven by its projected endpoints. Editing the source's dimensions, placement, or solid geometry SHALL rebuild dependent profiles atomically.
+
+#### Scenario: Rebuild and reopen a linked outline
+
+- **WHEN** a profile uses the endpoints of an upstream edge and a parameter edit changes that edge's length
+- **THEN** the evaluated outline and extruded body follow the new endpoints
+- **AND** saving and reopening preserves the result and the association
+
+#### Scenario: Edit a projection through history and derived geometry
+
+- **WHEN** a source is edited while a dependent sketch is past the rollback bar, or a sketch projects an occurrence or mirrored body derived from that source
+- **THEN** the dependent outline follows the evaluated source geometry when shown
+- **AND** a failed dependent rebuild leaves the edited source and the affected sketches unchanged
+
+#### Scenario: Editing solid geometry that drives an outline
+
+- **WHEN** a body edit changes an edge that drives a profile
+- **THEN** the profile follows the current edge when it has a unique successor
+- **AND** an edit that removes the reference or makes it ambiguous is refused before changing either body
+
+### Requirement: Signed partial revolutions in the document program
+
+The public revolve command and Rust DSL SHALL pass signed sweep angles to the kernel's capped revolution operation. Parameter edits and document replay SHALL use the recorded angle.
+
+#### Scenario: Export an edited partial revolution after reopen
+
+- **WHEN** a user creates a 90 degree revolution and edits it to a negative half-turn before saving
+- **THEN** both the original and reopened edited bodies export as closed STEP solids with the corresponding analytic volumes
+
+### Requirement: Authored engineering drawings persist in the document program
+
+The document program SHALL preserve named drawing sheets, view specifications, annotations and title block fields. Reopened associative annotations SHALL resolve against the reconstructed model.
+
+#### Scenario: Reopen and edit a drawing with an associative diameter
+
+- **WHEN** a document with an authored drawing, two views, a title block and an associative bore diameter is saved and opened in a fresh session
+- **THEN** the reopened sheet exports identical SVG geometry and annotation text
+- **AND** changing the model bore updates the exported diameter while preserving the drawing
+
+### Requirement: Rebuild edited cut results without retargeting the edit
+
+When an operand changes, a subtraction SHALL replay ordered planar offsets and moves on uniquely identifiable trims of the stock. The stock face must retain its identity and unique local outward direction. The result must have one matching oriented plane at the expected position after preceding edits. Untracked changes and ambiguous or missing targets SHALL prevent destructive rebuilds.
+
+#### Scenario: A through hole changes the face order
+
+- **WHEN** a plate cap is offset and moved, then the cutter enters the plate
+- **THEN** the rebuilt plate contains the hole and both cap changes
+- **AND** resizing the stock after a save and reopen applies each edit once
+
+#### Scenario: A cut separates the edited cap into two pieces
+
+- **WHEN** changing the stock dimensions or tool placement splits the edited cap
+- **THEN** rebuilding refuses with the source face in the diagnostic
+- **AND** the operands, result, revision and undo history are unchanged
+
+#### Scenario: A named parameter moves the tool before the direct edit replays
+
+- **WHEN** a parameter binding changes the original placement of the tool
+- **THEN** the document SHALL resolve the recorded stock face against the new cut before dispatching the edit
+- **AND** opening the resulting document produces the same trimmed face and volume
+
+### Requirement: An unavailable measurement propagates through totals
+
+Import SHALL retain supported geometry and placements when the kernel refuses a mass measurement. Affected features and bill rows SHALL report the reason. An assembly or document total SHALL be null if a contributing measurement is unavailable and identify the affected features. Volume deltas SHALL require both operands.
+
+#### Scenario: A measurable plate and a swept part share a document
+
+- **WHEN** the integral for the swept part is unsupported
+- **THEN** the plate retains its measurements, both quantities remain available and the document reports no partial volume
+
+### Requirement: Bore wall edits follow their cutting cylinder
+
+The document SHALL keep an offset or translation of a uniquely identified bore wall relative to the single cutter through upstream changes and replay.
+
+#### Scenario: Moving and resizing the cutter
+- **WHEN** a hole is narrowed and moved directly, the cutter moves, its bound radius changes and the saved document reopens
+- **THEN** the resulting hole uses the updated cutter axis and radius with both edits applied once in order
+
+#### Scenario: A radius change would close the bore
+- **WHEN** an upstream radius no longer leaves a positive hole after the offset
+- **THEN** the edit is refused without replacing the document or consuming an undo step
+
+### Requirement: Inferred drawing diameters identify one round feature
+
+An implicit diameter SHALL use one unambiguous full circular edge or the rims of one cylindrical wall. Partial arcs and competing walls SHALL NOT win by storage order.
+
+#### Scenario: An installation hole on a rounded plate
+- **WHEN** a single hole is dimensioned without an explicit edge, reopened and resized
+- **THEN** the exported diameter follows the hole independently of the corner radius
+
+#### Scenario: Two equal holes
+- **WHEN** two cylinders offer candidate diameters
+- **THEN** the command asks for an explicit edge without mutating the drawing or consuming undo
+
+### Requirement: Edits made after drilling participate in the plate recipe
+
+A drilled plate SHALL retain planar displacements, bore offsets, bore translations and vertical rounds after resizing and reopening.
+
+#### Scenario: An upstream change collapses the edited hole
+- **WHEN** an inward wall offset would reduce the requested radius to zero
+- **THEN** the command is refused with no change to the model or undo depth
+- **AND** a valid resize and subsequent export preserve the edited hole and plate
+
+### Requirement: A selected entity must have one successor
+
+A persisted face or edge selection SHALL NOT choose by identifier order or expand silently when it names multiple successors. A tie in the best geometry matches SHALL NOT choose an arbitrary winner.
+
+#### Scenario: An operation splits a plate
+- **WHEN** a slot severs the selected top face and a push references its original identifier
+- **THEN** the push is refused without modifying geometry, records, selection history or undo depth
+- **AND** selecting a specific surviving face can still edit that half
+
+### Requirement: Direct edits on rectangular plates survive dimension changes
+
+The document SHALL retain the displacement of each edited side or cap in its sketch frame and regenerate vertical rounds from the displaced rectangle.
+
+#### Scenario: A plate is resized after pushing a side
+- **WHEN** a rounded plate is pushed, resized, saved and reopened and its radius changes
+- **THEN** the changed dimensions, displacements and tangent corners all determine the exported solid
+
+#### Scenario: Adjacent rounds no longer fit
+- **WHEN** an upstream width change would make rounded corners overlap after a push
+- **THEN** the document and undo history remain unchanged
+
+#### Scenario: Through features on an oriented plate
+- **WHEN** drilling through an axis-aligned plate drawn on a different sketch plane
+- **THEN** the hole runs along Z and retained corner rounds follow their original sketch indices and sweep axis
+- **AND** drilling or adding a rod to a non-axis-aligned box is refused without replacing the stock by its bounding box
+
+### Requirement: Regenerated rounds retain unique references
+
+A support edit SHALL keep the identities of a regenerated round and its boundary cells when their incident faces uniquely determine them. Ambiguous regeneration SHALL be refused.
+
+#### Scenario: An annotated mount is resized
+- **WHEN** a side push regenerates two equal rounds on a plate with a projected tangent and an annotated occurrence
+- **THEN** the annotation remains on the selected end arc and the projection follows the displaced tangent
+- **AND** undo, redo, reopening and changing the plate width preserve these associations
+
+#### Scenario: Multiple arcs have indistinguishable incidence
+- **WHEN** a regenerated round has two rims with the same incident faces
+- **THEN** the edit is refused before publishing a new body
+
+### Requirement: A chamfer on rectangular stock participates in rebuild
+
+A change to the stock dimensions SHALL reapply the stated bevel on the generating edges after earlier face displacements.
+
+#### Scenario: An edge bevel outgrows its support
+- **WHEN** a proposed stock size cannot keep the chamfer
+- **THEN** the resize is refused without changing geometry or undo history
+- **AND** a valid size change after reopening keeps the bevel on the original edge
+
+### Requirement: Parallel plane replacements remain anchored
+
+A rectangular plate or a cut with a unique stock plane SHALL retain the replacement plane in the edited body frame through dimension changes and document replay.
+
+#### Scenario: An offset follows the replacement
+- **WHEN** a cap is replaced by a parallel plane and offset again before resizing
+- **THEN** the resulting height is measured from the replacement plane
+- **AND** a rebuild that moves the opposite cap past it is refused without changing the document
+
+#### Scenario: A prior edit changed the stock shape
+- **WHEN** a tilted cap is followed by a parallel side replacement
+- **THEN** the new side intersects the tilted cap on the current body
+- **AND** a stock resize that cannot reproduce the tilt leaves the document unchanged
+
+### Requirement: Persistent Boolean operands
+
+A successful Boolean creation SHALL record the resolved operands in order. Journalled cuts SHALL retain the cut command and combination tiles SHALL record their canonical Boolean operation.
+
+#### Scenario: Replaying a selection in a fresh session
+
+- **WHEN** a user selects a plate and a placed cutter, runs Cut with no explicit operands, saves and reopens the document
+- **THEN** the reopened part has the same cut at the same position without selecting either body again
+
+### Requirement: Undo starts with a recorded edit
+
+Opening or recovering a saved document SHALL create no undo or redo actions from the evaluation of its records.
+
+#### Scenario: Undo on a reopened assembly component
+- **WHEN** a user opens or recovers a plate with a placed cut and requests undo before editing
+- **THEN** the command is refused and the model and program remain intact
+- **AND** the first placement change can be undone in one step
+- **AND** saving after that undo retains the original program
+
+### Requirement: Linked files retain their resolution context
+A rebuild SHALL resolve relative components from the owning document folder within its project boundary. Failed evaluation SHALL leave the active document and undo stack unchanged.
+
+#### Scenario: Resize a plate in a linked assembly
+- **WHEN** a saved plate with a linked motor is opened, resized and rebuilt on a worker
+- **THEN** the motor stays at its recorded position and keeps the same geometry
+- **AND** a missing component prevents committing a further resize
+
+### Requirement: Evaluated product totals
+
+The inspector and observe.report SHALL measure independent bodies and placed leaf parts with their evaluated quantities. A feature consumed by a Boolean and a definition represented by its instances SHALL contribute no additional copy.
+
+#### Scenario: A nested occurrence is hidden and then suppressed
+- **WHEN** an assembly of two pairs and an independent fifth part is measured and exported
+- **THEN** the report and STEP contain five parts with equal aggregate volume
+- **AND** hiding the pairs leaves the report unchanged
+- **AND** suppressing their parent leaves only the fifth part in the report
+
+### Requirement: Reuse independent local geometry
+
+A parameter rebuild SHALL reuse live, cached primitive geometry when its complete construction inputs match. A recipe referencing external geometry SHALL be evaluated against the current document.
+
+#### Scenario: Resize the motor bore
+- **WHEN** the bore diameter changes twice after reopening the assembly
+- **THEN** the plate and unrelated slot retain their local bodies
+- **AND** the tool and cut reflect each diameter
+- **AND** a refused diameter leaves the previous edit undoable
+
+#### Scenario: Move a construction plane
+- **WHEN** a named datum changes offset while the plate recipe is unchanged
+- **THEN** the exported plate follows the updated plane
+
+### Requirement: Ordered multi-feature creation
+
+A command that creates multiple features SHALL record all their IDs in creation order. Replay SHALL validate this order even when command recording is disabled.
+
+#### Scenario: A pattern with two-digit IDs
+- **WHEN** a linear pattern of twelve occurrences is saved and replayed
+- **THEN** all twelve IDs retain their original order
+- **AND** a saved list with the first and last IDs exchanged fails identity validation
+
+### Requirement: Replay outcomes and public responses
+
+Internal replay SHALL run the same typed commands and enforce validation and identity without requiring a serialized response. Public calls SHALL return the complete response even when command recording is disabled.
+
+#### Scenario: Call after replay
+- **WHEN** a caller creates a second slot in a replayed session
+- **THEN** the command reports the new identity and the same measurements as the original slot
+- **AND** invalid dimensions still fail without adding a feature
+
+### Requirement: Declared variant inputs
+
+A configuration SHALL override only declared parameters. Evaluating any row SHALL require a valid base parameter graph. The description belongs to that row and SHALL survive document and background replay.
+
+#### Scenario: Invalid override
+- **WHEN** an inactive row overrides an unknown parameter or a user deletes an input still overridden by a row
+- **THEN** the operation identifies the configuration and refuses without changing history
+
+#### Scenario: Masked cycle
+- **WHEN** a base expression references itself while the selected row supplies a constant
+- **THEN** the edit fails and undo still returns to the base plate
+
+#### Scenario: Labelled plate
+- **WHEN** a row with a quoted multiline description is resized, saved, reopened and rebuilt
+- **THEN** the description, selection and evaluated volume agree
+
+### Requirement: Circular patterns rotate the evaluated seed once
+
+A circular pattern SHALL preserve its seed at the first position and rotate each subsequent copy about the requested axis. An instance used as the seed SHALL contribute its placement once through replay and STEP export.
+
+#### Scenario: Rotate a placed part around an offset axis
+- **WHEN** a 30-degree seed at X = 40 mm is patterned four times around a Z axis through X = 10 mm
+- **THEN** the four centres remain on the 30 mm circle and rotate in quarter turns, for either a placed body or an occurrence, including after saving and reopening
+
+### Requirement: Linear patterns keep the evaluated seed pose
+
+A linear pattern SHALL add the starting offset and spacing in world coordinates to the seed position and preserve its orientation.
+
+#### Scenario: Translate a rotated part
+- **WHEN** a seed at X = 40 mm rotated 30 degrees is repeated along Y with an initial offset of (5, -2, 0) mm
+- **THEN** the first copy is at (45, -2, 0) mm and each copy retains the 30 degree rotation, whether the seed is a placed body or an instance
+
+### Requirement: Linked variant selection
+
+A component link SHALL evaluate the requested row without modifying the source document. An unqualified link SHALL follow the saved selection. The bill SHALL identify an explicitly selected source configuration and measure that row.
+
+#### Scenario: Two widths from the same file
+- **WHEN** the same plate is placed using its saved configuration and a named wide configuration
+- **THEN** reopening, reloading, the bill and STEP output agree on both sizes and positions
+
+#### Scenario: Removal of the second configuration
+- **WHEN** the first plate changes and the second row no longer exists
+- **THEN** a refused reload leaves the whole assembly, revision and undo history unchanged
+
+### Requirement: Review changes to authored inputs
+
+Document comparison and patch review SHALL name changes to parameter expressions, bindings, configurations and the active row even when the displayed geometry does not change.
+
+#### Scenario: Inactive configuration
+- **WHEN** an agent adds an alternative width to the saved product
+- **THEN** the plan comparison and the reviewed patch name the new row and show its contents with zero material change
+
+#### Scenario: Same value with a new formula
+- **WHEN** a binding or formula changes without moving a face
+- **THEN** the comparison preserves the old and new expressions
+
+### Requirement: Measure the placed product during review
+
+Review SHALL measure the same active product as the engineering report, including each placement multiplicity and excluding its extra definition.
+
+#### Scenario: Resize a repeated plate
+- **WHEN** the width of a plate placed six times changes
+- **THEN** review reports the volume change of six plates and counts their faces and edges exactly once per instance
+
+### Requirement: Use document replay for standalone programs and plans
+
+The CLI SHALL replay both standalone documents and plan bases through the document evaluator. The report SHALL retain per-record results, the original base digest and resolved editable dimensions.
+
+#### Scenario: Stale stored size
+- **WHEN** a saved value differs from the active configuration
+- **THEN** a standalone run and a plan use the selected size
+
+#### Scenario: Misspelled binding
+- **WHEN** a binding names an absent field
+- **THEN** both paths refuse before reporting a valid patch
+
+### Requirement: Resolve the reviewed product in its own directory
+
+The runner SHALL use the input file location for standalone and plan base replay. Proposal replay, preview and application SHALL resolve links from the proposal location. A missing component SHALL prevent a successful review.
+
+#### Scenario: Review a linked product
+- **WHEN** a CLI plan runs outside the directory of a linked assembly and its proposal is written alongside the base
+- **THEN** the standalone run, plan, review and application measure the same plate
+
+#### Scenario: Remove a component
+- **WHEN** the linked plate disappears
+- **THEN** the review fails before changing the open document
+
+### Requirement: Patch history restores document ownership
+
+Undo and redo across an accepted patch SHALL restore the corresponding save path and link resolution scope.
+
+#### Scenario: Two folders use the same local filename
+- **WHEN** a patch is accepted, undone and redone between two assemblies linking different plates with the same filename
+- **THEN** reload and default Save use the restored assembly folder at each step
+
+#### Scenario: A regular edit precedes Save As
+- **WHEN** a user undoes an ordinary edit after Save As
+- **THEN** the chosen save destination stays active
+
+### Requirement: Patch replay verifies each referenced definition
+
+A reviewed replacement SHALL verify the recorded source and digest at each level of its assembly. A mismatch SHALL refuse the replacement and identify the component.
+
+#### Scenario: A part changed under an unchanged subassembly
+- **WHEN** a plate changes on disk between review and acceptance
+- **THEN** the original model and history remain intact and the refusal names the changed plate
+
+#### Scenario: The reviewed version is restored
+- **WHEN** the original plate is restored before reapplying
+- **THEN** the reviewed assembly can be accepted with its original geometry
+
+### Requirement: A session retains the document ID
+
+The original document ID SHALL travel through editing, evaluation, asynchronous rebuild and save.
+
+#### Scenario: Review a named document
+- **WHEN** a plan is produced against a saved mounting plate and the same file is opened
+- **THEN** the open session has the same digest and the proposal applies without rewriting its identity
+
+### Requirement: Reviews show changes to placement order and external inputs
+
+A document diff SHALL report changed predecessors among surviving records and the before and after sources of changed links.
+
+#### Scenario: Two placement operations exchange order
+- **WHEN** a plate moves from X=80 to X=12 by exchanging two operations
+- **THEN** review names the operations with the changed predecessors and undo restores X=80
+
+#### Scenario: A link changes in place
+- **WHEN** only the referenced plate version changes
+- **THEN** the review identifies the definition, path and changed digest
+
+### Requirement: Apply checks both sides of the review
+
+The command and desktop SHALL apply only a reviewed base and a reviewed proposal. An already applied result SHALL keep the session and its history unchanged.
+
+#### Scenario: The base is saved again
+- **WHEN** a reviewed base has since been edited and saved
+- **THEN** even explicit discard refuses with both base digests and preserves the local document
+
+#### Scenario: Repeated acceptance
+- **WHEN** an identical request follows a successful application
+- **THEN** the document, revision and undo depth stay unchanged
+
+#### Scenario: A proposal has a named part or a bound dimension
+- **WHEN** the current state already matches the replayed proposal including its document identity
+- **THEN** a retry keeps the current history, but substituting a proposal with different recorded inputs is refused even when the geometry is identical
+
+### Requirement: Only recorded commands can appear in the program
+
+A document SHALL refuse an action outside the registry's recorded history before any statement runs.
+
+#### Scenario: A file operation is included in a proposal
+- **WHEN** a proposal contains a document save action
+- **THEN** review and standalone replay refuse by record and command without writing a file or changing the open document
+
+#### Scenario: Reopen an assembly after committing a drag and refreshing a link
+- **WHEN** a designer commits a degree of freedom drag or reloads a changed link and saves the document
+- **THEN** the recorded operation replays on open
+- **AND** an interactive drag preview cannot be replayed as a committed edit and refreshing an unchanged link preserves the program digest

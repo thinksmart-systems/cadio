@@ -911,3 +911,224 @@ every pair measured for interference, SHALL finish inside five seconds in a rele
 
 - **WHEN** a Rust design source supplies non-finite parameters, empty face lists for `offset_faces`/`move_faces`/`delete_faces`, invalid `defeature` modes, or negative `heal` tolerances
 - **THEN** `eval_rust_dsl` refuses cleanly with a structured diagnostic naming the offending argument without emitting invalid Document Program records
+
+### Requirement: Placed cuts in Rust source
+
+Lifting and evaluating a recorded `doc.cut` SHALL preserve the result identity, both placed operands and downstream supported face edits. Applying the source SHALL bind these edits to their cut supports for subsequent replay.
+
+#### Scenario: Editing the bore of a placed cut
+
+- **WHEN** a user changes the tool diameter in lifted Rust, applies the program, saves and reopens it
+- **THEN** the hole retains its placement and wall offset through further parameter changes
+- **AND** a cut using the same body for both operands refuses without changing the current model or undo depth
+
+### Requirement: Assembly definitions survive a source round trip
+
+A lifted placement SHALL identify the same body in the emitted part. A placement of a part ending in an in-place edit SHALL use the edited body. An ambiguous local definition SHALL be reported as unlifted.
+
+#### Scenario: Placed cut with a later edit
+
+- **WHEN** a user lifts and reapplies a cut, an occurrence of the cut, a subsequent face edit and another body
+- **THEN** the placed instance references the qualified cut and reflects the face edit after repeated applications
+
+#### Scenario: Mirrored part with a reference plane
+
+- **WHEN** a part creates a mirrored body and then defines a datum
+- **THEN** placing the part SHALL use the mirrored result and leave its input body unchanged
+
+### Requirement: Associative endpoints in Rust sketches
+
+A lifted sketch SHALL retain the source body, edge identity and endpoint mapping for projected vertices. The sketch SHALL recompute owned vertices from the source before extrusion and reject conflicting ownership.
+
+#### Scenario: A projected rib follows an edited plate
+
+- **WHEN** a plate width changes in Rust and again after applying, saving and reopening the document
+- **THEN** the rib follows its projected edge while its free vertex remains fixed
+- **AND** mapping both endpoints to the same vertex fails without consuming undo history
+
+#### Scenario: Reuse a projected section
+- **WHEN** an extrusion, sweep or loft references a projected sketch
+- **THEN** the operation consumes the same resolved outline as the sketch body, including when that body comes from the cache
+
+#### Scenario: Use a projection as reference geometry
+- **WHEN** a user projects an edge and draws a contour away from both endpoints
+- **THEN** the sketch retains the association without moving any contour vertices
+- **AND** a missing edge still prevents evaluation
+
+#### Scenario: Project from a placed instance
+- **WHEN** a sketch projects an instance with a distinct placement from its definition
+- **THEN** the instance keeps its identity, transform and quantity before the sketch in the program
+- **AND** repositioning the instance uses absolute coordinates and updates the sketch on both cold and cached evaluation
+
+#### Scenario: A source lies outside the part
+- **WHEN** a sketch references a body that the current Rust part cannot build
+- **THEN** the lift reports the sketch and its unavailable source as incomplete, even if a local body has the same short name
+
+#### Scenario: A definition changes after placement
+- **WHEN** a fillet changes the definition before a projected sketch is evaluated
+- **THEN** the sketch and its cache key use the updated geometry at the instance placement
+- **AND** a projection which requires the assembly mate solver is reported as incomplete
+
+### Requirement: Primitive positions survive source conversion
+
+A primitive authored at the part origin SHALL keep that origin on document replay. When the workbench lays out a new primitive beside another body, the record and generated Rust SHALL retain that reference.
+
+#### Scenario: A centred tool cuts a plate
+
+- **WHEN** a source declares stock and a cylindrical tool at the same origin and subtracts the tool
+- **THEN** applying, saving and reopening retain the centred bore
+
+#### Scenario: A spaced row of bodies
+
+- **WHEN** the workbench arranges two boxes, a cylinder and a slot in a row
+- **THEN** the generated Rust and its application reproduce all four positions
+- **AND** resizing the first box in Rust preserves the spacing
+- **AND** a missing neighbour is refused without committing the edit
+
+### Requirement: Editing the base of a configured document
+
+A Rust source edit SHALL retain the document's configuration table, descriptions and selection. The preview and committed geometry SHALL evaluate the selected variant against the edited base.
+
+#### Scenario: A selected variant overrides an edited dimension
+- **WHEN** the base width changes from 60 to 62 mm with a 70 mm variant active
+- **THEN** the preview and applied width remain 70 mm, the base becomes 62 mm and only Apply creates an undo entry
+
+#### Scenario: An edit removes a referenced input
+- **WHEN** a source change removes the input used by a variant
+- **THEN** the command identifies the affected row and leaves the document and undo stack unchanged
+
+### Requirement: Variant overrides use document identities
+
+A floating-point override SHALL address the registered document parameter. Selecting a value SHALL NOT change which input a part depends on.
+
+#### Scenario: A plate and a rail have separate local width variables
+- **WHEN** the plate or rail input changes, including a change to the other part's default width
+- **THEN** only the intended dimension changes and the program and measured bill agree on each width
+
+### Requirement: Nested quantities in design programs and bills
+
+Each design occurrence SHALL count every parent mount in its total quantity. Source evaluation and compiled emission SHALL agree on the solved placement and count.
+
+#### Scenario: Repeated carrier in a configuration
+- **WHEN** three carriers each hold two copies of one plate
+- **THEN** the solved occurrence has quantity six and the configuration bill measures six plates
+
+#### Scenario: Unrepresentable variant
+- **WHEN** a cycle, a missing part or an out-of-range placement quantity prevents a complete configuration bill
+- **THEN** the batch refuses with a reason before writing any files
+
+### Requirement: A generated project retains the selected product variant
+
+A project generated from a configured document SHALL retain its input expressions, bindings, variant rows and selection. The generated builder SHALL evaluate the same selected dimensions for emission and checking. The project and document SHALL share one configuration row type. The design section records the active configuration. The optional meta.description string in each row is distinct from scalar parameter names.
+
+#### Scenario: Generate and open a configured plate
+- **WHEN** a 44 mm base plate has a 70 mm row selected and the user generates and opens a trusted design project
+- **THEN** the project retains the row descriptions and selection, displays a 70 mm plate and returns to 44 mm when the standard row is selected in the manifest
+
+#### Scenario: Preserve quoted metadata
+- **WHEN** a row name contains a dot and its description contains quotes, a hash sign or a newline
+- **THEN** the quoted name denotes one row and its description round trips without hiding a parameter named description
+
+#### Scenario: Refuse invalid selections and output directory names
+- **WHEN** the named selection does not exist, or an output component would refer to the current or parent directory
+- **THEN** the manifest is rejected before project evaluation
+
+#### Scenario: The unconfigured dimensions do not describe a valid part
+- **WHEN** a width defaults to zero and the selected row supplies a valid positive width
+- **THEN** the builder validates the selected geometry, retains the original input expression and refuses a selected row with zero width
+
+### Requirement: Nested placement through vertical poses
+
+Nested placements SHALL preserve the orientation and position of off-axis points when the composed tilt reaches either vertical limit.
+
+#### Scenario: Compound quarter turn
+- **WHEN** two tilted mounts compose to a positive or negative quarter turn, or close to it
+- **THEN** the world placement matches applying both local transforms in order and converting back recovers the inner frame
+
+### Requirement: Positioned STEP for each configuration
+
+When a project declares assemblies and requests STEP, each configuration export SHALL include assembly.step with the solved hierarchy, quantities and placements alongside the individual part files.
+
+#### Scenario: Three carriers holding two plates each
+- **WHEN** the selected plate size is evaluated and the carriers are placed under a rotated parent
+- **THEN** one product contains three carrier mounts and six placed plates with the dimensions and volume of the selected bill
+
+#### Scenario: Output path collision
+- **WHEN** a part export already uses the assembly filename
+- **THEN** the batch reports the collision before writing any file
+
+### Requirement: Saved design occurrences retain parent mounts
+
+The typed occurrence command SHALL retain parent-local frames alongside solved world placement and quantity in a saved nested design.
+
+#### Scenario: Reopen an active configuration
+- **WHEN** a nested design is saved with a selected width, reopened and exported
+- **THEN** the physical quantity, transformed plate centers, plate volume and carrier hierarchy agree with the design
+
+#### Scenario: Invalid parent mount
+- **WHEN** a parent count is zero or a product repeats on its own path
+- **THEN** the command refuses without advancing the program
+
+### Requirement: Reconstruct nested Rust assemblies
+
+A lifted design SHALL retain each recoverable subassembly definition once, with parent-local positions and quantities. A partial projection SHALL NOT claim to be complete.
+
+#### Scenario: Shared carrier
+- **WHEN** the same product is used at two distinct mounts with the same local contents
+- **THEN** lifting and evaluating the result restores both world placements, counts and product paths
+
+#### Scenario: Divergent copies
+- **WHEN** copies of a common mount cannot represent the recorded quantity or contents
+- **THEN** the Rust projection reports the unsupported records and does not silently flatten the hierarchy
+
+#### Scenario: Select a placement in a shared carrier
+- **WHEN** a carrier has multiple local placements of a plate and is mounted more than once
+- **THEN** each local placement line links to its corresponding occurrence in every mount, and selecting any occurrence highlights that line without highlighting the other plate placements
+
+### Requirement: Evaluate every configured product in generated checks
+
+A generated project SHALL display the selected dimensions and report a named result for every configured variant under the project policy. A failing inactive row SHALL produce a findings exit code.
+
+#### Scenario: Review a family from the workbench
+- **WHEN** the selected configuration passes a mass limit and another exceeds it
+- **THEN** both outcomes identify their configurations, project status reports findings and the selected body remains displayed
+
+#### Scenario: An entry is missing after a rename
+- **WHEN** a generated project names an entry that matches neither an evaluated part nor an assembly
+- **THEN** emission and checking fail with the missing name before producing a document, findings or exports
+
+### Requirement: Deliver all checked rows from a generated project
+
+For a configured project, the generated builder SHALL evaluate the same rows and policy for check and export. Export SHALL prepare each row’s BOM and declared formats before writing any output. It SHALL refuse unresolved parts and conflicting file destinations.
+
+#### Scenario: One failing row
+- **WHEN** the selected row passes but another row exceeds its mass limit
+- **THEN** export exits with findings without creating any files
+
+#### Scenario: Two passing rows
+- **WHEN** a project with two configurations exports STEP and drawings
+- **THEN** each directory includes its own BOM, part files and the assembly STEP when applicable
+
+#### Scenario: Ambiguous destinations
+- **WHEN** two configurations differ only in letter case
+- **THEN** neither directory is written
+
+### Requirement: Share drawing identity across formats
+
+The checked design SHALL build one engineering drawing per part for the requested PDF, DXF and SVG outputs with the same configuration-specific part number and dimension values.
+
+#### Scenario: Two variants leave their output directories
+- **WHEN** a bracket is delivered in compact and wide variants
+- **THEN** each drawing format identifies the variant and carries the matching width dimension
+
+### Requirement: Keep nested placements relative to their mounts
+
+An occurrence SHALL record its placement relative to the immediate parent. Each parent and leaf SHALL retain bindings to its own dimensions. Replay SHALL compose the resolved path into a world placement and Rust recovery SHALL preserve expressions.
+
+#### Scenario: Move and rotate a carrier
+- **WHEN** a configuration changes the carrier translation and angle and its leaf offset
+- **THEN** the saved, reopened and reapplied assembly places all copies at the configured position, and switching rows restores the other transform
+
+#### Scenario: Divergent definitions
+- **WHEN** two instances of the same carrier use different bindings with equal numeric values
+- **THEN** source recovery reports incomplete coverage instead of merging those definitions
