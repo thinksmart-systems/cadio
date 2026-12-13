@@ -392,12 +392,24 @@ fn configurations_round_trip_and_cascade_through_bindings() {
     let mut standard = BTreeMap::new();
     standard.insert("base".to_owned(), 20.0);
     doc.configurations
-        .insert("default".to_owned(), BTreeMap::new());
-    doc.configurations.insert("standard".to_owned(), standard);
+        .insert("default".to_owned(), Default::default());
+    doc.configurations.insert(
+        "standard".to_owned(),
+        cadio_model::Configuration {
+            parameters: standard,
+            description: None,
+        },
+    );
 
     let mut heavy = BTreeMap::new();
     heavy.insert("base".to_owned(), 35.0);
-    doc.configurations.insert("heavy-duty".to_owned(), heavy);
+    doc.configurations.insert(
+        "heavy-duty".to_owned(),
+        cadio_model::Configuration {
+            parameters: heavy,
+            description: None,
+        },
+    );
     doc.active_configuration = Some("heavy-duty".to_owned());
 
     let text = doc.to_text();

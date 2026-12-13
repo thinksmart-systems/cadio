@@ -171,3 +171,44 @@ pub fn plate() -> Part { let span = 60.0; Part::new(\"plate\").box_(\"blank\",sp
     w.call("doc.undo", json!({})).unwrap();
     assert_eq!(w.session().evaluated_parameters()["span"], 60.);
 }
+
+#[test]
+fn variant_descriptions_survive_save_open_and_background_evaluation() {
+    let dir = super::tab_contract::TempDirGuard::new("configuration-rebuild");
+    let path = dir.0.join("mount.cadio");
+    let mut w = Workbench::new();
+    let text = "宽板  | 机座 \"L\" = 70\n右装";
+    for (cmd, params) in [
+        (
+            "doc.create_body",
+            json!({"width":60,"height":36,"below":4,"above":4}),
+        ),
+        ("doc.set_parameter", json!({"name":"span","expr":"60"})),
+        (
+            "doc.bind_parameter",
+            json!({"target":"h1.width","expr":"span"}),
+        ),
+        (
+            "doc.set_configuration",
+            json!({"name":"wide","parameters":{"span":68},"description":text}),
+        ),
+        ("doc.activate_configuration", json!({"name":"wide"})),
+        (
+            "doc.set_configuration",
+            json!({"name":"wide","parameters":{"span":70}}),
+        ),
+        ("doc.save", json!({"path":path})),
+    ] {
+        w.call(cmd, params).unwrap();
+    }
+    let mut w = Workbench::new();
+    w.call("doc.open", json!({"path":path})).unwrap();
+    finish(&mut w, json!({}));
+    let table = w.call("observe.configurations", json!({})).unwrap().result;
+    assert_eq!(table["active"], "wide");
+    assert_eq!(table["configurations"][0]["description"], text);
+    assert_eq!(
+        w.call("observe.report", json!({})).unwrap().result["volume"],
+        20160.
+    );
+}

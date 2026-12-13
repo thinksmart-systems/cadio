@@ -869,8 +869,7 @@ struct Document {
     next_feature: u32,
     parameters: std::collections::BTreeMap<String, String>,
     bindings: std::collections::BTreeMap<String, String>,
-    configurations: std::collections::BTreeMap<String, std::collections::BTreeMap<String, f64>>,
-    configuration_descriptions: std::collections::BTreeMap<String, String>,
+    configurations: std::collections::BTreeMap<String, cadio_model::Configuration>,
     active_configuration: Option<String>,
     evaluated_parameters: std::collections::BTreeMap<String, f64>,
     evaluated_bindings: std::collections::BTreeMap<String, f64>,
@@ -898,7 +897,6 @@ impl Default for Document {
             parameters: std::collections::BTreeMap::new(),
             bindings: std::collections::BTreeMap::new(),
             configurations: std::collections::BTreeMap::new(),
-            configuration_descriptions: std::collections::BTreeMap::new(),
             active_configuration: None,
             evaluated_parameters: std::collections::BTreeMap::new(),
             evaluated_bindings: std::collections::BTreeMap::new(),
@@ -1459,7 +1457,6 @@ impl Session {
             parameters: evaluated.parameters,
             bindings: evaluated.bindings,
             configurations: evaluated.configurations,
-            configuration_descriptions: std::collections::BTreeMap::new(),
             active_configuration: evaluated.active_configuration,
             evaluated_parameters: evaluated.evaluated_parameters,
             evaluated_bindings: evaluated.evaluated_bindings,
@@ -3450,13 +3447,8 @@ impl Session {
     /// Named parameter configurations declared on this document.
     pub fn configurations(
         &self,
-    ) -> &std::collections::BTreeMap<String, std::collections::BTreeMap<String, f64>> {
+    ) -> &std::collections::BTreeMap<String, cadio_model::Configuration> {
         &self.document.configurations
-    }
-
-    /// Optional human-readable descriptions keyed by configuration name.
-    pub fn configuration_descriptions(&self) -> &std::collections::BTreeMap<String, String> {
-        &self.document.configuration_descriptions
     }
 
     /// Active configuration name whose parameter overrides apply during evaluation, if any.
@@ -3466,7 +3458,7 @@ impl Session {
 
     pub(super) fn set_configuration_state(
         &mut self,
-        configurations: std::collections::BTreeMap<String, std::collections::BTreeMap<String, f64>>,
+        configurations: std::collections::BTreeMap<String, cadio_model::Configuration>,
         active_configuration: Option<String>,
     ) {
         self.document.configurations = configurations;
@@ -3572,7 +3564,7 @@ impl Session {
         &self,
         parameters: std::collections::BTreeMap<String, String>,
         bindings: std::collections::BTreeMap<String, String>,
-        configurations: std::collections::BTreeMap<String, std::collections::BTreeMap<String, f64>>,
+        configurations: std::collections::BTreeMap<String, cadio_model::Configuration>,
         active_configuration: Option<String>,
     ) -> cadio_model::Document {
         let mut doc = cadio_model::Document::new(
@@ -3598,7 +3590,6 @@ impl Session {
         &mut self,
         registry: &Registry,
         mut doc: cadio_model::Document,
-        next_descriptions: std::collections::BTreeMap<String, String>,
     ) -> Result<EvaluatedParameters, String> {
         let eval_params = doc.evaluate_parameters().map_err(|err| err.to_string())?;
         let eval_bindings = doc.resolve_bindings().map_err(|err| err.to_string())?;
@@ -3609,7 +3600,6 @@ impl Session {
             replayed.document.parameters = doc.parameters;
             replayed.document.bindings = doc.bindings;
             replayed.document.configurations = doc.configurations;
-            replayed.document.configuration_descriptions = next_descriptions;
             replayed.document.active_configuration = doc.active_configuration;
             replayed.document.evaluated_parameters = eval_params.clone();
             replayed.document.evaluated_bindings = eval_bindings.clone();
@@ -3620,7 +3610,6 @@ impl Session {
             self.document.parameters = doc.parameters;
             self.document.bindings = doc.bindings;
             self.document.configurations = doc.configurations;
-            self.document.configuration_descriptions = next_descriptions;
             self.document.active_configuration = doc.active_configuration;
             self.document.evaluated_parameters = eval_params.clone();
             self.document.evaluated_bindings = eval_bindings.clone();
@@ -3645,11 +3634,7 @@ impl Session {
             self.document.configurations.clone(),
             self.document.active_configuration.clone(),
         );
-        self.apply_document_evaluation(
-            registry,
-            doc,
-            self.document.configuration_descriptions.clone(),
-        )
+        self.apply_document_evaluation(registry, doc)
     }
 
     /// Create or update a named parameter configuration and rebuild active bindings if this
@@ -3662,36 +3647,15 @@ impl Session {
         description: Option<&str>,
     ) -> Result<(), String> {
         let trimmed = name.trim();
-        if trimmed.is_empty()
-            || !trimmed
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-        {
-            return Err(format!("invalid configuration name `{name}`"));
-        }
-        let mut clean_params = std::collections::BTreeMap::new();
-        for (key, value) in parameters {
-            if !cadio_model::is_valid_identifier(&key) {
-                return Err(format!("invalid parameter identifier `{key}`"));
-            }
-            if key == "pi" || key == "PI" {
-                return Err(format!("cannot shadow built-in constant `{key}`"));
-            }
-            if !value.is_finite() {
-                return Err(format!(
-                    "configuration parameter `{key}` must have a finite value"
-                ));
-            }
-            let clean = if value == 0.0 { 0.0 } else { value };
-            clean_params.insert(key, clean);
-        }
         let mut next_configs = self.document.configurations.clone();
-        next_configs.insert(trimmed.to_owned(), clean_params);
-        let mut next_descriptions = self.document.configuration_descriptions.clone();
-        if let Some(desc) = description.map(str::trim).filter(|s| !s.is_empty()) {
-            next_descriptions.insert(trimmed.to_owned(), desc.to_owned());
-        } else if description.is_some() {
-            next_descriptions.remove(trimmed);
+        let config = next_configs.entry(trimmed.to_owned()).or_default();
+        config.parameters = parameters;
+        config
+            .validate(trimmed, &self.document.parameters)
+            .map_err(|e| e.to_string())?;
+        if let Some(text) = description {
+            let text = text.trim();
+            config.description = (!text.is_empty()).then(|| text.to_owned());
         }
 
         if self.document.active_configuration.as_deref() == Some(trimmed) {
@@ -3701,11 +3665,10 @@ impl Session {
                 next_configs,
                 self.document.active_configuration.clone(),
             );
-            self.apply_document_evaluation(registry, doc, next_descriptions)?;
+            self.apply_document_evaluation(registry, doc)?;
         } else {
             self.checkpoint();
             self.document.configurations = next_configs;
-            self.document.configuration_descriptions = next_descriptions;
         }
         Ok(())
     }
@@ -3726,8 +3689,6 @@ impl Session {
         }
         let mut next_configs = self.document.configurations.clone();
         next_configs.remove(trimmed);
-        let mut next_descriptions = self.document.configuration_descriptions.clone();
-        next_descriptions.remove(trimmed);
         let was_active = self.document.active_configuration.as_deref() == Some(trimmed);
         if was_active {
             let doc = self.build_cadio_document(
@@ -3736,11 +3697,10 @@ impl Session {
                 next_configs,
                 None,
             );
-            self.apply_document_evaluation(registry, doc, next_descriptions)?;
+            self.apply_document_evaluation(registry, doc)?;
         } else {
             self.checkpoint();
             self.document.configurations = next_configs;
-            self.document.configuration_descriptions = next_descriptions;
         }
         Ok(was_active)
     }
@@ -3783,17 +3743,9 @@ impl Session {
                 self.document.configurations.clone(),
                 Some(trimmed.to_owned()),
             );
-            return self.apply_document_evaluation(
-                registry,
-                doc,
-                self.document.configuration_descriptions.clone(),
-            );
+            return self.apply_document_evaluation(registry, doc);
         }
-        self.apply_document_evaluation(
-            registry,
-            doc,
-            self.document.configuration_descriptions.clone(),
-        )
+        self.apply_document_evaluation(registry, doc)
     }
 
     /// Create or update a named parameter expression and rebuild any bound features atomically.
@@ -3831,6 +3783,13 @@ impl Session {
     pub fn remove_parameter(&mut self, name: &str) -> Result<(), String> {
         if !self.document.parameters.contains_key(name) {
             return Err(format!("no parameter `{name}`"));
+        }
+        for (variant, config) in &self.document.configurations {
+            if config.parameters.contains_key(name) {
+                return Err(format!(
+                    "parameter `{name}` is still overridden by configuration `{variant}`"
+                ));
+            }
         }
         for (other_name, expr) in &self.document.parameters {
             if other_name == name {

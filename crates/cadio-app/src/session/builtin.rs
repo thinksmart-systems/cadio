@@ -8115,15 +8115,14 @@ pub fn builtin() -> Vec<Command> {
             None,
             |ctx, _| {
                 let active = ctx.session.active_configuration().map(str::to_owned);
-                let descriptions = ctx.session.configuration_descriptions();
                 let configurations = ctx
                     .session
                     .configurations()
                     .iter()
-                    .map(|(name, parameters)| ConfigurationEntryInfo {
+                    .map(|(name, config)| ConfigurationEntryInfo {
                         name: name.clone(),
-                        parameters: parameters.clone(),
-                        description: descriptions.get(name).cloned(),
+                        parameters: config.parameters.clone(),
+                        description: config.description.clone(),
                         active: active.as_deref() == Some(name.as_str()),
                     })
                     .collect();
@@ -9729,12 +9728,11 @@ pub fn builtin() -> Vec<Command> {
                     .get(&name)
                     .cloned()
                     .unwrap_or_default();
-                let description = ctx.session.configuration_descriptions().get(&name).cloned();
                 let active = ctx.session.active_configuration() == Some(name.as_str());
                 Ok(ConfigurationEntryInfo {
                     name,
-                    parameters: stored,
-                    description,
+                    parameters: stored.parameters,
+                    description: stored.description,
                     active,
                 })
             },
