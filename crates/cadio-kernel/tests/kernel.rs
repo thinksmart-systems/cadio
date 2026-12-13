@@ -525,12 +525,11 @@ mod a_cylinder_through_a_plate {
     }
 
     #[test]
-    fn a_target_that_is_not_a_plate_is_refused_by_name() {
-        assert_refused(
-            &tool_at(0.0, 0.0, 2.0, 7.0, 7.0),
-            &tool_at(0.0, 0.0, 1.0, 7.0, 7.0),
-            "the target must be a plate: six planar faces, twelve straight edges and eight corners",
-        );
+    fn an_empty_target_reports_the_actual_topology_failure() {
+        let mut target = tool_at(0., 0., 2., 7., 7.);
+        target.shells.clear();
+        let tool = tool_at(0., 0., 1., 7., 7.);
+        assert_refused(&target, &tool, "a solid with no face bounds nothing");
     }
 
     #[test]

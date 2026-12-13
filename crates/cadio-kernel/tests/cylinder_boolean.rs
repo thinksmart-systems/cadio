@@ -882,3 +882,25 @@ fn the_feature_and_solid_commands_share_cellular_topology_after_each_cut() {
         stock = solid;
     }
 }
+
+#[test]
+fn a_coaxial_cut_with_flush_caps_leaves_a_closed_tube() {
+    let outer = cylinder_at(0., 0., 2., -7., 7.);
+    let inner = cylinder_at(0., 0., 1., -7., 7.);
+    let tube = cut(&outer, &inner).expect("a cylindrical target can be drilled");
+    cadio_kernel::validate::validate(&tube).unwrap();
+    assert!((volume(&tube) - 42. * PI).abs() < 1e-8);
+    assert_eq!(tube.face_count(), 4);
+    for face in tube.shells.iter().flat_map(|s| &s.faces) {
+        match tube.surface(face.surface).unwrap() {
+            SurfaceDef::Plane { .. } => {
+                assert_eq!(face.loops.iter().filter(|rim| rim.internal).count(), 1)
+            }
+            SurfaceDef::Cylinder { radius, .. } => {
+                assert_eq!(face.sense == cadio_model::Sense::Reversed, *radius == 1.)
+            }
+            other => panic!("unexpected tube boundary {other:?}"),
+        }
+    }
+    assert!(is_closed(&tessellate(&tube, tube.tolerance).unwrap()));
+}

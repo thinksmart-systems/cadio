@@ -154,16 +154,13 @@ pub fn cut_journalled(target: &Body, tool: &Body) -> Result<(Body, TopologyJourn
     let operation = BooleanOperation::Removal;
     let tolerance = Tolerance::for_scale(target.extent().max(tool.extent()));
     let plate_tol = Tolerance::for_scale(target.extent());
-    let simple = uses_round_surfaces(target) && uses_round_surfaces(tool);
-    let mut plate_error = None;
-    if simple {
-        match plate_of(target, operation, plate_tol.linear) {
-            Ok(bounds) => check_drill(bounds, target, tool, plate_tol)?,
-            Err(error) => plate_error = Some(error),
-        }
+    if uses_round_surfaces(target)
+        && uses_round_surfaces(tool)
+        && let Ok(bounds) = plate_of(target, operation, plate_tol.linear)
+    {
+        check_drill(bounds, target, tool, plate_tol)?;
     }
-    let result = crate::fuse::general_fuse(target, tool, operation, tolerance)
-        .map_err(|error| plate_error.unwrap_or(error))?;
+    let result = crate::fuse::general_fuse(target, tool, operation, tolerance)?;
     Ok((result.body, result.journal))
 }
 
