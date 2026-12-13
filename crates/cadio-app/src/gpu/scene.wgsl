@@ -13,11 +13,9 @@ struct Uniforms {
     viewport: vec4<f32>,
     clip_plane: vec4<f32>,
     camera_eye: vec4<f32>,
-    material_albedo: vec4<f32>,
-    material_params: vec4<f32>,
-    material_extra: vec4<f32>,
+    material: vec4<f32>,
+    metallic: f32,
     highlight_count: u32,
-    studio_z: f32,
     pad1: u32,
     pad2: u32,
     highlights: array<Highlight, 64u>,
@@ -37,70 +35,44 @@ fn view_dir(world_pos: vec3<f32>) -> vec3<f32> {
     return normalize(vec3<f32>(0.57735, 0.57735, 0.57735));
 }
 
-fn shade_studio(n: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
-    let l_key = normalize(uniforms.light.xyz);
-    let l_fill = normalize(vec3<f32>(-0.62, -0.28, -0.73));
-    let l_rim = normalize(vec3<f32>(-0.48, 0.58, -0.66));
+@group(0) @binding(1) var studio: texture_cube<f32>;
+@group(0) @binding(2) var studio_filter: sampler;
 
-    // Wrapped studio key/fill/rim diffuse terms so curved fillets and spheres grade smoothly.
-    let ndl_key = dot(n, l_key);
-    let k_diff = clamp((ndl_key + 0.62) / 1.62, 0.0, 1.0);
-    let k_soft = k_diff * k_diff * (3.0 - 2.0 * k_diff) * 0.30 + k_diff * 0.70;
-    let f_diff = dot(n, l_fill) * 0.5 + 0.5;
-    let r_diff = pow(max(dot(n, l_rim) * 0.5 + 0.5, 0.0), 1.35);
+fn radiance(direction: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let lod = roughness * f32(textureNumLevels(studio) - 1u);
+    return 3.0 * textureSampleLevel(studio, studio_filter, direction, lod).rgb;
+}
 
-    // Two-tone hemisphere sky/ground irradiance ambient.
-    let hemi = 0.5 + 0.5 * n.y;
-    let sky_col = vec3<f32>(1.00, 1.02, 1.06);
-    let ground_col = vec3<f32>(0.64, 0.66, 0.70);
-    let hemi_irrad = mix(ground_col, sky_col, hemi);
+// A direct key supplements the broad studio. GGX distribution and
+// height-correlated Smith masking, with a finite light angular radius.
+fn key_specular(n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    let l = normalize(uniforms.light.xyz);
+    let nl = max(dot(n,l), 0.0);
+    let nv = max(dot(n,v), 0.0);
+    let h = (v+l) * inverseSqrt(max(dot(v+l, v+l), 1e-6));
+    let nh = clamp(dot(n,h), 0.0, 1.0);
+    let a2 = max(pow(roughness, 4.0), 0.04);
+    let denom = nh * nh * (a2-1.0) + 1.0;
+    let distribution = a2 / (3.141593 * denom * denom);
+    let masking = nl * sqrt(nv*nv*(1.0-a2) + a2) + nv * sqrt(nl*nl*(1.0-a2) + a2);
+    let fresnel = mix(f0, vec3<f32>(1.0), pow(1.0-clamp(dot(v,h),0.0,1.0),5.0));
+    return fresnel * distribution * (0.5 * nl / max(masking, 1e-5));
+}
 
-    let key_col = vec3<f32>(1.03, 1.00, 0.96);
-    let fill_col = vec3<f32>(0.86, 0.93, 1.04);
-    let rim_col = vec3<f32>(0.93, 0.97, 1.05);
-
-    let base = uniforms.material_albedo.rgb;
-    let amb = uniforms.material_albedo.a;
-    let spec_k = uniforms.material_params.x;
-    let shininess = uniforms.material_params.y;
-    let fres_k = uniforms.material_params.z;
-    let key_w = uniforms.material_params.w;
-    let metalness = uniforms.material_extra.x;
-    let rim_w = uniforms.material_extra.y;
-    let broad_spec_k = uniforms.material_extra.z;
-    let broad_shininess = uniforms.material_extra.w;
-
-    let rem = max(1.0 - amb - key_w - rim_w, 0.0);
-    let fill_w = rem * 0.56;
-    let hemi_w = rem * 0.44;
-
-    let v = view_dir(world_pos);
-    let ndv = max(dot(n, v), 0.0);
-    let h_key = normalize(l_key + v);
-    let h_rim = normalize(l_rim + v);
-
-    // Material-tuned dual specular lobes (crisp primary + broad satin sheen) and rim highlight.
-    let spec_primary = pow(max(dot(n, h_key), 0.0), shininess) * spec_k;
-    let spec_broad = pow(max(dot(n, h_key), 0.0), broad_shininess) * broad_spec_k;
-    let spec_rim = pow(max(dot(n, h_rim), 0.0), max(shininess * 0.45, 8.0)) * (spec_k * 0.22);
-
-    let metal_tint = mix(vec3<f32>(1.0), clamp(base * 1.18, vec3<f32>(0.0), vec3<f32>(1.0)), metalness);
-    let spec_total = (spec_primary + spec_broad) * key_col * metal_tint + spec_rim * rim_col * metal_tint;
-
-    // Physically plausible Fresnel grazing rim gated by studio key + rim wrap.
-    let fres_curve = pow(1.0 - ndv, 3.2);
-    let fres_gate = 0.28 + 0.42 * k_soft + 0.30 * r_diff;
-    let fres_tint = mix(fill_col, mix(fill_col, base * 1.25, 0.55), metalness);
-    let fres = fres_curve * fres_k * fres_gate * fres_tint;
-
-    let diffuse_scale = 1.0 - 0.34 * metalness;
-    let diffuse = base * diffuse_scale
-        * (vec3<f32>(amb)
-            + key_w * k_soft * key_col
-            + fill_w * f_diff * fill_col
-            + rim_w * r_diff * rim_col
-            + hemi_w * hemi_irrad);
-    return diffuse + spec_total + fres;
+// Schlick Fresnel with a roughness-limited grazing response. Metals tint
+// reflected light and contribute no diffuse term.
+fn shade_studio(n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, roughness: f32, metal: f32) -> vec3<f32> {
+    let f0 = mix(vec3<f32>(0.04), base, metal);
+    let grazing = pow(1.0 - clamp(dot(n, v),0.0,1.0), 5.0);
+    let fresnel = mix(f0, max(f0, vec3<f32>(1.0 - roughness)), grazing);
+    let reflected = radiance(reflect(-v, n), roughness);
+    // A neutral diffuse return from the studio walls softens the broadest lobe.
+    let bounce = mix(vec3<f32>(0.76), radiance(n, 1.0), 0.55);
+    let lit = 1.25 * key_specular(n, v, roughness, f0) + fresnel * reflected
+            + (1.0 - fresnel) * (1.0 - metal) * base * bounce;
+    // Roll high radiance into the display range without clipping bright panels.
+    let high = max(lit - 0.65, vec3<f32>(0.0));
+    return min(lit, vec3<f32>(0.65)) + high / (1.0 + high / 0.35);
 }
 
 struct In {
@@ -159,10 +131,10 @@ fn fs_highlight_face(in: HOut) -> @location(0) vec4<f32> {
     if (!hit) {
         discard;
     }
-    if (colour.a > 0.95 && uniforms.material_extra.x > 0.6) {
-        // The selected wall reflects the same strip as the body. Keep its warm
+    if (colour.a > 0.95 && uniforms.metallic > 0.6) {
+        // The selected wall reflects the same studio as the body. Keep its warm
         // fill visible even where the cylindrical surface faces away from the key.
-        let base = satin(normalize(in.normal), in.world_pos, colour.rgb * vec3<f32>(1., 0.68, 0.9));
+        let base = shade_studio(normalize(in.normal), view_dir(in.world_pos), colour.rgb * vec3<f32>(1., 0.68, 0.9), uniforms.material.a, uniforms.metallic);
         return vec4<f32>(base + vec3<f32>(0.94, 0.17, 0.002) * 0.32, 1.0);
     }
     return colour;
@@ -297,31 +269,13 @@ fn fs_edge(in: HOut) -> @location(0) vec4<f32> {
     return uniforms.edge_colour;
 }
 
-// Satin finish shared with the workbench study. A broad reflected strip
-// follows the surface under orbit. Grain remains attached to world space.
-fn satin(n: vec3<f32>, p: vec3<f32>, tint: vec3<f32>) -> vec3<f32> {
-    let eye = view_dir(p);
-    let r = reflect(-eye,n);
-    let band = dot(p + vec3<f32>(0., 0., uniforms.studio_z),vec3<f32>(0.035,0.024,0.008))+0.7*r.x+0.16*r.y;
-    let strip = exp(-4.84*(band+0.17)*(band+0.17));
-    let diffuse = 0.19+0.40*max(0.0,dot(n,normalize(vec3<f32>(-0.6,-0.3,1.0))))+0.14*n.z+0.09*n.x;
-    let sheen = 0.13*sin(5.0*r.x)+0.05*cos(r.z*10.0)+0.42*strip+0.11*smoothstep(0.55,0.9,abs(band));
-    let grain = fract(sin(dot(floor(vec2<f32>(p.x*0.46,(p.y+p.z)*42.0)),vec2<f32>(12.9898,78.233)))*43758.545);
-    let rim = pow(max(0.0,1.0-abs(dot(eye,n))),5.0)*0.105;
-    let glint = pow(max(0.0,dot(r,normalize(vec3<f32>(-0.5,-0.6,0.6)))),26.0)*0.24;
-    return tint * max(0.095,diffuse+sheen+(grain-0.5)*0.008)*vec3<f32>(0.96,0.985,1.04)+vec3<f32>(rim+glint);
-}
-
 fn exterior(in: Out) -> vec4<f32> {
     let n = normalize(in.normal);
-    if (any(in.tint > vec3<f32>(0.0))) {
-        return vec4<f32>(satin(n,in.world_pos,in.tint),1.0);
-    }
-    if (uniforms.material_extra.x > 0.6) {
-        return vec4<f32>(satin(n,in.world_pos,uniforms.material_albedo.rgb),1.0);
-    }
-    let shade = shade_studio(n, in.world_pos);
-    return vec4<f32>(shade, 1.0);
+    let v = view_dir(in.world_pos);
+    let reference = any(in.tint > vec3<f32>(0.0));
+    let mat = select(uniforms.material, vec4<f32>(in.tint, 0.38), reference);
+    let metallic = select(uniforms.metallic, 1.0, reference);
+    return vec4<f32>(shade_studio(n, v, mat.rgb, mat.a, metallic), 1.0);
 }
 
 @fragment

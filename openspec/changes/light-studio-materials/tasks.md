@@ -1,0 +1,2 @@
+- [x] Reproduce the false reflection on a planar metal panel.
+- [x] Verify both projections, all finishes, native display, selection and capture.
