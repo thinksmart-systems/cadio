@@ -773,3 +773,40 @@ fn an_inactive_variant_changes_the_cli_diff_and_the_reviewed_patch() {
     );
     assert_eq!(change["after"], diff["changed"][0]["after"]);
 }
+
+#[test]
+fn patch_totals_count_placed_copies_like_the_product_report() {
+    let dir = TempDir::new("placed-review");
+    let mut base = Document::parse(&build_saved_box_document()).unwrap();
+    base.push(cadio_model::Record::new(
+        "mount",
+        "doc.occurrence",
+        json!({"definition":"f1","quantity":6,"x":80}),
+    ));
+    std::fs::write(dir.path().join("base.cadio"), base.to_text()).unwrap();
+    let plan = json!({"steps":[
+        {"id":"doc.set_params","params":{"id":"f1","params":{"width":35}}},
+        {"id":"observe.report","params":{}}
+    ]});
+    std::fs::write(dir.path().join("edit.json"), plan.to_string()).unwrap();
+    let out = run_cadio_cli(
+        dir.path(),
+        &dir.path().join("data"),
+        &["run", "edit.json", "--base", "base.cadio"],
+    );
+    let report = parse_stdout_json(&out);
+    assert_eq!(report["ok"], true, "{report}");
+    let patch = &report["patch"];
+    assert_eq!(patch["valid"], true, "{patch}");
+    assert_eq!(patch["volume_before"], 18_000.);
+    assert_eq!(patch["volume_after"], 31_500.);
+    assert_eq!(patch["volume_delta"], 13_500.);
+    assert_eq!(patch["faces_before"], 36);
+    assert_eq!(patch["edges_before"], 72);
+    for field in ["volume", "faces", "edges"] {
+        assert_eq!(
+            patch[format!("{field}_after")],
+            report["steps"][1]["result"][field]
+        );
+    }
+}

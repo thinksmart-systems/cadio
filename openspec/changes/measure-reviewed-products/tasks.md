@@ -1,0 +1,2 @@
+- [x] Measure both sides through ProductMetrics.
+- [x] Compare the CLI patch with the report on repeated instances.
