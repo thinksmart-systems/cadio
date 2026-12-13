@@ -11673,7 +11673,7 @@ pub(super) fn replay_patch_document(
     proposed: &cadio_model::Document,
     location: ReplayLocation,
 ) -> Result<(Option<Session>, Vec<String>), super::program::ProgramError> {
-    match replay_editable(registry, proposed, location) {
+    match replay_editable(registry, proposed, location.reviewed()) {
         Ok(session) => Ok((Some(session), Vec::new())),
         Err(super::program::ProgramError::IdentityMismatch {
             record,

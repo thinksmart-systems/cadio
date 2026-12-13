@@ -1083,3 +1083,52 @@ fn patch_undo_and_redo_restore_the_correct_relative_components_and_save_destinat
     d.call("doc.undo", json!({})).unwrap();
     assert_eq!(d.session().path(), copy.to_str());
 }
+
+#[test]
+fn patch_pins_each_link_including_the_parts_inside_a_subassembly() {
+    use cadio_app::session::driver::Driver;
+    let dir = TempDir::new("reviewed-leaf");
+    let leaf = dir.path().join("plate.cadio");
+    let original = build_saved_box_document();
+    std::fs::write(&leaf, &original).unwrap();
+    let mut child = "plate.cadio";
+    for (name, file) in [("carrier", "carrier.cadio"), ("module", "module.cadio")] {
+        let path = dir.path().join(file);
+        let mut d = Driver::new();
+        d.call("doc.save", json!({"path":path})).unwrap();
+        d.call(
+            "doc.link_component",
+            json!({"definition":name,"path":child,"place":true}),
+        )
+        .unwrap();
+        d.call("doc.save", json!({"path":path})).unwrap();
+        child = file;
+    }
+    let mut target = Driver::new();
+    for file in ["carrier.cadio", "module.cadio"] {
+        let path = dir.path().join(file);
+        let review = target
+            .call("doc.patch", json!({"path":path}))
+            .unwrap()
+            .result;
+        assert_eq!(review["volume_after"], 3000.);
+        let args = json!({"path":path,"base_digest":review["base_digest"],"expected_digest":review["digest"]});
+        let mut edited = Document::parse(&original).unwrap();
+        edited.program[0].params["width"] = json!(37.);
+        std::fs::write(&leaf, edited.to_text()).unwrap();
+        let err = target
+            .call("doc.apply_patch", args.clone())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("plate.cadio"), "{err}");
+        assert!(target.session().features().is_empty());
+        assert_eq!(target.session().undo_depth(), 0);
+        std::fs::write(&leaf, &original).unwrap();
+        target.call("doc.apply_patch", args).unwrap();
+        assert_eq!(
+            target.call("observe.report", json!({})).unwrap().result["volume"],
+            3000.
+        );
+        target = Driver::new();
+    }
+}

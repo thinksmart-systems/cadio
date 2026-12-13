@@ -982,12 +982,7 @@ pub struct Session {
     feature_aliases: std::collections::BTreeMap<String, String>,
     /// Persistent per-feature B-Rep topological lineage scope backed by `CellTracker`.
     brep_scope: brep_scope::BRepScope,
-    /// Where this document's own relative external links resolve, when a caller knows and the
-    /// document has not been saved yet. A saved document uses its own folder instead.
-    link_base: Option<std::path::PathBuf>,
-    /// The outermost folder a project's links may read, when a document is one file of a project
-    /// whose parts live beside it: a sub-assembly may link `../parts/pin.cadio` and stay inside.
-    link_root: Option<std::path::PathBuf>,
+    location: program::ReplayLocation,
 }
 
 /// How close a pointer has to be to an edge to pick it, in logical window points.
@@ -1278,8 +1273,7 @@ impl Session {
             beside: None,
             feature_aliases: std::collections::BTreeMap::new(),
             brep_scope: brep_scope::BRepScope::default(),
-            link_base: None,
-            link_root: None,
+            location: Default::default(),
             editing: false,
             edit_snapshot: false,
             edit_dirty: false,
@@ -1314,13 +1308,13 @@ impl Session {
     /// The folder this document's relative external links resolve against, when it is not simply
     /// the folder the document was saved into.
     pub fn link_root(&self) -> Option<std::path::PathBuf> {
-        self.link_root.clone()
+        self.location.project.clone()
     }
 
     /// The folder this document's own relative links resolve in: the folder it lives in, or the
     /// one a caller named for a document that has not been saved yet.
     pub fn link_base(&self) -> Option<std::path::PathBuf> {
-        if let Some(base) = &self.link_base {
+        if let Some(base) = &self.location.base {
             return Some(base.clone());
         }
         if let Some(path) = self.path() {
@@ -1331,19 +1325,19 @@ impl Session {
                 return Some(parent.to_path_buf());
             }
         }
-        self.link_root.clone()
+        self.location.project.clone()
     }
 
     /// Read this document's own relative links in `base` until it is saved somewhere.
     pub fn set_link_base(&mut self, base: Option<std::path::PathBuf>) {
-        self.link_base = base;
+        self.location.base = base;
     }
 
     /// Allow links to read anywhere inside `root`, which is the project this document is one file
     /// of. A sub-assembly beside its parts needs it; a document linked from outside a project
     /// without one may only read its own folder.
     pub fn set_link_root(&mut self, root: Option<std::path::PathBuf>) {
-        self.link_root = root;
+        self.location.project = root;
     }
 
     /// Seed pre-edit topological signatures and prior rebind audit records from an earlier
@@ -1413,8 +1407,7 @@ impl Session {
         copy.rollback = self.rollback;
         copy.revision = self.revision;
         copy.path = self.path.clone();
-        copy.link_base = self.link_base.clone();
-        copy.link_root = self.link_root.clone();
+        copy.location = self.location.clone();
         copy.feature_aliases = self.feature_aliases.clone();
         copy.brep_scope = self.brep_scope.clone();
         copy.recording = false;
@@ -1540,7 +1533,7 @@ impl Session {
     /// document that has just been saved links its neighbours from then on.
     pub fn mark_saved(&mut self, path: String) {
         self.path = Some(path);
-        self.link_base = None;
+        self.location.base = None;
         self.dirty = false;
     }
 
@@ -5198,14 +5191,7 @@ impl Session {
         let source = cadio_model::ExternalLink::new(declared.clone())
             .with_configuration(params.configuration.as_deref())
             .with_digest(links::file_digest(&absolute).as_deref());
-        let loaded = links::read_file(
-            registry,
-            &link_id,
-            &source,
-            &absolute,
-            self.unit(),
-            &project,
-        )?;
+        let loaded = links::read_file(registry, &link_id, &source, &absolute, self)?;
         let mount = links::LinkPlacement::from_params(params);
         let placed = loaded.placed_parts(mount)?;
         if let Some(occupied) = loaded
@@ -5303,23 +5289,22 @@ impl Session {
                 continue;
             }
             let mount = links::placement_of(feature);
-            let (loaded, placed) =
-                match links::read_file(registry, link_id, &link, &absolute, self.unit(), &project)
-                    .and_then(|loaded| {
-                        loaded.check_members(self, feature)?;
-                        let placed = loaded.placed_parts(mount)?;
-                        Ok((loaded, placed))
-                    }) {
-                    Ok(result) => result,
-                    Err(reason) => {
-                        failures.push(LinkReloadFailure {
-                            definition: link_id.clone(),
-                            path: link.path.as_str().to_owned(),
-                            reason,
-                        });
-                        continue;
-                    }
-                };
+            let (loaded, placed) = match links::read_file(registry, link_id, &link, &absolute, self)
+                .and_then(|loaded| {
+                    loaded.check_members(self, feature)?;
+                    let placed = loaded.placed_parts(mount)?;
+                    Ok((loaded, placed))
+                }) {
+                Ok(result) => result,
+                Err(reason) => {
+                    failures.push(LinkReloadFailure {
+                        definition: link_id.clone(),
+                        path: link.path.as_str().to_owned(),
+                        reason,
+                    });
+                    continue;
+                }
+            };
             if same_bytes && loaded.unchanged(self, feature) {
                 unchanged.push(link_id.clone());
                 continue;

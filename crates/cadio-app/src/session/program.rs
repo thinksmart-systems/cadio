@@ -99,30 +99,18 @@ impl std::fmt::Display for ProgramError {
 
 impl std::error::Error for ProgramError {}
 
-/// Authored scalar inputs, without computing anchors or copying geometry records.
+/// Authored inputs and linked components, without anchors or geometry records.
 pub(super) fn inputs(session: &Session) -> Document {
     let mut document = Document::new(session.document.id.clone(), session.name(), session.unit());
     document.parameters = session.parameters().clone();
     document.bindings = session.bindings().clone();
+    document.links = component_links(session);
     copy_configurations(session, &mut document);
     document
 }
 
-/// The document a session would save.
-pub fn save(session: &Session) -> Document {
-    let mut document = inputs(session);
-    for record in session.program() {
-        document.push(record.clone());
-    }
-    document.layout = session
-        .layout()
-        .map(|(browser, properties)| cadio_model::document::Layout {
-            browser,
-            properties,
-        });
-    // Every linked component is an `! link` line: the definition it is named by, and the file
-    // its path points at relative to this document. A document with no links writes no line, so
-    // its bytes and its digest are the bytes and digest they were before links existed.
+fn component_links(session: &Session) -> Vec<cadio_model::DocumentLink> {
+    let mut links = Vec::new();
     for feature in session.features() {
         let Some(link) = super::links::link_of(feature) else {
             continue;
@@ -139,9 +127,25 @@ pub fn save(session: &Session) -> Document {
             continue;
         }
         if let Ok(entry) = cadio_model::DocumentLink::new(feature.id.clone(), link) {
-            document.links.push(entry);
+            links.push(entry);
         }
     }
+    links.sort_by(|a, b| a.definition.cmp(&b.definition));
+    links
+}
+
+/// The document a session would save.
+pub fn save(session: &Session) -> Document {
+    let mut document = inputs(session);
+    for record in session.program() {
+        document.push(record.clone());
+    }
+    document.layout = session
+        .layout()
+        .map(|(browser, properties)| cadio_model::document::Layout {
+            browser,
+            properties,
+        });
     let referenced = collect_referenced_entity_ids(&document.program);
     if !referenced.is_empty() {
         document.anchors = session.brep_scope().export_anchors(&referenced);
@@ -550,10 +554,11 @@ pub(super) fn resolve_document(document: &Document) -> Result<ResolvedDocument, 
 
 /// Where a document resolves its links and how far those links can reach.
 /// Capture both at submission time, before a worker leaves the owning tab.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ReplayLocation {
-    base: Option<std::path::PathBuf>,
-    project: Option<std::path::PathBuf>,
+    pub(super) base: Option<std::path::PathBuf>,
+    pub(super) project: Option<std::path::PathBuf>,
+    pub(super) pinned: bool,
 }
 
 impl ReplayLocation {
@@ -561,6 +566,7 @@ impl ReplayLocation {
         Self {
             base: base.map(Into::into),
             project: project.map(Into::into),
+            pinned: false,
         }
     }
 
@@ -581,12 +587,21 @@ impl ReplayLocation {
         Self {
             base: session.link_base(),
             project: session.link_root(),
+            pinned: false,
         }
     }
 
-    pub(super) fn install(self, session: &mut Session) {
-        session.set_link_base(self.base);
-        session.set_link_root(self.project);
+    pub(crate) fn reviewed(mut self) -> Self {
+        self.pinned = true;
+        self
+    }
+
+    pub(super) fn child(owner: &Session, parent: std::path::PathBuf) -> Self {
+        Self {
+            base: Some(parent),
+            project: Some(super::links::project_root(owner)),
+            pinned: owner.location.pinned,
+        }
     }
 }
 
@@ -778,20 +793,12 @@ pub fn replay_at(
 ///
 /// A sub-assembly beside its parts links `../parts/pin.cadio`, so the folder it lives in is where
 /// its own links start and the project is as far as they may reach.
-pub fn replay_in_project(
+pub(super) fn replay_in_project(
     registry: &Registry,
     document: &Document,
-    parent: Option<&std::path::Path>,
-    project: Option<&std::path::Path>,
+    location: ReplayLocation,
 ) -> Result<Session, ProgramError> {
-    replay_inner(
-        registry,
-        document,
-        None,
-        ReplayLocation::new(parent, project),
-        Default::default(),
-    )
-    .map(|(session, _)| session)
+    replay_inner(registry, document, None, location, Default::default()).map(|(session, _)| session)
 }
 
 /// Replay a document into a fresh [`Session`] seeded with optional prior [`super::brep_scope::BRepScope`]
@@ -868,7 +875,7 @@ pub(super) fn replay_traced(
     session
         .primitives
         .retain(|_, body| body.strong_count() != 0);
-    location.install(&mut session);
+    session.location = location;
     if !resolved.document.anchors.is_empty() {
         session.seed_signature_anchors(&resolved.document.anchors);
     }
@@ -890,6 +897,31 @@ pub(super) fn replay_traced(
             session.record_cut_faces(record);
         }
         completed(record);
+    }
+    if session.location.pinned {
+        let actual = component_links(&session);
+        for link in &actual {
+            let expected = document
+                .links
+                .iter()
+                .find(|saved| saved.definition == link.definition);
+            if link.source.digest.is_none() || expected != Some(link) {
+                return Err(ProgramError::Refused {
+                    record: link.definition.clone(),
+                    message: format!(
+                        "linked file {} changed or has no reviewed digest. Reload the assembly and review again",
+                        link.source.path.as_str()
+                    ),
+                });
+            }
+        }
+        if actual.len() != document.links.len() {
+            return Err(ProgramError::Refused {
+                record: "links".into(),
+                message: "the proposed document did not reproduce all linked definitions".into(),
+            });
+        }
+        session.location.pinned = false;
     }
     // A reader looks at faces, not cells: the join happens once, at the end of a replay.
     session.merge_display_faces();

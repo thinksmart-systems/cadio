@@ -333,24 +333,21 @@ pub(super) fn read_file(
     link_id: &str,
     link: &ExternalLink,
     absolute: &Path,
-    unit: Unit,
-    project: &Path,
+    owner: &Session,
 ) -> Result<LoadedFile, String> {
     let (declared, configuration) = (&link.path, link.configuration.as_deref());
     let kind = link.file_kind().map_err(|error| error.to_string())?;
     let _guard = LoadingGuard::enter(absolute).map_err(|error| error.to_string())?;
-    match kind {
-        SourceFileKind::Cadio => read_cadio(
-            registry,
-            link_id,
-            declared,
-            absolute,
-            configuration,
-            unit,
-            project,
-        ),
-        SourceFileKind::Step => read_step(link_id, declared, absolute, configuration, unit),
+    let loaded = match kind {
+        SourceFileKind::Cadio => {
+            read_cadio(registry, link_id, declared, absolute, configuration, owner)
+        }
+        SourceFileKind::Step => read_step(link_id, declared, absolute, configuration, owner.unit()),
+    }?;
+    if owner.location.pinned && link.digest != file_digest(absolute) {
+        return Err(format!("{} changed during review", declared.as_str()));
     }
+    Ok(loaded)
 }
 
 fn read_cadio(
@@ -359,9 +356,9 @@ fn read_cadio(
     declared: &SourcePath,
     absolute: &Path,
     configuration: Option<&str>,
-    unit: Unit,
-    project: &Path,
+    owner: &Session,
 ) -> Result<LoadedFile, String> {
+    let unit = owner.unit();
     let text = std::fs::read_to_string(absolute)
         .map_err(|error| format!("{}: {error}", declared.as_str()))?;
     let mut document =
@@ -382,9 +379,12 @@ fn read_cadio(
     let parent = absolute.parent().map(Path::to_path_buf).unwrap_or_default();
     // The nested document's own links start in its own folder and may reach the whole project, so
     // it is replayed with both: a sub-assembly beside its parts links `../parts/pin.cadio`.
-    let child =
-        program::replay_in_project(registry, &document, Some(parent.as_path()), Some(project))
-            .map_err(|error| format!("{}: {error}", declared.as_str()))?;
+    let child = program::replay_in_project(
+        registry,
+        &document,
+        program::ReplayLocation::child(owner, parent),
+    )
+    .map_err(|error| format!("{}: {error}", declared.as_str()))?;
     let loaded = document_parts(&child, &format!("{link_id}/"))?;
     if loaded.definitions.is_empty() {
         return Err(format!(

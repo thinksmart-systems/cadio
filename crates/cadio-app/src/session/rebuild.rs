@@ -302,7 +302,7 @@ pub fn replay_document_cancellable_with_prior_scope(
 
     let ui = UiSnapshot::default();
     let mut session = super::program::prepare_replay_session(&resolved_doc);
-    location.install(&mut session);
+    session.location = location;
     if !resolved_doc.anchors.is_empty() {
         session.seed_signature_anchors(&resolved_doc.anchors);
     }
