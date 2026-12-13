@@ -496,6 +496,12 @@ fn main() {
     )
     .expect("a readable project file");
 
+    if !manifest.configurations.is_empty() {
+        let status = cadio_design::config::run_configurations(&verb, include_str!("../lib.rs"), &manifest)
+            .unwrap_or_else(|error| { eprintln!("{error}"); cadio_design::Exit::RunFailed });
+        std::process::exit(status.code());
+    }
+
     let parts = vec![__PACKAGE__::frame()];
     for entry in &manifest.entries {
         if !parts.iter().any(|part| part.name() == entry) {

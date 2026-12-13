@@ -139,6 +139,50 @@ pub fn configured_project(source: &str, manifest: &Manifest) -> Result<Evaluated
     }
 }
 
+/// Run a configured project's generated builder. The selected row drives the viewport,
+/// but every row must pass the project's policy before the family is ready.
+pub fn run_configurations(
+    verb: &str,
+    source: &str,
+    manifest: &Manifest,
+) -> Result<crate::Exit, String> {
+    if manifest.configurations.is_empty() {
+        return Err("the project has no configurations".into());
+    }
+    match verb {
+        "emit" => {
+            print!(
+                "{}",
+                configured_project(source, manifest)?.document.to_text()
+            );
+            Ok(crate::Exit::Passed)
+        }
+        "check" => {
+            let outcomes =
+                evaluate_configurations(source, manifest, &[]).map_err(|err| err.to_string())?;
+            println!("{}", Context::from_manifest(manifest).header());
+            let mut exit = crate::Exit::Passed;
+            for row in outcomes {
+                if !row.passed {
+                    exit = crate::Exit::Findings;
+                }
+                println!(
+                    "{}",
+                    Finding::new("sku", "configuration", "", &row.name, row.outcome).line()
+                );
+                for mut finding in row.findings {
+                    finding.value = format!("[{}] {}", row.name, finding.value);
+                    println!("{}", finding.line());
+                }
+            }
+            Ok(exit)
+        }
+        _ => Err(format!(
+            "unknown project command `{verb}`; use emit or check"
+        )),
+    }
+}
+
 /// Evaluate every `[configurations.<name>]` SKU declared in `manifest` against `source` and `rules`.
 ///
 /// Results are returned sorted deterministically by configuration name.

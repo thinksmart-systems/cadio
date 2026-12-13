@@ -1,0 +1,2 @@
+- [x] Send generated builders through one configured check.
+- [x] Test the generated project through the trusted native workbench path and CLI.
