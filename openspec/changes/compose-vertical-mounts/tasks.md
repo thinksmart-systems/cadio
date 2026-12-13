@@ -1,0 +1,2 @@
+- [x] Route composition and frame recovery through the model.
+- [x] Verify off-axis points and independent STEP transfers.

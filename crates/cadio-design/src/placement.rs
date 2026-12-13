@@ -150,36 +150,11 @@ impl Placement {
     /// placement followed by each parent's. The angles compose as a rotation product and the
     /// offset as the point `self`'s translation takes through `outer`.
     pub fn then(&self, outer: &Placement) -> Placement {
-        let rotation = |placement: &Placement| {
-            let (a, b, g) = (
-                placement.turn.to_radians(),
-                placement.tilt.to_radians(),
-                placement.roll.to_radians(),
-            );
-            let (sa, ca, sb, cb, sg, cg) = (a.sin(), a.cos(), b.sin(), b.cos(), g.sin(), g.cos());
-            [
-                [cg * ca + sg * sb * sa, -cg * sa + sg * sb * ca, sg * cb],
-                [cb * sa, cb * ca, -sb],
-                [-sg * ca + cg * sb * sa, sg * sa + cg * sb * ca, cg * cb],
-            ]
-        };
-        let (first, second) = (rotation(self), rotation(outer));
-        let mut product = [[0.0; 3]; 3];
-        for row in 0..3 {
-            for column in 0..3 {
-                product[row][column] = (0..3).map(|k| second[row][k] * first[k][column]).sum();
-            }
-        }
-        let tilt = (-product[1][2]).clamp(-1.0, 1.0).asin();
-        let turn = product[1][0].atan2(product[1][1]);
-        let roll = product[0][2].atan2(product[2][2]);
-        let offset = outer.offset_of_point(self.offset);
-        Placement {
-            offset,
-            turn: turn.to_degrees(),
-            tilt: tilt.to_degrees(),
-            roll: roll.to_degrees(),
-        }
+        Self::from_occurrence_placement(
+            outer
+                .to_occurrence_placement()
+                .compose(self.to_occurrence_placement()),
+        )
     }
 
     /// Where `outer` puts a point this placement's own coordinates state.

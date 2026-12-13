@@ -377,3 +377,34 @@ pub fn product() -> Result<Assembly, String> {
     let re_pat = eval_rust_dsl(&lifted_pat.source).expect("lifted pattern DSL evaluates");
     assert_eq!(re_pat.assemblies[0].occurrences().len(), 7);
 }
+
+#[test]
+fn nested_mounts_preserve_the_local_frame_through_a_quarter_turn() {
+    for tilt in [45.0, -45.0, 45.0 - 1e-8, -45.0 + 1e-8] {
+        let inner = Placement::at(mm(12.), mm(3.), mm(1.))
+            .turned(20.)
+            .tilted(tilt);
+        let outer = Placement::at(mm(80.), mm(0.), mm(0.))
+            .tilted(tilt)
+            .rolled(35.);
+        let carrier = Assembly::new("carrier").place("plate", inner, 2).unwrap();
+        let module = Assembly::new("module").place("carrier", outer, 3).unwrap();
+        let leaves = Assembly::try_leaves(&[carrier, module]).unwrap();
+        let world = leaves[0].placement;
+        let local = Placement::from_occurrence_placement(
+            world
+                .to_occurrence_placement()
+                .relative_to(outer.to_occurrence_placement()),
+        );
+        for point in [[0.; 3], [10., -5., 4.], [0., 20., 0.], [0., 0., 30.]] {
+            let start = inner.offset_of_point(point);
+            let expected = outer.offset_of_point(start);
+            let restored = local.offset_of_point(point);
+            let actual = world.offset_of_point(point);
+            for axis in 0..3 {
+                assert!((expected[axis] - actual[axis]).abs() < 1e-9, "{world:?}");
+                assert!((start[axis] - restored[axis]).abs() < 1e-9, "{local:?}");
+            }
+        }
+    }
+}
