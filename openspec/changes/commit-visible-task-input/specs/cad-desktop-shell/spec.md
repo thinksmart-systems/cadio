@@ -17,3 +17,7 @@ A typed task SHALL evaluate the current input without requiring Return. Incomple
 - **WHEN** a designer switches from a two-sided chamfer to an equal chamfer or from a face translation to an offset
 - **THEN** inactive dimensions no longer block a valid preview or commit
 - **AND** editing a translation component updates the vector and replacing the vector updates all three components
+
+#### Scenario: Remove an optional task value
+- **WHEN** a designer clears either loft tangent or an optional feature name
+- **THEN** preview and Apply omit the cleared value and keep the remaining inputs

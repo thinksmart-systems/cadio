@@ -49,14 +49,17 @@ impl Workbench {
         if active != id {
             return;
         }
-        let value = if expects_string || info[key].is_string() {
+        // An empty optional label or direction removes the constraint. Empty
+        // selectors would fall back to the previous pick and must still fail.
+        let tangent = id == "ui.begin_loft" && matches!(key, "start_tangent" | "end_tangent");
+        let value = if expects_string || (!tangent && info[key].is_string()) {
             Value::String(text.into())
         } else {
             serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.into()))
         };
         let result = if info[key].is_number() && !value.is_number() {
             Err(refusal("enter a finite number"))
-        } else if value.is_null() || (text.trim().is_empty() && key != "name") {
+        } else if value.is_null() || (text.trim().is_empty() && key != "name" && !tangent) {
             Err(refusal("enter a value"))
         } else {
             self.typed_command(id, json!({key:value}), None)

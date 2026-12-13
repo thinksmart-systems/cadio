@@ -25,6 +25,7 @@ impl MirrorTaskState {
         crate::session::builtin::BeginMirrorInfo {
             active: true,
             id: self.id.clone(),
+            name: self.name.clone(),
             plane: self.plane,
             offset: self.offset,
             committed: false,

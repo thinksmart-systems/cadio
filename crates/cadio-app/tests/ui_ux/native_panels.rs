@@ -261,6 +261,57 @@ fn a_generic_task_input_tracks_gizmo_edits_and_preserves_typed_numbers() {
 }
 
 #[test]
+fn clearing_optional_directions_keeps_the_loft_editable() {
+    use super::native_gestures::Mounted;
+
+    let mut app = Mounted::new(Workbench::new());
+    app.call(
+        "doc.create_datum_plane",
+        json!({"name":"upper","plane":"xy","offset":16.}),
+    )
+    .unwrap();
+    let sections =
+        ["xy", "upper"].map(|plane| {
+            app.call("doc.create_profile",json!({
+        "plane":plane, "points":[[0.,0.],[10.,0.],[10.,8.],[0.,8.]],"below":1.,"above":1.
+    })).unwrap()["id"].clone()
+        });
+    app.call("ui.begin_loft",json!({"sections":sections,"start_tangent":"z","end_tangent":[0.,0.,1.],"name":"Transition"})).unwrap();
+    for field in ["start_tangent", "end_tangent", "name"] {
+        let input = format!("task:loft:{field}:input");
+        assert!(!app.input_value(&input).is_empty());
+        app.change_text(&input, "");
+        assert_eq!(app.input_value(&input), "");
+    }
+    assert!(app.state.borrow().task_preview_scene().is_some());
+    let result = app.press("task:loft:confirm").unwrap();
+    assert_eq!(result["result"]["committed"], true);
+    let wb = app.state.borrow();
+    let loft = wb.session().program().last().unwrap();
+    assert_eq!(loft.command, "doc.loft");
+    for key in ["start_tangent", "end_tangent", "name"] {
+        assert!(loft.params[key].is_null(), "{key}");
+    }
+}
+
+#[test]
+fn clearing_optional_mirror_name_discards_the_prior_value() {
+    use super::native_gestures::Mounted;
+
+    let mut app = Mounted::new(Workbench::new());
+    app.call("doc.create_body", json!({})).unwrap();
+    app.call("ui.begin_mirror", json!({"id":"f1","name":"Old label"}))
+        .unwrap();
+    let field = "task:mirror:name:input";
+    assert_eq!(app.input_value(field), "Old label");
+    app.change_text(field, "");
+    assert_eq!(app.input_value(field), "");
+    app.press("task:mirror:confirm").unwrap();
+    let wb = app.state.borrow();
+    assert!(wb.session().program().last().unwrap().params["name"].is_null());
+}
+
+#[test]
 fn fillet_mode_controls_keep_the_latest_task_target_and_radius() {
     use super::native_gestures::Mounted;
 
