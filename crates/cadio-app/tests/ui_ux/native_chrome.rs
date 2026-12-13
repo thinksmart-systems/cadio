@@ -215,6 +215,42 @@ fn dimension_actions_focus_the_live_field_and_respect_later_overrides() {
     });
 }
 #[test]
+fn bore_actions_keep_the_original_view_controls_reachable() {
+    let temp = super::tab_contract::TempDirGuard::new("bore-nav");
+    cadio_app::session::program::with_data_dir(&temp.0, || {
+        let mut a = Mounted::sized(Workbench::at_start(), 1280., 720.);
+        a.click("start:plate");
+        let before = a.call("observe.ui", json!({})).unwrap()["selection"].clone();
+        for width in [1280., 640.] {
+            a.resize(width, 720.);
+            assert!(a.has("context:edit_bore") && !a.has("nav:projection"));
+            a.press("context:navigation").unwrap();
+            for id in [
+                "nav:projection",
+                "nav:section",
+                "nav:gizmo",
+                "nav:measure",
+                "context:edit_bore",
+            ] {
+                let h = a.handle(id);
+                let canvas = a.handle("viewport");
+                assert!(
+                    h.x >= canvas.x && h.x + h.width <= canvas.x + canvas.width,
+                    "{id} {h:?}"
+                );
+            }
+            a.click("context:navigation");
+            assert!(!a.has("viewport:navigation"));
+            assert_eq!(
+                a.call("observe.ui", json!({})).unwrap()["selection"],
+                before
+            );
+        }
+        a.press("context:edit_bore").unwrap();
+        assert!(a.has("gizmo:inline_input"));
+    });
+}
+#[test]
 fn a_narrow_divider_drag_updates_and_preserves_the_visible_width() {
     let mut a = app();
     a.resize(820., 720.);

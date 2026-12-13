@@ -1,5 +1,5 @@
 //! The orientation cube uses the viewport camera basis and the same named-view commands as the ribbon.
-use super::controls::{Window, button, pane};
+use super::controls::{Window, button, context as actions, metrics, pane, sketch};
 use cadio_viewer::{NamedView, Vec3};
 use nsh_core::prelude::*;
 use serde_json::json;
@@ -15,6 +15,10 @@ pub(super) fn compass(w: Window) -> View {
         w.changed.get();
         w.read(|s| s.dark)
     });
+    let z_up = computed(move || {
+        w.changed.get();
+        w.read(|s| s.session().view().camera().z_up())
+    });
     view()
         .absolute()
         .left(px(0.))
@@ -24,6 +28,7 @@ pub(super) fn compass(w: Window) -> View {
         .pointer_events(nsh_core::PointerEvents::BoxNone)
         .child(dynamic(move || {
             dark.get();
+            z_up.get();
             compass_body(w)
         }))
 }
@@ -144,10 +149,11 @@ fn compass_body(w: Window) -> View {
                 .w(px(88.))
                 .h(px(76.)),
         );
+    let z_up = w.read(|s| s.session().view().camera().z_up());
     for (i, (label, view, ink)) in [
         ("X", "right", color!(t, axis_x)),
-        ("Y", "top", color!(t, axis_y)),
-        ("Z", "front", color!(t, axis_z)),
+        ("Y", if z_up { "front" } else { "top" }, color!(t, axis_y)),
+        ("Z", if z_up { "top" } else { "front" }, color!(t, axis_z)),
     ]
     .into_iter()
     .enumerate()
@@ -181,18 +187,17 @@ fn compass_body(w: Window) -> View {
     let mut strip = view()
         .flex()
         .flex_row()
-        .w_full()
-        .gap(px(2.))
-        .p(px(3.))
+        .w(px(204.))
+        .p(px(2.))
         .rounded(px(t.radius_card))
         .border(px(1.))
-        .border_color(color!(t, card_border))
+        .border_color(color!(t, rule))
         .bg(color!(t, card));
     for (label, name, v) in [
-        ("F", "front", NamedView::Front),
-        ("T", "top", NamedView::Top),
-        ("R", "right", NamedView::Right),
         ("Iso", "iso", NamedView::Iso),
+        ("Top", "top", NamedView::Top),
+        ("Front", "front", NamedView::Front),
+        ("Right", "right", NamedView::Right),
     ] {
         strip = strip.child(
             button(
@@ -204,7 +209,7 @@ fn compass_body(w: Window) -> View {
             )
             .flex_1()
             .px(px(0.))
-            .h(px(t.row_height))
+            .h(px(25.))
             .justify_center()
             .bg(move || {
                 let c = camera.get();
@@ -215,9 +220,37 @@ fn compass_body(w: Window) -> View {
                 {
                     color!(t, accent_soft)
                 } else {
-                    color!(t, chip)
+                    color!(t, card)
                 }
             }),
+        );
+    }
+    let compact = computed(move || {
+        w.changed.get();
+        w.read(|s| (1.0..430.).contains(&s.session().view().viewport().width))
+    });
+    let mut zoom = view()
+        .absolute()
+        .right(px(10.))
+        .bottom(px(14.))
+        .flex()
+        .flex_col()
+        .p(px(2.))
+        .bg(color!(t, card))
+        .border(px(1.))
+        .border_color(color!(t, rule));
+    for (name, label, id, params) in [
+        ("nav:zoom_in", "+", "view.zoom", json!({"factor":0.8})),
+        ("nav:zoom_out", "−", "view.zoom", json!({"factor":1.25})),
+        ("nav:fit", "Fit", "view.fit", json!({})),
+    ] {
+        zoom = zoom.child(
+            button(w, name, label, id, params)
+                .w(px(29.))
+                .h(px(25.))
+                .px(px(0.))
+                .justify_center()
+                .bg(color!(t, card)),
         );
     }
     view()
@@ -238,16 +271,71 @@ fn compass_body(w: Window) -> View {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(cube)
-                .child(strip),
+                .child(cube),
         ))
+        .child(
+            view()
+                .absolute()
+                .top(move || px(if compact.get() { 98. } else { 10. }))
+                .left(px(0.))
+                .right(px(0.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .pointer_events(nsh_core::PointerEvents::BoxNone)
+                .child(pane(w, "viewport:views", strip)),
+        )
+        .child(zoom.bottom(move || px(if compact.get() { 62. } else { 14. })))
         .child(nav(w))
+}
+
+fn view_number(
+    w: Window,
+    name: &'static str,
+    command: &'static str,
+    key: &'static str,
+    value: f64,
+) -> impl IntoElement {
+    let t = w.colors();
+    nsh_core::element::input()
+        .test_id(name)
+        .w(px(56.))
+        .h(px(23.))
+        .bg(color!(t, chip))
+        .text_color(color!(t, ink))
+        .value(move || format!("{value:.2}"))
+        .on_submit(move |v: &str| {
+            if let Ok(n) = v.parse::<f64>()
+                && n.is_finite()
+            {
+                let _ = w.run(command, json!({(key):n}));
+            }
+        })
 }
 
 /// The original navigation strip stays centered under the model. The wrapper is transparent to
 /// hit testing except at its controls, so it leaves the viewport available for CAD input.
 fn nav(w: Window) -> View {
-    let more = signal(false);
+    let more = computed(move || {
+        w.changed.get();
+        w.read(|s| s.panels().navigation)
+    });
+    let suggestions = computed(move || {
+        w.changed.get();
+        w.read(actions::suggestions)
+    });
+    let context = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            let centres = if s.panels().measure && s.imported_workspace() {
+                metrics::centroid_distance(s)
+                    .map(|d| format!("Centre distance · {d:.2} {}", s.session().unit().as_str()))
+            } else {
+                None
+            };
+            (centres, s.session().view().viewport().width)
+        })
+    });
     let states = computed(move || {
         w.changed.get();
         w.read(|s| {
@@ -261,6 +349,12 @@ fn nav(w: Window) -> View {
                 s.gizmo().mode,
                 s.panels().explode,
                 v.explode(),
+                s.previewed_task(),
+                s.mode() == crate::workspace::Mode::Model
+                    && s.task.is_none()
+                    && s.typed.active().is_none()
+                    && s.bore_selected()
+                    && s.projected_gizmos().iter().any(|g| g.handle.is_bore()),
             )
         })
     });
@@ -269,13 +363,52 @@ fn nav(w: Window) -> View {
         .absolute()
         .left(px(0.))
         .right(px(0.))
-        .bottom(px(t.gap))
+        .bottom(px(14.))
         .flex()
         .flex_col()
         .items_center()
         .pointer_events(nsh_core::PointerEvents::BoxNone);
     wrapper.child(dynamic(move || {
-        let (projection, section, measure, grid, marquee, gizmo, explode, factor) = states.get();
+        let (projection, section, measure, grid, marquee, gizmo, explode, factor, preview, bore) =
+            states.get();
+        if preview.is_some() {
+            let back = actions::command(w, "context:return_current", "Current model")
+                .w_full()
+                .h(px(25.))
+                .items_center()
+                .bg(color!(t, card))
+                .hover(move |v| v.bg(color!(t, hover)));
+            return view()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(35.))
+                .pointer_events(nsh_core::PointerEvents::BoxNone)
+                .child(
+                    view()
+                        .h(px(29.))
+                        .px(px(11.))
+                        .justify_center()
+                        .bg(color!(t, ink))
+                        .child(
+                            text("Before · Read only")
+                                .text_size(px(t.text_caption))
+                                .text_color(color!(t, card)),
+                        ),
+                )
+                .child(pane(
+                    w,
+                    "viewport:nav",
+                    view()
+                        .w(px(118.))
+                        .h(px(31.))
+                        .p(px(2.))
+                        .border(px(1.))
+                        .border_color(color!(t, rule))
+                        .bg(color!(t, card))
+                        .child(back),
+                ));
+        }
         let ortho = projection == cadio_viewer::Projection::Orthographic;
         let active = |control: View, on| {
             control.bg(if on {
@@ -321,11 +454,13 @@ fn nav(w: Window) -> View {
                     "view.section",
                     json!({"offset":section.offset-1.}),
                 ))
-                .child(
-                    text(format!("{:.2}", section.offset))
-                        .text_size(px(t.text_caption))
-                        .text_color(color!(t, ink)),
-                )
+                .child(view_number(
+                    w,
+                    "section:offset",
+                    "view.section",
+                    "offset",
+                    f64::from(section.offset),
+                ))
                 .child(button(
                     w,
                     "section:plus",
@@ -360,8 +495,15 @@ fn nav(w: Window) -> View {
                 .border(px(1.))
                 .border_color(color!(t, card_border))
                 .bg(color!(t, card))
+                .child(view_number(
+                    w,
+                    "explode:factor",
+                    "view.explode",
+                    "factor",
+                    f64::from(factor),
+                ))
                 .child(
-                    text(format!("Explode  {factor:.0}%"))
+                    text("%")
                         .text_size(px(t.text_caption))
                         .text_color(color!(t, ink))
                         .px(px(4.)),
@@ -407,10 +549,6 @@ fn nav(w: Window) -> View {
             .border_color(color!(t, card_border))
             .bg(color!(t, card))
             .child(active(
-                button(w, "nav:fit", "Fit", "view.fit", json!({})),
-                false,
-            ))
-            .child(active(
                 button(
                     w,
                     "nav:projection",
@@ -445,15 +583,107 @@ fn nav(w: Window) -> View {
                 on,
             ));
         }
+        let (centres, width) = context.get();
         if let Some(c) = w.sketch_context.get() {
             if more.get() {
                 column = column.child(pane(w, "viewport:navigation", strip));
             }
-            strip = super::controls::sketch::context_bar(
-                w,
-                c,
-                w.read(|s| s.session().view().viewport().width),
-                more,
+            strip = sketch::context_bar(w, c, width);
+        } else if bore && !measure && !marquee && !section.enabled && !explode {
+            if more.get() {
+                column = column.child(pane(w, "viewport:navigation", strip));
+            }
+            strip = view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.))
+                .p(px(2.))
+                .w(px(if more.get() { 196. } else { 224. }))
+                .h(px(31.))
+                .justify_center()
+                .border(px(1.))
+                .border_color(color!(t, rule))
+                .bg(color!(t, card))
+                .child(
+                    actions::command(w, "context:edit_bore", "Edit bore")
+                        .bg(color!(t, card))
+                        .h(px(25.))
+                        .w(px(80.))
+                        .justify_center(),
+                )
+                .child(
+                    button(
+                        w,
+                        "context:source",
+                        "Source",
+                        "ui.source_mode",
+                        json!({"mode":"rust"}),
+                    )
+                    .w(px(72.))
+                    .h(px(25.))
+                    .bg(color!(t, card))
+                    .justify_center(),
+                );
+            if !more.get() {
+                strip = strip.child(
+                    button(w, "nav:measure", "Measure", "ui.toggle_measure", json!({}))
+                        .h(px(25.))
+                        .w(px(26.))
+                        .bg(color!(t, card)),
+                );
+            }
+            strip = strip.child(actions::navigation(w));
+        } else if !bore
+            && !measure
+            && !marquee
+            && !section.enabled
+            && !explode
+            && let Some(model) = suggestions.get()
+        {
+            if more.get() {
+                column = column.child(pane(w, "viewport:navigation", strip));
+            }
+            strip = actions::bar(w, model, width);
+        } else if width >= 260.
+            && !marquee
+            && !section.enabled
+            && !explode
+            && let Some(label) = centres
+        {
+            if more.get() {
+                column = column.child(pane(w, "viewport:navigation", strip));
+            }
+            strip = view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .p(px(2.))
+                .h(px(31.))
+                .w(px(242.))
+                .border(px(1.))
+                .border_color(color!(t, rule))
+                .bg(color!(t, card))
+                .child(
+                    text(label)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .px(px(4.))
+                        .text_size(px(t.text_caption))
+                        .text_color(color!(t, ink)),
+                )
+                .child(actions::navigation(w));
+            strip = strip.child(
+                button(
+                    w,
+                    "context:close_measure",
+                    "×",
+                    "ui.toggle_measure",
+                    json!({}),
+                )
+                .tooltip(super::controls::tooltip_text(t, "Close measurement".into()))
+                .bg(color!(t, card)),
             );
         }
         column.child(pane(w, "viewport:nav", strip))

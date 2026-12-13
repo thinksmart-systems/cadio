@@ -1,5 +1,6 @@
 //! Native workbench chrome. Buttons expose the same command and arguments to NSH
 //! accessibility, to pointer input and to Cadio's existing control protocol.
+pub(super) mod context;
 mod document_metadata;
 mod inspection;
 mod kinematics;
