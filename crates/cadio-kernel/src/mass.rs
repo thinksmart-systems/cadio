@@ -1315,7 +1315,7 @@ pub fn patch_area_with_steps(body: &Body, face: usize, steps: usize) -> Option<f
 /// is a horizontal cap, a vertical wall of a box, or a rounded boundary with arcs in
 /// it. A reversed coedge integrates the other way round, so a clockwise loop's vector
 /// area points against the face normal.
-fn loop_vector_area(body: &Body, loop_: &cadio_model::Loop) -> Vector3 {
+pub fn loop_vector_area(body: &Body, loop_: &cadio_model::Loop) -> Vector3 {
     let mut total = Vector3::new(0.0, 0.0, 0.0);
     for coedge in &loop_.coedges {
         let Some(edge) = body.edge(coedge.edge) else {

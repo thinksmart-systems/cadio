@@ -10,6 +10,7 @@ mod chamfer;
 mod cut_dsl;
 mod projected_dsl;
 mod selection;
+mod winding;
 
 struct TempDir(PathBuf);
 
@@ -912,6 +913,7 @@ fn enclosed_void_survives_save_reopen_and_assembly_placement() {
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(text.matches("BREP_WITH_VOIDS(").count(), 1);
         assert!(!text.contains("MANIFOLD_SOLID_BREP("));
+        winding::check_boxes(&path, &[8., 1000.]);
         check_transfer(&path, &["12", "992", x, "0", "0", "--center-void"]);
     }
 }
@@ -952,6 +954,7 @@ fn a_quarter_bend_has_a_full_tube_and_a_quarter_turn() {
     check_band(&input, &tmp.path("out.step"), 3, volume);
     fs::write(&input, cube_with_void(20., bend)).unwrap();
     check_band(&input, &tmp.path("hollow.step"), 9, 8000. - volume);
+    winding::check_boxes(&tmp.path("hollow.step"), &[8000.]);
 }
 
 fn check_band(input: &Path, output: &Path, faces: usize, expected: f64) {
