@@ -50,6 +50,7 @@ mod part21_parse;
 mod part21_shells;
 mod pmi;
 mod product;
+mod products;
 mod syntax;
 
 use assembly::*;
@@ -67,6 +68,7 @@ pub use assembly::{
     step_nested_assembly_text_in_unit, step_nested_assembly_with_pmi, write_step_assembly,
     write_step_assembly_in_unit, write_step_nested_assembly, write_step_nested_assembly_in_unit,
 };
+pub use products::{StepOccurrence, StepProducts, step_products};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
