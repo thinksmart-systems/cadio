@@ -52,6 +52,30 @@ pub(super) fn max_entity_id(body: &Body) -> u64 {
         .unwrap_or(0)
 }
 
+// Keep the incoming orientation and parameterization. Matching endpoints
+// alone cannot distinguish the two arcs of a lens or a complete loop.
+fn shared_analytic(curve: &CurveDef, candidates: &[&CurveDef], tolerance: f64) -> Option<CurveDef> {
+    let CurveDef::Nurbs(_) = curve else {
+        return None;
+    };
+    for &candidate in candidates {
+        for reverse in [false, true] {
+            if (0..=32).all(|step| {
+                let t = step as f64 / 32.;
+                let u = if reverse { 1. - t } else { t };
+                curve.point_at(t).distance(candidate.point_at(u)) <= tolerance
+            }) {
+                return if reverse {
+                    curve_reversed(candidate)
+                } else {
+                    Some(candidate.clone())
+                };
+            }
+        }
+    }
+    None
+}
+
 pub(super) fn assemble_cells(
     cells: &[CellData],
     left_faces: &[EntityId],
@@ -115,36 +139,25 @@ pub(super) fn assemble_cells(
         }
     }
     let cells = &split_cells;
+    // Two cells can state the same edge with an analytic curve on one side
+    // and a fitted spline on the other. Decide before either pcurve is built.
+    let mut analytic: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for edge in cells
+        .iter()
+        .flat_map(|cell| &cell.loops)
+        .flat_map(|ring| &ring.coedges)
+    {
+        if !matches!(edge.curve, CurveDef::Nurbs(_)) {
+            let from = vertices.id_of(edge.from, &mut builder);
+            let to = vertices.id_of(edge.to, &mut builder);
+            analytic
+                .entry(ordered_pair(from, to))
+                .or_default()
+                .push(&edge.curve);
+        }
+    }
 
     for cell in cells {
-        let mut cell = cell.clone();
-        if let (Some(probe), SurfaceDef::Sphere { centre, .. }) = (cell.probe, cell.surface.clone())
-            && cell.loops.len() == 1
-        {
-            let mut area = Vector3::new(0.0, 0.0, 0.0);
-            for coedge in &cell.loops[0].coedges {
-                let steps: Vec<f64> = if coedge.sense == Sense::Forward {
-                    (0..=8).map(|step| step as f64 / 8.0).collect()
-                } else {
-                    (0..=8).rev().map(|step| step as f64 / 8.0).collect()
-                };
-                for window in steps.windows(2) {
-                    let one = coedge.curve.point_at(window[0]);
-                    let two = coedge.curve.point_at(window[1]);
-                    area = area
-                        + (Vector3::from(one) - Vector3::from(centre))
-                            .cross(Vector3::from(two) - Vector3::from(centre));
-                }
-            }
-            if area.dot(Vector3::from(probe) - Vector3::from(centre)) < 0.0 {
-                let loop_ = &mut cell.loops[0];
-                loop_.coedges.reverse();
-                for coedge in &mut loop_.coedges {
-                    coedge.sense = coedge.sense.flipped();
-                }
-            }
-        }
-        let cell = &cell;
         let surface = surface_index(&mut surfaces, &cell.surface);
         let mut built_loops = Vec::new();
         for loop_ in &cell.loops {
@@ -165,10 +178,16 @@ pub(super) fn assemble_cells(
                     }
                     None => {
                         let id = builder.id();
-                        curves.push(coedge.curve.clone());
+                        let curve = analytic
+                            .get(&pair)
+                            .and_then(|candidates| {
+                                shared_analytic(&coedge.curve, candidates, entity)
+                            })
+                            .unwrap_or_else(|| coedge.curve.clone());
+                        curves.push(curve.clone());
                         edges.push(SharedEdge {
                             id,
-                            curve: coedge.curve.clone(),
+                            curve,
                             vertices: [from, to],
                         });
                         edge_senses.push(None);
@@ -349,7 +368,7 @@ pub(super) fn assemble_cells(
         surfaces: surfaces.clone(),
         curves: curves.clone(),
     };
-    orient_loops(&mut body);
+    orient_loops(&mut body, &probes);
     pcurve::fill_pcurves(&mut body);
     let mut merge_journal = cadio_model::TopologyJournal::default();
     if options.simplify_faces && !options.no_volumic_simplif {
@@ -360,7 +379,7 @@ pub(super) fn assemble_cells(
     if options.simplify_merged_curves {
         collapse_circular_loops(&mut body, tolerance);
     }
-    orient_caps_by_probe(&mut body, &probes);
+    orient_loops(&mut body, &probes);
     pcurve::fill_pcurves(&mut body);
     let micro_tol = options.micro_edge_tol.unwrap_or(tolerance.resolution);
     if micro_tol.is_finite() && micro_tol > 0.0 {
@@ -1070,7 +1089,7 @@ pub(super) fn loop_circle(
 /// chain, so the unit of choice is the loop, and the constraints between loops are parity
 /// equations — a two-colouring of the loop graph, solved per component with the smaller number of
 /// turns.
-pub(super) fn orient_loops(body: &mut Body) {
+pub(super) fn orient_loops(body: &mut Body, probes: &BTreeMap<EntityId, Point3>) {
     let mut keys: Vec<(usize, usize, usize)> = Vec::new();
     for (shell, shell_) in body.shells.iter().enumerate() {
         for (face, face_) in shell_.faces.iter().enumerate() {
@@ -1135,52 +1154,34 @@ pub(super) fn orient_loops(body: &mut Body) {
         roots.entry(root).or_default().push(index);
     }
     for members in roots.values() {
-        let mut planar_area = 0.0;
+        let mut oriented_area = 0.0;
         for &index in members {
             let (shell, face, loop_) = keys[index];
             let face_ = &body.shells[shell].faces[face];
             let loop_ref = &face_.loops[loop_];
-            if loop_ref.internal || loop_ref.coedges.len() < 3 {
+            if loop_ref.internal {
                 continue;
             }
-            let Some(SurfaceDef::Plane { normal, .. }) = body.surface(face_.surface) else {
-                continue;
+            // Decide for the whole connected component. Reversing a cap alone
+            // after assembly can leave both uses of its rim facing the same way.
+            let outward = match body.surface(face_.surface) {
+                Some(SurfaceDef::Plane { normal, .. }) => *normal * face_.sense.sign(),
+                Some(SurfaceDef::Sphere { centre, .. }) if face_.loops.len() == 1 => {
+                    let Some(axis) = probes
+                        .get(&face_.id)
+                        .and_then(|p| (*p - *centre).normalized())
+                    else {
+                        continue;
+                    };
+                    axis
+                }
+                _ => continue,
             };
-            let outward = match face_.sense {
-                Sense::Forward => *normal,
-                Sense::Reversed => *normal * -1.0,
-            };
-            let mut pts = Vec::with_capacity(loop_ref.coedges.len());
-            let mut valid = true;
-            for coedge in &loop_ref.coedges {
-                let Some(edge) = body.edge(coedge.edge) else {
-                    valid = false;
-                    break;
-                };
-                let vid = match coedge.sense {
-                    Sense::Forward => edge.vertices[0],
-                    Sense::Reversed => edge.vertices[1],
-                };
-                let Some(vertex) = body.vertex(vid) else {
-                    valid = false;
-                    break;
-                };
-                pts.push(vertex.point);
-            }
-            if !valid || pts.len() < 3 {
-                continue;
-            }
-            let mut area = Vector3::new(0.0, 0.0, 0.0);
-            for i in 0..pts.len() {
-                let a = Vector3::from(pts[i]);
-                let b = Vector3::from(pts[(i + 1) % pts.len()]);
-                area = area + a.cross(b);
-            }
-            let signed = area.dot(outward);
-            planar_area += if turn[index] { -signed } else { signed };
+            let signed = crate::mass::loop_vector_area(body, loop_ref).dot(outward);
+            oriented_area += if turn[index] { -signed } else { signed };
         }
-        let flip_all = if planar_area.abs() > 1e-9 {
-            planar_area < 0.0
+        let flip_all = if oriented_area.abs() > body.tolerance.linear.powi(2) {
+            oriented_area < 0.
         } else {
             let flipped = members.iter().filter(|index| turn[**index]).count();
             flipped * 2 > members.len()

@@ -1301,3 +1301,21 @@ fn chained_boolean_propagates_topology_journal_through_cell_tracker() {
         find_planar_face(&many_1.body, vector(0.0, 0.0, 1.0), 5.0)
     );
 }
+
+#[test]
+fn an_analytic_and_a_nurbs_ball_intersect_in_either_order() {
+    let sphere = sphere_ball(Point3::new(0., 0., 0.), 1.);
+    let patch = nurbs_ball(Point3::new(1., 0., 0.), 1.);
+    for (a, b) in [(&sphere, &patch), (&patch, &sphere)] {
+        let lens = cadio_kernel::solid_boolean::combine_bodies(
+            a,
+            b,
+            BooleanOperation::Intersection,
+            Tolerance::default(),
+        )
+        .expect("mixed lens");
+        assert_solid(&lens, "mixed lens");
+        let v = weigh(&lens);
+        assert!((v - 5. * PI / 12.).abs() < 1e-4, "{v}");
+    }
+}
