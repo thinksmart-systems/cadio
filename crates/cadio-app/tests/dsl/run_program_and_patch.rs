@@ -1196,3 +1196,36 @@ fn patch_review_names_the_component_even_when_only_its_contents_changed() {
         changes[0]["after"]["digest"]
     );
 }
+
+#[test]
+fn patch_review_and_cli_replay_refuse_actions_outside_document_history() {
+    let dir = TempDir::new("program-actions");
+    let path = dir.path().join("mount.cadio");
+    let output = dir.path().join("unexpected.cadio");
+    let mut doc = Document::parse(&build_saved_box_document()).unwrap();
+    doc.push(cadio_model::Record::new(
+        "h2",
+        "doc.save",
+        json!({"path":output}),
+    ));
+    std::fs::write(&path, doc.to_text()).unwrap();
+    let mut target = cadio_app::session::driver::Driver::new();
+    let refused = target
+        .call("doc.patch", json!({"path":path}))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("doc.save") && refused.contains("h2"),
+        "{refused}"
+    );
+    let out = run_cadio_cli(
+        dir.path(),
+        &dir.path().join("data"),
+        &["run", "mount.cadio"],
+    );
+    assert!(!out.status.success());
+    assert!(parse_stdout_json(&out).to_string().contains("doc.save"));
+    assert!(!output.exists());
+    assert_eq!(target.session().undo_depth(), 0);
+    assert!(target.session().features().is_empty());
+}

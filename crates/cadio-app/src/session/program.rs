@@ -513,10 +513,17 @@ pub fn remember_at_time(dir: &std::path::Path, path: &str, opened_at: u64) {
 /// Check a document against this build's commands before replaying it.
 pub fn validate(registry: &Registry, document: &Document) -> Result<(), ProgramError> {
     for record in &document.program {
-        if registry.get(&record.command).is_none() {
-            return Err(ProgramError::UnknownCommand {
+        let command =
+            registry
+                .get(&record.command)
+                .ok_or_else(|| ProgramError::UnknownCommand {
+                    record: record.id.clone(),
+                    command: record.command.clone(),
+                })?;
+        if !command.records_call(&record.params) {
+            return Err(ProgramError::Refused {
                 record: record.id.clone(),
-                command: record.command.clone(),
+                message: format!("{} is an action outside document history", record.command),
             });
         }
     }
