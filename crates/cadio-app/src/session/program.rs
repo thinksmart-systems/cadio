@@ -843,6 +843,17 @@ fn replay_inner(
     location: ReplayLocation,
     primitives: super::primitives::PrimitiveBodies,
 ) -> Result<(Session, Vec<cadio_model::Record>), ProgramError> {
+    replay_traced(registry, document, prior, location, primitives, |_| {})
+}
+
+pub(super) fn replay_traced(
+    registry: &Registry,
+    document: &Document,
+    prior: Option<&super::brep_scope::BRepScope>,
+    location: ReplayLocation,
+    primitives: super::primitives::PrimitiveBodies,
+    mut completed: impl FnMut(&cadio_model::Record),
+) -> Result<(Session, Vec<cadio_model::Record>), ProgramError> {
     validate(registry, document)?;
     let mut resolved = resolve_document(document)?;
     let ui = UiSnapshot::default();
@@ -872,6 +883,7 @@ fn replay_inner(
         if record.at.is_some() && !record.resolved.contains_key("cut_faces") {
             session.record_cut_faces(record);
         }
+        completed(record);
     }
     // A reader looks at faces, not cells: the join happens once, at the end of a replay.
     session.merge_display_faces();
