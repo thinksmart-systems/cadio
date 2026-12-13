@@ -889,3 +889,20 @@ fn a_displaced_prism_rebuilds_in_its_sketch_frame() {
     assert!(centre.distance(frame.point_at(-1., 0., 1.)) < 1e-8);
     assert!(rectangle(frame, 2., 12., 3., 5., &[shift]).is_err());
 }
+
+#[test]
+fn a_cap_edit_does_not_collapse_half_turn_walls() {
+    let slot = extrude(
+        &Profile::slot(30., 10.),
+        Limit::offset(3.),
+        Limit::offset(3.),
+        Tolerance::default(),
+    )
+    .unwrap();
+    let top = find_plane_face_by_normal(&slot, Vector3::new(0., 0., 1.));
+    let moved = offset_faces(&slot, &[top], 2.).unwrap();
+    validate(&moved).unwrap();
+    assert_eq!(moved.face_count(), slot.face_count());
+    assert!((volume(&moved) - (200. + 25. * PI) * 8.).abs() < 1e-8);
+    assert!(offset_faces(&slot, &[top], -6.).is_err());
+}

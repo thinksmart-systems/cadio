@@ -2190,7 +2190,7 @@ fn prune_unreferenced_entities(body: &mut Body) {
 // -------------------------------------------------------------------------------------------------
 
 /// Compute the signed area of `face`'s outer loop using `vertex_pts` projected onto the face's
-/// outward normal at the loop centroid. Returns `None` for single-edge closed loops.
+/// outward normal inside the face. Returns `None` for single-edge closed loops.
 pub(crate) fn outer_loop_signed_area(
     body: &Body,
     face: &Face,
@@ -2219,16 +2219,14 @@ pub(crate) fn outer_loop_signed_area(
     if pts.len() < 3 {
         return None;
     }
-    let n = pts.len() as f64;
-    let centroid = pts.iter().fold(Vector3::new(0.0, 0.0, 0.0), |acc, p| {
-        acc + Vector3::from(*p)
-    }) * (1.0 / n);
     let surface = body.surface(face.surface)?;
-    let (u, v) = parameters(surface, Point3::new(centroid.x, centroid.y, centroid.z))?;
-    let mut normal = surface.eval(u, v).normal.normalized()?;
-    if face.sense == Sense::Reversed {
-        normal = normal * -1.0;
-    }
+    // The mean of a curved wall's vertices can be on its axis. Use the
+    // trimmed face's interior to orient its chord polygon instead.
+    let (u, v) = match surface {
+        SurfaceDef::Plane { .. } => (0., 0.),
+        _ => crate::classify::sample_interior_point(body, face, body.tolerance)?.1,
+    };
+    let normal = surface.eval(u, v).normal.normalized()? * face.sense.sign();
 
     let origin = pts[0];
     let mut area_vec = Vector3::new(0.0, 0.0, 0.0);
