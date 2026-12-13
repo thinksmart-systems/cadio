@@ -810,3 +810,53 @@ fn patch_totals_count_placed_copies_like_the_product_report() {
         );
     }
 }
+
+#[test]
+fn cli_and_plan_replay_resolve_the_selected_inputs_before_building_or_reviewing() {
+    let dir = TempDir::new("resolved-base");
+    let mut base = Document::parse(&build_saved_box_document()).unwrap();
+    let id = base.program[0].id.clone();
+    base.parameters.insert("width".into(), "20".into());
+    base.bindings.insert(format!("{id}.width"), "width".into());
+    base.configurations.insert(
+        "wide".into(),
+        cadio_model::Configuration {
+            parameters: [("width".into(), 35.)].into(),
+            description: None,
+        },
+    );
+    base.active_configuration = Some("wide".into());
+    let file = dir.path().join("base.cadio");
+    std::fs::write(&file, base.to_text()).unwrap();
+    std::fs::write(dir.path().join("edit.json"), r#"{"steps":[]}"#).unwrap();
+    let data = dir.path().join("data");
+    let commands: &[&[&str]] = &[
+        &["run", "base.cadio"],
+        &["run", "edit.json", "--base", "base.cadio"],
+    ];
+    for args in commands {
+        let out = run_cadio_cli(dir.path(), &data, args);
+        let report = parse_stdout_json(&out);
+        assert_eq!(report["ok"], true, "{report}");
+        assert_eq!(report["document"]["features"][0]["volume"], 5250.);
+        if let Some(patch) = report.get("patch").filter(|p| !p.is_null()) {
+            assert_eq!(patch["base_digest"], base.digest().to_string());
+            assert_eq!(patch["volume_before"], 5250.);
+            let proposal = Document::parse(patch["text"].as_str().unwrap()).unwrap();
+            assert_eq!(proposal.program[0].params["width"], 35.);
+        }
+    }
+    base.bindings.insert(format!("{id}.witdh"), "width".into());
+    std::fs::write(&file, base.to_text()).unwrap();
+    for args in commands {
+        let out = run_cadio_cli(dir.path(), &data, args);
+        let report = parse_stdout_json(&out);
+        assert!(!out.status.success());
+        assert_eq!(report["ok"], false);
+        assert!(
+            report["steps"][0]["error"].to_string().contains("witdh"),
+            "{report}"
+        );
+        assert!(report["patch"].is_null());
+    }
+}

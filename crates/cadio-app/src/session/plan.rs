@@ -151,7 +151,6 @@ pub fn run_against_document(base_source: &str, plan: &Plan) -> PlanReport {
 
     let base_digest = base_doc.digest().to_string();
     session.set_recording(true);
-    session.set_program(base_doc.program.clone());
     let base_snapshot = session.clone_document();
     let base_undo_depth = session.undo_depth();
 
@@ -426,79 +425,60 @@ fn replay_document(
         }
     };
 
-    let validate_started = Instant::now();
-    if let Err(error) = super::program::validate(registry, &document) {
-        let elapsed_ms = validate_started.elapsed().as_secs_f64() * 1000.0;
-        let (idx, id) = match &error {
-            ProgramError::UnknownCommand { record, command } => (
-                document
-                    .program
-                    .iter()
-                    .position(|candidate| candidate.id == *record)
-                    .unwrap_or(0),
-                command.clone(),
-            ),
-            _ => (0, "document.validate".to_owned()),
+    let mut steps = Vec::with_capacity(document.program.len());
+    let mut started = Instant::now();
+    let replayed = super::program::replay_traced(
+        registry,
+        &document,
+        None,
+        Default::default(),
+        Default::default(),
+        |record| {
+            steps.push(StepReport {
+                index: steps.len(),
+                id: record.command.clone(),
+                ok: true,
+                result: Some(json!({"record":record.id,"resolved":record.resolved})),
+                error: None,
+                elapsed_ms: started.elapsed().as_secs_f64() * 1000.,
+            });
+            started = Instant::now();
+        },
+    );
+    let (mut session, program) = replayed.map_err(|error| {
+        let record = match &error {
+            ProgramError::UnknownCommand { record, .. }
+            | ProgramError::Refused { record, .. }
+            | ProgramError::IdentityMismatch { record, .. } => record,
         };
-        return Err(Box::new(PlanReport {
+        let (index, id) = document
+            .program
+            .iter()
+            .enumerate()
+            .find(|(_, r)| &r.id == record)
+            .map_or_else(
+                || (steps.len(), "document.validate".to_owned()),
+                |(i, r)| (i, r.command.clone()),
+            );
+        steps.push(StepReport {
+            index,
+            id,
             ok: false,
-            failed_at: Some(idx),
-            steps: vec![StepReport {
-                index: idx,
-                id,
-                ok: false,
-                result: None,
-                error: Some(program_error_json(&error)),
-                elapsed_ms,
-            }],
+            result: None,
+            error: Some(program_error_json(&error)),
+            elapsed_ms: started.elapsed().as_secs_f64() * 1000.,
+        });
+        Box::new(PlanReport {
+            ok: false,
+            failed_at: Some(index),
+            steps: std::mem::take(&mut steps),
             rolled_back: false,
             document: Value::Null,
             diff: None,
             patch: None,
-        }));
-    }
-
-    let ui = UiSnapshot::default();
-    let mut session = super::program::prepare_replay_session(&document);
-    let mut steps = Vec::with_capacity(document.program.len());
-    for (index, record) in document.program.iter().enumerate() {
-        let started = Instant::now();
-        match super::program::replay_record(registry, &mut session, &ui, record) {
-            Ok(()) => {
-                steps.push(StepReport {
-                    index,
-                    id: record.command.clone(),
-                    ok: true,
-                    result: Some(json!({
-                        "record": record.id,
-                        "resolved": record.resolved,
-                    })),
-                    error: None,
-                    elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
-                });
-            }
-            Err(error) => {
-                steps.push(StepReport {
-                    index,
-                    id: record.command.clone(),
-                    ok: false,
-                    result: None,
-                    error: Some(program_error_json(&error)),
-                    elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
-                });
-                return Err(Box::new(PlanReport {
-                    ok: false,
-                    failed_at: Some(index),
-                    steps,
-                    rolled_back: false,
-                    document: Value::Null,
-                    diff: None,
-                    patch: None,
-                }));
-            }
-        }
-    }
-    session.merge_display_faces();
+        })
+    })?;
+    session.set_program(program);
     Ok((document, session, steps))
 }
 

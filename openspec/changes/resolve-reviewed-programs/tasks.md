@@ -1,0 +1,3 @@
+- [x] Share replay with the CLI and collect completed steps.
+- [x] Keep the evaluated program for subsequent editing.
+- [x] Test both real CLI entry points and invalid inputs.
