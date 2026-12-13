@@ -12,7 +12,6 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// when nobody bumped the version.
 pub const BUILD: &str = env!("CADIO_BUILD");
 
-pub mod assemble;
 pub mod blend;
 pub mod boolean;
 pub mod capability;

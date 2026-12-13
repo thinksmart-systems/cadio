@@ -1,8 +1,8 @@
 //! A bore through a ball, assembled from its own intersection: the topology comes from the curves.
 
-use cadio_kernel::assemble::bore;
 use cadio_kernel::tessellate::{is_closed, mesh_volume, tessellate};
 use cadio_kernel::{Limit, extrude_on};
+use cadio_kernel::{capability::BooleanOperation, fuse::general_fuse, validate::validate};
 use cadio_model::{
     Body, Coedge, CurveDef, CurveRef, Edge, EntityId, Face, Loop, Plane, Point3, Profile, Sense,
     Shell, SurfaceDef, SurfaceRef, Tolerance, Vector3, Vertex,
@@ -108,8 +108,15 @@ fn cylinder(radius: f64) -> Body {
 #[test]
 fn a_bore_through_a_ball_is_assembled_from_its_own_circles() {
     let (radius, bore_radius): (f64, f64) = (5.0, 4.0);
-    let body =
-        bore(&ball(radius), &cylinder(bore_radius), Tolerance::default()).expect("assembled");
+    let body = general_fuse(
+        &ball(radius),
+        &cylinder(bore_radius),
+        BooleanOperation::Removal,
+        Tolerance::default(),
+    )
+    .expect("assembled")
+    .body;
+    validate(&body).unwrap();
     let mesh = tessellate(&body, Tolerance::default()).expect("a mesh");
     let from_mesh = mesh_volume(&mesh);
     let from_faces = cadio_kernel::mass::volume(&body);
@@ -118,7 +125,7 @@ fn a_bore_through_a_ball_is_assembled_from_its_own_circles() {
     eprintln!("assembled bore: mesh {from_mesh:.4}, faces {from_faces:.4}, closed {closed:.4}");
     assert!(is_closed(&mesh), "the assembled bore's mesh closes");
     assert!(
-        (from_faces - closed).abs() <= closed * 1e-2,
+        (from_faces - closed).abs() < 1e-8,
         "the faces weigh {from_faces} against {closed}"
     );
     assert!(
@@ -129,9 +136,7 @@ fn a_bore_through_a_ball_is_assembled_from_its_own_circles() {
 
 #[test]
 fn the_common_material_of_a_ball_and_a_drill_complements_the_bore() {
-    use cadio_kernel::{
-        capability::BooleanOperation, solid_boolean::combine_bodies, validate::validate,
-    };
+    use cadio_kernel::solid_boolean::combine_bodies;
     let kept = ball(5.);
     for radius in [2., 4.] {
         let tool = cylinder(radius);
@@ -150,7 +155,6 @@ fn the_common_material_of_a_ball_and_a_drill_complements_the_bore() {
 /// the assembled collar instead of refusing, and it weighs the same closed form.
 #[test]
 fn the_general_boolean_entry_assembles_a_curved_removal() {
-    use cadio_kernel::capability::BooleanOperation;
     use cadio_kernel::solid_boolean::combine_bodies;
 
     let (radius, bore_radius): (f64, f64) = (5.0, 4.0);
@@ -169,7 +173,7 @@ fn the_general_boolean_entry_assembles_a_curved_removal() {
     eprintln!("combine_bodies: mesh {from_mesh:.4}, faces {from_faces:.4}, closed {closed:.4}");
     assert!(is_closed(&mesh), "the assembled body's mesh closes");
     assert!(
-        (from_faces - closed).abs() <= closed * 1e-2,
+        (from_faces - closed).abs() < 1e-8,
         "the faces weigh {from_faces} against {closed}"
     );
     assert!(
@@ -185,7 +189,6 @@ fn the_general_boolean_entry_assembles_a_curved_removal() {
 /// from the order the loops were built in — a convention that cannot tell this face from a band.
 #[test]
 fn a_bore_through_a_plate_marks_the_bore_as_a_hole() {
-    use cadio_kernel::capability::BooleanOperation;
     use cadio_kernel::solid_boolean::combine_bodies;
     let plate = extrude_on(
         &Profile::rectangle(20.0, 20.0),
@@ -259,8 +262,22 @@ fn an_assembled_body_continues_the_numbering_and_runs_again_identically() {
         all.sort_unstable();
         all
     };
-    let one = bore(&kept, &tool, Tolerance::default()).expect("assembled");
-    let two = bore(&kept, &tool, Tolerance::default()).expect("assembled again");
+    let one = general_fuse(
+        &kept,
+        &tool,
+        BooleanOperation::Removal,
+        Tolerance::default(),
+    )
+    .expect("assembled")
+    .body;
+    let two = general_fuse(
+        &kept,
+        &tool,
+        BooleanOperation::Removal,
+        Tolerance::default(),
+    )
+    .expect("assembled again")
+    .body;
     let (first, second) = (collect(&one), collect(&two));
     assert_eq!(first, second, "two runs agree on every identity");
     let distinct: std::collections::BTreeSet<u64> = first.iter().copied().collect();
@@ -278,4 +295,21 @@ fn an_assembled_body_continues_the_numbering_and_runs_again_identically() {
         minted.iter().all(|id| *id > highest_held),
         "every new id stands past the body's own: {minted:?} against {highest_held}"
     );
+}
+
+#[test]
+fn an_enclosed_tool_removes_a_void_with_both_caps() {
+    // All points on the tool satisfy x² + y² + z² <= 3² + 6² < 7².
+    let sphere = ball(7.);
+    let tool = cylinder(3.);
+    let result = cadio_kernel::solid_boolean::combine_bodies(
+        &sphere,
+        &tool,
+        BooleanOperation::Removal,
+        Tolerance::default(),
+    )
+    .unwrap();
+    validate(&result).unwrap();
+    let expected = std::f64::consts::PI * (4. * 7_f64.powi(3) / 3. - 9. * 12.);
+    assert!((cadio_kernel::mass::volume(&result) - expected).abs() < 1e-8);
 }

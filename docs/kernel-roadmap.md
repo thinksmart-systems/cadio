@@ -227,9 +227,9 @@ refusal. A failed cellular operation must not invoke a second assembler.
    The old `assemble::intersect` is removed. Compare a ball and a through drill
    with the complement of the drilled ring. Intersect an analytic sphere and
    rational hemisphere patches in either order and enforce the lens gate above.
-2. **Curved removal.** Replace the remaining standalone bore assembler with the
-   cellular removal operation. Keep the ring volume, closure and ID tests. Add a
-   fully enclosed cutter to distinguish a void from a through hole.
+2. **Curved removal.** The standalone bore assembler is removed. Cellular
+   removal is checked for ring volume, closure and deterministic IDs. A fully
+   enclosed cutter distinguishes a void from a through hole.
 3. **Cylindrical cuts.** Migrate `boolean::cut_journalled` and the cylinder
    dispatch in `solid_boolean`. Verify perpendicular and inclined sections,
    cap trims, disjoint tools, repeated cuts, lineage and application replay.
