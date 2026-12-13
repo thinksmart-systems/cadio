@@ -636,3 +636,35 @@ fn changing_chamfer_mode_discards_an_inactive_setback_draft() {
     app.press("task:chamfer:confirm").unwrap();
     assert!((app.state.borrow().session().features()[0].volume().unwrap() - 1990.).abs() < 1e-6);
 }
+
+#[test]
+fn typing_a_pattern_mode_keeps_the_same_input_until_confirmation() {
+    use super::native_gestures::Mounted;
+    let mut app = Mounted::new(Workbench::new());
+    app.call("doc.create_body", json!({})).unwrap();
+    app.call(
+        "ui.begin_pattern",
+        json!({"definition":"f1","count":3,"axis":"z"}),
+    )
+    .unwrap();
+    let field = "task:pattern:mode:input";
+    assert_eq!(app.input_value(field), "linear");
+    let node = app.node(field);
+    let undo = app.state.borrow().session().undo_depth();
+    for end in 1..="circular".len() {
+        let prefix = &"circular"[..end];
+        app.change_text(field, prefix);
+        assert_eq!(app.node(field), node, "remounted while typing {prefix}");
+        assert_eq!(app.input_value(field), prefix);
+        if prefix != "circular" {
+            assert!(app.state.borrow().task_preview_scene().is_none());
+        }
+    }
+    app.press("task:pattern:confirm").unwrap();
+    let state = app.state.borrow();
+    assert_eq!(
+        state.session().program().last().unwrap().command,
+        "doc.pattern_circular"
+    );
+    assert_eq!(state.session().undo_depth(), undo + 1);
+}

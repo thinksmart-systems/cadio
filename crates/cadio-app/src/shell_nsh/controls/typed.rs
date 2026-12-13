@@ -1,23 +1,40 @@
 use super::*;
+
+fn mode_choices(command: &str) -> &'static [(&'static str, &'static str)] {
+    match command {
+        "ui.begin_push_pull" => &[("offset", "Offset"), ("move", "Move"), ("delete", "Delete")],
+        "ui.begin_chamfer" => &[
+            ("symmetric", "Equal"),
+            ("asymmetric", "Two sides"),
+            ("distance_angle", "Angle"),
+        ],
+        _ => &[],
+    }
+}
+
 /// The typed commands supply the card schema and its commit and cancel behavior.
 pub(super) fn panel(w: Window) -> impl IntoElement {
     let active = computed(move || {
         w.changed.get();
         w.read(|s| {
             let (id, mut info) = s.typed.active()?;
+            // Button choices can change the layout. Free text, even a field
+            // named "mode", stays in its original input while it is edited.
+            let mode = info["mode"]
+                .as_str()
+                .filter(|_| !mode_choices(id).is_empty())
+                .unwrap_or_default()
+                .to_owned();
             for (key, draft) in &s.typed.inputs {
                 info[key] = Value::String(draft.text.clone());
             }
-            Some((id, info))
+            Some((id, mode, info))
         })
     });
     // Only a change of mode changes the field set. Retargeting or typing must
     // preserve both the focused input and its current numeric draft.
     let command_id = computed(move || {
-        active.with(|task| {
-            task.as_ref()
-                .map(|(id, info)| (*id, info["mode"].as_str().unwrap_or_default().to_owned()))
-        })
+        active.with(|task| task.as_ref().map(|(id, mode, _)| (*id, mode.clone())))
     });
     let advanced = signal(false);
     col().child(mate_preview_buttons(w)).child(dynamic(move || {
@@ -41,15 +58,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
         let mut rows = col()
             .gap(px(4.))
             .child(text(label).text_color(color!(t, ink)));
-        let modes: &[(&str, &str)] = match short {
-            "push_pull" => &[("offset", "Offset"), ("move", "Move"), ("delete", "Delete")],
-            "chamfer" => &[
-                ("symmetric", "Equal"),
-                ("asymmetric", "Two sides"),
-                ("distance_angle", "Angle"),
-            ],
-            _ => &[],
-        };
+        let modes = mode_choices(id);
         if !modes.is_empty() {
             let mut choices = row().gap(px(2.));
             for &(value, caption) in modes {
@@ -87,7 +96,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     text(move || {
                         active.with(|a| {
                             a.as_ref()
-                                .map(|(_, p)| {
+                                .map(|(_, _, p)| {
                                     format!(
                                         "{}  ·  Faces {}",
                                         p["id"].as_str().unwrap_or("Select a body"),
@@ -118,8 +127,8 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 let value = computed(move || {
                     active.with(|task| {
                         task.as_ref()
-                            .filter(|(command, _)| *command == id)
-                            .and_then(|(_, info)| info.get(&field))
+                            .filter(|(command, _, _)| *command == id)
+                            .and_then(|(_, _, info)| info.get(&field))
                             .cloned()
                             .unwrap_or_default()
                     })

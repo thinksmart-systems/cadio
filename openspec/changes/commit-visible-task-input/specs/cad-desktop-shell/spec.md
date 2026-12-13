@@ -21,3 +21,8 @@ A typed task SHALL evaluate the current input without requiring Return. Incomple
 #### Scenario: Remove an optional task value
 - **WHEN** a designer clears either loft tangent or an optional feature name
 - **THEN** preview and Apply omit the cleared value and keep the remaining inputs
+
+#### Scenario: Type the pattern mode
+- **WHEN** a designer replaces linear with circular one character at a time
+- **THEN** the input remains mounted through each incomplete prefix and no stale preview is shown
+- **AND** Apply records one circular pattern in one undo step
