@@ -418,29 +418,6 @@ fn reverse_curve_def(curve: &CurveDef, tolerance: f64) -> Result<CurveDef, StepE
     })
 }
 
-/// The point a curve starts at, which is where an edge on it must start too.
-fn curve_start(curve: &CurveDef) -> Point3 {
-    match curve.clone() {
-        CurveDef::Nurbs(_) => curve.point_at(0.0),
-        CurveDef::Line { origin, .. } => origin,
-        // A quartic seam is not written to STEP; where it starts is still a point, and asking
-        // for it must not be an error the caller has to handle.
-        CurveDef::CylinderSeam { .. } => curve.point_at(0.0),
-        CurveDef::Circle {
-            centre,
-            normal,
-            radius,
-            start,
-            ..
-        } => {
-            let (u, v) = CurveDef::basis(normal);
-            let along = u * (radius * start.cos()) + v * (radius * start.sin());
-            centre + along
-        }
-        CurveDef::Ellipse { .. } => curve.point_at(0.0),
-    }
-}
-
 /// The file a body writes, without writing it: a caller that writes several can refuse the
 /// whole set before any file exists.
 #[tracing::instrument(level = "debug", skip_all)]

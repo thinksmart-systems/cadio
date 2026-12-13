@@ -54,3 +54,48 @@ pub(super) fn check_boxes(file: &Path, expected: &[f64]) {
         assert!((actual - wanted).abs() < 1e-8, "{actual} vs {wanted}");
     }
 }
+
+#[test]
+fn the_box_walk_follows_the_edges_even_when_their_lines_run_backwards() {
+    use cadio_kernel::{Limit, extrude};
+    use cadio_model::{CurveDef, Profile, Tolerance, Unit};
+
+    let half = Limit::offset(5.);
+    let mut body = extrude(
+        &Profile::rectangle(10., 10.),
+        half,
+        half,
+        Tolerance::default(),
+    )
+    .unwrap();
+    for curve in &mut body.curves {
+        *curve = CurveDef::line(curve.point_at(1.), curve.point_at(0.));
+    }
+    let tmp = super::super::support::TempDirGuard::new("step-reversed");
+    let file = tmp.path("opposed.step");
+    cadio_exchange::write_step(&file, &body, Unit::Millimetre).unwrap();
+    check_boxes(&file, &[1000.]);
+    super::check_transfer(&file, &["6", "1000"]);
+}
+
+#[test]
+fn the_slot_keeps_its_caps_when_only_the_arcs_run_backwards() {
+    use cadio_kernel::{Limit, extrude, mass};
+    use cadio_model::{CurveDef, Profile, Tolerance, Unit};
+
+    let half = Limit::offset(5.);
+    let mut body = extrude(&Profile::slot(12., 10.), half, half, Tolerance::default()).unwrap();
+    let expected = 10. * (20. + 25. * std::f64::consts::PI);
+    for curve in &mut body.curves {
+        if let CurveDef::Circle { start, span, .. } = curve {
+            *start += *span;
+            *span = -*span;
+        }
+    }
+    let tmp = super::super::support::TempDirGuard::new("step-arc-direction");
+    let file = tmp.path("slot.step");
+    cadio_exchange::write_step(&file, &body, Unit::Millimetre).unwrap();
+    super::check_transfer(&file, &["6", &expected.to_string()]);
+    let actual = mass::volume(&body);
+    assert!((actual - expected).abs() < 1e-8, "{actual} vs {expected}");
+}

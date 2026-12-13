@@ -623,7 +623,7 @@ fn spherical_arc_terms(
         };
         let reversed = c.sense == Sense::Reversed;
         let point = body.vertex(edge.vertices[usize::from(reversed)])?.point;
-        let sweep = if reversed { -span } else { span };
+        let sweep = span * c.sense.sign() * body.edge_curve_sense(edge).sign();
         Some((point, origin, normal * sweep.signum(), sweep.abs()))
     };
     let (_, mut last_origin, mut last_axis, _) = arc(ring.coedges.last()?)?;
@@ -1324,27 +1324,22 @@ pub fn loop_vector_area(body: &Body, loop_: &cadio_model::Loop) -> Vector3 {
         let Some(curve) = body.curve(edge.curve) else {
             continue;
         };
-        let sign = match coedge.sense {
-            Sense::Forward => 1.0,
-            Sense::Reversed => -1.0,
-        };
-        total = total + curve_vector_area(body, edge, curve) * sign;
+        total = total + curve_vector_area(body, edge, curve) * coedge.sense.sign();
     }
     total
 }
 
 /// `½∫ r × dr` for one curve.
 fn curve_vector_area(body: &Body, edge: &cadio_model::Edge, curve: &CurveDef) -> Vector3 {
+    // The chord already follows the edge. Only curve integrals and angular
+    // spans need the stored curve's direction relative to that edge.
+    let sense = body.edge_curve_sense(edge).sign();
     let chord = || {
-        let start = body
-            .vertex(edge.vertices[0])
-            .map(|v| Vector3::from(v.point))
-            .unwrap_or(Vector3::new(0.0, 0.0, 0.0));
-        let end = body
-            .vertex(edge.vertices[1])
-            .map(|v| Vector3::from(v.point))
-            .unwrap_or(start);
-        end - start
+        let [a, b] = edge.vertices.map(|id| body.vertex(id));
+        match (a, b) {
+            (Some(a), Some(b)) => b.point - a.point,
+            _ => Vector3::ZERO,
+        }
     };
     match *curve {
         CurveDef::Nurbs(ref spline) => {
@@ -1360,7 +1355,7 @@ fn curve_vector_area(body: &Body, edge: &cadio_model::Edge, curve: &CurveDef) ->
                     }
                 }
             }
-            total
+            total * sense
         }
         CurveDef::CylinderSeam { .. } => {
             let mut total = Vector3::ZERO;
@@ -1370,13 +1365,13 @@ fn curve_vector_area(body: &Body, edge: &cadio_model::Edge, curve: &CurveDef) ->
                 total = total + Vector3::from(previous).cross(point - previous) * 0.5;
                 previous = point;
             }
-            total
+            total * sense
         }
         CurveDef::Line {
             origin,
             direction,
             length,
-        } => Vector3::from(origin).cross(direction * length) * 0.5,
+        } => Vector3::from(origin).cross(direction * length) * (0.5 * sense),
         CurveDef::Circle {
             centre,
             radius,
@@ -1387,7 +1382,7 @@ fn curve_vector_area(body: &Body, edge: &cadio_model::Edge, curve: &CurveDef) ->
             // ½ ∫ (c + R) × (R' dθ) = ½ [ c × (R₁ − R₀) + r² θ n ]
             let centre = Vector3::from(centre);
             let n = normal.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0));
-            (centre.cross(chord()) + n * (radius * radius * span)) * 0.5
+            (centre.cross(chord()) + n * (radius * radius * span * sense)) * 0.5
         }
         CurveDef::Ellipse {
             centre,
@@ -1400,7 +1395,7 @@ fn curve_vector_area(body: &Body, edge: &cadio_model::Edge, curve: &CurveDef) ->
             // ½ ∫ (c + a cos t u + b sin t v) × d(...) = ½ [ c × (r₁ − r₀) + a b Δt n ]
             let centre = Vector3::from(centre);
             let n = normal.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0));
-            (centre.cross(chord()) + n * (major * minor * span)) * 0.5
+            (centre.cross(chord()) + n * (major * minor * span * sense)) * 0.5
         }
     }
 }
@@ -1487,7 +1482,7 @@ fn cylinder_rim_integrals(
             let Some((edge, curve)) = boundary(c) else {
                 continue;
             };
-            let sign = if c.sense == Sense::Forward { 1. } else { -1. };
+            let sign = c.sense.sign();
             let edge_vector = curve_vector_area(body, edge, curve) * sign;
             match curve {
                 CurveDef::Circle {
@@ -1505,7 +1500,8 @@ fn cylinder_rim_integrals(
                     let i = usize::from(c.sense == Sense::Reversed);
                     first.get_or_insert(edge.vertices[i]);
                     last = Some(edge.vertices[1 - i]);
-                    let turn = sign * normal.dot(axis).signum();
+                    let turn =
+                        sign * body.edge_curve_sense(edge).sign() * normal.dot(axis).signum();
                     angle += turn * span;
                     // The oscillating part of the height integrates to its midpoint
                     // value times 2 sin(span/2); the constant is the centre's height.

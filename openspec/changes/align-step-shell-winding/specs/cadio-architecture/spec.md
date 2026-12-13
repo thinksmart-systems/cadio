@@ -14,3 +14,9 @@ The STEP writer SHALL emit each closed shell with boundary walks consistent with
 
 - **WHEN** a block encloses a quarter torus
 - **THEN** the outer shell has positive signed volume and the cavity retains the quarter turn
+
+#### Scenario: An edge runs against its geometric curve
+
+- **WHEN** a box uses reversed line geometry or a slot uses reversed semicircle geometry without changing the order of its edge vertices
+- **THEN** the underlying shell retains its outward orientation
+- **AND** the slot volume agrees with the design dimensions and the exported solid
