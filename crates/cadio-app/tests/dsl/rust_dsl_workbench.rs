@@ -213,5 +213,29 @@ fn cli_init_from_scaffolds_a_project_the_native_workbench_can_open_after_trust()
         native.call("observe.report", json!({})).unwrap().result["volume"],
         9680.
     );
+    // The inactive wide row fails even though the selected standard row passes.
+    let source = project_dir.join("src/lib.rs");
+    let text = std::fs::read_to_string(&source).unwrap();
+    let end = text.rfind('}').unwrap();
+    std::fs::write(&source,format!("{}        .rule(cadio_design::Rule::Mass {{ max_grams: 12.0, density: Some(0.001) }})\n}}\n",&text[..end])).unwrap();
+    native
+        .call("design.open", json!({"path":project_dir}))
+        .unwrap();
+    let report = native.call("observe.design", json!({})).unwrap().result;
+    assert_eq!(report["status"], "findings", "{report}");
+    let findings = report["findings"].as_array().unwrap();
+    for (name, outcome) in [("standard", "ok"), ("wide.2", "FAIL")] {
+        assert!(
+            findings.iter().any(|row| row["kind"] == "sku"
+                && row["value"] == name
+                && row["outcome"] == outcome),
+            "{report}"
+        );
+    }
+    assert_eq!(
+        native.call("observe.report", json!({})).unwrap().result["volume"],
+        9680.
+    );
+    assert!(!project_dir.join("out").exists());
     std::fs::remove_dir_all(scratch).unwrap();
 }

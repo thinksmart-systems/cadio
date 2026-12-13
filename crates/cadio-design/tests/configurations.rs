@@ -694,6 +694,33 @@ fn mounted_plate() -> Manifest {
 }
 
 #[test]
+fn configured_entries_must_name_a_built_part_or_assembly() {
+    let mut manifest = mounted_plate();
+    manifest.entries = vec!["plate".into(), "carrier".into(), "module".into()];
+    manifest.active_configuration = Some("wide".into());
+    let design = cadio_design::config::configured_project(NESTED, &manifest).unwrap();
+    evaluate_configurations(NESTED, &manifest, &[]).unwrap();
+
+    manifest.entries.push("missing".into());
+    let dir = scratch_dir("missing-entry");
+    let errors = [
+        cadio_design::emit_with_assemblies(&design.parts, &design.assemblies, &manifest)
+            .unwrap_err(),
+        cadio_design::config::configured_project(NESTED, &manifest).unwrap_err(),
+        export_configurations(NESTED, &manifest, &[], &dir)
+            .unwrap_err()
+            .reason,
+    ];
+    for error in errors {
+        assert!(
+            error.contains("missing") && error.contains("does not build"),
+            "{error}"
+        );
+    }
+    assert!(!dir.exists());
+}
+
+#[test]
 fn nested_counts_agree_across_compiled_and_evaluated_placements_and_bills() {
     let manifest = mounted_plate();
     let result = evaluate_configurations(NESTED, &manifest, &[])

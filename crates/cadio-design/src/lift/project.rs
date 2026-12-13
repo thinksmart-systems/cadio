@@ -81,17 +81,16 @@ fn main() {{
     )
     .expect("a readable project file");
 
-    let (document, parts, assemblies) = if manifest.configurations.is_empty() {{
-        let parts = vec![{parts_vec}];
-        let assemblies = vec![{assemblies_vec}];
-        let document = emit_with_assemblies(&parts, &assemblies, &manifest)
-            .unwrap_or_else(|error| {{ eprintln!("{{error}}"); std::process::exit(2) }});
-        (document, parts, assemblies)
-    }} else {{
-        let design = cadio_design::config::configured_project(include_str!("../lib.rs"), &manifest)
-            .unwrap_or_else(|error| {{ eprintln!("{{error}}"); std::process::exit(2) }});
-        (design.document, design.parts, design.assemblies)
-    }};
+    if !manifest.configurations.is_empty() {{
+        let status = cadio_design::config::run_configurations(&verb, include_str!("../lib.rs"), &manifest)
+            .unwrap_or_else(|error| {{ eprintln!("{{error}}"); cadio_design::Exit::RunFailed }});
+        std::process::exit(status.code());
+    }}
+
+    let parts = vec![{parts_vec}];
+    let assemblies = vec![{assemblies_vec}];
+    let document = emit_with_assemblies(&parts, &assemblies, &manifest)
+        .unwrap_or_else(|error| {{ eprintln!("{{error}}"); std::process::exit(2) }});
     match verb.as_str() {{
         "emit" => print!("{{}}", document.to_text()),
         "check" => {{

@@ -117,6 +117,7 @@ pub fn emit_with_assemblies(
     assemblies: &[Assembly],
     manifest: &Manifest,
 ) -> Result<Document, String> {
+    manifest.validate_entries(parts, assemblies)?;
     let mut document = emit(parts, manifest);
     emit_assemblies_into(&mut document, assemblies, &|name| {
         definition_of(parts, name)
