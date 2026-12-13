@@ -5,6 +5,7 @@ pub(crate) struct MateWizardState {
     pub parent: Option<(String, usize, cadio_model::mate::TopologyAnchor)>,
     pub child: Option<(String, usize, cadio_model::mate::TopologyAnchor)>,
     pub kind: cadio_model::mate::MateKind,
+    kind_chosen: bool,
     pub saved_selection: (cadio_viewer::PickFilter, Vec<cadio_viewer::Pick>),
 }
 
@@ -128,6 +129,7 @@ impl TypedTasks {
                 parent: None,
                 child: None,
                 kind: cadio_model::mate::MateKind::Coincident,
+                kind_chosen: false,
                 saved_selection: saved,
             });
         }
@@ -164,7 +166,7 @@ impl TypedTasks {
             )));
         }
 
-        let explicit_kind = parsed.kind.is_some();
+        let picked = parent_pick.is_some() || child_pick.is_some();
         if let Some(wizard) = self.mate_wizard.as_mut() {
             if let Some(id) = parsed.id.filter(|s| !s.trim().is_empty()) {
                 wizard.id = id;
@@ -177,17 +179,19 @@ impl TypedTasks {
             }
             if let Some(kind) = parsed.kind {
                 wizard.kind = kind;
+                wizard.kind_chosen = true;
+            } else if picked && !wizard.kind_chosen {
+                use cadio_model::mate::MateKind;
+                wizard.kind = match (&wizard.parent, &wizard.child) {
+                    (Some((pe, pf, _)), Some((ce, cf, _)))
+                        if face_is_cylindrical(host.session(), pe, *pf)
+                            && face_is_cylindrical(host.session(), ce, *cf) =>
+                    {
+                        MateKind::Concentric
+                    }
+                    _ => MateKind::Coincident,
+                };
             }
-        }
-        if !explicit_kind
-            && let Some(wizard) = self.mate_wizard.as_ref()
-            && let (Some((pe, pf, _)), Some((ce, cf, _))) = (&wizard.parent, &wizard.child)
-            && face_is_cylindrical(host.session(), pe, *pf)
-            && face_is_cylindrical(host.session(), ce, *cf)
-            && matches!(wizard.kind, cadio_model::mate::MateKind::Coincident)
-            && let Some(w_mut) = self.mate_wizard.as_mut()
-        {
-            w_mut.kind = cadio_model::mate::MateKind::Concentric;
         }
 
         if parsed.commit {

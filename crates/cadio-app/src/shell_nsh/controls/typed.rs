@@ -1,3 +1,4 @@
+mod mate;
 use super::*;
 
 fn mode_choices(command: &str) -> &'static [(&'static str, &'static str)] {
@@ -122,6 +123,12 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         && matches!(key.as_str(), "translation" | "id" | "faces")
                         && !advanced.get())
                 {
+                    continue;
+                }
+                if id == "ui.mate_wizard" && key != "id" {
+                    if key == "kind" {
+                        rows = rows.child(mate::editor(w));
+                    }
                     continue;
                 }
                 let key = key.clone();

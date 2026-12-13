@@ -57,7 +57,16 @@ impl Workbench {
         } else {
             serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.into()))
         };
-        let result = if info[key].is_number() && !value.is_number() {
+        let result = if key == "kind"
+            && let Some(wizard) = &self.typed.mate_wizard
+            && wizard.kind.scalar_value().is_some()
+        {
+            value
+                .as_f64()
+                .and_then(|n| wizard.kind.with_scalar_value(n).ok())
+                .ok_or_else(|| refusal("enter a finite number"))
+                .and_then(|kind| self.typed_command(id, json!({"kind":kind}), None))
+        } else if info[key].is_number() && !value.is_number() {
             Err(refusal("enter a finite number"))
         } else if value.is_null() || (text.trim().is_empty() && key != "name" && !tangent) {
             Err(refusal("enter a value"))
