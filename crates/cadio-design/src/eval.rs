@@ -1495,18 +1495,8 @@ impl<'a> EvalCtx<'a> {
         let clean = clean_zero(override_val);
         let expr_str = fmt_rust_float(clean);
         match val {
-            Value::Scalar(mut s) => {
-                s.value = clean;
-                s.model_expr = Some(expr_str);
-                self.matched_overrides.insert(name.to_owned());
-                Ok(Value::Scalar(s))
-            }
-            Value::LengthMm(mut s) => {
-                s.value = clean;
-                s.model_expr = Some(expr_str);
-                self.matched_overrides.insert(name.to_owned());
-                Ok(Value::LengthMm(s))
-            }
+            // Float inputs have a document identity only after registration.
+            Value::Scalar(_) | Value::LengthMm(_) => Ok(val),
             Value::Int {
                 span_line,
                 byte_start,
@@ -1739,15 +1729,14 @@ impl<'a> EvalCtx<'a> {
         let val = self.apply_scalar_override(name, val, "", def_line, expr_span)?;
         match val {
             Value::Scalar(scalar) => {
-                let bound_scalar =
-                    self.promote_let_scalar(name, scalar, false, def_line, expr_span);
+                let bound_scalar = self.promote_let_scalar(name, scalar, def_line, expr_span);
                 Ok(VarBinding {
                     value: Value::Scalar(bound_scalar),
                     mutable,
                 })
             }
             Value::LengthMm(scalar) => {
-                let bound_scalar = self.promote_let_scalar(name, scalar, true, def_line, expr_span);
+                let bound_scalar = self.promote_let_scalar(name, scalar, def_line, expr_span);
                 Ok(VarBinding {
                     value: Value::LengthMm(bound_scalar),
                     mutable,
@@ -1763,8 +1752,7 @@ impl<'a> EvalCtx<'a> {
     fn promote_let_scalar(
         &mut self,
         name: &str,
-        scalar: TrackedScalar,
-        _is_length: bool,
+        mut scalar: TrackedScalar,
         def_line: usize,
         expr_span: Span,
     ) -> TrackedScalar {
@@ -1773,6 +1761,12 @@ impl<'a> EvalCtx<'a> {
             .as_deref()
             .filter(|_| cadio_model::is_valid_identifier(name))
             .map(|expr| self.register_param(name, expr));
+
+        let key = param_name.as_deref().unwrap_or(name);
+        if let Some(value) = self.overrides.get(key) {
+            self.matched_overrides.insert(key.to_owned());
+            scalar.value = clean_zero(*value);
+        }
 
         let origin = match &scalar.origin {
             ScalarOrigin::DirectLiteral {
@@ -7466,8 +7460,14 @@ fn build_evaluated_design(ctx: EvalCtx<'_>) -> Result<EvaluatedDesign, DslEvalEr
         .unwrap_or_else(|_| DocumentId::new("design").expect("valid fallback id"));
 
     let mut document = Document::new(doc_id, doc_name, Unit::Millimetre);
+    // Compare declarations using the authored expressions, even if a selected
+    // value happens to equal another part's default.
     for (name, expr) in ctx.parameters {
-        document.parameters.insert(name, expr);
+        let value = ctx
+            .overrides
+            .get(&name)
+            .map(|v| fmt_rust_float(clean_zero(*v)));
+        document.parameters.insert(name, value.unwrap_or(expr));
     }
 
     let mut binding_map = AstBindingMap::default();

@@ -1,0 +1,3 @@
+- [x] Reproduce divergent plate and rail BOM values.
+- [x] Register authored scalar expressions before substituting the selected values.
+- [x] Check both columns and the case where their values become equal.
