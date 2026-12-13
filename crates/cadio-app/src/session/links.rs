@@ -427,20 +427,37 @@ fn resolve_occurrence<'a>(
     Ok((current, joined))
 }
 
-pub(super) fn nested_body<'a>(
+/// Keep the outer feature as the association target, even when its geometry
+/// comes from a leaf several placements below it.
+pub(super) struct PlacedBody<'a> {
+    pub feature: &'a Feature,
+    pub body: &'a Body,
+    pub placement: Placement,
+}
+
+pub(super) fn placed_body<'a>(
     session: &'a Session,
     feature: &'a Feature,
     placement: impl Fn(&Feature) -> Placement,
-) -> Option<(&'a Body, Placement)> {
-    let (leaf, joined) = resolve_occurrence(session, feature, |f, _| Ok(placement(f))).ok()?;
-    if leaf.suppressed {
-        return None;
-    }
-    let p = joined.at;
-    Some((
-        leaf.body.as_deref()?,
-        Placement::from_degrees(p.x, p.y, p.z, p.spin, p.tilt, p.roll),
-    ))
+) -> Option<PlacedBody<'a>> {
+    let (body, placement) = if feature.occurrence_definition().is_some() {
+        let (leaf, joined) = resolve_occurrence(session, feature, |f, _| Ok(placement(f))).ok()?;
+        if leaf.suppressed {
+            return None;
+        }
+        let p = joined.at;
+        (
+            leaf.body.as_deref()?,
+            Placement::from_degrees(p.x, p.y, p.z, p.spin, p.tilt, p.roll),
+        )
+    } else {
+        (feature.body.as_deref()?, placement(feature))
+    };
+    Some(PlacedBody {
+        feature,
+        body,
+        placement,
+    })
 }
 
 /// Resolve the evaluated occurrence graph once, for both linked documents and STEP export.

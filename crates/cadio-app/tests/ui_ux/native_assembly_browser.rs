@@ -190,6 +190,11 @@ fn nested_placements_draw_the_real_leaf_in_the_outer_frame() {
             ["f3"]
         );
         assert_eq!(w.session().bom()[0].quantity, 6);
+        let drawing = w.session().drawing_scene();
+        assert_eq!(drawing.len(), 1);
+        assert_eq!(drawing[0].0, "f3");
+        let centre = cadio_kernel::mass::centroid(&drawing[0].1).unwrap();
+        assert!((centre.x - 80.).abs() < 1e-6 && (centre.y - 40.).abs() < 1e-6);
         let bounds = visible[0].bounds().unwrap();
         assert!(
             (bounds.min.x - 75.).abs() < 1e-5 && (bounds.max.x - 85.).abs() < 1e-5,
@@ -234,4 +239,61 @@ fn redirecting_a_placement_hides_the_new_definition_only_after_validation() {
     w.call("doc.undo", json!({})).unwrap();
     assert!(w.session().entity_bounds("f2").is_some());
     assert_eq!(w.session().entity_bounds("f3").unwrap().min.x, 55.);
+}
+
+#[test]
+fn nested_diameter_follows_the_leaf_through_save_and_rebuild() {
+    let dir = super::tab_contract::TempDirGuard::new("nested-diameter");
+    let path = dir.0.join("motor.cadio");
+    let svg = dir.0.join("motor.svg");
+    let mut w = Workbench::new();
+    for (command, params) in [
+        ("doc.create_cylinder", json!({"radius":4,"height":10})),
+        (
+            "doc.create_drawing_sheet",
+            json!({"name":"sheet","size":"a4"}),
+        ),
+        (
+            "doc.add_drawing_view",
+            json!({"sheet":"sheet","view":"top","kind":"orthographic","direction":"top"}),
+        ),
+        ("doc.occurrence", json!({"definition":"f1","x":40})),
+        (
+            "doc.occurrence",
+            json!({"definition":"f2","x":80,"spin":90}),
+        ),
+        (
+            "doc.add_drawing_annotation",
+            json!({"sheet":"sheet","view":"top","kind":"diameter","body":"f3"}),
+        ),
+        ("doc.save", json!({"path":path})),
+    ] {
+        w.call(command, params).unwrap();
+    }
+    let export = |w: &mut Workbench| {
+        assert!(
+            w.session()
+                .resolve_drawing_sheet("sheet", false)
+                .unwrap()
+                .curves
+                > 0
+        );
+        w.call(
+            "doc.export_drawing_sheet",
+            json!({"sheet":"sheet","path":svg}),
+        )
+        .unwrap();
+        std::fs::read_to_string(&svg).unwrap()
+    };
+    let original = export(&mut w);
+    assert!(original.contains("Ø8.00"));
+    let mut reopened = Workbench::new();
+    reopened.call("doc.open", json!({"path":path})).unwrap();
+    assert_eq!(export(&mut reopened), original);
+    reopened
+        .call("doc.set_params", json!({"id":"f1","params":{"radius":6}}))
+        .unwrap();
+    assert!(export(&mut reopened).contains("Ø12.00"));
+    reopened.call("doc.undo", json!({})).unwrap();
+    assert_eq!(export(&mut reopened), original);
 }

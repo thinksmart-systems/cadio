@@ -8,6 +8,7 @@ use cadio_model::{
 };
 use serde_json::json;
 
+use super::links::{PlacedBody, placed_body};
 use super::{DrawnProfile, Feature, Placement, Recipe, Session, brep_scope::EntityCategory};
 
 impl Session {
@@ -109,11 +110,11 @@ impl Session {
         )
     }
 
-    fn projection_source(&self, entity: &str) -> Result<&Feature, String> {
+    fn projection_source(&self, entity: &str) -> Result<PlacedBody<'_>, String> {
         self.computed_features()
             .iter()
             .find(|feature| feature.id == entity)
-            .filter(|feature| feature.body.is_some())
+            .and_then(|feature| placed_body(self, feature, |f| f.placement))
             .ok_or_else(|| format!("no active body `{entity}` for sketch projection"))
     }
 
@@ -124,7 +125,7 @@ impl Session {
         plane: Plane,
     ) -> Result<ProjectedEdgeLink, String> {
         let source = self.projection_source(entity)?;
-        let body = source.body.as_ref().expect("projection source has a body");
+        let body = source.body;
         let index = super::display::model_edge(body, source.placement, index)
             .ok_or_else(|| format!("the picked line on `{entity}` has no B-Rep edge"))?;
         self.project_edge(entity, index, plane)
@@ -151,7 +152,7 @@ impl Session {
         plane: Plane,
     ) -> Result<ProjectedEdgeLink, String> {
         let source = self.projection_source(entity)?;
-        if source.suppressed || source.hidden {
+        if source.feature.suppressed || source.feature.hidden {
             return Err(format!(
                 "`{entity}` is hidden or suppressed and cannot be projected"
             ));
@@ -161,12 +162,12 @@ impl Session {
 
     fn project_model_edge(
         &self,
-        source: &Feature,
+        source: PlacedBody<'_>,
         index: usize,
         plane: Plane,
     ) -> Result<ProjectedEdgeLink, String> {
-        let entity = &source.id;
-        let body = source.body.as_ref().expect("projection source has a body");
+        let entity = &source.feature.id;
+        let body = source.body;
         let edge = body
             .edges
             .get(index)
@@ -211,11 +212,11 @@ impl Session {
     fn resolve_projection_edge(
         &self,
         projection: &ProfileProjection,
-    ) -> Result<(&Feature, usize), String> {
+    ) -> Result<(PlacedBody<'_>, usize), String> {
         let source = self.projection_source(&projection.entity)?;
-        let body = source.body.as_ref().expect("projection source has a body");
+        let body = source.body;
         let (ids, _) = self.brep_scope.resolve_typed_entity(
-            &source.id,
+            &source.feature.id,
             EntityId::new(projection.edge),
             EntityCategory::Edge,
             body,
@@ -223,7 +224,7 @@ impl Session {
         let [id] = ids.as_slice() else {
             return Err(format!(
                 "projected edge {} on `{}` has no unique successor",
-                projection.edge, source.id
+                projection.edge, source.feature.id
             ));
         };
         let index = body
@@ -233,7 +234,7 @@ impl Session {
             .ok_or_else(|| {
                 format!(
                     "projected edge {} on `{}` is missing",
-                    projection.edge, source.id
+                    projection.edge, source.feature.id
                 )
             })?;
         Ok((source, index))
@@ -277,7 +278,7 @@ impl Session {
                 ));
             }
             let (source, index) = self.resolve_projection_edge(projection)?;
-            let body = source.body.as_ref().expect("projection source has a body");
+            let body = source.body;
             let edge = &body.edges[index];
             Ok(edge_points(body, edge)?.map(|point| plane.to_2d(source.placement.apply(point))))
         })?;

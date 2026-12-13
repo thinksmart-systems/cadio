@@ -152,13 +152,12 @@ impl Session {
                     .occurrence_definition()
                     .is_some_and(|id| instances.contains(id)) =>
                 {
-                    let (body, placement) =
-                        super::links::nested_body(self, feature, placement_for)?;
+                    let placed = super::links::placed_body(self, feature, placement_for)?;
                     Some(display::entity(
-                        body,
+                        placed.body,
                         &feature.id,
                         entity_visible(feature),
-                        placement,
+                        placed.placement,
                     ))
                 }
                 Some(body) => {

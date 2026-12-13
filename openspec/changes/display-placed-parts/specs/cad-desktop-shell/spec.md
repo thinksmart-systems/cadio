@@ -15,3 +15,8 @@ The viewport SHALL hide the definition on first placement and render each occurr
 #### Scenario: Change the source
 - **WHEN** an occurrence is redirected to another part
 - **THEN** a refused cycle leaves visibility intact and undo restores the previous geometry and visibility
+
+#### Scenario: Measure or project a nested part
+- **WHEN** a sheet or sketch refers to the visible outer occurrence of a placed part
+- **THEN** the drawing and projection use the leaf geometry in the composed frame, retaining the outer occurrence as their target
+- **AND** a leaf dimension change and undo update the measured and projected geometry

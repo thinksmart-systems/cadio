@@ -751,3 +751,54 @@ fn a_regenerated_round_keeps_the_selected_arc_and_the_projected_tangent() {
     .unwrap();
     check(&mut fresh, 36.);
 }
+
+#[test]
+fn nested_projection_keeps_the_outer_identity_and_inner_placement() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    for (command, params) in [
+        (
+            "doc.create_body",
+            json!({"width":20,"height":10,"below":1,"above":1}),
+        ),
+        ("doc.occurrence", json!({"definition":"f1","x":40})),
+        ("doc.occurrence", json!({"definition":"f2","x":80})),
+    ] {
+        call_session(&registry, &mut session, command, params).unwrap();
+    }
+    let edge = projected_triangle(&registry, &mut session, "f3");
+    let check = |session: &mut Session, x: f64, volume: f64| {
+        let reply = call_session(
+            &registry,
+            session,
+            "sketch.project_edge",
+            json!({"entity":"f3","edge":edge}),
+        )
+        .unwrap();
+        let endpoints: [cadio_model::Point2; 2] =
+            serde_json::from_value(reply["link"]["points"].clone()).unwrap();
+        assert!(((endpoints[0].x + endpoints[1].x) / 2. - x).abs() < 1e-8);
+        assert!((session.features()[3].volume().unwrap() - volume).abs() < 1e-8);
+    };
+    check(&mut session, 120., 100.);
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_params",
+        json!({"id":"f1","params":{"width":24}}),
+    )
+    .unwrap();
+    check(&mut session, 120., 120.);
+    call_session(&registry, &mut session, "doc.undo", json!({})).unwrap();
+    check(&mut session, 120., 100.);
+    call_session(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({"id":"f2","x":45}),
+    )
+    .unwrap();
+    check(&mut session, 125., 100.);
+    call_session(&registry, &mut session, "doc.undo", json!({})).unwrap();
+    check(&mut session, 120., 100.);
+}
