@@ -21,34 +21,7 @@ fn an_outline_follows_its_projected_edge_after_a_source_edit_and_reopen() {
 
     let edge_index = projected_triangle(&registry, &mut session, "f1");
 
-    let expect_projected_endpoints = |session: &mut Session| {
-        let result = call_session(
-            &registry,
-            session,
-            "sketch.project_edge",
-            json!({"entity":"f1","edge":edge_index}),
-        )
-        .unwrap();
-        let endpoints: [cadio_model::Point2; 2] =
-            serde_json::from_value(result["link"]["points"].clone()).unwrap();
-        let outline = &session.features()[1];
-        for endpoint in endpoints {
-            assert!(
-                outline
-                    .body
-                    .as_ref()
-                    .unwrap()
-                    .vertices
-                    .iter()
-                    .any(|vertex| {
-                        let point = outline.placement.apply(vertex.point);
-                        endpoint.distance(cadio_model::Point2::new(point.x, point.y)) < 1e-8
-                    }),
-                "outline missed projected endpoint {endpoint:?}"
-            );
-        }
-    };
-    expect_projected_endpoints(&mut session);
+    check_projected_edge(&registry, &mut session, "f1", edge_index, "f2");
     call_session(
         &registry,
         &mut session,
@@ -56,7 +29,7 @@ fn an_outline_follows_its_projected_edge_after_a_source_edit_and_reopen() {
         json!({"id":"f2","x":3.0}),
     )
     .unwrap();
-    expect_projected_endpoints(&mut session);
+    check_projected_edge(&registry, &mut session, "f1", edge_index, "f2");
 
     let edit = |session: &mut Session, width| {
         call_session(
@@ -80,7 +53,7 @@ fn an_outline_follows_its_projected_edge_after_a_source_edit_and_reopen() {
     expect_prism(&reopened, 150.0);
     edit(&mut reopened, 24.0);
     expect_prism(&reopened, 120.0);
-    expect_projected_endpoints(&mut reopened);
+    check_projected_edge(&registry, &mut reopened, "f1", edge_index, "f2");
     let revision = reopened.revision();
     let error = call_session(
         &registry,
@@ -123,6 +96,37 @@ fn an_outline_follows_its_projected_edge_after_a_source_edit_and_reopen() {
     }
 }
 
+/// Check both the projection query and the solid actually built from the sketch.
+fn check_projected_edge(
+    registry: &Registry,
+    session: &mut Session,
+    entity: &str,
+    edge: usize,
+    profile: &str,
+) -> f64 {
+    let reply = call_session(
+        registry,
+        session,
+        "sketch.project_edge",
+        json!({"entity":entity,"edge":edge}),
+    )
+    .unwrap();
+    let endpoints: [cadio_model::Point2; 2] =
+        serde_json::from_value(reply["link"]["points"].clone()).unwrap();
+    let outline = session.document_feature(profile).unwrap();
+    let vertices = &outline.body.as_ref().unwrap().vertices;
+    for endpoint in endpoints {
+        assert!(
+            vertices.iter().any(|vertex| {
+                let p = outline.placement.apply(vertex.point);
+                (endpoint.x - p.x).hypot(endpoint.y - p.y) < 1e-8
+            }),
+            "missing projected point {endpoint:?}"
+        );
+    }
+    (endpoints[0].x + endpoints[1].x) / 2.
+}
+
 fn projected_triangle(registry: &Registry, session: &mut Session, source: &str) -> usize {
     projected_triangle_on(registry, session, source, None)
 }
@@ -133,6 +137,26 @@ fn projected_triangle_on(
     source: &str,
     plane: Option<&str>,
 ) -> usize {
+    let (edge_index, outline) = create_projected_triangle(registry, session, source, plane);
+    call_session(
+        registry,
+        session,
+        "doc.set_constraints",
+        json!({
+            "id":outline["id"], "constraints":[{"kind":"horizontal","segment":0}]
+        }),
+    )
+    .unwrap();
+
+    edge_index
+}
+
+fn create_projected_triangle(
+    registry: &Registry,
+    session: &mut Session,
+    source: &str,
+    plane: Option<&str>,
+) -> (usize, serde_json::Value) {
     let (edge_index, link, [a, b]) = (0..12)
         .find_map(|edge| {
             let result = call_session(
@@ -163,17 +187,7 @@ fn projected_triangle_on(
     )
     .unwrap();
     assert!((outline["volume"].as_f64().unwrap() - 100.0).abs() < 1e-8);
-    call_session(
-        registry,
-        session,
-        "doc.set_constraints",
-        json!({
-            "id":outline["id"], "constraints":[{"kind":"horizontal","segment":0}]
-        }),
-    )
-    .unwrap();
-
-    edge_index
+    (edge_index, outline)
 }
 
 #[test]
@@ -762,43 +776,38 @@ fn nested_projection_keeps_the_outer_identity_and_inner_placement() {
             json!({"width":20,"height":10,"below":1,"above":1}),
         ),
         ("doc.occurrence", json!({"definition":"f1","x":40})),
-        ("doc.occurrence", json!({"definition":"f2","x":80})),
+        ("doc.occurrence", json!({"definition":"f2","x":30})),
+        ("doc.occurrence", json!({"definition":"f3","x":50})),
     ] {
         call_session(&registry, &mut session, command, params).unwrap();
     }
-    let edge = projected_triangle(&registry, &mut session, "f3");
+    let (edge, _) = create_projected_triangle(&registry, &mut session, "f4", None);
     let check = |session: &mut Session, x: f64, volume: f64| {
-        let reply = call_session(
-            &registry,
-            session,
-            "sketch.project_edge",
-            json!({"entity":"f3","edge":edge}),
-        )
-        .unwrap();
-        let endpoints: [cadio_model::Point2; 2] =
-            serde_json::from_value(reply["link"]["points"].clone()).unwrap();
-        assert!(((endpoints[0].x + endpoints[1].x) / 2. - x).abs() < 1e-8);
-        assert!((session.features()[3].volume().unwrap() - volume).abs() < 1e-8);
+        let midpoint = check_projected_edge(&registry, session, "f4", edge, "f5");
+        assert!((midpoint - x).abs() < 1e-8);
+        let profile = session.document_feature("f5").unwrap();
+        assert!((profile.volume().unwrap() - volume).abs() < 1e-8);
     };
     check(&mut session, 120., 100.);
-    call_session(
-        &registry,
-        &mut session,
-        "doc.set_params",
-        json!({"id":"f1","params":{"width":24}}),
-    )
-    .unwrap();
-    check(&mut session, 120., 120.);
-    call_session(&registry, &mut session, "doc.undo", json!({})).unwrap();
-    check(&mut session, 120., 100.);
-    call_session(
-        &registry,
-        &mut session,
-        "doc.place",
-        json!({"id":"f2","x":45}),
-    )
-    .unwrap();
-    check(&mut session, 125., 100.);
-    call_session(&registry, &mut session, "doc.undo", json!({})).unwrap();
-    check(&mut session, 120., 100.);
+    // The first edit moves an intermediate instance before any shape refresh.
+    for (cmd, params, x, volume) in [
+        ("doc.place", json!({"id":"f3","x":35}), 125., 100.),
+        (
+            "doc.set_params",
+            json!({"id":"f4","params":{"definition":"f2"}}),
+            90.,
+            100.,
+        ),
+        (
+            "doc.set_params",
+            json!({"id":"f1","params":{"width":24}}),
+            120.,
+            120.,
+        ),
+    ] {
+        call_session(&registry, &mut session, cmd, params).unwrap();
+        check(&mut session, x, volume);
+        call_session(&registry, &mut session, "doc.undo", json!({})).unwrap();
+        check(&mut session, 120., 100.);
+    }
 }

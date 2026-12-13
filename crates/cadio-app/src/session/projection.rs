@@ -556,7 +556,9 @@ impl Session {
                     (None, None) => false,
                     _ => true,
                 };
-                replaced.then_some(index)
+                // Two instances can share the same body but lead to different frames.
+                (replaced || before.occurrence_definition() != after.occurrence_definition())
+                    .then_some(index)
             })
             .collect();
         let mut rebuild = DependencyEvaluation {
@@ -692,9 +694,8 @@ impl DependencyEvaluation {
             changed |= source_changed;
             if source_changed && !edited {
                 let body = if feature.occurrence().is_some() {
-                    staged.document.features[source]
-                        .body
-                        .clone()
+                    placed_body(staged, &feature, |f| f.placement)
+                        .map(|placed| placed.body.clone())
                         .ok_or_else(|| format!("projection source `{}` has no body", feature.id))?
                 } else {
                     Arc::new(staged.reflected_body(&recipe)?)

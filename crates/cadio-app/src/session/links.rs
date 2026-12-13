@@ -431,7 +431,7 @@ fn resolve_occurrence<'a>(
 /// comes from a leaf several placements below it.
 pub(super) struct PlacedBody<'a> {
     pub feature: &'a Feature,
-    pub body: &'a Body,
+    pub body: &'a Arc<Body>,
     pub placement: Placement,
 }
 
@@ -447,11 +447,11 @@ pub(super) fn placed_body<'a>(
         }
         let p = joined.at;
         (
-            leaf.body.as_deref()?,
+            leaf.body.as_ref()?,
             Placement::from_degrees(p.x, p.y, p.z, p.spin, p.tilt, p.roll),
         )
     } else {
-        (feature.body.as_deref()?, placement(feature))
+        (feature.body.as_ref()?, placement(feature))
     };
     Some(PlacedBody {
         feature,
