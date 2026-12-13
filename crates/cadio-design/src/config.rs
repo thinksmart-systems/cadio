@@ -120,24 +120,23 @@ pub struct ConfigurationExport {
 /// Evaluate a generated Rust project with its original input expressions intact.
 /// The selected dimensions drive both the emitted program and the checked parts.
 pub fn configured_project(source: &str, manifest: &Manifest) -> Result<EvaluatedDesign, String> {
-    let mut design = crate::eval_rust_dsl(source).map_err(|error| error.to_string())?;
-    let doc = &mut design.document;
-    doc.id = cadio_model::DocumentId::new(&manifest.name).map_err(|error| error.to_string())?;
-    doc.name = manifest.name.clone();
-    doc.units = manifest.units;
+    let id = cadio_model::DocumentId::new(&manifest.name).map_err(|error| error.to_string())?;
+    let mut doc = cadio_model::Document::new(id, &manifest.name, manifest.units);
     doc.configurations.clone_from(&manifest.configurations);
     doc.active_configuration
         .clone_from(&manifest.active_configuration);
-    doc.resolve_bindings().map_err(|error| error.to_string())?;
-    if let Some(name) = &doc.active_configuration {
-        let row = &doc.configurations[name];
-        let selected = eval_rust_dsl_with_overrides(source, &row.parameters)
-            .map_err(|error| format!("configuration `{name}`: {error}"))?;
-        design.parts = selected.parts;
-        design.assemblies = selected.assemblies;
-        design.bindings = selected.bindings;
+    match &manifest.active_configuration {
+        Some(name) => {
+            let row = manifest
+                .configurations
+                .get(name)
+                .ok_or_else(|| format!("unknown configuration `{name}`"))?;
+            crate::eval::evaluate_source(source, &row.parameters, Some(doc))
+                .map_err(|error| format!("configuration `{name}`: {error}"))
+        }
+        None => crate::eval::evaluate_source(source, &BTreeMap::new(), Some(doc))
+            .map_err(|error| error.to_string()),
     }
-    Ok(design)
 }
 
 /// Evaluate every `[configurations.<name>]` SKU declared in `manifest` against `source` and `rules`.

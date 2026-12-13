@@ -15,3 +15,7 @@ A project generated from a configured document SHALL retain its input expression
 #### Scenario: Refuse invalid selections and output directory names
 - **WHEN** the named selection does not exist, or an output component would refer to the current or parent directory
 - **THEN** the manifest is rejected before project evaluation
+
+#### Scenario: The unconfigured dimensions do not describe a valid part
+- **WHEN** a width defaults to zero and the selected row supplies a valid positive width
+- **THEN** the builder validates the selected geometry, retains the original input expression and refuses a selected row with zero width

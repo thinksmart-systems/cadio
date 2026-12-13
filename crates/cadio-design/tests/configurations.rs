@@ -616,3 +616,49 @@ fn local_input_names_in_different_parts_use_their_document_identities() {
         }
     }
 }
+
+#[test]
+fn validate_only_the_selected_geometry_and_preserve_unselected_expressions() {
+    let source = r#"
+        use cadio_design::Part;
+        pub fn plate() -> Part {
+            let width = 0.0;
+            Part::new("plate")
+                .param("pitch", "4")
+                .params([("depth", "pitch * 2")])
+                .box_("blank", width, 10.0, 1.0, 1.0)
+                .bind("blank.height", "depth")
+        }
+    "#;
+    let mut manifest = Manifest::parse(
+        r#"
+        [project]
+        units = "mm"
+        [design]
+        active_configuration = "working"
+        [configurations.working]
+        width = 20
+        pitch = 5
+        depth = 12
+        [configurations.empty]
+        width = 0
+    "#,
+    )
+    .unwrap();
+    let row = &manifest.configurations["working"];
+    let direct = eval_rust_dsl_with_overrides(source, &row.parameters).unwrap();
+    let selected = cadio_design::config::configured_project(source, &manifest).unwrap();
+    assert_eq!(selected.document.program, direct.document.program);
+    assert_eq!(
+        cadio_kernel::mass::volume(&selected.parts[0].body().unwrap()),
+        480.
+    );
+    let mut doc = selected.document;
+    doc.active_configuration = None;
+    doc.resolve_bindings().unwrap();
+    assert_eq!(doc.program[0].params["width"], 0.);
+    assert_eq!(doc.program[0].params["height"], 8.);
+    manifest.active_configuration = Some("empty".into());
+    let err = cadio_design::config::configured_project(source, &manifest).unwrap_err();
+    assert!(err.contains("empty") && err.contains("width"), "{err}");
+}

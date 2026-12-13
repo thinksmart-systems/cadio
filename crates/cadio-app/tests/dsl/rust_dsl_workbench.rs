@@ -126,13 +126,15 @@ fn cli_init_from_scaffolds_a_project_the_native_workbench_can_open_after_trust()
         ),
         (
             "doc.set_configuration",
-            json!({"name":"standard","parameters":{}}),
+            json!({"name":"standard","parameters":{"span":44}}),
         ),
         (
             "doc.set_configuration",
             json!({"name":"wide.2","parameters":{"span":70},"description":"机座 #2 | \"宽\"\n电机"}),
         ),
         ("doc.activate_configuration", json!({"name":"wide.2"})),
+        // Only the two configured widths are manufacturable.
+        ("doc.set_parameter", json!({"name":"span","expr":"0"})),
     ] {
         app.call(command, params).unwrap();
     }
