@@ -178,6 +178,43 @@ fn step_inspector_publishes_callable_details_and_pair_handles() {
     });
 }
 #[test]
+fn dimension_actions_focus_the_live_field_and_respect_later_overrides() {
+    let temp = super::tab_contract::TempDirGuard::new("dimension-inspector");
+    cadio_app::session::program::with_data_dir(&temp.0, || {
+        let mut a = Mounted::sized(Workbench::at_start(), 1280., 720.);
+        a.click("start:plate");
+        a.press("inspector:fit").unwrap();
+        assert_eq!(a.text_count("Radial clearance"), 0);
+        a.click("inspector:fit");
+        assert!(a.text_count("Radial clearance") > 0);
+        a.press("inspector:blank").unwrap();
+        assert!(!a.has("dimension:thickness:edit"));
+        assert!(a.press("dimension:thickness:edit").is_err());
+        a.click("inspector:blank");
+        for key in ["diameter", "width", "height", "thickness"] {
+            let name = format!("dimension:{key}:edit");
+            assert!(a.handle(&name).enabled);
+            a.press(&name).unwrap();
+            assert_eq!(
+                a.last_focus,
+                Some(a.node(&format!("dimension:{key}:input")))
+            );
+        }
+        a.call(
+            "doc.set_params",
+            json!({"id":"f1","params":{"radius":12.0,"above":4.0,"below":4.0}}),
+        )
+        .unwrap();
+        a.click("tree:bore:f1");
+        for key in ["diameter", "thickness"] {
+            assert!(!a.has(&format!("dimension:{key}:input")));
+            assert!(a.press(&format!("dimension:{key}:edit")).is_err());
+        }
+        assert!(!a.has("bore:source"));
+        assert!(a.has("dimension:width:edit"));
+    });
+}
+#[test]
 fn a_narrow_divider_drag_updates_and_preserves_the_visible_width() {
     let mut a = app();
     a.resize(820., 720.);

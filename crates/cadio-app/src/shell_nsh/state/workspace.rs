@@ -53,6 +53,21 @@ impl Workbench {
         let mode = self.mode();
         let ws = &mut self.workspace;
         match name {
+            "inspector:fit" => {
+                let panels = &mut self.tabs[self.active].panels;
+                panels.fit_collapsed = !panels.fit_collapsed;
+            }
+            "inspector:blank" => {
+                let panels = &mut self.tabs[self.active].panels;
+                panels.blank_collapsed = !panels.blank_collapsed;
+            }
+            "dimension:diameter:edit"
+            | "dimension:width:edit"
+            | "dimension:height:edit"
+            | "dimension:thickness:edit" => {
+                let focus = &mut self.tabs[self.active].panels.dimension_focus;
+                *focus = (focus.0.wrapping_add(1), name.to_owned());
+            }
             "inspector:details" => {
                 let details = &mut self.tabs[self.active].panels.details;
                 *details = !*details;
