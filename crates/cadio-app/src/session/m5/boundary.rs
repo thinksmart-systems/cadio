@@ -5,7 +5,43 @@ use crate::session::{Fillet, Recipe, TopFillet};
 use cadio_kernel::direct::prism;
 use cadio_model::Plane;
 
+fn replay_faces(
+    body: &Body,
+    change: FaceChange,
+    targets: &mut [Support],
+    changing_finish: bool,
+) -> Result<Body, String> {
+    let ids = targets
+        .iter_mut()
+        .map(|anchor| anchor.resolve_local(body, changing_finish))
+        .collect::<Result<Vec<_>, _>>()?;
+    change
+        .apply(body, &ids)
+        .map(|result| result.0)
+        .map_err(|e| e.to_string())
+}
+
 impl Recipe {
+    fn machined(&self) -> bool {
+        matches!(self.command.as_str(), "doc.cut_hole" | "doc.union_rod")
+    }
+
+    /// A hole or a round may fit only after its supports move. Resolve these
+    /// edits against the original source, before either operation replaces IDs.
+    pub(in crate::session) fn apply_stock_edits(&self, mut body: Body) -> Result<Body, String> {
+        for edit in &self.direct_edits {
+            if let DirectEdit::Local {
+                stock: true,
+                targets,
+                change,
+            } = edit
+            {
+                body = replay_faces(&body, *change, &mut targets.clone(), false)?;
+            }
+        }
+        Ok(body)
+    }
+
     pub(in crate::session) fn rectangle(
         plane: Plane,
         value: impl Fn(&str, f64) -> f64,
@@ -29,12 +65,36 @@ impl Session {
         top: Option<TopFillet>,
         four: Option<f64>,
     ) -> Result<Body, String> {
-        let body = self.build_recipe(recipe)?;
-        if recipe.command == "doc.cut_hole"
-            && let Some(round) = &fillet
-        {
-            let plane = self.resolve_plane_word(recipe.params["plane"].as_str())?;
-            let corners = prism::drilled_corners(&body, plane).map_err(|e| e.to_string())?;
+        let source = self.build_recipe(recipe)?;
+        let displaced = !recipe.machined()
+            && recipe
+                .direct_edits
+                .iter()
+                .any(|edit| matches!(edit, DirectEdit::Local { stock: true, .. }));
+        // A direct edit clears the sweep metadata. Capture edge identities
+        // before displacement, then blend on the actual edited boundary.
+        let edges = if let Some(round) = &fillet {
+            if recipe.command == "doc.cut_hole" {
+                let plane = self.resolve_plane_word(recipe.params["plane"].as_str())?;
+                Some(prism::drilled_corners(&source, plane).map_err(|e| e.to_string())?)
+            } else if displaced {
+                Some(if round.edges.is_some() {
+                    cadio_kernel::fillet::vertical_edges(&source)
+                } else {
+                    cadio_kernel::fillet::convex_vertical_edges(&source)
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let body = if displaced {
+            recipe.apply_stock_edits(source)?
+        } else {
+            source
+        };
+        if let (Some(corners), Some(round)) = (edges, &fillet) {
             let chosen = match &round.edges {
                 None => corners,
                 Some(indices) => indices
@@ -43,7 +103,7 @@ impl Session {
                         corners
                             .get(i)
                             .copied()
-                            .ok_or_else(|| format!("no plate corner {i}"))
+                            .ok_or_else(|| format!("no longitudinal edge {i}"))
                     })
                     .collect::<Result<_, _>>()?,
             };
@@ -77,12 +137,13 @@ impl Session {
         let mut beveled = false;
         for edit in &mut recipe.direct_edits {
             match edit {
-                DirectEdit::Local { targets, change } => {
-                    let ids = targets
-                        .iter_mut()
-                        .map(|anchor| anchor.resolve_local(&body, changing_finish))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    body = change.apply(&body, &ids).map_err(|e| e.to_string())?.0;
+                DirectEdit::Local { stock: true, .. } => continue,
+                DirectEdit::Local {
+                    stock: false,
+                    targets,
+                    change,
+                } => {
+                    body = replay_faces(&body, *change, targets, changing_finish)?;
                 }
                 DirectEdit::Chamfer {
                     edges,
@@ -118,6 +179,22 @@ impl Session {
             || (command == "doc.union_rod" && plate.fillet.is_some())
         {
             return Err("this operation requires an unrounded plate".into());
+        }
+        // Drilling precedes the round in the new recipe. Any support moved
+        // after rounding must resolve uniquely on the unrounded source first.
+        if plate.fillet.is_some() && !recipe.direct_edits.is_empty() {
+            let source = self.build_recipe(plate.recipe.as_ref().ok_or("missing plate recipe")?)?;
+            for edit in &mut recipe.direct_edits {
+                let DirectEdit::Local { stock, targets, .. } = edit else {
+                    break;
+                };
+                if !*stock {
+                    for target in targets {
+                        target.resolve_local(&source, true)?;
+                    }
+                    *stock = true;
+                }
+            }
         }
         recipe.command = command.into();
         let body = self.rounded_body(&mut recipe, plate.fillet.clone(), None, None, true)?;
@@ -160,9 +237,21 @@ impl Session {
                 .find(|&i| matches!(edits[i], DirectEdit::Chamfer { .. }))
                 .unwrap_or(edits.len());
             let bevel = at < edits.len();
-            recipe
-                .direct_edits
-                .insert(at, DirectEdit::Local { targets, change });
+            let stock = !recipe.machined()
+                && feature.fillet.is_none()
+                && feature.top_fillet.is_none()
+                && feature.four_edge.is_none()
+                && edits
+                    .iter()
+                    .all(|edit| matches!(edit, DirectEdit::Local { stock: true, .. }));
+            recipe.direct_edits.insert(
+                at,
+                DirectEdit::Local {
+                    stock,
+                    targets,
+                    change,
+                },
+            );
             let (next, journal) = if bevel {
                 (
                     self.rounded_body(

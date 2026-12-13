@@ -15,6 +15,7 @@ pub(in crate::session) enum DirectEdit {
         change: FaceChange,
     },
     Local {
+        stock: bool,
         targets: Vec<Support>,
         change: FaceChange,
     },

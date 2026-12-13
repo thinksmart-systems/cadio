@@ -6058,7 +6058,7 @@ impl Session {
                 )
             }
             "doc.cut_hole" | "doc.union_rod" => {
-                let base = Recipe::rectangle(plane, value)?;
+                let base = recipe.apply_stock_edits(Recipe::rectangle(plane, value)?)?;
                 let hole = cadio_kernel::Hole::at(
                     value("hole_x", 0.),
                     value("hole_y", 0.),

@@ -58,3 +58,44 @@ fn edits_after_drilling_survive_a_plate_and_hole_resize() {
     let volume = plate - bore;
     checked_step_solid(&file, 11, volume, (plate - 12. * bore) / volume);
 }
+
+#[test]
+fn drilling_and_rounding_use_the_displaced_stock() {
+    use std::f64::consts::PI;
+    for (radius, drill, faces) in [(0, true, 7), (2, true, 11), (11, false, 10)] {
+        let tmp = crate::support::TempDirGuard::new("stock-first");
+        let saved = tmp.path("plate.cadio");
+        let file = tmp.path("rebuilt.step");
+        let fillet = json!({"id":"doc.fillet","params":{"id":"f1","radius":radius}});
+        let mut steps = vec![
+            json!({"id":"doc.create_body","params":{"width":20,"height":36,"below":4,"above":4}}),
+        ];
+        let rounded = drill && radius > 0;
+        if rounded {
+            steps.push(fillet.clone());
+        }
+        let side = if rounded { 2 } else { 1 };
+        steps.push(
+            json!({"id":"doc.offset_faces","params":{"id":"f1","faces":[side],"distance":10}}),
+        );
+        steps.push(if drill {
+            json!({"id":"doc.cut_hole","params":{"id":"f1","radius":1,"hole_x":15}})
+        } else {
+            fillet
+        });
+        steps.push(json!({"id":"doc.save","params":{"path":saved}}));
+        run_plan(&tmp.path(""), json!(steps));
+        run_plan(
+            &tmp.path(""),
+            json!([
+                {"id":"doc.open","params":{"path":saved}},
+                {"id":"doc.set_params","params":{"id":"f1","params":{"width":24}}},
+                {"id":"doc.export_step","params":{"id":"f1","path":file}}
+            ]),
+        );
+        let bore = if drill { PI } else { 0. };
+        let area = 34. * 36. - (4. - PI) * f64::from(radius * radius) - bore;
+        let x = 5. - 10. * bore / area;
+        checked_step_solid(&file, faces, area * 8., x);
+    }
+}
