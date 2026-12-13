@@ -646,7 +646,6 @@ fn a_regenerated_round_keeps_the_selected_arc_and_the_projected_tangent() {
         ("doc.create_cylinder", json!({"radius":4,"height":20})),
         ("doc.place", json!({"id":"f2","x":15})),
         ("doc.cut", json!({"target":"f1","tool":"f2"})),
-        ("doc.occurrence", json!({"definition":"f3","x":80})),
         (
             "doc.create_drawing_sheet",
             json!({"name":"sheet","size":"a4"}),
@@ -697,9 +696,11 @@ fn a_regenerated_round_keeps_the_selected_arc_and_the_projected_tangent() {
             json!({"points":[[30,-15],[30,15],[25,-15]],"below":1,"above":1,
             "projections":[{"entity":"f3","edge":link["link"]["edge"],"vertices":[0,1]}]}),
         ),
+        // Placing the plate hides its definition. The existing sketch link must keep working.
+        ("doc.occurrence", json!({"definition":"f3","x":80})),
         (
             "doc.add_drawing_annotation",
-            json!({"sheet":"sheet","view":"top","kind":"diameter","body":"f4","entity_id":arc.value()}),
+            json!({"sheet":"sheet","view":"top","kind":"diameter","body":"f5","entity_id":arc.value()}),
         ),
         (
             "doc.offset_faces",
@@ -709,8 +710,9 @@ fn a_regenerated_round_keeps_the_selected_arc_and_the_projected_tangent() {
         call_session(&registry, &mut session, cmd, p).unwrap();
     }
     let check = |session: &mut Session, x: f64| {
+        assert!(session.document_feature("f3").unwrap().hidden);
         let plate = session
-            .document_feature("f4")
+            .document_feature("f5")
             .unwrap()
             .body
             .as_ref()
@@ -722,7 +724,7 @@ fn a_regenerated_round_keeps_the_selected_arc_and_the_projected_tangent() {
             matches!(plate.curve(rim.curve),Some(cadio_model::CurveDef::Circle {centre, ..})
             if (centre.x - (x - 3.)).abs() < 1e-6 && centre.y < 0. && centre.z > 0.)
         );
-        let volume = session.document_feature("f5").unwrap().volume().unwrap();
+        let volume = session.document_feature("f4").unwrap().volume().unwrap();
         assert!((volume - (x - 25.) * 30.).abs() < 1e-6, "{volume}");
         call_session(
             &registry,
