@@ -55,7 +55,21 @@ impl Session {
             && feature.four_edge.is_none()
             && let Some(mut recipe) = feature.recipe.clone().filter(|r| r.command == CREATE_BODY)
         {
+            let generated_faces = result
+                .body
+                .shells
+                .iter()
+                .flat_map(|s| &s.faces)
+                .map(|f| f.id)
+                .filter(|id| {
+                    result
+                        .journal
+                        .changes()
+                        .contains(&cadio_model::TopologyChange::Created { id: *id })
+                })
+                .collect();
             recipe.direct_edits.push(DirectEdit::Chamfer {
+                generated_faces,
                 edges,
                 bevel,
                 round: feature.fillet.clone(),

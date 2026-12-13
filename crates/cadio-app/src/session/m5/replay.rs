@@ -4,7 +4,7 @@ use super::super::{Recipe, boolean_params};
 use super::{
     Body, EntityId, Feature, MOVE_FACES, OFFSET_FACES, REPLACE_FACE, Sense, Session, Vector3,
 };
-use cadio_kernel::direct::{FaceChange, prism::Shift, support_planes};
+use cadio_kernel::direct::{FaceChange, support_planes};
 use cadio_model::{Plane, Point3, Record, SurfaceDef, commands::BooleanParams};
 use serde::{Deserialize, Serialize};
 
@@ -14,10 +14,15 @@ pub(in crate::session) enum DirectEdit {
         targets: Vec<Support>,
         change: FaceChange,
     },
-    Prism(Shift),
+    Local {
+        stock: bool,
+        targets: Vec<Support>,
+        change: FaceChange,
+    },
     Chamfer {
         edges: Vec<EntityId>,
         bevel: super::Chamfer,
+        generated_faces: Vec<EntityId>,
         round: Option<crate::session::Fillet>,
     },
     Untracked,
@@ -116,6 +121,50 @@ fn surviving_face(body: &Body, support: Plane) -> Option<EntityId> {
 }
 
 impl Support {
+    pub(super) fn local(body: &Body, id: EntityId) -> Option<Self> {
+        if let Some((_, plane)) = support_planes(body).find(|(fid, _)| *fid == id) {
+            let support = Self::Stock {
+                id,
+                normal: plane.normal,
+            };
+            return (support.local_face(body) == Some(id)).then_some(support);
+        }
+        let support = Self::Bore { id };
+        support.local_face(body).map(|_| support)
+    }
+
+    pub(super) fn resolve_local(
+        &mut self,
+        body: &Body,
+        changing_finish: bool,
+    ) -> Result<EntityId, String> {
+        let found = self
+            .local_face(body)
+            .ok_or("direct edit has no unique surviving support")?;
+        if let Self::Stock { id, .. } = self
+            && *id != found
+        {
+            if !changing_finish {
+                return Err(format!("direct edit lost its support face {}", id.value()));
+            }
+            *id = found;
+        }
+        Ok(found)
+    }
+
+    fn local_face(self, body: &Body) -> Option<EntityId> {
+        match self {
+            // Finishes can replace a support with a new face. Only a unique
+            // oriented support is safe across changes to the generating recipe.
+            Self::Stock { normal, .. } => unique(support_planes(body).filter_map(|(id, plane)| {
+                ((plane.normal - normal).length() <= body.tolerance.angular).then_some(id)
+            })),
+            Self::Bore { id } => cylinders(body, Sense::Reversed)
+                .find(|(fid, _)| *fid == id)
+                .map(|_| id),
+        }
+    }
+
     fn surviving(self, cut: &Cut<'_>, body: &Body, previous: &[DirectEdit]) -> Option<EntityId> {
         let mut changes = Vec::new();
         for edit in previous {

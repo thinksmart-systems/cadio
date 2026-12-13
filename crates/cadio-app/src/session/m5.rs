@@ -20,7 +20,7 @@ use super::{Feature, Session};
 
 mod chamfer;
 pub(super) use chamfer::Chamfer;
-mod prism;
+mod boundary;
 mod replay;
 use cadio_kernel::direct::FaceChange;
 pub(super) use replay::{Cut, DirectEdit};
@@ -310,10 +310,7 @@ impl Session {
             Some(tracked.unwrap_or(DirectEdit::Untracked))
         } else if feature.recipe.as_ref().is_some_and(|r| {
             !r.direct_edits.contains(&DirectEdit::Untracked)
-                && matches!(
-                    r.command.as_str(),
-                    cadio_model::commands::CREATE_BODY | "doc.cut_hole" | "doc.union_rod"
-                )
+                && Self::known_params(&r.command).is_some()
         }) && (decorated || feature.body.as_deref() != Some(&body))
         {
             Some(DirectEdit::Untracked)

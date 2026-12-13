@@ -243,3 +243,63 @@ fn a_side_replacement_preserves_an_earlier_tilted_cap() {
         ],
     );
 }
+
+#[test]
+fn an_arc_sided_sweep_keeps_its_edited_cap_on_resize_and_reopen() {
+    use cadio_app::session::driver::Driver;
+    let tmp = crate::support::TempDirGuard::new("edited-slot");
+    let file = tmp.path("slot.step");
+    let saved = tmp.path("slot.cadio");
+    let mut driver = Driver::new();
+    driver
+        .call(
+            "doc.create_slot",
+            json!({"width":10,"length":30,"height":6}),
+        )
+        .unwrap();
+    let body = driver
+        .session()
+        .document_feature("f1")
+        .unwrap()
+        .body
+        .as_deref()
+        .unwrap();
+    let cap = cadio_kernel::direct::support_planes(body)
+        .find(|(_, p)| p.normal.z > 0.99)
+        .unwrap()
+        .0
+        .value();
+    driver
+        .call(
+            "doc.offset_faces",
+            json!({"id":"f1","faces":[cap],"distance":2}),
+        )
+        .unwrap();
+    driver
+        .call("doc.set_params", json!({"id":"f1","params":{"length":40}}))
+        .unwrap();
+    let area = 300. + std::f64::consts::PI * 25.;
+    let volume = driver
+        .session()
+        .document_feature("f1")
+        .unwrap()
+        .volume()
+        .unwrap();
+    assert!((volume - area * 8.).abs() < 1e-8, "{volume}");
+    let depth = driver.session().undo_depth();
+    let err = driver
+        .call("doc.set_params", json!({"id":"f1","params":{"plane":"xz"}}))
+        .unwrap_err();
+    assert!(err.to_string().contains("support"), "{err}");
+    assert_eq!(depth, driver.session().undo_depth());
+    driver.call("doc.save", json!({"path":saved})).unwrap();
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":saved}},
+            {"id":"doc.set_params","params":{"id":"f1","params":{"height":8}}},
+            {"id":"doc.export_step","params":{"id":"f1","path":file}}
+        ]),
+    );
+    check_transfer(&file, &["6", &(area * 10.).to_string(), "0", "0", "1"]);
+}

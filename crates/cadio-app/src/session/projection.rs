@@ -455,16 +455,14 @@ impl Session {
     ) -> Result<(Recipe, Arc<Body>), String> {
         let feature = &self.document.features[index];
         self.resolve_profile_projections(&mut recipe, index, placement)?;
-        let recipe =
+        let mut recipe =
             Self::solve_profile_constraints(&feature.id, recipe, &feature.sketch_constraints)?;
-        let body = Self::with_four_edge(
-            Self::with_top_fillet(
-                self.build_recipe(&recipe),
-                feature.fillet.clone(),
-                feature.top_fillet,
-            ),
-            &recipe,
+        let body = self.rounded_body(
+            &mut recipe,
+            feature.fillet.clone(),
+            feature.top_fillet,
             feature.four_edge,
+            false,
         )?;
         Ok((recipe, Arc::new(body)))
     }

@@ -58,3 +58,109 @@ fn edits_after_drilling_survive_a_plate_and_hole_resize() {
     let volume = plate - bore;
     checked_step_solid(&file, 11, volume, (plate - 12. * bore) / volume);
 }
+
+#[test]
+fn drilling_and_rounding_use_the_displaced_stock() {
+    use std::f64::consts::PI;
+    for (radius, drill, faces) in [(0, true, 7), (2, true, 11), (11, false, 10)] {
+        let tmp = crate::support::TempDirGuard::new("stock-first");
+        let saved = tmp.path("plate.cadio");
+        let file = tmp.path("rebuilt.step");
+        let fillet = json!({"id":"doc.fillet","params":{"id":"f1","radius":radius}});
+        let mut steps = vec![
+            json!({"id":"doc.create_body","params":{"width":20,"height":36,"below":4,"above":4}}),
+        ];
+        let rounded = drill && radius > 0;
+        if rounded {
+            steps.push(fillet.clone());
+        }
+        let side = if rounded { 2 } else { 1 };
+        steps.push(
+            json!({"id":"doc.offset_faces","params":{"id":"f1","faces":[side],"distance":10}}),
+        );
+        steps.push(if drill {
+            json!({"id":"doc.cut_hole","params":{"id":"f1","radius":1,"hole_x":15}})
+        } else {
+            fillet
+        });
+        steps.push(json!({"id":"doc.save","params":{"path":saved}}));
+        run_plan(&tmp.path(""), json!(steps));
+        run_plan(
+            &tmp.path(""),
+            json!([
+                {"id":"doc.open","params":{"path":saved}},
+                {"id":"doc.set_params","params":{"id":"f1","params":{"width":24}}},
+                {"id":"doc.export_step","params":{"id":"f1","path":file}}
+            ]),
+        );
+        let bore = if drill { PI } else { 0. };
+        let area = 34. * 36. - (4. - PI) * f64::from(radius * radius) - bore;
+        let x = 5. - 10. * bore / area;
+        checked_step_solid(&file, faces, area * 8., x);
+    }
+}
+
+#[test]
+fn top_round_tracks_the_source_segment_after_side_and_cap_displacement() {
+    let tmp = crate::support::TempDirGuard::new("top-after-edit");
+    let saved = tmp.path("plate.cadio");
+    let file = tmp.path("top.step");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.create_body","params":{"width":20,"height":36,"below":4,"above":4}},
+            {"id":"doc.offset_faces","params":{"id":"f1","faces":[1],"distance":10}},
+            {"id":"doc.offset_faces","params":{"id":"f1","faces":[5],"distance":2}},
+            {"id":"doc.fillet_top","params":{"id":"f1","segment":0,"radius":2}},
+            {"id":"doc.save","params":{"path":saved}}
+        ]),
+    );
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":saved}},
+            {"id":"doc.set_params","params":{"id":"f1","params":{"width":24}}},
+            {"id":"doc.export_step","params":{"id":"f1","path":file}}
+        ]),
+    );
+    let body = cadio_exchange::read_step(&file).unwrap().0;
+    cadio_kernel::validate::validate(&body).unwrap();
+    let expected = 34. * (36. * 10. - (4. - std::f64::consts::PI));
+    assert!((cadio_kernel::mass::volume(&body) - expected).abs() < 1e-8);
+    assert!(body.surfaces.iter().any(|s| matches!(s,
+        cadio_model::SurfaceDef::Cylinder {origin, radius,..} if (origin.y+16.).abs()<1e-8 && (origin.z-4.).abs()<1e-8 && (radius-2.).abs()<1e-8)));
+}
+
+#[test]
+fn a_bore_offset_requires_a_surviving_cylinder_at_the_drilling_step() {
+    use cadio_app::session::driver::Driver;
+    let mut driver = Driver::new();
+    for (command, args) in [
+        (
+            "doc.create_body",
+            json!({"width":20,"height":36,"below":4,"above":4}),
+        ),
+        ("doc.cut_hole", json!({"id":"f1","radius":4})),
+        (
+            "doc.offset_faces",
+            json!({"id":"f1","faces":[2],"distance":2}),
+        ),
+    ] {
+        driver.call(command, args).unwrap();
+    }
+    let before = driver.call("observe.document", json!({})).unwrap().result;
+    let depth = driver.session().undo_depth();
+    driver
+        .call("doc.set_params", json!({"id":"f1","params":{"radius":11}}))
+        .expect_err("a 22 mm drill would cut both sides away before the wall offset");
+    assert_eq!(driver.session().undo_depth(), depth);
+    assert_eq!(
+        driver.call("observe.document", json!({})).unwrap().result,
+        before
+    );
+    driver
+        .call("doc.set_params", json!({"id":"f1","params":{"radius":9}}))
+        .unwrap();
+    let stock = driver.session().document_feature("f1").unwrap();
+    assert!((stock.volume().unwrap() - (720. - 49. * std::f64::consts::PI) * 8.).abs() < 1e-8);
+}

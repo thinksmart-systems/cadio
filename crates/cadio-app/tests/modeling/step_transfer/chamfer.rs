@@ -24,6 +24,19 @@ fn the_bevel_remains_on_the_same_edge_after_stock_resize_and_replay() {
     assert!((stock.volume().unwrap() - 70. * (36. * 8. - 0.5)).abs() < 1e-8);
     let before = driver.call("observe.document", json!({})).unwrap().result;
     let undo = driver.session().undo_depth();
+    for (command, args) in [
+        ("doc.cut_hole", json!({"id":"f1","radius":4})),
+        ("doc.union_rod", json!({"id":"f1","radius":4,"reach":7})),
+    ] {
+        driver
+            .call(command, args)
+            .expect_err("the same edge number could refer to another side");
+        assert_eq!(driver.session().undo_depth(), undo);
+        assert_eq!(
+            driver.call("observe.document", json!({})).unwrap().result,
+            before
+        );
+    }
     driver
         .call("doc.set_params", json!({"id":"f1","params":{"height":0.5}}))
         .expect_err("the bevel no longer fits");
@@ -130,4 +143,50 @@ fn the_bevel_on_a_rounded_plate_replays_after_the_round() {
     let body = cadio_exchange::read_step(&step).unwrap().0;
     assert_eq!(body.face_count(), 13);
     cadio_kernel::validate::validate(&body).unwrap();
+}
+
+#[test]
+fn the_bevel_face_is_edited_after_its_generating_chamfer() {
+    for command in ["doc.offset_faces", "doc.move_faces"] {
+        let mut driver = Driver::new();
+        driver
+            .call(
+                "doc.create_body",
+                json!({"width":60,"height":36,"below":4,"above":4}),
+            )
+            .unwrap();
+        driver
+            .call("doc.chamfer", json!({"id":"f1","edges":[0],"distance":1}))
+            .unwrap();
+        let stock = driver.session().document_feature("f1").unwrap();
+        let body = stock.body.as_deref().unwrap();
+        let (face, _) = cadio_kernel::direct::support_planes(body)
+            .find(|(_, p)| p.normal.y < -0.5 && p.normal.z < -0.5)
+            .unwrap();
+        let args = if command == "doc.offset_faces" {
+            json!({"id":"f1","faces":[face.value()],"distance":-0.5_f64.sqrt()})
+        } else {
+            json!({"id":"f1","faces":[face.value()],"translation":[0,0.5,0.5]})
+        };
+        // The edit doubles both setbacks. A replay before the bevel has no
+        // diagonal support, and dropping the edit leaves a 1 mm setback.
+        driver.call(command, args).unwrap();
+        let volume = |d: &Driver| {
+            d.session()
+                .document_feature("f1")
+                .unwrap()
+                .volume()
+                .unwrap()
+        };
+        assert!((volume(&driver) - 60. * (36. * 8. - 2.)).abs() < 1e-8);
+        let temp = TempDirGuard::new("edited-bevel");
+        let saved = temp.path("edited.cadio");
+        driver.call("doc.save", json!({"path":saved})).unwrap();
+        let mut driver = Driver::new();
+        driver.call("doc.open", json!({"path":saved})).unwrap();
+        driver
+            .call("doc.set_params", json!({"id":"f1","params":{"width":70}}))
+            .unwrap();
+        assert!((volume(&driver) - 70. * (36. * 8. - 2.)).abs() < 1e-8);
+    }
 }
