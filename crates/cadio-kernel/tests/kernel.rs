@@ -236,16 +236,20 @@ fn a_box_with_a_through_hole_is_one_shell_with_an_inner_loop() {
     assert_eq!(holed.face_count(), 7, "four walls, two caps, one hole wall");
     assert_eq!(
         holed.edges.len(),
-        15,
-        "twelve box edges, two circles, one seam"
+        14,
+        "twelve box edges and two closed rims"
     );
-    assert_eq!(holed.vertices.len(), 10, "eight corners, two seam ends");
+    assert_eq!(
+        holed.vertices.len(),
+        10,
+        "eight corners, two circle vertices"
+    );
     validate::validate(&holed).expect("the holed box is a valid body");
 
     let caps = holed.shells[0]
         .faces
         .iter()
-        .filter(|face| face.loops.len() == 2)
+        .filter(|face| face.loops.len() == 2 && face.states_holes())
         .count();
     assert_eq!(caps, 2, "both caps carry the inner loop");
 }
@@ -290,14 +294,10 @@ fn a_rod_through_a_box_is_one_shell_with_the_two_ends_capped() {
     );
     assert_eq!(
         merged.edges.len(),
-        18,
-        "twelve box edges, four circles, two seams"
+        16,
+        "twelve box edges and four closed rims"
     );
-    assert_eq!(
-        merged.vertices.len(),
-        12,
-        "eight corners, four circle seams"
-    );
+    assert_eq!(merged.vertices.len(), 12, "four new circle vertices");
     validate::validate(&merged).expect("the merged body is valid");
 
     // The box's own caps still carry an inner loop, because the rod's material
@@ -305,7 +305,7 @@ fn a_rod_through_a_box_is_one_shell_with_the_two_ends_capped() {
     let punctured = merged.shells[0]
         .faces
         .iter()
-        .filter(|face| face.loops.len() == 2)
+        .filter(|face| face.loops.len() == 2 && face.states_holes())
         .count();
     assert_eq!(punctured, 2, "both caps carry the inner loop");
 }

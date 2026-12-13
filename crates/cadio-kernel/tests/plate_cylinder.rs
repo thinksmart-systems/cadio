@@ -75,3 +75,32 @@ fn a_plate_and_a_cylinder_intersect_in_the_cylinders_own_segment() {
     );
     assert!(is_closed(&mesh), "the segment's mesh closes");
 }
+
+#[test]
+fn parameterized_through_features_match_the_same_placed_tool() {
+    use cadio_kernel::{Hole, Rod, cut_through_hole, mass, union_through_rod};
+    let stock = plate(20., 20., 4.);
+    let profile = Hole::at(3., -1., 2.);
+    let tool = cylinder(2., 12.).translated([3., -1., 0.]);
+    for (op, result, length) in [
+        (
+            BooleanOperation::Removal,
+            cut_through_hole(&stock, profile),
+            -4.,
+        ),
+        (
+            BooleanOperation::Union,
+            union_through_rod(&stock, Rod::new(profile, -6., 6.)),
+            8.,
+        ),
+    ] {
+        let solid = result.unwrap();
+        let explicit = combine_bodies(&stock, &tool, op, stock.tolerance).unwrap();
+        assert_eq!(solid, explicit);
+        let exact = 1600. + std::f64::consts::PI * 4. * length;
+        assert!((mass::volume(&solid) - exact).abs() < 1e-9);
+        let mesh = tessellate(&solid, stock.tolerance).unwrap();
+        assert!(is_closed(&mesh));
+        assert!((mesh_volume(&mesh) - exact).abs() < 0.01);
+    }
+}
