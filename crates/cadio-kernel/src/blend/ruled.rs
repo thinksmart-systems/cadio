@@ -1,0 +1,399 @@
+use super::*;
+
+// ---------------------------------------------------------------------------------------------
+// The pieces a rebuilt boundary is made of.
+// ---------------------------------------------------------------------------------------------
+
+/// One new edge, named by the geometry that mints it, so two faces that share it share its id.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Piece {
+    /// The line a face's boundary moves to, along one side of one selected edge.
+    Trim { plan: u64, side: u8 },
+    /// The curve a blend stops on, shared by every blend that ends at that vertex.
+    Cross { vertex: u64 },
+    /// The leg from a mid-face cap vertex `vertex` to the trim anchor on `side` (`0` or `1`).
+    CapLeg { vertex: u64, side: u8 },
+    /// The arc a three-edge fillet corner is bounded by, one per blend strip.
+    CornerArc { plan: u64, vertex: u64 },
+    /// The curve on a strip's cylinder bounding a mixed convex/concave 3-edge corner.
+    MixedCornerCurve { plan: u64, vertex: u64 },
+    /// One half of the split curve on a mixed convex/concave 3-edge corner (forming a 4-sided Coons patch).
+    MixedCornerHalf { plan: u64, vertex: u64, half: u8 },
+    /// The ray from a face's corner to the point three chamfer planes meet at.
+    Ray { vertex: u64, face: u64 },
+}
+
+#[derive(Clone)]
+pub(super) struct PieceUse {
+    pub(super) edge: EntityId,
+    pub(super) ends: [EntityId; 2],
+    /// The sense the faces that already carry this piece leave the next one.
+    pub(super) used: Option<Sense>,
+}
+
+/// The body being built: identities, entities, and the pieces already minted.
+pub(super) struct Sink {
+    pub(super) builder: Builder,
+    pub(super) tolerance: Tolerance,
+    pub(super) vertices: Vec<Vertex>,
+    pub(super) edges: Vec<Edge>,
+    pub(super) curves: Vec<CurveDef>,
+    pub(super) surfaces: Vec<SurfaceDef>,
+}
+
+impl Sink {
+    pub(super) fn vertex_at(&mut self, point: Point3) -> EntityId {
+        let reach = self.tolerance.linear.max(1e-12);
+        if let Some(found) = self
+            .vertices
+            .iter()
+            .find(|vertex| vertex.point.distance(point) <= reach)
+        {
+            return found.id;
+        }
+        let id = self.builder.id();
+        self.vertices.push(Vertex {
+            id,
+            point,
+            tolerance: self.tolerance,
+        });
+        id
+    }
+
+    pub(super) fn point_of(&self, id: EntityId) -> Option<Point3> {
+        self.vertices
+            .iter()
+            .find(|vertex| vertex.id == id)
+            .map(|vertex| vertex.point)
+    }
+
+    pub(super) fn push_edge(&mut self, curve: CurveDef, ends: [EntityId; 2]) -> EntityId {
+        let reference = CurveRef(self.curves.len());
+        self.curves.push(curve);
+        for vid in ends {
+            if let Some(v) = self.vertices.iter_mut().find(|v| v.id == vid) {
+                v.tolerance.linear = v.tolerance.linear.max(self.tolerance.linear);
+                v.tolerance.angular = v.tolerance.angular.max(self.tolerance.angular);
+                v.tolerance.resolution = v.tolerance.resolution.max(self.tolerance.resolution);
+            }
+        }
+        let id = self.builder.id();
+        self.edges.push(Edge {
+            id,
+            curve: reference,
+            vertices: ends,
+            tolerance: self.tolerance,
+        });
+        id
+    }
+
+    pub(super) fn push_surface(&mut self, surface: SurfaceDef) -> SurfaceRef {
+        let reference = SurfaceRef(self.surfaces.len());
+        self.surfaces.push(surface);
+        reference
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The rebuild.
+// ---------------------------------------------------------------------------------------------
+
+pub(super) struct Cutter<'a> {
+    pub(super) body: &'a Body,
+    pub(super) index: BodyIndex,
+    pub(super) plans: &'a [Plan],
+    pub(super) model: &'a Model,
+    pub(super) plan_of_edge: BTreeMap<u64, usize>,
+    pub(super) shape: Shape,
+    pub(super) sink: Sink,
+    pub(super) pieces: BTreeMap<Piece, PieceUse>,
+}
+
+pub(super) fn ruled(
+    body: &Body,
+    index: &BodyIndex,
+    plans: &[Plan],
+    shape: Shape,
+    tolerance: Tolerance,
+) -> Result<BlendResult, KernelError> {
+    let model = model(body, index, plans, shape, tolerance)?;
+    let sink = Sink {
+        builder: Builder::starting_at(first_free_id(body)).journalled(),
+        tolerance,
+        // The corners a blend retires leave with the edges they ended; every other entity stays,
+        // under its own identity, until a trim moves it.
+        vertices: body
+            .vertices
+            .iter()
+            .filter(|vertex| !model.retired.contains(&vertex.id.value()))
+            .cloned()
+            .collect(),
+        edges: body
+            .edges
+            .iter()
+            .filter(|edge| !plans.iter().any(|plan| plan.edge == edge.id))
+            .cloned()
+            .collect(),
+        curves: body.curves.clone(),
+        surfaces: body.surfaces.clone(),
+    };
+    let mut plan_of_edge: BTreeMap<u64, usize> = BTreeMap::new();
+    for (position, plan) in plans.iter().enumerate() {
+        plan_of_edge.insert(plan.edge.value(), position);
+    }
+    let mut cutter = Cutter {
+        body,
+        index: index.clone(),
+        plans,
+        model: &model,
+        plan_of_edge,
+        shape,
+        sink,
+        pieces: BTreeMap::new(),
+    };
+    // A blend does not merge shells: a body that arrives as two closed shells leaves as two, and
+    // each new face joins the shell it was cut from.
+    let mut occupants: Vec<Vec<Face>> = vec![Vec::new(); body.shells.len()];
+    let mut shell_of: BTreeMap<u64, usize> = BTreeMap::new();
+    for (index, shell) in body.shells.iter().enumerate() {
+        for face in &shell.faces {
+            shell_of.insert(face.id.value(), index);
+        }
+    }
+    for (index, shell) in body.shells.iter().enumerate() {
+        let occupants = &mut occupants[index];
+        for face in &shell.faces {
+            if !model.affected.contains(&face.id.value()) {
+                occupants.push(face.clone());
+                continue;
+            }
+            let frame = *model.frames.get(&face.id.value()).ok_or_else(|| {
+                refuse("a face a blend would trim is not a plane, which is outside this closure")
+            })?;
+            let mut loops = Vec::with_capacity(face.loops.len());
+            for limit in &face.loops {
+                loops.push(cutter.rebuilt(frame, face.id, limit)?);
+            }
+            let domain = loop_domain(frame, &loops, &cutter.sink);
+            occupants.push(Face {
+                id: face.id,
+                surface: face.surface,
+                sense: face.sense,
+                loops,
+                domain,
+                tolerance: face.tolerance,
+            });
+        }
+    }
+    if !model.tangent_caps.is_empty() {
+        split_tangent_seam_faces(body, &mut occupants, &mut cutter, &model, tolerance)?;
+    }
+    for (position, plan) in plans.iter().enumerate() {
+        let strip = cutter.strip(position, plan)?;
+        let index = shell_of
+            .get(&plan.sides[0].face.value())
+            .copied()
+            .unwrap_or(0);
+        if let Some(shell) = occupants.get_mut(index) {
+            shell.push(strip);
+        }
+    }
+    let corners: Vec<(EntityId, Corner)> = model
+        .corners
+        .iter()
+        .map(|(vertex, corner)| (*vertex, corner.clone()))
+        .collect();
+    for (vertex, corner) in &corners {
+        let new_patches = cutter.patches(*vertex, corner)?;
+        if new_patches.is_empty() {
+            continue;
+        }
+        let index = plans
+            .iter()
+            .find(|plan| plan.ends.contains(vertex))
+            .and_then(|plan| shell_of.get(&plan.sides[0].face.value()).copied())
+            .unwrap_or(0);
+        if let Some(shell) = occupants.get_mut(index) {
+            shell.extend(new_patches);
+        }
+    }
+    // Emit planar setback end-cap faces for any `Knot::MidFaceCap` / `Knot::TangentCap` vertices.
+    let mid_caps: Vec<EntityId> = model
+        .knots
+        .iter()
+        .filter_map(|(&v, &k)| matches!(k, Knot::MidFaceCap | Knot::TangentCap).then_some(v))
+        .collect();
+    for vertex in mid_caps {
+        let cap = cutter.mid_face_cap(vertex)?;
+        let index = plans
+            .iter()
+            .find(|plan| plan.ends.contains(&vertex))
+            .and_then(|plan| shell_of.get(&plan.sides[0].face.value()).copied())
+            .unwrap_or(0);
+        if let Some(shell) = occupants.get_mut(index) {
+            shell.push(cap);
+        }
+    }
+    // An edge no rebuilt face states any more has left the body — a seam the trims retired, or a
+    // side edge the setback collapsed — and the journal says so rather than leaving a record that
+    // points at a corner which is no longer there.
+    let mut gone: Vec<EntityId> = Vec::new();
+    let live: BTreeSet<u64> = occupants
+        .iter()
+        .flatten()
+        .flat_map(|face| face.loops.iter())
+        .flat_map(|loop_| loop_.coedges.iter())
+        .map(|coedge| coedge.edge.value())
+        .collect();
+    cutter.sink.edges.retain(|edge| {
+        if live.contains(&edge.id.value()) {
+            true
+        } else {
+            gone.push(edge.id);
+            false
+        }
+    });
+    let mut journal = cutter.sink.builder.take_journal().unwrap_or_default();
+    for plan in plans {
+        journal.deleted(plan.edge);
+    }
+    for edge in gone {
+        journal.deleted(edge);
+    }
+    for (&vertex, &knot) in &model.knots {
+        if !matches!(knot, Knot::MidFaceCap | Knot::TangentCap) {
+            journal.deleted(vertex);
+        }
+    }
+    let body_id = cutter.sink.builder.id();
+    let mut out = Body {
+        id: body_id,
+        kind: BodyKind::Solid,
+        // A blend rebuilds the boundary, so the body it produces was not swept: saying it was
+        // would be a fact about a profile that no longer describes it.
+        sweep: None,
+        shells: occupants.into_iter().map(Shell::new).collect(),
+        edges: cutter.sink.edges,
+        vertices: cutter.sink.vertices,
+        surfaces: cutter.sink.surfaces,
+        curves: cutter.sink.curves,
+        tolerance,
+    };
+    wind_outward(&mut out);
+    crate::pcurve::fill_pcurves(&mut out);
+    crate::validate::validate(&out).map_err(|error| KernelError::InvalidTopology {
+        check: error.check(),
+    })?;
+    crate::classify::validate_openings(&out, |id| model.affected.contains(&id.value()))?;
+    Ok(BlendResult { body: out, journal })
+}
+
+/// Make every loop run counter-clockwise seen from outside its face, the standard reading of a
+/// boundary and the one `mass`'s spherical patch integral is written for.
+///
+/// The loops a body arrives with are not part of its contract — `validate` checks that a loop is a
+/// chain, not which way round it runs, and the divergence integrals over a plane, a cylinder and a
+/// torus do not read the winding at all. Over a **spherical** patch the winding is exactly the sign
+/// of `∫ n dA`, and a patch wound the other way weighs its own ball's displacement with the wrong
+/// sign. A blend rebuilds every loop it touches, so it states them all the standard way: one rule
+/// for the whole body, decided from the faces that can answer.
+pub(super) fn wind_outward(body: &mut Body) {
+    if !runs_clockwise(body) {
+        return;
+    }
+    for shell in &mut body.shells {
+        for face in &mut shell.faces {
+            for loop_ in &mut face.loops {
+                loop_.coedges.reverse();
+                for coedge in &mut loop_.coedges {
+                    coedge.sense = coedge.sense.flipped();
+                }
+            }
+        }
+    }
+}
+
+/// Whether this body's planar loops run the clock way seen from outside their own faces.
+fn runs_clockwise(body: &Body) -> bool {
+    for shell in &body.shells {
+        for face in &shell.faces {
+            let Some(SurfaceDef::Plane { origin, normal }) = body.surface(face.surface) else {
+                continue;
+            };
+            let Some(normal) = normal.normalized() else {
+                continue;
+            };
+            let outward = match face.sense {
+                Sense::Forward => normal,
+                Sense::Reversed => normal * -1.0,
+            };
+            let Some(frame) = Frame::of(*origin, outward) else {
+                continue;
+            };
+            let Some(loop_) = face.outer_loop() else {
+                continue;
+            };
+            let mut twice_area = 0.0;
+            let mut previous: Option<Point2> = None;
+            let mut first: Option<Point2> = None;
+            for coedge in &loop_.coedges {
+                let Some(edge) = body.edge(coedge.edge) else {
+                    continue;
+                };
+                let (start, _) = directed(edge, coedge.sense);
+                let Some(point) = body.vertex(start).map(|found| found.point) else {
+                    continue;
+                };
+                let at = frame.to_2d(point);
+                if let Some(was) = previous {
+                    twice_area += was.x * at.y - at.x * was.y;
+                } else {
+                    first = Some(at);
+                }
+                previous = Some(at);
+            }
+            if let (Some(was), Some(at)) = (previous, first) {
+                twice_area += was.x * at.y - at.x * was.y;
+            }
+            if twice_area.abs() > 1e-12 {
+                return twice_area < 0.0;
+            }
+        }
+    }
+    false
+}
+
+/// The parameter box a rebuilt plane face covers, from its own boundary's samples.
+pub(super) fn loop_domain(frame: Frame, loops: &[Loop], sink: &Sink) -> Option<Domain> {
+    let mut low = [f64::INFINITY; 2];
+    let mut high = [f64::NEG_INFINITY; 2];
+    let mut any = false;
+    for loop_ in loops {
+        for coedge in &loop_.coedges {
+            let Some(edge) = sink.edges.iter().find(|edge| edge.id == coedge.edge) else {
+                continue;
+            };
+            let Some(curve) = sink.curves.get(edge.curve.0) else {
+                continue;
+            };
+            for step in 0..=8 {
+                let at = step as f64 / 8.0;
+                let at = match coedge.sense {
+                    Sense::Forward => at,
+                    Sense::Reversed => 1.0 - at,
+                };
+                let point = frame.to_2d(curve.point_at(at));
+                for axis in 0..2 {
+                    let value = if axis == 0 { point.x } else { point.y };
+                    low[axis] = low[axis].min(value);
+                    high[axis] = high[axis].max(value);
+                }
+                any = true;
+            }
+        }
+    }
+    if !any || !low[0].is_finite() || !high[0].is_finite() {
+        return None;
+    }
+    Some(Domain::new(low[0], high[0], low[1], high[1]))
+}
