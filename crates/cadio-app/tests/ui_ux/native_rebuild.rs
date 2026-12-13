@@ -77,7 +77,44 @@ fn a_background_rebuild_resolves_links_beside_the_submitting_document() {
         json!({"path":"motor.cadio","definition":"motor","place":true,"x":80}),
     )
     .unwrap();
-    w.call("ui.rebuild_async", json!({})).unwrap();
+    finish(&mut w, json!({}));
+    let motor = w
+        .session()
+        .features()
+        .iter()
+        .find(|f| f.occurrence().is_some())
+        .unwrap();
+    assert_eq!(motor.placement.x, 80.);
+    assert!((motor.volume().unwrap() - 400.).abs() < 1e-7);
+    let undo = w.session().undo_depth();
+    let mut changed = Workbench::new();
+    changed
+        .call(
+            "doc.create_body",
+            json!({"width":20,"height":10,"below":2,"above":2}),
+        )
+        .unwrap();
+    changed
+        .call("doc.save", json!({"path":dir.0.join("motor.cadio")}))
+        .unwrap();
+    finish(&mut w, json!({}));
+    let volume = |w: &Workbench| {
+        w.session()
+            .features()
+            .iter()
+            .find(|f| f.occurrence().is_some())
+            .unwrap()
+            .volume()
+            .unwrap()
+    };
+    assert_eq!(w.session().undo_depth(), undo + 1);
+    assert!((volume(&w) - 800.).abs() < 1e-7);
+    w.call("doc.undo", json!({})).unwrap();
+    assert!((volume(&w) - 400.).abs() < 1e-7);
+}
+
+fn finish(w: &mut Workbench, params: serde_json::Value) {
+    w.call("ui.rebuild_async", params).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         w.pump_rebuilds();
@@ -91,12 +128,46 @@ fn a_background_rebuild_resolves_links_beside_the_submitting_document() {
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let motor = w
-        .session()
-        .features()
-        .iter()
-        .find(|f| f.occurrence().is_some())
+}
+
+#[test]
+fn rebuilding_the_saved_model_preserves_source_and_redo_but_an_edit_is_undoable() {
+    let dir = super::tab_contract::TempDirGuard::new("refresh");
+    let mut w = Workbench::new();
+    let source = "use cadio_design::Part;
+pub fn plate() -> Part { let span = 60.0; Part::new(\"plate\").box_(\"blank\",span,36.0,4.0,4.0) }";
+    w.call("doc.apply_rust_dsl", json!({"source":source}))
         .unwrap();
-    assert_eq!(motor.placement.x, 80.);
-    assert!((motor.volume().unwrap() - 400.).abs() < 1e-7);
+    w.call("doc.create_body", json!({})).unwrap();
+    w.call("doc.undo", json!({})).unwrap();
+    let path = dir.0.join("plate.cadio");
+    w.call("doc.save", json!({"path":path})).unwrap();
+    let state = |w: &Workbench| {
+        (
+            w.session().revision(),
+            w.session().undo_depth(),
+            w.session().redo_depth(),
+            w.session().is_dirty(),
+        )
+    };
+    let before = state(&w);
+    assert_eq!(before.2, 1);
+    assert!(!before.3);
+    assert_eq!(w.session().authored_rust_source(), Some(source));
+    finish(&mut w, json!({}));
+    assert_eq!(state(&w), before);
+    assert_eq!(w.session().authored_rust_source(), Some(source));
+    assert!(w.session().ast_bindings().is_some());
+    w.call("doc.open", json!({"path":path})).unwrap();
+    let opened = state(&w);
+    let text = std::fs::read_to_string(path).unwrap();
+    finish(&mut w, json!({"text":text}));
+    assert_eq!(state(&w), opened);
+    let edit = text.replace("span = 60.0", "span = 62.0");
+    assert_ne!(text, edit);
+    finish(&mut w, json!({"text":edit}));
+    assert_eq!(state(&w), (opened.0 + 1, opened.1 + 1, 0, true));
+    assert_eq!(w.session().evaluated_parameters()["span"], 62.);
+    w.call("doc.undo", json!({})).unwrap();
+    assert_eq!(w.session().evaluated_parameters()["span"], 60.);
 }

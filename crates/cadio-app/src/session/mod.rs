@@ -1429,17 +1429,17 @@ impl Session {
 
     /// Adopt another session's document as one undo step.
     ///
-    /// Running a program replaces the model rather than adding to it: the text is
-    /// the source, so re-running it must produce the same document, not a second
-    /// copy of everything.
+    /// Re-running a program replaces the model in full.
     pub fn replace_with(&mut self, other: Session) {
         self.primitives = other.primitives;
         self.apply_document_state(other.document, other.program, other.brep_scope);
     }
 
-    /// Adopt an evaluated background document in one undoable step without re-running
-    /// kernel evaluation on the UI thread.
+    /// Adopt a changed background result as one undoable edit.
     pub fn apply_evaluated(&mut self, evaluated: rebuild::EvaluatedDocument) {
+        if evaluated.matches(self) {
+            return;
+        }
         let document = Document {
             name: evaluated.name,
             layout: evaluated.layout,

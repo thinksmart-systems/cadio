@@ -93,6 +93,22 @@ pub struct EvaluatedDocument {
 }
 
 impl EvaluatedDocument {
+    /// A refresh of the same authored inputs is not an edit. Check the result
+    /// too because a file referenced by an unchanged command can have changed.
+    pub(super) fn matches(&self, session: &Session) -> bool {
+        let live = &session.document;
+        self.program == session.program
+            && self.name == live.name
+            && self.units == live.units
+            && self.layout == live.layout
+            && self.parameters == live.parameters
+            && self.bindings == live.bindings
+            && self.configurations == live.configurations
+            && self.active_configuration == live.active_configuration
+            && self.drawing_sheets == live.drawing_sheets
+            && self.features == live.features
+    }
+
     /// Extract the Send-safe document and program fields from a worker-local [`Session`].
     pub fn from_session(session: Session) -> Self {
         Self {
