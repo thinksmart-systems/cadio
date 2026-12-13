@@ -945,8 +945,12 @@ fn patch_acceptance_checks_both_reviewed_versions_and_retry_preserves_history() 
         .unwrap();
     driver.call("doc.save", json!({"path":base})).unwrap();
     driver.call("doc.set_params", edit(70.)).unwrap();
-    driver.call("doc.save", json!({"path":proposal})).unwrap();
-    driver.call("doc.open", json!({"path":base})).unwrap();
+    let mut proposed = program::save(driver.session());
+    proposed.id = cadio_model::DocumentId::new("motor_mount").unwrap();
+    std::fs::write(&proposal, proposed.to_text()).unwrap();
+    driver
+        .call("doc.open", json!({"path":base,"discard":true}))
+        .unwrap();
     let review = driver
         .call("doc.patch", json!({"path":proposal}))
         .unwrap()
@@ -982,10 +986,10 @@ fn patch_acceptance_checks_both_reviewed_versions_and_retry_preserves_history() 
     std::fs::write(&proposal, next["text"].as_str().unwrap()).unwrap();
     driver.call("doc.apply_patch", apply.clone()).unwrap();
     let applied = snapshot(driver.session());
-    assert_eq!(applied.0, next["text"]);
     assert_eq!(applied.4, moved.4 + 1);
     driver.call("doc.apply_patch", apply).unwrap();
     assert_eq!(snapshot(driver.session()), applied);
+    assert_eq!(applied.0, next["text"]);
     driver.call("doc.undo", json!({})).unwrap();
     assert_eq!(program::save(driver.session()).to_text(), moved.0);
 }
