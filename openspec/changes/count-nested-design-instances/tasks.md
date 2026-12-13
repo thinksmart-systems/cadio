@@ -1,0 +1,2 @@
+- [x] Share solved leaf expansion and preserve source ownership.
+- [x] Test quantities, aggregate volume and refusal before export.
