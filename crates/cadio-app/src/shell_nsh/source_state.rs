@@ -145,8 +145,8 @@ impl Workbench {
         let (text, lifted, _) = source::rust_source_snapshot(self.session(), &self.source_text());
         if let Some(record) = lifted.as_ref().and_then(|lift| lift.unlifted.first()) {
             let reason = format!(
-                "Read-only Rust view. {} ({}) cannot be represented in Rust. Edit in Program.",
-                record.command, record.record_id
+                "Read-only Rust view. Edit {} in Program. {}",
+                record.record_id, record.reason
             );
             self.tabs[self.active].source.refusal = Some(reason.clone());
             return Err(refusal(reason));

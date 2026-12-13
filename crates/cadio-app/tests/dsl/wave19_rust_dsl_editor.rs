@@ -179,3 +179,24 @@ fn adding_a_sheet_while_editing_rust_blocks_both_apply_gestures() {
     app.click("source:rust:cancel");
     assert!(!app.has("source:rust:apply"));
 }
+
+#[test]
+fn unavailable_projection_identifies_its_source_in_the_rust_editor() {
+    let mut app = super::mounted();
+    let text = r#"# cadio-document 2
+! id mount
+! name Mount
+! units mm
++ plate/base doc.create_body {"width":20,"height":8,"above":1,"below":1} @ src/lib.rs:2
++ rib/section doc.create_profile {"points":[[-10,-4],[10,-4],[0,4]],"below":1,"above":1,"projections":[{"entity":"plate/base","edge":10,"vertices":[0,1]}]} @ src/lib.rs:6
+"#;
+    app.call("doc.load_text", json!({"text":text})).unwrap();
+    let err = app
+        .call("ui.rust_edit", json!({"active":true}))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("plate/base") && err.contains("rib/section"),
+        "{err}"
+    );
+}
