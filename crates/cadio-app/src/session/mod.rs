@@ -25,6 +25,7 @@ pub mod measure;
 pub mod params;
 pub mod partition;
 pub mod plan;
+mod primitives;
 
 pub mod program;
 pub(crate) mod projection;
@@ -905,6 +906,7 @@ impl Default for Document {
 }
 
 pub struct Session {
+    primitives: primitives::PrimitiveBodies,
     document: Document,
     undo: Vec<(Document, Vec<cadio_model::Record>, brep_scope::BRepScope)>,
     /// Whether the operator asked the agent channel to stop before its next command. A boundary, not
@@ -1236,6 +1238,7 @@ impl Default for Session {
 impl Session {
     pub fn new() -> Self {
         Self {
+            primitives: Default::default(),
             document: Document::default(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -1430,6 +1433,7 @@ impl Session {
     /// the source, so re-running it must produce the same document, not a second
     /// copy of everything.
     pub fn replace_with(&mut self, other: Session) {
+        self.primitives = other.primitives;
         self.apply_document_state(other.document, other.program, other.brep_scope);
     }
 
@@ -3204,26 +3208,6 @@ impl Session {
             .map(|(_, params)| *params)
     }
 
-    /// The part every creation shares: build, place beside what is there, and commit as
-    /// one undo step.
-    fn create_from(&mut self, recipe: Recipe, name: Option<String>) -> Result<&Feature, String> {
-        let mut recipe = recipe;
-        let index = self.computed_features().len();
-        self.resolve_profile_projections(&mut recipe, index, Placement::default())?;
-        if projection::has_projections(&recipe) {
-            recipe = Self::solve_profile_constraints("new outline", recipe, &[])?;
-        }
-        let body = self.build_recipe(&recipe)?;
-        self.checkpoint();
-        let id = self.push_feature(recipe, body, name);
-        self.document
-            .features
-            .iter()
-            .position(|feature| feature.id == id)
-            .map(|index| &self.document.features[index])
-            .ok_or_else(|| "the body vanished".to_owned())
-    }
-
     /// Push a feature that has already been built, without a checkpoint of its own.
     ///
     /// The caller takes the checkpoint, so an operation that changes several things — a
@@ -3346,9 +3330,10 @@ impl Session {
     fn push_feature(
         &mut self,
         recipe: Recipe,
-        body: cadio_model::Body,
+        body: impl Into<std::sync::Arc<cadio_model::Body>>,
         name: Option<String>,
     ) -> String {
+        let body = body.into();
         // A statement already states where its body is: the source's own coordinates are the
         // frame the check measures in, so a placement on top would show the part somewhere the
         // rules never looked. A clicked body has no such frame, and goes beside the last one.
@@ -3393,7 +3378,7 @@ impl Session {
             four_edge: None,
             fillet: None,
             size: size as f32,
-            body: Some(std::sync::Arc::new(body)),
+            body: Some(body),
             recipe: Some(recipe),
             placement,
             sketch_constraints: Vec::new(),
@@ -3705,7 +3690,8 @@ impl Session {
             replayed.document.active_configuration = doc.active_configuration;
             replayed.document.evaluated_parameters = eval_params.clone();
             replayed.document.evaluated_bindings = eval_bindings.clone();
-            self.apply_document_state(replayed.document, doc.program, replayed.brep_scope);
+            replayed.program = doc.program;
+            self.replace_with(replayed);
         } else {
             self.checkpoint();
             self.document.parameters = doc.parameters;

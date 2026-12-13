@@ -1,0 +1,3 @@
+- [x] Limit reuse to live, independent local bodies within a session.
+- [x] Check reuse across two edits after reopening, failed edit and undo.
+- [x] Verify exported volume and centroid for both cuts and the moved datum using OCCT.
