@@ -25,7 +25,7 @@ use syn::spanned::Spanned;
 
 use crate::assembly::Assembly;
 use crate::design::FeatureId;
-use crate::part::{LoftSection, Part, SET_CONSTRAINTS, SET_HIDDEN, SweepOptions};
+use crate::part::{LoftSection, Part, SweepOptions};
 use crate::placement::Placement;
 use crate::rules::Rule;
 use crate::sketch::{ArcTarget, ConstraintBuilder, ExtrudedSketch, Plane, Sketch};
@@ -7513,20 +7513,6 @@ fn build_evaluated_design(ctx: EvalCtx<'_>) -> Result<EvaluatedDesign, DslEvalEr
         .map(|ta| ta.assembly.clone())
         .collect();
 
-    let definition_of = |name: &str| -> Option<String> {
-        raw_parts
-            .iter()
-            .filter(|part| part.name() == name)
-            .flat_map(|part| part.features().iter())
-            .rfind(|feature| {
-                !matches!(
-                    feature.command.as_str(),
-                    cadio_model::commands::DIMENSION | SET_CONSTRAINTS | SET_HIDDEN
-                )
-            })
-            .map(|feature| feature.id.qualified())
-    };
-
     // Expand assembly leaves using the same tree order as `Assembly::leaves`, solving declared
     // mates and tracking the originating AST occurrence metadata so ownership and bindings stay exact.
     let expanded_leaves = expand_assembly_leaves(&ctx.assemblies, &raw_assemblies)?;
@@ -7543,7 +7529,7 @@ fn build_evaluated_design(ctx: EvalCtx<'_>) -> Result<EvaluatedDesign, DslEvalEr
             unit: None,
         };
         let mut params = serde_json::to_value(occurrence).unwrap_or(serde_json::Value::Null);
-        if let Some(resolved) = definition_of(&leaf.definition)
+        if let Some(resolved) = crate::definition_of(&raw_parts, &leaf.definition)
             && let Some(slot) = params.get_mut("definition")
         {
             *slot = serde_json::Value::from(resolved);

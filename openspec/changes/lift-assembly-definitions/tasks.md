@@ -1,0 +1,3 @@
+- [x] Qualify a local body used by an occurrence or pattern and flag ambiguous definitions.
+- [x] Place the target of an in-place edit and test repeated lift and apply with a separate later body.
+- [x] Verify the identity and centroid of an asymmetric mirror with and without a trailing datum.

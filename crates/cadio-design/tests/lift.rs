@@ -375,7 +375,13 @@ fn lifts_nema17_bracket_completely_into_coalesced_l1_l2_dsl() {
             .contains(".cylinder_named(\"f3\", \"M3x10 Mounting Bolt\", 1.5, 10.0)")
     );
     assert!(lifted.source.contains(".hide(\"h8\", \"f3\", true)"));
-    assert_eq!(lifted.source.matches("assembly.place(\"f3\"").count(), 4);
+    assert_eq!(
+        lifted
+            .source
+            .matches("assembly.place(\"document/f3\"")
+            .count(),
+        4
+    );
 
     // Line links cover every record and map entity IDs like `f1`, `f2`, `f3`.
     for idx in 0..doc.program.len() {
@@ -1016,4 +1022,26 @@ fn lifts_bound_mate_parameter_into_assembly_let_decl() {
             .contains("MateKind::Distance { value: clearance }")
     );
     assert_literal_links_exact(&lifted);
+}
+
+#[test]
+fn an_ambiguous_local_assembly_definition_is_not_guessed() {
+    let mut doc = Document::new(DocumentId::new("mount").unwrap(), "Mount", Unit::Millimetre);
+    for part in ["left", "right"] {
+        let mut record = Record::new(
+            format!("{part}/h1"),
+            CREATE_BODY,
+            json!({"width":20,"height":10,"below":5,"above":5}),
+        );
+        record.resolved.insert("created".into(), vec!["f1".into()]);
+        doc.push(record);
+    }
+    doc.push(Record::new("h3", OCCURRENCE, json!({"definition":"f1"})));
+    let lifted = lift_document(&doc);
+    assert_eq!(lifted.unlifted.len(), 1);
+    assert!(
+        lifted.unlifted[0].reason.contains("more than one part"),
+        "{:?}",
+        lifted.unlifted
+    );
 }
