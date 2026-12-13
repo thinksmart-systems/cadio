@@ -27,6 +27,7 @@ pub(super) struct Window {
     state: Stored<Shared>,
     pub(super) changed: Signal<u64>,
     pub(super) command_context: Memo<CommandContext>,
+    pub(super) sketch_context: Memo<Option<super::state::SketchContext>>,
     catalog: Memo<catalog::Catalog>,
     layout: Memo<LayoutKey>,
 }
@@ -1043,7 +1044,12 @@ pub fn workbench(
         })
     });
     let catalog = catalog::watch(state, command_context);
+    let sketch_context = computed(move || {
+        changed.get();
+        state.with(|state| state.borrow().sketch_draft().map(|d| d.context()))
+    });
     let w = Window {
+        sketch_context,
         feature_edit: stored(super::parameters::FeatureEdit::default()),
         layout,
         catalog,
@@ -1227,7 +1233,7 @@ pub fn workbench(
             Side::Properties
         }
     });
-
+    let inspector = computed(move || side.get() == Side::Properties);
     let status = computed(move || {
         changed.get();
         w.read(|s| {
@@ -1292,13 +1298,15 @@ pub fn workbench(
                 return view();
             }
             selected_ribbon.get();
-            ribbon::render(w)
+            ribbon::render(w, inspector)
         }))
         .child(dynamic(move || {
-            if !sketch_open.get() {
+            if !sketch_open.get()
+                || (selected_ribbon.get().0 == "Sketch" && !selected_ribbon.get().3)
+            {
                 return view();
             }
-            sketch::bar(w)
+            sketch::bar(w, inspector)
         }))
         .child(dynamic(move || {
             if palette_open.get() {

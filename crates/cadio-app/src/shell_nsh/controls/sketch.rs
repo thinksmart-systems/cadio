@@ -1,66 +1,202 @@
 //! Direct sketch tools share their handles and command arguments with the CAD agent.
 use super::*;
-pub(super) fn bar(w: Window) -> View {
-    let t = w.colors();
-    let mut tools = row().h(px(t.row_height.max(t.control_height))).gap(px(4.));
-    for (tool, label) in [
-        ("line", "Line"),
-        ("rect", "Rectangle"),
-        ("center_rect", "Center rect"),
-        ("slot", "Slot"),
-        ("circle", "Circle"),
-        ("trim", "Trim"),
-        ("mirror", "Mirror"),
-    ] {
-        tools = tools.child(button(
-            w,
-            format!("sketch:tool:{tool}"),
-            label,
-            "sketch.tool",
-            json!({"tool":tool}),
-        ));
-    }
-    for (handle, label, cmd) in [
-        ("arc", "Arc", "sketch.arc"),
-        ("construction", "Construction", "sketch.construction"),
-        ("snap", "Grid snap", "sketch.toggle_snap"),
-        ("project_edges", "Project all", "sketch.project_edges"),
-        ("project_ref", "Project 3D", "sketch.project_reference"),
-        ("project_pick", "Project pick", "sketch.project_picked"),
-    ] {
-        tools = tools.child(button(w, format!("sketch:{handle}"), label, cmd, json!({})));
-    }
-    let offset = computed(move || {
+use crate::shell_nsh::state::{SketchContext, SketchPhase};
+fn finish(w: Window, extrude: bool) -> View {
+    let name = "sketch:close";
+    let value = computed(move || {
         w.changed.get();
         w.read(|s| {
-            s.sketch_buffer()
-                .parse::<f64>()
-                .ok()
-                .filter(|n| n.is_finite() && n.abs() > 1e-6)
-                .unwrap_or(1.)
+            (
+                s.sketch_buffer().trim().to_owned(),
+                s.sketch_draft().is_some_and(|d| d.entering_depth()),
+                s.sketch_draft().is_some_and(|d| d.sizing_rectangle()),
+            )
         })
     });
-    tools = tools.child(dynamic(move || {
-        let d = offset.get();
-        button(
-            w,
-            "sketch:offset",
-            format!("Offset {d}"),
-            "sketch.offset",
-            json!({"distance":d}),
-        )
-    }));
-    let enabled = computed(move || {
+    view().child(dynamic(move || {
+        let (v, depth, sizing) = value.get();
+        let commit = if v.is_empty() {
+            button(
+                w,
+                name,
+                if depth || extrude {
+                    "Extrude"
+                } else {
+                    "Finish"
+                },
+                "sketch.close",
+                json!({}),
+            )
+        } else {
+            button(
+                w,
+                name,
+                if depth {
+                    "Extrude"
+                } else if sizing {
+                    "Extrude…"
+                } else {
+                    "Apply input"
+                },
+                "sketch.input",
+                json!({"value":v}),
+            )
+        };
+        let t = w.colors();
+        commit
+            .bg(color!(t, ink))
+            .hover(move |v| v.bg(color!(t, dim)))
+            .h(px(25.))
+            .w(px(90.))
+            .justify_center()
+    }))
+}
+pub(super) fn bar(w: Window, inspector: Memo<bool>) -> View {
+    let t = w.colors();
+    let layout = computed(move || {
         w.changed.get();
-        w.read(Workbench::auto_constraints_enabled)
+        w.read(|s| {
+            (
+                s.window_width < 1180.,
+                s.window_width < 780.,
+                !s.session().view().selection().picks().is_empty(),
+            )
+        })
     });
-    tools = tools.child(dynamic(move || {
-        local(
-            w,
-            "sketch:auto_constrain".into(),
-            if enabled.get() { "Auto on" } else { "Auto off" },
+    let active = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            (
+                s.sketch_draft().map(|d| d.drawing_state()),
+                s.sketch_grid_snap,
+                s.auto_constraints_enabled(),
+            )
+        })
+    });
+    let tools = dynamic(move || {
+        let (compact, small, picked) = layout.get();
+        let (state, snap, auto) = active.get();
+        let Some((tool, construction, geometry)) = state else {
+            return view();
+        };
+        let mut r = row().gap(px(2.));
+        for (key, label) in [
+            ("line", "Line"),
+            ("rect", "Rectangle"),
+            ("center_rect", "Center rect"),
+            ("circle", "Circle"),
+            ("arc", "Arc"),
+            ("slot", "Slot"),
+            ("trim", "Trim"),
+            ("mirror", "Mirror"),
+            ("construction", "Construction"),
+            ("snap", "Snap"),
+            ("project_pick", "Project pick"),
+        ] {
+            if (small && matches!(key, "trim" | "mirror")) || (key == "project_pick" && !picked) {
+                continue;
+            }
+            let (id, on) = match key {
+                "arc" => ("sketch.arc", tool == "arc"),
+                "construction" => ("sketch.construction", construction),
+                "snap" => ("sketch.toggle_snap", snap),
+                "project_pick" => ("sketch.project_picked", false),
+                _ => ("sketch.tool", tool == key),
+            };
+            let (name, p) = if id == "sketch.tool" {
+                (format!("sketch:tool:{key}"), json!({"tool":key}))
+            } else {
+                (format!("sketch:{key}"), json!({}))
+            };
+            if matches!(key, "construction" | "trim") {
+                r = r.child(divider(w));
+            }
+            let mut b = command_button(w, name, label, id, p, compact)
+                .h(px(25.))
+                .bg(if on {
+                    color!(t, accent_soft)
+                } else {
+                    color!(t, card)
+                });
+            if compact {
+                b = b.w(px(26.))
+            } else {
+                b = b.px(px(6.))
+            }
+            if !geometry && matches!(key, "trim" | "mirror") && !on {
+                b = b.opacity(0.65);
+            }
+            r = r.child(b);
+        }
+        r.child(
+            local(
+                w,
+                "sketch:auto_constrain".into(),
+                if auto { "Auto on" } else { "Auto off" },
+            )
+            .h(px(25.))
+            .bg(if auto {
+                color!(t, accent_soft)
+            } else {
+                color!(t, card)
+            }),
         )
-    }));
+    });
+    let editable = can_type(w);
+    let field = dynamic(move || {
+        if inspector.get() || !editable.get() {
+            return view();
+        }
+        pane(
+            w,
+            "sketch:typed",
+            numeric_field(w, false).w(px(if layout.get().1 { 96. } else { 146. })),
+        )
+    });
+    pane(
+        w,
+        "sketch:bar",
+        row().flex_1().min_w_0().child(pane(
+            w,
+            "sketch:commands",
+            row()
+                .flex_1()
+                .min_w_0()
+                .h(px(29.))
+                .child(tools)
+                .child(view().flex_1())
+                .child(field),
+        )),
+    )
+}
+
+fn divider(w: Window) -> View {
+    view()
+        .w(px(1.))
+        .h(px(15.))
+        .mx(px(4.))
+        .bg(color!(w.colors(), rule))
+        .flex_shrink_0()
+}
+
+fn can_type(w: Window) -> Memo<bool> {
+    computed(move || {
+        w.changed.get();
+        w.read(|s| s.sketch_draft().is_some_and(|d| d.accepts_input()))
+    })
+}
+
+// One draft buffer and one live editor, even when tiling or switching workspaces.
+fn numeric_field(w: Window, panel: bool) -> View {
+    let t = w.colors();
+    let depth = computed(move || {
+        w.changed.get();
+        w.read(|s| s.sketch_draft().is_some_and(|d| d.entering_depth()))
+    });
+    let edge = computed(move || {
+        w.changed.get();
+        w.read(|s| s.sketch_draft().is_some_and(|d| d.selection_count() == 1))
+    });
     let ctx = computed(move || {
         w.changed.get();
         w.read(|s| {
@@ -69,32 +205,18 @@ pub(super) fn bar(w: Window) -> View {
                 .unwrap_or_default()
         })
     });
-    let depth = computed(move || {
-        w.changed.get();
-        w.read(|s| s.sketch_draft().map(|d| d.depth()).unwrap_or(10.))
-    });
-    tools = tools.child(dynamic(move || {
-        let d = depth.get();
-        let presets = [5., 10., 20., 40.];
-        let next = presets
-            .iter()
-            .position(|x| (x - d).abs() < 1e-6)
-            .map(|i| presets[(i + 1) % 4])
-            .unwrap_or(5.);
-        button(
-            w,
-            "sketch:depth",
-            format!("Depth {d}"),
-            "sketch.set_depth",
-            json!({"depth":next}),
-        )
-    }));
-    let value = dynamic(move || {
+    view().child(dynamic(move || {
         let (index, _) = ctx.get();
         let input = input()
-            .test_id("sketch:typed:input")
-            .w(px(146.))
-            .h(px(t.control_height))
+            .test_id(if panel {
+                "profile:typed:input"
+            } else {
+                "sketch:typed:input"
+            })
+            .w_full()
+            .h(px(if panel { 29. } else { t.control_height }))
+            .px(px(if panel { 6. } else { 0. }))
+            .text_size(px(t.text_ui))
             .value(move || {
                 w.changed.get();
                 w.read(|s| s.sketch_buffer().to_owned())
@@ -106,12 +228,16 @@ pub(super) fn bar(w: Window) -> View {
                     Ok(())
                 });
             })
-            .placeholder(if index.is_some() {
-                "Distance or =expression"
+            .placeholder(if depth.get() {
+                "Depth"
+            } else if index.is_some() || edge.get() {
+                "Value or =expression"
             } else {
-                "x, y or =expression"
+                "x, y  /  W × H  /  =expr"
             })
             .bg(color!(t, chip))
+            .border(px(if panel { 1. } else { 0. }))
+            .border_color(color!(t, accent))
             .text_color(color!(t, ink))
             .on_submit(move |v: &str| {
                 let _ = w.run("sketch.input", json!({"value":v}));
@@ -121,100 +247,177 @@ pub(super) fn bar(w: Window) -> View {
         } else {
             input
         }
-    });
-    let mut actions = row()
-        .h(px(t.row_height.max(t.control_height)))
-        .gap(px(4.))
-        .child(
-            text(move || {
-                w.changed.get();
-                w.read(|s| {
-                    s.sketch_draft()
-                        .map(|d| d.context().title)
-                        .unwrap_or_default()
-                })
-            })
-            .text_color(color!(t, ink)),
-        )
-        .child(pane(w, "sketch:typed", view().child(value)));
-    for plane in ["xy", "xz", "yz"] {
-        actions = actions.child(button(
+    }))
+}
+
+fn constraint(w: Window, scope: &str, key: &str, params: Value, compact: bool) -> View {
+    let label = match key {
+        "h" => "Horizontal",
+        "v" => "Vertical",
+        "dist" => "Distance",
+        "fixed" => "Fix start",
+        "parallel" => "Parallel",
+        "perpendicular" => "Perpendicular",
+        "eq" => "Equal",
+        "radius" => "Radius",
+        "concentric" => "Concentric",
+        "tangent" => "Tangent",
+        _ => return view(),
+    };
+    let b = command_button(
+        w,
+        format!("{scope}:constrain:{key}"),
+        label,
+        "sketch.constrain",
+        params,
+        compact,
+    )
+    .h(px(25.));
+    if compact { b.w(px(28.)) } else { b.px(px(6.)) }
+}
+
+pub(in crate::shell_nsh) fn context_bar(
+    w: Window,
+    c: SketchContext,
+    width: f32,
+    more: Signal<bool>,
+) -> View {
+    use SketchPhase::*;
+    let t = w.colors();
+    let compact = width < 620.;
+    let mut strip = row()
+        .h(px(31.))
+        .p(px(2.))
+        .gap(px(2.))
+        .border(px(1.))
+        .border_color(color!(t, rule))
+        .bg(color!(t, card));
+    let mut title = c.title;
+    if c.can_switch_plane {
+        title = "Plane".into();
+    }
+
+    if c.phase == Depth {
+        title = "Depth".into();
+    }
+    if c.phase == Selection && c.selected > 2 {
+        title.push_str(" · select one or two");
+    }
+    if width >= 520. || c.phase == Conflict || (width >= 405. && c.phase == Selection) {
+        strip = strip.child(
+            text(title)
+                .max_w(px((width - 380.).clamp(90., 300.)))
+                .truncate()
+                .min_w_0()
+                .px(px(6.))
+                .text_size(px(t.text_ui))
+                .text_color(if c.phase == Conflict {
+                    color!(t, warning)
+                } else {
+                    color!(t, ink)
+                }),
+        );
+    }
+    if c.can_switch_plane {
+        for plane in ["xy", "xz", "yz"] {
+            let selected = w.read(|s| {
+                s.sketch_draft()
+                    .is_some_and(|d| d.plane_label().eq_ignore_ascii_case(plane))
+            });
+            strip = strip.child(
+                button(
+                    w,
+                    format!("sketch:plane:{plane}"),
+                    plane.to_uppercase(),
+                    "sketch.plane",
+                    json!({"plane":plane}),
+                )
+                .px(px(6.))
+                .bg(if selected {
+                    color!(t, accent_soft)
+                } else {
+                    color!(t, card)
+                }),
+            );
+        }
+    }
+    for (key, params) in c.choices {
+        strip = strip.child(constraint(w, "sketch", key, params, compact));
+    }
+    if c.selected > 0 && c.phase == Selection {
+        strip = strip.child(
+            button(
+                w,
+                "sketch:clear",
+                "Clear",
+                "sketch.select_segment",
+                json!({"clear":true}),
+            )
+            .bg(color!(t, card)),
+        );
+    }
+    if matches!(c.phase, Profile | Depth)
+        && !c.editing_body
+        && let Some(depth) = c.profile_depth
+    {
+        let next = [5., 10., 20., 40.]
+            .into_iter()
+            .find(|v| *v > depth)
+            .unwrap_or(5.);
+        strip = strip.child(
+            button(
+                w,
+                "sketch:depth",
+                format!("{depth} mm"),
+                "sketch.set_depth",
+                json!({"depth":next}),
+            )
+            .tooltip(tooltip_text(t, format!("Set depth to {next} mm"))),
+        );
+    }
+    if c.phase == Profile && c.profile_depth.is_some() {
+        strip = strip.child(button(
             w,
-            format!("sketch:plane:{plane}"),
-            plane.to_uppercase(),
-            "sketch.plane",
-            json!({"plane":plane}),
+            "sketch:offset",
+            format!("Offset {}", c.offset),
+            "sketch.offset",
+            json!({"distance":c.offset}),
         ));
     }
-    for (handle, label, cmd) in [
-        ("undo", "Undo point", "sketch.undo_point"),
-        ("close", "Finish", "sketch.close"),
-        ("cancel", "Cancel", "sketch.cancel"),
-    ] {
-        actions = actions.child(button(w, format!("sketch:{handle}"), label, cmd, json!({})));
+    if c.can_undo {
+        strip = strip.child(
+            command_button(
+                w,
+                "sketch:undo",
+                "Undo sketch change",
+                "sketch.undo_point",
+                json!({}),
+                c.phase != Conflict,
+            )
+            .bg(color!(t, card))
+            .h(px(25.)),
+        );
     }
-    actions = actions.child(
-        text(move || {
-            w.changed.get();
-            w.read(|s| {
-                s.sketch_draft()
-                    .map(|d| {
-                        d.context()
-                            .facts
-                            .into_iter()
-                            .map(|(key, value)| format!("{key} {value}"))
-                            .collect::<Vec<_>>()
-                            .join(" · ")
-                    })
-                    .unwrap_or_default()
-            })
+    strip = strip.child(
+        local_button(w, "context:navigation", "⋯", move || {
+            more.set(!more.get_untracked())
         })
-        .text_color(color!(t, muted))
-        .text_size(px(t.text_ui)),
+        .bg(color!(t, card))
+        .tooltip(tooltip_text(t, "View controls".into())),
     );
-    let choices = computed(move || {
-        w.changed.get();
-        w.read(|s| {
-            s.sketch_draft()
-                .map(|d| d.constraint_actions())
-                .unwrap_or_default()
-        })
-    });
-    let constraints = dynamic(move || {
-        let choices = choices.get();
-        let mut r = row()
-            .gap(px(4.))
-            .h(px(t.row_height.max(t.control_height)))
-            .child(text("Constrain").text_color(color!(t, ink)));
-        for (key, label) in [
-            ("h", "Horizontal"),
-            ("v", "Vertical"),
-            ("dist", "Distance"),
-            ("radius", "Radius"),
-            ("eq", "Equal"),
-            ("parallel", "Parallel"),
-            ("perpendicular", "Perpendicular"),
-            ("fixed", "Fixed"),
-            ("concentric", "Concentric"),
-            ("tangent", "Tangent"),
-        ] {
-            let name = format!("sketch:constrain:{key}");
-            if let Some((_, params)) = choices.iter().find(|(k, _)| *k == key) {
-                r = r.child(button(w, name, label, "sketch.constrain", params.clone()));
-            } else {
-                r = r.child(pane(
-                    w,
-                    name,
-                    view().h(px(t.control_height)).px(px(8.)).child(
-                        text(label)
-                            .text_size(px(t.text_ui))
-                            .text_color(color!(t, muted)),
-                    ),
-                ));
-            }
+    if c.phase != Selection {
+        strip = strip.child(
+            button(w, "sketch:cancel", "Cancel", "sketch.cancel", json!({})).bg(color!(t, card)),
+        );
+        if (c.can_finish || c.has_input) && c.phase != Conflict {
+            strip = strip.child(finish(w, c.phase == Profile && !c.editing_body));
         }
-        r
-    });
+    }
+    strip
+}
+
+fn feedback(w: Window) -> View {
+    let t = w.colors();
     let readout = pane(
         w,
         "sketch:readout",
@@ -226,48 +429,27 @@ pub(super) fn bar(w: Window) -> View {
             .text_color(color!(t, muted)),
         ),
     );
-    actions = actions.child(readout);
-    let status = row().gap(px(5.));
-    let mut status = status;
-    for (name, field) in [
-        ("sketch:snap_preview", "snap"),
-        ("sketch:dof", "dof"),
-        ("sketch:constraint_state", "state"),
-        ("sketch:constraint_status", "status"),
-    ] {
-        status = status.child(telemetry(w, name, field));
-    }
-    actions = actions.child(status);
 
-    pane(
+    let status = pane(
         w,
-        "sketch:bar",
-        col()
-            .w_full()
-            .flex_shrink_0()
-            .bg(color!(t, card_header))
-            .child(
-                scroll()
-                    .horizontal()
-                    .w_full()
-                    .h(px(t.row_height.max(t.control_height)))
-                    .child(tools),
-            )
-            .child(
-                scroll()
-                    .horizontal()
-                    .w_full()
-                    .h(px(t.row_height.max(t.control_height)))
-                    .child(actions),
-            )
-            .child(
-                scroll()
-                    .horizontal()
-                    .w_full()
-                    .h(px(t.row_height.max(t.control_height)))
-                    .child(constraints),
-            ),
-    )
+        "sketch:constraint_state",
+        row()
+            .gap(px(5.))
+            .child(telemetry(w, "sketch:snap_preview", "snap"))
+            .child(telemetry(w, "sketch:constraint_status", "status"))
+            .child(telemetry(w, "sketch:dof", "dof")),
+    );
+
+    row()
+        .absolute()
+        .left(px(8.))
+        .top(px(49.))
+        .right(px(110.))
+        .overflow_hidden()
+        .gap(px(10.))
+        .child(readout)
+        .child(status)
+        .pointer_events(nsh_core::PointerEvents::None)
 }
 
 /// These controls modify draft-only state. Both SDK activation and the existing
@@ -307,11 +489,41 @@ fn local(w: Window, name: String, label: impl Into<String>) -> View {
                 .px(px(5.))
                 .rounded(px(t.radius_control))
                 .bg(color!(t, chip))
-                .child(text(label).text_color(color!(t, chip_ink))),
+                .child(
+                    text(label)
+                        .text_size(px(t.text_ui))
+                        .min_w_0()
+                        .truncate()
+                        .text_color(color!(t, chip_ink)),
+                ),
         ),
     )
 }
+// Use projected endpoints so labels follow camera scale, pan and plane orientation.
+// Oblique views keep the combined dimension instead of incorrect horizontal extensions.
+fn aligned_rect(points: &[[f32; 2]]) -> Option<[f32; 4]> {
+    let [a, b, c, d, e] = points else { return None };
+    if a != e
+        || (a[1] - b[1]).abs() > 0.1
+        || (c[1] - d[1]).abs() > 0.1
+        || (a[0] - d[0]).abs() > 0.1
+        || (b[0] - c[0]).abs() > 0.1
+    {
+        return None;
+    }
+    Some([
+        a[0].min(c[0]),
+        a[1].min(c[1]),
+        a[0].max(c[0]),
+        a[1].max(c[1]),
+    ])
+}
+
 pub(super) fn overlay(w: Window) -> View {
+    let active = computed(move || {
+        w.changed.get();
+        w.read(|s| (s.sketch_open(), s.dark))
+    });
     let badges = computed(move || {
         w.changed.get();
         w.read(|s| {
@@ -325,8 +537,19 @@ pub(super) fn overlay(w: Window) -> View {
         w.changed.get();
         w.read(|s| {
             let v = s.session().view();
-            s.sketch_draft()
-                .and_then(|d| d.dimension_label(v.camera(), v.viewport()))
+            let d = s.sketch_draft()?;
+            if let Some((width, height)) = d.rectangle()
+                && let Some([l, top, r, b]) = aligned_rect(&d.hud(v.camera(), v.viewport()).contour)
+                && top > 45.
+                && r + 85. < v.viewport().width
+            {
+                return Some(vec![
+                    ([(l + r) / 2., top - 34.], format!("{width:.2}")),
+                    ([r + 51., (top + b) / 2.], format!("{height:.2}")),
+                ]);
+            }
+            d.dimension_label(v.camera(), v.viewport())
+                .map(|label| vec![label])
         })
     });
     view()
@@ -336,6 +559,11 @@ pub(super) fn overlay(w: Window) -> View {
         .w_full()
         .h_full()
         .pointer_events(nsh_core::PointerEvents::BoxNone)
+        .child(dynamic(
+            move || {
+                if active.get().0 { feedback(w) } else { view() }
+            },
+        ))
         .child(dynamic(move || {
             let mut layer = view()
                 .absolute()
@@ -344,17 +572,29 @@ pub(super) fn overlay(w: Window) -> View {
                 .w_full()
                 .h_full()
                 .pointer_events(nsh_core::PointerEvents::BoxNone);
-            if let Some(([x, y], label)) = dimension.get() {
+            for (i, ([x, y], label)) in dimension.get().unwrap_or_default().into_iter().enumerate()
+            {
                 let t = w.colors();
                 layer = layer.child(
                     pane(
                         w,
-                        "sketch:dim",
-                        row().child(text(label).text_color(color!(t, accent))),
+                        if i == 0 {
+                            "sketch:dim"
+                        } else {
+                            "sketch:height"
+                        },
+                        row().child(
+                            text(label)
+                                .font_family("monospace")
+                                .text_size(px(t.text_body))
+                                .text_color(color!(t, ink)),
+                        ),
                     )
                     .absolute()
-                    .left(px(x + 10.))
-                    .top(px(y - 18.))
+                    .w(px(144.))
+                    .justify_center()
+                    .left(px(x - 72.))
+                    .top(px(y - 10.))
                     .pointer_events(nsh_core::PointerEvents::None),
                 );
             }
@@ -455,7 +695,73 @@ fn telemetry(w: Window, name: &'static str, field: &'static str) -> View {
         ),
     )
 }
+fn selection_details(w: Window, c: SketchContext) -> View {
+    let t = w.colors();
+    let mut group = col().gap(px(4.));
+    if matches!(
+        c.phase,
+        SketchPhase::Selection
+            | SketchPhase::Conflict
+            | SketchPhase::Profile
+            | SketchPhase::Dimension
+    ) {
+        group = group.child(
+            text(c.title)
+                .text_color(color!(t, ink))
+                .text_size(px(t.text_body))
+                .font_weight(FontWeight::SEMIBOLD),
+        );
+    }
+    for (key, value) in c.facts {
+        group = group.child(inspection::pair(w, &key, value).px(px(0.)));
+    }
+    if !c.choices.is_empty() {
+        let mut actions = row().gap(px(3.)).flex_wrap();
+        for (key, params) in c.choices {
+            actions = actions.child(constraint(w, "inspector", key, params, false));
+        }
+        group = group.child(actions);
+    }
+    if !c.applied.is_empty() {
+        group = group.child(
+            text("Applied constraints")
+                .mt(px(6.))
+                .text_color(color!(t, dim))
+                .text_size(px(t.text_ui)),
+        );
+        for (index, label, implicated) in c.applied {
+            let locate = local(w, format!("sketch:relation:locate:{index}"), label.clone())
+                .flex_1()
+                .min_w_0()
+                .bg(color!(t, card))
+                .hover(move |v| v.bg(color!(t, hover)))
+                .tooltip(tooltip_text(t, format!("Locate · {label}")));
+            let remove = local(w, format!("sketch:relation:remove:{index}"), "Remove")
+                .tooltip(tooltip_text(t, format!("Remove · {label}")));
+            let mut relation = row().gap(px(3.));
+            if implicated {
+                relation = relation.child(pane(
+                    w,
+                    format!("inspector:conflict:{index}"),
+                    row()
+                        .child(
+                            text("!")
+                                .text_size(px(t.text_body))
+                                .text_color(color!(t, warning))
+                                .font_weight(FontWeight::BOLD),
+                        )
+                        .tooltip(tooltip_text(t, "Conflicting constraint".into())),
+                ));
+            }
+            group = group.child(relation.child(locate).child(remove));
+        }
+    }
+    group
+}
+
 pub(super) fn inspection(w: Window) -> View {
+    let context = w.sketch_context;
+    let editable = can_type(w);
     let conflicts = computed(move || {
         w.changed.get();
         w.read(|s| {
@@ -472,30 +778,105 @@ pub(super) fn inspection(w: Window) -> View {
         if !open.get() {
             return view();
         }
-        let mut info = col();
-        for (name, field) in [
-            ("inspector:sketch:status", "status"),
-            ("inspector:sketch:dof", "dof"),
-            ("inspector:sketch:state", "state"),
-        ] {
-            info = info.child(telemetry(w, name, field));
-        }
-        info = info.child(dynamic(move || {
-            let report = conflicts.get();
-            if report.is_empty() {
-                return view();
-            }
-            let t = w.colors();
-            pane(
-                w,
-                "inspector:sketch:conflicts",
+        let t = w.colors();
+        let mut info = col()
+            .px(px(4.))
+            .pt(px(17.))
+            .gap(px(11.))
+            .child(dynamic(move || {
+                let report = conflicts.get();
+                if !report.is_empty() {
+                    return pane(
+                        w,
+                        "inspector:sketch:conflicts",
+                        col().child(
+                            text(report)
+                                .text_size(px(t.text_ui))
+                                .text_color(color!(t, warning)),
+                        ),
+                    );
+                }
                 col().child(
-                    text(report)
-                        .text_color(color!(t, warning))
-                        .text_size(px(t.text_ui)),
-                ),
-            )
-        }));
+                    text(move || {
+                        w.changed.get();
+                        w.read(|s| s.sketch_draft().map(|d| d.title()).unwrap_or_default())
+                    })
+                    .text_color(color!(t, dim))
+                    .text_size(px(t.text_ui)),
+                )
+            }))
+            .child(dynamic(move || {
+                if !editable.get() {
+                    return view();
+                }
+                col()
+                    .gap(px(5.))
+                    .child(
+                        text(move || {
+                            w.changed.get();
+                            w.read(|s| match s.sketch_draft() {
+                                Some(d) if d.entering_depth() => "Depth · mm",
+                                Some(d) if d.selection_count() == 1 => "Dimension · mm",
+                                Some(d) if d.sizing_rectangle() => "Rectangle · mm",
+                                _ => "Input · mm",
+                            })
+                        })
+                        .text_size(px(t.text_ui))
+                        .text_color(color!(t, ink)),
+                    )
+                    .child(pane(w, "sketch:typed", numeric_field(w, true).w_full()))
+            }))
+            .child(dynamic(move || {
+                let Some(c) = context.get() else {
+                    return view();
+                };
+                selection_details(w, c)
+            }))
+            .child(dynamic(move || {
+                w.changed.get();
+                let Some((a, b, plane, bodies)) = w.read(|s| {
+                    let draft = s.sketch_draft()?;
+                    if draft.selection_count() > 0
+                        || !draft.sizing_rectangle() && !draft.entering_depth()
+                    {
+                        return None;
+                    }
+                    let (a, b) = draft.rectangle()?;
+                    if a <= 0. || b <= 0. {
+                        return None;
+                    }
+                    let isolated = s.session().view().isolated();
+                    let bodies = s
+                        .session()
+                        .computed_features()
+                        .iter()
+                        .filter(|f| {
+                            !f.suppressed
+                                && f.body.is_some()
+                                && isolated.map_or(!f.hidden, |id| f.id == id)
+                        })
+                        .count();
+                    Some((a, b, draft.plane_label(), bodies))
+                }) else {
+                    return view();
+                };
+                col()
+                    .gap(px(1.))
+                    .pt(px(10.))
+                    .border_t(px(1.))
+                    .border_color(color!(t, rule))
+                    .child(inspection::pair(w, "Plane", plane).px(px(0.)))
+                    .child(inspection::pair(w, "Area", format!("{:.2} mm²", a * b)).px(px(0.)))
+                    .child(inspection::pair(w, "Visible bodies", bodies.to_string()).px(px(0.)))
+            }));
+        info = info.child(pane(
+            w,
+            "inspector:sketch:state",
+            row()
+                .justify_between()
+                .child(telemetry(w, "inspector:sketch:status", "status"))
+                .child(telemetry(w, "inspector:sketch:dof", "dof")),
+        ));
         pane(w, "inspector:sketch", info)
     }))
 }

@@ -288,7 +288,7 @@ fn canvas_can_type_shortcut_letters_in_expressions_and_the_native_field_receives
             "missing native sketch control {name}"
         );
     }
-    let field = keys.ids["sketch:typed:input"];
+    let field = keys.ids["profile:typed:input"];
     assert!(
         !keys.core.key_interest(field),
         "the canvas must not receive a focused input's raw keys"

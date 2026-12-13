@@ -500,10 +500,8 @@ fn wave15_sketch_radius_constraint_project_reference_and_multires_hud_layout() {
         let viewport = find_handle(&mut vis, "viewport");
         let history = find_handle(&mut vis, "history");
         assert!(
-            (viewport.y - (vis.handle("sketch:bar").y + vis.handle("sketch:bar").height)).abs()
-                <= 0.5,
-            "[{label}] 72 px chrome plus 36 px sketch toolbar: {}",
-            viewport.y
+            (viewport.y - 72.).abs() <= 0.5,
+            "[{label}] sketch tools share the command row: {viewport:?}"
         );
         assert!(
             (history.height - 36.0).abs() <= 0.5
@@ -521,21 +519,23 @@ fn wave15_sketch_radius_constraint_project_reference_and_multires_hud_layout() {
         assert!(!boxes_overlap(&bar, &nav), "[{label}] bar vs nav");
         assert!(!boxes_overlap(&compass, &nav), "[{label}] compass vs nav");
 
+        let content = find_handle(&mut vis, "sketch:commands");
+        assert!((content.x - bar.x).abs() < 1. && (content.width - bar.width).abs() < 1.);
+        assert!(vis.horizontal_scroll_ranges(&bar).is_empty());
+        assert!(!has_handle(&mut vis, "sketch:constrain:parallel"));
+        assert!(!has_handle(&mut vis, "sketch:offset"));
         let bar_controls = [
+            "sketch:tool:line",
+            "sketch:tool:rect",
+            "sketch:tool:center_rect",
+            "sketch:tool:slot",
+            "sketch:tool:circle",
+            "sketch:arc",
             "sketch:construction",
-            "sketch:project_edges",
-            "sketch:project_ref",
-            "sketch:offset",
-            "sketch:constrain:h",
-            "sketch:constrain:v",
-            "sketch:constrain:eq",
-            "sketch:constrain:concentric",
-            "sketch:constrain:dist",
-            "sketch:constrain:parallel",
-            "sketch:constrain:perpendicular",
-            "sketch:constrain:fixed",
-            "sketch:constrain:tangent",
-            "sketch:constrain:radius",
+            "sketch:snap",
+            "sketch:tool:trim",
+            "sketch:tool:mirror",
+            "sketch:auto_constrain",
         ];
         let btns: Vec<HandleInfo> = bar_controls
             .iter()
@@ -546,10 +546,10 @@ fn wave15_sketch_radius_constraint_project_reference_and_multires_hud_layout() {
                 b.width > 0.0
                     && b.height > 0.0
                     && b.x >= bar.x - 0.5
-                    && b.x + b.width <= bar.x + bar.width + 0.5
+                    && b.x + b.width <= content.x + content.width + 0.5
                     && b.y >= bar.y - 0.5
                     && b.y + b.height <= bar.y + bar.height + 0.5,
-                "[{label}] `{}` outside sketch:bar {bar:?}: {b:?}",
+                "[{label}] `{}` outside fixed sketch bar {content:?}: {b:?}",
                 b.name
             );
         }

@@ -49,6 +49,15 @@ impl Draft {
     pub(in crate::shell_nsh) fn selection_count(&self) -> usize {
         self.selected_segments.len()
     }
+    pub(in crate::shell_nsh) fn drawing_state(&self) -> (String, bool, bool) {
+        (
+            self.active_tool(),
+            self.freeform.construction,
+            self.points.len() > 1
+                || !self.freeform.lines.is_empty()
+                || !self.projected_edges.is_empty(),
+        )
+    }
     fn relation_segments(&self, kind: K) -> Vec<usize> {
         match kind {
             K::Horizontal { segment }
