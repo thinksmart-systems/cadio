@@ -13,9 +13,9 @@ use cadio_model::commands::{
     DatumPlaneParams, DefeatureMode, DefeatureParams, DeleteFacesParams, DimensionParams,
     DirectionRef, DraftParams, ExplicitPlane, FilletParams, FilletRadiusLaw, FilletVariableParams,
     HealParams, LoftParams, LoftSectionSpec, MATE, MIRROR, MateParams, MirrorParams,
-    MoveFacesParams, OCCURRENCE, OccurrenceParams, OffsetFacesParams, PartitionKeepMode,
-    PartitionParams, PlaneRef, ProfileArc, ReplaceFaceParams, ReplaceSurface, ShellParams,
-    SweepCurve, SweepParams, SweepPath, default_min_edge_length, default_sew_tolerance,
+    MoveFacesParams, OCCURRENCE, OffsetFacesParams, PartitionKeepMode, PartitionParams, PlaneRef,
+    ProfileArc, ReplaceFaceParams, ReplaceSurface, ShellParams, SweepCurve, SweepParams, SweepPath,
+    default_min_edge_length, default_sew_tolerance,
 };
 use cadio_model::{
     Document, DocumentId, MateKind, Record, Sense, SourceLocation, TopologyAnchor, Unit,
@@ -5113,18 +5113,27 @@ impl<'a> EvalCtx<'a> {
                 tp.feature_metas.push(FeatureMeta { line, fields });
                 Ok(Value::Part(tp))
             }
-            "place_feature" => {
-                check_arity(method, args, 3, span, self.source)?;
+            "place_feature" | "occurrence" => {
+                let instance = method == "occurrence";
+                let arity = if instance { 4 } else { 3 };
+                check_arity(method, args, arity, span, self.source)?;
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let target = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 let Value::Placement(p) = &args[2] else {
                     return Err(self.source.err(
                         arg_exprs[2].span(),
-                        "`.place_feature(...)` expects a `Placement`",
+                        format!("`.{method}(...)` expects a `Placement`"),
                     ));
                 };
                 self.ensure_feature_id_free(&tp.part, &id, span)?;
-                tp.part = tp.part.place_feature(&id, &target, p.placement);
+                tp.part = if instance {
+                    let quantity = expect_u32(&args[3], arg_exprs[3].span(), self.source)?;
+                    tp.part
+                        .occurrence(&id, &target, p.placement, quantity)
+                        .map_err(|error| self.source.err(span, error))?
+                } else {
+                    tp.part.place_feature(&id, &target, p.placement)
+                };
                 tp.feature_metas.push(FeatureMeta {
                     line,
                     fields: p.fields(active_loop),
@@ -7527,17 +7536,7 @@ fn build_evaluated_design(ctx: EvalCtx<'_>) -> Result<EvaluatedDesign, DslEvalEr
     // mates and tracking the originating AST occurrence metadata so ownership and bindings stay exact.
     let expanded_leaves = expand_assembly_leaves(&ctx.assemblies, &raw_assemblies)?;
     for (leaf, meta_opt) in expanded_leaves {
-        let occurrence = OccurrenceParams {
-            definition: leaf.definition.clone(),
-            x: leaf.placement.offset()[0],
-            y: leaf.placement.offset()[1],
-            z: leaf.placement.offset()[2],
-            spin: leaf.placement.turn(),
-            tilt: leaf.placement.tilt(),
-            roll: leaf.placement.roll(),
-            quantity: i64::from(leaf.quantity),
-            unit: None,
-        };
+        let occurrence = leaf.placement.occurrence(&leaf.definition, leaf.quantity);
         let mut params = serde_json::to_value(occurrence).unwrap_or(serde_json::Value::Null);
         if let Some(resolved) = crate::definition_of(&raw_parts, &leaf.definition)
             && let Some(slot) = params.get_mut("definition")

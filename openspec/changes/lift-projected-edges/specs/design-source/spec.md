@@ -19,6 +19,16 @@ A lifted sketch SHALL retain the source body, edge identity and endpoint mapping
 - **THEN** the sketch retains the association without moving any contour vertices
 - **AND** a missing edge still prevents evaluation
 
+#### Scenario: Project from a placed instance
+- **WHEN** a sketch projects an instance with a distinct placement from its definition
+- **THEN** the instance keeps its identity, transform and quantity before the sketch in the program
+- **AND** repositioning the instance uses absolute coordinates and updates the sketch on both cold and cached evaluation
+
 #### Scenario: A source lies outside the part
 - **WHEN** a sketch references a body that the current Rust part cannot build
 - **THEN** the lift reports the sketch and its unavailable source as incomplete, even if a local body has the same short name
+
+#### Scenario: A definition changes after placement
+- **WHEN** a fillet changes the definition before a projected sketch is evaluated
+- **THEN** the sketch and its cache key use the updated geometry at the instance placement
+- **AND** a projection which requires the assembly mate solver is reported as incomplete

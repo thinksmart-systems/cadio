@@ -1,2 +1,4 @@
 - [x] Preserve the source edge and endpoint mapping through Sketch, lifting and safe evaluation.
 - [x] Share endpoint ownership validation and test resize, failure, reopen and STEP transfer.
+- [x] Preserve referenced instances and check absolute placement through cached evaluation and reopening.
+- [x] Rebuild placed references after definition edits, including cache hits, and refuse projections from mate-solved placements in standalone parts.

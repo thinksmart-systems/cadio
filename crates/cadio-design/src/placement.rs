@@ -103,6 +103,25 @@ impl Placement {
         self.offset
     }
 
+    pub(crate) fn occurrence(
+        self,
+        definition: &str,
+        quantity: u32,
+    ) -> cadio_model::commands::OccurrenceParams {
+        let [x, y, z] = self.offset;
+        cadio_model::commands::OccurrenceParams {
+            definition: definition.to_owned(),
+            x,
+            y,
+            z,
+            spin: self.turn,
+            tilt: self.tilt,
+            roll: self.roll,
+            quantity: i64::from(quantity),
+            unit: None,
+        }
+    }
+
     /// Convert this placement into the model's [`cadio_model::OccurrencePlacement`].
     pub fn to_occurrence_placement(self) -> cadio_model::OccurrencePlacement {
         cadio_model::OccurrencePlacement {

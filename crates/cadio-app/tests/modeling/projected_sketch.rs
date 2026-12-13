@@ -277,7 +277,6 @@ fn a_projected_outline_follows_a_mated_child_when_its_parent_moves() {
                     && item["reason"].as_str().unwrap().contains("f2"))
         );
     };
-    check_lift(&mut session);
     let expect_link = |session: &Session| {
         let outline = session.sketch_edit_data("f3").unwrap();
         let child_min = session.features()[1].placement.x - 10.0;

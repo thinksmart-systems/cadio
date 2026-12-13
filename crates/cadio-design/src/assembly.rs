@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::panic::Location;
 
 use cadio_model::commands::{
-    FIT, FitParams, MATE, MateParams, OCCURRENCE, OccurrenceParams, PATTERN_CIRCULAR,
-    PATTERN_LINEAR, PatternCircularParams, PatternLinearParams,
+    FIT, FitParams, MATE, MateParams, OCCURRENCE, PATTERN_CIRCULAR, PATTERN_LINEAR,
+    PatternCircularParams, PatternLinearParams,
 };
 use cadio_model::{
     AssemblyMate, Document, DocumentId, MateKind, OccurrencePlacement, Record, SourceLocation,
@@ -137,18 +137,7 @@ impl Assembly {
         quantity: u32,
     ) -> Result<Self, String> {
         let at = SourceLocation::new(Location::caller().file(), Location::caller().line());
-        let offset = placement.offset();
-        let params = OccurrenceParams {
-            definition: definition.to_owned(),
-            x: offset[0],
-            y: offset[1],
-            z: offset[2],
-            spin: placement.turn(),
-            tilt: placement.tilt(),
-            roll: placement.roll(),
-            quantity: i64::from(quantity),
-            unit: None,
-        };
+        let params = placement.occurrence(definition, quantity);
         cadio_model::commands::validate_assembly(
             OCCURRENCE,
             &serde_json::to_value(&params).map_err(|error| error.to_string())?,
@@ -450,18 +439,7 @@ impl Assembly {
             } else {
                 occurrence.placement
             };
-            let offset = placement.offset();
-            let params = OccurrenceParams {
-                definition: occurrence.definition.clone(),
-                x: offset[0],
-                y: offset[1],
-                z: offset[2],
-                spin: placement.turn(),
-                tilt: placement.tilt(),
-                roll: placement.roll(),
-                quantity: i64::from(occurrence.quantity),
-                unit: None,
-            };
+            let params = placement.occurrence(&occurrence.definition, occurrence.quantity);
             records.push(
                 Record::new(
                     format!("{}/{}#{index}", self.name, occurrence.definition),
