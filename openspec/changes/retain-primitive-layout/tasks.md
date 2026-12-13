@@ -1,0 +1,3 @@
+- [x] Share primitive creation and distinguish authored from automatic placement.
+- [x] Retain the neighbour and compute the same position on replay and standalone evaluation.
+- [x] Compare a centred bore after STEP transfer and exercise repeated source conversion.

@@ -20,9 +20,9 @@ Five benchmarks author their parts in memory (nothing is added to `examples/`) a
 
 | Benchmark | Digest (`sha256`) | `observe.report` (`bodies` / `faces` / `edges` / `volume mm³` / `area mm²`) | Active Volume (`!suppressed`) | Visible Volume (`!suppressed && !hidden`) | BOM (`observe.bom`) |
 | --- | --- | --- | --- | --- | --- |
-| [`nema17_bracket.cadio`](../examples/benchmarks/nema17_bracket.cadio) | `681022028d32f10788d886a11c5dfc1c436f87bed1673bac1f181a126a704f3e` | `6` / `32` / `60` / `28697.8861` / `12982.3961` | `28768.5720` | `28697.8861` | `M3x10 Mounting Bolt` × `4` |
-| [`flanged_coupling.cadio`](../examples/benchmarks/flanged_coupling.cadio) | `f2c54f96cc48ac20c5e0bc7100ed7374d1c7f7cc1d373dd44a2a4139e5100ece` | `7` / `23` / `23` / `56609.7979` / `17816.6781` | `72613.4636` | `56609.7979` | `Drive Shaft Ø19.9` × `1`, `M6x16 Flange Bolt` × `4` |
-| [`enclosure_shell.cadio`](../examples/benchmarks/enclosure_shell.cadio) | `68837f9f5efb04f62007394285e0e5afee0437530e9162df38a63ee1eabe9c18` | `6` / `50` / `118` / `59051.7770` / `46823.8637` | `78846.3186` | `59051.7770` | `Enclosure Lid` × `1`, `PCB Standoff M3` × `4` |
+| [`nema17_bracket.cadio`](../examples/benchmarks/nema17_bracket.cadio) | `b9a89da660d0a2f5989609e315eb5d5ac31b04451101b56154e5e3c4469b13d5` | `6` / `32` / `60` / `28697.8861` / `12982.3961` | `28768.5720` | `28697.8861` | `M3x10 Mounting Bolt` × `4` |
+| [`flanged_coupling.cadio`](../examples/benchmarks/flanged_coupling.cadio) | `345d3ead4a4db8886271dd6b586aa807cf89bf9e6471a764d27125cd16eef7d2` | `7` / `23` / `23` / `56609.7979` / `17816.6781` | `72613.4636` | `56609.7979` | `Drive Shaft Ø19.9` × `1`, `M6x16 Flange Bolt` × `4` |
+| [`enclosure_shell.cadio`](../examples/benchmarks/enclosure_shell.cadio) | `6ee66c63211edd92381242a04958d3cf5d3cbe22ff6456b079b2e1f99ecf7f63` | `6` / `50` / `118` / `59051.7770` / `46823.8637` | `78846.3186` | `59051.7770` | `Enclosure Lid` × `1`, `PCB Standoff M3` × `4` |
 
 ---
 
@@ -37,8 +37,8 @@ Five benchmarks author their parts in memory (nothing is added to `examples/`) a
   - Measured per bolt: `faces: 3`, `edges: 3`, `volume: 70.6858 mm³`, `area: 108.3849 mm²` (BOM total: `282.7433 mm³`).
 
 **STEP / STL export metrics (verified in `mechanical_benchmarks`):**
-- `f1`: STEP `13` faces (`16787` B, `ISO-10303-21;` round-trip verified); STL `2592` triangles (`652186` B ASCII, `129684` B binary, closed mesh).
-- `f2`: STEP `7` faces (`7025` B, `ISO-10303-21;` round-trip verified); STL `2064` triangles (`510304` B ASCII, `103284` B binary, closed mesh).
+- `f1`: STEP `13` faces (`34145` B, `ISO-10303-21;` round-trip verified); STL `2584` triangles (`655428` B ASCII, `129284` B binary, closed mesh).
+- `f2`: STEP `7` faces (`14669` B, `ISO-10303-21;` round-trip verified); STL `2064` triangles (`492201` B ASCII, `103284` B binary, closed mesh).
 
 **Parametric edit plan (`--base`):**
 - `doc.set_constraints` on `f1` extending base foot `Distance(0, 1)` from `42.3 mm` to `55.0 mm`:
@@ -61,8 +61,8 @@ Five benchmarks author their parts in memory (nothing is added to `examples/`) a
 - **`f10` (`fit f1 ↔ f4`)**: `doc.fit` (`a: "f1"`, `b: "f4"`, `declared: 0.05`, `tolerance: 0.01`).
 
 **STEP / STL export metrics (verified in `mechanical_benchmarks`):**
-- `f1`: STEP `4` faces (`3175` B, `ISO-10303-21;` round-trip verified); STL `4096` triangles (`1009107` B ASCII, `204884` B binary, closed mesh).
-- `f2`: STEP `4` faces (`3159` B, `ISO-10303-21;` round-trip verified); STL `4096` triangles (`993096` B ASCII, `204884` B binary, closed mesh).
+- `f1`: STEP `4` faces (`6379` B, `ISO-10303-21;` round-trip verified); STL `4096` triangles (`1015678` B ASCII, `204884` B binary, closed mesh).
+- `f2`: STEP `4` faces (`6363` B, `ISO-10303-21;` round-trip verified); STL `4096` triangles (`996856` B ASCII, `204884` B binary, closed mesh).
 
 **Parametric edit plan (`--base`):**
 - `doc.set_params` on `f1` widening `outer` (`32.0 → 36.0`) and `top` (`28.0 → 32.0`):
@@ -76,16 +76,16 @@ Five benchmarks author their parts in memory (nothing is added to `examples/`) a
 **Assembly structure & constraints:**
 - **`f1` (`Enclosure Blank`, suppressed) → `f2` (`f1 shelled`)**: `doc.create_profile` (`100.0 × 65.0 × 30.0 mm`, `below: 15.0`, `above: 15.0`) + 7 Wave 13 `doc.set_constraints` (`fixed` at `(-50.0, -32.5)`, `horizontal` ×2, `vertical` ×2, `distance` ×2), hollowed by `doc.shell` (`wall: 2.5 mm`, `open: "top"`).
   - Measured `f1` (suppressed): `faces: 6`, `edges: 12`, `volume: 195000.0000 mm³`, `area: 22900.0000 mm²`, `constraints: 7`.
-  - Measured `f2` (active shell): `faces: 18`, `edges: 64`, `volume: 38250.0000 mm³`, `area: 31425.0000 mm²`.
+  - Measured `f2` (active shell): `faces: 12`, `edges: 34`, `volume: 38250.0000 mm³`, `area: 31425.0000 mm²`.
 - **`f3` (`Enclosure Lid`, hidden) + `f4` (occurrence)**: `doc.create_profile` (`100.0 × 65.0 × 3.0 mm`) + 7 `doc.set_constraints` + `doc.fillet` (`radius: 4.0 mm`) + `doc.occurrence` (`z: 16.5`, `quantity: 1`).
   - Measured: `faces: 10`, `edges: 24`, `volume: 19458.7964 mm³`, `area: 13941.9292 mm²`.
 - **`f5` (`PCB Standoff M3`, hidden) + `f6..f9` (occurrences)**: `doc.create_body` (`8.0 × 8.0 × 6.0 mm`) + `doc.cut_hole` (`radius: 1.6 mm`) + 4 × `doc.occurrence` on `80.0 × 45.0 mm` inner mounting pattern (`(±40.0, ±22.5, -9.5)`).
   - Measured per standoff: `faces: 7`, `edges: 15`, `volume: 335.7451 mm³`, `area: 364.2336 mm²` (BOM total: `1342.9805 mm³`).
 
 **STEP / STL export metrics (verified in `mechanical_benchmarks`):**
-- `f2`: STEP `18` faces (`30883` B, `ISO-10303-21;` round-trip verified); STL `92` triangles (`18170` B ASCII, `4684` B binary, closed mesh).
-- `f3`: STEP `10` faces (`11497` B, `ISO-10303-21;` round-trip verified); STL `2060` triangles (`489718` B ASCII, `103084` B binary, closed mesh).
-- `f5`: STEP `7` faces (`6900` B, `ISO-10303-21;` round-trip verified); STL `2064` triangles (`495222` B ASCII, `103284` B binary, closed mesh).
+- `f2`: STEP `12` faces (`32894` B, `ISO-10303-21;` round-trip verified); STL `44` triangles (`8328` B ASCII, `2284` B binary, closed mesh).
+- `f3`: STEP `10` faces (`24514` B, `ISO-10303-21;` round-trip verified); STL `2060` triangles (`516713` B ASCII, `103084` B binary, closed mesh).
+- `f5`: STEP `7` faces (`14490` B, `ISO-10303-21;` round-trip verified); STL `2064` triangles (`476904` B ASCII, `103284` B binary, closed mesh).
 
 **Parametric edit plan (`--base`):**
 - Resizes `f1` and `f3` from `100.0 × 65.0 mm` to `110.0 × 70.0 mm` via `doc.set_constraints`, suppresses `f2`, and re-shells `f1` at `wall: 3.0 mm` (`doc.shell` → `f10`):

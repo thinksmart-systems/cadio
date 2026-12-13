@@ -32,7 +32,16 @@ impl Session {
             };
             return cadio_model::Record::new(id, &recipe.command, params);
         }
-        cadio_model::Record::new(id, command, params)
+        let mut record = cadio_model::Record::new(id, command, params);
+        if let [created] = created
+            && let [.., previous, feature] = self.features()
+            && &feature.id == created
+            && previous.body.is_some()
+            && cadio_model::Record::can_arrange(command, &record.params)
+        {
+            record = record.resolving("beside", [previous.id.clone()]);
+        }
+        record
     }
 }
 
@@ -661,10 +670,31 @@ pub fn replay_record(
     };
     // A record that carries a source location is a design statement: its body states its
     // own coordinates, and its boolean combines solids rather than outlines.
+    if let Some(ids) = record.resolved.get("beside") {
+        let [id] = ids.as_slice() else {
+            return Err(ProgramError::Refused {
+                record: record.id.clone(),
+                message: "expected one neighbouring body".to_owned(),
+            });
+        };
+        if !cadio_model::Record::can_arrange(&record.command, &params)
+            || session
+                .document_feature(id)
+                .and_then(|f| f.body.as_ref())
+                .is_none()
+        {
+            return Err(ProgramError::Refused {
+                record: record.id.clone(),
+                message: format!("missing neighbouring body `{id}`"),
+            });
+        }
+        session.beside = Some(id.clone());
+    }
     session.set_statement_record(record.at.is_some());
     let outcome = registry.call(&record.command, params, session, ui);
     session.expect_id(None);
     session.set_statement_record(false);
+    session.beside = None;
     outcome.map_err(|error| ProgramError::Refused {
         record: record.id.clone(),
         message: error.to_string(),

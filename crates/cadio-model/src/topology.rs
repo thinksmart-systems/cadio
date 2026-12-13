@@ -303,6 +303,35 @@ pub struct Body {
 }
 
 impl Body {
+    /// X coordinate for a new body laid out beside this one.
+    pub fn adjacent_x(&self, x: f64, width: f64) -> f64 {
+        x + self.layout_width() * 0.5 + width * 0.5 + 10.0
+    }
+
+    /// How wide a body is along x, in model units.
+    ///
+    /// Vertices alone are not enough: a cylinder's only vertices sit on its seam,
+    /// so its width comes from the radius of its circular edges.
+    pub fn layout_width(&self) -> f64 {
+        let mut low = f64::INFINITY;
+        let mut high = f64::NEG_INFINITY;
+        for vertex in &self.vertices {
+            low = low.min(vertex.point.x);
+            high = high.max(vertex.point.x);
+        }
+        for curve in &self.curves {
+            if let CurveDef::Circle { centre, radius, .. } = curve {
+                low = low.min(centre.x - radius);
+                high = high.max(centre.x + radius);
+            }
+        }
+        if low.is_finite() && high.is_finite() {
+            (high - low).max(1.0)
+        } else {
+            1.0
+        }
+    }
+
     /// An edge by id.
     ///
     /// A body the kernel builds appends ids in creation order, so `edges` is sorted by id and a binary search

@@ -962,6 +962,7 @@ pub struct Session {
     /// and its boolean combines two solids where a click's boolean combines two outlines: the
     /// record a design writes names the bodies its own statements built.
     statement_record: bool,
+    beside: Option<String>,
     /// Maps design-source edit feature aliases (e.g. `part/off` -> `part/b`) during replay.
     feature_aliases: std::collections::BTreeMap<String, String>,
     /// Persistent per-feature B-Rep topological lineage scope backed by `CellTracker`.
@@ -1258,6 +1259,7 @@ impl Session {
             design_replay_note: None,
             expected_id: None,
             statement_record: false,
+            beside: None,
             feature_aliases: std::collections::BTreeMap::new(),
             brep_scope: brep_scope::BRepScope::default(),
             link_base: None,
@@ -3350,18 +3352,11 @@ impl Session {
         // A statement already states where its body is: the source's own coordinates are the
         // frame the check measures in, so a placement on top would show the part somewhere the
         // rules never looked. A clicked body has no such frame, and goes beside the last one.
-        let is_face_profile = recipe.command == cadio_model::commands::CREATE_PROFILE
-            && recipe
-                .params
-                .get("at")
-                .and_then(serde_json::Value::as_f64)
-                .unwrap_or(0.0)
-                .abs()
-                > 1e-9;
-        let placement = if self.statement_record
-            || is_face_profile
+        let anchored_profile = recipe.command == cadio_model::commands::CREATE_PROFILE
+            && !cadio_model::Record::can_arrange(&recipe.command, &recipe.params);
+        let placement = if (self.statement_record && self.beside.is_none())
+            || anchored_profile
             || recipe.is_boolean()
-            || projection::has_projections(&recipe)
         {
             Placement::default()
         } else {
@@ -3374,9 +3369,19 @@ impl Session {
             if self.statement_record {
                 id.split('/').next().unwrap_or(&id).to_owned()
             } else {
-                format!("Body {id}")
+                match recipe.command.as_str() {
+                    "doc.create_slot" => format!("Slot {id}"),
+                    "doc.create_cylinder" => format!("Cylinder {id}"),
+                    _ => format!("Body {id}"),
+                }
             }
         });
+        let size = match recipe.command.as_str() {
+            "doc.create_slot" | "doc.create_cylinder" => {
+                recipe.params["height"].as_f64().unwrap_or_default()
+            }
+            _ => Self::body_extent(&body),
+        };
         self.brep_scope.seed_body(&id, &body);
         self.document.features.push(Feature {
             id: id.clone(),
@@ -3387,7 +3392,7 @@ impl Session {
             top_fillet: None,
             four_edge: None,
             fillet: None,
-            size: Self::body_extent(&body) as f32,
+            size: size as f32,
             body: Some(std::sync::Arc::new(body)),
             recipe: Some(recipe),
             placement,
@@ -3403,20 +3408,17 @@ impl Session {
     /// A person's first act after creating two bodies is to look at both, so a new
     /// body is placed to the right of the last one instead of on top of it.
     fn next_placement(&self, extent: f64) -> Placement {
-        let Some(last) = self.document.features.last() else {
+        let previous = match self.beside.as_deref() {
+            Some(id) => self.document_feature(id),
+            None => self.document.features.last(),
+        };
+        let Some(last) = previous else {
             return Placement::default();
         };
         let Some(body) = last.body.as_ref() else {
             return Placement::default();
         };
-        // Bodies are built about their own centre, so the gap is measured from
-        // half of each body plus the space a person wants between them.
-        let last_extent = Self::body_extent(body);
-        Placement::at(
-            last.placement.x + last_extent * 0.5 + extent * 0.5 + 10.0,
-            0.0,
-            0.0,
-        )
+        Placement::at(body.adjacent_x(last.placement.x, extent), 0., 0.)
     }
 
     /// How wide the docks were the last time this document was arranged.
@@ -4001,28 +4003,9 @@ impl Session {
         }
     }
 
-    /// How wide a body is along x, in model units.
-    ///
-    /// Vertices alone are not enough: a cylinder's only vertices sit on its seam,
-    /// so its width comes from the radius of its circular edges.
+    /// Width used for arranging new bodies.
     pub fn body_extent(body: &cadio_model::Body) -> f64 {
-        let mut low = f64::INFINITY;
-        let mut high = f64::NEG_INFINITY;
-        for vertex in &body.vertices {
-            low = low.min(vertex.point.x);
-            high = high.max(vertex.point.x);
-        }
-        for curve in &body.curves {
-            if let cadio_model::CurveDef::Circle { centre, radius, .. } = curve {
-                low = low.min(centre.x - radius);
-                high = high.max(centre.x + radius);
-            }
-        }
-        if low.is_finite() && high.is_finite() {
-            (high - low).max(1.0)
-        } else {
-            1.0
-        }
+        body.layout_width()
     }
 
     /// Union, subtract, or intersect the named solid features.
@@ -6549,31 +6532,7 @@ impl Session {
             params["plane"] = serde_json::Value::from(plane);
         }
         let recipe = Recipe::new("doc.create_slot", params);
-        let body = self.build_recipe(&recipe)?;
-        let placement = self.next_placement(Self::body_extent(&body));
-
-        self.checkpoint();
-        let id = self.take_id();
-        let name = name.unwrap_or_else(|| format!("Slot {id}"));
-        self.brep_scope.seed_body(&id, &body);
-        self.document.features.push(Feature {
-            id: id.clone(),
-            name,
-            geometry: true,
-            suppressed: false,
-            hidden: false,
-            top_fillet: None,
-            four_edge: None,
-            fillet: None,
-            size: height as f32,
-            body: Some(std::sync::Arc::new(body)),
-            recipe: Some(recipe),
-            placement,
-            sketch_constraints: Vec::new(),
-            datum: None,
-        });
-        self.rollback = self.document.features.len();
-        Ok(self.document.features.last().expect("just pushed"))
+        self.create_from(recipe, name)
     }
 
     pub fn create_cylinder(
@@ -6586,31 +6545,7 @@ impl Session {
             "doc.create_cylinder",
             serde_json::json!({ "radius": radius, "height": height }),
         );
-        let body = self.build_recipe(&recipe)?;
-        let placement = self.next_placement(Self::body_extent(&body));
-
-        self.checkpoint();
-        let id = self.take_id();
-        let name = name.unwrap_or_else(|| format!("Cylinder {id}"));
-        self.brep_scope.seed_body(&id, &body);
-        self.document.features.push(Feature {
-            id: id.clone(),
-            name,
-            geometry: true,
-            suppressed: false,
-            hidden: false,
-            top_fillet: None,
-            four_edge: None,
-            fillet: None,
-            size: height as f32,
-            body: Some(std::sync::Arc::new(body)),
-            recipe: Some(recipe),
-            placement,
-            sketch_constraints: Vec::new(),
-            datum: None,
-        });
-        self.rollback = self.document.features.len();
-        Ok(self.document.features.last().expect("just pushed"))
+        self.create_from(recipe, name)
     }
 
     pub fn add_fixture_body(&mut self, name: Option<String>) -> String {

@@ -547,37 +547,7 @@ struct TrackedPlacement {
     roll: TrackedScalar,
 }
 
-impl TrackedPlacement {
-    fn origin_at(line: usize, active_loop: Option<usize>) -> Self {
-        Self {
-            placement: Placement::origin(),
-            x: TrackedScalar::implicit(0.0, "Placement::origin() (implicit x)", line, active_loop),
-            y: TrackedScalar::implicit(0.0, "Placement::origin() (implicit y)", line, active_loop),
-            z: TrackedScalar::implicit(0.0, "Placement::origin() (implicit z)", line, active_loop),
-            spin: TrackedScalar::implicit(0.0, "implicit spin (0.0)", line, active_loop),
-            tilt: TrackedScalar::implicit(0.0, "implicit tilt (0.0)", line, active_loop),
-            roll: TrackedScalar::implicit(0.0, "implicit roll (0.0)", line, active_loop),
-        }
-    }
-
-    fn fields(&self, active_loop: Option<usize>) -> Vec<FieldRecordEntry> {
-        [
-            ("x", &self.x),
-            ("y", &self.y),
-            ("z", &self.z),
-            ("spin", &self.spin),
-            ("tilt", &self.tilt),
-            ("roll", &self.roll),
-        ]
-        .into_iter()
-        .map(|(key, scalar)| FieldRecordEntry {
-            json_key: key.to_owned(),
-            ownership: scalar.to_ownership(active_loop, key),
-            binding_expr: scalar.as_binding_expr(),
-        })
-        .collect()
-    }
-}
+mod placement;
 
 #[derive(Clone, Debug)]
 enum TrackedArcTarget {
@@ -5111,6 +5081,15 @@ impl<'a> EvalCtx<'a> {
                     .feature(&id, command)
                     .map_err(|err| self.source.err(span, err.to_string()))?;
                 tp.feature_metas.push(FeatureMeta { line, fields });
+                Ok(Value::Part(tp))
+            }
+            "beside" => {
+                check_arity(method, args, 1, span, self.source)?;
+                let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
+                tp.part = tp
+                    .part
+                    .beside(&id)
+                    .map_err(|err| self.source.err(span, err))?;
                 Ok(Value::Part(tp))
             }
             "place_feature" | "occurrence" => {

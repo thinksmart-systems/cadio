@@ -154,6 +154,21 @@ pub struct Record {
 }
 
 impl Record {
+    /// Free primitives can be laid out beside another body. Projected and
+    /// face-based sketches already have their own coordinate frame.
+    pub fn can_arrange(command: &str, params: &Value) -> bool {
+        match command {
+            "doc.create_body" | "doc.create_cylinder" | "doc.create_slot" | "doc.revolve" => true,
+            "doc.create_profile" => {
+                params["at"].as_f64().unwrap_or_default().abs() <= 1e-9
+                    && !params["projections"]
+                        .as_array()
+                        .is_some_and(|links| !links.is_empty())
+            }
+            _ => false,
+        }
+    }
+
     /// A command that selected nothing.
     pub fn new(id: impl Into<String>, command: impl Into<String>, params: Value) -> Self {
         Self {

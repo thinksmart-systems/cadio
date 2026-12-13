@@ -465,6 +465,13 @@ fn emit_part_body(
             &emitted,
         ) {
             Ok(created_target) => {
+                if let Some(previous) = record.resolved.get("beside").and_then(|ids| ids.first()) {
+                    let local = strip_part_prefix(part_name, previous);
+                    w.push_line(&format!(
+                        "        .beside({}).expect(\"neighbouring body\")",
+                        rust_str(local)
+                    ));
+                }
                 emitted.insert(feature_id);
                 if record.command == DATUM_PLANE {
                     known_datums.insert(feature_id.to_owned());
@@ -669,6 +676,9 @@ fn emit_part_feature(
     known_datums: &BTreeSet<String>,
     emitted: &BTreeSet<&str>,
 ) -> Result<Option<String>, String> {
+    if let Some(previous) = record.resolved.get("beside").and_then(|ids| ids.first()) {
+        identity::require_local(previous, part_name, emitted)?;
+    }
     match record.command.as_str() {
         CREATE_BODY => {
             let p: CreateBodyParams = serde_json::from_value(record.params.clone())
@@ -3723,47 +3733,7 @@ fn unique_feature_id(base: &str, used: &mut BTreeSet<String>) -> String {
     }
 }
 
-fn collect_entity_ids(record: &Record) -> Vec<String> {
-    let mut ids = Vec::new();
-    let mut push = |id: &str| {
-        if !id.is_empty() && !ids.iter().any(|seen| seen == id) {
-            ids.push(id.to_owned());
-        }
-    };
-    push(&record.id);
-    for values in record.resolved.values() {
-        for value in values {
-            push(value);
-        }
-    }
-    for key in ["id", "a", "b", "definition", "profile", "on"] {
-        if let Some(id) = record.params.get(key).and_then(serde_json::Value::as_str) {
-            push(id);
-        }
-    }
-    if let Some(sections) = record
-        .params
-        .get("sections")
-        .and_then(serde_json::Value::as_array)
-    {
-        for section in sections {
-            if let Some(feature) = section.get("feature").and_then(serde_json::Value::as_str) {
-                push(feature);
-            }
-        }
-    }
-    for role in ["parent", "child"] {
-        if let Some(entity) = record
-            .params
-            .get(role)
-            .and_then(|v| v.get("entity"))
-            .and_then(serde_json::Value::as_str)
-        {
-            push(entity);
-        }
-    }
-    ids
-}
+use identity::collect_entity_ids;
 
 fn build_manifest(
     document: &Document,
