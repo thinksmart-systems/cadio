@@ -11,3 +11,7 @@ The command and desktop SHALL apply only a reviewed base and a reviewed proposal
 #### Scenario: Repeated acceptance
 - **WHEN** an identical request follows a successful application
 - **THEN** the document, revision and undo depth stay unchanged
+
+#### Scenario: A proposal has a named part or a bound dimension
+- **WHEN** the current state already matches the replayed proposal including its document identity
+- **THEN** a retry keeps the current history, but substituting a proposal with different recorded inputs is refused even when the geometry is identical

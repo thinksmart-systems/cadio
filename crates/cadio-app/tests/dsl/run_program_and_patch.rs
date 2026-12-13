@@ -922,6 +922,42 @@ fn cli_plan_review_and_apply_read_the_part_beside_the_document() {
 }
 
 #[test]
+fn retry_recognises_resolved_dimensions_but_still_checks_the_proposed_source() {
+    let dir = TempDir::new("resolved-retry");
+    let path = dir.path().join("proposal.cadio");
+    let mut proposal = Document::parse(&build_saved_box_document()).unwrap();
+    let width = format!("{}.width", proposal.program[0].id);
+    proposal.parameters.insert("span".into(), "35".into());
+    proposal.bindings.insert(width, "span".into());
+    std::fs::write(&path, proposal.to_text()).unwrap();
+
+    let mut driver = cadio_app::session::driver::Driver::new();
+    let review = driver
+        .call("doc.patch", json!({"path":path}))
+        .unwrap()
+        .result;
+    let args = json!({"path":path, "base_digest":review["base_digest"], "expected_digest":review["digest"]});
+    driver.call("doc.apply_patch", args.clone()).unwrap();
+    let resolved = program::save(driver.session());
+    assert_eq!(resolved.program[0].params["width"], 35.);
+    assert_ne!(resolved.digest(), proposal.digest());
+    let revision = driver.session().revision();
+    driver.call("doc.apply_patch", args.clone()).unwrap();
+    assert_eq!(driver.session().revision(), revision);
+    assert_eq!(driver.session().undo_depth(), 1);
+
+    // Different recorded inputs that replay to the very same geometry are still a substitution.
+    std::fs::write(&path, resolved.to_text()).unwrap();
+    let error = driver.call("doc.apply_patch", args).unwrap_err();
+    assert!(
+        error.to_string().contains("proposed file changed"),
+        "{error}"
+    );
+    assert_eq!(driver.session().revision(), revision);
+    assert_eq!(driver.session().undo_depth(), 1);
+}
+
+#[test]
 fn patch_acceptance_checks_both_reviewed_versions_and_retry_preserves_history() {
     use cadio_app::session::driver::Driver;
     let dir = TempDir::new("reviewed-versions");

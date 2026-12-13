@@ -27,21 +27,25 @@ pub(super) fn apply(
             params.expected_digest, review.digest
         )));
     }
-    // A retry after success has already reached its destination.
-    if review.base_digest == review.digest {
+    if !review.drift.is_empty() {
+        return Err(CommandError::Refused(format!(
+            "the patch was written against a document that has moved on, so nothing \
+         was applied: {}",
+            review.drift.join("; ")
+        )));
+    }
+    let replayed = replayed
+        .ok_or_else(|| CommandError::Refused("the proposed document did not replay".into()))?;
+    // Bindings and topology selectors can resolve to different saved values on replay.
+    // Compare the two editable documents only after checking the original proposal.
+    let destination = crate::session::program::save(&replayed);
+    if review.base_digest == destination.digest().to_string() {
         return Ok(document_path(ctx.session));
     }
     if params.base_digest != review.base_digest {
         return Err(CommandError::Refused(format!(
             "the open document changed since review: expected {}, found {}",
             params.base_digest, review.base_digest
-        )));
-    }
-    if !review.drift.is_empty() {
-        return Err(CommandError::Refused(format!(
-            "the patch was written against a document that has moved on, so nothing \
-         was applied: {}",
-            review.drift.join("; ")
         )));
     }
     // The same rule as opening: a patch replaces what is here, and unsaved work is
@@ -53,10 +57,6 @@ pub(super) fn apply(
                 .to_owned(),
         ));
     }
-    // Replay into a session of its own and swap it in as one undoable step: a patch
-    // that cannot be applied leaves the open document exactly as it was.
-    let replayed = replayed
-        .ok_or_else(|| CommandError::Refused("the proposed document did not replay".into()))?;
     crate::session::program::remember(&params.path);
     ctx.session.replace_with_patch(replayed, params.path);
     Ok(document_path(ctx.session))
