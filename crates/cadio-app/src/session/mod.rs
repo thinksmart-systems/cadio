@@ -3915,8 +3915,9 @@ impl Session {
         &mut self,
         path: &str,
     ) -> Result<(Feature, cadio_exchange::StepImportReport), String> {
-        let (body, report) = cadio_exchange::read_step_with_report(std::path::Path::new(path))
-            .map_err(|error| match error {
+        let source = std::path::Path::new(path);
+        let (body, report) =
+            cadio_exchange::read_step_with_report(source).map_err(|error| match error {
                 cadio_exchange::StepError::IsAssembly => {
                     format!("{path}: use doc.import_assembly to retain placed instances")
                 }
@@ -3932,12 +3933,11 @@ impl Session {
         }
         let recipe = Recipe::new("doc.import_step", serde_json::json!({ "path": path }));
         self.checkpoint();
-        let id = self.push_feature(recipe, body, Some(format!("Imported {path}")));
+        // The label also becomes the product name in a delivered assembly.
+        let label = links::file_label(source);
+        let id = self.push_feature(recipe, body, Some(format!("Imported {label}")));
         let feature = self
-            .document
-            .features
-            .iter()
-            .find(|feature| feature.id == id)
+            .document_feature(&id)
             .cloned()
             .ok_or_else(|| "the imported body vanished".to_owned())?;
         Ok((feature, report))
