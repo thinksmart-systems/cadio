@@ -13,3 +13,8 @@ A lifted sketch SHALL retain the source body, edge identity and endpoint mapping
 #### Scenario: Reuse a projected section
 - **WHEN** an extrusion, sweep or loft references a projected sketch
 - **THEN** the operation consumes the same resolved outline as the sketch body, including when that body comes from the cache
+
+#### Scenario: Use a projection as reference geometry
+- **WHEN** a user projects an edge and draws a contour away from both endpoints
+- **THEN** the sketch retains the association without moving any contour vertices
+- **AND** a missing edge still prevents evaluation

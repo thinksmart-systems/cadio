@@ -999,9 +999,6 @@ pub fn projected_points(
 ) -> Result<Vec<[f64; 2]>, String> {
     let mut claimed = std::collections::BTreeSet::new();
     for projection in projections {
-        if projection.vertices == [None, None] {
-            return Err("a projection needs at least one profile vertex".into());
-        }
         for (vertex, point) in projection.vertices.into_iter().zip(resolve(projection)?) {
             let Some(vertex) = vertex else { continue };
             if !claimed.insert(vertex) {
