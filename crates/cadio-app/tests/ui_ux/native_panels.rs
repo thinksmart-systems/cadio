@@ -638,6 +638,35 @@ fn changing_chamfer_mode_discards_an_inactive_setback_draft() {
 }
 
 #[test]
+fn pattern_action_is_not_a_live_text_assignment() {
+    use super::native_gestures::Mounted;
+    let mut app = Mounted::new(Workbench::new());
+    app.call("doc.create_body", json!({})).unwrap();
+    app.call("ui.begin_pattern", json!({"definition":"f1","count":3}))
+        .unwrap();
+    assert!(!app.has("task:pattern:toggle_mode:input"));
+    app.call("ui.begin_pattern", json!({"toggle_mode":true}))
+        .unwrap();
+    let mode = "task:pattern:mode:input";
+    assert_eq!(app.input_value(mode), "circular");
+    assert_eq!(app.input_value("task:pattern:axis:input"), "z");
+    app.change_text(mode, "linear");
+    app.submit(mode, "linear");
+    assert_eq!(app.input_value(mode), "linear");
+    app.press("task:pattern:confirm").unwrap();
+    assert_eq!(
+        app.state
+            .borrow()
+            .session()
+            .program()
+            .last()
+            .unwrap()
+            .command,
+        "doc.pattern_linear"
+    );
+}
+
+#[test]
 fn typing_a_pattern_mode_keeps_the_same_input_until_confirmation() {
     use super::native_gestures::Mounted;
     let mut app = Mounted::new(Workbench::new());

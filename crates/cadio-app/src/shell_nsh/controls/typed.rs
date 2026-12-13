@@ -112,7 +112,9 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
         }
         if let Some(fields) = schema["properties"].as_object() {
             for (key, spec) in fields {
-                if matches!(key.as_str(), "open" | "commit" | "cancel") {
+                // Change and Return can both assign a field. One-shot actions
+                // must never run through this input path.
+                if matches!(key.as_str(), "open" | "commit" | "cancel" | "toggle_mode") {
                     continue;
                 }
                 if !crate::typed_tasks::field_in_mode(id, &mode, key)

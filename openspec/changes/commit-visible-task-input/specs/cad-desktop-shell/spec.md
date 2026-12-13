@@ -26,3 +26,7 @@ A typed task SHALL evaluate the current input without requiring Return. Incomple
 - **WHEN** a designer replaces linear with circular one character at a time
 - **THEN** the input remains mounted through each incomplete prefix and no stale preview is shown
 - **AND** Apply records one circular pattern in one undo step
+
+#### Scenario: Submit the current mode without toggling it
+- **WHEN** a designer changes the pattern mode and presses Return before Apply
+- **THEN** the assigned mode remains selected and the toggle action is never rendered as an editable value
