@@ -364,19 +364,20 @@ fn read_cadio(
 ) -> Result<LoadedFile, String> {
     let text = std::fs::read_to_string(absolute)
         .map_err(|error| format!("{}: {error}", declared.as_str()))?;
-    let document =
+    let mut document =
         Document::parse(&text).map_err(|error| format!("{}: {error}", declared.as_str()))?;
     if document.units != unit {
         return Err(unit_refusal(declared, document.units, unit));
     }
-    if let Some(configuration) = configuration
-        && !document.configurations.contains_key(configuration)
-    {
-        return Err(SourceError::UnknownConfiguration {
-            configuration: configuration.to_owned(),
-            path: declared.as_str().to_owned(),
+    if let Some(name) = configuration {
+        if !document.configurations.contains_key(name) {
+            return Err(SourceError::UnknownConfiguration {
+                configuration: name.to_owned(),
+                path: declared.as_str().to_owned(),
+            }
+            .to_string());
         }
-        .to_string());
+        document.active_configuration = Some(name.to_owned());
     }
     let parent = absolute.parent().map(Path::to_path_buf).unwrap_or_default();
     // The nested document's own links start in its own folder and may reach the whole project, so

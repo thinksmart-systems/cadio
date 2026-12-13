@@ -9947,7 +9947,7 @@ pub fn builtin() -> Vec<Command> {
                         .map(|failure| format!("{}: {}", failure.path, failure.reason))
                         .collect();
                     return Err(CommandError::Refused(format!(
-                        "{} of the links could not be reloaded and were left as they were — {}",
+                        "{} links could not be reloaded. No changes applied. {}",
                         named.len(),
                         named.join("; ")
                     )));

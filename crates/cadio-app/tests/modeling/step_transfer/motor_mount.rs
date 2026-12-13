@@ -277,3 +277,102 @@ fn a_motor_variant_can_only_override_declared_inputs() {
         }
     }
 }
+
+#[test]
+fn one_motor_plate_file_can_supply_two_distinct_sizes_to_an_assembly() {
+    let dir = TempDirGuard::new("motor-assembly-variants");
+    let plate = dir.path("plate.cadio");
+    let root = dir.path("frame.cadio");
+    let mut child = Driver::new();
+    for (cmd, params) in [
+        (
+            "doc.create_body",
+            json!({"width":60,"height":36,"below":4,"above":4}),
+        ),
+        ("doc.set_parameter", json!({"name":"span","expr":"60"})),
+        (
+            "doc.bind_parameter",
+            json!({"target":"h1.width","expr":"span"}),
+        ),
+        (
+            "doc.set_configuration",
+            json!({"name":"wide","parameters":{"span":70}}),
+        ),
+        (
+            "doc.set_configuration",
+            json!({"name":"standard","parameters":{}}),
+        ),
+        ("doc.activate_configuration", json!({"name":"standard"})),
+        ("doc.save", json!({"path":plate})),
+    ] {
+        child.call(cmd, params).unwrap();
+    }
+    let mut d = Driver::new();
+    for (cmd, params) in [
+        ("doc.save", json!({"path":root})),
+        (
+            "doc.link_component",
+            json!({"path":"plate.cadio","definition":"left","place":true}),
+        ),
+        (
+            "doc.link_component",
+            json!({"path":"plate.cadio","definition":"right","configuration":"wide","place":true,"x":80}),
+        ),
+        ("doc.save", json!({"path":root})),
+        ("doc.open", json!({"path":root})),
+    ] {
+        d.call(cmd, params).unwrap();
+    }
+    for width in [70, 72] {
+        let bill = d.call("observe.bom", json!({})).unwrap().result;
+        assert_eq!(bill.as_array().unwrap().len(), 2);
+        let expected = f64::from(width * 36 * 8);
+        assert_eq!(bill[0]["volume"], 17280.);
+        assert_eq!(bill[1]["volume"], expected);
+        assert_eq!(bill[1]["source_configuration"], "wide");
+        let out = dir.path(&format!("frame-{width}.step"));
+        d.call("doc.export_step", json!({"path":out})).unwrap();
+        check_transfer(
+            &out,
+            &[
+                "12",
+                &(17280. + expected).to_string(),
+                "0",
+                "0",
+                "0",
+                "80",
+                "0",
+                "0",
+            ],
+        );
+        if width == 70 {
+            child
+                .call(
+                    "doc.set_configuration",
+                    json!({"name":"wide","parameters":{"span":72}}),
+                )
+                .unwrap();
+            child.call("doc.save", json!({"path":plate})).unwrap();
+            d.call("doc.reload_links", json!({})).unwrap();
+        }
+    }
+    child
+        .call("doc.set_parameter", json!({"name":"span","expr":"62"}))
+        .unwrap();
+    child
+        .call("doc.remove_configuration", json!({"name":"wide"}))
+        .unwrap();
+    child.call("doc.save", json!({"path":plate})).unwrap();
+    let before = (d.session().revision(), d.session().undo_depth());
+    let error = d.call("doc.reload_links", json!({})).unwrap_err();
+    assert!(error.to_string().contains("wide"), "{error}");
+    assert_eq!((d.session().revision(), d.session().undo_depth()), before);
+    let bill = d.call("observe.bom", json!({})).unwrap().result;
+    assert_eq!(bill[0]["volume"], 17280.);
+    assert_eq!(bill[1]["volume"], 20736.);
+    d.call("edit.undo", json!({})).unwrap();
+    assert_eq!(
+        d.call("observe.bom", json!({})).unwrap().result[1]["volume"],
+        20160.
+    );
+}
