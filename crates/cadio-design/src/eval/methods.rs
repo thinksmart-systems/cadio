@@ -1,0 +1,587 @@
+use super::*;
+
+impl EvalCtx<'_> {
+    pub(super) fn eval_method_call(
+        &mut self,
+        m: &syn::ExprMethodCall,
+    ) -> Result<Value, DslEvalError> {
+        let method = m.method.to_string();
+        let full_span = m.span();
+        let span = m.method.span();
+        let line = self.source.line_col(m.dot_token.span).0;
+        let receiver = self.eval_expr(&m.receiver)?;
+
+        // Special handling for closure-taking methods (`constrain` and `set_constraints`).
+        if method == "constrain" {
+            let Value::Sketch(sketch) = receiver else {
+                return Err(self
+                    .source
+                    .err(m.receiver.span(), "`.constrain(...)` requires a `Sketch`"));
+            };
+            if m.args.len() != 1 {
+                return Err(self
+                    .source
+                    .err(span, "`.constrain(...)` expects 1 closure argument"));
+            }
+            let constraints = self.eval_constraint_closure(&m.args[0])?;
+            let mut updated = sketch;
+            updated.constraints.extend(constraints);
+            return Ok(Value::Sketch(updated));
+        }
+
+        if method == "set_constraints" {
+            let Value::Part(tracked_part) = receiver else {
+                return Err(self.source.err(
+                    m.receiver.span(),
+                    "`.set_constraints(...)` requires a `Part`",
+                ));
+            };
+            if m.args.len() != 3 {
+                return Err(self.source.err(
+                    span,
+                    "`.set_constraints(id, target, |c| ...)` expects 3 arguments",
+                ));
+            }
+            let id_val = self.eval_expr(&m.args[0])?;
+            let target_val = self.eval_expr(&m.args[1])?;
+            let id = expect_str(&id_val, m.args[0].span(), self.source)?;
+            let target = expect_str(&target_val, m.args[1].span(), self.source)?;
+            let constraints = self.eval_constraint_closure(&m.args[2])?;
+            return self.apply_set_constraints(tracked_part, &id, &target, constraints, line, span);
+        }
+
+        let mut args = Vec::with_capacity(m.args.len());
+        for arg in &m.args {
+            args.push(self.eval_expr(arg)?);
+        }
+
+        match receiver {
+            Value::Scalar(s) => {
+                self.eval_scalar_method(s, &method, &args, &m.args, full_span, span)
+            }
+            Value::LengthMm(s) => self.eval_length_method(s, &method, &args, m, span),
+            Value::Str(s) => match method.as_str() {
+                "to_owned" | "to_string" | "into" | "as_str" => {
+                    check_arity(&method, &args, 0, span, self.source)?;
+                    Ok(Value::Str(s))
+                }
+                _ => Err(self
+                    .source
+                    .err(span, format!("unsupported method `.{method}` on string"))),
+            },
+            Value::Array(items) => match method.as_str() {
+                "into_iter" | "iter" | "copied" | "cloned" => {
+                    check_arity(&method, &args, 0, span, self.source)?;
+                    Ok(Value::Array(items))
+                }
+                "enumerate" => {
+                    check_arity(&method, &args, 0, span, self.source)?;
+                    let enumerated = items
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, item)| {
+                            Value::Tuple(vec![
+                                Value::Int {
+                                    value: idx as i64,
+                                    span_line: line,
+                                    byte_start: 0,
+                                    byte_end: 0,
+                                    is_literal: false,
+                                    from_loop: self.active_loop(),
+                                    expr_text: idx.to_string(),
+                                },
+                                item,
+                            ])
+                        })
+                        .collect();
+                    Ok(Value::Array(enumerated))
+                }
+                _ => Err(self
+                    .source
+                    .err(span, format!("unsupported method `.{method}` on array"))),
+            },
+            Value::Placement(p) => self.eval_placement_method(p, &method, &args, &m.args, span),
+            Value::SweepOptions(opts) => {
+                self.eval_sweep_options_method(opts, &method, &args, &m.args, line, span)
+            }
+            Value::LoftSection(sec) => {
+                self.eval_loft_section_method(*sec, &method, &args, &m.args, span)
+            }
+            Value::Sketch(sk) => self.eval_sketch_method(sk, &method, &args, &m.args, line, span),
+            Value::ConstraintBuilderRef => {
+                self.eval_constraint_builder_method(&method, &args, &m.args, span)
+            }
+            Value::Part(tp) => self.eval_part_method(tp, &method, &args, &m.args, line, span),
+            Value::Assembly(ta) => {
+                self.eval_assembly_method(ta, &method, &args, &m.args, line, span)
+            }
+            other => Err(self.source.err(
+                span,
+                format!(
+                    "unsupported method `.{method}` on {}",
+                    value_kind_name(&other)
+                ),
+            )),
+        }
+    }
+
+    fn eval_scalar_method(
+        &self,
+        recv: TrackedScalar,
+        method: &str,
+        args: &[Value],
+        arg_exprs: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
+        full_span: Span,
+        span: Span,
+    ) -> Result<Value, DslEvalError> {
+        let line = self.source.line_col(span).0;
+        let expr_text = self.source.slice(full_span).trim().to_owned();
+        let (expected, model_fn) = match method {
+            "abs" => (0, "abs"),
+            "sqrt" => (0, "sqrt"),
+            "sin" => (0, "sin"),
+            "cos" => (0, "cos"),
+            "tan" => (0, "tan"),
+            "asin" => (0, "asin"),
+            "acos" => (0, "acos"),
+            "atan" => (0, "atan"),
+            "floor" => (0, "floor"),
+            "ceil" => (0, "ceil"),
+            "round" => (0, "round"),
+            "to_radians" => (0, "to_rad"),
+            "to_degrees" => (0, "to_deg"),
+            "min" => (1, "min"),
+            "max" => (1, "max"),
+            "atan2" => (1, "atan2"),
+            "powf" | "pow" => (1, "pow"),
+            "powi" => (1, "pow"),
+            _ => {
+                return Err(self
+                    .source
+                    .err(span, format!("unsupported method `.{method}` on `f64`")));
+            }
+        };
+        check_arity(method, args, expected, span, self.source)?;
+
+        if expected == 0 {
+            let val = match method {
+                "abs" => recv.value.abs(),
+                "sqrt" => recv.value.sqrt(),
+                "sin" => recv.value.sin(),
+                "cos" => recv.value.cos(),
+                "tan" => recv.value.tan(),
+                "asin" => recv.value.asin(),
+                "acos" => recv.value.acos(),
+                "atan" => recv.value.atan(),
+                "floor" => recv.value.floor(),
+                "ceil" => recv.value.ceil(),
+                "round" => recv.value.round(),
+                "to_radians" => recv.value.to_radians(),
+                "to_degrees" => recv.value.to_degrees(),
+                _ => unreachable!(),
+            };
+            if !val.is_finite() {
+                return Err(self
+                    .source
+                    .err(span, format!("`.{method}()` evaluated to non-finite value")));
+            }
+            let model_expr = recv
+                .model_expr
+                .as_deref()
+                .map(|a| format!("{model_fn}({a})"));
+            return Ok(Value::Scalar(TrackedScalar {
+                value: clean_zero(val),
+                origin: self.formula_or_loop(expr_text, line),
+                model_expr,
+                refs_param: recv.refs_param,
+            }));
+        }
+
+        let (b_val, b_model, b_refs) = if method == "powi" {
+            match &args[0] {
+                Value::Int {
+                    value, from_loop, ..
+                } => (
+                    *value as f64,
+                    if from_loop.is_some() {
+                        None
+                    } else {
+                        Some(value.to_string())
+                    },
+                    false,
+                ),
+                _ => {
+                    return Err(self
+                        .source
+                        .err(arg_exprs[0].span(), "`powi` exponent must be an integer"));
+                }
+            }
+        } else {
+            let b = expect_scalar(&args[0], arg_exprs[0].span(), self.source)?;
+            (b.value, b.model_expr, b.refs_param)
+        };
+
+        let val = match method {
+            "min" => recv.value.min(b_val),
+            "max" => recv.value.max(b_val),
+            "atan2" => recv.value.atan2(b_val),
+            "powf" | "pow" => recv.value.powf(b_val),
+            "powi" => recv.value.powi(b_val as i32),
+            _ => unreachable!(),
+        };
+        if !val.is_finite() {
+            return Err(self
+                .source
+                .err(span, format!("`.{method}()` evaluated to non-finite value")));
+        }
+        let model_expr = match (recv.model_expr.as_deref(), b_model.as_deref()) {
+            (Some(la), Some(rb)) => Some(format!("{model_fn}({la}, {rb})")),
+            _ => None,
+        };
+        Ok(Value::Scalar(TrackedScalar {
+            value: clean_zero(val),
+            origin: self.formula_or_loop(expr_text, line),
+            model_expr,
+            refs_param: recv.refs_param || b_refs,
+        }))
+    }
+
+    fn eval_length_method(
+        &self,
+        recv: TrackedScalar,
+        method: &str,
+        args: &[Value],
+        m: &syn::ExprMethodCall,
+        span: Span,
+    ) -> Result<Value, DslEvalError> {
+        check_arity(method, args, 0, span, self.source)?;
+        match method {
+            "millimetres" | "value" => Ok(Value::Scalar(recv)),
+            "to" => {
+                let target_ty = m
+                    .turbofish
+                    .as_ref()
+                    .and_then(|tf| tf.args.first())
+                    .map(|arg| self.source.slice(arg.span()).trim().to_owned())
+                    .unwrap_or_default();
+                if target_ty.ends_with("Millimetre") {
+                    Ok(Value::LengthMm(recv))
+                } else {
+                    Err(self
+                        .source
+                        .err(span, format!("unsupported length target `{target_ty}`")))
+                }
+            }
+            _ => Err(self
+                .source
+                .err(span, format!("unsupported method `.{method}` on `Length`"))),
+        }
+    }
+
+    fn eval_placement_method(
+        &self,
+        mut p: TrackedPlacement,
+        method: &str,
+        args: &[Value],
+        arg_exprs: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
+        span: Span,
+    ) -> Result<Value, DslEvalError> {
+        check_arity(method, args, 1, span, self.source)?;
+        let deg = expect_scalar(&args[0], arg_exprs[0].span(), self.source)?;
+        match method {
+            "turned" => {
+                p.placement = p.placement.turned(deg.value);
+                p.spin = deg;
+            }
+            "tilted" => {
+                p.placement = p.placement.tilted(deg.value);
+                p.tilt = deg;
+            }
+            "rolled" => {
+                p.placement = p.placement.rolled(deg.value);
+                p.roll = deg;
+            }
+            _ => {
+                return Err(self.source.err(
+                    span,
+                    format!("unsupported method `.{method}` on `Placement`"),
+                ));
+            }
+        }
+        Ok(Value::Placement(p))
+    }
+
+    fn eval_sweep_options_method(
+        &self,
+        mut opts: TrackedSweepOptions,
+        method: &str,
+        args: &[Value],
+        arg_exprs: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
+        line: usize,
+        span: Span,
+    ) -> Result<Value, DslEvalError> {
+        check_arity(method, args, 1, span, self.source)?;
+        let val = expect_scalar(&args[0], arg_exprs[0].span(), self.source)?;
+        match method {
+            "twist_degrees" => {
+                let rad_val = clean_zero(val.value.to_radians());
+                let expr_text = format!(
+                    "({}) * PI / 180.0",
+                    self.source.slice(arg_exprs[0].span()).trim()
+                );
+                let model_expr = val.model_expr.as_deref().map(|m| format!("to_rad({m})"));
+                opts.twist_radians = TrackedScalar {
+                    value: rad_val,
+                    origin: self.formula_or_loop(expr_text, line),
+                    model_expr,
+                    refs_param: val.refs_param,
+                };
+                opts.has_twist = true;
+            }
+            "twist_radians" => {
+                opts.twist_radians = val;
+                opts.has_twist = true;
+            }
+            "end_scale" => {
+                opts.end_scale = val;
+                opts.has_end_scale = true;
+            }
+            _ => {
+                return Err(self.source.err(
+                    span,
+                    format!("unsupported method `.{method}` on `SweepOptions`"),
+                ));
+            }
+        }
+        Ok(Value::SweepOptions(opts))
+    }
+
+    fn eval_loft_section_method(
+        &self,
+        mut sec: TrackedLoftSection,
+        method: &str,
+        args: &[Value],
+        arg_exprs: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
+        span: Span,
+    ) -> Result<Value, DslEvalError> {
+        match method {
+            "plane" | "on" => {
+                check_arity(method, args, 1, span, self.source)?;
+                sec.plane = Some(expect_plane_ref(
+                    &args[0],
+                    arg_exprs[0].span(),
+                    self.source,
+                )?);
+                Ok(Value::LoftSection(Box::new(sec)))
+            }
+            "at" => {
+                check_arity(method, args, 1, span, self.source)?;
+                sec.at = Some(expect_into_mm(&args[0], arg_exprs[0].span(), self.source)?);
+                Ok(Value::LoftSection(Box::new(sec)))
+            }
+            "arc" => {
+                check_arity(method, args, 2, span, self.source)?;
+                let after = expect_usize(&args[0], arg_exprs[0].span(), self.source)?;
+                let through = expect_point2(&args[1], arg_exprs[1].span(), self.source)?;
+                sec.arcs.push((after, through));
+                Ok(Value::LoftSection(Box::new(sec)))
+            }
+            "hole" => {
+                check_arity(method, args, 1, span, self.source)?;
+                let hole = expect_point2_list(&args[0], arg_exprs[0].span(), self.source)?;
+                sec.holes.push(hole);
+                Ok(Value::LoftSection(Box::new(sec)))
+            }
+            _ => Err(self.source.err(
+                span,
+                format!("unsupported method `.{method}` on `LoftSection`"),
+            )),
+        }
+    }
+
+    fn eval_assembly_method(
+        &self,
+        mut ta: TrackedAssembly,
+        method: &str,
+        args: &[Value],
+        arg_exprs: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
+        line: usize,
+        span: Span,
+    ) -> Result<Value, DslEvalError> {
+        let active_loop = self.active_loop();
+        match method {
+            "expect" | "unwrap" => {
+                let expected = if method == "expect" { 1 } else { 0 };
+                check_arity(method, args, expected, span, self.source)?;
+                Ok(Value::Assembly(ta))
+            }
+            "place" => {
+                check_arity(method, args, 3, span, self.source)?;
+                let def = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
+                let Value::Placement(p) = &args[1] else {
+                    return Err(self
+                        .source
+                        .err(arg_exprs[1].span(), "`.place(...)` expects a `Placement`"));
+                };
+                let quantity = expect_u32(&args[2], arg_exprs[2].span(), self.source)?;
+                ta.assembly = ta
+                    .assembly
+                    .place(&def, p.placement, quantity)
+                    .map_err(|err| self.source.err(span, err))?;
+                ta.occurrence_metas.push(FeatureMeta {
+                    line,
+                    fields: p.fields(active_loop),
+                });
+                Ok(Value::Assembly(ta))
+            }
+            "fit" => {
+                check_arity(method, args, 4, span, self.source)?;
+                let a = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
+                let b = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
+                let declared = expect_mm_length(&args[2], arg_exprs[2].span(), self.source)?;
+                let tolerance = expect_mm_length(&args[3], arg_exprs[3].span(), self.source)?;
+                ta.assembly = ta
+                    .assembly
+                    .fit(&a, &b, mm(declared.value), mm(tolerance.value))
+                    .map_err(|err| self.source.err(span, err))?;
+                ta.fit_metas.push(FeatureMeta {
+                    line,
+                    fields: self.scalar_fields(
+                        &[("declared", declared), ("tolerance", tolerance)],
+                        active_loop,
+                    ),
+                });
+                Ok(Value::Assembly(ta))
+            }
+            "mate" => {
+                check_arity(method, args, 4, span, self.source)?;
+                let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
+                let Value::TopologyAnchor(parent) = &args[1] else {
+                    return Err(self.source.err(
+                        arg_exprs[1].span(),
+                        "`.mate(...)` expects a `TopologyAnchor` for `parent`",
+                    ));
+                };
+                let Value::TopologyAnchor(child) = &args[2] else {
+                    return Err(self.source.err(
+                        arg_exprs[2].span(),
+                        "`.mate(...)` expects a `TopologyAnchor` for `child`",
+                    ));
+                };
+                let Value::MateKind(kind) = &args[3] else {
+                    return Err(self
+                        .source
+                        .err(arg_exprs[3].span(), "`.mate(...)` expects a `MateKind`"));
+                };
+                ta.assembly = ta
+                    .assembly
+                    .mate(
+                        &id,
+                        parent.anchor.clone(),
+                        child.anchor.clone(),
+                        kind.to_mate_kind(),
+                    )
+                    .map_err(|err| self.source.err(span, err))?;
+                let mut fields = parent.fields("parent", active_loop);
+                fields.extend(child.fields("child", active_loop));
+                fields.extend(kind.fields(active_loop));
+                ta.mate_metas.push(FeatureMeta { line, fields });
+                Ok(Value::Assembly(ta))
+            }
+            "pattern_linear" => {
+                check_arity(method, args, 6, span, self.source)?;
+                let def = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
+                let Value::Placement(p) = &args[1] else {
+                    return Err(self.source.err(
+                        arg_exprs[1].span(),
+                        "`.pattern_linear(...)` expects a `Placement`",
+                    ));
+                };
+                let dir = expect_vec3(&args[2], arg_exprs[2].span(), self.source)?;
+                let count = expect_u32(&args[3], arg_exprs[3].span(), self.source)?;
+                let spacing = expect_scalar(&args[4], arg_exprs[4].span(), self.source)?;
+                let quantity_each = expect_u32(&args[5], arg_exprs[5].span(), self.source)?;
+                let before = ta.assembly.occurrences().len();
+                ta.assembly = ta
+                    .assembly
+                    .pattern_linear(
+                        &def,
+                        p.placement,
+                        [dir[0].value, dir[1].value, dir[2].value],
+                        count,
+                        spacing.value,
+                        quantity_each,
+                    )
+                    .map_err(|err| self.source.err(span, err))?;
+                let added = &ta.assembly.occurrences()[before..];
+                if added.len() == 1 {
+                    ta.occurrence_metas.push(FeatureMeta {
+                        line,
+                        fields: p.fields(active_loop),
+                    });
+                } else {
+                    for occ in added {
+                        ta.occurrence_metas.push(locked_placement_meta(
+                            occ.placement,
+                            line,
+                            "expanded from pattern_linear",
+                        ));
+                    }
+                }
+                Ok(Value::Assembly(ta))
+            }
+            "pattern_circular" => {
+                check_arity(method, args, 7, span, self.source)?;
+                let def = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
+                let Value::Placement(p) = &args[1] else {
+                    return Err(self.source.err(
+                        arg_exprs[1].span(),
+                        "`.pattern_circular(...)` expects a `Placement`",
+                    ));
+                };
+                let axis_origin = expect_vec3(&args[2], arg_exprs[2].span(), self.source)?;
+                let axis_dir = expect_vec3(&args[3], arg_exprs[3].span(), self.source)?;
+                let count = expect_u32(&args[4], arg_exprs[4].span(), self.source)?;
+                let angle_degrees = expect_scalar(&args[5], arg_exprs[5].span(), self.source)?;
+                let quantity_each = expect_u32(&args[6], arg_exprs[6].span(), self.source)?;
+                let before = ta.assembly.occurrences().len();
+                ta.assembly = ta
+                    .assembly
+                    .pattern_circular(
+                        &def,
+                        p.placement,
+                        [
+                            axis_origin[0].value,
+                            axis_origin[1].value,
+                            axis_origin[2].value,
+                        ],
+                        [axis_dir[0].value, axis_dir[1].value, axis_dir[2].value],
+                        count,
+                        angle_degrees.value,
+                        quantity_each,
+                    )
+                    .map_err(|err| self.source.err(span, err))?;
+                let added = &ta.assembly.occurrences()[before..];
+                if added.len() == 1 {
+                    ta.occurrence_metas.push(FeatureMeta {
+                        line,
+                        fields: p.fields(active_loop),
+                    });
+                } else {
+                    for occ in added {
+                        ta.occurrence_metas.push(locked_placement_meta(
+                            occ.placement,
+                            line,
+                            "expanded from pattern_circular",
+                        ));
+                    }
+                }
+                Ok(Value::Assembly(ta))
+            }
+            _ => Err(self.source.err(
+                span,
+                format!("unsupported method `.{method}` on `Assembly`"),
+            )),
+        }
+    }
+}
