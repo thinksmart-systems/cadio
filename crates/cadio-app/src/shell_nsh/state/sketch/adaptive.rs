@@ -152,7 +152,7 @@ impl Draft {
         let profile = self.freeform.closed
             && self.anchor.is_none()
             && !self.freeform.construction
-            && self.tool == "line"
+            && matches!(self.tool.as_str(), "line" | "rect" | "circle")
             && !self.freeform.armed;
         let phase = if conflict {
             Conflict
@@ -249,7 +249,13 @@ impl Draft {
             can_undo: !self.history.is_empty(),
             offset: self.offset_input(),
             editing_body: self.edit_id.is_some(),
-            profile_depth: (profile || phase == Depth).then(|| self.depth()),
+            // Rectangles and circles finish on the second point.
+            profile_depth: (profile
+                || phase == Depth
+                || (self.anchor.is_some()
+                    && !self.freeform.construction
+                    && matches!(self.tool.as_str(), "rect" | "circle")))
+            .then(|| self.depth()),
             has_input: !self.freeform.typed.trim().is_empty(),
         }
     }

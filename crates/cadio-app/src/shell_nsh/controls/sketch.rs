@@ -356,7 +356,7 @@ pub(in crate::shell_nsh) fn context_bar(
             .bg(color!(t, card)),
         );
     }
-    if matches!(c.phase, Profile | Depth)
+    if matches!(c.phase, Profile | Depth | Drawing)
         && !c.editing_body
         && let Some(depth) = c.profile_depth
     {
