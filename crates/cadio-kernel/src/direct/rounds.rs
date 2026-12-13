@@ -121,6 +121,20 @@ pub(super) fn restore(
     for vertex in &mut after.vertices {
         rename(&mut vertex.id);
     }
+    // Restored entities also retain their traversal positions. Otherwise a
+    // following positional selection can hit the round appended by the blend.
+    let order: BTreeMap<_, _> = before
+        .shells
+        .iter()
+        .flat_map(|s| &s.faces)
+        .enumerate()
+        .map(|(i, f)| (f.id, i))
+        .collect();
+    for shell in &mut after.shells {
+        shell
+            .faces
+            .sort_by_key(|f| order.get(&f.id).copied().unwrap_or(usize::MAX));
+    }
     Ok(())
 }
 

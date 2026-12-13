@@ -5781,21 +5781,20 @@ impl Session {
             .iter()
             .position(|feature| feature.id == id)
             .ok_or_else(|| format!("no feature `{id}`"))?;
-        let recipe = self.document.features[index].recipe.clone();
-        let Some(recipe) = recipe else {
-            return Err(format!(
-                "`{id}` is fixture geometry and has nothing to fillet"
-            ));
-        };
+        let mut recipe = self.document.features[index]
+            .recipe
+            .clone()
+            .ok_or_else(|| format!("`{id}` is fixture geometry and has nothing to fillet"))?;
         let fillet = radius.map(|radius| Fillet {
             radius,
             edges: edges.clone(),
         });
         let top = self.document.features[index].top_fillet;
         let four = self.document.features[index].four_edge;
-        let body = self.rounded_body(&recipe, fillet.clone(), top, four)?;
+        let body = self.rounded_body(&mut recipe, fillet.clone(), top, four, true)?;
         let updated = self.commit_body_edit(index, body, None, |feature| {
             feature.fillet = fillet;
+            feature.recipe = Some(recipe);
         })?;
         self.revision += 1;
         self.dirty = true;
@@ -6036,7 +6035,7 @@ impl Session {
                     cadio_model::Tolerance::default(),
                 )
             }
-            cadio_model::commands::CREATE_BODY => return recipe.rectangle(plane, value),
+            cadio_model::commands::CREATE_BODY => return Recipe::rectangle(plane, value),
             "doc.revolve" => {
                 let axis = cadio_model::Axis::parse(&word("axis", "z")).ok_or_else(|| {
                     format!(
@@ -6059,14 +6058,14 @@ impl Session {
                 )
             }
             "doc.cut_hole" | "doc.union_rod" => {
-                let base = recipe.rectangle(plane, value)?;
+                let base = Recipe::rectangle(plane, value)?;
                 let hole = cadio_kernel::Hole::at(
                     value("hole_x", 0.),
                     value("hole_y", 0.),
                     value("radius", 4.),
                 );
                 if recipe.command == "doc.cut_hole" {
-                    cadio_kernel::cut_through_hole(&base, recipe.drill(hole))
+                    cadio_kernel::cut_through_hole(&base, hole)
                 } else {
                     let reach = value("reach", 5.);
                     cadio_kernel::boolean::union_rod_with_reach(&base, hole, reach)
@@ -6180,7 +6179,7 @@ impl Session {
         let fillet = self.document.features[index].fillet.clone();
         let top = self.document.features[index].top_fillet;
         let four = self.document.features[index].four_edge;
-        let body = self.rounded_body(&next_recipe, fillet, top, four)?;
+        let body = self.rounded_body(&mut next_recipe, fillet, top, four, false)?;
 
         let updated = self.commit_body_edit(index, body, None, |feature| {
             feature.recipe = Some(next_recipe);
@@ -6240,11 +6239,11 @@ impl Session {
             return Ok(self.document.features[index].clone());
         }
 
-        let next_recipe = Self::solve_profile_constraints(id, recipe, &constraints)?;
+        let mut next_recipe = Self::solve_profile_constraints(id, recipe, &constraints)?;
         let fillet = self.document.features[index].fillet.clone();
         let top = self.document.features[index].top_fillet;
         let four = self.document.features[index].four_edge;
-        let body = self.rounded_body(&next_recipe, fillet, top, four)?;
+        let body = self.rounded_body(&mut next_recipe, fillet, top, four, false)?;
 
         self.commit_body_edit(index, body, None, |feature| {
             feature.recipe = Some(next_recipe);

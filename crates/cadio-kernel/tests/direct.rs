@@ -865,29 +865,36 @@ fn an_opening_near_a_round_edge_uses_the_arc_instead_of_its_chord() {
 
 #[test]
 fn a_displaced_prism_rebuilds_in_its_sketch_frame() {
-    use cadio_kernel::direct::{
-        FaceChange,
-        prism::{Shift, rectangle},
-        support_planes,
-    };
+    use cadio_kernel::direct::{FaceChange, support_planes};
     let frame = Plane::new(
         Point3::new(12., -7., 8.),
         Vector3::new(0., 1., 1.),
         Vector3::new(1., 1., 0.),
     );
-    let body = rectangle(frame, 20., 12., 3., 5., &[]).unwrap();
+    let sweep = |width| {
+        cadio_kernel::extrude_on(
+            &Profile::rectangle(width, 12.),
+            frame,
+            Limit::offset(3.),
+            Limit::offset(5.),
+            Tolerance::default(),
+        )
+        .unwrap()
+    };
+    let body = sweep(20.);
     let side = support_planes(&body)
         .find(|(_, p)| p.normal.dot(frame.x_axis) > 0.99)
         .unwrap()
         .0;
     let delta = frame.x_axis * -2. + frame.y_axis() * 3.;
-    let shift = Shift::capture_in(&body, frame, &[side, side], FaceChange::Move(delta)).unwrap();
-    let resized = rectangle(frame, 24., 12., 3., 5., &[shift]).unwrap();
+    let change = FaceChange::Move(delta);
+    let (resized, journal) = change.apply(&sweep(24.), &[side, side]).unwrap();
+    assert!(journal.is_empty());
     validate(&resized).unwrap();
     assert!((volume(&resized) - 22. * 12. * 8.).abs() < 1e-8);
     let centre = cadio_kernel::mass::centroid(&resized).unwrap();
     assert!(centre.distance(frame.point_at(-1., 0., 1.)) < 1e-8);
-    assert!(rectangle(frame, 2., 12., 3., 5., &[shift]).is_err());
+    assert!(change.apply(&sweep(2.), &[side]).is_err());
 }
 
 #[test]
