@@ -1,0 +1,3 @@
+- [x] Use the same first placement policy for manual and authored occurrences.
+- [x] Use the assembly walk for nested geometry and preserve tree selection.
+- [x] Check pattern visibility, showing, redirection, transformed bounds, undo, redo and document replay.

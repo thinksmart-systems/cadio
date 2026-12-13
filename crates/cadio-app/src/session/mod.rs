@@ -784,10 +784,18 @@ impl Feature {
     /// The part this feature is an occurrence of, when it is one.
     pub fn occurrence(&self) -> Option<Occurrence> {
         let recipe = self.recipe.as_ref()?;
-        if recipe.command != "doc.occurrence" {
+        if recipe.command != cadio_model::commands::OCCURRENCE {
             return None;
         }
         Occurrence::from_params(&recipe.params).ok()
+    }
+
+    fn occurrence_definition(&self) -> Option<&str> {
+        let recipe = self.recipe.as_ref()?;
+        if recipe.command != cadio_model::commands::OCCURRENCE {
+            return None;
+        }
+        recipe.params.get("definition")?.as_str()
     }
 }
 
@@ -1738,6 +1746,7 @@ impl Session {
             feature.suppressed.hash(hasher);
             feature.hidden.hash(hasher);
             feature.geometry.hash(hasher);
+            feature.occurrence_definition().hash(hasher);
             feature.placement.x.to_bits().hash(hasher);
             feature.placement.y.to_bits().hash(hasher);
             feature.placement.z.to_bits().hash(hasher);
@@ -2105,7 +2114,16 @@ impl Session {
         result
     }
 
-    /// Tree and timeline selection addresses the entity as a whole.
+    /// An assembly definition stays addressable in the tree while its
+    /// instances are on screen. Pixel picking still requires visible geometry.
+    fn select_by_id(&self, id: &str) -> Option<Pick> {
+        self.computed_features()
+            .iter()
+            .find(|f| f.id == id && f.geometry && !f.suppressed)
+            .map(|f| Pick::entity(cadio_viewer::EntityId::new(&f.id)))
+    }
+
+    /// Preselection and keyboard cycling address visible bodies.
     pub fn pick_entity(&self, id: &str) -> Option<cadio_viewer::Pick> {
         self.scene()
             .into_iter()
@@ -4391,7 +4409,16 @@ impl Session {
             .ok_or_else(|| "the mirrored body vanished".to_owned())
     }
 
-    fn resolve_pattern_definition(&self, definition: &str) -> Result<PatternDefinition, String> {
+    // The first placement takes the definition's place in the view, in the
+    // same undo step. Respect a subsequent explicit Show on that definition.
+    fn hide_new_definition(&mut self, index: usize) {
+        let source = &self.document.features[index];
+        if !source.hidden && self.occurrences_of(&source.id).is_empty() {
+            self.apply_hidden(index, true);
+        }
+    }
+
+    fn occurrence_source(&self, definition: &str) -> Result<OccurrenceSource, String> {
         let resolved_def = self.resolve_feature_alias(definition).to_owned();
         let definition = resolved_def.as_str();
         let index = self
@@ -4418,7 +4445,7 @@ impl Session {
                 "`{definition}` has no body, so there is no part to place"
             ));
         }
-        Ok(PatternDefinition {
+        Ok(OccurrenceSource {
             index,
             body,
             name: source.name.clone(),
@@ -4428,11 +4455,11 @@ impl Session {
 
     fn push_pattern_occurrence(
         &mut self,
-        definition: &str,
-        source_name: &str,
-        body: Option<std::sync::Arc<cadio_model::Body>>,
+        source: &OccurrenceSource,
         placement: Placement,
     ) -> Feature {
+        let definition = &self.document.features[source.index].id;
+        let body = source.body.clone();
         let placement = placement.normalised();
         let params = serde_json::json!({
             "definition": definition,
@@ -4452,7 +4479,7 @@ impl Session {
             .unwrap_or_default();
         self.document.features.push(Feature {
             id,
-            name: source_name.to_owned(),
+            name: source.name.clone(),
             geometry: true,
             suppressed: false,
             hidden: false,
@@ -4484,7 +4511,7 @@ impl Session {
             &params_value,
         )?;
         let scale = Self::resolve_unit_scale(params.unit.as_deref(), self.unit())?;
-        let def = self.resolve_pattern_definition(&params.definition)?;
+        let def = self.occurrence_source(&params.definition)?;
         let dir = cadio_model::Vector3::new(
             params.direction[0],
             params.direction[1],
@@ -4497,9 +4524,7 @@ impl Session {
         let base_offset = [offset[0] * scale, offset[1] * scale, offset[2] * scale];
 
         self.checkpoint();
-        if self.statement_record {
-            self.document.features[def.index].hidden = true;
-        }
+        self.hide_new_definition(def.index);
         let mut created = Vec::with_capacity(params.count as usize);
         for idx in 0..params.count {
             let step = (idx as f64) * spacing;
@@ -4508,12 +4533,7 @@ impl Session {
                 base_offset[1] + dir.y * step,
                 base_offset[2] + dir.z * step,
             );
-            created.push(self.push_pattern_occurrence(
-                &params.definition,
-                &def.name,
-                def.body.clone(),
-                placement,
-            ));
+            created.push(self.push_pattern_occurrence(&def, placement));
         }
         self.rollback = self.document.features.len();
         self.invalidate_caches();
@@ -4532,7 +4552,7 @@ impl Session {
             &params_value,
         )?;
         let scale = Self::resolve_unit_scale(params.unit.as_deref(), self.unit())?;
-        let def = self.resolve_pattern_definition(&params.definition)?;
+        let def = self.occurrence_source(&params.definition)?;
         let axis = cadio_model::Vector3::new(params.axis[0], params.axis[1], params.axis[2])
             .normalized()
             .ok_or_else(|| "circular pattern axis must be finite and non-zero".to_owned())?;
@@ -4556,9 +4576,7 @@ impl Session {
         let base_rot = pattern_placement_matrix(def.placement);
 
         self.checkpoint();
-        if self.statement_record {
-            self.document.features[def.index].hidden = true;
-        }
+        self.hide_new_definition(def.index);
         let mut created = Vec::with_capacity(params.count as usize);
         for idx in 0..params.count {
             let theta = ((idx as f64) * step_degrees).to_radians();
@@ -4572,12 +4590,7 @@ impl Session {
             let combined = pattern_mat_mul(rot, base_rot);
             let (spin, tilt, roll) = pattern_matrix_to_euler(combined);
             let placement = Placement::from_degrees(pos[0], pos[1], pos[2], spin, tilt, roll);
-            created.push(self.push_pattern_occurrence(
-                &params.definition,
-                &def.name,
-                def.body.clone(),
-                placement,
-            ));
+            created.push(self.push_pattern_occurrence(&def, placement));
         }
         self.rollback = self.document.features.len();
         self.invalidate_caches();
@@ -4628,46 +4641,14 @@ impl Session {
             // quote one sentence.
             return Err(cadio_model::OccurrenceError::BadQuantity { quantity }.to_string());
         }
-        let resolved_def = self.resolve_feature_alias(definition).to_owned();
-        let definition = resolved_def.as_str();
-        let index = self
-            .document
-            .features
-            .iter()
-            .position(|feature| feature.id == definition)
-            .ok_or_else(|| format!("no definition `{definition}` to occur"))?;
-        // A definition may be an assembly: an occurrence of an occurrence is nesting, and the
-        // bill resolves it down to the parts that have bodies. What is refused is a chain
-        // that returns to where it started, because that has no bottom.
-        let chain = self.chain_from(definition);
-        if chain.iter().filter(|id| *id == definition).count() > 1 {
-            return Err(format!(
-                "`{definition}` already contains itself: {}",
-                chain.join(" → ")
-            ));
-        }
-        let (body, name) = {
-            let source = &self.document.features[index];
-            // An occurrence of an assembly is a grouping: the parts it holds are already
-            // drawn by their own occurrences, so it carries no geometry of its own.
-            let body = if source.occurrence().is_some() {
-                None
-            } else {
-                source.body.clone()
-            };
-            if body.is_none() && source.occurrence().is_none() {
-                return Err(format!(
-                    "`{definition}` has no body, so there is no part to place"
-                ));
-            }
-            // The name says how many of the part the row stands for, so the tree does not
-            // list three identical rows a person has to open to tell apart.
-            let name = if quantity > 1 {
-                format!("{} ×{quantity}", source.name)
-            } else {
-                source.name.clone()
-            };
-            (body, name)
+        let OccurrenceSource {
+            index, body, name, ..
+        } = self.occurrence_source(definition)?;
+        let definition = &self.document.features[index].id;
+        let name = if quantity > 1 {
+            format!("{name} ×{quantity}")
+        } else {
+            name
         };
         let placement = placement.normalised();
         let mut params = serde_json::json!({
@@ -4695,12 +4676,7 @@ impl Session {
             .as_ref()
             .map(|body| Self::body_extent(body) as f32)
             .unwrap_or_default();
-        // A statement that places a definition says where it is: the definition is not also
-        // drawn at its own coordinates, or the viewport would hold the part twice. A click
-        // keeps the definition visible, which is what a person is arranging.
-        if self.statement_record {
-            self.document.features[index].hidden = true;
-        }
+        self.hide_new_definition(index);
         self.document.features.push(Feature {
             id,
             name,
@@ -4948,11 +4924,7 @@ impl Session {
         self.document
             .features
             .iter()
-            .filter(|feature| {
-                feature
-                    .occurrence()
-                    .is_some_and(|occurrence| occurrence.definition == id)
-            })
+            .filter(|feature| feature.occurrence_definition() == Some(id))
             .map(|feature| feature.id.clone())
             .collect()
     }
@@ -6523,13 +6495,18 @@ impl Session {
             return Ok(self.document.features[index].clone());
         }
         self.checkpoint();
-        self.document.features[index].hidden = hidden;
+        self.apply_hidden(index, hidden);
+        Ok(self.document.features[index].clone())
+    }
+
+    fn apply_hidden(&mut self, index: usize, hidden: bool) {
+        let feature = &mut self.document.features[index];
+        feature.hidden = hidden;
         if hidden {
             self.view
                 .selection_mut()
-                .forget(&cadio_viewer::EntityId::new(id));
+                .forget(&cadio_viewer::EntityId::new(&feature.id));
         }
-        Ok(self.document.features[index].clone())
     }
 
     /// Rename a feature. Leading and trailing whitespace is trimmed, an empty
@@ -7034,18 +7011,12 @@ impl Session {
 
         let definition = self.resolve_feature_alias(&definition).to_owned();
         // The new definition has to exist, and the chain from it must not come back here.
-        let target = self
-            .document
-            .features
-            .iter()
-            .find(|feature| feature.id == definition)
-            .ok_or_else(|| format!("no definition `{definition}` to occur"))?;
-        let body = target.body.clone();
-        if body.is_none() && target.occurrence().is_none() {
-            return Err(format!(
-                "`{definition}` has no body, so there is no part to place"
-            ));
-        }
+        let OccurrenceSource {
+            index: source_index,
+            body,
+            name: source,
+            ..
+        } = self.occurrence_source(&definition)?;
         let chain = self.chain_from(&definition);
         if definition == id || chain.iter().any(|step| step == id) {
             return Err(format!(
@@ -7070,13 +7041,6 @@ impl Session {
                 .get("quantity")
                 .and_then(serde_json::Value::as_i64)
                 .unwrap_or(1);
-            let source = self
-                .document
-                .features
-                .iter()
-                .find(|feature| feature.id == definition)
-                .map(|feature| feature.name.clone())
-                .unwrap_or_else(|| definition.clone());
             if quantity > 1 {
                 format!("{source} ×{quantity}")
             } else {
@@ -7085,6 +7049,7 @@ impl Session {
         };
         let dependents = self.dependent_bodies(index, body.clone(), None, None, Some(&recipe))?;
         self.checkpoint();
+        self.hide_new_definition(source_index);
         let size = body
             .as_deref()
             .map_or(0.0, |body| Self::body_extent(body) as f32);
@@ -7585,7 +7550,7 @@ pub struct CameraView {
     pub pitch: f32,
 }
 
-struct PatternDefinition {
+struct OccurrenceSource {
     index: usize,
     body: Option<std::sync::Arc<cadio_model::Body>>,
     name: String,

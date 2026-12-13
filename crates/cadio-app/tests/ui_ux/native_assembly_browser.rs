@@ -43,6 +43,7 @@ fn bill_groups_placements_by_definition_and_the_nested_tree_rows_are_selectable(
         assert!(h.height >= 22. && h.width > 0. && h.x + h.width <= viewport.x + 1.);
         app.click(&format!("tree:feature:{id}"));
         assert_eq!(app.state.borrow().session().selected_feature_id(), Some(id));
+        assert!(app.state.borrow().session().entity_bounds("f2").is_none());
     }
     app.click("tree:vis:f4");
     assert!(
@@ -105,4 +106,121 @@ fn topology_reattachment_selects_its_recorded_body_in_the_provenance_inspector()
     app.call("ui.provenance_toggle", json!({"collapsed":true}))
         .unwrap();
     assert!(!app.has("inspector:rebinds"));
+}
+
+#[test]
+fn placed_definitions_leave_the_view_but_can_still_be_shown_for_editing() {
+    let visible = |w: &Workbench| {
+        w.session()
+            .scene()
+            .into_iter()
+            .filter(|e| e.visible)
+            .map(|e| e.id.to_string())
+            .collect::<Vec<_>>()
+    };
+    for (command, params, ids) in [
+        (
+            "doc.occurrence",
+            json!({"definition":"f1","x":60}),
+            vec!["f2"],
+        ),
+        (
+            "doc.pattern_linear",
+            json!({"definition":"f1","count":2,"spacing":40,"direction":[1,0,0]}),
+            vec!["f2", "f3"],
+        ),
+        (
+            "doc.pattern_circular",
+            json!({"definition":"f1","count":2,"axis":[0,0,1],"origin":[40,0,0],"angle_degrees":360}),
+            vec!["f2", "f3"],
+        ),
+    ] {
+        let mut w = Workbench::new();
+        w.call("doc.create_body", json!({})).unwrap();
+        w.call(command, params).unwrap();
+        assert_eq!(visible(&w), ids, "{command}");
+        assert_eq!(w.session().bom()[0].quantity as usize, ids.len());
+        w.call("doc.undo", json!({})).unwrap();
+        assert_eq!(visible(&w), ["f1"]);
+        w.call("doc.redo", json!({})).unwrap();
+        assert_eq!(visible(&w), ids);
+        w.call("doc.set_hidden", json!({"id":"f1","hidden":false}))
+            .unwrap();
+        w.call("doc.occurrence", json!({"definition":"f1","x":120}))
+            .unwrap();
+        assert!(visible(&w).contains(&"f1".to_owned()));
+        assert_eq!(w.session().bom()[0].quantity as usize, ids.len() + 1);
+    }
+}
+
+#[test]
+fn nested_placements_draw_the_real_leaf_in_the_outer_frame() {
+    let mut w = Workbench::new();
+    w.call(
+        "doc.create_body",
+        json!({"width":20,"height":10,"below":5,"above":5}),
+    )
+    .unwrap();
+    w.call(
+        "doc.occurrence",
+        json!({"definition":"f1","x":40,"quantity":3}),
+    )
+    .unwrap();
+    w.call(
+        "doc.occurrence",
+        json!({"definition":"f2","x":80,"spin":90,"quantity":2}),
+    )
+    .unwrap();
+    let check = |w: &Workbench| {
+        let scene = w.session().scene();
+        let visible: Vec<_> = scene.iter().filter(|e| e.visible).collect();
+        assert_eq!(
+            visible.iter().map(|e| e.id.to_string()).collect::<Vec<_>>(),
+            ["f3"]
+        );
+        assert_eq!(w.session().bom()[0].quantity, 6);
+        let bounds = visible[0].bounds().unwrap();
+        assert!(
+            (bounds.min.x - 75.).abs() < 1e-5 && (bounds.max.x - 85.).abs() < 1e-5,
+            "{bounds:?}"
+        );
+        assert!(
+            (bounds.min.y - 30.).abs() < 1e-5 && (bounds.max.y - 50.).abs() < 1e-5,
+            "{bounds:?}"
+        );
+    };
+    check(&w);
+    w.call("doc.undo", json!({})).unwrap();
+    let scene = w.session().scene();
+    let inner = scene.iter().find(|e| e.visible).unwrap();
+    assert_eq!(inner.id.to_string(), "f2");
+    assert!((inner.bounds().unwrap().min.x - 30.).abs() < 1e-5);
+    w.call("doc.redo", json!({})).unwrap();
+    check(&w);
+
+    let dir = super::tab_contract::TempDirGuard::new("nested-placements");
+    let path = dir.0.join("motor.cadio");
+    w.call("doc.save", json!({"path":path})).unwrap();
+    let mut reopened = Workbench::new();
+    reopened.call("doc.open", json!({"path":path})).unwrap();
+    check(&reopened);
+}
+
+#[test]
+fn redirecting_a_placement_hides_the_new_definition_only_after_validation() {
+    let mut w = Workbench::new();
+    for width in [20., 40.] {
+        w.call("doc.create_body", json!({"width":width})).unwrap();
+    }
+    w.call("doc.occurrence", json!({"definition":"f1","x":65}))
+        .unwrap();
+    let redirect = |id| json!({"id":"f3","params":{"definition":id}});
+    assert!(w.call("doc.set_params", redirect("f3")).is_err());
+    assert!(w.session().entity_bounds("f2").is_some());
+    w.call("doc.set_params", redirect("f2")).unwrap();
+    assert!(w.session().entity_bounds("f2").is_none());
+    assert_eq!(w.session().entity_bounds("f3").unwrap().min.x, 45.);
+    w.call("doc.undo", json!({})).unwrap();
+    assert!(w.session().entity_bounds("f2").is_some());
+    assert_eq!(w.session().entity_bounds("f3").unwrap().min.x, 55.);
 }
