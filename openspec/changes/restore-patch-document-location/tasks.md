@@ -1,0 +1,2 @@
+- [x] Exchange document state and optional location through a shared undo and redo checkpoint.
+- [x] Exercise link reload, default Save and Save As through the typed document commands.

@@ -1031,3 +1031,55 @@ fn patch_acceptance_checks_both_reviewed_versions_and_retry_preserves_history() 
     driver.call("doc.undo", json!({})).unwrap();
     assert_eq!(program::save(driver.session()).to_text(), moved.0);
 }
+
+#[test]
+fn patch_undo_and_redo_restore_the_correct_relative_components_and_save_destination() {
+    use cadio_app::session::driver::Driver;
+    let dir = TempDir::new("patch-location");
+    let assembly = |folder: &str, width: f64| {
+        let folder = dir.path().join(folder);
+        let root = folder.join("mount.cadio");
+        let mut d = Driver::new();
+        for (command, args) in [
+            (
+                "doc.create_body",
+                json!({"width":width,"height":36,"below":4,"above":4}),
+            ),
+            ("doc.save", json!({"path":folder.join("plate.cadio")})),
+            ("doc.new", json!({})),
+            ("doc.save", json!({"path":root})),
+            (
+                "doc.link_component",
+                json!({"path":"plate.cadio","definition":"motor","place":true}),
+            ),
+            ("doc.save", json!({"path":root})),
+        ] {
+            d.call(command, args).unwrap();
+        }
+        root
+    };
+    let base = assembly("base", 60.);
+    let offer = assembly("offer", 70.);
+    let mut d = Driver::new();
+    d.call("doc.open", json!({"path":base})).unwrap();
+    let review = d.call("doc.patch", json!({"path":offer})).unwrap().result;
+    d.call("doc.apply_patch",json!({"path":offer,"base_digest":review["base_digest"],"expected_digest":review["digest"]})).unwrap();
+    for (command, file, volume) in [("doc.undo", &base, 17280.), ("doc.redo", &offer, 20160.)] {
+        d.call(command, json!({})).unwrap();
+        assert_eq!(d.session().path(), file.to_str());
+        d.call("doc.reload_links", json!({})).unwrap();
+        assert_eq!(
+            d.call("observe.report", json!({})).unwrap().result["volume"],
+            volume
+        );
+        assert_eq!(
+            d.call("doc.save", json!({})).unwrap().result["path"],
+            json!(file)
+        );
+    }
+    let copy = offer.with_file_name("copy.cadio");
+    d.call("doc.create_body", json!({"width":8})).unwrap();
+    d.call("doc.save", json!({"path":copy})).unwrap();
+    d.call("doc.undo", json!({})).unwrap();
+    assert_eq!(d.session().path(), copy.to_str());
+}
