@@ -2066,12 +2066,12 @@ fn wave10_schemas_off_tile_and_sketch_command_contracts() {
     let proj = registry
         .call(
             "sketch.project_edges",
-            json!({ "entity": box_id }),
+            json!({ "entity": occ_id }),
             &mut session,
             &ui,
         )
-        .expect("project visible box");
-    assert_eq!(proj.result["entity"], json!(box_id));
+        .expect("project the visible placement of the box");
+    assert_eq!(proj.result["entity"], json!(occ_id));
     let bad_proj = registry
         .call(
             "sketch.project_edges",

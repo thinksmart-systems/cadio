@@ -5487,7 +5487,7 @@ pub fn builtin() -> Vec<Command> {
                 let pick = params
                     .entity
                     .as_deref()
-                    .and_then(|id| ctx.session.pick_entity(id));
+                    .and_then(|id| ctx.session.select_by_id(id));
                 let selection = ctx.session.view_mut().selection_mut();
                 selection.hover(pick);
                 selection.click(params.additive.unwrap_or(false));

@@ -116,9 +116,23 @@ impl Session {
         let slots = features.len() + usize::from(self.pending.is_some());
         // Fixture features are laid out as a group, so their positions still make
         // room for a preview; kernel bodies stand where the kernel put them.
+        let instances: std::collections::BTreeSet<_> = features
+            .iter()
+            .filter(|f| f.occurrence_definition().is_some())
+            .map(|f| f.id.as_str())
+            .collect();
+        let placement_for = |feature: &Feature| {
+            overrides
+                .and_then(|map| map.get(&feature.id).copied())
+                .unwrap_or(feature.placement)
+        };
         let fixtures: Vec<Feature> = features
             .iter()
-            .filter(|feature| feature.body.is_none() && feature.geometry)
+            .filter(|feature| {
+                feature.body.is_none()
+                    && feature.geometry
+                    && !instances.contains(feature.id.as_str())
+            })
             .cloned()
             .collect();
         let mut placed = fixture::bodies(&fixtures, slots).into_iter();
@@ -134,10 +148,20 @@ impl Session {
         let mut scene: Vec<SceneEntity> = features
             .iter()
             .filter_map(|feature| match feature.body.as_ref() {
+                _ if feature
+                    .occurrence_definition()
+                    .is_some_and(|id| instances.contains(id)) =>
+                {
+                    let placed = super::links::placed_body(self, feature, placement_for)?;
+                    Some(display::entity(
+                        placed.body,
+                        &feature.id,
+                        entity_visible(feature),
+                        placed.placement,
+                    ))
+                }
                 Some(body) => {
-                    let placement = overrides
-                        .and_then(|map| map.get(&feature.id).copied())
-                        .unwrap_or(feature.placement);
+                    let placement = placement_for(feature);
                     if let Some(previous) =
                         cache.and_then(|scene| scene.unchanged(&feature.id, body, placement))
                     {
@@ -152,10 +176,12 @@ impl Session {
                         placement,
                     ))
                 }
-                None if feature.geometry => placed.next().map(|mut entity| {
-                    entity.visible = entity_visible(feature);
-                    entity
-                }),
+                None if feature.geometry && !instances.contains(feature.id.as_str()) => {
+                    placed.next().map(|mut entity| {
+                        entity.visible = entity_visible(feature);
+                        entity
+                    })
+                }
                 None => None,
             })
             .collect();

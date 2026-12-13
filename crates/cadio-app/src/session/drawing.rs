@@ -443,11 +443,12 @@ impl Session {
                     "the model states no body named `{body}` to measure"
                 ))
             })?;
-        let Some(geometry) = feature.body.as_ref() else {
+        let Some(placed) = super::links::placed_body(self, feature, |f| f.placement) else {
             return Err(CommandError::Refused(format!(
                 "`{body}` states no body: only a body with geometry can be measured"
             )));
         };
+        let geometry = placed.body;
         let entity = match params.entity_id {
             Some(raw) => {
                 let id = EntityId::new(raw);
@@ -489,8 +490,8 @@ impl Session {
             .iter()
             .filter(|feature| !feature.suppressed && !feature.hidden)
             .filter_map(|feature| {
-                let body = feature.body.as_ref()?;
-                Some((feature.id.clone(), feature.placement.apply_body(body)))
+                let placed = super::links::placed_body(self, feature, |f| f.placement)?;
+                Some((feature.id.clone(), placed.placement.apply_body(placed.body)))
             })
             .collect()
     }

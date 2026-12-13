@@ -404,6 +404,62 @@ pub(super) fn is_assembly_definition(feature: &Feature) -> bool {
     })
 }
 
+/// Follow the outer instance to its part, composing placements in parent order.
+/// The view can supply temporary placements without changing the saved assembly.
+fn resolve_occurrence<'a>(
+    session: &'a Session,
+    mut current: &'a Feature,
+    mut placement: impl FnMut(&Feature, OccurrencePlacement) -> Result<Placement, String>,
+) -> Result<(&'a Feature, LinkPlacement), String> {
+    let mut joined = LinkPlacement {
+        at: OccurrencePlacement::at_origin(),
+        quantity: 1,
+    };
+    while !current.suppressed
+        && let Some(occurrence) = current.occurrence()
+    {
+        let local = placement(current, joined.at)?;
+        joined = joined.compose(local.to_occurrence_placement(), occurrence.count())?;
+        current = session
+            .document_feature(&occurrence.definition)
+            .ok_or_else(|| format!("unknown occurrence definition `{}`", occurrence.definition))?;
+    }
+    Ok((current, joined))
+}
+
+/// Keep the outer feature as the association target, even when its geometry
+/// comes from a leaf several placements below it.
+pub(super) struct PlacedBody<'a> {
+    pub feature: &'a Feature,
+    pub body: &'a Arc<Body>,
+    pub placement: Placement,
+}
+
+pub(super) fn placed_body<'a>(
+    session: &'a Session,
+    feature: &'a Feature,
+    placement: impl Fn(&Feature) -> Placement,
+) -> Option<PlacedBody<'a>> {
+    let (body, placement) = if feature.occurrence_definition().is_some() {
+        let (leaf, joined) = resolve_occurrence(session, feature, |f, _| Ok(placement(f))).ok()?;
+        if leaf.suppressed {
+            return None;
+        }
+        let p = joined.at;
+        (
+            leaf.body.as_ref()?,
+            Placement::from_degrees(p.x, p.y, p.z, p.spin, p.tilt, p.roll),
+        )
+    } else {
+        (feature.body.as_ref()?, placement(feature))
+    };
+    Some(PlacedBody {
+        feature,
+        body,
+        placement,
+    })
+}
+
 /// Resolve the evaluated occurrence graph once, for both linked documents and STEP export.
 pub(super) fn document_parts(child: &Session, prefix: &str) -> Result<LoadedFile, String> {
     let mut definitions = Vec::new();
@@ -429,23 +485,16 @@ pub(super) fn document_parts(child: &Session, prefix: &str) -> Result<LoadedFile
             continue;
         }
         if feature.occurrence().is_some() {
-            let mut current = feature;
             let mut member_path = Vec::new();
             let mut parents = Vec::new();
-            let mut joined = LinkPlacement {
-                at: OccurrencePlacement::at_origin(),
-                quantity: 1,
-            };
-            while !current.suppressed
-                && let Some(occurrence) = current.occurrence()
-            {
+            let (current, joined) = resolve_occurrence(child, feature, |current, parent| {
                 if let Some(value) = current
                     .recipe
                     .as_ref()
                     .and_then(|r| r.params.get("assembly_path"))
                 {
                     parents = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-                    mount(&mut parents, joined.at, &member_path.join("/"));
+                    mount(&mut parents, parent, &member_path.join("/"));
                 }
                 member_path.push(current.id.clone());
                 if let Some(source) = current
@@ -461,16 +510,8 @@ pub(super) fn document_parts(child: &Session, prefix: &str) -> Result<LoadedFile
                             .map(str::to_owned),
                     );
                 }
-                joined = joined.compose(
-                    current.placement.to_occurrence_placement(),
-                    occurrence.count(),
-                )?;
-                current = child
-                    .document_feature(&occurrence.definition)
-                    .ok_or_else(|| {
-                        format!("unknown occurrence definition `{}`", occurrence.definition)
-                    })?;
-            }
+                Ok(current.placement)
+            })?;
             if current.suppressed {
                 continue;
             }

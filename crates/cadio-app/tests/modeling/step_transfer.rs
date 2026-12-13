@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 mod chamfer;
 mod cut_dsl;
 mod import_labels;
+mod patterns;
 mod projected_dsl;
 mod selection;
 mod winding;
