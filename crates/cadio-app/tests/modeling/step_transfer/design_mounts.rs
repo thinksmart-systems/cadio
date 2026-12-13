@@ -32,16 +32,26 @@ fn a_saved_sku_retains_its_carrier_mounts_and_placed_plates() {
             {"id":"doc.save","params":{"path":doc}}
         ]),
     );
+    let lift = run_plan(
+        &dir.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":doc}},
+            {"id":"observe.rust_dsl","params":{}}
+        ]),
+    );
+    let rust = &lift["steps"][1]["result"];
+    assert_eq!(rust["complete"], true, "{rust}");
     let result = run_plan(
         &dir.path(""),
         json!([
             {"id":"doc.open","params":{"path":doc}},
+            {"id":"doc.apply_rust_dsl","params":{"source":rust["source"]}},
             {"id":"observe.report","params":{}},
             {"id":"doc.export_step","params":{"path":out}}
         ]),
     );
-    assert_eq!(result["steps"][1]["result"]["bodies"], 6);
-    assert_eq!(result["steps"][2]["result"]["instances"], 6);
+    assert_eq!(result["steps"][2]["result"]["bodies"], 6);
+    assert_eq!(result["steps"][3]["result"]["instances"], 6);
     let model = cadio_exchange::read_assembly(&out).unwrap();
     let mut mounts = std::collections::BTreeSet::new();
     for leaf in &model.instances {

@@ -788,3 +788,26 @@ fn unequal_counts_under_repeated_mounts_cannot_lift_as_a_flat_assembly() {
     assert!(!lifted.is_complete());
     assert!(!lifted.source.contains("assembly.place("));
 }
+
+#[test]
+fn lifting_repeated_carriers_restores_one_definition_and_local_counts() {
+    let source=NESTED.replace(".turned(90.0),3)?;",".turned(90.0),3)?;\n    assembly=assembly.place(\"carrier\",Placement::at(mm(-80.0),mm(0.0),mm(0.0)).turned(-90.0),1)?;");
+    let original = cadio_design::eval_rust_dsl(&source).unwrap().document;
+    let lifted = cadio_design::lift_document(&original);
+    assert!(lifted.is_complete(), "{:?}", lifted.unlifted);
+    assert_eq!(
+        lifted.source.matches("Assembly::new(\"carrier\")").count(),
+        1
+    );
+    let design = cadio_design::eval_rust_dsl(&lifted.source).unwrap();
+    assert_eq!(design.assemblies.len(), 2);
+    for (before, after) in original.program.iter().zip(&design.document.program) {
+        assert_eq!(before.id, after.id, "{}", lifted.source);
+        assert_eq!(before.params, after.params);
+    }
+    let sku = evaluate_configurations(&lifted.source, &mounted_plate(), &[])
+        .unwrap()
+        .remove(0);
+    assert_eq!(sku.bom[0].quantity, 8);
+    assert!((sku.total_volume - 161280.).abs() < 1e-6);
+}

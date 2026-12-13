@@ -228,34 +228,15 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
         body.push_line("}");
     }
 
-    let mut assembly_fn_names = Vec::new();
-    let mut assembly_entries = Vec::new();
-    if has_assembly {
-        let asm_fn = unique_ident("assembly", &mut used_fn_names);
-        assembly_fn_names.push(asm_fn.clone());
-        assembly_entries.push("assembly".to_owned());
-
-        body.push_line("");
-        body.push_line("/// Top-level assembly placements and fit declarations.");
-        body.push_line(&format!("pub fn {asm_fn}() -> Result<Assembly, String> {{"));
-        emit_param_decls(&mut body, &document.parameters, &assembly_params);
-        body.push_str("    let mut assembly = Assembly::new(\"assembly\");\n");
-        for &(record_index, record) in &assembly_records {
-            let entity_ids = collect_entity_ids(record);
-            if let Err(reason) = emit_assembly_step(
-                &mut body,
-                &mut imports,
-                &bindings,
-                record_index,
-                record,
-                &entity_ids,
-            ) {
-                emit_unlifted_comment(&mut body, "    ", record_index, record, reason, &entity_ids);
-            }
-        }
-        body.push_line("    Ok(assembly)");
-        body.push_line("}");
-    }
+    let (assembly_fn_names, assembly_entries) = mounts::emit(
+        &mut body,
+        &mut imports,
+        &bindings,
+        &assembly_records,
+        document,
+        &assembly_params,
+        &mut used_fn_names,
+    );
 
     let mut header = SourceWriter::default();
     header.push_line(&format!(
@@ -377,6 +358,7 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
 }
 
 mod identity;
+mod mounts;
 mod outline;
 mod project;
 
@@ -504,6 +486,11 @@ fn emit_part_body(
         }
     }
 
+    if let Some(id) = last_created_id {
+        bindings
+            .final_parts
+            .insert(format!("{part_name}/{id}"), part_name.to_owned());
+    }
     for (record_index, record, reason, entity_ids) in deferred_unlifted {
         emit_unlifted_comment(
             w,
@@ -3402,9 +3389,6 @@ fn emit_assembly_step(
         OCCURRENCE => {
             let p: OccurrenceParams = serde_json::from_value(record.params.clone())
                 .map_err(|e| format!("invalid {OCCURRENCE} params: {e}"))?;
-            if !p.assembly_path.is_empty() {
-                return Err("a mounted occurrence needs its parent assemblies".into());
-            }
             let start_line = w.current_line();
             w.push_str(&format!(
                 "    assembly = assembly.place({}, ",
@@ -3906,6 +3890,7 @@ fn unique_ident(base: &str, used: &mut BTreeSet<String>) -> String {
 
 struct LiftContext<'a> {
     definitions: BTreeMap<String, Option<String>>,
+    final_parts: BTreeMap<String, String>,
     bindings_by_record: BTreeMap<&'a str, BTreeMap<&'a str, &'a str>>,
 }
 
@@ -3923,6 +3908,7 @@ impl<'a> LiftContext<'a> {
         Self {
             bindings_by_record,
             definitions: BTreeMap::new(),
+            final_parts: BTreeMap::new(),
         }
     }
 }

@@ -1,0 +1,250 @@
+//! Reconstruct local assembly definitions from evaluated parent frames.
+use super::*;
+use cadio_model::OccurrencePlacement as At;
+
+pub(super) fn emit(
+    body: &mut SourceWriter,
+    imports: &mut UsedImports,
+    bindings: &LiftContext<'_>,
+    assembly_records: &[(usize, &Record)],
+    document: &Document,
+    assembly_params: &[&str],
+    used_fn_names: &mut BTreeSet<String>,
+) -> (Vec<String>, Vec<String>) {
+    let mut assembly_fn_names = Vec::new();
+    let mut assembly_entries = Vec::new();
+    if !assembly_records.is_empty() {
+        let groups = match collect(assembly_records, bindings) {
+            Ok(groups) => groups,
+            Err(reason) => {
+                for &(index, record) in assembly_records {
+                    emit_unlifted_comment(
+                        body,
+                        "",
+                        index,
+                        record,
+                        reason.clone(),
+                        &collect_entity_ids(record),
+                    );
+                }
+                Vec::new()
+            }
+        };
+        for (name, steps) in groups {
+            let asm_fn = unique_ident(&sanitize_ident(&name, "assembly"), used_fn_names);
+            assembly_fn_names.push(asm_fn.clone());
+            assembly_entries.push(name.clone());
+            body.push_line("");
+            body.push_line(&format!("pub fn {asm_fn}() -> Result<Assembly, String> {{"));
+            if steps.iter().any(|s| matches!(s, Step::Original(..))) {
+                emit_param_decls(body, &document.parameters, assembly_params);
+            }
+            body.push_line(&format!(
+                "    let mut assembly = Assembly::new({});",
+                rust_str(&name)
+            ));
+            for step in steps {
+                step.emit(body, imports, bindings);
+            }
+            body.push_line("    Ok(assembly)");
+            body.push_line("}");
+        }
+    }
+
+    (assembly_fn_names, assembly_entries)
+}
+
+enum Step<'a> {
+    Original(usize, &'a Record),
+    Place {
+        definition: String,
+        at: At,
+        quantity: i64,
+        source: Option<(usize, &'a Record)>,
+    },
+}
+
+impl Step<'_> {
+    fn emit(self, w: &mut SourceWriter, imports: &mut UsedImports, bindings: &LiftContext<'_>) {
+        match self {
+            Self::Original(index, record) => {
+                let ids = collect_entity_ids(record);
+                if let Err(reason) = emit_assembly_step(w, imports, bindings, index, record, &ids) {
+                    emit_unlifted_comment(w, "    ", index, record, reason, &ids);
+                }
+            }
+            Self::Place {
+                definition,
+                at,
+                quantity,
+                source,
+            } => {
+                // Local coordinates are not editable world-space literals.
+                let line = w.current_line();
+                w.push_str(&format!(
+                    "    assembly = assembly.place({}, Placement::at(mm({}), mm({}), mm({}))",
+                    rust_str(&definition),
+                    fmt_param_f64(at.x),
+                    fmt_param_f64(at.y),
+                    fmt_param_f64(at.z)
+                ));
+                for (method, degrees) in [
+                    ("turned", at.spin),
+                    ("tilted", at.tilt),
+                    ("rolled", at.roll),
+                ] {
+                    if degrees != 0. {
+                        w.push_str(&format!(".{method}({})", fmt_param_f64(degrees)));
+                    }
+                }
+                w.push_line(&format!(", {quantity})?;"));
+                if let Some((i, r)) = source {
+                    w.record_line_range(line, line, i, &r.id, &collect_entity_ids(r));
+                }
+            }
+        }
+    }
+
+    fn equivalent(&self, other: &Self) -> bool {
+        let (
+            Self::Place {
+                definition: a,
+                at: p,
+                quantity: n,
+                ..
+            },
+            Self::Place {
+                definition: b,
+                at: q,
+                quantity: m,
+                ..
+            },
+        ) = (self, other)
+        else {
+            return false;
+        };
+        let d = p.relative_to(*q);
+        a == b
+            && n == m
+            && [d.x, d.y, d.z, d.spin, d.tilt, d.roll]
+                .iter()
+                .all(|v| v.abs() < 1e-9)
+    }
+}
+
+type Group<'a> = (String, Vec<Step<'a>>);
+
+fn collect<'a>(
+    records: &[(usize, &'a Record)],
+    bindings: &LiftContext<'_>,
+) -> Result<Vec<Group<'a>>, String> {
+    if !records
+        .iter()
+        .any(|(_, r)| r.params.get("assembly_path").is_some())
+    {
+        return Ok(vec![(
+            "assembly".into(),
+            records.iter().map(|&(i, r)| Step::Original(i, r)).collect(),
+        )]);
+    }
+    let mut mounts = BTreeMap::new();
+    let mut groups: Vec<Group<'a>> = Vec::new();
+    for &(index, r) in records {
+        if r.command != OCCURRENCE {
+            continue;
+        }
+        let p: OccurrenceParams =
+            serde_json::from_value(r.params.clone()).map_err(|e| e.to_string())?;
+        p.validate_path()?;
+        let Some(root) = p.assembly_path.first() else {
+            return Err("mixed local and mounted placements need an explicit assembly".into());
+        };
+        if root.placement != At::at_origin()
+            || root.quantity != 1
+            || bindings.bindings_by_record.contains_key(r.id.as_str())
+        {
+            return Err(format!("cannot recover the local placement of `{}`", r.id));
+        }
+        let mut path = Vec::new();
+        let mut parent: Option<usize> = None;
+        let mut world = At::at_origin();
+        let mut quantity = p.quantity;
+        for frame in &p.assembly_path {
+            path.push(frame.usage.clone());
+            if quantity % frame.quantity != 0 {
+                return Err(format!(
+                    "unequal quantities across mounts of `{}`",
+                    frame.name
+                ));
+            }
+            quantity /= frame.quantity;
+            world = world.compose(frame.placement);
+            let (slot, first) = mounts.entry(path.clone()).or_insert_with(|| {
+                if let Some(i) = parent {
+                    groups[i].1.push(Step::Place {
+                        definition: frame.product.clone(),
+                        at: frame.placement,
+                        quantity: frame.quantity,
+                        source: None,
+                    });
+                }
+                groups.push((frame.product.clone(), Vec::new()));
+                (groups.len() - 1, frame.clone())
+            });
+            if *first != *frame {
+                return Err(format!(
+                    "conflicting placements for mount `{}`",
+                    frame.usage
+                ));
+            }
+            parent = Some(*slot);
+        }
+        let target = bindings.definition(&p.definition)?;
+        let definition = bindings
+            .final_parts
+            .get(target)
+            .cloned()
+            .unwrap_or_else(|| target.to_owned());
+        let at = At {
+            x: p.x,
+            y: p.y,
+            z: p.z,
+            spin: p.spin,
+            tilt: p.tilt,
+            roll: p.roll,
+        }
+        .relative_to(world);
+        groups[parent.expect("non-empty mount path")]
+            .1
+            .push(Step::Place {
+                definition,
+                at,
+                quantity,
+                source: Some((index, r)),
+            });
+    }
+    let mut products: Vec<Group<'a>> = Vec::new();
+    for (name, steps) in groups {
+        if let Some((_, existing)) = products.iter().find(|(product, _)| product == &name) {
+            if existing.len() != steps.len()
+                || !existing.iter().zip(&steps).all(|(a, b)| a.equivalent(b))
+            {
+                return Err(format!("mounts of `{name}` have distinct contents"));
+            }
+        } else {
+            products.push((name, steps));
+        }
+    }
+    for &(index, r) in records {
+        if r.command == OCCURRENCE {
+            continue;
+        }
+        let owner = r.id.rsplit_once('/').map(|(owner, _)| owner);
+        let (_, steps) = products
+            .iter_mut()
+            .find(|(name, _)| Some(name.as_str()) == owner)
+            .ok_or_else(|| format!("no parent assembly for `{}`", r.id))?;
+        steps.push(Step::Original(index, r));
+    }
+    Ok(products)
+}

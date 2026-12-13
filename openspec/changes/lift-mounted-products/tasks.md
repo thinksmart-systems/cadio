@@ -1,0 +1,2 @@
+- [x] Reconstruct definition-local records and refuse inconsistent copies.
+- [x] Apply the reconstructed source and check the active configuration with OCCT.
