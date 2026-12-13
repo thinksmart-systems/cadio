@@ -631,7 +631,60 @@ pub(super) fn paint(w: Window) -> Painter {
         }
         p
     };
-    let mut p = Painter::new()
+    let mut p = Painter::new();
+    if let [a, b, c, d, _] = hud.contour.as_slice()
+        && hud.contour.first() == hud.contour.last()
+        && w.read(|s| s.sketch_draft().and_then(|d| d.rectangle()).is_some())
+    {
+        p = path(p.begin_path(), hud.contour.clone())
+            .fill_color(nsh_core::Rgba {
+                a: 16. / 255.,
+                ..color!(t, accent)
+            })
+            .fill();
+        if let Some([l, top, r, bottom]) = aligned_rect(&hud.contour)
+            && top > 45.
+            && r + 85. < w.read(|s| s.session().view().viewport().width)
+        {
+            let (u, v, mid, cx) = (top - 22., r + 22., (top + bottom) / 2., (l + r) / 2.);
+            p = p
+                .begin_path()
+                .stroke_color(color!(t, ink))
+                .line_width(1.)
+                .move_to(l, top - 6.)
+                .line_to(l, u - 6.)
+                .move_to(r, top - 6.)
+                .line_to(r, u - 6.)
+                .move_to(l, u)
+                .line_to(r, u)
+                .move_to(r + 6., top)
+                .line_to(v + 6., top)
+                .move_to(r + 6., bottom)
+                .line_to(v + 6., bottom)
+                .move_to(v, top)
+                .line_to(v, bottom)
+                .stroke()
+                .begin_path()
+                .line_dash(&[px(8.), px(4.), px(2.), px(4.)])
+                .stroke_color(color!(t, dim))
+                .move_to(l - 30., mid)
+                .line_to(r + 10., mid)
+                .move_to(cx, top - 10.)
+                .line_to(cx, bottom + 22.)
+                .stroke()
+                .line_dash(&[]);
+        }
+        for [x, y] in [a, b, c, d] {
+            p = p
+                .begin_path()
+                .arc(*x, *y, 3.8, 0., std::f32::consts::TAU)
+                .stroke_color(color!(t, ink))
+                .fill_color(color!(t, accent))
+                .fill()
+                .stroke();
+        }
+    }
+    let mut p = p
         .line_width(1.)
         .stroke_color(color!(t, muted))
         .line_dash(&[px(5.), px(4.)])
