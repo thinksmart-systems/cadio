@@ -983,8 +983,9 @@ impl Document {
     }
 }
 
-fn is_valid_config_name(name: &str) -> bool {
-    !name.is_empty()
+/// Variant names are also output directory components during batch export.
+pub fn is_valid_config_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')

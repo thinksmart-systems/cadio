@@ -1,0 +1,3 @@
+- [x] Retain the selected configuration and per-row metadata during project generation.
+- [x] Share row types, name checks and scalar identities across project and document evaluation.
+- [x] Exercise generated project compilation and native workbench opening, including a second size.

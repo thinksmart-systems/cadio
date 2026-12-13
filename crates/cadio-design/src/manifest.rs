@@ -117,6 +117,8 @@ pub struct Manifest {
     pub exports: Exports,
     /// Product variants (SKUs) parsed from `[configurations.<name>]` sections.
     pub configurations: BTreeMap<String, Configuration>,
+    /// Variant selected for the project viewport and its check.
+    pub active_configuration: Option<String>,
 }
 
 /// Why a project file could not be read.
@@ -153,6 +155,7 @@ impl Manifest {
             fail_on: Vec::new(),
             exports: Exports::default(),
             configurations: BTreeMap::new(),
+            active_configuration: None,
         };
         let mut units = false;
         let mut section = String::new();
@@ -160,21 +163,27 @@ impl Manifest {
 
         for (index, raw) in text.lines().enumerate() {
             let line = index + 1;
-            let text = match raw.split_once('#') {
-                Some((before, _)) => before.trim(),
-                None => raw.trim(),
-            };
+            let text = without_comment(raw).trim();
             if text.is_empty() {
                 continue;
             }
             if let Some(name) = text.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
                 let name = name.trim();
                 if let Some(cfg_name) = name.strip_prefix("configurations.") {
-                    if !is_valid_config_name(cfg_name) {
+                    let quoted = cfg_name.starts_with('"');
+                    let key = if quoted {
+                        string(cfg_name, line)?
+                    } else {
+                        cfg_name.to_owned()
+                    };
+                    let cfg_name = key.as_str();
+                    if !cadio_model::document::is_valid_config_name(cfg_name)
+                        || (!quoted && cfg_name.contains('.'))
+                    {
                         return Err(ManifestError {
                             line,
                             reason: format!(
-                                "`{cfg_name}` is not a valid configuration name; use ASCII letters, digits, `-`, or `_`"
+                                "invalid configuration name `{cfg_name}`; quote names containing dots"
                             ),
                         });
                     }
@@ -184,16 +193,11 @@ impl Manifest {
                             reason: format!("duplicate configuration `{cfg_name}`"),
                         });
                     }
-                    manifest.configurations.insert(
-                        cfg_name.to_owned(),
-                        Configuration {
-                            name: cfg_name.to_owned(),
-                            description: None,
-                            parameters: BTreeMap::new(),
-                        },
-                    );
+                    manifest
+                        .configurations
+                        .insert(key.clone(), Configuration::default());
                     section = name.to_owned();
-                    active_config = Some(cfg_name.to_owned());
+                    active_config = Some(key);
                     continue;
                 }
                 if name == "configurations" {
@@ -223,7 +227,7 @@ impl Manifest {
                     .configurations
                     .get_mut(cfg_name)
                     .expect("active configuration exists");
-                if key == "description" {
+                if key == "meta.description" {
                     if cfg.description.is_some() {
                         return Err(ManifestError {
                             line,
@@ -273,6 +277,18 @@ impl Manifest {
                     units = true;
                 }
                 ("project", "kernel") => manifest.kernel = string(value, line)?,
+                ("design", "active_configuration") => {
+                    if manifest
+                        .active_configuration
+                        .replace(string(value, line)?)
+                        .is_some()
+                    {
+                        return Err(ManifestError {
+                            line,
+                            reason: "duplicate active configuration".to_owned(),
+                        });
+                    }
+                }
                 ("design", "crate") => manifest.crate_path = string(value, line)?,
                 ("design", "builder") => manifest.builder = string(value, line)?,
                 ("design", "entry") => manifest.entries = array(value, line)?,
@@ -329,28 +345,39 @@ impl Manifest {
                     .to_owned(),
             });
         }
+        if let Some(active) = &manifest.active_configuration
+            && !manifest.configurations.contains_key(active)
+        {
+            return Err(ManifestError {
+                line: 1,
+                reason: format!("unknown active configuration `{active}`"),
+            });
+        }
         Ok(manifest)
     }
 }
 
-fn is_valid_config_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first.is_ascii_alphanumeric() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+fn without_comment(line: &str) -> &str {
+    let mut quoted = false;
+    let mut chars = line.char_indices();
+    while let Some((at, ch)) = chars.next() {
+        match ch {
+            '\\' if quoted => {
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            '#' if !quoted => return &line[..at],
+            _ => {}
+        }
+    }
+    line
 }
 
 fn string(value: &str, line: usize) -> Result<String, ManifestError> {
-    value
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-        .map(str::to_owned)
-        .ok_or(ManifestError {
-            line,
-            reason: format!("`{value}` is not a quoted string"),
-        })
+    serde_json::from_str(value).map_err(|_| ManifestError {
+        line,
+        reason: format!("`{value}` is not a quoted string"),
+    })
 }
 
 fn number(value: &str, line: usize) -> Result<f64, ManifestError> {
