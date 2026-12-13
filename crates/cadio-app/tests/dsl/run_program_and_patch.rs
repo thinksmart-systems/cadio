@@ -398,7 +398,7 @@ fn cli_cadio_run_plan_against_base_emits_diff_and_patch_that_applies_cleanly() {
     let data_home = dir.path().join("data");
     std::fs::create_dir_all(&data_home).expect("data dir");
 
-    let base_text = build_saved_box_document();
+    let base_text = build_saved_box_document().replace("! id document", "! id mount");
     let expected_base_digest = Document::parse(&base_text)
         .expect("parse base")
         .digest()
@@ -495,6 +495,7 @@ fn cli_cadio_run_plan_against_base_emits_diff_and_patch_that_applies_cleanly() {
                 &ui,
             )
             .expect("open saved.cadio");
+        assert_eq!(program::save(&session).to_text(), base_text);
         let review = registry
             .call(
                 "doc.patch",
@@ -516,6 +517,7 @@ fn cli_cadio_run_plan_against_base_emits_diff_and_patch_that_applies_cleanly() {
                 &ui,
             )
             .expect("doc.apply_patch succeeds");
+        assert_eq!(program::save(&session).to_text(), patch_text);
     });
 
     assert_eq!(session.features().len(), 1);

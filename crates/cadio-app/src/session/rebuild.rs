@@ -72,6 +72,7 @@ pub struct EvaluatedMateState {
 /// Send-safe evaluated document snapshot produced off-thread and adopted by `Session::apply_evaluated`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EvaluatedDocument {
+    pub id: cadio_model::DocumentId,
     pub name: String,
     pub units: cadio_model::Unit,
     pub layout: Option<cadio_model::document::Layout>,
@@ -98,6 +99,7 @@ impl EvaluatedDocument {
     pub(super) fn matches(&self, session: &Session) -> bool {
         let live = &session.document;
         self.program == session.program
+            && self.id == live.id
             && self.name == live.name
             && self.units == live.units
             && self.layout == live.layout
@@ -112,6 +114,7 @@ impl EvaluatedDocument {
     /// Extract the Send-safe document and program fields from a worker-local [`Session`].
     pub fn from_session(session: Session) -> Self {
         Self {
+            id: session.document.id,
             name: session.document.name,
             units: session.document.units,
             layout: session.document.layout,
