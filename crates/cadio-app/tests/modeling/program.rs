@@ -440,3 +440,37 @@ fn replay_checks_every_pattern_member_in_creation_order() {
         matches!(replay(&registry,&doc), Err(ProgramError::IdentityMismatch {actual,..}) if actual == ids)
     );
 }
+
+#[test]
+fn a_public_call_on_a_replayed_session_still_measures_its_reply() {
+    let registry = registry();
+    let ui = UiSnapshot::default();
+    let mut author = Session::new();
+    let params = json!({"length":40,"width":8,"height":20});
+    let first = registry
+        .call("doc.create_slot", params.clone(), &mut author, &ui)
+        .unwrap()
+        .result;
+    let mut loaded = replay(&registry, &save(&author)).unwrap();
+    assert_eq!(loaded.features()[0].volume(), first["volume"].as_f64());
+    let next = registry
+        .call("doc.create_slot", params, &mut loaded, &ui)
+        .unwrap()
+        .result;
+    assert_eq!(next["id"], "f2");
+    for key in ["area", "volume", "faces", "edges"] {
+        assert!(first[key].is_number(), "{key}");
+        assert_eq!(next[key], first[key]);
+    }
+    assert!(
+        registry
+            .call(
+                "doc.create_slot",
+                json!({"length":40,"width":-8,"height":20}),
+                &mut loaded,
+                &ui
+            )
+            .is_err()
+    );
+    assert_eq!(loaded.features().len(), 2);
+}

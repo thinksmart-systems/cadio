@@ -113,7 +113,7 @@ impl CommandError {
 }
 
 /// A command body: JSON parameters in, JSON result out.
-type Execute = Box<dyn Fn(&mut CallCtx<'_>, Value) -> Result<Value, CommandError> + 'static>;
+type Execute = Box<dyn Fn(&mut CallCtx<'_>, Value, bool) -> Result<Value, CommandError> + 'static>;
 
 /// When a command can run at all. A tile for a command that cannot run is shown
 /// disabled rather than as a control that refuses, and `system.press` says why.
@@ -356,6 +356,33 @@ where
     P: DeserializeOwned + JsonSchema + 'static,
     R: Serialize + JsonSchema + 'static,
 {
+    command_with_reply(
+        id,
+        label,
+        short,
+        group,
+        shortcut,
+        move |ctx, params, reply| {
+            let value = run(ctx, params)?;
+            Ok(reply.then_some(value))
+        },
+    )
+}
+
+/// Replay runs the same operation but consumes no response. Commands whose
+/// response requires measurement can leave that work to an actual caller.
+pub(super) fn command_with_reply<P, R>(
+    id: &'static str,
+    label: &'static str,
+    short: &'static str,
+    group: Group,
+    shortcut: Option<&'static str>,
+    run: impl Fn(&mut CallCtx<'_>, P, bool) -> Result<Option<R>, CommandError> + 'static,
+) -> Command
+where
+    P: DeserializeOwned + JsonSchema + 'static,
+    R: Serialize + JsonSchema + 'static,
+{
     Command {
         id,
         label,
@@ -370,10 +397,12 @@ where
         records: false,
         params_schema: || serde_json::to_value(schema_for!(P)).unwrap_or(Value::Null),
         result_schema: || serde_json::to_value(schema_for!(R)).unwrap_or(Value::Null),
-        run: Box::new(move |ctx, params| {
+        run: Box::new(move |ctx, params, reply| {
             let params: P = serde_json::from_value(params)
                 .map_err(|error| CommandError::InvalidParams(error.to_string()))?;
-            let result = run(ctx, params)?;
+            let Some(result) = run(ctx, params, reply)? else {
+                return Ok(Value::Null);
+            };
             serde_json::to_value(result)
                 .map_err(|error| CommandError::InvalidParams(error.to_string()))
         }),
@@ -423,6 +452,27 @@ impl Registry {
         session: &mut Session,
         ui: &UiSnapshot,
     ) -> Result<CallOutcome, CommandError> {
+        self.dispatch(id, params, session, ui, true)
+    }
+
+    pub(super) fn replay(
+        &self,
+        id: &str,
+        params: Value,
+        session: &mut Session,
+        ui: &UiSnapshot,
+    ) -> Result<(), CommandError> {
+        self.dispatch(id, params, session, ui, false).map(|_| ())
+    }
+
+    fn dispatch(
+        &self,
+        id: &str,
+        params: Value,
+        session: &mut Session,
+        ui: &UiSnapshot,
+        reply: bool,
+    ) -> Result<CallOutcome, CommandError> {
         let mut ctx = CallCtx {
             session,
             ui,
@@ -465,15 +515,15 @@ impl Registry {
 
         // Which features exist before the call, so a record can say what it made
         // even when the command reports only the feature it returns.
-        let known = (command.records && ctx.session.recording).then(|| ctx.session.feature_ids());
-        let result = (command.run)(&mut ctx, params.clone())?;
-        // A recorded command leaves a record of what it was asked for, what it
-        // created and what it acted on, so the document is the programme and not a
-        // memory.
-        if let Some(known) = known {
+        let result = if command.records && ctx.session.recording {
+            let known = ctx.session.feature_ids();
+            let result = (command.run)(&mut ctx, params.clone(), true)?;
             let created = ctx.session.created_since(&known);
             ctx.session.record(command.id, params, &result, created);
-        }
+            result
+        } else {
+            (command.run)(&mut ctx, params, reply)?
+        };
         Ok(CallOutcome { result, warnings })
     }
 }
