@@ -536,3 +536,37 @@ flange_h = 10.0
         "zero PDF or sibling files or directories written on SKU rule failure"
     );
 }
+
+#[test]
+fn local_input_names_in_different_parts_use_their_document_identities() {
+    let source = r#"
+        use cadio_design::Part;
+        pub fn plate() -> Part {
+            let width = 60.0;
+            Part::new("plate").box_("stock",width,36.0,4.0,4.0)
+        }
+        pub fn rail() -> Part {
+            let width = 20.0;
+            Part::new("rail").box_("stock",width,36.0,4.0,4.0)
+        }
+    "#;
+    for (key, value, expected) in [
+        ("width", 70., [70., 20.]),
+        ("rail_width", 24., [60., 24.]),
+        ("width", 20., [20., 20.]),
+    ] {
+        let manifest = Manifest::parse(&format!(
+            "[project]\nunits = \"mm\"\n[configurations.test]\n{key} = {value}\n"
+        ))
+        .unwrap();
+        let outcome = evaluate_configurations(source, &manifest, &[])
+            .unwrap()
+            .remove(0);
+        let doc = &outcome.design.document;
+        assert_eq!(doc.bindings["rail/stock.width"], "rail_width");
+        for (index, width) in expected.into_iter().enumerate() {
+            assert_eq!(doc.program[index].params["width"], width);
+            assert_eq!(outcome.bom[index].unit_volume, width * 288.);
+        }
+    }
+}
