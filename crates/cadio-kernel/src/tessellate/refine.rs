@@ -1,0 +1,669 @@
+use super::*;
+
+/// Maximum triangles allowed for a single trimmed NURBS face fill/refinement pass.
+const MAX_FACE_TRIANGLES: usize = 65_536;
+
+/// Outer rim sample count above which `ring_fill` bridges onto a compact interior ring.
+const DENSE_RIM_THRESHOLD: usize = 600;
+
+/// Maximum samples per interior ring when bridging a dense outer trim boundary.
+const INNER_RING_CAP: usize = 192;
+
+/// How `ring_fill` chooses its concentric radial row count.
+pub(super) enum RingRows {
+    /// Legacy analytic surface area-target sizing with an optional dense small-domain cap.
+    AreaTarget {
+        target: f64,
+        small_dense_cap: Option<usize>,
+    },
+    /// Explicit chordal/angular row count derived from NURBS curvature sampling.
+    Chordal(usize),
+}
+
+/// Maximum triangles added during interior chordal refinement on a trimmed NURBS face.
+const MAX_REFINE_TRIANGLES: usize = 4_096;
+
+/// Fast local Newton projection from a previous rim point's `(u, v)` before falling back to
+/// a full surface grid search.
+pub(super) fn warm_start_nurbs_uv(
+    surface: &cadio_model::NurbsSurface,
+    point: Point3,
+    seed: (f64, f64),
+    admitted: f64,
+) -> Option<(f64, f64)> {
+    let ([u_low, u_high], [v_low, v_high]) = surface.domain();
+    let target = Vector3::from(point);
+    let (mut u, mut v) = (seed.0.clamp(u_low, u_high), seed.1.clamp(v_low, v_high));
+    for _ in 0..10 {
+        let (at, along_u, along_v) = crate::nurbs::evaluate(surface, u, v);
+        let residual = Vector3::from(at) - target;
+        if residual.length() <= admitted {
+            return Some((u, v));
+        }
+        let a = along_u.dot(along_u);
+        let b = along_u.dot(along_v);
+        let c = along_v.dot(along_v);
+        let det = a * c - b * b;
+        if det.abs() <= 1e-18 {
+            return None;
+        }
+        let p = -along_u.dot(residual);
+        let q = -along_v.dot(residual);
+        let step_u = (p * c - q * b) / det;
+        let step_v = (a * q - b * p) / det;
+        if !step_u.is_finite() || !step_v.is_finite() {
+            return None;
+        }
+        let next_u = (u + step_u).clamp(u_low, u_high);
+        let next_v = (v + step_v).clamp(v_low, v_high);
+        let moved = (next_u - u).abs().max((next_v - v).abs());
+        u = next_u;
+        v = next_v;
+        if moved <= 1e-15 {
+            break;
+        }
+    }
+    let (at, _, _) = crate::nurbs::evaluate(surface, u, v);
+    ((Vector3::from(at) - target).length() <= admitted).then_some((u, v))
+}
+
+/// Evaluate a parameter-space point `(u, v)` on a NURBS surface, unwrapping periodic `u` when needed.
+fn eval_nurbs_param(
+    surface: &cadio_model::NurbsSurface,
+    u: f64,
+    v: f64,
+    unwrapped: bool,
+    u_start: f64,
+    period: f64,
+) -> (Point3, Vector3, Vector3) {
+    let eval_u = if unwrapped {
+        u_start + (u - u_start).rem_euclid(period)
+    } else {
+        u
+    };
+    crate::nurbs::evaluate(surface, eval_u, v)
+}
+
+/// Compute a chordal-error-bounded row count for `ring_fill` on a trimmed NURBS face.
+pub(super) fn chordal_ring_rows(
+    surface: &cadio_model::NurbsSurface,
+    ring: &[Point3],
+    iso_steps: usize,
+    tolerance: Tolerance,
+    unwrapped: bool,
+    u_start: f64,
+    period: f64,
+) -> usize {
+    let (effective_ring_len, max_rows_cap, budget) = if ring.len() > DENSE_RIM_THRESHOLD {
+        (INNER_RING_CAP, 48usize, MAX_FACE_TRIANGLES / 2)
+    } else {
+        (ring.len().max(1), 96usize, MAX_FACE_TRIANGLES * 2)
+    };
+    let budget_cap = (budget / (2 * effective_ring_len)).clamp(2, max_rows_cap);
+    if ring.len() < 3 {
+        return 1;
+    }
+    let centre = ring.iter().fold(Vector3::new(0.0, 0.0, 0.0), |sum, point| {
+        sum + Vector3::new(point.x, point.y, 0.0)
+    }) * (1.0 / ring.len() as f64);
+    let (pc, duc, dvc) = eval_nurbs_param(surface, centre.x, centre.y, unwrapped, u_start, period);
+    let nc = unit_normal(duc, dvc);
+    let linear_tol = tolerance.linear.max(1e-12);
+    let angular_tol = tolerance.angular.max(0.05);
+
+    let sample_count = ring.len().min(32);
+    let stride = (ring.len() / sample_count).max(1);
+    let mut max_sag = 0.0_f64;
+    let mut max_ang = 0.0_f64;
+    for idx in (0..ring.len()).step_by(stride) {
+        let rim = ring[idx];
+        let (pr, dur, dvr) = eval_nurbs_param(surface, rim.x, rim.y, unwrapped, u_start, period);
+        let (pm, dum, dvm) = eval_nurbs_param(
+            surface,
+            0.5 * (centre.x + rim.x),
+            0.5 * (centre.y + rim.y),
+            unwrapped,
+            u_start,
+            period,
+        );
+        max_sag = max_sag.max(point_to_segment_distance(pm, pc, pr));
+        let nr = unit_normal(dur, dvr);
+        let nm = unit_normal(dum, dvm);
+        max_ang = max_ang
+            .max(normal_angle(nc, nr))
+            .max(normal_angle(nc, nm))
+            .max(normal_angle(nm, nr));
+    }
+
+    if max_sag <= linear_tol && max_ang <= angular_tol {
+        return 1;
+    }
+    let sag_rows = (max_sag / linear_tol).sqrt().ceil() as usize;
+    let ang_rows = (max_ang / angular_tol).ceil() as usize;
+    sag_rows
+        .max(ang_rows)
+        .max(iso_steps / 2)
+        .clamp(2, budget_cap)
+}
+
+/// Fill a trim's parameter polygon with rings between one interior point and its own rim.
+///
+/// The rim is the outer ring, one ring per row inside it, and the innermost row is the point itself.
+/// When the outer rim is dense (`> INNER_RING_CAP`), inner rings use at most `INNER_RING_CAP`
+/// angular samples bridged cleanly to every outer rim vertex via a conforming monotone strip so
+/// interior curvature rows remain bounded without disturbing neighboring face closure.
+pub(super) fn ring_fill(ring: &[Point3], mode: RingRows) -> Option<Vec<[Point3; 3]>> {
+    if ring.len() < 3 {
+        return None;
+    }
+    let mut outer = ring.to_vec();
+    let signed = signed_parameter_area(&outer);
+    if signed.abs() <= 1e-18 {
+        return None;
+    }
+    // The rings are built counter-clockwise in the patch's parameters, which is the winding the
+    // clipper states and the one the face's sense is read against.
+    if signed < 0.0 {
+        outer.reverse();
+    }
+    let outer_len = outer.len();
+    let count = outer_len as f64;
+    let (mut min_u, mut max_u) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut min_v, mut max_v) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut sum_uv = Vector3::new(0.0, 0.0, 0.0);
+    for point in &outer {
+        min_u = min_u.min(point.x);
+        max_u = max_u.max(point.x);
+        min_v = min_v.min(point.y);
+        max_v = max_v.max(point.y);
+        sum_uv = sum_uv + Vector3::new(point.x, point.y, 0.0);
+    }
+    let bbox_centre = Point3::new(0.5 * (min_u + max_u), 0.5 * (min_v + max_v), 0.0);
+    let mean_centre = {
+        let c = sum_uv * (1.0 / count);
+        Point3::new(c.x, c.y, 0.0)
+    };
+    let centre = if inside_parameter_polygon(&outer, bbox_centre) {
+        bbox_centre
+    } else if inside_parameter_polygon(&outer, mean_centre) {
+        mean_centre
+    } else {
+        return None;
+    };
+    let area = signed.abs();
+    let (inner_len, max_rows_cap, budget) = if outer_len > DENSE_RIM_THRESHOLD {
+        (INNER_RING_CAP, 48usize, MAX_FACE_TRIANGLES / 2)
+    } else {
+        (outer_len.max(1), 96usize, MAX_FACE_TRIANGLES * 2)
+    };
+    let budget_cap = (budget / (2 * inner_len)).clamp(2, max_rows_cap);
+    let rows = match mode {
+        RingRows::Chordal(chord_rows) => {
+            chord_rows.clamp(if chord_rows <= 1 { 1 } else { 2 }, budget_cap)
+        }
+        RingRows::AreaTarget {
+            target,
+            small_dense_cap,
+        } => {
+            let mut r = ((area / (target * count)).ceil() as usize)
+                .clamp(2, 512)
+                .min(budget_cap);
+            if let Some(cap) = small_dense_cap
+                && outer_len > 160
+                && area < 3.0
+            {
+                r = r.min(cap.max(1));
+            }
+            r
+        }
+    };
+
+    if outer_len <= DENSE_RIM_THRESHOLD || rows == 1 {
+        // A reflex rim can put a row outside the region; the fill is only right when every row is in it.
+        for row in 1..rows {
+            let share = row as f64 / rows as f64;
+            for point in &outer {
+                let at = centre + (Vector3::from(*point) - Vector3::from(centre)) * share;
+                if !inside_parameter_polygon(&outer, at) {
+                    return None;
+                }
+            }
+        }
+        let row_point = |row: usize, index: usize| -> Point3 {
+            if row == 0 {
+                return centre;
+            }
+            let point = outer[index];
+            let share = row as f64 / rows as f64;
+            centre + (Vector3::from(point) - Vector3::from(centre)) * share
+        };
+        let mut out = Vec::with_capacity(2 * rows * outer_len);
+        for row in 0..rows {
+            for index in 0..outer_len {
+                let next = (index + 1) % outer_len;
+                let inside = (row_point(row, index), row_point(row, next));
+                let outside = (row_point(row + 1, index), row_point(row + 1, next));
+                // The innermost row is one point, so its quads are the fan's triangles.
+                out.push([inside.0, outside.0, outside.1]);
+                if row > 0 {
+                    out.push([inside.0, outside.1, inside.1]);
+                }
+            }
+        }
+        return Some(out);
+    }
+
+    // Dense outer rim: bridge `outer` cleanly onto `inner_len` concentric inner rings.
+    let anchors: Vec<usize> = (0..=inner_len)
+        .map(|j| (j * outer_len) / inner_len)
+        .collect();
+    let outermost_inner_share = (rows - 1) as f64 / rows as f64;
+    let inner_outer_ring: Vec<Point3> = (0..inner_len)
+        .map(|j| {
+            let p = outer[anchors[j]];
+            centre + (Vector3::from(p) - Vector3::from(centre)) * outermost_inner_share
+        })
+        .collect();
+    for j in 0..inner_len {
+        let next_j = (j + 1) % inner_len;
+        let mid_inner = Point3::new(
+            0.5 * (inner_outer_ring[j].x + inner_outer_ring[next_j].x),
+            0.5 * (inner_outer_ring[j].y + inner_outer_ring[next_j].y),
+            0.0,
+        );
+        let bridge_end = outer[anchors[j + 1] % outer_len];
+        let mid_bridge = Point3::new(
+            0.5 * (inner_outer_ring[j].x + bridge_end.x),
+            0.5 * (inner_outer_ring[j].y + bridge_end.y),
+            0.0,
+        );
+        if !inside_parameter_polygon(&outer, inner_outer_ring[j])
+            || !inside_parameter_polygon(&outer, mid_inner)
+            || !inside_parameter_polygon(&outer, mid_bridge)
+        {
+            return None;
+        }
+    }
+
+    let inner_row_point = |row: usize, j: usize| -> Point3 {
+        if row == 0 {
+            return centre;
+        }
+        let p = outer[anchors[j]];
+        let share = row as f64 / rows as f64;
+        centre + (Vector3::from(p) - Vector3::from(centre)) * share
+    };
+    let inner_rows = rows - 1;
+    let mut out = Vec::with_capacity(2 * inner_rows * inner_len + outer_len + inner_len);
+    for row in 0..inner_rows {
+        for j in 0..inner_len {
+            let next = (j + 1) % inner_len;
+            let inside = (inner_row_point(row, j), inner_row_point(row, next));
+            let outside = (inner_row_point(row + 1, j), inner_row_point(row + 1, next));
+            out.push([inside.0, outside.0, outside.1]);
+            if row > 0 {
+                out.push([inside.0, outside.1, inside.1]);
+            }
+        }
+    }
+    for j in 0..inner_len {
+        let k0 = anchors[j];
+        let k1 = anchors[j + 1];
+        let inner_cur = inner_outer_ring[j];
+        let inner_next = inner_outer_ring[(j + 1) % inner_len];
+        for k in k0..k1 {
+            out.push([inner_cur, outer[k % outer_len], outer[(k + 1) % outer_len]]);
+        }
+        out.push([inner_cur, outer[k1 % outer_len], inner_next]);
+    }
+    Some(out)
+}
+
+/// The area a parameter polygon encloses, signed by its winding.
+pub(super) fn signed_parameter_area(points: &[Point3]) -> f64 {
+    let mut total = 0.0;
+    for index in 0..points.len() {
+        let one = points[index];
+        let two = points[(index + 1) % points.len()];
+        total += one.x * two.y - two.x * one.y;
+    }
+    total * 0.5
+}
+
+/// Whether a point stands inside a parameter polygon, by the crossings of the ray to `+u`.
+fn inside_parameter_polygon(points: &[Point3], at: Point3) -> bool {
+    let mut inside = false;
+    for index in 0..points.len() {
+        let one = points[index];
+        let two = points[(index + 1) % points.len()];
+        if (one.y > at.y) != (two.y > at.y) {
+            let crossing = one.x + (at.y - one.y) * (two.x - one.x) / (two.y - one.y);
+            if at.x < crossing {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+/// The extent a parameter ring spans along one of its own directions.
+pub(super) fn parameter_span(rings: &[Vec<Point3>], along_u: bool) -> f64 {
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    for ring in rings {
+        for point in ring {
+            let value = if along_u { point.x } else { point.y };
+            low = low.min(value);
+            high = high.max(value);
+        }
+    }
+    if low.is_finite() && high.is_finite() && high > low {
+        high - low
+    } else {
+        1.0
+    }
+}
+
+/// One edge of a parameter-space mesh: two quantised corners in a fixed order.
+pub(super) type RimEdge = ((i64, i64), (i64, i64));
+
+/// Chordal-error-driven conforming refinement for trimmed NURBS parameter meshes.
+///
+/// Only interior (non-rim) edges whose 3D chordal sag or normal turn exceeds tolerance are split,
+/// with an explicit per-face triangle budget guard and short-edge isolation for narrow trims.
+/// Rim edges are never split, keeping neighboring faces watertight.
+pub(super) fn refine_nurbs_parameter_mesh(
+    surface: &cadio_model::NurbsSurface,
+    triangles: Vec<[Point3; 3]>,
+    rim: &BTreeSet<RimEdge>,
+    tolerance: Tolerance,
+    unwrapped: bool,
+    u_start: f64,
+    period: f64,
+) -> Vec<[Point3; 3]> {
+    let linear_tol = tolerance.linear.max(1e-12);
+    let angular_tol = tolerance.angular.max(0.05);
+    let max_total = (triangles.len() + MAX_REFINE_TRIANGLES).min(16_384);
+    let mut mesh = triangles;
+    for _ in 0..5 {
+        if mesh.is_empty() || mesh.len() >= max_total {
+            break;
+        }
+        let mut any_split = false;
+        let next = split_interior_edges_where(&mesh, rim, |one, two| {
+            let (p1, du1, dv1) =
+                eval_nurbs_param(surface, one.x, one.y, unwrapped, u_start, period);
+            let (p2, du2, dv2) =
+                eval_nurbs_param(surface, two.x, two.y, unwrapped, u_start, period);
+            // Narrow-region isolation: skip edges already shorter than the linear tolerance.
+            if p1.distance(p2) <= linear_tol * 2.0 {
+                return false;
+            }
+            let (pm, dum, dvm) = eval_nurbs_param(
+                surface,
+                0.5 * (one.x + two.x),
+                0.5 * (one.y + two.y),
+                unwrapped,
+                u_start,
+                period,
+            );
+            let sag = point_to_segment_distance(pm, p1, p2);
+            let angle = max_normal_turn((du1, dv1), (dum, dvm), (du2, dv2));
+            let split = sag > linear_tol || angle > angular_tol;
+            if split {
+                any_split = true;
+            }
+            split
+        });
+        if !any_split {
+            break;
+        }
+        mesh = next;
+    }
+    mesh
+}
+
+/// Refine a parameter-space mesh until its cells are as small as the patch's own grading asks.
+///
+/// Ear clipping fills a parameter polygon with a fan over its own boundary, so a curved cap's
+/// interior is the plane through its rim and the cap is weighed as a cone. Every **interior** edge
+/// is split at its midpoint — one midpoint per edge, shared by both triangles that meet there, so
+/// the mesh stays conforming — while a rim edge is never split: its chord is the one the face
+/// across the rim draws, and a face cannot refine a rim its neighbour does not.
+pub(super) fn refine_parameter_mesh(
+    triangles: Vec<[Point3; 3]>,
+    rim: &BTreeSet<RimEdge>,
+    target: f64,
+) -> Vec<[Point3; 3]> {
+    let area = |corners: &[Point3; 3]| {
+        ((corners[1].x - corners[0].x) * (corners[2].y - corners[0].y)
+            - (corners[2].x - corners[0].x) * (corners[1].y - corners[0].y))
+            .abs()
+            * 0.5
+    };
+    let mut mesh = triangles;
+    // A fan over a rim already has one triangle per rim point, so five levels is a cell far
+    // smaller than any rounding this build states; the cap keeps a degenerate patch bounded.
+    for _ in 0..7 {
+        // Each `split_interior_edges` pass can quadruple the triangle count, so stop before
+        // exceeding the ~2,048-triangle per-face interior budget.
+        if mesh.is_empty() || mesh.len() > 512 {
+            break;
+        }
+        let mean: f64 = mesh.iter().map(area).sum::<f64>() / mesh.len() as f64;
+        if mean <= target {
+            break;
+        }
+        mesh = split_interior_edges(&mesh, rim);
+    }
+    mesh
+}
+
+/// One conforming refinement: every non-rim edge gets its own midpoint, used by both of its sides.
+fn split_interior_edges(triangles: &[[Point3; 3]], rim: &BTreeSet<RimEdge>) -> Vec<[Point3; 3]> {
+    split_interior_edges_where(triangles, rim, |_, _| true)
+}
+
+/// Conforming 1-to-2/3/4 edge refinement for interior edges satisfying `should_split`.
+fn split_interior_edges_where<F>(
+    triangles: &[[Point3; 3]],
+    rim: &BTreeSet<RimEdge>,
+    mut should_split: F,
+) -> Vec<[Point3; 3]>
+where
+    F: FnMut(Point3, Point3) -> bool,
+{
+    let edge = |one: Point3, two: Point3| {
+        let (a, b) = (parameter_key(one.x, one.y), parameter_key(two.x, two.y));
+        if a < b { (a, b) } else { (b, a) }
+    };
+    let mut decisions: BTreeMap<RimEdge, bool> = BTreeMap::new();
+    let mut midpoints: BTreeMap<RimEdge, Point3> = BTreeMap::new();
+    let mut refined = Vec::with_capacity(triangles.len() * 2);
+    for corners in triangles {
+        let mut split = [false; 3];
+        let mut middle = [Point3::new(0.0, 0.0, 0.0); 3];
+        for index in 0..3 {
+            let (one, two) = (corners[index], corners[(index + 1) % 3]);
+            let key = edge(one, two);
+            if rim.contains(&key) {
+                continue;
+            }
+            let do_split = *decisions
+                .entry(key)
+                .or_insert_with(|| should_split(one, two));
+            if !do_split {
+                continue;
+            }
+            split[index] = true;
+            middle[index] = *midpoints
+                .entry(key)
+                .or_insert_with(|| Point3::new((one.x + two.x) * 0.5, (one.y + two.y) * 0.5, 0.0));
+        }
+        // Rotate the triangle so the case reads the same whichever edges were split.
+        let turned = match split {
+            [true, true, true] | [false, false, false] => 0,
+            [true, false, false] => 0,
+            [false, true, false] => 1,
+            [false, false, true] => 2,
+            [true, true, false] | [false, true, true] | [true, false, true] => {
+                if !split[2] {
+                    0
+                } else if !split[0] {
+                    1
+                } else {
+                    2
+                }
+            }
+        };
+        let corner = |index: usize| corners[(index + turned) % 3];
+        let mid = |index: usize| middle[(index + turned) % 3];
+        let split_at = |index: usize| split[(index + turned) % 3];
+        let (a, b, c) = (corner(0), corner(1), corner(2));
+        match (split_at(0), split_at(1), split_at(2)) {
+            (false, false, false) => refined.push([a, b, c]),
+            (true, false, false) => {
+                let (ab, bc, ca) = (mid(0), mid(1), mid(2));
+                let _ = (bc, ca);
+                refined.push([a, ab, c]);
+                refined.push([ab, b, c]);
+            }
+            (true, true, false) => {
+                let (ab, bc) = (mid(0), mid(1));
+                refined.push([a, ab, c]);
+                refined.push([ab, b, bc]);
+                refined.push([ab, bc, c]);
+            }
+            (true, true, true) => {
+                let (ab, bc, ca) = (mid(0), mid(1), mid(2));
+                refined.push([a, ab, ca]);
+                refined.push([ab, b, bc]);
+                refined.push([ca, bc, c]);
+                refined.push([ab, bc, ca]);
+            }
+            _ => unreachable!("the rotation states every split pattern"),
+        }
+    }
+    refined
+}
+
+/// A patch face whose rim runs a whole turn of the patch's closed direction: a band between the rim and
+/// the patch's own boundary row.
+///
+/// The rim's own samples are the band's near row, so the chord this face draws on the rim is the chord
+/// its neighbour draws. Which boundary the band runs to is the **left of the rim's traversal**: with
+/// `(u, v, n)` right-handed, material on the left of a rim that advances in `+u` lies at `v` above it.
+pub(super) fn patch_band(
+    surface: &cadio_model::NurbsSurface,
+    rim: &[Point3],
+    rim3d: &[Point3],
+    sense: Sense,
+    tolerance: Tolerance,
+) -> Option<Vec<Triangle>> {
+    if rim.len() < 3 || rim3d.len() != rim.len() {
+        return None;
+    }
+    let (us, vs) = surface.domain();
+    // A patch's own `u` need not be an angle — this hemisphere's is a fraction of a turn — so the
+    // question is whether the surface *closes* along it, not what its span equals.
+    if !crate::nurbs_intersect::closes_along(surface, true) {
+        return None;
+    }
+    // And the rim has to run that closed direction **once**. A rim that turns only part of the way
+    // bounds an interior region of the chart, and a band drawn from it fills the rest of the patch
+    // — which weighs a lune as the whole patch it was cut from.
+    let period = us[1] - us[0];
+    if period.abs() <= 1e-12 {
+        return None;
+    }
+    let mut turn = 0.0;
+    for index in 0..rim.len() {
+        let mut step = rim[(index + 1) % rim.len()].x - rim[index].x;
+        while step > period * 0.5 {
+            step -= period;
+        }
+        while step < -period * 0.5 {
+            step += period;
+        }
+        turn += step;
+    }
+    if (turn.abs() - period.abs()).abs() > period.abs() * 0.25 {
+        return None;
+    }
+    let radiate = us[1] - us[0];
+    let across = (vs[1] - vs[0]).abs();
+    if radiate.abs() <= 1e-12 || across <= 0.0 {
+        return None;
+    }
+    // Which boundary the band runs to is the **face's sense**, not the rim's direction: the march may hand
+    // the same rim clockwise or anticlockwise, and a band that followed that turned a cap into the band
+    // below it — the same cut meshed to `z = 0` in one assembly mode and to `z = 1` in the other. The sense
+    // is the model's own statement of which side of the surface the material is on, so it decides.
+    let far = if sense == Sense::Forward {
+        vs[1]
+    } else {
+        vs[0]
+    };
+
+    // The band's chord error is what sets the rows: a step of `across / ROWS` of the parameter is what
+    // the mass term reads as a few parts in a thousand.
+    let rows = (((across * 1024.0).sqrt() as usize).clamp(8, 64)).max(8);
+    let mut triangles = Vec::with_capacity(rim.len() * rows * 2);
+    let point_at = |u: f64, v: f64| crate::nurbs::evaluate(surface, u, v).0;
+    let push = |corners: [Point3; 3],
+                parameters: [(f64, f64); 3],
+                triangles: &mut Vec<Triangle>| {
+        if (corners[1] - corners[0])
+            .cross(corners[2] - corners[0])
+            .length()
+            <= 1e-18
+        {
+            return;
+        }
+        // Each triangle is oriented by the surface's own normal at its own parameters: one `facing` for
+        // the whole band is a normal at one point, and where that point's normal is degenerate the
+        // fallback leaves the band half one way and half the other, cancelling the mass term.
+        let (u, v) = (
+            (parameters[0].0 + parameters[1].0 + parameters[2].0) / 3.0,
+            (parameters[0].1 + parameters[1].1 + parameters[2].1) / 3.0,
+        );
+        let mut facing = crate::nurbs::normal(surface, u, v).unwrap_or(Vector3::new(0.0, 0.0, 1.0));
+        if sense == Sense::Reversed {
+            facing = facing * -1.0;
+        }
+        triangles.push(oriented(corners[0], corners[1], corners[2], facing));
+    };
+    for index in 0..rim.len() {
+        let next = (index + 1) % rim.len();
+        let (u0, v0) = (rim[index].x, rim[index].y);
+        let (u1, v1) = (rim[next].x, rim[next].y);
+        let mut one = (u0, v0);
+        let mut two = (u1, v1);
+        let mut one_point = rim3d[index];
+        let mut two_point = rim3d[next];
+        for row in 1..=rows {
+            let share = row as f64 / rows as f64;
+            let a = (u0, v0 + (far - v0) * share);
+            let b = (u1, v1 + (far - v1) * share);
+            let a_point = point_at(a.0, a.1);
+            let b_point = point_at(b.0, b.1);
+            push(
+                [one_point, two_point, b_point],
+                [one, two, b],
+                &mut triangles,
+            );
+            push([one_point, b_point, a_point], [one, b, a], &mut triangles);
+            one = a;
+            two = b;
+            one_point = a_point;
+            two_point = b_point;
+        }
+    }
+    let _ = tolerance;
+    Some(triangles)
+}
+
+/// A parameter, quantised so a loop's sample can be recognised again after triangulation.
+pub(super) fn parameter_key(u: f64, v: f64) -> (i64, i64) {
+    ((u * 1e9).round() as i64, (v * 1e9).round() as i64)
+}

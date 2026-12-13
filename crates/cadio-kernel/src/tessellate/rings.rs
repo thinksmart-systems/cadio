@@ -1,0 +1,612 @@
+use super::*;
+
+/// The parameter box a face of a closed-parameter surface covers: the face's own when it states
+/// one, and the whole period of the surface when it does not.
+///
+/// A torus is bounded geometry — the whole ring is the piece a face can carry without being told
+/// which piece — so an unstated domain is read as the whole surface rather than refused. A
+/// revolution's `v` is its generator's own parameter, whose only stated range is `[0, 1]`.
+pub(crate) fn offset_mesh(
+    body: &Body,
+    face: &cadio_model::Face,
+    surface: &SurfaceDef,
+    sense: Sense,
+    tolerance: Tolerance,
+) -> Result<Vec<Triangle>, KernelError> {
+    let domain = stated_domain(surface, face);
+    if !face.loops.is_empty() {
+        let edge_cache = discretize_edges(body, tolerance);
+        if let Some(trimmed) = trimmed_parameter_surface(
+            body,
+            face,
+            surface,
+            domain,
+            sense,
+            &edge_cache,
+            tolerance,
+            false,
+        )? {
+            return Ok(trimmed);
+        }
+    }
+    Ok(parameter_grid(surface, domain, sense, tolerance))
+}
+
+pub(crate) fn stated_domain(surface: &SurfaceDef, face: &Face) -> cadio_model::Domain {
+    if let Some(domain) = face.domain {
+        return domain;
+    }
+    match surface {
+        SurfaceDef::Offset { base, .. } => stated_domain(base, face),
+        SurfaceDef::Nurbs(patch) => {
+            let ([u0, u1], [v0, v1]) = patch.domain();
+            cadio_model::Domain::new(u0, u1, v0, v1)
+        }
+        _ => {
+            let (period_u, period_v) = crate::surface_eval::SurfaceEval::period(surface);
+            cadio_model::Domain::new(
+                0.0,
+                period_u.unwrap_or(std::f64::consts::TAU),
+                0.0,
+                period_v.unwrap_or(1.0),
+            )
+        }
+    }
+}
+
+/// A surface meshed on its own `(u, v)` grid.
+///
+/// A direction whose domain is exactly one period has no boundary there: its samples wrap, so the
+/// seam is not a rim and the mesh closes across it. The step count follows the domain's own extent,
+/// so the same surface meshes the same way whichever face of it is asked for.
+pub(super) fn parameter_grid(
+    surface: &SurfaceDef,
+    domain: cadio_model::Domain,
+    sense: Sense,
+    tolerance: Tolerance,
+) -> Vec<Triangle> {
+    let extent = domain_extent(surface, domain);
+    let (steps_u, steps_v) = match surface {
+        SurfaceDef::Torus {
+            major_radius,
+            minor_radius,
+            ..
+        } => {
+            let tau = std::f64::consts::TAU;
+            let patch_s = patch_steps_of(extent, tolerance);
+            let su = (((steps_for(major_radius.abs() + minor_radius.abs(), tolerance) as f64)
+                * (domain.u1 - domain.u0).abs()
+                / tau)
+                .ceil() as usize)
+                .max(patch_s);
+            let sv = (((steps_for(*minor_radius, tolerance) as f64) * (domain.v1 - domain.v0).abs()
+                / tau)
+                .ceil() as usize)
+                .max(patch_s);
+            (su.clamp(8, 96), sv.clamp(8, 48))
+        }
+        _ => {
+            let s = patch_steps_of(extent, tolerance).clamp(4, 64);
+            (s, s)
+        }
+    };
+    // A cell with no area is nothing at all; the floor is a length to the fourth so that a
+    // millimetre-scale ring and a metre-scale one lose exactly the cells they should.
+    let floor = 1e-18 * extent * extent;
+    let (period_u, period_v) = crate::surface_eval::SurfaceEval::period(surface);
+    let closes = |period: Option<f64>, low: f64, high: f64| {
+        period.is_some_and(|period| {
+            period > 0.0 && (high - low - period).abs() <= 1e-9 * period.abs().max(1.0)
+        })
+    };
+    let closed_u = closes(period_u, domain.u0, domain.u1);
+    let closed_v = closes(period_v, domain.v0, domain.v1);
+    let positions = |closed: bool, low: f64, high: f64, steps: usize| -> Vec<f64> {
+        if closed {
+            uniform_positions([low, high], steps)
+        } else {
+            (0..=steps)
+                .map(|step| low + (high - low) * step as f64 / steps as f64)
+                .collect()
+        }
+    };
+    let us = positions(closed_u, domain.u0, domain.u1, steps_u);
+    let vs = positions(closed_v, domain.v0, domain.v1, steps_v);
+    let (columns, rows) = (us.len(), vs.len());
+    if columns < 2 || rows < 2 {
+        return Vec::new();
+    }
+    let mut grid = Vec::with_capacity(columns * rows);
+    for u in &us {
+        for v in &vs {
+            grid.push(crate::surface_eval::SurfaceEval::eval(surface, *u, *v).point);
+        }
+    }
+    let at = |i: usize, j: usize| grid[(i % columns) * rows + (j % rows)];
+    let step_u = (domain.u1 - domain.u0) / if closed_u { columns } else { columns - 1 } as f64;
+    let step_v = (domain.v1 - domain.v0) / if closed_v { rows } else { rows - 1 } as f64;
+
+    let last_i = if closed_u { columns } else { columns - 1 };
+    let last_j = if closed_v { rows } else { rows - 1 };
+    let mut triangles = Vec::with_capacity(last_i * last_j * 2);
+    for i in 0..last_i {
+        for j in 0..last_j {
+            let corners = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+            // The reference is the **cell's** own normal, not one normal for the whole face: a
+            // torus's normal turns a whole turn as its tube is walked, so a single one would flip
+            // half the ring inside out and its mesh would weigh nothing.
+            let mut facing = crate::surface_eval::SurfaceEval::eval(
+                surface,
+                domain.u0 + (i as f64 + 0.5) * step_u,
+                domain.v0 + (j as f64 + 0.5) * step_v,
+            )
+            .normal;
+            if facing == Vector3::ZERO {
+                facing = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
+            }
+            if sense == Sense::Reversed {
+                facing = facing * -1.0;
+            }
+            for (a, b, c) in [
+                (corners[0], corners[1], corners[2]),
+                (corners[0], corners[2], corners[3]),
+            ] {
+                // A cell with no area is nothing at all, which is what a pole's own ring states.
+                if (b - a).cross(c - a).length() > floor {
+                    triangles.push(oriented(a, b, c, facing));
+                }
+            }
+        }
+    }
+    triangles
+}
+
+/// The diagonal of the box the surface's own samples over `domain` span.
+pub(super) fn domain_extent(surface: &SurfaceDef, domain: cadio_model::Domain) -> f64 {
+    let mut low = Point3::new(f64::MAX, f64::MAX, f64::MAX);
+    let mut high = Point3::new(f64::MIN, f64::MIN, f64::MIN);
+    for i in 0..=4 {
+        let u = domain.u0 + (domain.u1 - domain.u0) * i as f64 / 4.0;
+        for j in 0..=4 {
+            let v = domain.v0 + (domain.v1 - domain.v0) * j as f64 / 4.0;
+            let point = crate::surface_eval::SurfaceEval::eval(surface, u, v).point;
+            low = Point3::new(low.x.min(point.x), low.y.min(point.y), low.z.min(point.z));
+            high = Point3::new(
+                high.x.max(point.x),
+                high.y.max(point.y),
+                high.z.max(point.z),
+            );
+        }
+    }
+    if low.x > high.x {
+        return 1.0;
+    }
+    low.distance(high)
+}
+
+/// The points an elliptical arc is sampled at, on the ellipse's own axes.
+///
+/// The count comes from the larger semi-axis, so a long thin ellipse is sampled finely enough
+/// along its flat ends, and every face that uses the same curve produces the same points.
+pub(super) fn ellipse_points(curve: &CurveDef, tolerance: Tolerance) -> Vec<Point3> {
+    let CurveDef::Ellipse {
+        major, minor, span, ..
+    } = *curve
+    else {
+        return Vec::new();
+    };
+    let sweep = span.abs();
+    let steps = steps_for(major.abs().max(minor.abs()), tolerance);
+    let count = (((steps as f64) * sweep / std::f64::consts::TAU).ceil() as usize).max(1);
+    let whole = (sweep - std::f64::consts::TAU).abs() <= 1e-9;
+    let samples = if whole { count } else { count + 1 };
+    (0..samples)
+        .map(|step| curve.point_at(step as f64 / count as f64))
+        .collect()
+}
+
+/// How many steps a circle of this radius is sampled in, so a chord's sag stays inside the
+/// tolerance.
+pub(super) fn steps_for(radius: f64, tolerance: Tolerance) -> usize {
+    let sag = tolerance.linear.max(1e-9);
+    let radius = radius.abs().max(1e-9);
+    let ratio = (1.0 - sag / radius).clamp(-1.0, 1.0);
+    let angle = 2.0 * ratio.acos();
+    if angle <= 1e-6 {
+        return 512;
+    }
+    ((std::f64::consts::TAU / angle).ceil() as usize).clamp(8, 512)
+}
+
+/// One point of a circle, in the circle's own basis.
+fn on_circle(centre: Point3, normal: Vector3, radius: f64, angle: f64) -> Point3 {
+    let (u, v) = CurveDef::basis(normal);
+    let (sin, cos) = angle.sin_cos();
+    Point3::new(
+        centre.x + radius * (cos * u.x + sin * v.x),
+        centre.y + radius * (cos * u.y + sin * v.y),
+        centre.z + radius * (cos * u.z + sin * v.z),
+    )
+}
+
+/// The points of a circle curve, sampled the one way both a cap and a band use.
+pub(super) fn circle_points(
+    centre: Point3,
+    normal: Vector3,
+    radius: f64,
+    start: f64,
+    span: f64,
+    tolerance: Tolerance,
+) -> Vec<Point3> {
+    let sweep = span.abs();
+    let steps = steps_for(radius, tolerance);
+    let count = (((steps as f64) * sweep / std::f64::consts::TAU).ceil() as usize).max(1);
+    let direction = if span >= 0.0 { 1.0 } else { -1.0 };
+    // A whole turn ends where it began, so the last sample is the first. A partial arc ends
+    // somewhere else, and the faces on either side of it close against that end: the end is a
+    // sample like the start, or the wall stops one step short of its own seam.
+    let whole = (sweep - std::f64::consts::TAU).abs() <= 1e-9;
+    let samples = if whole { count } else { count + 1 };
+    (0..samples)
+        .map(|step| {
+            let angle = start + direction * sweep * (step as f64) / (count as f64);
+            on_circle(centre, normal, radius, angle)
+        })
+        .collect()
+}
+
+/// Every loop of a face as a ring of points, outer first.
+pub(crate) fn rings_of(
+    body: &Body,
+    face: &cadio_model::Face,
+    tolerance: Tolerance,
+) -> Vec<Vec<Point3>> {
+    // A single face only needs its own edges. Sample them on cache misses.
+    rings_of_cached(body, face, &BTreeMap::new(), tolerance)
+}
+
+/// Every loop of a face as a ring of points, outer first, consuming Stage 1 cached edge polylines.
+pub(super) fn rings_of_cached(
+    body: &Body,
+    face: &cadio_model::Face,
+    edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
+    tolerance: Tolerance,
+) -> Vec<Vec<Point3>> {
+    // The outer boundary first, then the holes: the triangulator treats the first ring as the region. The
+    // ordering is stable, so a face that states no holes reads exactly as it did.
+    let mut loops: Vec<&cadio_model::Loop> = face.loops.iter().collect();
+    loops.sort_by_key(|loop_| loop_.internal);
+    loops
+        .into_iter()
+        .map(|loop_| ring_of_loop_cached(body, loop_, edge_cache, tolerance))
+        .filter(|ring| ring.len() >= 3)
+        .collect()
+}
+
+/// One loop as a ring of points.
+pub(crate) fn ring_of_loop(
+    body: &Body,
+    loop_: &cadio_model::Loop,
+    tolerance: Tolerance,
+) -> Vec<Point3> {
+    let edge_cache = discretize_edges(body, tolerance);
+    ring_of_loop_cached(body, loop_, &edge_cache, tolerance)
+}
+
+/// One loop as a ring of points, consuming Stage 1 cached edge polylines forward or reversed.
+pub(super) fn ring_of_loop_cached(
+    body: &Body,
+    loop_: &cadio_model::Loop,
+    edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
+    tolerance: Tolerance,
+) -> Vec<Point3> {
+    let mut points: Vec<Point3> = Vec::new();
+    for coedge in &loop_.coedges {
+        if let Some(sampled) = edge_cache.get(&coedge.edge) {
+            match coedge.sense {
+                Sense::Forward => {
+                    for point in sampled {
+                        push_new(&mut points, *point, tolerance);
+                    }
+                }
+                Sense::Reversed => {
+                    for point in sampled.iter().rev() {
+                        push_new(&mut points, *point, tolerance);
+                    }
+                }
+            }
+            continue;
+        }
+        let Some(edge) = body.edge(coedge.edge) else {
+            continue;
+        };
+        if let Some(mut sampled) = discretize_edge(body, edge, tolerance) {
+            if coedge.sense == Sense::Reversed {
+                sampled.reverse();
+            }
+            for point in sampled {
+                push_new(&mut points, point, tolerance);
+            }
+        }
+    }
+    // A closed ring does not repeat where it started. The last edge ends at a corner computed
+    // from a different angle than the first one started from, so they meet to the tolerance and
+    // not to the last bit.
+    let closes = match (points.first(), points.last()) {
+        (Some(first), Some(last)) => {
+            (Vector3::from(*first) - Vector3::from(*last)).length() <= tolerance.linear
+        }
+        _ => false,
+    };
+    if points.len() > 2 && closes {
+        points.pop();
+    }
+    points
+}
+
+/// Drop the samples that stand on the chord between their neighbours.
+///
+/// A curve this build fits — the crossing of two surfaces, a straight run stated as a spline —
+/// carries points that the chord already states, and a ring made of them is a polygon with a
+/// thousand nearly-collinear corners: ear clipping then clips across them, and the chord it draws
+/// on the rim is not the chord the face across the rim draws. The simplification is a property of
+/// the curve's own samples, so both faces of one rim apply exactly the same one.
+pub(super) fn simplify_chords(sampled: &mut Vec<Point3>, tolerance: Tolerance) {
+    if sampled.len() < 3 {
+        return;
+    }
+    let admitted = tolerance.linear * 0.1;
+    let mut kept: Vec<Point3> = Vec::with_capacity(sampled.len());
+    kept.push(sampled[0]);
+    for index in 1..sampled.len() - 1 {
+        let (previous, point, next) = (kept[kept.len() - 1], sampled[index], sampled[index + 1]);
+        let span = Vector3::from(next) - Vector3::from(previous);
+        let offset = Vector3::from(point) - Vector3::from(previous);
+        let length = span.length();
+        let distance = if length <= f64::MIN_POSITIVE {
+            offset.length()
+        } else {
+            (offset - span * (offset.dot(span) / (length * length))).length()
+        };
+        if distance > admitted {
+            kept.push(point);
+        }
+    }
+    kept.push(sampled[sampled.len() - 1]);
+    *sampled = kept;
+}
+
+/// Put an arc's own corners on the vertices its edge states.
+///
+/// A curve sampled from its own parameters ends within a rounding of its corner, and the face across
+/// the rim draws the same arc from the same edge — but the two faces' rings may keep different ends of
+/// the two arcs meeting there, and a corner one part in `1e9` apart is an open edge in the mesh. The
+/// vertex is the corner both faces share, so both rings end exactly there.
+pub(super) fn snap_corners(
+    edge: &cadio_model::Edge,
+    sampled: &mut [Point3],
+    body: &Body,
+    tolerance: Tolerance,
+) {
+    let ends = edge.vertices.map(|id| {
+        body.vertices
+            .iter()
+            .find(|vertex| vertex.id == id)
+            .map(|vertex| vertex.point)
+    });
+    // A closed rim has no corner to snap: both of its ends are the same point, and moving them
+    // along the circle would open the ring.
+    if edge.vertices[0] == edge.vertices[1] {
+        return;
+    }
+    // Only a rounding is snapped: an arc whose end stands away from its own vertex is a different
+    // statement, not the same one written twice.
+    let admitted = tolerance.linear;
+    if let (Some(first), Some(last)) = (ends[0], ends[1]) {
+        if let Some(start) = sampled.first_mut()
+            && start.distance(first) <= admitted
+        {
+            *start = first;
+        }
+        if let Some(end) = sampled.last_mut()
+            && end.distance(last) <= admitted
+        {
+            *end = last;
+        }
+    }
+}
+
+/// Append a point unless it is already the last one.
+pub(super) fn push_new(points: &mut Vec<Point3>, point: Point3, tolerance: Tolerance) {
+    // Two arc ends that meet at a corner are computed from different arguments and differ in the
+    // last bits; a ring that keeps both draws a sliver whose corners are one point to the mesh.
+    let close = points
+        .last()
+        .map(|last| (Vector3::from(*last) - Vector3::from(point)).length() <= tolerance.linear)
+        .unwrap_or(false);
+    if !close {
+        points.push(point);
+    }
+}
+
+/// Whether a multi-loop cylinder face has a circle/ellipse outer rim loop plus a pure-NURBS
+/// side-bore hole loop (which STEP may emit with `internal == false`).
+pub(super) fn has_cylinder_nurbs_hole(body: &Body, face: &cadio_model::Face) -> bool {
+    if face.loops.len() <= 1 {
+        return false;
+    }
+    let has_circle_loop = face.loops.iter().any(|l| {
+        l.coedges.iter().any(|c| {
+            body.edge(c.edge)
+                .and_then(|e| body.curve(e.curve))
+                .is_some_and(|cv| matches!(cv, CurveDef::Circle { .. } | CurveDef::Ellipse { .. }))
+        })
+    });
+    let has_pure_nurbs_loop = face.loops.iter().any(|l| {
+        !l.coedges.is_empty()
+            && l.coedges.iter().all(|c| {
+                body.edge(c.edge)
+                    .and_then(|e| body.curve(e.curve))
+                    .is_some_and(|cv| matches!(cv, CurveDef::Nurbs(_)))
+            })
+    });
+    has_circle_loop && has_pure_nurbs_loop
+}
+
+/// The two rings a cylinder or cone face runs between.
+pub(super) fn band_rings(
+    body: &Body,
+    face: &cadio_model::Face,
+    axis: Vector3,
+    edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
+    tolerance: Tolerance,
+) -> Option<(Vec<Point3>, Vec<Point3>, bool)> {
+    if has_cylinder_nurbs_hole(body, face) {
+        return None;
+    }
+    // Each entry carries the rim, and how much of a full turn its arcs have added up to.
+    let mut rings: Vec<(f64, Vec<Point3>, f64)> = Vec::new();
+    for loop_ in &face.loops {
+        for coedge in &loop_.coedges {
+            let Some(edge) = body.edge(coedge.edge) else {
+                continue;
+            };
+            let Some(curve) = body.curve(edge.curve) else {
+                continue;
+            };
+            // The rim's own centre, and its own sampling: a slanted cut leaves an ellipse, and
+            // the ring still has one point per parameter, so the band stays untwisted.
+            let (centre, sweep_arc) = match curve {
+                CurveDef::Circle { centre, span, .. } => (*centre, span.abs()),
+                CurveDef::Ellipse { centre, span, .. } => (*centre, span.abs()),
+                // A seam and a spline are never a band's rim: a band is bounded by circles, and a corner is
+                // not one.
+                CurveDef::CylinderSeam { .. } | CurveDef::Line { .. } | CurveDef::Nurbs(_) => {
+                    continue;
+                }
+            };
+            let points = edge_cache
+                .get(&edge.id)
+                .cloned()
+                .or_else(|| discretize_edge(body, edge, tolerance))
+                .unwrap_or_default();
+            // Measured along the face's own axis, not along each rim circle's normal: a
+            // cylinder face's two rims carry opposite circle normals, and projecting on
+            // those would put both rims at the same end of the axis.
+            let along =
+                Vector3::from(centre).dot(axis.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0)));
+            // A rim drawn as several arcs is **one** rim: the arcs at one height are appended to each
+            // other, so a wall whose rims are quarter circles is a wall and not a quarter of one.
+            if let Some((_, existing, sweep_total)) = rings
+                .iter_mut()
+                .find(|(height, _, _)| (*height - along).abs() < 1e-9)
+            {
+                for point in points {
+                    if existing
+                        .last()
+                        .is_none_or(|last: &Point3| last.distance(point) > tolerance.linear)
+                        && existing
+                            .first()
+                            .is_none_or(|first| first.distance(point) > tolerance.linear)
+                    {
+                        existing.push(point);
+                    }
+                }
+                *sweep_total += sweep_arc;
+                continue;
+            }
+            rings.push((along, points, sweep_arc));
+        }
+    }
+    rings.sort_by(|left, right| left.0.total_cmp(&right.0));
+    if rings.len() != 2 {
+        return None;
+    }
+    let (_, mut high, high_sweep) = rings.pop()?;
+    let (_, mut low, low_sweep) = rings.pop()?;
+    let whole_turn = |sweep: f64| (sweep - std::f64::consts::TAU).abs() <= 1e-6;
+    let closed = whole_turn(high_sweep) && whole_turn(low_sweep);
+    if closed {
+        // Both rims must run the same way round the axis, or the band they make is a twist that
+        // still closes and still has the right counts, and encloses the wrong volume. An open
+        // arc has no way round: its two rims are paired point for point by their own sampling.
+        orient_ring(&mut low, axis);
+        orient_ring(&mut high, axis);
+        // Two rims of one wall are the same circle at two heights, but each is read from its own
+        // curve, and two curves of one circle may start at different angles. Pairing them by
+        // index without lining the starts up twists the band: it closes, and it encloses the
+        // wrong volume.
+        if let Some(start) = low.first().copied()
+            && high.len() == low.len()
+            && let Some((offset, _)) = high.iter().enumerate().min_by(|(_, one), (_, other)| {
+                one.distance(start).total_cmp(&other.distance(start))
+            })
+        {
+            high.rotate_left(offset);
+        }
+    } else if let (Some(&l0), Some(&l1), Some(&h0), Some(&h1)) =
+        (low.first(), low.last(), high.first(), high.last())
+        && l0.distance(h0) + l1.distance(h1) > l0.distance(h1) + l1.distance(h0)
+    {
+        high.reverse();
+    }
+    Some((low, high, closed))
+}
+
+/// Whether a ring runs counter-clockwise about an axis, and reversing it when it does not.
+fn orient_ring(ring: &mut [Point3], axis: Vector3) {
+    let centre = ring.iter().fold(Vector3::new(0.0, 0.0, 0.0), |sum, point| {
+        sum + Vector3::from(*point)
+    }) * (1.0 / ring.len() as f64);
+    let mut total = 0.0;
+    for index in 0..ring.len() {
+        let a = Vector3::from(ring[index]) - centre;
+        let b = Vector3::from(ring[(index + 1) % ring.len()]) - centre;
+        total += a.cross(b).dot(axis);
+    }
+    if total < 0.0 {
+        ring.reverse();
+    }
+}
+
+/// Stitch both sampled rims in parameter order. Rounding a step count at
+/// either end of an arc can give the two sides different numbers of chords.
+pub(super) fn band(
+    low: &[Point3],
+    high: &[Point3],
+    origin: Point3,
+    axis: Vector3,
+    sense: Sense,
+    closed: bool,
+) -> Vec<Triangle> {
+    if low.len() < 3 || high.len() < 3 || (closed && low.len() != high.len()) {
+        return Vec::new();
+    }
+    let axis = axis.normalized().unwrap_or(Vector3::new(0., 0., 1.));
+    let n = low.len() - usize::from(!closed);
+    let m = high.len() - usize::from(!closed);
+    let (mut i, mut j) = (0, 0);
+    let mut triangles = Vec::with_capacity(n + m);
+    let mut agreement = 0.;
+    while i < n || j < m {
+        let a = low[i % low.len()];
+        let c = high[j % high.len()];
+        let b = if (i + 1) * m < (j + 1) * n {
+            i += 1;
+            low[i % low.len()]
+        } else {
+            j += 1;
+            high[j % high.len()]
+        };
+        let t = Triangle { a, b, c };
+        let offset = ((t.a - origin) + (t.b - origin) + (t.c - origin)) * (1. / 3.);
+        agreement += t.area_vector().dot(offset - axis * offset.dot(axis));
+        triangles.push(t);
+    }
+    if (agreement > 0.) != (sense == Sense::Forward) {
+        for t in &mut triangles {
+            std::mem::swap(&mut t.b, &mut t.c);
+        }
+    }
+    triangles
+}
