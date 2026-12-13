@@ -1,0 +1,3 @@
+- [x] Bind local placement fields and compose them at replay.
+- [x] Restore the bindings during source recovery and reject inconsistent definitions.
+- [x] Independently transfer configured and base assembly STEP files after reopen.

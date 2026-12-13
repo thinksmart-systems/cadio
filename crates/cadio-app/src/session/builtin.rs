@@ -9390,18 +9390,12 @@ pub fn builtin() -> Vec<Command> {
             None,
             |ctx, params| {
                 params.validate_path().map_err(CommandError::Refused)?;
+                let at = params.world_placement();
                 let feature = ctx
                     .session
                     .occurrence_inner(
                         &params.definition,
-                        Placement::from_degrees(
-                            params.x,
-                            params.y,
-                            params.z,
-                            params.spin,
-                            params.tilt,
-                            params.roll,
-                        ),
+                        Placement::from_degrees(at.x,at.y,at.z,at.spin,at.tilt,at.roll),
                         params.quantity,
                         params.unit.as_deref(),true,&params.assembly_path,
                     )

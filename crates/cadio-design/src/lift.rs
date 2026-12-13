@@ -3975,29 +3975,27 @@ fn referenced_params_for_records<'a>(
     document: &'a Document,
     record_ids: &BTreeSet<&str>,
 ) -> BTreeSet<&'a str> {
+    needed_parameters(
+        document,
+        document.bindings.iter().filter_map(|(target, expr)| {
+            let (id, _) = cadio_model::parse_binding_target(target)?;
+            record_ids.contains(id).then_some(expr.as_str())
+        }),
+    )
+}
+
+fn needed_parameters<'a>(
+    document: &'a Document,
+    expressions: impl Iterator<Item = &'a str>,
+) -> BTreeSet<&'a str> {
     let mut needed = BTreeSet::new();
-    let mut queue: Vec<&'a str> = Vec::new();
-    for (target, expr) in &document.bindings {
-        if let Some((rec_id, _)) = cadio_model::parse_binding_target(target)
-            && record_ids.contains(rec_id)
-        {
-            for ident in cadio_model::referenced_identifiers(expr).unwrap_or_default() {
-                if let Some((key, _)) = document.parameters.get_key_value(ident.as_str())
-                    && needed.insert(key.as_str())
-                {
-                    queue.push(key.as_str());
-                }
-            }
-        }
-    }
-    while let Some(param) = queue.pop() {
-        if let Some(expr) = document.parameters.get(param) {
-            for ident in cadio_model::referenced_identifiers(expr).unwrap_or_default() {
-                if let Some((key, _)) = document.parameters.get_key_value(ident.as_str())
-                    && needed.insert(key.as_str())
-                {
-                    queue.push(key.as_str());
-                }
+    let mut queue: Vec<_> = expressions.collect();
+    while let Some(expr) = queue.pop() {
+        for ident in cadio_model::referenced_identifiers(expr).unwrap_or_default() {
+            if let Some((key, value)) = document.parameters.get_key_value(&ident)
+                && needed.insert(key.as_str())
+            {
+                queue.push(value.as_str());
             }
         }
     }

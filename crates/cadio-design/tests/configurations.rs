@@ -756,9 +756,13 @@ fn nested_counts_agree_across_compiled_and_evaluated_placements_and_bills() {
     assert_eq!(placement.id, "module/carrier/plate#1");
     assert_eq!(placement.params, compiled.program.last().unwrap().params);
     assert_eq!(placement.params["quantity"], 6);
-    assert_eq!(placement.params["x"], 80.0);
-    assert_eq!(placement.params["y"], 12.0);
-    assert_eq!(placement.params["spin"], 90.0);
+    let pose: cadio_model::commands::OccurrenceParams =
+        serde_json::from_value(placement.params.clone()).unwrap();
+    assert_eq!(pose.x, 12.);
+    let world = pose.world_placement();
+    assert_eq!(world.x, 80.);
+    assert_eq!(world.y, 12.);
+    assert_eq!(world.spin, 90.);
     assert_eq!(result.bom[0].quantity, 6);
     assert!((result.total_volume - 120960.0).abs() < 1e-6);
 }
@@ -878,4 +882,33 @@ fn variant_directories_cannot_overwrite_a_sibling_on_case_insensitive_volumes() 
     let error = export_configurations(NESTED, &manifest, &[], &dir).unwrap_err();
     assert!(error.reason.contains("case"));
     assert!(!dir.exists());
+}
+
+#[test]
+fn shared_carriers_must_agree_on_the_binding_even_when_values_match() {
+    let source = NESTED
+        .replace("mm(12.0)", "mm(offset)")
+        .replace(
+            "let mut assembly=Assembly::new(\"carrier\");",
+            "let offset=12.0; let mut assembly=Assembly::new(\"carrier\");",
+        )
+        .replace(
+            ".turned(90.0),3)?;",
+            ".turned(90.0),3)?;\n    assembly=assembly.place(\"carrier\",Placement::origin(),1)?;",
+        );
+    let mut doc = cadio_design::eval_rust_dsl(&source).unwrap().document;
+    let lifted = cadio_design::lift_document(&doc);
+    assert!(lifted.is_complete(), "{:?}", lifted.unlifted);
+    assert_eq!(
+        doc.bindings,
+        cadio_design::eval_rust_dsl(&lifted.source)
+            .unwrap()
+            .document
+            .bindings
+    );
+    let id = &doc.program.last().unwrap().id;
+    assert!(doc.bindings.remove(&format!("{id}.x")).is_some());
+    let refused = cadio_design::lift_document(&doc);
+    assert!(!refused.is_complete());
+    assert!(!refused.source.contains("assembly.place("));
 }

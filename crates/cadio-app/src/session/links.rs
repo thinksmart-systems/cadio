@@ -874,6 +874,7 @@ fn place(
         let (body, name) = (definition.body.clone(), definition.name.clone());
         let mut parents = part.parents.clone();
         mount(&mut parents, OccurrencePlacement::at_origin(), link_id);
+        let at = at.in_parent_frame(&parents);
         let mut recipe = Recipe::new(
             cadio_model::commands::OCCURRENCE,
             serde_json::json!({

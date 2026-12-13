@@ -37,11 +37,29 @@ pub struct OccurrenceParams {
     #[serde(default)]
     pub unit: Option<String>,
     /// Parent-local frames, from the product root to the immediate mount.
+    /// The six placement fields are relative to that mount.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assembly_path: Vec<crate::AssemblyFrame>,
 }
 
 impl OccurrenceParams {
+    /// Compose the resolved fields after parameter evaluation.
+    pub fn world_placement(&self) -> crate::OccurrencePlacement {
+        let local = crate::OccurrencePlacement {
+            x: self.x,
+            y: self.y,
+            z: self.z,
+            spin: self.spin,
+            tilt: self.tilt,
+            roll: self.roll,
+        };
+        if self.assembly_path.is_empty() {
+            local
+        } else {
+            crate::AssemblyFrame::parent_pose(&self.assembly_path).compose(local)
+        }
+    }
+
     /// Validate the hierarchy before a command can place geometry or advance history.
     pub fn validate_path(&self) -> Result<(), String> {
         let mut seen = std::collections::BTreeSet::new();
