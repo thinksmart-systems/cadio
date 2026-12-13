@@ -7485,10 +7485,27 @@ fn build_evaluated_design(
         .map(|ta| ta.assembly.clone())
         .collect();
 
-    // Expand assembly leaves using the same tree order as `Assembly::leaves`, solving declared
-    // mates and tracking the originating AST occurrence metadata so ownership and bindings stay exact.
-    let expanded_leaves = expand_assembly_leaves(&ctx.assemblies, &raw_assemblies)?;
-    for (leaf, meta_opt) in expanded_leaves {
+    let (leaves, driven_by) =
+        Assembly::try_solve_leaves(&raw_assemblies).map_err(|err| DslEvalError::new(1, 1, err))?;
+    for leaf in leaves {
+        let &(assembly, index) = leaf.path.last().expect("leaf has a source placement");
+        let source = ctx.assemblies[assembly].occurrence_metas.get(index);
+        let at_line = source.map_or(1, |m| m.line);
+        let meta_opt = if let Some(id) = driven_by.get(&leaf.id) {
+            Some(locked_placement_meta(
+                leaf.placement,
+                at_line,
+                &format!("solved by mate `{id}`"),
+            ))
+        } else if leaf.path.len() > 1 {
+            Some(locked_placement_meta(
+                leaf.placement,
+                at_line,
+                "composed nested assembly placement",
+            ))
+        } else {
+            source.cloned()
+        };
         let occurrence = leaf.placement.occurrence(&leaf.definition, leaf.quantity);
         let mut params = serde_json::to_value(occurrence).unwrap_or(serde_json::Value::Null);
         if let Some(resolved) = crate::definition_of(&raw_parts, &leaf.definition)
@@ -7498,7 +7515,6 @@ fn build_evaluated_design(
         }
         let record_index = document.program.len();
         let record_id = leaf.id.clone();
-        let at_line = meta_opt.as_ref().map(|m| m.line).unwrap_or(1);
         document.push(
             Record::new(leaf.id, OCCURRENCE, params)
                 .at(SourceLocation::new("src/lib.rs", at_line as u32)),
@@ -7634,105 +7650,6 @@ fn build_evaluated_design(
         assemblies: raw_assemblies,
         bindings: binding_map,
     })
-}
-
-fn expand_assembly_leaves(
-    assemblies: &[TrackedAssembly],
-    raw_assemblies: &[Assembly],
-) -> Result<Vec<(crate::assembly::Leaf, Option<FeatureMeta>)>, DslEvalError> {
-    fn expand(
-        ta: &TrackedAssembly,
-        by_name: &BTreeMap<String, &TrackedAssembly>,
-        path: &str,
-        parent: Option<&Placement>,
-        seen: &mut BTreeMap<(String, String), usize>,
-        out: &mut Vec<(crate::assembly::Leaf, Option<FeatureMeta>)>,
-    ) {
-        for (idx, occ) in ta.assembly.occurrences().iter().enumerate() {
-            let placed = match parent {
-                Some(p) => occ.placement.then(p),
-                None => occ.placement,
-            };
-            let here = if path.is_empty() {
-                ta.assembly.name().to_owned()
-            } else {
-                format!("{path}/{}", ta.assembly.name())
-            };
-            if let Some(inner) = by_name.get(&occ.definition) {
-                expand(inner, by_name, &here, Some(&placed), seen, out);
-                continue;
-            }
-            let count = seen.entry((here, occ.definition.clone())).or_insert(0);
-            *count += 1;
-            let leaf_id = format!(
-                "{}/{}/{}#{}",
-                path,
-                ta.assembly.name(),
-                occ.definition,
-                count
-            )
-            .trim_start_matches('/')
-            .to_owned();
-            let leaf = crate::assembly::Leaf {
-                id: leaf_id,
-                definition: occ.definition.clone(),
-                placement: placed,
-                quantity: occ.quantity,
-                at: occ.at().clone(),
-            };
-            let meta = if parent.is_none() {
-                ta.occurrence_metas.get(idx).cloned()
-            } else {
-                Some(locked_placement_meta(
-                    placed,
-                    ta.occurrence_metas.get(idx).map(|m| m.line).unwrap_or(1),
-                    "composed nested assembly placement",
-                ))
-            };
-            out.push((leaf, meta));
-        }
-    }
-
-    let by_name: BTreeMap<String, &TrackedAssembly> = assemblies
-        .iter()
-        .map(|ta| (ta.assembly.name().to_owned(), ta))
-        .collect();
-    let mut out = Vec::new();
-    let mut seen = BTreeMap::new();
-    for ta in assemblies {
-        if assemblies.iter().any(|other| {
-            other
-                .assembly
-                .occurrences()
-                .iter()
-                .any(|occ| occ.definition == ta.assembly.name())
-        }) {
-            continue;
-        }
-        expand(ta, &by_name, "", None, &mut seen, &mut out);
-    }
-
-    let total_mates: usize = raw_assemblies.iter().map(|a| a.mates().len()).sum();
-    if total_mates > 0 {
-        let mut raw_leaves: Vec<crate::assembly::Leaf> =
-            out.iter().map(|(leaf, _)| leaf.clone()).collect();
-        let (solved_leaves, driven_by) =
-            crate::assembly::solve_leaves_with_mates(&mut raw_leaves, raw_assemblies)
-                .map_err(|err| DslEvalError::new(1, 1, err))?;
-        for ((leaf, meta), solved) in out.iter_mut().zip(solved_leaves) {
-            if let Some(mate_id) = driven_by.get(&leaf.id) {
-                leaf.placement = solved.placement;
-                let line = meta.as_ref().map(|m| m.line).unwrap_or(1);
-                *meta = Some(locked_placement_meta(
-                    solved.placement,
-                    line,
-                    &format!("solved by mate `{mate_id}`"),
-                ));
-            }
-        }
-    }
-
-    Ok(out)
 }
 
 fn locked_placement_meta(placed: Placement, line: usize, reason: &str) -> FeatureMeta {

@@ -768,11 +768,11 @@ fn assembly_mate_lowers_solves_and_lifts_without_unlifted_records() {
         .expect("fastened mate");
 
     // `Assembly::lower()` and `Assembly::program()` emit `doc.mate` records with solved placements.
-    let lowered = asm.lower();
+    let lowered = asm.lower().unwrap();
     assert_eq!(lowered.iter().filter(|r| r.command == MATE).count(), 5);
     assert!(lowered.iter().all(|r| r.at.is_some()));
 
-    let asm_doc = asm.program(Unit::Millimetre);
+    let asm_doc = asm.program(Unit::Millimetre).unwrap();
     let cap_occ_standalone = asm_doc
         .program
         .iter()
@@ -784,7 +784,7 @@ fn assembly_mate_lowers_solves_and_lifts_without_unlifted_records() {
 
     // `emit_with_assemblies` emits parts + solved occurrences + canonical `doc.mate` records.
     let manifest = Manifest::parse("[project]\nname = \"rig\"\nunits = \"mm\"\n").unwrap();
-    let doc = emit_with_assemblies(&[base, arm, slider, cap, tab, lug], &[asm], &manifest);
+    let doc = emit_with_assemblies(&[base, arm, slider, cap, tab, lug], &[asm], &manifest).unwrap();
 
     let slider_occ = doc
         .program

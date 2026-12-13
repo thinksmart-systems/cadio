@@ -84,7 +84,9 @@ fn main() {{
     let (document, parts, assemblies) = if manifest.configurations.is_empty() {{
         let parts = vec![{parts_vec}];
         let assemblies = vec![{assemblies_vec}];
-        (emit_with_assemblies(&parts, &assemblies, &manifest), parts, assemblies)
+        let document = emit_with_assemblies(&parts, &assemblies, &manifest)
+            .unwrap_or_else(|error| {{ eprintln!("{{error}}"); std::process::exit(2) }});
+        (document, parts, assemblies)
     }} else {{
         let design = cadio_design::config::configured_project(include_str!("../lib.rs"), &manifest)
             .unwrap_or_else(|error| {{ eprintln!("{{error}}"); std::process::exit(2) }});

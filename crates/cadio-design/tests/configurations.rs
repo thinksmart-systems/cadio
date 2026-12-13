@@ -662,3 +662,63 @@ fn validate_only_the_selected_geometry_and_preserve_unselected_expressions() {
     let err = cadio_design::config::configured_project(source, &manifest).unwrap_err();
     assert!(err.contains("empty") && err.contains("width"), "{err}");
 }
+
+const NESTED: &str = r#"use cadio_design::{Assembly,Part,Placement,mm};
+pub fn plate()->Part {
+    let width=60.0;
+    Part::new("plate").box_("stock",width,36.0,4.0,4.0)
+}
+pub fn carrier()->Result<Assembly,String> {
+    let mut assembly=Assembly::new("carrier");
+    assembly=assembly.place("plate",Placement::at(mm(12.0),mm(0.0),mm(0.0)),2)?;
+    Ok(assembly)
+}
+pub fn module()->Result<Assembly,String> {
+    let mut assembly=Assembly::new("module");
+    assembly=assembly.place("carrier",Placement::at(mm(80.0),mm(0.0),mm(0.0)).turned(90.0),3)?;
+    Ok(assembly)
+}"#;
+
+fn mounted_plate() -> Manifest {
+    Manifest::parse("[project]\nname=\"mount\"\nunits=\"mm\"\n[configurations.wide]\nwidth=70\n[export]\nformats=[\"step\"]\n").expect("mounted plate manifest")
+}
+
+#[test]
+fn nested_counts_agree_across_compiled_and_evaluated_placements_and_bills() {
+    let manifest = mounted_plate();
+    let result = evaluate_configurations(NESTED, &manifest, &[])
+        .unwrap()
+        .remove(0);
+    let design = &result.design;
+    let compiled =
+        cadio_design::emit_with_assemblies(&design.parts, &design.assemblies, &manifest).unwrap();
+    let placement = design.document.program.last().unwrap();
+    assert_eq!(placement.id, "module/carrier/plate#1");
+    assert_eq!(placement.params, compiled.program.last().unwrap().params);
+    assert_eq!(placement.params["quantity"], 6);
+    assert_eq!(placement.params["x"], 80.0);
+    assert_eq!(placement.params["y"], 12.0);
+    assert_eq!(placement.params["spin"], 90.0);
+    assert_eq!(result.bom[0].quantity, 6);
+    assert!((result.total_volume - 120960.0).abs() < 1e-6);
+}
+
+#[test]
+fn invalid_assembly_paths_stop_the_batch_before_writing() {
+    let dir = scratch_dir("invalid_paths");
+    for (source, reason) in [
+        (NESTED.replace(",3)?", ",5000)?"), "10000"),
+        (
+            NESTED.replace("place(\"plate\"", "place(\"module\""),
+            "cycle",
+        ),
+        (
+            NESTED.replace("place(\"plate\"", "place(\"unknown\""),
+            "unknown",
+        ),
+    ] {
+        let error = export_configurations(&source, &mounted_plate(), &[], &dir).unwrap_err();
+        assert!(error.reason.contains(reason), "{error:?}");
+        assert!(!dir.exists());
+    }
+}

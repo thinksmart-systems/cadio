@@ -166,7 +166,7 @@ fn l1_builders_build_bodies_and_round_trip_through_lift_document() {
     let asm = Assembly::new("asm")
         .place("fastener", Placement::origin(), 1)
         .unwrap();
-    let doc = emit_with_assemblies(&[holed_plate, cyl_part], &[asm], &manifest);
+    let doc = emit_with_assemblies(&[holed_plate, cyl_part], &[asm], &manifest).unwrap();
     let lifted = lift_document(&doc);
     assert!(lifted.is_complete(), "unlifted: {:?}", lifted.unlifted);
     assert!(

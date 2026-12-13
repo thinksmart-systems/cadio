@@ -145,7 +145,7 @@ fn assembly_pattern_linear_and_circular_expand_deterministically_and_count_bom()
 
     // BOM counts: 3 * 2 bolts = 6, 4 * 1 pins = 4.
     assert_eq!(
-        asm.bom(),
+        asm.bom().unwrap(),
         vec![
             BomRow {
                 definition: "bolt".to_owned(),
@@ -161,7 +161,7 @@ fn assembly_pattern_linear_and_circular_expand_deterministically_and_count_bom()
     // Emitting into a Document Program emits 1 part body definition + 7 occurrence records
     // (zero duplicate solid bodies).
     let manifest = Manifest::parse("[project]\nunits = \"mm\"\n").unwrap();
-    let doc = emit_with_assemblies(&[bolt], &[asm], &manifest);
+    let doc = emit_with_assemblies(&[bolt], &[asm], &manifest).unwrap();
     let body_creators = doc
         .program
         .iter()
@@ -302,7 +302,7 @@ pub fn product() -> Result<Assembly, String> {
     assert_eq!(eval.parts.len(), 1);
     assert_eq!(eval.assemblies.len(), 1);
     assert_eq!(eval.assemblies[0].occurrences().len(), 7);
-    assert_eq!(eval.assemblies[0].bom()[0].quantity, 11); // 3*1 + 4*2
+    assert_eq!(eval.assemblies[0].bom().unwrap()[0].quantity, 11); // 3*1 + 4*2
 
     // Check MIRROR records and AstBindingMap entries exist.
     let mirror_indices: Vec<usize> = eval

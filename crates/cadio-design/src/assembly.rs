@@ -34,6 +34,8 @@ pub struct Leaf {
     pub quantity: u32,
     /// The statement that placed it, so a finding about it reveals the line.
     pub at: SourceLocation,
+    /// Indices of the assembly and occurrence at each step from the root.
+    pub(crate) path: Vec<(usize, usize)>,
 }
 
 /// One line of an assembly bill of materials: a definition and its total instance count.
@@ -302,23 +304,26 @@ impl Assembly {
     }
 
     /// Bill of materials for this assembly, aggregated deterministically by definition.
-    pub fn bom(&self) -> Vec<BomRow> {
+    pub fn bom(&self) -> Result<Vec<BomRow>, String> {
         Self::bom_all(std::slice::from_ref(self))
     }
 
     /// Bill of materials across an assembly hierarchy, aggregated deterministically by definition.
-    pub fn bom_all(assemblies: &[Assembly]) -> Vec<BomRow> {
+    pub fn bom_all(assemblies: &[Assembly]) -> Result<Vec<BomRow>, String> {
         let mut totals: BTreeMap<String, u32> = BTreeMap::new();
-        for leaf in Self::leaves(assemblies) {
-            *totals.entry(leaf.definition).or_insert(0) += leaf.quantity;
+        for leaf in Self::try_leaves(assemblies)? {
+            let count = totals.entry(leaf.definition).or_default();
+            *count = count
+                .checked_add(leaf.quantity)
+                .ok_or_else(|| format!("BOM quantity overflow at {}", leaf.id))?;
         }
-        totals
+        Ok(totals
             .into_iter()
             .map(|(definition, quantity)| BomRow {
                 definition,
                 quantity,
             })
-            .collect()
+            .collect())
     }
 
     /// The leaves of an assembly tree: every occurrence, with the assemblies it sits inside
@@ -327,166 +332,124 @@ impl Assembly {
     /// A nested assembly states where its own parts sit; the instance of it states where that
     /// is placed. The leaf's placement is its own inside each parent, and the id reads
     /// `product/sub/lid#1` so a finding, a bill and an edit can tell two instances apart.
-    pub fn leaves(assemblies: &[Assembly]) -> Vec<Leaf> {
-        match Self::try_solve_leaves(assemblies) {
-            Ok((leaves, _)) => leaves,
-            Err(_) => Self::raw_leaves(assemblies),
-        }
-    }
-
-    /// Expand and solve all assembly leaves against declared mates, returning an error if
-    /// cross-assembly mate definitions conflict or form a cycle.
     pub fn try_leaves(assemblies: &[Assembly]) -> Result<Vec<Leaf>, String> {
         Self::try_solve_leaves(assemblies).map(|(leaves, _)| leaves)
     }
 
     /// Emit one document program for this assembly with solved leaf placements and `doc.mate`
     /// records.
-    pub fn program(&self, units: Unit) -> Document {
+    pub fn program(&self, units: Unit) -> Result<Document, String> {
         let id = DocumentId::new(&self.name)
             .unwrap_or_else(|_| DocumentId::new("assembly").expect("valid fallback assembly id"));
         let mut document = Document::new(id, self.name.clone(), units);
-        crate::emit_assemblies_into(&mut document, std::slice::from_ref(self), &|_| None);
-        document
-    }
-
-    fn raw_leaves(assemblies: &[Assembly]) -> Vec<Leaf> {
-        fn expand(
-            assembly: &Assembly,
-            by_name: &BTreeMap<String, &Assembly>,
-            path: &str,
-            parent: Option<&Placement>,
-            seen: &mut BTreeMap<(String, String), usize>,
-            leaves: &mut Vec<Leaf>,
-        ) {
-            for occurrence in &assembly.occurrences {
-                let placed = match parent {
-                    Some(parent) => occurrence.placement.then(parent),
-                    None => occurrence.placement,
-                };
-                let here = if path.is_empty() {
-                    assembly.name.to_owned()
-                } else {
-                    format!("{path}/{}", assembly.name)
-                };
-                if let Some(inner) = by_name.get(&occurrence.definition) {
-                    expand(inner, by_name, &here, Some(&placed), seen, leaves);
-                    continue;
-                }
-                let count = seen
-                    .entry((here.clone(), occurrence.definition.clone()))
-                    .or_insert(0);
-                *count += 1;
-                leaves.push(Leaf {
-                    id: format!(
-                        "{}/{}/{}#{}",
-                        path, assembly.name, occurrence.definition, count
-                    )
-                    .trim_start_matches('/')
-                    .to_owned(),
-                    definition: occurrence.definition.clone(),
-                    placement: placed,
-                    quantity: occurrence.quantity,
-                    at: occurrence.at.clone(),
-                });
-            }
-        }
-        let by_name: BTreeMap<String, &Assembly> = assemblies
-            .iter()
-            .map(|assembly| (assembly.name().to_owned(), assembly))
-            .collect();
-        let mut leaves = Vec::new();
-        let mut seen = BTreeMap::new();
-        for assembly in assemblies {
-            // A nested assembly is reached through its parent, not emitted on its own.
-            if assemblies.iter().any(|other| {
-                other
-                    .occurrences
-                    .iter()
-                    .any(|occurrence| occurrence.definition == assembly.name)
-            }) {
-                continue;
-            }
-            expand(assembly, &by_name, "", None, &mut seen, &mut leaves);
-        }
-        leaves
+        crate::emit_assemblies_into(&mut document, std::slice::from_ref(self), &|_| None)?;
+        Ok(document)
     }
 
     pub(crate) fn try_solve_leaves(
         assemblies: &[Assembly],
     ) -> Result<(Vec<Leaf>, BTreeMap<String, String>), String> {
-        let mut leaves = Self::raw_leaves(assemblies);
-        let total_mates: usize = assemblies.iter().map(|a| a.mates.len()).sum();
-        if total_mates == 0 {
+        let mut by_name = BTreeMap::new();
+        let mut referenced = BTreeSet::new();
+        for (index, assembly) in assemblies.iter().enumerate() {
+            if by_name.insert(assembly.name(), index).is_some() {
+                return Err(format!("duplicate assembly {}", assembly.name()));
+            }
+            referenced.extend(
+                assembly
+                    .occurrences
+                    .iter()
+                    .map(|occ| occ.definition.as_str()),
+            );
+        }
+
+        // Preserve source order, including repeated uses of the same subassembly.
+        let mut visited = BTreeSet::new();
+        let mut stack = Vec::new();
+        for (index, root) in assemblies.iter().enumerate().rev() {
+            if !referenced.contains(root.name()) {
+                stack.push((
+                    index,
+                    0,
+                    root.name.clone(),
+                    Placement::origin(),
+                    1u32,
+                    Vec::new(),
+                ));
+            }
+        }
+        let mut leaves = Vec::new();
+        let mut seen = BTreeMap::new();
+        while let Some((index, start, here, parent, multiplier, mut path)) = stack.pop() {
+            visited.insert(index);
+            let assembly = &assemblies[index];
+            for (i, occ) in assembly.occurrences.iter().enumerate().skip(start) {
+                let placed = if path.is_empty() {
+                    occ.placement
+                } else {
+                    occ.placement.then(&parent)
+                };
+                let quantity = multiplier
+                    .checked_mul(occ.quantity)
+                    .ok_or_else(|| format!("quantity overflow at {here}"))?;
+                validate_placement_and_quantity(placed, quantity)
+                    .map_err(|err| format!("{here}/{}: {err}", occ.definition))?;
+                if let Some(&inner) = by_name.get(occ.definition.as_str()) {
+                    if inner == index || path.iter().any(|&(a, _)| a == inner) {
+                        return Err(format!("assembly cycle at {here}/{}", occ.definition));
+                    }
+                    stack.push((index, i + 1, here.clone(), parent, multiplier, path.clone()));
+                    path.push((index, i));
+                    stack.push((
+                        inner,
+                        0,
+                        format!("{here}/{}", occ.definition),
+                        placed,
+                        quantity,
+                        path,
+                    ));
+                    break;
+                }
+                let count = seen
+                    .entry((here.clone(), occ.definition.clone()))
+                    .or_insert(0);
+                *count += 1;
+                let mut source = path.clone();
+                source.push((index, i));
+                leaves.push(Leaf {
+                    id: format!("{here}/{}#{count}", occ.definition),
+                    definition: occ.definition.clone(),
+                    placement: placed,
+                    quantity,
+                    at: occ.at.clone(),
+                    path: source,
+                });
+            }
+        }
+        if let Some((index, _)) = assemblies
+            .iter()
+            .enumerate()
+            .find(|(index, _)| !visited.contains(index))
+        {
+            return Err(format!(
+                "assembly cycle prevents reaching {}",
+                assemblies[index].name()
+            ));
+        }
+        if assemblies.iter().all(|a| a.mates.is_empty()) {
             return Ok((leaves, BTreeMap::new()));
         }
-        solve_leaves_with_mates(&mut leaves, assemblies)
+        solve_leaves_with_mates(leaves, assemblies)
     }
 
-    /// The records the assembly writes: one per placement, one per fit, and one per mate.
-    ///
-    /// An occurrence's id is its assembly, its definition and the place in the list, so a second
-    /// instance of one definition is its own identity — the property a bill of materials and an
-    /// edit both need.
-    pub fn lower(&self) -> Vec<Record> {
-        let solved = Self::leaves(std::slice::from_ref(self));
-        let has_matching_leaves = solved.len() == self.occurrences.len();
-        let mut records =
-            Vec::with_capacity(self.occurrences.len() + self.fits.len() + self.mates.len());
-        for (index, occurrence) in self.occurrences.iter().enumerate() {
-            let placement = if has_matching_leaves {
-                solved[index].placement
-            } else {
-                occurrence.placement
-            };
-            let params = placement.occurrence(&occurrence.definition, occurrence.quantity);
-            records.push(
-                Record::new(
-                    format!("{}/{}#{index}", self.name, occurrence.definition),
-                    OCCURRENCE,
-                    serde_json::to_value(params).unwrap_or(serde_json::Value::Null),
-                )
-                .at(occurrence.at.clone()),
-            );
-        }
-        for (index, fit) in self.fits.iter().enumerate() {
-            let params = FitParams {
-                a: fit.a.clone(),
-                b: fit.b.clone(),
-                declared: fit.declared,
-                tolerance: fit.tolerance,
-            };
-            records.push(
-                Record::new(
-                    format!("{}/fit#{index}", self.name),
-                    FIT,
-                    serde_json::to_value(params).unwrap_or(serde_json::Value::Null),
-                )
-                .at(fit.at.clone()),
-            );
-        }
-        for (index, mate) in self.mates.iter().enumerate() {
-            let params = MateParams {
-                id: mate.id.clone(),
-                parent: mate.parent.clone(),
-                child: mate.child.clone(),
-                kind: mate.kind.clone(),
-            };
-            records.push(
-                Record::new(
-                    format!("{}/mate#{index}", self.name),
-                    MATE,
-                    serde_json::to_value(params).unwrap_or(serde_json::Value::Null),
-                )
-                .at(mate.at.clone()),
-            );
-        }
-        records
+    /// The same solved records and identities as the standalone assembly program.
+    pub fn lower(&self) -> Result<Vec<Record>, String> {
+        Ok(self.program(Unit::Millimetre)?.program)
     }
 }
 
-pub(crate) fn solve_leaves_with_mates(
-    leaves: &mut [Leaf],
+fn solve_leaves_with_mates(
+    mut leaves: Vec<Leaf>,
     assemblies: &[Assembly],
 ) -> Result<(Vec<Leaf>, BTreeMap<String, String>), String> {
     let base_placements: BTreeMap<String, OccurrencePlacement> = leaves
@@ -504,8 +467,8 @@ pub(crate) fn solve_leaves_with_mates(
                 }
                 .to_string());
             }
-            let parent_id = resolve_leaf_entity(leaves, &mate.parent.entity);
-            let child_id = resolve_leaf_entity(leaves, &mate.child.entity);
+            let parent_id = resolve_leaf_entity(&leaves, &mate.parent.entity);
+            let child_id = resolve_leaf_entity(&leaves, &mate.child.entity);
             if base_placements.contains_key(&parent_id) && base_placements.contains_key(&child_id) {
                 let mut resolved = mate.to_assembly_mate();
                 resolved.parent.entity = parent_id;
@@ -516,7 +479,7 @@ pub(crate) fn solve_leaves_with_mates(
     }
 
     if resolvable.is_empty() {
-        return Ok((leaves.to_vec(), BTreeMap::new()));
+        return Ok((leaves, BTreeMap::new()));
     }
 
     let solved = solve_mate_tree(&base_placements, &resolvable).map_err(|err| err.to_string())?;
@@ -530,7 +493,7 @@ pub(crate) fn solve_leaves_with_mates(
         .into_iter()
         .map(|info| (info.child_entity, info.id))
         .collect();
-    Ok((leaves.to_vec(), driven_by))
+    Ok((leaves, driven_by))
 }
 
 pub(crate) fn resolve_leaf_entity(leaves: &[Leaf], entity: &str) -> String {
@@ -550,11 +513,10 @@ pub(crate) fn resolve_leaf_entity(leaves: &[Leaf], entity: &str) -> String {
 }
 
 fn validate_placement_and_quantity(placement: Placement, quantity: u32) -> Result<(), String> {
-    if !(1..=9999).contains(&i64::from(quantity)) {
-        return Err(cadio_model::OccurrenceError::BadQuantity {
-            quantity: i64::from(quantity),
-        }
-        .to_string());
+    if !(1..=9999).contains(&quantity) {
+        return Err(format!(
+            "occurrence quantity {quantity} must be between 1 and 9999"
+        ));
     }
     if !placement.to_occurrence_placement().is_finite() {
         return Err("origin placement must have finite coordinates and angles".to_owned());

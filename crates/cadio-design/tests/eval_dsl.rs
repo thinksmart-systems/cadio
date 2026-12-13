@@ -634,7 +634,7 @@ pub fn rig() -> Result<Assembly, String> {
 
     // Check solved placements match `emit_with_assemblies`.
     let manifest = Manifest::parse("[project]\nname = \"base\"\nunits = \"mm\"\n").unwrap();
-    let expected_doc = emit_with_assemblies(&eval.parts, &eval.assemblies, &manifest);
+    let expected_doc = emit_with_assemblies(&eval.parts, &eval.assemblies, &manifest).unwrap();
     assert_eq!(eval.document.program.len(), expected_doc.program.len());
 
     let lid_idx = eval

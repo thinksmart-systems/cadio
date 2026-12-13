@@ -322,7 +322,7 @@ fn evaluate_single_configuration(
         );
     }
 
-    let bom = build_configuration_bom(&parts, &design.assemblies, &part_metrics);
+    let bom = build_configuration_bom(&parts, &design.assemblies, &part_metrics)?;
     let total_volume = bom.iter().map(|row| row.total_volume).sum();
     let total_mass_grams = if bom.is_empty() {
         Some(0.0)
@@ -376,44 +376,33 @@ fn build_configuration_bom(
     parts: &[Part],
     assemblies: &[Assembly],
     part_metrics: &BTreeMap<String, PartMetrics>,
-) -> Vec<ConfigurationBomRow> {
-    if assemblies.is_empty() {
-        return parts
+) -> Result<Vec<ConfigurationBomRow>, String> {
+    let rows = if assemblies.is_empty() {
+        parts
             .iter()
-            .map(|part| {
-                let metrics = part_metrics.get(part.name());
-                let unit_volume = metrics.map_or(0.0, |m| m.volume);
-                let unit_area = metrics.map_or(0.0, |m| m.area);
-                let mass_grams = metrics.and_then(|m| m.mass_grams);
-                ConfigurationBomRow {
-                    definition: part.name().to_owned(),
-                    quantity: 1,
-                    unit_volume,
-                    total_volume: unit_volume,
-                    unit_area,
-                    total_area: unit_area,
-                    mass_grams,
-                }
+            .map(|part| crate::BomRow {
+                definition: part.name().to_owned(),
+                quantity: 1,
             })
-            .collect();
-    }
-
-    Assembly::bom_all(assemblies)
-        .into_iter()
+            .collect()
+    } else {
+        Assembly::bom_all(assemblies)?
+    };
+    rows.into_iter()
         .map(|row| {
-            let metrics = part_metrics.get(&row.definition);
-            let unit_volume = metrics.map_or(0.0, |m| m.volume);
-            let unit_area = metrics.map_or(0.0, |m| m.area);
+            let metrics = part_metrics
+                .get(&row.definition)
+                .ok_or_else(|| format!("unknown assembly part `{}`", row.definition))?;
             let qty = f64::from(row.quantity);
-            ConfigurationBomRow {
+            Ok(ConfigurationBomRow {
                 definition: row.definition,
                 quantity: row.quantity,
-                unit_volume,
-                total_volume: unit_volume * qty,
-                unit_area,
-                total_area: unit_area * qty,
-                mass_grams: metrics.and_then(|m| m.mass_grams).map(|m| m * qty),
-            }
+                unit_volume: metrics.volume,
+                total_volume: metrics.volume * qty,
+                unit_area: metrics.area,
+                total_area: metrics.area * qty,
+                mass_grams: metrics.mass_grams.map(|m| m * qty),
+            })
         })
         .collect()
 }
