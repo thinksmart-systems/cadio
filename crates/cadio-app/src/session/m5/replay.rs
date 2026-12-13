@@ -4,7 +4,7 @@ use super::super::{Recipe, boolean_params};
 use super::{
     Body, EntityId, Feature, MOVE_FACES, OFFSET_FACES, REPLACE_FACE, Sense, Session, Vector3,
 };
-use cadio_kernel::direct::prism::{FaceChange, Shift, support_planes};
+use cadio_kernel::direct::{FaceChange, prism::Shift, support_planes};
 use cadio_model::{Plane, Point3, Record, SurfaceDef, commands::BooleanParams};
 use serde::{Deserialize, Serialize};
 

@@ -19,6 +19,8 @@ use crate::pcurve::{fill_pcurves, parameters};
 use crate::recognition;
 use crate::ssi::{self, SsiOutcome};
 use crate::surface_eval::SurfaceEval;
+mod change;
+pub use change::{FaceChange, support_planes};
 pub mod prism;
 mod rounds;
 mod validation;
@@ -53,22 +55,19 @@ pub fn offset_faces_journalled(
         return Ok((out, TopologyJournal::default()));
     }
 
-    let (working_body, preserved) = prepare_fillet_preserving_edit(body, faces, body.tolerance)?;
-
     let mut edits: BTreeMap<EntityId, (SurfaceDef, Sense)> = BTreeMap::new();
     for face_id in &selected {
-        let face = find_face(&working_body, *face_id)?;
-        let surface = working_body
+        let face = find_face(body, *face_id)?;
+        let surface = body
             .surface(face.surface)
             .ok_or(KernelError::InvalidTopology {
                 check: "missing face surface",
             })?;
-        let offset_surface = offset_surface(&working_body, face, surface, distance)?;
+        let offset_surface = offset_surface(body, face, surface, distance)?;
         edits.insert(*face_id, (offset_surface, face.sense));
     }
 
-    let edited = apply_surface_edits(&working_body, &edits, None)?;
-    reapply_preserved_fillets(body, edited, &preserved, body.tolerance)
+    apply_surface_edits(body, &edits, None)
 }
 
 /// Rigidly translate selected faces by `translation`, trimming or extending adjacent
@@ -102,12 +101,10 @@ pub fn move_faces_journalled(
         return Ok((out, TopologyJournal::default()));
     }
 
-    let (working_body, preserved) = prepare_fillet_preserving_edit(body, faces, body.tolerance)?;
-
     let mut edits: BTreeMap<EntityId, (SurfaceDef, Sense)> = BTreeMap::new();
     for face_id in &selected {
-        let face = find_face(&working_body, *face_id)?;
-        let surface = working_body
+        let face = find_face(body, *face_id)?;
+        let surface = body
             .surface(face.surface)
             .ok_or(KernelError::InvalidTopology {
                 check: "missing face surface",
@@ -116,8 +113,7 @@ pub fn move_faces_journalled(
         edits.insert(*face_id, (moved, face.sense));
     }
 
-    let edited = apply_surface_edits(&working_body, &edits, Some(translation))?;
-    reapply_preserved_fillets(body, edited, &preserved, body.tolerance)
+    apply_surface_edits(body, &edits, Some(translation))
 }
 
 /// Replace a face's carrier surface and orientation (`sense`), recomputing neighbor
@@ -145,9 +141,8 @@ pub fn replace_face_journalled(
 
     let mut edits: BTreeMap<EntityId, (SurfaceDef, Sense)> = BTreeMap::new();
     edits.insert(face_id, (surface, sense));
-    let out = apply_surface_edits(body, &edits, None)?;
+    let (out, journal) = apply_surface_edits(body, &edits, None)?;
     check_face_outward_orientation(body, &out, face_id)?;
-    let journal = journal_id_diff(body, &out);
     Ok((out, journal))
 }
 
@@ -541,10 +536,13 @@ impl Adjacency {
 }
 
 fn apply_surface_edits(
-    body: &Body,
+    original: &Body,
     edits: &BTreeMap<EntityId, (SurfaceDef, Sense)>,
     rigid_translation: Option<Vector3>,
-) -> Result<Body, KernelError> {
+) -> Result<(Body, TopologyJournal), KernelError> {
+    // All support changes need the same temporary sharp intersections.
+    let faces: Vec<_> = edits.keys().copied().collect();
+    let (body, preserved) = prepare_fillet_preserving_edit(original, &faces, original.tolerance)?;
     let mut out = body.clone();
     out.sweep = None;
 
@@ -569,15 +567,16 @@ fn apply_surface_edits(
         }
     }
 
-    let edited_ids: BTreeSet<EntityId> = edits.keys().copied().collect();
-    evolve_topology_after_surface_edits(
-        body,
+    let edited_ids = faces.into_iter().collect();
+    let edited = evolve_topology_after_surface_edits(
+        &body,
         out,
         &edited_ids,
         rigid_translation,
         None,
         body.tolerance,
-    )
+    )?;
+    reapply_preserved_fillets(original, edited, &preserved, original.tolerance)
 }
 
 // -------------------------------------------------------------------------------------------------

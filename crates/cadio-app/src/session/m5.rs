@@ -22,7 +22,7 @@ mod chamfer;
 pub(super) use chamfer::Chamfer;
 mod prism;
 mod replay;
-use cadio_kernel::direct::prism::FaceChange;
+use cadio_kernel::direct::FaceChange;
 pub(super) use replay::{Cut, DirectEdit};
 
 /// Summary entry for one recognized manufacturing feature returned by `observe.recognize_features`.

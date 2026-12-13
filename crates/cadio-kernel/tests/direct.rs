@@ -759,7 +759,7 @@ fn offset_faces_evolves_collapsed_chamfer_face_and_reintersects_neighbors() {
 }
 
 #[test]
-fn offset_and_move_faces_preserve_tangent_fillets() {
+fn changing_a_support_preserves_tangent_fillets_and_incidence() {
     let bx = make_box(20.0, 20.0, 10.0);
     let top_init = find_plane_face_by_normal(&bx, Vector3::new(0.0, 0.0, 1.0));
     let right_init = find_plane_face_by_normal(&bx, Vector3::new(1.0, 0.0, 0.0));
@@ -787,7 +787,20 @@ fn offset_and_move_faces_preserve_tangent_fillets() {
         cadio_kernel::direct::move_faces_journalled(&filleted, &[top], Vector3::new(0.0, 0.0, 3.0))
             .expect("move filleted top");
     assert!(journal.is_empty(), "{journal:?}");
-    for result in [&offset_res, &moved_res] {
+    let replacement = SurfaceDef::plane(Point3::new(0., 0., 8.), Vector3::new(0., 0., 1.));
+    let (replaced, journal) = cadio_kernel::direct::replace_face_journalled(
+        &filleted,
+        top,
+        replacement.clone(),
+        Sense::Forward,
+    )
+    .expect("replace filleted support");
+    assert!(journal.is_empty(), "{journal:?}");
+    assert_eq!(validate(&replaced), Ok(()));
+    let expected = 20. * (20. * 13. - (4. - PI));
+    assert!((volume(&replaced) - expected).abs() < 1e-8);
+    assert!(replace_face(&filleted, top, replacement, Sense::Reversed).is_err());
+    for result in [&offset_res, &moved_res, &replaced] {
         for edge in &filleted.edges {
             let mut owners = filleted.faces_of_edge(edge.id);
             let mut updated = result.faces_of_edge(edge.id);
@@ -852,7 +865,11 @@ fn an_opening_near_a_round_edge_uses_the_arc_instead_of_its_chord() {
 
 #[test]
 fn a_displaced_prism_rebuilds_in_its_sketch_frame() {
-    use cadio_kernel::direct::prism::{FaceChange, Shift, rectangle, support_planes};
+    use cadio_kernel::direct::{
+        FaceChange,
+        prism::{Shift, rectangle},
+        support_planes,
+    };
     let frame = Plane::new(
         Point3::new(12., -7., 8.),
         Vector3::new(0., 1., 1.),

@@ -147,7 +147,7 @@ fn replacing_and_shifting_a_beveled_side_regenerates_the_bevel() {
             .body
             .as_deref()
             .unwrap();
-        cadio_kernel::direct::prism::support_planes(body)
+        cadio_kernel::direct::support_planes(body)
             .find(|(_, p)| p.normal.y < -0.99)
             .unwrap()
             .0
