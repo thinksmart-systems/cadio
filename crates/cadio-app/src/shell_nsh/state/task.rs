@@ -42,6 +42,21 @@ impl Workbench {
             self.task_generation = self.task_generation.wrapping_add(1);
         }
     }
+    pub(super) fn refresh_active_preview(&mut self) -> Result<(), CommandError> {
+        // A partial joint value keeps the editor open but clears its scene.
+        // Changing the view must not bring back the last valid placement.
+        if let Some((joint, value)) = self.mate_preview.clone()
+            && self.task_scene.is_some()
+        {
+            self.preview_joint(&joint, value)?;
+        } else if self.task.is_some() {
+            self.refresh_task_scene();
+        } else if self.typed.active().is_some() {
+            self.refresh_typed_preview();
+        }
+        Ok(())
+    }
+
     pub(super) fn refresh_task_scene(&mut self) {
         self.clear_task_scene();
         let Some(task) = &self.task else { return };

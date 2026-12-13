@@ -11,3 +11,8 @@ The desktop SHALL display a model edit preview with the same isolation and radia
 - **WHEN** the user ends isolation and explodes the assembly before committing an edit
 - **THEN** the preview displays each visible part at its resulting exploded position
 - **AND** applying the edit adds only one model undo step
+
+#### Scenario: Change the display during an incomplete mate adjustment
+- **WHEN** the user enters an incomplete distance and changes isolation or explode
+- **THEN** the previous placement stays hidden and the incomplete value still blocks Apply
+- **AND** correcting the distance restores the preview in the current view

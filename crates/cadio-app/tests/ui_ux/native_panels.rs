@@ -836,7 +836,22 @@ fn mate_preview_applies_the_visible_value_after_correction() {
     ui.press("mate:preview:j").unwrap();
     let input = "mate:preview:value";
     let node = ui.node(input);
+    ui.change_text(input, "5");
+    assert!(ui.state.borrow().task_preview_scene().is_some());
     ui.change_text(input, "-");
+    assert!(ui.state.borrow().task_preview_scene().is_none());
+    for (command, params) in [
+        ("ui.isolate", json!({"id":"f2"})),
+        ("view.explode", json!({"factor":75})),
+        ("ui.unisolate", json!({})),
+    ] {
+        ui.call(command, params).unwrap();
+        assert!(
+            ui.state.borrow().task_preview_scene().is_none(),
+            "{command}"
+        );
+        assert_eq!(ui.input_value(input), "-");
+    }
     assert!(ui.press("mate:commit").is_err());
     assert_eq!(ui.state.borrow().session().undo_depth(), depth);
     for value in ["6", "6.", "6.5"] {
@@ -844,6 +859,7 @@ fn mate_preview_applies_the_visible_value_after_correction() {
         assert_eq!(ui.node(input), node);
         assert_eq!(ui.input_value(input), value);
     }
+    assert!(ui.state.borrow().task_preview_scene().is_some());
     ui.press("mate:commit").unwrap();
     let value = || ui.state.borrow().session().mates()[0].kind.scalar_value();
     assert_eq!(value(), Some(6.5));
