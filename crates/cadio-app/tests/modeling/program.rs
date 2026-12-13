@@ -372,3 +372,40 @@ fn a_patch_written_against_a_moved_document_is_refused_and_applies_nothing() {
     assert_eq!(save(&session).to_text(), before, "nothing was applied");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn replay_does_not_create_undo_steps_that_erase_the_saved_program() {
+    use crate::support::TempDirGuard;
+    use cadio_app::session::driver::Driver;
+    let dir = TempDirGuard::new("open-history");
+    let path = dir.path("mount.cadio");
+    let mut d = Driver::new();
+    for (id, params) in [
+        (
+            "doc.create_body",
+            json!({"width":60,"height":36,"above":4,"below":4}),
+        ),
+        ("doc.create_cylinder", json!({"radius":4,"height":20})),
+        ("doc.place", json!({"id":"f2","x":15})),
+        ("doc.cut", json!({"target":"f1","tool":"f2"})),
+        ("doc.save", json!({"path":path})),
+    ] {
+        d.call(id, params).unwrap();
+    }
+    let original = std::fs::read(&path).unwrap();
+    for command in ["doc.open", "doc.recover"] {
+        d.call(command, json!({"path":path})).unwrap();
+        assert!(
+            d.call("edit.undo", json!({})).is_err(),
+            "{command} exposed a replay step"
+        );
+        assert_eq!((d.session().undo_depth(), d.session().redo_depth()), (0, 0));
+        d.call("doc.place", json!({"id":"f3","x":80})).unwrap();
+        assert_eq!(d.session().undo_depth(), 1);
+        d.call("edit.undo", json!({})).unwrap();
+        assert_eq!(d.session().program().len(), 4);
+        assert!(d.call("edit.undo", json!({})).is_err());
+        d.call("doc.save", json!({"path":path})).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+}

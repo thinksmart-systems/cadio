@@ -1,0 +1,3 @@
+- [x] Reproduce the empty saved program after undo on a reopened plate.
+- [x] Verify Open, Recover, first edit, undo and file equality.
+- [x] Check document replacement, grouped drags and native undo.
