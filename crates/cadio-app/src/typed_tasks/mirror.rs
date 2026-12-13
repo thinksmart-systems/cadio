@@ -21,6 +21,7 @@ impl TypedTasks {
             let info = crate::session::builtin::BeginMirrorInfo {
                 active: false,
                 id: None,
+                name: None,
                 plane: parsed.plane.unwrap_or_default(),
                 offset: 0.0,
                 committed: false,
@@ -57,8 +58,8 @@ impl TypedTasks {
             if let Some(offset) = parsed.offset {
                 state.offset = if offset == 0.0 { 0.0 } else { offset };
             }
-            if let Some(name) = parsed.name.filter(|s| !s.trim().is_empty()) {
-                state.name = Some(name);
+            if let Some(name) = parsed.name {
+                state.name = (!name.trim().is_empty()).then_some(name);
             }
         }
 
@@ -94,6 +95,7 @@ impl TypedTasks {
             let info = crate::session::builtin::BeginMirrorInfo {
                 active: false,
                 id: Some(source_id),
+                name: state.name,
                 plane: state.plane,
                 offset: state.offset,
                 committed: true,

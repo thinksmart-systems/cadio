@@ -1,17 +1,40 @@
 use super::*;
+
+fn mode_choices(command: &str) -> &'static [(&'static str, &'static str)] {
+    match command {
+        "ui.begin_push_pull" => &[("offset", "Offset"), ("move", "Move"), ("delete", "Delete")],
+        "ui.begin_chamfer" => &[
+            ("symmetric", "Equal"),
+            ("asymmetric", "Two sides"),
+            ("distance_angle", "Angle"),
+        ],
+        _ => &[],
+    }
+}
+
 /// The typed commands supply the card schema and its commit and cancel behavior.
 pub(super) fn panel(w: Window) -> impl IntoElement {
     let active = computed(move || {
         w.changed.get();
-        w.read(|s| s.typed.active())
+        w.read(|s| {
+            let (id, mut info) = s.typed.active()?;
+            // Button choices can change the layout. Free text, even a field
+            // named "mode", stays in its original input while it is edited.
+            let mode = info["mode"]
+                .as_str()
+                .filter(|_| !mode_choices(id).is_empty())
+                .unwrap_or_default()
+                .to_owned();
+            for (key, draft) in &s.typed.inputs {
+                info[key] = Value::String(draft.text.clone());
+            }
+            Some((id, mode, info))
+        })
     });
     // Only a change of mode changes the field set. Retargeting or typing must
     // preserve both the focused input and its current numeric draft.
     let command_id = computed(move || {
-        active.with(|task| {
-            task.as_ref()
-                .map(|(id, info)| (*id, info["mode"].as_str().unwrap_or_default().to_owned()))
-        })
+        active.with(|task| task.as_ref().map(|(id, mode, _)| (*id, mode.clone())))
     });
     let advanced = signal(false);
     col().child(mate_preview_buttons(w)).child(dynamic(move || {
@@ -35,15 +58,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
         let mut rows = col()
             .gap(px(4.))
             .child(text(label).text_color(color!(t, ink)));
-        let modes: &[(&str, &str)] = match short {
-            "push_pull" => &[("offset", "Offset"), ("move", "Move"), ("delete", "Delete")],
-            "chamfer" => &[
-                ("symmetric", "Equal"),
-                ("asymmetric", "Two sides"),
-                ("distance_angle", "Angle"),
-            ],
-            _ => &[],
-        };
+        let modes = mode_choices(id);
         if !modes.is_empty() {
             let mut choices = row().gap(px(2.));
             for &(value, caption) in modes {
@@ -81,7 +96,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     text(move || {
                         active.with(|a| {
                             a.as_ref()
-                                .map(|(_, p)| {
+                                .map(|(_, _, p)| {
                                     format!(
                                         "{}  ·  Faces {}",
                                         p["id"].as_str().unwrap_or("Select a body"),
@@ -97,21 +112,16 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
         }
         if let Some(fields) = schema["properties"].as_object() {
             for (key, spec) in fields {
-                if matches!(key.as_str(), "open" | "commit" | "cancel") {
+                // Change and Return can both assign a field. One-shot actions
+                // must never run through this input path.
+                if matches!(key.as_str(), "open" | "commit" | "cancel" | "toggle_mode") {
                     continue;
                 }
-                let show = match (short, key.as_str()) {
-                    ("push_pull" | "chamfer", "mode") => false,
-                    ("push_pull", "distance") => mode == "offset",
-                    ("push_pull", "dx" | "dy" | "dz") => mode == "move",
-                    ("push_pull", "translation") => mode == "move" && advanced.get(),
-                    ("push_pull", "id" | "faces") => advanced.get(),
-                    ("chamfer", "distance_a" | "distance_b") => mode == "asymmetric",
-                    ("chamfer", "angle") => mode == "distance_angle",
-                    ("chamfer", "distance") => mode != "asymmetric",
-                    _ => true,
-                };
-                if !show {
+                if !crate::typed_tasks::field_in_mode(id, &mode, key)
+                    || (short == "push_pull"
+                        && matches!(key.as_str(), "translation" | "id" | "faces")
+                        && !advanced.get())
+                {
                     continue;
                 }
                 let key = key.clone();
@@ -119,13 +129,8 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 let value = computed(move || {
                     active.with(|task| {
                         task.as_ref()
-                            .filter(|(command, _)| *command == id)
-                            .and_then(|(_, info)| match (id, field.as_str()) {
-                                ("ui.begin_push_pull", "dx") => info["translation"].get(0),
-                                ("ui.begin_push_pull", "dy") => info["translation"].get(1),
-                                ("ui.begin_push_pull", "dz") => info["translation"].get(2),
-                                _ => info.get(&field),
-                            })
+                            .filter(|(command, _, _)| *command == id)
+                            .and_then(|(_, _, info)| info.get(&field))
                             .cloned()
                             .unwrap_or_default()
                     })
@@ -157,6 +162,13 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 } else {
                     title.to_string()
                 };
+                let edit_key = key.clone();
+                let edit = move |v: &str| {
+                    w.workbench_event(|s| {
+                        s.edit_typed_field(id, &edit_key, v, expects_string);
+                        Ok(())
+                    });
+                };
                 rows = rows.child(pane(
                     w,
                     format!("task:{short}:{key}"),
@@ -173,15 +185,8 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                             .h(px(t.control_height))
                             .text_color(color!(t, ink))
                             .bg(color!(t, chip))
-                            .on_submit(move |v: &str| {
-                                let value = if expects_string || value.with(Value::is_string) {
-                                    Value::String(v.into())
-                                } else {
-                                    serde_json::from_str(v)
-                                        .unwrap_or_else(|_| Value::String(v.into()))
-                                };
-                                let _ = w.run(id, json!({key.clone():value}));
-                            }),
+                            .on_change(edit.clone())
+                            .on_submit(edit),
                     ),
                 ));
             }

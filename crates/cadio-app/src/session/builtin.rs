@@ -3434,6 +3434,8 @@ pub struct BeginMirrorInfo {
     pub active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub plane: MirrorPlaneName,
     pub offset: f64,
     pub committed: bool,
@@ -10232,20 +10234,12 @@ pub fn builtin() -> Vec<Command> {
                         "mirror offset must be finite".to_owned(),
                     ));
                 }
-                if params.cancel {
-                    return Ok(BeginMirrorInfo {
-                        active: false,
-                        id: None,
-                        plane: params.plane.unwrap_or_default(),
-                        offset: 0.0,
-                        committed: false,
-                    });
-                }
                 Ok(BeginMirrorInfo {
-                    active: true,
-                    id: params.id,
+                    active: !params.cancel,
+                    id: params.id.filter(|_| !params.cancel),
+                    name: params.name.filter(|s| !params.cancel && !s.trim().is_empty()),
                     plane: params.plane.unwrap_or_default(),
-                    offset,
+                    offset: if params.cancel { 0.0 } else { offset },
                     committed: false,
                 })
             },

@@ -439,8 +439,15 @@ fn wave19_doc_mate_from_picks_and_ui_mate_wizard_flow_undo_and_escape() {
         )
         .expect("pick child");
 
-    // Choose `Distance` via inspector kind pill, then Confirm via inspector button.
-    visual.submit("task:ui.mate_wizard:kind:input", "distance");
+    // An incomplete mate cannot silently commit the previous kind.
+    let kind = "task:ui.mate_wizard:kind:input";
+    visual.submit(kind, "distance");
+    visual
+        .press("task:ui.mate_wizard:confirm")
+        .expect_err("distance needs a value");
+    assert!(handle.borrow().session().mates().is_empty());
+    assert_eq!(handle.borrow().session().undo_depth(), undo_before);
+    visual.submit(kind, r#"{"kind":"distance","value":2.5}"#);
     visual
         .press("task:ui.mate_wizard:confirm")
         .expect("confirm mate wizard");
@@ -449,15 +456,20 @@ fn wave19_doc_mate_from_picks_and_ui_mate_wizard_flow_undo_and_escape() {
     {
         let shell = &mut *handle.borrow_mut();
         assert_eq!(shell.session().mates().len(), 1);
+        assert_eq!(
+            shell.session().mates()[0].kind,
+            cadio_model::mate::MateKind::Distance { value: 2.5 }
+        );
         assert_eq!(shell.session().undo_depth(), undo_before + 1);
     };
 
     // Verify top/bottom fixed chrome heights stay invariant (`72 px` / `59 px`).
+    assert!(!has_handle(&mut visual, "outcome:refusal:dismiss"));
     let viewport = find_handle(&mut visual, "viewport");
     let history = find_handle(&mut visual, "history");
     assert!(
-        (viewport.y - 95.).abs() <= 0.5,
-        "72 px chrome plus 23 px message row: {}",
+        (viewport.y - 72.).abs() <= 0.5,
+        "corrected input clears the refusal row: {}",
         viewport.y
     );
     assert!(

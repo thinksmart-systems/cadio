@@ -261,6 +261,57 @@ fn a_generic_task_input_tracks_gizmo_edits_and_preserves_typed_numbers() {
 }
 
 #[test]
+fn clearing_optional_directions_keeps_the_loft_editable() {
+    use super::native_gestures::Mounted;
+
+    let mut app = Mounted::new(Workbench::new());
+    app.call(
+        "doc.create_datum_plane",
+        json!({"name":"upper","plane":"xy","offset":16.}),
+    )
+    .unwrap();
+    let sections =
+        ["xy", "upper"].map(|plane| {
+            app.call("doc.create_profile",json!({
+        "plane":plane, "points":[[0.,0.],[10.,0.],[10.,8.],[0.,8.]],"below":1.,"above":1.
+    })).unwrap()["id"].clone()
+        });
+    app.call("ui.begin_loft",json!({"sections":sections,"start_tangent":"z","end_tangent":[0.,0.,1.],"name":"Transition"})).unwrap();
+    for field in ["start_tangent", "end_tangent", "name"] {
+        let input = format!("task:loft:{field}:input");
+        assert!(!app.input_value(&input).is_empty());
+        app.change_text(&input, "");
+        assert_eq!(app.input_value(&input), "");
+    }
+    assert!(app.state.borrow().task_preview_scene().is_some());
+    let result = app.press("task:loft:confirm").unwrap();
+    assert_eq!(result["result"]["committed"], true);
+    let wb = app.state.borrow();
+    let loft = wb.session().program().last().unwrap();
+    assert_eq!(loft.command, "doc.loft");
+    for key in ["start_tangent", "end_tangent", "name"] {
+        assert!(loft.params[key].is_null(), "{key}");
+    }
+}
+
+#[test]
+fn clearing_optional_mirror_name_discards_the_prior_value() {
+    use super::native_gestures::Mounted;
+
+    let mut app = Mounted::new(Workbench::new());
+    app.call("doc.create_body", json!({})).unwrap();
+    app.call("ui.begin_mirror", json!({"id":"f1","name":"Old label"}))
+        .unwrap();
+    let field = "task:mirror:name:input";
+    assert_eq!(app.input_value(field), "Old label");
+    app.change_text(field, "");
+    assert_eq!(app.input_value(field), "");
+    app.press("task:mirror:confirm").unwrap();
+    let wb = app.state.borrow();
+    assert!(wb.session().program().last().unwrap().params["name"].is_null());
+}
+
+#[test]
 fn fillet_mode_controls_keep_the_latest_task_target_and_radius() {
     use super::native_gestures::Mounted;
 
@@ -438,4 +489,258 @@ fn native_feature_double_click_restores_the_timeline_and_focuses_the_real_edit_c
     assert_eq!(ui.state.borrow().session().undo_depth(), undo + 1);
     ui.call("doc.undo", json!({})).unwrap();
     assert_eq!(width(&ui), 12.);
+}
+
+#[test]
+fn apply_uses_the_visible_distance_without_requiring_return() {
+    use super::native_gestures::Mounted;
+    let mut app = Mounted::new(Workbench::new());
+    app.call(
+        "doc.create_body",
+        json!({"width":20,"height":10,"below":5,"above":5}),
+    )
+    .unwrap();
+    app.call("select.face", json!({"entity":"f1","index":1}))
+        .unwrap();
+    let depth = app.state.borrow().session().undo_depth();
+    app.call("ui.begin_push_pull", json!({})).unwrap();
+    let field = "task:push_pull:distance:input";
+    for text in ["2", "2.", "2.5"] {
+        app.change_text(field, text);
+        assert_eq!(app.input_value(field), text);
+    }
+    let preview = app.state.borrow().task_preview_scene().unwrap().to_vec();
+    assert_eq!(app.state.borrow().session().undo_depth(), depth);
+    let applied = app.press("task:push_pull:confirm").unwrap();
+    assert_eq!(applied["result"]["distance"], 2.5);
+    assert_eq!(app.state.borrow().session().undo_depth(), depth + 1);
+    assert_eq!(
+        app.state.borrow().session().scene()[0].faces,
+        preview[0].faces
+    );
+    app.call("doc.undo", json!({})).unwrap();
+    assert_eq!(app.state.borrow().session().undo_depth(), depth);
+}
+
+#[test]
+fn an_incomplete_task_field_cannot_apply_an_older_value() {
+    use super::native_gestures::Mounted;
+    let mut app = Mounted::new(Workbench::new());
+    app.call(
+        "doc.create_body",
+        json!({"width":20,"height":10,"below":5,"above":5}),
+    )
+    .unwrap();
+    app.call("ui.begin_push_pull", json!({"id":"f1","faces":[1]}))
+        .unwrap();
+    let depth = app.state.borrow().session().undo_depth();
+    let field = "task:push_pull:distance:input";
+    for incomplete in ["-", "1.", "null"] {
+        app.change_text(field, incomplete);
+        assert!(app.press("task:push_pull:confirm").is_err());
+        assert_eq!(app.input_value(field), incomplete);
+        assert!(
+            app.handles()
+                .iter()
+                .any(|h| h.name == "outcome:refusal:dismiss")
+        );
+    }
+    assert_eq!(app.state.borrow().session().undo_depth(), depth);
+    assert!(app.state.borrow().task_preview_scene().is_none());
+    app.change_text(field, "-2");
+    assert!(
+        !app.handles()
+            .iter()
+            .any(|h| h.name == "outcome:refusal:dismiss")
+    );
+    let applied = app.press("task:push_pull:confirm").unwrap();
+    assert_eq!(applied["result"]["distance"], -2.);
+}
+
+#[test]
+fn direct_mode_applies_the_visible_vector_after_switching_modes() {
+    use super::native_gestures::Mounted;
+    let mut app = Mounted::new(Workbench::new());
+    app.call(
+        "doc.create_body",
+        json!({"width":20,"height":10,"below":5,"above":5}),
+    )
+    .unwrap();
+    let initial = app.state.borrow().session().scene();
+    let depth = app.state.borrow().session().undo_depth();
+    let plate = &initial[0];
+    let top = plate.face_owners[plate.face_normals.iter().position(|n| n.z > 0.99).unwrap()];
+    let cmd = "ui.begin_push_pull";
+    app.call(
+        cmd,
+        json!({"id":"f1","faces":[top],"mode":"move","translation":[0,0,3]}),
+    )
+    .unwrap();
+    let dz = "task:push_pull:dz:input";
+    assert_eq!(app.input_value(dz).parse::<f64>().unwrap(), 3.);
+    assert!(!app.has("task:push_pull:translation"));
+    assert!(!app.has("task:push_pull:distance"));
+    app.change_text(dz, "-");
+    assert!(app.text_count("enter a finite number") > 0);
+    app.change_text("task:push_pull:dx:input", "0");
+    assert!(app.state.borrow().task_preview_scene().is_none());
+    assert!(app.press("task:push_pull:confirm").is_err());
+    app.press("task:push_pull:choose:offset").unwrap();
+    assert!(!app.has("task:push_pull:dz"));
+    assert!(app.has("task:push_pull:distance"));
+    assert!(app.state.borrow().task_preview_scene().is_some());
+    app.press("task:push_pull:choose:move").unwrap();
+    app.change_text(dz, "2");
+    app.call(cmd, json!({"translation":[0,0,4]})).unwrap();
+    assert_eq!(app.input_value(dz).parse::<f64>().unwrap(), 4.);
+    app.click("task:push_pull:advanced");
+    let vector = "task:push_pull:translation:input";
+    app.change_text(vector, "[0,0,1]");
+    assert_eq!(app.input_value(dz).parse::<f64>().unwrap(), 1.);
+    app.change_text(dz, "-2.5");
+    assert_eq!(
+        serde_json::from_str::<Vec<f64>>(app.input_value(vector)).unwrap(),
+        vec![0., 0., -2.5]
+    );
+    let preview = app.state.borrow().task_preview_scene().unwrap().to_vec();
+    let applied = app.press("task:push_pull:confirm").unwrap();
+    assert_eq!(applied["result"]["translation"], json!([0., 0., -2.5]));
+    let session = app.state.borrow();
+    assert_eq!(session.session().scene(), preview);
+    assert_eq!(session.session().undo_depth(), depth + 1);
+    assert!((session.session().features()[0].volume().unwrap() - 1500.).abs() < 1e-6);
+    drop(session);
+    app.call("doc.undo", json!({})).unwrap();
+    assert_eq!(app.state.borrow().session().scene(), initial);
+}
+
+#[test]
+fn retargeting_clears_body_specific_chamfer_references_but_keeps_setbacks() {
+    use super::native_gestures::Mounted;
+    let mut app = Mounted::new(Workbench::new());
+    for width in [20., 30.] {
+        app.call(
+            "doc.create_body",
+            json!({"width":width,"height":14.,"below":6.,"above":6.}),
+        )
+        .unwrap();
+    }
+    let cmd = "ui.begin_chamfer";
+    app.call(
+        cmd,
+        json!({"id":"f1","edges":[0],"mode":"asymmetric","distance_a":1,"distance_b":2}),
+    )
+    .unwrap();
+    let face = "task:chamfer:face_a:input";
+    let seed = "task:chamfer:seed_edge:input";
+    let setback = "task:chamfer:distance_a:input";
+    app.change_text(face, "0");
+    app.change_text(seed, "0");
+    app.change_text(setback, "1.25");
+    app.call(cmd, json!({"id":"f1"})).unwrap();
+    assert_eq!(app.input_value(face), "0");
+    assert_eq!(app.input_value(seed), "0");
+    app.call(cmd, json!({"id":"f2","edges":[0]})).unwrap();
+    assert_eq!(app.input_value(face), "");
+    assert_eq!(app.input_value(seed), "");
+    assert_eq!(app.input_value(setback), "1.25");
+    app.change_text(seed, "-");
+    app.change_text(setback, "-");
+    app.call(cmd, json!({"id":"f1","edges":[0]})).unwrap();
+    assert_eq!(app.input_value(seed), "");
+    assert_eq!(app.input_value(setback), "-");
+    assert!(app.press("task:chamfer:confirm").is_err());
+    app.call(cmd, json!({"id":"f2","edges":[0]})).unwrap();
+    app.change_text(setback, "1.25");
+    let preview = app.state.borrow().task_preview_scene().unwrap().to_vec();
+    let result = app.press("task:chamfer:confirm").unwrap();
+    assert_eq!(result["result"]["id"], "f2");
+    assert!(result["result"]["face_a"].is_null());
+    assert!(result["result"]["seed_edge"].is_null());
+    assert_eq!(app.state.borrow().session().scene(), preview);
+}
+
+#[test]
+fn changing_chamfer_mode_discards_an_inactive_setback_draft() {
+    use super::native_gestures::Mounted;
+    let mut app = Mounted::new(Workbench::new());
+    app.call(
+        "doc.create_body",
+        json!({"width":20,"height":10,"below":5,"above":5}),
+    )
+    .unwrap();
+    app.call(
+        "ui.begin_chamfer",
+        json!({"id":"f1","edges":[0],"mode":"asymmetric","distance_a":1,"distance_b":2}),
+    )
+    .unwrap();
+    app.change_text("task:chamfer:distance_b:input", "-");
+    assert!(app.press("task:chamfer:confirm").is_err());
+    app.press("task:chamfer:choose:symmetric").unwrap();
+    assert!(!app.has("task:chamfer:distance_b"));
+    assert!(!app.has("task:chamfer:face_a"));
+    app.change_text("task:chamfer:distance:input", "1");
+    app.press("task:chamfer:confirm").unwrap();
+    assert!((app.state.borrow().session().features()[0].volume().unwrap() - 1990.).abs() < 1e-6);
+}
+
+#[test]
+fn pattern_action_is_not_a_live_text_assignment() {
+    use super::native_gestures::Mounted;
+    let mut app = Mounted::new(Workbench::new());
+    app.call("doc.create_body", json!({})).unwrap();
+    app.call("ui.begin_pattern", json!({"definition":"f1","count":3}))
+        .unwrap();
+    assert!(!app.has("task:pattern:toggle_mode:input"));
+    app.call("ui.begin_pattern", json!({"toggle_mode":true}))
+        .unwrap();
+    let mode = "task:pattern:mode:input";
+    assert_eq!(app.input_value(mode), "circular");
+    assert_eq!(app.input_value("task:pattern:axis:input"), "z");
+    app.change_text(mode, "linear");
+    app.submit(mode, "linear");
+    assert_eq!(app.input_value(mode), "linear");
+    app.press("task:pattern:confirm").unwrap();
+    assert_eq!(
+        app.state
+            .borrow()
+            .session()
+            .program()
+            .last()
+            .unwrap()
+            .command,
+        "doc.pattern_linear"
+    );
+}
+
+#[test]
+fn typing_a_pattern_mode_keeps_the_same_input_until_confirmation() {
+    use super::native_gestures::Mounted;
+    let mut app = Mounted::new(Workbench::new());
+    app.call("doc.create_body", json!({})).unwrap();
+    app.call(
+        "ui.begin_pattern",
+        json!({"definition":"f1","count":3,"axis":"z"}),
+    )
+    .unwrap();
+    let field = "task:pattern:mode:input";
+    assert_eq!(app.input_value(field), "linear");
+    let node = app.node(field);
+    let undo = app.state.borrow().session().undo_depth();
+    for end in 1..="circular".len() {
+        let prefix = &"circular"[..end];
+        app.change_text(field, prefix);
+        assert_eq!(app.node(field), node, "remounted while typing {prefix}");
+        assert_eq!(app.input_value(field), prefix);
+        if prefix != "circular" {
+            assert!(app.state.borrow().task_preview_scene().is_none());
+        }
+    }
+    app.press("task:pattern:confirm").unwrap();
+    let state = app.state.borrow();
+    assert_eq!(
+        state.session().program().last().unwrap().command,
+        "doc.pattern_circular"
+    );
+    assert_eq!(state.session().undo_depth(), undo + 1);
 }
