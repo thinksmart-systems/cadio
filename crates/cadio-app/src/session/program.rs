@@ -99,8 +99,8 @@ impl std::fmt::Display for ProgramError {
 
 impl std::error::Error for ProgramError {}
 
-/// The document a session would save.
-pub fn save(session: &Session) -> Document {
+/// Authored scalar inputs, without computing anchors or copying geometry records.
+pub(super) fn inputs(session: &Session) -> Document {
     let mut document = Document::new(
         DocumentId::new("document").expect("a constant id is valid"),
         session.name(),
@@ -109,6 +109,12 @@ pub fn save(session: &Session) -> Document {
     document.parameters = session.parameters().clone();
     document.bindings = session.bindings().clone();
     copy_configurations(session, &mut document);
+    document
+}
+
+/// The document a session would save.
+pub fn save(session: &Session) -> Document {
+    let mut document = inputs(session);
     for record in session.program() {
         document.push(record.clone());
     }

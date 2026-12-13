@@ -182,3 +182,42 @@ fn a_value_that_is_not_an_object_still_diffs() {
     assert_eq!(difference.changed[0].before, Some(Value::Null));
     assert_eq!(difference.changed[0].after, Some(json!({"a": 1})));
 }
+
+#[test]
+fn formulas_and_inactive_overrides_are_reviewable_without_geometry_changes() {
+    let mut before = document(Unit::Millimetre);
+    before.push(plate(40.));
+    before.parameters.insert("width".into(), "20 * 2".into());
+    before.bindings.insert("f1.width".into(), "width".into());
+    let row = cadio_model::Configuration {
+        parameters: [("width".into(), 55.)].into(),
+        description: Some("Wide".into()),
+    };
+    before.configurations.insert("wide.2".into(), row);
+    let mut after = before.clone();
+    after.parameters.insert("width".into(), "40".into());
+    after.bindings.insert("f1.width".into(), "width + 0".into());
+    let row = after.configurations.get_mut("wide.2").unwrap();
+    row.parameters.insert("width".into(), 60.);
+    row.description = None;
+    let d = diff(&before, &after).unwrap();
+    assert_eq!(
+        d.changed
+            .iter()
+            .map(|c| (c.id.as_str(), c.parameter.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("! param", "width"),
+            ("! bind", "f1.width"),
+            ("! config wide.2", "description"),
+            ("! config wide.2", "parameters.width")
+        ]
+    );
+    assert_eq!(d.changed[3].before, Some(json!(55.)));
+    assert_eq!(d.changed[3].after, Some(json!(60.)));
+    after.active_configuration = Some("wide.2".into());
+    assert_eq!(
+        diff(&before, &after).unwrap().changed.last().unwrap().after,
+        Some(json!("wide.2"))
+    );
+}

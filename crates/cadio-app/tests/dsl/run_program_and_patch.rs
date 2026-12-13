@@ -740,3 +740,36 @@ fn cli_cadio_run_plan_against_constrained_base_updates_constraints_and_applies_p
         "expected 10000.0, got {applied_vol}"
     );
 }
+
+#[test]
+fn an_inactive_variant_changes_the_cli_diff_and_the_reviewed_patch() {
+    let dir = TempDir::new("variant-review");
+    let mut base = Document::parse(&build_saved_box_document()).unwrap();
+    base.parameters.insert("width".into(), "20".into());
+    base.bindings
+        .insert(format!("{}.width", base.program[0].id), "width".into());
+    std::fs::write(dir.path().join("base.cadio"), base.to_text()).unwrap();
+    std::fs::write(dir.path().join("edit.json"),json!({"steps":[
+        {"id":"doc.set_configuration","params":{"name":"wide","parameters":{"width":35},"description":"alternate"}}
+    ]}).to_string()).unwrap();
+    let out = run_cadio_cli(
+        dir.path(),
+        &dir.path().join("data"),
+        &["run", "edit.json", "--base", "base.cadio"],
+    );
+    let report = parse_stdout_json(&out);
+    assert_eq!(report["ok"], true, "{report}");
+    let diff = &report["diff"];
+    assert_eq!(diff["unchanged"], false);
+    assert_eq!(diff["changed"][0]["id"], "! config wide");
+    let patch = &report["patch"];
+    assert_eq!(patch["valid"], true, "{patch}");
+    assert_eq!(patch["volume_delta"], 0.);
+    let change = &patch["changes"][0];
+    assert_eq!(change["entity"], diff["changed"][0]["id"]);
+    assert_eq!(
+        change["after"],
+        json!({"description":"alternate","parameters":{"width":35.}})
+    );
+    assert_eq!(change["after"], diff["changed"][0]["after"]);
+}

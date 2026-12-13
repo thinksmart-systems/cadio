@@ -11662,7 +11662,8 @@ pub(super) fn compare_sessions(
             after.unit().as_str()
         ));
     }
-    let (added, removed, changed) = compare_features(before.features(), after.features());
+    let (added, removed, mut changed) = compare_features(before.features(), after.features());
+    changed.extend(patch::input_changes(before, after));
     let volumes = volume_changes(before.features(), after.features(), after.unit().as_str());
     Ok(CompareResult {
         unchanged: added.is_empty() && removed.is_empty() && changed.is_empty(),
@@ -11777,9 +11778,6 @@ pub(super) fn build_patch_review(
     })
 }
 
-/// Compare two versions of a document by the features they mean, not by the records they
-/// were written with: an edit appends a record, so the useful finding is the feature whose
-/// recipe changed.
 /// What a patch would change: its text, its identity-level change list, and any drift.
 ///
 /// Nothing is applied here. The proposed text is parsed and replayed into a session of its own,

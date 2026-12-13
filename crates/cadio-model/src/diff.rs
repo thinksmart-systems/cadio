@@ -5,7 +5,8 @@
 //! so two runs of the same comparison print the same answer.
 
 use crate::document::{Document, Record, Unit};
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// Two documents that cannot be compared at all.
@@ -51,7 +52,7 @@ pub struct DocumentDiff {
     pub added: Vec<String>,
     /// Record ids present only in the earlier version, in id order.
     pub removed: Vec<String>,
-    /// Every value that changed, in id order then parameter order.
+    /// Input changes followed by record changes in id order then parameter order.
     pub changed: Vec<ParameterChange>,
     /// Set when the document's own unit changed, which is not a record difference.
     pub units: Option<(Unit, Unit)>,
@@ -75,29 +76,126 @@ pub fn diff(before: &Document, after: &Document) -> Result<DocumentDiff, DiffErr
         });
     }
 
-    let mut result = DocumentDiff::default();
-
-    for record in &after.program {
-        if !before.program.iter().any(|old| old.id == record.id) {
-            result.added.push(record.id.clone());
-        }
+    fn index(doc: &Document) -> BTreeMap<&str, &Record> {
+        doc.program
+            .iter()
+            .map(|record| (record.id.as_str(), record))
+            .collect()
     }
-    for record in &before.program {
-        if !after.program.iter().any(|new| new.id == record.id) {
-            result.removed.push(record.id.clone());
-        }
-    }
-
-    // Walk the later version in id order, so the report is stable.
-    let mut later: Vec<&Record> = after.program.iter().collect();
-    later.sort_by(|left, right| left.id.cmp(&right.id));
-    for record in later {
-        if let Some(old) = before.program.iter().find(|old| old.id == record.id) {
+    let earlier = index(before);
+    let later = index(after);
+    let mut result = DocumentDiff {
+        changed: input_changes(before, after),
+        ..Default::default()
+    };
+    for (&id, record) in &later {
+        if let Some(old) = earlier.get(id) {
             changes_of(old, record, &mut result.changed);
+        } else {
+            result.added.push(id.to_owned());
         }
     }
-
+    result.removed = earlier
+        .into_keys()
+        .filter(|id| !later.contains_key(id))
+        .map(str::to_owned)
+        .collect();
     Ok(result)
+}
+
+/// Compare authored inputs even when the displayed geometry is unchanged.
+/// Header identifiers contain a space, so they cannot collide with record IDs.
+pub fn input_changes(before: &Document, after: &Document) -> Vec<ParameterChange> {
+    let mut changes = Vec::new();
+    let mut add =
+        |id: &str, command: &str, parameter: &str, old: Option<Value>, new: Option<Value>| {
+            if old != new {
+                changes.push(ParameterChange {
+                    id: id.into(),
+                    command: command.into(),
+                    parameter: parameter.into(),
+                    before: old,
+                    after: new,
+                });
+            }
+        };
+    for (id, command, a, b) in [
+        (
+            "! param",
+            "doc.set_parameter",
+            &before.parameters,
+            &after.parameters,
+        ),
+        (
+            "! bind",
+            "doc.bind_parameter",
+            &before.bindings,
+            &after.bindings,
+        ),
+    ] {
+        for key in keys(a, b) {
+            add(
+                id,
+                command,
+                key,
+                a.get(key).cloned().map(Value::String),
+                b.get(key).cloned().map(Value::String),
+            );
+        }
+    }
+    for name in keys(&before.configurations, &after.configurations) {
+        let id = format!("! config {name}");
+        let command = crate::commands::SET_CONFIGURATION;
+        match (
+            before.configurations.get(name),
+            after.configurations.get(name),
+        ) {
+            (Some(a), Some(b)) => {
+                add(
+                    &id,
+                    command,
+                    "description",
+                    a.description.clone().map(Value::String),
+                    b.description.clone().map(Value::String),
+                );
+                for key in keys(&a.parameters, &b.parameters) {
+                    add(
+                        &id,
+                        command,
+                        &format!("parameters.{key}"),
+                        a.parameters.get(key).copied().map(Value::from),
+                        b.parameters.get(key).copied().map(Value::from),
+                    );
+                }
+            }
+            (a, b) => {
+                let row = |c: &crate::Configuration| json!({"description":c.description,"parameters":c.parameters});
+                add(
+                    &id,
+                    if b.is_some() {
+                        command
+                    } else {
+                        crate::commands::REMOVE_CONFIGURATION
+                    },
+                    "row",
+                    a.map(row),
+                    b.map(row),
+                );
+            }
+        }
+    }
+    add(
+        "! active_config",
+        crate::commands::ACTIVATE_CONFIGURATION,
+        "name",
+        before.active_configuration.clone().map(Value::String),
+        after.active_configuration.clone().map(Value::String),
+    );
+    changes
+}
+
+fn keys<'a, T>(a: &'a BTreeMap<String, T>, b: &'a BTreeMap<String, T>) -> BTreeSet<&'a String> {
+    a.keys().chain(b.keys()).collect()
 }
 
 /// Compare one record with its earlier self.

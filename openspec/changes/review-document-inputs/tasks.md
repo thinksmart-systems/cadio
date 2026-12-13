@@ -1,0 +1,3 @@
+- [x] Compare authored inputs using stable header identities and sorted keys.
+- [x] Share input changes between feature comparison and document review.
+- [x] Exercise real CLI plans, formulas, inactive overrides and selection changes.

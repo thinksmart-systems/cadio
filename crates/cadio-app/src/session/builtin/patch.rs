@@ -68,3 +68,19 @@ pub(super) fn apply(
         records: ctx.session.program().len(),
     })
 }
+
+pub(super) fn input_changes(
+    before: &Session,
+    after: &Session,
+) -> impl Iterator<Item = CompareChange> {
+    use crate::session::program::inputs;
+    cadio_model::diff::input_changes(&inputs(before), &inputs(after))
+        .into_iter()
+        .map(|c| CompareChange {
+            id: c.id,
+            command: c.command,
+            parameter: c.parameter,
+            before: AnyJson(c.before.unwrap_or(Value::Null)),
+            after: AnyJson(c.after.unwrap_or(Value::Null)),
+        })
+}
