@@ -191,3 +191,59 @@ fn the_native_acrylic_face_and_soft_shadow_keep_their_colours_through_resolve() 
         );
     }
 }
+
+#[test]
+fn nearby_step_shades_the_lower_face_but_a_distant_silhouette_does_not() {
+    use cadio_viewer::{NamedView, Projection};
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let mut renderer = Renderer::on_device(&device, &queue, SIDE / 2, SIDE / 2);
+    renderer.resize(SIDE, SIDE);
+    renderer.set_parts(true, false);
+    renderer.set_ground_shadow(true);
+    let viewport = Viewport::new(SIDE as f32, SIDE as f32);
+    let mut camera = CameraState::new(Vec3::ZERO, 22.);
+    camera.set_z_up(true);
+    camera.set_named_view(NamedView::Top);
+    for projection in [Projection::Orthographic, Projection::Perspective] {
+        camera.set_projection(projection);
+        renderer.set_camera(&camera);
+        let matrix = camera.view_projection(viewport).unwrap();
+        let sample = |height| {
+            let base =
+                super::gpu_wave9::box_entity(Vec3::new(-8., -8., -1.), Vec3::new(8., 8., 0.));
+            let step = super::gpu_wave9::box_entity(
+                Vec3::new(0., -8., height - 0.8),
+                Vec3::new(8., 8., height),
+            );
+            let mesh = renderer.upload(&[base, step], &camera, viewport);
+            let display = read_display(
+                &device,
+                &queue,
+                &renderer,
+                &mesh,
+                matrix,
+                TextureFormat::Rgba8Unorm,
+            );
+            let capture = renderer.render(&mesh, matrix);
+            assert_eq!(renderer.pick(&mesh, matrix, 30, 32), Some((0, 0)));
+            [30, 16, 34].map(|x| {
+                let i = 32 * SIDE as usize + x;
+                assert_eq!(display[i][3], 255);
+                assert!(capture[i * 4 + 2].abs_diff(display[i][0]) <= 1);
+                display[i][0]
+            })
+        };
+        let flat = sample(0.);
+        let step = sample(0.8);
+        let distant = sample(9.);
+        assert!(flat[0] >= step[0] + 5, "{projection:?}: {flat:?} {step:?}");
+        assert_eq!(step[1], flat[1], "open surface");
+        assert_eq!(distant[0], flat[0], "no halo");
+        renderer.set_ground_shadow(false);
+        assert_eq!(sample(0.8)[0], flat[0], "shadows disabled");
+        renderer.set_ground_shadow(true);
+    }
+}

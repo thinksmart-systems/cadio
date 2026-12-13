@@ -1,0 +1,2 @@
+- [x] Share the depth samples and camera transform across presentation paths and target resize.
+- [x] Compare contact, flat and separated geometry on the GPU and measure frame completion.

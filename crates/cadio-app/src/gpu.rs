@@ -23,7 +23,7 @@ mod presentation;
 mod studio;
 
 use crate::session::Capture;
-use presentation::{Presentation, SCENE_FORMAT};
+use presentation::{Presentation, SCENE_FORMAT, targets};
 use wgpu::util::DeviceExt as _;
 
 /// Maximum number of simultaneous highlights uploaded to the GPU uniform table.
@@ -196,7 +196,7 @@ struct Uniforms {
     view_projection: [[f32; 4]; 4],
     light: [f32; 4],
     edge_colour: [f32; 4],
-    /// Target width and height, then half the line's width, all in device pixels.
+    /// Target width and height, then half the line's width and ambient occlusion radius in pixels.
     viewport: [f32; 4],
     /// Live section clipping plane `[nx, ny, nz, w]` (`[0; 4]` when disabled).
     clip_plane: [f32; 4],
@@ -1267,7 +1267,7 @@ impl Renderer {
             pick_cache: std::cell::RefCell::new(None),
             pick_readback: std::cell::RefCell::new(None),
             frame_readback: std::cell::RefCell::new(None),
-            presentation: Presentation::new(device, &resolved),
+            presentation: Presentation::new(device, &resolved, &depth, &uniforms),
             capture_target: std::cell::OnceCell::new(),
             pick_passes: std::cell::Cell::new(0),
             ids,
@@ -1302,7 +1302,8 @@ impl Renderer {
         self.height = height;
         (self.colour, self.depth, self.resolved) = targets(&self.device, width, height);
         (self.ids, self.pick_depth) = pick_targets(&self.device, width, height);
-        self.presentation.set_source(&self.device, &self.resolved);
+        self.presentation
+            .set_source(&self.device, &self.resolved, &self.depth, &self.uniforms);
         self.capture_target.take();
         self.frame_readback.get_mut().take();
         self.pick_readback.get_mut().take();
@@ -1610,6 +1611,14 @@ impl Renderer {
         p[0] * p[0] + p[1] * p[1] + p[2] * p[2] > 0.25
     }
 
+    fn studio_shadows(&self, mesh: &Mesh) -> bool {
+        self.ground_shadow_on.get()
+            && mesh.count > 0
+            && self.faces.get()
+            && !self.ghost.get()
+            && !self.section_active()
+    }
+
     fn uniforms(&self, mesh: &Mesh, view_projection: [[f32; 4]; 4]) -> Uniforms {
         let stored = self.highlights.borrow();
         let highlight_count = stored.len().min(MAX_HIGHLIGHTS) as u32;
@@ -1628,7 +1637,16 @@ impl Renderer {
             view_projection: transpose(view_projection),
             light: [0.56, 0.76, 0.33, 0.0],
             edge_colour: studio::edge_colour(self),
-            viewport: [self.width as f32, self.height as f32, half_line, 0.0],
+            viewport: [
+                self.width as f32,
+                self.height as f32,
+                half_line,
+                if self.studio_shadows(mesh) {
+                    9.0 * self.line_scale.get()
+                } else {
+                    0.
+                },
+            ],
             clip_plane: self.section_plane.get(),
             camera_eye: self.camera_eye.get(),
             material_albedo,
@@ -1860,7 +1878,7 @@ impl Renderer {
                     view: &depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Discard,
+                        store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0),
@@ -1895,7 +1913,7 @@ impl Renderer {
                     pass.draw(0..mesh.count, 0..1);
                 }
             }
-            if self.ground_shadow_on.get() && mesh.count > 0 && faces && !ghost && !section_active {
+            if self.studio_shadows(mesh) {
                 pass.set_pipeline(&self.ground_shadow);
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 pass.set_vertex_buffer(0, mesh.shadows.0.slice(..));
@@ -2203,50 +2221,6 @@ fn shared_device() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
             Some((device, queue))
         })
         .as_ref()
-}
-
-/// The targets one frame needs, made once and reused.
-fn targets(
-    device: &wgpu::Device,
-    width: u32,
-    height: u32,
-) -> (wgpu::Texture, wgpu::Texture, wgpu::Texture) {
-    let size = wgpu::Extent3d {
-        width,
-        height,
-        depth_or_array_layers: 1,
-    };
-    let colour = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("cadio colour"),
-        size,
-        mip_level_count: 1,
-        sample_count: SAMPLES,
-        dimension: wgpu::TextureDimension::D2,
-        format: SCENE_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    let depth = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("cadio depth"),
-        size,
-        mip_level_count: 1,
-        sample_count: SAMPLES,
-        dimension: wgpu::TextureDimension::D2,
-        format: DEPTH,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    let resolved = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("cadio resolved"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: SCENE_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
-    (colour, depth, resolved)
 }
 
 const SHADER: &str = include_str!("gpu/scene.wgsl");
