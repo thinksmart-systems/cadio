@@ -1,0 +1,2 @@
+- [x] Use shared STEP product construction for configuration batches.
+- [x] Verify nested structure, independent solid transfer and filename conflicts.

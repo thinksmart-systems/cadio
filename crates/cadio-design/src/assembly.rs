@@ -38,6 +38,37 @@ pub struct Leaf {
     pub(crate) path: Vec<(usize, usize)>,
 }
 
+impl Leaf {
+    /// Root and parent mounts in local coordinates. The solved leaf is world-space.
+    pub(crate) fn frames(&self, assemblies: &[Assembly]) -> Vec<cadio_model::AssemblyFrame> {
+        self.path
+            .iter()
+            .enumerate()
+            .map(|(depth, &(index, _))| {
+                let name = assemblies[index].name();
+                let (usage, quantity, placement) = if depth == 0 {
+                    (name.to_owned(), 1, OccurrencePlacement::at_origin())
+                } else {
+                    let (parent, slot) = self.path[depth - 1];
+                    let mount = &assemblies[parent].occurrences[slot];
+                    (
+                        format!("{name}#{slot}"),
+                        i64::from(mount.quantity),
+                        mount.placement.to_occurrence_placement(),
+                    )
+                };
+                cadio_model::AssemblyFrame {
+                    product: name.to_owned(),
+                    name: name.to_owned(),
+                    usage,
+                    quantity,
+                    placement,
+                }
+            })
+            .collect()
+    }
+}
+
 /// One line of an assembly bill of materials: a definition and its total instance count.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BomRow {

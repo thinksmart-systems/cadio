@@ -23,3 +23,4 @@ cargo test --locked -p cadio-app --no-default-features --test modeling an_outlin
 cargo test --locked -p cadio-exchange --test step_revolved_solids -- --nocapture
 cargo test --locked -p cadio-exchange --test step_ap242 three_level_nested_assembly_round_trips_with_composed_world_transforms -- --exact --nocapture
 cargo test --locked -p cadio-exchange --test step_topo_p1 -- --nocapture
+cargo test --locked -p cadio-design --test configurations nested_step_keeps_mounts_and_matches_the_sku_bill -- --exact --nocapture

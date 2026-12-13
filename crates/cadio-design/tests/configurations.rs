@@ -327,7 +327,17 @@ flange_h = 15.0
     assert_eq!(exports[0].name, "compact");
     assert_eq!(exports[1].name, "wide");
     for sku_export in &exports {
-        assert_eq!(sku_export.files.len(), 3);
+        assert_eq!(sku_export.files.len(), 4);
+        let assembly =
+            cadio_exchange::read_assembly(&sku_export.dir.join("assembly.step")).unwrap();
+        assert_eq!(assembly.instances.len(), 6);
+        let mut positions: Vec<_> = assembly
+            .instances
+            .iter()
+            .map(|instance| instance.placement.x)
+            .collect();
+        positions.sort_by(f64::total_cmp);
+        assert_eq!(positions, [0., 0., 40., 40., 80., 80.]);
         for path in &sku_export.files {
             assert!(path.exists(), "missing exported file {}", path.display());
             assert!(
@@ -721,4 +731,51 @@ fn invalid_assembly_paths_stop_the_batch_before_writing() {
         assert!(error.reason.contains(reason), "{error:?}");
         assert!(!dir.exists());
     }
+}
+
+#[test]
+fn nested_step_keeps_mounts_and_matches_the_sku_bill() {
+    let dir = scratch_dir("nested-step");
+    let sku = export_configurations(NESTED, &mounted_plate(), &[], &dir)
+        .unwrap()
+        .remove(0);
+    let path = sku.dir.join("assembly.step");
+    assert!(sku.files.contains(&path));
+    assert!(sku.files.contains(&sku.dir.join("plate.step")));
+    let model = cadio_exchange::read_assembly(&path).unwrap();
+    assert_eq!(model.instances.len(), 6);
+    let mut mounts = std::collections::BTreeSet::new();
+    let mut total = 0.;
+    for part in &model.instances {
+        assert_eq!(part.name, "plate");
+        let parents: Vec<_> = part.parents.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(parents, ["module", "carrier"]);
+        mounts.insert(&part.parents[1].usage);
+        assert!((part.placement.x - 80.).abs() < 1e-8 && (part.placement.y - 12.).abs() < 1e-8);
+        assert!((part.placement.spin - 90.).abs() < 1e-8);
+        total += cadio_kernel::mass::volume(&part.body);
+    }
+    assert_eq!(mounts.len(), 3);
+    assert!((total - sku.outcome.total_volume).abs() < 1e-6);
+    if let Some(reader) = std::env::var_os("CADIO_STEP_READER") {
+        assert!(
+            std::process::Command::new(reader)
+                .arg(path)
+                .args(["36", "120960"])
+                .args(["80", "12", "0"].repeat(6))
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_assembly_path_collision_blocks_every_sku() {
+    let dir = scratch_dir("assembly-collision");
+    let source = NESTED.replace("\"plate\"", "\"Assembly\"");
+    let error = export_configurations(&source, &mounted_plate(), &[], &dir).unwrap_err();
+    assert!(error.reason.contains("assembly.step"), "{error:?}");
+    assert!(!dir.exists());
 }
