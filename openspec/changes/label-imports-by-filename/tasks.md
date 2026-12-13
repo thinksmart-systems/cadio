@@ -1,0 +1,3 @@
+- [x] Reproduce the directory-dependent bill and assembly export.
+- [x] Derive the part label separately from its replay path.
+- [x] Verify both files after reopening with independent STEP readers.
