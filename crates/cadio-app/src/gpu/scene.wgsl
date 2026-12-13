@@ -312,11 +312,7 @@ fn satin(n: vec3<f32>, p: vec3<f32>, tint: vec3<f32>) -> vec3<f32> {
     return tint * max(0.095,diffuse+sheen+(grain-0.5)*0.008)*vec3<f32>(0.96,0.985,1.04)+vec3<f32>(rim+glint);
 }
 
-@fragment
-fn fs_surface(in: Out) -> @location(0) vec4<f32> {
-    if (clipped(in.world_pos)) {
-        discard;
-    }
+fn exterior(in: Out) -> vec4<f32> {
     let n = normalize(in.normal);
     if (any(in.tint > vec3<f32>(0.0))) {
         return vec4<f32>(satin(n,in.world_pos,in.tint),1.0);
@@ -329,18 +325,22 @@ fn fs_surface(in: Out) -> @location(0) vec4<f32> {
 }
 
 @fragment
+fn fs_surface(in: Out) -> @location(0) vec4<f32> {
+    if (clipped(in.world_pos)) {
+        discard;
+    }
+    return exterior(in);
+}
+
+@fragment
 fn fs_surface_section(in: Out, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
     if (clipped(in.world_pos)) {
         discard;
     }
-    var n = normalize(in.normal);
-    if (!front_facing) {
-        n = -n;
-    }
     if (front_facing) {
-        let shade = shade_studio(n, in.world_pos);
-        return vec4<f32>(shade, 1.0);
+        return exterior(in);
     } else {
+        let n = -normalize(in.normal);
         let l = normalize(uniforms.light.xyz);
         let towards = dot(n, l) * 0.5 + 0.5;
         let base = vec3<f32>(0.36, 0.43, 0.54);

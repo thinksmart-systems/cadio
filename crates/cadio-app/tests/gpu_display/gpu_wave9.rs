@@ -651,3 +651,39 @@ fn gizmos_preserve_axis_colours_foreshorten_in_3d_and_xray_when_occluded() {
         "Occluded X-ray arrow must be substantially dimmer/blended than unoccluded front arrow: front={front_rgba:?}, behind={behind_rgba:?}"
     );
 }
+
+#[test]
+fn section_preserves_the_finish_on_surviving_exterior_faces() {
+    let renderer = Renderer::new(128, 128).expect("GPU required");
+    let vp = Viewport::new(128., 128.);
+    let mut camera = CameraState::new(Vec3::ZERO, 24.);
+    camera.set_named_view(NamedView::Front);
+    camera.set_projection(Projection::Orthographic);
+    renderer.set_camera(&camera);
+    renderer.set_parts(true, false);
+    let body = box_entity(Vec3::new(-5., -5., -1.), Vec3::new(5., 5., 1.));
+    let mesh = renderer.upload(&[body], &camera, vp);
+    let matrix = camera.view_projection(vp).unwrap();
+    for material in [
+        MaterialPreset::Aluminum,
+        MaterialPreset::Clay,
+        MaterialPreset::Acrylic,
+        MaterialPreset::Slate,
+    ] {
+        renderer.set_material(material);
+        renderer.set_section_plane([0.; 4]);
+        let solid = renderer.render(&mesh, matrix);
+        renderer.set_section_plane([1., 0., 0., 0.]);
+        let cut = renderer.render(&mesh, matrix);
+        for x in 32..56 {
+            let a = bgra_to_rgba(&solid, 128, x, 64);
+            let b = bgra_to_rgba(&cut, 128, x, 64);
+            assert_eq!(a[3], 255);
+            assert!(
+                a.iter().zip(b).all(|(l, r)| l.abs_diff(r) <= 1),
+                "{material:?} {x} {a:?} {b:?}"
+            );
+            assert_eq!(bgra_to_rgba(&cut, 128, 127 - x, 64)[3], 0);
+        }
+    }
+}
