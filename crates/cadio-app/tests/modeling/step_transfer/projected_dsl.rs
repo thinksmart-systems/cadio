@@ -180,6 +180,8 @@ fn a_projected_instance_uses_the_current_rounded_definition() {
         json!({"width":20,"height":8,"above":1,"below":1}),
     )
     .unwrap();
+    d.call("doc.place", json!({"id":"f1","y":6,"tilt":20}))
+        .unwrap();
     d.call("doc.occurrence", json!({"definition":"f1","y":10}))
         .unwrap();
     d.call("doc.fillet", json!({"id":"f1","radius":2})).unwrap();
@@ -210,7 +212,7 @@ fn a_projected_instance_uses_the_current_rounded_definition() {
     assert_eq!(lift["complete"], true, "{lift}");
     let source = lift["source"].as_str().unwrap();
     let cache = cadio_design::Cache::new(dir.path("cache"));
-    for (r, expected, reused) in [(2, 128., 0), (3, 112., 2), (3, 112., 4)] {
+    for (r, expected, reused) in [(2, 128., 0), (3, 112., 3), (3, 112., 5)] {
         let src = source.replace(", 2.0)", &format!(", {r}.0)"));
         let design = cadio_design::eval_rust_dsl(&src).unwrap();
         let result = design.parts[0].body_with(Some(&cache)).unwrap();

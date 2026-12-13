@@ -1,4 +1,6 @@
 //! A placement moves an existing body. An occurrence gives the placed body its own identity.
+use std::sync::Arc;
+
 use super::*;
 
 impl PlaceParams {
@@ -25,6 +27,23 @@ impl PlaceParams {
 }
 
 impl Part {
+    /// Position an existing feature's body within this part (`doc.place`).
+    #[track_caller]
+    pub fn place_feature(self, id: &str, target: &str, placement: Placement) -> Self {
+        let qualified = self.resolve(target);
+        let offset = placement.offset();
+        let params = PlaceParams {
+            id: qualified.clone(),
+            x: offset[0],
+            y: offset[1],
+            z: offset[2],
+            spin: placement.turn(),
+            tilt: placement.tilt(),
+            roll: placement.roll(),
+        };
+        self.push_infallible(id, PLACE, params.to_json(), Some(qualified))
+    }
+
     /// Place a named instance before a feature that uses it as a reference.
     #[track_caller]
     pub fn occurrence(
@@ -41,13 +60,16 @@ impl Part {
     }
 }
 
-use std::sync::Arc;
-
 /// Instances share their definition's local coordinates. Only their placements differ.
 #[derive(Default)]
 pub(super) struct Instances {
-    local: BTreeMap<String, Arc<Body>>,
-    placements: BTreeMap<String, (String, Placement)>,
+    placed: BTreeMap<String, Placed>,
+}
+
+struct Placed {
+    local: Arc<Body>,
+    pose: Placement,
+    definition: Option<String>,
 }
 
 impl Instances {
@@ -62,44 +84,60 @@ impl Instances {
             .turned(p.spin)
             .tilted(p.tilt)
             .rolled(p.roll);
-        let original = self
-            .local
-            .entry(target.clone())
-            .or_insert_with(|| Arc::new(body.clone()))
-            .clone();
+        let current = self.placed.entry(target.clone()).or_insert_with(|| Placed {
+            local: Arc::new(body.clone()),
+            pose: Placement::origin(),
+            definition: None,
+        });
+        let original = current.local.clone();
         if feature.command == OCCURRENCE {
-            let id = feature.id.qualified();
-            self.local.insert(id.clone(), original.clone());
-            self.placements.insert(id, (target, pose));
-        } else if let Some((_, current)) = self.placements.get_mut(&target) {
-            *current = pose;
+            self.placed.insert(
+                feature.id.qualified(),
+                Placed {
+                    local: original.clone(),
+                    pose,
+                    definition: Some(target),
+                },
+            );
+        } else {
+            current.pose = pose;
         }
         (pose, original)
     }
 
-    /// Called for edits returned by the kernel and for edits answered from cache.
+    /// An in-place edit operates on the local shape, even after a placement.
+    pub(super) fn begin_edit(&self, target: &str, built: &mut BTreeMap<String, (Body, u64)>) {
+        if let Some(placed) = self.placed.get(target)
+            && let Some((body, _)) = built.get_mut(target)
+        {
+            *body = (*placed.local).clone();
+        }
+    }
+
+    /// Cached and fresh edits both yield local geometry. Each instance keeps its pose.
     pub(super) fn refresh(
         &mut self,
         target: &str,
-        body: &Body,
+        body: Body,
         key: u64,
         built: &mut BTreeMap<String, (Body, u64)>,
-    ) {
-        self.local.remove(target);
-        for (id, (definition, pose)) in &self.placements {
-            if definition != target {
+    ) -> Body {
+        let Some(current) = self.placed.get_mut(target) else {
+            return body;
+        };
+        let original = Arc::new(body);
+        current.local = original.clone();
+        let result = current.pose.apply(&original);
+        for (id, instance) in &mut self.placed {
+            if instance.definition.as_deref() != Some(target) {
                 continue;
             }
-            let original = self
-                .local
-                .entry(definition.clone())
-                .or_insert_with(|| Arc::new(body.clone()))
-                .clone();
-            self.local.insert(id.clone(), original);
-            let params = json!(pose.occurrence(definition, 1));
+            instance.local = original.clone();
+            let params = json!(instance.pose.occurrence(target, 1));
             let instance_key =
                 crate::cache::key(cadio_kernel::VERSION, &[key], OCCURRENCE, &params);
-            built.insert(id.clone(), (pose.apply(body), instance_key));
+            built.insert(id.clone(), (instance.pose.apply(&original), instance_key));
         }
+        result
     }
 }

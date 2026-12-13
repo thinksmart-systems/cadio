@@ -2279,23 +2279,6 @@ impl Part {
         )
     }
 
-    /// Position an existing feature's body within this part (`doc.place`).
-    #[track_caller]
-    pub fn place_feature(self, id: &str, target: &str, placement: Placement) -> Self {
-        let qualified = self.resolve(target);
-        let offset = placement.offset();
-        let params = PlaceParams {
-            id: qualified.clone(),
-            x: offset[0],
-            y: offset[1],
-            z: offset[2],
-            spin: placement.turn(),
-            tilt: placement.tilt(),
-            roll: placement.roll(),
-        };
-        self.push_infallible(id, PLACE, params.to_json(), Some(qualified))
-    }
-
     /// Toggle visibility of `target` (`doc.set_hidden`).
     #[track_caller]
     pub fn hide(self, id: &str, target: &str, hidden: bool) -> Self {
@@ -2563,6 +2546,9 @@ impl Part {
                 let target = self.built_body(&built, feature, &params.id)?;
                 Some(instances.place(feature, self.resolve(&params.id), target, params))
             } else {
+                if let Some(target) = &feature.target {
+                    instances.begin_edit(&self.resolve(target), &mut built);
+                }
                 None
             };
             let key = crate::cache::key(
@@ -2589,15 +2575,15 @@ impl Part {
             }
             let mut record_built = |built: &mut BTreeMap<String, (Body, u64)>,
                                     current: &mut Option<Body>,
-                                    body: Body| {
-                built.insert(identity.clone(), (body.clone(), key));
+                                    mut body: Body| {
                 if let Some(target) = &feature.target {
                     let target = self.resolve(target);
                     if feature.command != PLACE {
-                        instances.refresh(&target, &body, key, built);
+                        body = instances.refresh(&target, body, key, built);
                     }
                     built.insert(target, (body.clone(), key));
                 }
+                built.insert(identity.clone(), (body.clone(), key));
                 *current = Some(body);
             };
             if let Some(body) = cache.and_then(|cache| cache.get(key)) {
