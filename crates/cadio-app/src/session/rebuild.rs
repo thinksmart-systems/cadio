@@ -253,7 +253,14 @@ pub fn replay_document_cancellable(
     sink: &RebuildSink,
     delay_ms: u64,
 ) -> Result<Session, RebuildError> {
-    replay_document_cancellable_with_prior_scope(registry, document, sink, delay_ms, None)
+    replay_document_cancellable_with_prior_scope(
+        registry,
+        document,
+        sink,
+        delay_ms,
+        None,
+        Default::default(),
+    )
 }
 
 /// Replay a [`cadio_model::Document`] into a fresh session seeded with optional prior
@@ -264,6 +271,7 @@ pub fn replay_document_cancellable_with_prior_scope(
     sink: &RebuildSink,
     delay_ms: u64,
     prior: Option<&super::brep_scope::BRepScope>,
+    location: super::program::ReplayLocation,
 ) -> Result<Session, RebuildError> {
     let generation = sink.generation();
     if sink.is_cancelled() {
@@ -275,6 +283,7 @@ pub fn replay_document_cancellable_with_prior_scope(
 
     let ui = UiSnapshot::default();
     let mut session = super::program::prepare_replay_session(&resolved_doc);
+    location.install(&mut session);
     if !resolved_doc.anchors.is_empty() {
         session.seed_signature_anchors(&resolved_doc.anchors);
     }
@@ -327,6 +336,7 @@ pub fn replay_document_cancellable_with_prior_scope(
 }
 
 struct RebuildJob {
+    location: super::program::ReplayLocation,
     generation: u64,
     document: cadio_model::Document,
     delay_ms: u64,
@@ -402,9 +412,15 @@ impl RebuildScheduler {
                         events_tx.clone(),
                         wake.clone(),
                     );
-                    let outcome =
-                        replay_document_cancellable(&registry, &job.document, &sink, job.delay_ms)
-                            .map(EvaluatedDocument::from_session);
+                    let outcome = replay_document_cancellable_with_prior_scope(
+                        &registry,
+                        &job.document,
+                        &sink,
+                        job.delay_ms,
+                        None,
+                        job.location,
+                    )
+                    .map(EvaluatedDocument::from_session);
                     let _ = events_tx.send(RebuildEvent::Done(RebuildCompletion {
                         generation: job.generation,
                         elapsed_ms: sink.elapsed_ms(),
@@ -434,6 +450,15 @@ impl RebuildScheduler {
     /// Submit a validated document for background evaluation, cancelling any active work
     /// and coalescing any unstarted queued work.
     pub fn submit(&mut self, document: cadio_model::Document, delay_ms: u64) -> u64 {
+        self.submit_at(document, delay_ms, Default::default())
+    }
+
+    pub(crate) fn submit_at(
+        &mut self,
+        document: cadio_model::Document,
+        delay_ms: u64,
+        location: super::program::ReplayLocation,
+    ) -> u64 {
         let delay_ms = delay_ms.min(MAX_REBUILD_DELAY_MS);
         self.next_generation += 1;
         let generation = self.next_generation;
@@ -452,6 +477,7 @@ impl RebuildScheduler {
             if slot
                 .queued
                 .replace(RebuildJob {
+                    location,
                     generation,
                     document,
                     delay_ms,

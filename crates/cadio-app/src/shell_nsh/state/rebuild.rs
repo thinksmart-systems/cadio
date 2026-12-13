@@ -47,9 +47,11 @@ impl Workbench {
             }
         });
         worker.revision = tab.session.revision();
-        let generation = worker
-            .scheduler
-            .submit(doc, out.result["delay_ms"].as_u64().unwrap_or(0));
+        let generation = worker.scheduler.submit_at(
+            doc,
+            out.result["delay_ms"].as_u64().unwrap_or(0),
+            crate::session::program::ReplayLocation::of(&tab.session),
+        );
         out.result["generation"] = json!(generation);
         Ok(out)
     }

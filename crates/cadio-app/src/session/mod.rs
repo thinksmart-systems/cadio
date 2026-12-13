@@ -3695,8 +3695,7 @@ impl Session {
 
         if doc.program != self.program {
             let mut replayed =
-                program::replay_with_prior_scope(registry, &doc, Some(&self.brep_scope))
-                    .map_err(|err| err.to_string())?;
+                program::rebuild(registry, &doc, self).map_err(|err| err.to_string())?;
             replayed.document.parameters = doc.parameters;
             replayed.document.bindings = doc.bindings;
             replayed.document.configurations = doc.configurations;

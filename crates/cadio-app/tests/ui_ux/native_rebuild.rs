@@ -57,3 +57,46 @@ fn background_completion_belongs_to_the_submitting_tab() {
         false
     );
 }
+
+#[test]
+fn a_background_rebuild_resolves_links_beside_the_submitting_document() {
+    let dir = super::tab_contract::TempDirGuard::new("linked-rebuild");
+    let mut part = Workbench::new();
+    part.call(
+        "doc.create_body",
+        json!({"width":10,"height":10,"below":2,"above":2}),
+    )
+    .unwrap();
+    part.call("doc.save", json!({"path":dir.0.join("motor.cadio")}))
+        .unwrap();
+    let mut w = Workbench::new();
+    w.call("doc.save", json!({"path":dir.0.join("assembly.cadio")}))
+        .unwrap();
+    w.call(
+        "doc.link_component",
+        json!({"path":"motor.cadio","definition":"motor","place":true,"x":80}),
+    )
+    .unwrap();
+    w.call("ui.rebuild_async", json!({})).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        w.pump_rebuilds();
+        let progress = w.call("observe.ui", json!({})).unwrap().result["rebuild"].clone();
+        if progress["phase"] == "completed" {
+            break;
+        }
+        assert!(
+            progress["phase"] != "failed" && std::time::Instant::now() < deadline,
+            "{progress}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let motor = w
+        .session()
+        .features()
+        .iter()
+        .find(|f| f.occurrence().is_some())
+        .unwrap();
+    assert_eq!(motor.placement.x, 80.);
+    assert!((motor.volume().unwrap() - 400.).abs() < 1e-7);
+}
