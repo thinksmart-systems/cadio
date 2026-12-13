@@ -21,6 +21,7 @@ pub(in crate::session) enum DirectEdit {
     Chamfer {
         edges: Vec<EntityId>,
         bevel: super::Chamfer,
+        generated_faces: Vec<EntityId>,
         round: Option<crate::session::Fillet>,
     },
     Untracked,

@@ -65,44 +65,44 @@ impl Session {
         if recipe.is_boolean() || recipe.direct_edits.is_empty() {
             return self.finished_body(recipe, fillet, top, four);
         }
-        let split = recipe
-            .direct_edits
-            .partition_point(|edit| matches!(edit, DirectEdit::Local { .. }));
-        let mut body =
-            if let Some(DirectEdit::Chamfer { round, .. }) = recipe.direct_edits.get(split) {
-                self.finished_body(recipe, round.clone(), None, None)?
-            } else {
-                self.finished_body(recipe, fillet.clone(), top, four)?
-            };
-        let (moves, finishes) = recipe.direct_edits.split_at_mut(split);
-        for edit in moves {
-            let DirectEdit::Local { targets, change } = edit else {
-                return Err("invalid support edit order".into());
-            };
-            let ids = targets
-                .iter_mut()
-                .map(|anchor| anchor.resolve_local(&body, changing_finish))
-                .collect::<Result<Vec<_>, _>>()?;
-            body = change.apply(&body, &ids).map_err(|e| e.to_string())?.0;
-        }
-        for (i, edit) in finishes.iter().enumerate() {
-            let DirectEdit::Chamfer {
-                edges,
-                bevel,
-                round,
-            } = edit
-            else {
-                return Err("cannot rebuild without losing an unsupported direct edit".into());
-            };
-            if i > 0 {
-                body = Self::with_fillet(Ok(body), round.clone())?;
-            }
-            body = bevel.apply(&body, edges).map_err(|e| e.to_string())?.body;
-        }
-        if finishes.is_empty() {
-            Ok(body)
+        let first_round = recipe.direct_edits.iter().find_map(|edit| match edit {
+            DirectEdit::Chamfer { round, .. } => Some(round.clone()),
+            _ => None,
+        });
+        let mut body = if let Some(round) = first_round {
+            self.finished_body(recipe, round, None, None)?
         } else {
+            self.finished_body(recipe, fillet.clone(), top, four)?
+        };
+        let mut beveled = false;
+        for edit in &mut recipe.direct_edits {
+            match edit {
+                DirectEdit::Local { targets, change } => {
+                    let ids = targets
+                        .iter_mut()
+                        .map(|anchor| anchor.resolve_local(&body, changing_finish))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    body = change.apply(&body, &ids).map_err(|e| e.to_string())?.0;
+                }
+                DirectEdit::Chamfer {
+                    edges,
+                    bevel,
+                    round,
+                    ..
+                } => {
+                    if beveled {
+                        body = Self::with_fillet(Ok(body), round.clone())?;
+                    }
+                    body = bevel.apply(&body, edges).map_err(|e| e.to_string())?.body;
+                    beveled = true;
+                }
+                _ => return Err("cannot rebuild without losing an unsupported direct edit".into()),
+            }
+        }
+        if beveled {
             Self::with_four_edge(Self::with_top_fillet(Ok(body), fillet, top), recipe, four)
+        } else {
+            Ok(body)
         }
     }
 
@@ -144,10 +144,22 @@ impl Session {
                 .collect::<Option<Vec<_>>>()
         {
             let mut recipe = recipe.clone();
-            let at = recipe
-                .direct_edits
-                .partition_point(|edit| matches!(edit, DirectEdit::Local { .. }));
-            let bevel = at < recipe.direct_edits.len();
+            // A face must exist before it can move. Rebuild only the finishes
+            // downstream of its creation, preserving their original setbacks.
+            let edits = &recipe.direct_edits;
+            let start = edits
+                .iter()
+                .rposition(|edit| {
+                    matches!(edit,
+                        DirectEdit::Chamfer { generated_faces, .. }
+                            if ids.iter().any(|id| generated_faces.contains(id))
+                    )
+                })
+                .map_or(0, |i| i + 1);
+            let at = (start..edits.len())
+                .find(|&i| matches!(edits[i], DirectEdit::Chamfer { .. }))
+                .unwrap_or(edits.len());
+            let bevel = at < edits.len();
             recipe
                 .direct_edits
                 .insert(at, DirectEdit::Local { targets, change });
