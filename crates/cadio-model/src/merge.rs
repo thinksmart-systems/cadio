@@ -175,28 +175,47 @@ fn assignments<'a>(
 ) -> BTreeMap<String, Assignment<'a>> {
     let mut values = BTreeMap::new();
     for record in records {
-        let (target, params, prefix) = if record.command == "doc.set_params" {
-            (
-                record.params["id"].as_str(),
-                &record.params["params"],
-                "params.",
-            )
-        } else {
-            let created = record
+        let resolved = |role| {
+            record
                 .resolved
-                .get("created")
+                .get(role)
                 .and_then(|ids| ids.first())
-                .map(String::as_str);
-            (
-                created.or_else(|| record.at.as_ref().map(|_| record.id.as_str())),
+                .map(String::as_str)
+        };
+        let target = || record.params["id"].as_str().or_else(|| resolved("target"));
+        // Only replacements write over previous state. Offsets, cuts and
+        // other compositional operations with a target remain separate.
+        let (id, params, prefix) = match record.command.as_str() {
+            "doc.set_params" => (target(), &record.params["params"], "params."),
+            "doc.place"
+            | "doc.rename_feature"
+            | "doc.set_feature"
+            | "doc.set_hidden"
+            | "doc.set_suppressed"
+            | "doc.set_constraints"
+            | crate::commands::SET_MATE_VALUE => (target(), &record.params, ""),
+            _ => (
+                resolved("created").or_else(|| {
+                    (record.at.is_some() && resolved("target").is_none())
+                        .then_some(record.id.as_str())
+                }),
                 &record.params,
                 "",
-            )
+            ),
         };
-        let (Some(target), Some(params)) = (target, params.as_object()) else {
+        let (Some(target), Some(params)) = (id, params.as_object()) else {
             continue;
         };
+        // A placement replaces the complete pose. Omitted axes reset to zero.
+        if record.command == "doc.place" {
+            for axis in ["x", "y", "z", "spin", "tilt", "roll"] {
+                values.remove(&format!("{target}.{axis}"));
+            }
+        }
         for (name, value) in params {
+            if name == "id" {
+                continue;
+            }
             // A recipe update replaces the entire value, including a sketch's
             // points or holes. Only declared bindings are expressions.
             let path = format!("{}.{prefix}{name}", record.id);
@@ -344,9 +363,14 @@ pub fn merge(base: &Document, ours: &Document, theirs: &Document) -> Result<Docu
             }
         }
     }
-    if assignments(&doc, doc.program.iter()) != expected {
+    let actual = assignments(&doc, doc.program.iter());
+    if let Some(key) = expected
+        .keys()
+        .chain(actual.keys())
+        .find(|key| expected.get(*key) != actual.get(*key))
+    {
         return Err(Conflict::new(
-            "program.order",
+            &format!("feature.{key}"),
             "a later assignment would hide an edit",
         ));
     }

@@ -24,3 +24,8 @@ The model SHALL reconcile independent edits by stable record and input identity 
 #### Scenario: A later assignment replaces a sketch
 - **WHEN** an inspector edit replaces the point list that another branch changed directly or through a bound coordinate
 - **THEN** the whole list is compared as one feature parameter and the conflict names that parameter
+
+#### Scenario: A later placement resets an axis
+- **WHEN** one author changes a position and another appends a placement that replaces or resets that coordinate
+- **THEN** the merge names the overwritten axis and refuses the candidate
+- **AND** successive relative offsets remain distinct operations in program order

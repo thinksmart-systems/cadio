@@ -276,3 +276,69 @@ fn inspector_replacements_cannot_hide_a_profile_edit_or_a_bound_coordinate() {
     assert_eq!(result.program[0].params["points"][2][0], 24.);
     assert_eq!(result.program[1].params["params"]["above"], 6);
 }
+
+#[test]
+fn a_later_replacement_cannot_hide_an_edit_to_the_same_feature_state() {
+    for (command, field, before, edited, replacement) in [
+        ("doc.place", "x", json!(10), json!(20), json!(30)),
+        (
+            "doc.rename_feature",
+            "name",
+            json!("A"),
+            json!("B"),
+            json!("C"),
+        ),
+        (
+            "doc.set_hidden",
+            "hidden",
+            json!(true),
+            json!(false),
+            json!(true),
+        ),
+    ] {
+        let write = |id, value| {
+            Record::new(id, command, json!({"id":"f1", (field):value}))
+                .resolving("target", ["f1".into()])
+        };
+        let mut base = plate();
+        base.push(write("h2", before));
+        let (mut a, mut b) = (base.clone(), base.clone());
+        a.program[1] = write("h2", edited);
+        b.push(write("h3", replacement));
+        for (left, right) in [(&a, &b), (&b, &a)] {
+            assert_eq!(
+                merge(&base, left, right).unwrap_err().target,
+                format!("feature.f1.{field}")
+            );
+        }
+        if command == "doc.place" {
+            // A y-only placement resets x. A size edit does not.
+            b.program[2].params = json!({"id":"f1","y":15});
+            assert_eq!(merge(&base, &a, &b).unwrap_err().target, "feature.f1.x");
+            b.program[2].command = "doc.set_params".into();
+            b.program[2].params = json!({"id":"f1","params":{"width":30}});
+            assert_eq!(merge(&base, &a, &b).unwrap().program[1].params["x"], 20);
+        }
+    }
+}
+
+#[test]
+fn successive_offsets_on_one_body_compose_in_program_order() {
+    let edit = |id, distance| {
+        Record::new(
+            id,
+            "doc.offset_faces",
+            json!({
+                "id":"f1","faces":[1],"distance":distance
+            }),
+        )
+        .resolving("target", ["f1".into()])
+    };
+    let mut base = plate();
+    base.push(edit("h2", 1));
+    let (mut a, mut b) = (base.clone(), base.clone());
+    a.program[1] = edit("h2", 2);
+    b.push(edit("h3", 3));
+    let result = merge(&base, &a, &b).unwrap();
+    assert_eq!(&result.program[1..], &[edit("h2", 2), edit("h3", 3)]);
+}
