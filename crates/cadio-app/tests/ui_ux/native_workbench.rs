@@ -1473,3 +1473,17 @@ fn construction_mode_discards_an_unfinished_arc() {
     assert_eq!(draft["vertices"], json!([[0., 0.], [10., 0.]]));
     assert_eq!(draft["arcs"], json!([]));
 }
+
+#[test]
+fn quick_shapes_offer_depth_before_auto_finish() {
+    for (tool, size) in [("circle", "3"), ("rect", "8x4")] {
+        let mut a = super::native_gestures::Mounted::new(Workbench::new());
+        a.call("sketch.begin", json!({"tool":tool})).unwrap();
+        a.call("sketch.input", json!({"value":"0,0"})).unwrap();
+        let before = a.handle("sketch:depth").params;
+        a.click("sketch:depth");
+        assert_ne!(a.handle("sketch:depth").params, before);
+        a.call("sketch.input", json!({"value":size})).unwrap();
+        assert!(!a.has("sketch:depth"));
+    }
+}
