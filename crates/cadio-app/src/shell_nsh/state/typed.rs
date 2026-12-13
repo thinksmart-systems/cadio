@@ -227,6 +227,14 @@ impl Workbench {
             &ui,
         )?;
         self.clear_task_scene();
+        self.mate_input = None;
+        let card = &mut self.tabs[self.active].refusal;
+        if card
+            .as_ref()
+            .is_some_and(|failure| failure.command == "ui.mate_preview")
+        {
+            *card = None;
+        }
         if p.cancel || p.commit {
             self.mate_preview = None;
         } else if let Some(value) = p.value {

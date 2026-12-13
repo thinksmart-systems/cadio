@@ -270,6 +270,7 @@ fn mate_preview_buttons(w: Window) -> View {
         w.changed.get();
         w.read(|s| s.mate_preview.clone())
     });
+    let joint = computed(move || active.with(|m| m.as_ref().map(|(id, _)| id.clone())));
     col()
         .child(dynamic(move || {
             let items = mates.get();
@@ -299,11 +300,14 @@ fn mate_preview_buttons(w: Window) -> View {
             pane(w, "inspector:mates", group)
         }))
         .child(dynamic(move || {
-            let Some((id, value)) = active.get() else {
-                return view();
-            };
+            let Some(id) = joint.get() else { return view() };
             let t = w.colors();
-            let input_id = id.clone();
+            let edit = move |v: &str| {
+                w.workbench_event(|s| {
+                    s.edit_joint_input(v);
+                    Ok(())
+                })
+            };
             pane(
                 w,
                 "mate:preview",
@@ -311,25 +315,38 @@ fn mate_preview_buttons(w: Window) -> View {
                     .child(text(id.clone()).text_color(color!(t, ink)))
                     .child(
                         input()
-                            .value(value.to_string())
+                            .test_id("mate:preview:value")
+                            .value(move || {
+                                w.changed.get();
+                                w.read(|s| {
+                                    if let Some(draft) = &s.mate_input {
+                                        return draft.text.clone();
+                                    }
+                                    s.mate_preview
+                                        .as_ref()
+                                        .map(|(_, value)| value.to_string())
+                                        .unwrap_or_default()
+                                })
+                            })
                             .h(px(t.control_height))
                             .text_color(color!(t, ink))
-                            .on_submit(move |v: &str| {
-                                if let Ok(v) = v.parse::<f64>() {
-                                    let _ =
-                                        w.run("ui.mate_preview", json!({"id":input_id,"value":v}));
-                                }
-                            }),
+                            .on_change(edit)
+                            .on_submit(edit),
                     )
                     .child(
                         row()
-                            .child(button(
-                                w,
-                                "mate:commit",
-                                "Apply",
-                                "ui.mate_preview",
-                                json!({"id":id,"value":value,"commit":true}),
-                            ))
+                            .child(dynamic(move || {
+                                let Some((id, value)) = active.get() else {
+                                    return view();
+                                };
+                                button(
+                                    w,
+                                    "mate:commit",
+                                    "Apply",
+                                    "ui.mate_preview",
+                                    json!({"id":id,"value":value,"commit":true}),
+                                )
+                            }))
                             .child(button(
                                 w,
                                 "mate:cancel",

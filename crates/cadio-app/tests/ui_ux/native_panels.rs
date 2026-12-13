@@ -783,3 +783,100 @@ fn choosing_coincident_overrides_the_cylindrical_mate_suggestion() {
         cadio_model::mate::MateKind::Coincident
     );
 }
+
+#[test]
+fn standalone_preview_applies_the_visible_size_and_guards_all_fields() {
+    use super::native_gestures::Mounted;
+    let mut ui = Mounted::new(Workbench::new());
+    ui.call("doc.begin_body", json!({})).unwrap();
+    let width = "param:width:input";
+    let height = "param:height:input";
+    ui.change_text(width, "27");
+    assert_eq!(
+        ui.state.borrow().session().pending().unwrap().params["width"].as_f64(),
+        Some(27.)
+    );
+    for invalid in ["-", "1e99", ""] {
+        ui.change_text(width, invalid);
+        ui.change_text(height, "30");
+        assert!(ui.press("panel:commit").is_err());
+        assert_eq!(ui.input_value(width), invalid);
+        assert_eq!(ui.state.borrow().session().undo_depth(), 0);
+    }
+    ui.change_text(width, "27");
+    ui.press("panel:commit").unwrap();
+    assert_eq!(
+        ui.state.borrow().session().features()[0]
+            .recipe
+            .as_ref()
+            .unwrap()
+            .params["width"]
+            .as_f64(),
+        Some(27.)
+    );
+    ui.call("doc.undo", json!({})).unwrap();
+    ui.call("doc.begin_body", json!({})).unwrap();
+    ui.change_text(width, "-");
+    ui.press("panel:cancel").unwrap();
+    ui.call("doc.begin_body", json!({})).unwrap();
+    assert_eq!(ui.input_value(width), "20");
+    ui.press("panel:commit").unwrap();
+}
+
+#[test]
+fn mate_preview_applies_the_visible_value_after_correction() {
+    use super::native_gestures::Mounted;
+    let mut ui = Mounted::new(Workbench::new());
+    for _ in 0..2 {
+        ui.call("doc.create_body", json!({})).unwrap();
+    }
+    ui.call("ui.mate_wizard",json!({"id":"j","parent_entity":"f1","parent_face":1,"child_entity":"f2","child_face":0,"kind":{"kind":"distance","value":2.5}})).unwrap();
+    ui.call("ui.mate_wizard", json!({"commit":true})).unwrap();
+    let depth = ui.state.borrow().session().undo_depth();
+    ui.press("mate:preview:j").unwrap();
+    let input = "mate:preview:value";
+    let node = ui.node(input);
+    ui.change_text(input, "-");
+    assert!(ui.press("mate:commit").is_err());
+    assert_eq!(ui.state.borrow().session().undo_depth(), depth);
+    for value in ["6", "6.", "6.5"] {
+        ui.change_text(input, value);
+        assert_eq!(ui.node(input), node);
+        assert_eq!(ui.input_value(input), value);
+    }
+    ui.press("mate:commit").unwrap();
+    let value = || ui.state.borrow().session().mates()[0].kind.scalar_value();
+    assert_eq!(value(), Some(6.5));
+    assert_eq!(ui.state.borrow().session().undo_depth(), depth + 1);
+    ui.call("doc.undo", json!({})).unwrap();
+    assert_eq!(
+        ui.state.borrow().session().mates()[0].kind.scalar_value(),
+        Some(2.5)
+    );
+}
+
+#[test]
+fn resizing_both_sides_replaces_their_drafts_but_keeps_other_invalid_input() {
+    use super::native_gestures::Mounted;
+    let mut ui = Mounted::new(Workbench::new());
+    ui.call("doc.begin_body", json!({})).unwrap();
+    ui.change_text("param:width:input", "-");
+    ui.change_text("param:above:input", "2");
+    ui.change_text("param:below:input", "-");
+    ui.call("doc.preview_body_size", json!({"size":7})).unwrap();
+    for field in ["param:above:input", "param:below:input"] {
+        assert_eq!(ui.input_value(field).parse::<f64>().unwrap(), 7.);
+    }
+    assert!(ui.press("panel:commit").is_err());
+    ui.change_text("param:width:input", "20");
+    ui.press("panel:commit").unwrap();
+    let state = ui.state.borrow();
+    let params = &state.session().features()[0]
+        .recipe
+        .as_ref()
+        .unwrap()
+        .params;
+    for key in ["above", "below"] {
+        assert_eq!(params[key].as_f64(), Some(7.));
+    }
+}
