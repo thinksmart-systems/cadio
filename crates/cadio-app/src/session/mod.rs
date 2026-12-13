@@ -916,7 +916,7 @@ pub struct Session {
     /// What the window should do with its agent channel: open it, close it, or nothing.
     agent_requested: Option<bool>,
     /// The drawn scene, kept until what it depends on changes. `None` until the first frame.
-    scene_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<Vec<cadio_viewer::SceneEntity>>)>>,
+    scene_cache: std::cell::RefCell<Option<scene::CachedScene>>,
     /// Cached interfering entity IDs keyed by scene + clash highlight state.
     clash_cache: std::cell::RefCell<Option<(u64, Vec<String>)>>,
     /// Scope `(model_key, a, b)` from the last `observe.clash` highlight evaluation so edits clear stale highlights.
@@ -1701,35 +1701,6 @@ impl Session {
         &mut self.view
     }
 
-    /// The geometry the document shows: its bodies, plus the feature being
-    /// built while there is one. The preview is not in the document, so this is
-    /// the only place it enters the picture.
-    pub fn scene(&self) -> Vec<cadio_viewer::SceneEntity> {
-        let _guard = crate::trace::Guard::new(crate::trace::start(), "scene");
-        // Building it is the most expensive thing a frame does — every body sampled, banded and
-        // triangulated — and it was being rebuilt for every reader, every frame: picking, the
-        // compass, the bounds and the paint all asked. The key names only what the scene depends on,
-        // so a camera move does not throw it away.
-        let key = self.scene_key();
-        let mut cache = self.scene_cache.borrow_mut();
-        if let Some((cached, scene)) = cache.as_ref()
-            && *cached == key
-        {
-            return (**scene).clone();
-        }
-        let scene = std::rc::Rc::new(self.build_scene_with_overrides(&self.view, None));
-        *cache = Some((key, std::rc::Rc::clone(&scene)));
-        (*scene).clone()
-    }
-
-    /// Build a read-only scene snapshot with temporary per-entity placement overrides (used by
-    /// live single-joint DOF drag previews without mutating `Session`).
-    pub fn scene_with_placement_overrides(
-        &self,
-        overrides: &std::collections::BTreeMap<String, Placement>,
-    ) -> Vec<cadio_viewer::SceneEntity> {
-        self.build_scene_with_overrides(&self.view, Some(overrides))
-    }
     /// What the drawn scene depends on: the bodies and where they sit, the preview being dragged,
     /// and display-only isolate/explode state.
     pub(crate) fn scene_key(&self) -> u64 {
