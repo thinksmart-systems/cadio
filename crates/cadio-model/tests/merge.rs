@@ -95,5 +95,120 @@ fn an_appended_inspector_edit_cannot_mask_an_edit_of_the_original_width() {
     assert_eq!(doc.program[0].params["width"], 65);
     assert_eq!(doc.program[1].params["params"]["height"], 40);
     b.bindings.insert("h1.width".into(), "80".into());
+    assert_eq!(merge(&base, &a, &b).unwrap_err().target, "h1.width");
+}
+
+#[test]
+fn a_configuration_switch_and_a_default_edit_share_the_same_bound_values() {
+    let mut base = plate();
+    base.parameters.insert("span".into(), "60".into());
+    base.bindings.insert("h1.width".into(), "span".into());
+    base.program[0].params["points"] = json!([[0, 0], [30, 4]]);
+    base.bindings
+        .insert("h1.points[1][0]".into(), "span / 2".into());
+    let mut wide = cadio_model::Configuration::default();
+    wide.parameters.insert("span".into(), 70.);
+    base.configurations.insert("wide".into(), wide);
+    base.resolve_bindings().unwrap();
+    let (mut a, mut b) = (base.clone(), base.clone());
+    a.parameters.insert("span".into(), "65".into());
+    b.active_configuration = Some("wide".into());
+    a.resolve_bindings().unwrap();
+    b.resolve_bindings().unwrap();
+    let mut result = merge(&base, &a, &b).unwrap();
+    assert_eq!(result, merge(&base, &b, &a).unwrap());
+    assert_eq!(result.program[0].params["width"], 70.);
+    assert_eq!(result.program[0].params["points"][1][0], 35.);
+    result.active_configuration = None;
+    result.resolve_bindings().unwrap();
+    assert_eq!(result.program[0].params["width"], 65.);
+    assert_eq!(result.program[0].params["points"][1][0], 32.5);
+    b.parameters.insert("span".into(), "68".into());
+    assert_eq!(merge(&base, &a, &b).unwrap_err().target, "! param.span");
+}
+
+#[test]
+fn merged_formulas_recompute_numbers_that_neither_branch_had() {
+    let mut base = plate();
+    base.parameters = [("span".into(), "70".into()), ("gap".into(), "10".into())].into();
+    base.push(Record::new(
+        "h2",
+        "doc.set_params",
+        json!({"id":"f1","params":{"width":60}}),
+    ));
+    base.bindings
+        .insert("h2.params.width".into(), "span - gap".into());
+    base.resolve_bindings().unwrap();
+    let (mut a, mut b) = (base.clone(), base.clone());
+    a.parameters.insert("span".into(), "75".into());
+    b.parameters.insert("gap".into(), "12".into());
+    a.resolve_bindings().unwrap();
+    b.resolve_bindings().unwrap();
+    let result = merge(&base, &a, &b).unwrap();
+    assert_eq!(result.program[1].params["params"]["width"], 63.);
+    assert_eq!(result, merge(&base, &b, &a).unwrap());
+}
+
+fn append_width(doc: &mut Document, id: &str, width: i32) {
+    doc.push(Record::new(
+        id,
+        "doc.set_params",
+        json!({"id":"f1","params":{"width":width}}),
+    ));
+}
+
+#[test]
+fn a_later_assignment_cannot_hide_a_bound_inspector_edit() {
+    let mut base = plate();
+    append_width(&mut base, "h2", 60);
+    base.bindings.insert("h2.params.width".into(), "60".into());
+    let (mut a, mut b) = (base.clone(), base.clone());
+    a.bindings.insert("h2.params.width".into(), "65".into());
+    append_width(&mut b, "h3", 70);
     assert_eq!(merge(&base, &a, &b).unwrap_err().target, "feature.f1.width");
+}
+
+#[test]
+fn an_override_cannot_hide_a_change_to_a_named_dimension_input() {
+    let mut base = plate();
+    base.parameters = [
+        ("pitch".into(), "30".into()),
+        ("span".into(), "pitch * 2".into()),
+    ]
+    .into();
+    base.bindings.insert("h1.width".into(), "span".into());
+    let (mut a, mut b) = (base.clone(), base.clone());
+    append_width(&mut b, "h2", 70);
+    a.parameters.insert("span".into(), "65".into());
+    assert_eq!(merge(&base, &a, &b).unwrap_err().target, "feature.f1.width");
+    a = base.clone();
+    a.parameters.insert("pitch".into(), "32".into());
+    assert_eq!(merge(&base, &b, &a).unwrap_err().target, "feature.f1.width");
+    b.program[1].params["params"] = json!({"height":40});
+    let result = merge(&base, &a, &b).unwrap();
+    assert_eq!(result.program[0].params["width"], 64.);
+}
+
+#[test]
+fn an_inactive_override_is_protected_but_a_retained_dependency_can_merge() {
+    let mut base = plate();
+    base.parameters.insert("span".into(), "60".into());
+    base.bindings.insert("h1.width".into(), "span".into());
+    let mut wide = cadio_model::Configuration::default();
+    wide.parameters.insert("span".into(), 70.);
+    base.configurations.insert("wide".into(), wide);
+    let (mut a, mut b) = (base.clone(), base.clone());
+    a.configurations
+        .get_mut("wide")
+        .unwrap()
+        .parameters
+        .insert("span".into(), 72.);
+    append_width(&mut b, "h2", 75);
+    assert_eq!(merge(&base, &a, &b).unwrap_err().target, "feature.f1.width");
+    b.bindings
+        .insert("h2.params.width".into(), "span + 5".into());
+    let mut result = merge(&base, &a, &b).unwrap();
+    result.active_configuration = Some("wide".into());
+    result.resolve_bindings().unwrap();
+    assert_eq!(result.program[1].params["params"]["width"], 77.);
 }

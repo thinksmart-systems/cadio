@@ -140,8 +140,25 @@ fn order(doc: &Document) -> Vec<&str> {
     doc.program.iter().map(|r| r.id.as_str()).collect()
 }
 
-fn records(doc: &Document) -> BTreeMap<&str, &Record> {
-    doc.program.iter().map(|r| (r.id.as_str(), r)).collect()
+// A saved record carries the last evaluated numbers. Compare the expressions
+// that own those fields instead, including bound coordinates inside arrays.
+fn authored_records(doc: &Document) -> Result<BTreeMap<&str, Record>, Conflict> {
+    let mut records: BTreeMap<_, _> = doc
+        .program
+        .iter()
+        .map(|r| (r.id.as_str(), r.clone()))
+        .collect();
+    for (target, expr) in &doc.bindings {
+        let (id, path) = crate::parse_binding_target(target)
+            .ok_or_else(|| Conflict::new(target, "invalid binding target"))?;
+        let record = records
+            .get_mut(id)
+            .ok_or_else(|| Conflict::new(target, "missing bound statement"))?;
+        let slot = crate::expression::binding_slot(record, path)
+            .map_err(|e| Conflict::new(target, &e.to_string()))?;
+        *slot = Value::String(expr.clone());
+    }
+    Ok(records)
 }
 
 // A source edit and an appended inspector edit can write the same dimension
@@ -149,8 +166,12 @@ fn records(doc: &Document) -> BTreeMap<&str, &Record> {
 fn dimensions(doc: &Document) -> BTreeMap<String, Value> {
     let mut values = BTreeMap::new();
     for record in &doc.program {
-        let (target, params) = if record.command == "doc.set_params" {
-            (record.params["id"].as_str(), &record.params["params"])
+        let (target, params, prefix) = if record.command == "doc.set_params" {
+            (
+                record.params["id"].as_str(),
+                &record.params["params"],
+                "params.",
+            )
         } else {
             let created = record
                 .resolved
@@ -160,6 +181,7 @@ fn dimensions(doc: &Document) -> BTreeMap<String, Value> {
             (
                 created.or_else(|| record.at.as_ref().map(|_| record.id.as_str())),
                 &record.params,
+                "",
             )
         };
         let (Some(target), Some(params)) = (target, params.as_object()) else {
@@ -167,15 +189,48 @@ fn dimensions(doc: &Document) -> BTreeMap<String, Value> {
         };
         for (name, value) in params {
             let key = format!("{target}.{name}");
-            let binding = doc.bindings.get(&format!("{}.{name}", record.id));
+            let binding = doc.bindings.get(&format!("{}.{prefix}{name}", record.id));
             if let Some(expr) = binding {
-                values.insert(key, serde_json::json!({"expression":expr}));
+                values.insert(key, Value::String(expr.clone()));
             } else if value.is_number() {
                 values.insert(key, value.clone());
             }
         }
     }
     values
+}
+
+// Follow authored dependencies, including overrides in inactive configurations.
+// Comparing just the evaluated number would confuse a configuration switch with
+// a source edit and reject independent changes to the operands of one formula.
+fn dependencies(doc: &Document, expr: &str) -> Result<BTreeSet<String>, Conflict> {
+    let mut names = BTreeSet::new();
+    let mut pending = vec![expr];
+    while let Some(expression) = pending.pop() {
+        for name in crate::referenced_identifiers(expression)
+            .map_err(|e| Conflict::new("inputs", &e.to_string()))?
+        {
+            if names.insert(name.clone())
+                && let Some(input) = doc.parameters.get(&name)
+            {
+                pending.push(input);
+            }
+        }
+    }
+    Ok(names)
+}
+
+fn changed_input(base: &Document, side: &Document, name: &str) -> bool {
+    base.parameters.get(name) != side.parameters.get(name)
+        || base
+            .configurations
+            .keys()
+            .chain(side.configurations.keys())
+            .any(|row| {
+                let at =
+                    |doc: &Document| doc.configurations.get(row)?.parameters.get(name).copied();
+                at(base) != at(side)
+            })
 }
 
 /// Reconcile independent changes against a common ancestor, without renumbering
@@ -193,7 +248,11 @@ pub fn merge(base: &Document, ours: &Document, theirs: &Document) -> Result<Docu
         }
     }
     let sequence = choose("program.order", order(base), order(ours), order(theirs))?;
-    let (original, left, right) = (records(base), records(ours), records(theirs));
+    let (original, left, right) = (
+        authored_records(base)?,
+        authored_records(ours)?,
+        authored_records(theirs)?,
+    );
     let mut doc = base.clone();
     doc.name = choose("! name", &base.name, &ours.name, &theirs.name)?.clone();
     doc.layout = choose("! layout", base.layout, ours.layout, theirs.layout)?;
@@ -228,12 +287,7 @@ pub fn merge(base: &Document, ours: &Document, theirs: &Document) -> Result<Docu
         .copied()
         .collect::<BTreeSet<_>>()
     {
-        if let Some(r) = statement(
-            id,
-            original.get(id).copied(),
-            left.get(id).copied(),
-            right.get(id).copied(),
-        )? {
+        if let Some(r) = statement(id, original.get(id), left.get(id), right.get(id))? {
             merged.insert(id, r);
         }
     }
@@ -247,20 +301,39 @@ pub fn merge(base: &Document, ours: &Document, theirs: &Document) -> Result<Docu
             "a statement has no agreed position",
         ));
     }
-    let expected = entries(
-        "feature",
-        &dimensions(base),
-        &dimensions(ours),
-        &dimensions(theirs),
-    )?;
+    let original = dimensions(base);
+    let left = dimensions(ours);
+    let right = dimensions(theirs);
+    let expected = entries("feature", &original, &left, &right)?;
+    for (key, assignment) in &original {
+        let Some(expr) = assignment.as_str() else {
+            continue;
+        };
+        if expected.get(key) == Some(assignment) {
+            continue;
+        }
+        let retained = match expected.get(key).and_then(Value::as_str) {
+            Some(next) => dependencies(&doc, next)?,
+            None => BTreeSet::new(),
+        };
+        for name in dependencies(base, expr)?.difference(&retained) {
+            if (left.get(key) == Some(assignment) && changed_input(base, ours, name))
+                || (right.get(key) == Some(assignment) && changed_input(base, theirs, name))
+            {
+                return Err(Conflict::new(
+                    &format!("feature.{key}"),
+                    &format!("assignment would hide an edit to {name}"),
+                ));
+            }
+        }
+    }
     if dimensions(&doc) != expected {
         return Err(Conflict::new(
             "program.order",
             "a later assignment would hide an edit",
         ));
     }
-    doc.clone()
-        .resolve_bindings()
+    doc.resolve_bindings()
         .map_err(|e| Conflict::new("inputs", &e.to_string()))?;
     Ok(doc)
 }

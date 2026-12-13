@@ -219,6 +219,14 @@ pub fn apply_binding(record: &mut Record, path: &str, value: f64) -> Result<(), 
     }
     let clean = if value == 0.0 { 0.0 } else { value };
     let number = Number::from_f64(clean).ok_or(ExpressionError::NonFiniteResult)?;
+    *binding_slot(record, path)? = Value::Number(number);
+    Ok(())
+}
+
+pub(crate) fn binding_slot<'a>(
+    record: &'a mut Record,
+    path: &str,
+) -> Result<&'a mut Value, ExpressionError> {
     let segments = parse_path(path)?;
 
     let mut cursor = &mut record.params;
@@ -241,8 +249,7 @@ pub fn apply_binding(record: &mut Record, path: &str, value: f64) -> Result<(), 
         };
     }
 
-    *cursor = Value::Number(number);
-    Ok(())
+    Ok(cursor)
 }
 
 // --- Path parsing ---

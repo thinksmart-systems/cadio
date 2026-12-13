@@ -11,3 +11,8 @@ The model SHALL reconcile independent edits by stable record and input identity 
 #### Scenario: A later operation would obscure an edit
 - **WHEN** a source number and an appended assignment change the same feature dimension to different values
 - **THEN** the merge identifies the affected dimension and returns no candidate
+
+#### Scenario: An assignment would mask a bound dimension
+- **WHEN** a later assignment would discard a change to an inspector expression or its named inputs
+- **THEN** the merge reports the affected feature dimension, including changes to inactive overrides
+- **AND** independent changes to the inputs of a retained expression are evaluated together
