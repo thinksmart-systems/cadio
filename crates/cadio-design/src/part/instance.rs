@@ -4,6 +4,38 @@ use std::sync::Arc;
 use super::*;
 
 impl PlaceParams {
+    pub(crate) fn from_json(value: &Value) -> Result<Self, String> {
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "expected object for doc.place".to_owned())?;
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "doc.place missing `id`".to_owned())?
+            .to_owned();
+        Ok(Self {
+            id,
+            x: obj.get("x").and_then(Value::as_f64).unwrap_or(0.0),
+            y: obj.get("y").and_then(Value::as_f64).unwrap_or(0.0),
+            z: obj.get("z").and_then(Value::as_f64).unwrap_or(0.0),
+            spin: obj.get("spin").and_then(Value::as_f64).unwrap_or(0.0),
+            tilt: obj.get("tilt").and_then(Value::as_f64).unwrap_or(0.0),
+            roll: obj.get("roll").and_then(Value::as_f64).unwrap_or(0.0),
+        })
+    }
+
+    pub(crate) fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "x": self.x,
+            "y": self.y,
+            "z": self.z,
+            "spin": self.spin,
+            "tilt": self.tilt,
+            "roll": self.roll,
+        })
+    }
+
     pub(crate) fn read(command: &str, value: &Value) -> Result<(Self, Option<i64>), String> {
         if command == OCCURRENCE {
             let p: OccurrenceParams =
@@ -139,5 +171,65 @@ impl Instances {
             built.insert(id.clone(), (instance.pose.apply(&original), instance_key));
         }
         result
+    }
+}
+
+impl Part {
+    /// Arrange the new body to the right of another body, preserving the layout on resize.
+    pub fn beside(mut self, other: &str) -> Result<Self, String> {
+        let previous = self.resolve(other);
+        // A constrained sketch ends with its paired constraint command.
+        let end = self.features.len()
+            - usize::from(
+                self.features
+                    .last()
+                    .is_some_and(|f| f.command == SET_CONSTRAINTS),
+            );
+        let Some((feature, earlier)) = self.features[..end].split_last_mut() else {
+            return Err("beside needs a new body".into());
+        };
+        if !Record::can_arrange(&feature.command, &feature.params)
+            || feature.beside.is_some()
+            || !earlier.iter().any(|f| {
+                f.id.qualified() == previous
+                    && f.target.is_none()
+                    && !matches!(f.command.as_str(), DATUM_PLANE | DATUM_AXIS)
+            })
+        {
+            return Err(format!("cannot arrange this feature beside `{other}`"));
+        }
+        feature.beside = Some(previous);
+        Ok(self)
+    }
+}
+
+impl Instances {
+    pub(super) fn adjacent(
+        &mut self,
+        id: &str,
+        body: Body,
+        neighbour: &str,
+        previous: &Body,
+    ) -> (Body, Placement) {
+        let (previous, x) = self
+            .placed
+            .get(neighbour)
+            .map(|p| (p.local.as_ref(), p.pose.offset()[0]))
+            .unwrap_or((previous, 0.));
+        let pose = Placement::at(
+            mm(previous.adjacent_x(x, body.layout_width())),
+            mm(0.),
+            mm(0.),
+        );
+        let result = pose.apply(&body);
+        self.placed.insert(
+            id.to_owned(),
+            Placed {
+                local: Arc::new(body),
+                pose,
+                definition: None,
+            },
+        );
+        (result, pose)
     }
 }

@@ -70,6 +70,12 @@ pub(super) fn projection_sources(document: &Document) -> BTreeSet<&str> {
         .flatten()
         .filter_map(|link| link.get("entity")?.as_str())
         .collect();
+    sources.extend(
+        document
+            .program
+            .iter()
+            .filter_map(|r| r.resolved.get("beside")?.first().map(String::as_str)),
+    );
     // The mate solver owns these placements. A standalone part cannot
     // project from a solved pose until it can evaluate the entire assembly.
     for mate in document.program.iter().filter(|r| r.command == MATE) {
@@ -110,4 +116,46 @@ pub(super) fn require_local(
         ));
     }
     Ok(())
+}
+
+pub(super) fn collect_entity_ids(record: &Record) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut push = |id: &str| {
+        if !id.is_empty() && !ids.iter().any(|seen| seen == id) {
+            ids.push(id.to_owned());
+        }
+    };
+    push(&record.id);
+    for values in record.resolved.values() {
+        for value in values {
+            push(value);
+        }
+    }
+    for key in ["id", "a", "b", "definition", "profile", "on"] {
+        if let Some(id) = record.params.get(key).and_then(serde_json::Value::as_str) {
+            push(id);
+        }
+    }
+    if let Some(sections) = record
+        .params
+        .get("sections")
+        .and_then(serde_json::Value::as_array)
+    {
+        for section in sections {
+            if let Some(feature) = section.get("feature").and_then(serde_json::Value::as_str) {
+                push(feature);
+            }
+        }
+    }
+    for role in ["parent", "child"] {
+        if let Some(entity) = record
+            .params
+            .get(role)
+            .and_then(|v| v.get("entity"))
+            .and_then(serde_json::Value::as_str)
+        {
+            push(entity);
+        }
+    }
+    ids
 }

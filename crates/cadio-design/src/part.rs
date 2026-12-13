@@ -221,40 +221,6 @@ pub(crate) struct PlaceParams {
     pub roll: f64,
 }
 
-impl PlaceParams {
-    pub(crate) fn from_json(value: &Value) -> Result<Self, String> {
-        let obj = value
-            .as_object()
-            .ok_or_else(|| "expected object for doc.place".to_owned())?;
-        let id = obj
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "doc.place missing `id`".to_owned())?
-            .to_owned();
-        Ok(Self {
-            id,
-            x: obj.get("x").and_then(Value::as_f64).unwrap_or(0.0),
-            y: obj.get("y").and_then(Value::as_f64).unwrap_or(0.0),
-            z: obj.get("z").and_then(Value::as_f64).unwrap_or(0.0),
-            spin: obj.get("spin").and_then(Value::as_f64).unwrap_or(0.0),
-            tilt: obj.get("tilt").and_then(Value::as_f64).unwrap_or(0.0),
-            roll: obj.get("roll").and_then(Value::as_f64).unwrap_or(0.0),
-        })
-    }
-
-    pub(crate) fn to_json(&self) -> Value {
-        json!({
-            "id": self.id,
-            "x": self.x,
-            "y": self.y,
-            "z": self.z,
-            "spin": self.spin,
-            "tilt": self.tilt,
-            "roll": self.roll,
-        })
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SetHiddenParams {
     pub id: String,
@@ -842,6 +808,8 @@ pub struct Feature {
     pub at: SourceLocation,
     /// The entity this statement edits, when it edits one.
     pub target: Option<String>,
+    /// The body this feature is laid out next to at creation.
+    pub beside: Option<String>,
 }
 
 /// A refusal the source means to keep, with the reason it keeps it.
@@ -1019,6 +987,7 @@ impl Part {
             params,
             at,
             target,
+            beside: None,
         });
         Ok(self)
     }
@@ -2540,6 +2509,9 @@ impl Part {
                 continue;
             }
             let identity = feature.id.qualified();
+            if let Some(neighbour) = &feature.beside {
+                self.built_body(&built, feature, neighbour)?;
+            }
             let placement = if matches!(feature.command.as_str(), PLACE | OCCURRENCE) {
                 let (params, _) = PlaceParams::read(&feature.command, &feature.params)
                     .map_err(|error| self.refusal("params", feature, error))?;
@@ -2583,6 +2555,14 @@ impl Part {
                     }
                     built.insert(target, (body.clone(), key));
                 }
+                let key = if let Some(neighbour) = &feature.beside {
+                    let previous = &built[neighbour].0;
+                    let (placed, pose) = instances.adjacent(&identity, body, neighbour, previous);
+                    body = placed;
+                    crate::cache::key(cadio_kernel::VERSION, &[key], PLACE, &json!(pose.offset()))
+                } else {
+                    key
+                };
                 built.insert(identity.clone(), (body.clone(), key));
                 *current = Some(body);
             };
@@ -4378,6 +4358,9 @@ impl Part {
                     feature.params.clone(),
                 )
                 .at(feature.at.clone());
+                if let Some(previous) = &feature.beside {
+                    record = record.resolving("beside", [previous.clone()]);
+                }
                 // An edit names the entity it changed, the way a recorded session's edit does,
                 // so a reader and a replay both know this record creates nothing.
                 if let Some(target) = &feature.target {

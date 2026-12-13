@@ -82,3 +82,80 @@ fn a_placed_cut_and_its_edited_wall_round_trip_through_rust() {
     let volume = 2000. - 10. * std::f64::consts::PI * 3.5_f64.powi(2);
     checked_step_solid(&larger, 7, volume, -3. * (2000. - volume) / volume);
 }
+
+#[test]
+fn a_source_authored_cylinder_cuts_at_the_origin_after_reopening() {
+    let dir = TempDirGuard::new("centred-tool");
+    let source = r#"
+        use cadio_design::Part;
+        pub fn plate() -> Part {
+            Part::new("plate")
+                .box_("stock", 30.0, 20.0, 2.0, 2.0)
+                .cylinder("bit", 2.0, 10.0)
+                .cut("hole", "stock", "bit")
+        }
+    "#;
+    let mut d = Driver::new();
+    d.call("doc.apply_rust_dsl", json!({"source":source}))
+        .unwrap();
+    let file = dir.path("plate.cadio");
+    d.call("doc.save", json!({"path":file})).unwrap();
+    let mut reopened = Driver::new();
+    reopened.call("doc.open", json!({"path":file})).unwrap();
+    let out = dir.path("plate.step");
+    reopened
+        .call("doc.export_step", json!({"path":out}))
+        .unwrap();
+    checked_step_solid(&out, 7, 2400. - 16. * std::f64::consts::PI, 0.);
+}
+
+#[test]
+fn adjacent_bodies_keep_their_spacing_in_rust_and_the_document() {
+    let mut d = Driver::new();
+    for (command, params) in [
+        ("doc.create_body", json!({"width":30,"height":20})),
+        ("doc.create_body", json!({"width":20,"height":30})),
+        ("doc.create_cylinder", json!({"radius":2,"height":10})),
+        (
+            "doc.create_slot",
+            json!({"length":40,"width":8,"height":20}),
+        ),
+    ] {
+        d.call(command, params).unwrap();
+    }
+    let positions = |d: &Driver| {
+        d.session()
+            .features()
+            .iter()
+            .map(|f| f.placement.x)
+            .collect::<Vec<_>>()
+    };
+    let original = positions(&d);
+    assert_eq!(original, [0., 35., 57., 89.]);
+    for _ in 0..2 {
+        let lift = d.call("observe.rust_dsl", json!({})).unwrap().result;
+        assert_eq!(lift["complete"], true, "{lift}");
+        let src = lift["source"].as_str().unwrap();
+        d.call("doc.apply_rust_dsl", json!({"source":src})).unwrap();
+        assert_eq!(positions(&d), original, "{src}");
+        let body = cadio_design::eval_rust_dsl(src).unwrap().parts[0]
+            .body()
+            .unwrap();
+        let x = body.vertices.iter().map(|v| v.point.x).sum::<f64>() / body.vertices.len() as f64;
+        assert!((x - original[3]).abs() < 1e-8, "{x}");
+    }
+    let lift = d.call("observe.rust_dsl", json!({})).unwrap().result;
+    let src = lift["source"].as_str().unwrap();
+    let before = (d.session().revision(), d.session().undo_depth());
+    let bad = src.replace(r#".beside("f1")"#, r#".beside("missing")"#);
+    assert_ne!(bad, src);
+    d.call("doc.apply_rust_dsl", json!({"source":bad}))
+        .expect_err("missing neighbour");
+    assert_eq!((d.session().revision(), d.session().undo_depth()), before);
+    let wider = src.replacen("30.0", "50.0", 1);
+    d.call("doc.apply_rust_dsl", json!({"source":wider}))
+        .unwrap();
+    assert_eq!(positions(&d), [0., 45., 67., 99.]);
+    d.call("edit.undo", json!({})).unwrap();
+    assert_eq!(positions(&d), original);
+}
