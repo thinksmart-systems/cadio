@@ -219,3 +219,21 @@ fn picking_a_body_never_implies_pushing_face_zero() {
     bench.call("doc.undo", json!({})).unwrap();
     assert_eq!(bench.session().undo_depth(), before);
 }
+
+#[test]
+fn body_actions_stay_distinct_from_face_actions() {
+    let mut app = super::native_gestures::Mounted::new(Workbench::new());
+    for _ in 0..2 {
+        app.call("doc.create_body", json!({})).unwrap();
+    }
+    app.call("select.entity", json!({"entity":"f2"})).unwrap();
+    assert!(app.has("context:action:isolate"));
+    assert!(!app.has("context:action:push"));
+    app.call("select.entity", json!({"entity":"f1","additive":true}))
+        .unwrap();
+    assert!(app.has("context:action:difference"));
+    app.call("select.face", json!({"entity":"f1","index":0}))
+        .unwrap();
+    assert!(app.has("context:action:push"));
+    assert!(!app.has("context:action:difference"));
+}
