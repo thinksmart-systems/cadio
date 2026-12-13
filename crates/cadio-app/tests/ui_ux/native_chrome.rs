@@ -729,6 +729,11 @@ fn step_open_preserves_placements_measurement_and_the_unsaved_document() {
         assert_eq!(parts[2]["placement"]["y"], 40.);
         app.call("select.entity", json!({"entity":"f3"})).unwrap();
         app.call("ui.toggle_measure", json!({})).unwrap();
+        let body = app.call("observe.measure", json!({})).unwrap();
+        assert_eq!(body["kind"], "none");
+        assert!(body["primary_value"].is_null());
+        app.call("select.face", json!({"entity":"f3","index":0}))
+            .unwrap();
         let measure = app.call("observe.measure", json!({})).unwrap();
         assert_eq!(measure["kind"], "face", "{measure}");
         assert_eq!(measure["primary_value"], 200.);
