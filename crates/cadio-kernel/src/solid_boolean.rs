@@ -649,7 +649,7 @@ pub fn combine_bodies(
                 ));
             }
         }
-        return combine_curved_bodies(a, b, operation, tolerance);
+        return crate::fuse::general_fuse(a, b, operation, tolerance).map(|res| res.body);
     }
     // Cells that lie on one surface and share an edge are one face: the decomposition splits
     // them, and a caller reading a face count wants the faces a person sees.
@@ -785,28 +785,6 @@ fn is_planar_linear_body(body: &Body) -> bool {
         }
     }
     has_faces
-}
-
-/// Route curved or mixed-surface solid operands through the analytic cylinder-on-plate closure
-/// when strictly applicable, and through [`crate::fuse::general_fuse`] for all general curved,
-/// mixed, NURBS-edge planar, or multi-step solids.
-fn combine_curved_bodies(
-    a: &Body,
-    b: &Body,
-    operation: BooleanOperation,
-    tolerance: Tolerance,
-) -> Result<Body, KernelError> {
-    if matches!(
-        operation,
-        BooleanOperation::Union | BooleanOperation::Removal
-    ) {
-        match crate::boolean::combine_cylinder_closure(a, b, operation, tolerance) {
-            Ok(body) => return Ok(body),
-            Err(KernelError::Unsupported { .. }) => {}
-            Err(other) => return Err(other),
-        }
-    }
-    crate::fuse::general_fuse(a, b, operation, tolerance).map(|res| res.body)
 }
 
 /// The body a boolean assembles: subdivide, classify, keep, weld.

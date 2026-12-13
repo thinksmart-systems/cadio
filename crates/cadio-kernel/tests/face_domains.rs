@@ -136,3 +136,35 @@ fn a_revolutions_faces_state_the_box_each_was_built_over() {
         "the wall is one whole turn: {domains:?}"
     );
 }
+
+#[test]
+fn both_caps_include_arc_extrema_in_the_surface_frame() {
+    use cadio_model::{Point2, Segment, SurfaceDef};
+    let a = Point2::new(5., 1.);
+    let b = Point2::new(-1., 1.);
+    let profile = Profile::from_segments(vec![
+        Segment::arc_through(a, Point2::new(2., 4.), b).expect("upper"),
+        Segment::arc_through(b, Point2::new(2., -2.), a).expect("lower"),
+    ]);
+    for x in [Vector3::new(1., 0., 0.), Vector3::new(3., 4., 0.)] {
+        let plane = Plane::new(Point3::new(1., 2., 3.), Vector3::new(0., 0., 1.), x);
+        let body = cadio_kernel::extrude_on(
+            &profile,
+            plane,
+            Limit::offset(2.),
+            Limit::offset(5.),
+            Tolerance::default(),
+        )
+        .expect("split disk");
+        let mut caps = 0;
+        for face in &body.shells[0].faces {
+            if matches!(body.surface(face.surface), Some(SurfaceDef::Plane { .. })) {
+                let d = face.domain.expect("cap domain");
+                assert!((d.u1 - d.u0 - 6.).abs() < 1e-9, "{d:?}");
+                assert!((d.v1 - d.v0 - 6.).abs() < 1e-9, "{d:?}");
+                caps += 1;
+            }
+        }
+        assert_eq!(caps, 2);
+    }
+}

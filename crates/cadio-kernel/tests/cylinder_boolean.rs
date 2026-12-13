@@ -849,3 +849,58 @@ fn generalized_cut_and_combine_cylinder_route_curved_solids_deterministically() 
         volume(&two_holes_b).to_bits()
     );
 }
+
+#[test]
+fn the_feature_and_solid_commands_share_cellular_topology_after_each_cut() {
+    let tolerance = Tolerance::default();
+    let mut stock = plate();
+    for (operation, tool, extra) in [
+        (BooleanOperation::Union, cylinder(0., 5.), 75.),
+        (
+            BooleanOperation::Removal,
+            cylinder_at(0., 0., 2., -3., 6.),
+            47.,
+        ),
+        (
+            BooleanOperation::Removal,
+            cylinder_at(7., 0., 1., 1., 3.),
+            46.,
+        ),
+    ] {
+        let expected = cadio_kernel::fuse::general_fuse(&stock, &tool, operation, tolerance)
+            .unwrap()
+            .body;
+        let feature = combine_cylinder(&stock, &tool, operation, tolerance).unwrap();
+        let solid =
+            cadio_kernel::solid_boolean::combine_bodies(&stock, &tool, operation, tolerance)
+                .unwrap();
+        assert_eq!(feature, expected);
+        assert_eq!(solid, expected);
+        assert!((volume(&solid) - (PLATE + extra * PI)).abs() < 1e-9);
+        cadio_kernel::validate::validate(&solid).unwrap();
+        assert!(is_closed(&tessellate(&solid, tolerance).unwrap()));
+        stock = solid;
+    }
+}
+
+#[test]
+fn a_coaxial_cut_with_flush_caps_leaves_a_closed_tube() {
+    let outer = cylinder_at(0., 0., 2., -7., 7.);
+    let inner = cylinder_at(0., 0., 1., -7., 7.);
+    let tube = cut(&outer, &inner).expect("a cylindrical target can be drilled");
+    cadio_kernel::validate::validate(&tube).unwrap();
+    assert!((volume(&tube) - 42. * PI).abs() < 1e-8);
+    assert_eq!(tube.face_count(), 4);
+    for face in tube.shells.iter().flat_map(|s| &s.faces) {
+        match tube.surface(face.surface).unwrap() {
+            SurfaceDef::Plane { .. } => {
+                assert_eq!(face.loops.iter().filter(|rim| rim.internal).count(), 1)
+            }
+            SurfaceDef::Cylinder { radius, .. } => {
+                assert_eq!(face.sense == cadio_model::Sense::Reversed, *radius == 1.)
+            }
+            other => panic!("unexpected tube boundary {other:?}"),
+        }
+    }
+    assert!(is_closed(&tessellate(&tube, tube.tolerance).unwrap()));
+}

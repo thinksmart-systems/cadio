@@ -2058,9 +2058,6 @@ fn a_composed_part_is_shown_with_the_body_the_check_measured() {
         "the composed parts are shown: {notes}"
     );
 
-    // One body survives the booleans — the plate with its boss and its bolt hole — and the
-    // pieces it was combined from are suppressed, so the viewport is the solid the check
-    // measured rather than four overlapping ones.
     let visible: Vec<&cadio_app::session::Feature> = session
         .features()
         .iter()
@@ -2068,13 +2065,15 @@ fn a_composed_part_is_shown_with_the_body_the_check_measured() {
         .collect();
     assert_eq!(visible.len(), 1, "{:?}", session.features().len());
     let body = visible[0].body.as_ref().expect("a body");
-    // The plate's six sides, the boss's wall and cap, and the hole's wall and its two rings: ten
-    // faces of its own, not a placeholder and not the pieces it was combined from.
-    assert_eq!(body.face_count(), 10, "the composite has its own faces");
+    // Both profiles have two semicircular walls. The plate contributes six
+    // faces and the boss one annular top, with no internal cap at the join.
+    assert_eq!(body.face_count(), 11);
+    cadio_kernel::validate::validate(body).expect("closed flange");
+    let expected = 80. * 60. * 8. + 1008. * std::f64::consts::PI;
+    let volume = cadio_kernel::mass::volume(body);
+    assert!((volume - expected).abs() < 1e-8);
     assert!(!body.edges.is_empty() && !body.vertices.is_empty());
 
-    // And it is the body the check measured: the mass the builder printed is this body's
-    // volume at the density the source declares.
     let grams: f64 = opened.result["findings"]
         .as_array()
         .expect("findings")
@@ -2087,7 +2086,7 @@ fn a_composed_part_is_shown_with_the_body_the_check_measured() {
         .and_then(|finding| finding["value"].as_str())
         .and_then(|value| value.trim_end_matches(" g").parse().ok())
         .expect("the mass the check printed");
-    let measured = cadio_kernel::mass::volume(body) * 0.00124;
+    let measured = volume * 0.00124;
     assert!(
         (measured - grams).abs() < 0.01,
         "the viewport's body weighs what the check measured: {measured} against {grams}"

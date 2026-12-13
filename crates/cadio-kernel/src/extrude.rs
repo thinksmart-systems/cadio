@@ -245,6 +245,7 @@ fn build_profile(profile: &Profile, plane: cadio_model::Plane, below: f64, above
     // direction below goes through the same frame, so nothing has to know about z.
     let at = |point: Point2, z: f64| plane.point_at(point.x, point.y, z);
 
+    let mut outline = Vec::new();
     let mut laterals: Vec<Face> = Vec::new();
     let mut bottom_loops: Vec<Vec<(EntityId, Sense)>> = Vec::with_capacity(loops.len());
     let mut top_loops: Vec<Vec<(EntityId, Sense)>> = Vec::with_capacity(loops.len());
@@ -257,6 +258,7 @@ fn build_profile(profile: &Profile, plane: cadio_model::Plane, below: f64, above
         let mut top_vertices = Vec::with_capacity(n);
         for segment in segments {
             let point = segment.start();
+            outline.push(point);
             bottom_vertices.push(vertex(&mut builder, &mut body, at(point, z0)));
             top_vertices.push(vertex(&mut builder, &mut body, at(point, z1)));
         }
@@ -265,58 +267,35 @@ fn build_profile(profile: &Profile, plane: cadio_model::Plane, below: f64, above
         let mut top_edges = Vec::with_capacity(n);
         for (i, segment) in segments.iter().enumerate() {
             let next = (i + 1) % n;
-            match *segment {
-                Segment::Line { from, to } => {
-                    bottom_edges.push(strut(
-                        &mut builder,
-                        &mut body,
-                        CurveDef::line(at(from, z0), at(to, z0)),
-                        [bottom_vertices[i], bottom_vertices[next]],
-                    ));
-                    top_edges.push(strut(
-                        &mut builder,
-                        &mut body,
-                        CurveDef::line(at(from, z1), at(to, z1)),
-                        [top_vertices[i], top_vertices[next]],
-                    ));
-                }
+            let rim = |z| match *segment {
+                Segment::Line { from, to } => CurveDef::line(at(from, z), at(to, z)),
                 Segment::Arc {
                     centre,
                     radius,
                     from,
                     to,
                     turn,
-                } => {
-                    let up = plane.normal;
-                    let ccw = matches!(turn, Turn::Ccw);
-                    bottom_edges.push(strut(
-                        &mut builder,
-                        &mut body,
-                        CurveDef::arc_between(
-                            at(centre, z0),
-                            up,
-                            radius,
-                            at(from, z0),
-                            at(to, z0),
-                            ccw,
-                        ),
-                        [bottom_vertices[i], bottom_vertices[next]],
-                    ));
-                    top_edges.push(strut(
-                        &mut builder,
-                        &mut body,
-                        CurveDef::arc_between(
-                            at(centre, z1),
-                            up,
-                            radius,
-                            at(from, z1),
-                            at(to, z1),
-                            ccw,
-                        ),
-                        [top_vertices[i], top_vertices[next]],
-                    ));
-                }
-            }
+                } => CurveDef::arc_between(
+                    at(centre, z),
+                    plane.normal,
+                    radius,
+                    at(from, z),
+                    at(to, z),
+                    matches!(turn, Turn::Ccw),
+                ),
+            };
+            bottom_edges.push(strut(
+                &mut builder,
+                &mut body,
+                rim(z0),
+                [bottom_vertices[i], bottom_vertices[next]],
+            ));
+            top_edges.push(strut(
+                &mut builder,
+                &mut body,
+                rim(z1),
+                [top_vertices[i], top_vertices[next]],
+            ));
         }
 
         let seams: Vec<EntityId> = (0..n)
@@ -361,6 +340,17 @@ fn build_profile(profile: &Profile, plane: cadio_model::Plane, below: f64, above
                     let theta = spoke.dot(up).atan2(spoke.dot(right));
                     let span = segment.sweep();
                     let (low, high) = (theta.min(theta + span), theta.max(theta + span));
+                    // Both caps use these axes up to sign. Arc endpoints alone can
+                    // collapse a disk drawn with two semicircles to a line in UV.
+                    for (k, axis) in [right, up, right * -1., up * -1.].into_iter().enumerate() {
+                        let angle = k as f64 * std::f64::consts::FRAC_PI_2;
+                        if (angle - low).rem_euclid(std::f64::consts::TAU) <= high - low {
+                            outline.push(Point2::new(
+                                centre.x + radius * axis.dot(plane.x_axis),
+                                centre.y + radius * axis.dot(plane.y_axis()),
+                            ));
+                        }
+                    }
                     let domain = Domain::new(low, high, 0.0, z1 - z0);
                     (surface, Some(domain))
                 }
@@ -403,11 +393,6 @@ fn build_profile(profile: &Profile, plane: cadio_model::Plane, below: f64, above
         );
     }
 
-    let outline: Vec<cadio_model::Point2> = loops
-        .iter()
-        .flatten()
-        .map(|segment| segment.start())
-        .collect();
     let bottom_surface = SurfaceDef::plane(at(Point2::new(0.0, 0.0), z0), plane.normal * -1.0);
     let top_surface = SurfaceDef::plane(at(Point2::new(0.0, 0.0), z1), plane.normal);
     let bottom_box = box_of(

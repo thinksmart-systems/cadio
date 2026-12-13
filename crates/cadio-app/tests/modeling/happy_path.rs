@@ -2090,9 +2090,7 @@ fn an_occurrence_refuses_what_it_cannot_state() {
 }
 
 #[test]
-fn a_volume_the_kernel_cannot_difference_is_refused_in_words() {
-    // A zero that means "I do not know" is the one number a reviewer must never be handed.
-
+fn a_radius_increase_reports_the_exact_annulus_and_no_removed_material() {
     let mut driver = Driver::new();
     let built = answer(
         &mut driver,
@@ -2124,21 +2122,15 @@ fn a_volume_the_kernel_cannot_difference_is_refused_in_words() {
     assert_eq!(compared["ok"], json!(true), "{compared}");
     let volumes = compared["result"]["volumes"].as_array().expect("a list");
     assert_eq!(volumes.len(), 1, "{compared}");
-    // A cylinder is not a prism, so the outline boolean refuses it; the comparison samples the
-    // pair instead, and says what resolution and what uncertainty the number is worth.
-    assert!(volumes[0]["refusal"].is_null(), "{compared}");
-    assert!(
-        volumes[0]["resolution"].as_f64().unwrap_or_default() > 0.0,
-        "a sampled answer states its resolution: {compared}"
-    );
-    assert!(
-        volumes[0]["uncertainty"].as_f64().unwrap_or_default() > 0.0,
-        "and the error a second grid measured: {compared}"
-    );
-    assert!(
-        volumes[0]["added"].as_f64().unwrap_or_default() > 0.0,
-        "the radius grew, so material was added: {compared}"
-    );
+    // The cellular cut builds the added annulus. The empty reverse
+    // difference is sampled and both grids agree on zero removed material.
+    let change = &volumes[0];
+    assert!(change["refusal"].is_null(), "{compared}");
+    assert!(change["resolution"].as_f64().unwrap() > 0., "{compared}");
+    assert_eq!(change["uncertainty"], json!(0.0));
+    assert_eq!(change["removed"], json!(0.0));
+    let annulus = 10. * (36. - 25.) * std::f64::consts::PI;
+    assert!((change["added"].as_f64().unwrap() - annulus).abs() < 1e-8);
 
     let _ = std::fs::remove_file(&target);
 }
