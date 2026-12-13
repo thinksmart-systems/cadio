@@ -236,7 +236,21 @@ pub fn check_with_assembly(
 ) -> Report {
     // The leaves of the assembly tree, each with every parent's placement composed: a nested
     // assembly is measured through the parts it actually holds, under the path that names them.
-    let leaves = crate::assembly::Assembly::leaves(assemblies);
+    let leaves = match crate::assembly::Assembly::try_leaves(assemblies) {
+        Ok(leaves) => leaves,
+        Err(error) => {
+            return Report {
+                context: context.clone(),
+                findings: vec![Finding::new(
+                    "assembly",
+                    "placements",
+                    "project",
+                    error,
+                    Outcome::Refused,
+                )],
+            };
+        }
+    };
     let instances: Vec<(String, String, crate::placement::Placement)> = leaves
         .iter()
         .map(|leaf| (leaf.id.clone(), leaf.definition.clone(), leaf.placement))

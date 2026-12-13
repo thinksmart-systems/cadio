@@ -86,18 +86,6 @@ use cadio_model::{Document, DocumentId, Record};
 /// Records from every part share one program, and each carries the identity its part
 /// qualifies, so an occurrence and a check result quote one string for one feature.
 pub fn emit(parts: &[Part], manifest: &Manifest) -> Document {
-    emit_with_assemblies(parts, &[], manifest)
-}
-
-/// The document a project's parts and assemblies lower to.
-///
-/// The parts' records come first, because an occurrence names a definition the program has
-/// already stated; the assemblies then write where each instance sits and how two parts fit.
-pub fn emit_with_assemblies(
-    parts: &[Part],
-    assemblies: &[Assembly],
-    manifest: &Manifest,
-) -> Document {
     let mut document = Document::new(
         DocumentId::new(&manifest.name).expect("a project name is a document id"),
         manifest.name.clone(),
@@ -114,13 +102,26 @@ pub fn emit_with_assemblies(
             document.push(record);
         }
     }
-    emit_assemblies_into(&mut document, assemblies, &|name| {
-        definition_of(parts, name)
-    });
     if !document.parameters.is_empty() || !document.bindings.is_empty() {
         let _ = document.resolve_bindings();
     }
     document
+}
+
+/// The document a project's parts and assemblies lower to.
+///
+/// The parts' records come first, because an occurrence names a definition the program has
+/// already stated; the assemblies then write where each instance sits and how two parts fit.
+pub fn emit_with_assemblies(
+    parts: &[Part],
+    assemblies: &[Assembly],
+    manifest: &Manifest,
+) -> Result<Document, String> {
+    let mut document = emit(parts, manifest);
+    emit_assemblies_into(&mut document, assemblies, &|name| {
+        definition_of(parts, name)
+    })?;
+    Ok(document)
 }
 
 /// An in-place edit changes its target. Its own statement ID never creates a body.
@@ -151,11 +152,11 @@ pub(crate) fn emit_assemblies_into(
     document: &mut Document,
     assemblies: &[Assembly],
     definition_of: &dyn Fn(&str) -> Option<String>,
-) {
+) -> Result<(), String> {
     // A nested assembly is expanded here: the program states where each leaf instance sits, with
     // every parent's placement and declared mate composed, so a replay and a check read one level
     // of instances.
-    for leaf in Assembly::leaves(assemblies) {
+    for leaf in Assembly::try_leaves(assemblies)? {
         let occurrence = leaf.placement.occurrence(&leaf.definition, leaf.quantity);
         let mut params = serde_json::to_value(occurrence).unwrap_or(serde_json::Value::Null);
         if let Some(resolved) = definition_of(&leaf.definition)
@@ -204,4 +205,5 @@ pub(crate) fn emit_assemblies_into(
             );
         }
     }
+    Ok(())
 }

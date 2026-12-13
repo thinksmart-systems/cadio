@@ -804,7 +804,7 @@ pub fn array() -> Result<Assembly, String> {
 "#;
     let eval = eval_rust_dsl(pattern_src).expect("patterns evaluate");
     assert_eq!(eval.assemblies[0].occurrences().len(), 7);
-    assert_eq!(eval.assemblies[0].bom()[0].quantity, 11);
+    assert_eq!(eval.assemblies[0].bom().unwrap()[0].quantity, 11);
     let lifted = lift_document(&eval.document);
     assert!(lifted.is_complete(), "unlifted: {:?}", lifted.unlifted);
 }
@@ -870,19 +870,16 @@ fn multibody_subparts_rules_units_intervals_and_configurations() {
     assert_eq!(leaves[1].placement.offset(), [5.0, 0.0, 3.5]);
 
     let manifest = Manifest::parse("[project]\nname = \"clamp\"\nunits = \"mm\"\n").unwrap();
-    let doc = emit_with_assemblies(
-        &[base_part.clone(), cap_part.clone()],
-        &[sub.clone(), top.clone()],
-        &manifest,
-    );
+    let parts = [base_part, cap_part];
+    let doc = emit_with_assemblies(&parts, &[sub.clone(), top.clone()], &manifest).unwrap();
     assert!(doc.program.iter().any(|r| r.command == "doc.occurrence"));
     assert!(doc.program.iter().any(|r| r.command == "doc.mate"));
 
     let mut bodies = BTreeMap::new();
-    bodies.insert("base".to_owned(), base_part.body().unwrap());
-    bodies.insert("cap".to_owned(), cap_part.body().unwrap());
+    bodies.insert("base".to_owned(), parts[0].body().unwrap());
+    bodies.insert("cap".to_owned(), parts[1].body().unwrap());
     let report = check_with_assembly(
-        &[base_part.clone(), cap_part.clone()],
+        &parts,
         &bodies,
         &[],
         &Context::from_manifest(&manifest),
@@ -891,7 +888,7 @@ fn multibody_subparts_rules_units_intervals_and_configurations() {
     assert_eq!(report.status(), Status::Passed, "{:?}", report.findings);
 
     let checked = Checked::new(
-        &[base_part, cap_part],
+        &parts,
         &bodies,
         &report,
         &manifest.fail_on,

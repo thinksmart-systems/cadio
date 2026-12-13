@@ -26,7 +26,8 @@ fn main() {
         }
     }
 
-    let document = emit_with_assemblies(&parts, &assemblies, &manifest);
+    let document =
+        emit_with_assemblies(&parts, &assemblies, &manifest).expect("valid product placements");
     match verb.as_str() {
         "emit" => print!("{}", document.to_text()),
         "check" => {
