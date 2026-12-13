@@ -1,0 +1,2 @@
+- [x] Pass the link scope and review policy into nested replays and use it in native previews.
+- [x] Verify direct and nested substitution, atomic refusal and recovery through typed commands.

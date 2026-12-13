@@ -66,7 +66,7 @@ impl PendingPatchReview {
             crate::session::program::replay_editable(
                 registry,
                 doc,
-                crate::session::program::ReplayLocation::file(&path),
+                crate::session::program::ReplayLocation::file(&path).reviewed(),
             )
             .ok()
         });

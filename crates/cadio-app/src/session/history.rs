@@ -1,8 +1,8 @@
 //! Only a document replacement changes where a subsequent Save or link reload goes.
 //! Ordinary edit history must keep the latest Save As destination.
 
+use super::program::ReplayLocation;
 use super::{Document, Session, brep_scope::BRepScope};
-use std::path::PathBuf;
 
 pub(super) struct Checkpoint {
     document: Document,
@@ -13,8 +13,7 @@ pub(super) struct Checkpoint {
 
 struct Location {
     path: Option<String>,
-    base: Option<PathBuf>,
-    root: Option<PathBuf>,
+    links: ReplayLocation,
 }
 
 impl Session {
@@ -43,12 +42,12 @@ impl Session {
 
     /// Adopt a reviewed document and its location as one undoable edit.
     pub fn replace_with_patch(&mut self, other: Session, path: String) {
-        let project = other.link_root();
+        let mut links = other.location.clone();
+        links.base = None;
         self.replace_with(other);
         let location = Location {
             path: self.path.replace(path),
-            base: self.link_base.take(),
-            root: std::mem::replace(&mut self.link_root, project),
+            links: std::mem::replace(&mut self.location, links),
         };
         if self.recording
             && let Some(step) = self.undo.last_mut()
@@ -84,8 +83,7 @@ impl Session {
         swap(&mut self.brep_scope, &mut step.scope);
         if let Some(location) = &mut step.location {
             swap(&mut self.path, &mut location.path);
-            swap(&mut self.link_base, &mut location.base);
-            swap(&mut self.link_root, &mut location.root);
+            swap(&mut self.location, &mut location.links);
         }
         self.feature_aliases.clear();
         self.rollback = if at_end {
