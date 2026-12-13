@@ -1,0 +1,3 @@
+- [x] Share ordered creation discovery between recording and replay.
+- [x] Exercise a twelve-member linear pattern and a reordered record.
+- [x] Compare repeated assembly opens with the same inputs, model and digest.

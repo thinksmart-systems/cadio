@@ -4,11 +4,26 @@
 //! the same entities, which is what makes a review anchor survive a reload. See
 //! `openspec/changes/deliver-document-program/`.
 
+use std::collections::BTreeSet;
+
 use cadio_model::{Document, DocumentId};
 
 use super::{Registry, Session, UiSnapshot};
 
 impl Session {
+    pub(super) fn feature_ids(&self) -> BTreeSet<String> {
+        self.features().iter().map(|f| f.id.clone()).collect()
+    }
+
+    /// Membership uses the old IDs. Creation order always comes from the model.
+    pub(super) fn created_since(&self, known: &BTreeSet<String>) -> Vec<String> {
+        self.features()
+            .iter()
+            .filter(|f| !known.contains(&f.id))
+            .map(|f| f.id.clone())
+            .collect()
+    }
+
     /// A tile can take one or both operands from the selection. The resulting recipe
     /// already names both bodies in order, even after the command changes the selection.
     pub(super) fn authored_record(
@@ -624,11 +639,7 @@ pub fn replay_record(
             record: record.id.clone(),
             message,
         })?;
-    let known: Vec<String> = session
-        .features()
-        .iter()
-        .map(|feature| feature.id.clone())
-        .collect();
+    let known = session.feature_ids();
     // The identity of what this record creates: the one the writing session reported, or
     // — for a design source, which writes its own — the record's own id. The entity keeps
     // it, so the program, a check result and a pick name the same thing.
@@ -701,12 +712,7 @@ pub fn replay_record(
     })?;
     // What the call actually added, which is what the record recorded when it
     // was written: a construction may report only the feature it returns.
-    let actual: Vec<String> = session
-        .features()
-        .iter()
-        .map(|feature| feature.id.clone())
-        .filter(|id| !known.contains(id))
-        .collect();
+    let actual = session.created_since(&known);
     // A record that creates nothing (an edit, a suppression) has nothing to compare.
     if !expected.is_empty() && expected != actual {
         return Err(ProgramError::IdentityMismatch {
