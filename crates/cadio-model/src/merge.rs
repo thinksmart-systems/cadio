@@ -305,25 +305,24 @@ pub fn merge(base: &Document, ours: &Document, theirs: &Document) -> Result<Docu
     let left = dimensions(ours);
     let right = dimensions(theirs);
     let expected = entries("feature", &original, &left, &right)?;
-    for (key, assignment) in &original {
-        let Some(expr) = assignment.as_str() else {
-            continue;
-        };
-        if expected.get(key) == Some(assignment) {
-            continue;
-        }
-        let retained = match expected.get(key).and_then(Value::as_str) {
-            Some(next) => dependencies(&doc, next)?,
-            None => BTreeSet::new(),
-        };
-        for name in dependencies(base, expr)?.difference(&retained) {
-            if (left.get(key) == Some(assignment) && changed_input(base, ours, name))
-                || (right.get(key) == Some(assignment) && changed_input(base, theirs, name))
-            {
-                return Err(Conflict::new(
-                    &format!("feature.{key}"),
-                    &format!("assignment would hide an edit to {name}"),
-                ));
+    // A binding can keep its name while a formula upstream stops using
+    // another author's input. Compare each author's graph with the candidate.
+    for (side, assignments) in [(ours, &left), (theirs, &right)] {
+        for (key, assignment) in assignments {
+            let Some(expr) = assignment.as_str() else {
+                continue;
+            };
+            let retained = match expected.get(key).and_then(Value::as_str) {
+                Some(next) => dependencies(&doc, next)?,
+                None => BTreeSet::new(),
+            };
+            for name in dependencies(side, expr)?.difference(&retained) {
+                if changed_input(base, side, name) {
+                    return Err(Conflict::new(
+                        &format!("feature.{key}"),
+                        &format!("assignment would hide an edit to {name}"),
+                    ));
+                }
             }
         }
     }

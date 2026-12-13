@@ -16,3 +16,7 @@ The model SHALL reconcile independent edits by stable record and input identity 
 - **WHEN** a later assignment would discard a change to an inspector expression or its named inputs
 - **THEN** the merge reports the affected feature dimension, including changes to inactive overrides
 - **AND** independent changes to the inputs of a retained expression are evaluated together
+
+#### Scenario: A named formula loses an input
+- **WHEN** one author changes an input and another disconnects it from a feature by replacing an intermediate formula
+- **THEN** the merge reports the affected dimension even if its binding name is unchanged

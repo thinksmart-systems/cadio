@@ -212,3 +212,29 @@ fn an_inactive_override_is_protected_but_a_retained_dependency_can_merge() {
     result.resolve_bindings().unwrap();
     assert_eq!(result.program[1].params["params"]["width"], 77.);
 }
+
+#[test]
+fn keeping_a_binding_name_cannot_hide_a_disconnected_dependency() {
+    let mut base = plate();
+    base.parameters = [
+        ("pitch".into(), "30".into()),
+        ("span".into(), "pitch * 2".into()),
+    ]
+    .into();
+    base.bindings.insert("h1.width".into(), "span".into());
+    let (mut a, mut b) = (base.clone(), base.clone());
+    a.parameters.insert("pitch".into(), "32".into());
+    b.parameters.insert("span".into(), "70".into());
+    for (left, right) in [(&a, &b), (&b, &a)] {
+        assert_eq!(
+            merge(&base, left, right).unwrap_err().target,
+            "feature.f1.width"
+        );
+    }
+    // Disconnecting and editing the input together is one author's decision.
+    b.parameters.insert("pitch".into(), "35".into());
+    assert_eq!(
+        merge(&base, &b, &base).unwrap().program[0].params["width"],
+        70.
+    );
+}
