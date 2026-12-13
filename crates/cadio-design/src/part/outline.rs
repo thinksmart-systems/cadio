@@ -2,12 +2,12 @@
 use super::*;
 impl Part {
     /// A body from a drawn outline: its points, the segments that bulge, and the holes inside it.
-    pub(super) fn extrude_outline(
+    pub(super) fn evaluated_outline(
         &self,
         feature: &Feature,
         datum_planes: &BTreeMap<String, cadio_model::Plane>,
         built: &BTreeMap<String, (Body, u64)>,
-    ) -> Result<Body, crate::rules::Refusal> {
+    ) -> Result<(Profile, cadio_model::Plane), crate::rules::Refusal> {
         let params: CreateProfileParams =
             serde_json::from_value(feature.params.clone()).map_err(|error| {
                 self.refusal(
@@ -58,13 +58,6 @@ impl Part {
             origin: plane.origin + plane.normal * params.at,
             ..plane
         };
-        cadio_kernel::extrude_on(
-            &profile,
-            plane,
-            cadio_kernel::Limit::offset(params.below),
-            cadio_kernel::Limit::offset(params.above),
-            Tolerance::default(),
-        )
-        .map_err(|error| self.refusal("extrude", feature, error.to_string()))
+        Ok((profile, plane))
     }
 }

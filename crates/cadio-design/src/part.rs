@@ -2560,10 +2560,20 @@ impl Part {
                 &feature.command,
                 &feature.params,
             );
-            if let Ok(Some(prof_entry)) =
-                extract_feature_profile(feature, &datum_planes, &self.name)
-            {
-                profiles.insert(identity.clone(), prof_entry);
+            // Profiles also feed later operations when the solid is a cache hit.
+            let section = match feature.command.as_str() {
+                CREATE_PROFILE => Some(self.evaluated_outline(feature, &datum_planes, &built)?),
+                CREATE_BODY | CREATE_CYLINDER | CREATE_SLOT => profile_from_recipe(
+                    &feature.command,
+                    &feature.params,
+                    &datum_planes,
+                    &self.name,
+                )
+                .ok(),
+                _ => None,
+            };
+            if let Some(section) = section {
+                profiles.insert(identity.clone(), section);
                 profile_keys.insert(identity.clone(), key);
             }
             let record_built = |built: &mut BTreeMap<String, (Body, u64)>,
@@ -2590,7 +2600,20 @@ impl Part {
             }
             let body = match feature.command.as_str() {
                 CREATE_BODY => self.extrude_box(feature, &datum_planes)?,
-                CREATE_PROFILE => self.extrude_outline(feature, &datum_planes, &built)?,
+                CREATE_PROFILE => {
+                    let params: CreateProfileParams =
+                        serde_json::from_value(feature.params.clone())
+                            .map_err(|e| self.refusal("params", feature, e.to_string()))?;
+                    let (profile, plane) = &profiles[&identity];
+                    cadio_kernel::extrude_on(
+                        profile,
+                        *plane,
+                        cadio_kernel::Limit::offset(params.below),
+                        cadio_kernel::Limit::offset(params.above),
+                        Tolerance::default(),
+                    )
+                    .map_err(|error| self.refusal("extrude", feature, error.to_string()))?
+                }
                 CREATE_CYLINDER => {
                     let params = CylinderParams::from_json(&feature.params).map_err(|error| {
                         self.refusal(
@@ -4833,25 +4856,6 @@ fn build_profile_from_outline(
         .check()
         .map_err(|problem| problem.words().to_owned())?;
     Ok(profile)
-}
-
-fn extract_feature_profile(
-    feature: &Feature,
-    datum_planes: &BTreeMap<String, cadio_model::Plane>,
-    part_name: &str,
-) -> Result<Option<(Profile, cadio_model::Plane)>, String> {
-    profile_from_recipe(&feature.command, &feature.params, datum_planes, part_name)
-        .map(Some)
-        .or_else(|err| {
-            if matches!(
-                feature.command.as_str(),
-                CREATE_BODY | CREATE_PROFILE | CREATE_CYLINDER | CREATE_SLOT
-            ) {
-                Err(err)
-            } else {
-                Ok(None)
-            }
-        })
 }
 
 fn profile_from_recipe(
