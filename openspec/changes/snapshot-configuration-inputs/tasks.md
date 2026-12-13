@@ -1,0 +1,3 @@
+- [x] Preserve explicit overrides while omitting values calculated from other parameters.
+- [x] Refuse a duplicate name before dispatch and retain the draft for correction.
+- [x] Verify a live formula edit, undo, a copied override and duplicate protection in the native workbench.

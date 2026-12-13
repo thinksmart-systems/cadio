@@ -290,8 +290,32 @@ impl TypedTasks {
             self.config_draft = Some(name);
         }
         if parsed.commit {
-            let name = self.config_draft.clone().unwrap_or_default();
-            let snapshot = host.session().evaluated_parameters().clone();
+            let name = self
+                .config_draft
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            let session = host.session();
+            if session.configurations().contains_key(&name) {
+                return Err(CommandError::Refused(format!(
+                    "configuration `{name}` already exists"
+                )));
+            }
+            // An explicit override is an input even if its base expression is derived.
+            let active = session
+                .active_configuration()
+                .and_then(|active| session.configurations().get(active));
+            let mut snapshot = session.evaluated_parameters().clone();
+            for (key, expr) in session.parameters() {
+                if !active.is_some_and(|row| row.parameters.contains_key(key))
+                    && !cadio_model::referenced_identifiers(expr)
+                        .map_err(|error| CommandError::Refused(error.to_string()))?
+                        .is_empty()
+                {
+                    snapshot.remove(key);
+                }
+            }
             host.run(
                 cadio_model::commands::SET_CONFIGURATION,
                 json!({

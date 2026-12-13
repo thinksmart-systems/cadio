@@ -5,6 +5,9 @@ mod gallery;
 #[cfg(feature = "nsh-workbench")]
 mod native_workbench;
 
+#[cfg(feature = "nsh-workbench")]
+mod native_configurations;
+
 mod sketch_contract;
 mod tab_contract;
 

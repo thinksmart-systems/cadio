@@ -3809,7 +3809,7 @@ pub struct ConfigDraftParams {
     /// Draft configuration name.
     #[serde(default)]
     pub name: Option<String>,
-    /// Commit `doc.set_configuration` snapshotting active parameters.
+    /// Commit `doc.set_configuration` snapshotting independent inputs and explicit overrides.
     #[serde(default)]
     pub commit: bool,
     /// Cancel inline configuration creation.
