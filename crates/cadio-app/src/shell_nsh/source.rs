@@ -182,16 +182,19 @@ fn literal(w: Window, id: String, tok: Literal) -> View {
                 }
             })
             .on_responder_release(move |_: &ResponderEvent| {
-                if initial.get_untracked().is_some_and(|(_, n)| n != 0) {
+                // Dispatch can replace the source rows and dispose this signal.
+                let drag = initial.get_untracked();
+                initial.set(None);
+                if drag.is_some_and(|(_, n)| n != 0) {
                     let _ = w.run("ui.source_scrub", json!({"commit":true}));
                 }
-                initial.set(None);
             })
             .on_responder_terminate(move |_: &ResponderEvent| {
-                if initial.get_untracked().is_some() {
+                let drag = initial.get_untracked();
+                initial.set(None);
+                if drag.is_some() {
                     let _ = w.run("ui.source_scrub_cancel", json!({}));
                 }
-                initial.set(None);
             })
             .child(
                 text(move || {
@@ -604,6 +607,9 @@ pub(super) fn panel(w: Window) -> View {
                                 ));
                             }))
                             .child(dynamic(move || {
+                                if !edit {
+                                    return view();
+                                }
                                 button(
                                     w,
                                     "source:rust:apply",

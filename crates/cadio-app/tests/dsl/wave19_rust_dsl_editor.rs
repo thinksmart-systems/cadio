@@ -115,3 +115,67 @@ fn copying_the_rust_source_copies_the_visible_lift_or_authored_draft_to_the_nati
     app.click("source:copy_rust");
     assert_eq!(app.clipboard.text().as_deref(), Some(SOURCE.trim_end()));
 }
+
+#[test]
+fn partial_rust_cannot_replace_a_document_with_a_drawing() {
+    use nsh_core::clipboard::ClipboardBackend;
+    let mut app = super::mounted();
+    app.call("doc.create_body", json!({})).unwrap();
+    app.call(
+        "doc.create_drawing_sheet",
+        json!({"name":"plate","size":"a4"}),
+    )
+    .unwrap();
+    app.call("ui.source_mode", json!({"mode":"rust"})).unwrap();
+    let lifted = app.call("observe.rust_dsl", json!({})).unwrap();
+    assert_eq!(lifted["complete"], false);
+    app.click("source:copy_rust");
+    assert_eq!(app.clipboard.text().as_deref(), lifted["source"].as_str());
+    let before = app.call("observe.document", json!({})).unwrap();
+    if app.has("source:rust:apply") {
+        app.click("source:rust:apply");
+    }
+    assert_eq!(
+        app.call("observe.rust_dsl", json!({})).unwrap()["unlifted"],
+        lifted["unlifted"]
+    );
+    let after = app.call("observe.document", json!({})).unwrap();
+    assert_eq!(after["revision"], before["revision"]);
+    assert_eq!(after["undo_depth"], before["undo_depth"]);
+    assert!(!app.has("source:rust:apply"));
+    let err = app
+        .call("ui.rust_edit", json!({"active":true}))
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("doc.create_drawing_sheet"),
+        "{err}"
+    );
+    app.call("ui.source_mode", json!({"mode":"program"}))
+        .unwrap();
+    assert!(app.has("source:apply"));
+}
+
+#[test]
+fn adding_a_sheet_while_editing_rust_blocks_both_apply_gestures() {
+    let mut app = super::mounted();
+    app.call("doc.create_body", json!({})).unwrap();
+    app.call("ui.rust_edit", json!({"active":true})).unwrap();
+    app.call(
+        "doc.create_drawing_sheet",
+        json!({"name":"drawing","size":"a4"}),
+    )
+    .unwrap();
+    let before = app.call("observe.document", json!({})).unwrap();
+    app.click("source:rust:apply");
+    assert!(app.has("source:rust:error"));
+    assert!(app.keyboard_chord("ctrl+enter"));
+    let after = app.call("observe.document", json!({})).unwrap();
+    assert_eq!(after["revision"], before["revision"]);
+    assert_eq!(after["undo_depth"], before["undo_depth"]);
+    assert_eq!(
+        app.call("observe.rust_dsl", json!({})).unwrap()["complete"],
+        false
+    );
+    app.click("source:rust:cancel");
+    assert!(!app.has("source:rust:apply"));
+}

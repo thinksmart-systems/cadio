@@ -141,12 +141,32 @@ impl Workbench {
         self.tabs[self.active].panels.source_draft = None;
     }
 
+    fn editor_source(&mut self) -> Result<String, CommandError> {
+        let (text, lifted, _) = source::rust_source_snapshot(self.session(), &self.source_text());
+        if let Some(record) = lifted.as_ref().and_then(|lift| lift.unlifted.first()) {
+            let reason = format!(
+                "Read-only Rust view. {} ({}) cannot be represented in Rust. Edit in Program.",
+                record.command, record.record_id
+            );
+            self.tabs[self.active].source.refusal = Some(reason.clone());
+            return Err(refusal(reason));
+        }
+        Ok(text)
+    }
+
     pub(super) fn source_command(
         &mut self,
         id: &str,
         params: &Value,
         policy: Option<&Policy>,
     ) -> Option<Result<CallOutcome, CommandError>> {
+        // A drawing or other unsupported operation can be added while a draft is open.
+        if id == "doc.apply_rust_dsl"
+            && self.source().editing
+            && let Err(error) = self.editor_source()
+        {
+            return Some(Err(error));
+        }
         if !matches!(
             id,
             "ui.source_mode"
@@ -189,8 +209,14 @@ impl Workbench {
             }
             "ui.rust_edit" => {
                 let editing = out.result["editing"].as_bool().unwrap_or(true);
+                if !editing {
+                    let source = &mut self.tabs[self.active].source;
+                    source.editing = false;
+                    source.refusal = None;
+                    return Ok(out);
+                }
+                let authored = self.editor_source()?;
                 self.cancel_source_scrub();
-                let authored = source::rust_source_snapshot(self.session(), &self.source_text()).0;
                 let trim = |s: &str| {
                     s.strip_suffix("\r\n")
                         .or_else(|| s.strip_suffix('\n'))
@@ -198,19 +224,17 @@ impl Workbench {
                         .to_owned()
                 };
                 let tab = &mut self.tabs[self.active];
-                if editing {
-                    tab.panels.source = true;
-                    tab.source.mode = SourceMode::Rust;
-                }
+                tab.panels.source = true;
+                tab.source.mode = SourceMode::Rust;
                 if let Some(explicit) = params["text"].as_str() {
                     tab.source.rust_dirty = trim(explicit) != trim(&authored);
                     tab.source.rust_draft = Some(trim(explicit));
-                } else if editing && !tab.source.rust_dirty {
+                } else if !tab.source.rust_dirty {
                     tab.source.rust_draft = Some(trim(&authored));
                 }
                 tab.source.edits = tab.source.edits.wrapping_add(1);
                 tab.source.rust_origin = trim(&authored);
-                tab.source.editing = editing;
+                tab.source.editing = true;
                 tab.source.refusal = None;
             }
             "ui.jump_source_line" => {
