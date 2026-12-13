@@ -381,9 +381,8 @@ impl Workbench {
             warnings = self.dispatch(id, params, policy)?.warnings;
         } else {
             let doc = if rust {
-                cadio_design::eval_rust_dsl(&candidate)
-                    .map(|v| v.document)
-                    .map_err(|e| e.to_string())
+                crate::session::program::rust_edit(&tab.session, &candidate)
+                    .map(|(document, _)| document)
             } else {
                 cadio_model::Document::parse(&candidate).map_err(|e| e.to_string())
             };
@@ -495,5 +494,35 @@ mod tests {
         assert_eq!(b.session().revision(), revision);
         b.call("ui.source_scrub_cancel", json!({})).unwrap();
         assert!(b.source_tints().0.is_empty() && b.source().refusal.is_none());
+    }
+
+    #[test]
+    fn rust_scrubbing_previews_the_selected_variant_and_commits_the_base_change() {
+        let mut w = Workbench::new();
+        let source = "use cadio_design::Part;\npub fn plate() -> Part {\n let span=60.0;\n Part::new(\"plate\").box_(\"body\",span,36.0,4.0,4.0)\n}";
+        for (command, params) in [
+            ("doc.apply_rust_dsl", json!({"source":source})),
+            (
+                "doc.set_configuration",
+                json!({"name":"wide","parameters":{"span":70}}),
+            ),
+            ("doc.activate_configuration", json!({"name":"wide"})),
+            ("doc.apply_rust_dsl", json!({"source":source})),
+            ("ui.source_mode", json!({"mode":"rust"})),
+        ] {
+            w.call(command, params).unwrap();
+        }
+        let undo = w.session().undo_depth();
+        w.call("ui.source_scrub", json!({"line":3,"nth":0,"value":62.}))
+            .unwrap();
+        let bounds = w.source_preview_scene().unwrap()[0].bounds().unwrap();
+        assert!((bounds.max.x - bounds.min.x - 70.).abs() < 1e-4);
+        assert_eq!(w.session().undo_depth(), undo);
+        w.call("ui.source_scrub", json!({"commit":true})).unwrap();
+        assert_eq!(w.session().undo_depth(), undo + 1);
+        assert_eq!(w.session().evaluated_parameters()["span"], 70.);
+        w.call("doc.remove_configuration", json!({"name":"wide"}))
+            .unwrap();
+        assert_eq!(w.session().evaluated_parameters()["span"], 62.);
     }
 }

@@ -108,8 +108,7 @@ pub fn save(session: &Session) -> Document {
     );
     document.parameters = session.parameters().clone();
     document.bindings = session.bindings().clone();
-    document.configurations = session.configurations().clone();
-    document.active_configuration = session.active_configuration().map(str::to_owned);
+    copy_configurations(session, &mut document);
     for record in session.program() {
         document.push(record.clone());
     }
@@ -799,6 +798,23 @@ pub fn replay_with_prior_scope(
         Default::default(),
     )
     .map(|(session, _)| session)
+}
+
+fn copy_configurations(session: &Session, document: &mut Document) {
+    document.configurations = session.configurations().clone();
+    document.active_configuration = session.active_configuration().map(str::to_owned);
+}
+
+/// Rust edits the base program. Variant rows belong to the enclosing document.
+/// Replay validates all columns and applies the selected row to the new bindings.
+pub(crate) fn rust_edit(
+    session: &Session,
+    source: &str,
+) -> Result<(Document, cadio_design::AstBindingMap), String> {
+    let evaluated = cadio_design::eval_rust_dsl(source).map_err(|error| error.to_string())?;
+    let mut document = evaluated.document;
+    copy_configurations(session, &mut document);
+    Ok((document, evaluated.bindings))
 }
 
 /// Install a program for further editing, retaining the references bound during replay.
