@@ -19,9 +19,8 @@ pub(crate) struct Inference<'a> {
     pub points: &'a [Point2],
     pub arcs: &'a [(usize, Point2)],
     pub projected_circles: &'a [Point2],
-    pub projected_vertices: &'a [usize],
-    pub constraints: &'a mut Vec<SketchConstraint>,
-    pub contour_closed: bool,
+    pub projected_vertices: Vec<usize>,
+    pub constraints: Vec<SketchConstraint>,
     pub auto_constrain: bool,
 }
 impl Inference<'_> {
@@ -104,21 +103,20 @@ impl Inference<'_> {
             _ => {}
         }
 
-        let mut trial_constraints = self.constraints.clone();
-        trial_constraints.push(SketchConstraint::new(kind));
+        self.constraints.push(SketchConstraint::new(kind));
         let mut trial_pts = self.points.to_vec();
         let mut trial_arcs = self.arcs.to_vec();
         let report = sketch_constraints::solve_constraints(
             &mut trial_pts,
             &mut trial_arcs,
-            &trial_constraints,
-            self.projected_vertices,
+            &self.constraints,
+            &self.projected_vertices,
             None,
         );
         if matches!(report.status, ConstraintStatus::OverConstrained) {
+            self.constraints.pop();
             return false;
         }
-        self.constraints.push(SketchConstraint::new(kind));
         true
     }
 
@@ -179,23 +177,24 @@ impl Inference<'_> {
                 }
             }
         }
+    }
 
-        // When placing a closing-corner candidate aligned with vertex 0, persist the closing segment's H/V.
-        if new_idx >= 3
-            && new_idx + 1 == self.points.len()
-            && !self.contour_closed
-            && matches!(
-                target,
-                InferredSnapTarget::Horizontal | InferredSnapTarget::Vertical
-            )
-        {
-            let p_last = self.points[new_idx];
-            let p_first = self.points[0];
-            if (p_last.x - p_first.x).abs() <= 1e-6 && (p_last.y - p_first.y).abs() > 0.05 {
-                self.try_push_auto_constraint(ConstraintKind::Vertical { segment: new_idx });
-            } else if (p_last.y - p_first.y).abs() <= 1e-6 && (p_last.x - p_first.x).abs() > 0.05 {
-                self.try_push_auto_constraint(ConstraintKind::Horizontal { segment: new_idx });
-            }
+    /// Before closure the index after the last line belongs to the next
+    /// segment the user draws, which need not go back to the first point.
+    pub(crate) fn infer_closing_edge(&mut self) {
+        if !self.auto_constrain || self.points.len() < 4 {
+            return;
+        }
+        let segment = self.points.len() - 1;
+        if !self.has_axis_constraint(segment - 1) {
+            return;
+        }
+        let last = self.points[segment];
+        let first = self.points[0];
+        if (last.x - first.x).abs() <= 1e-6 && (last.y - first.y).abs() > 0.05 {
+            self.try_push_auto_constraint(ConstraintKind::Vertical { segment });
+        } else if (last.y - first.y).abs() <= 1e-6 && (last.x - first.x).abs() > 0.05 {
+            self.try_push_auto_constraint(ConstraintKind::Horizontal { segment });
         }
     }
 }
