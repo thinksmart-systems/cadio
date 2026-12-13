@@ -753,3 +753,202 @@ A single-body import SHALL refuse a STEP assembly. Assembly import SHALL resolve
 
 - **WHEN** a parent quantity places a repeated part and a second definition uses the same display name
 - **THEN** the exported leaf counts multiply and the two definitions remain distinct
+
+### Requirement: STEP shape dependencies govern decoding
+
+STEP import SHALL refuse an unsupported entity needed by a transferred shape or placement. Unsupported ancillary records SHALL be reported without blocking transfer of a supported shape.
+
+#### Scenario: An optional annotation accompanies a solid
+
+- **WHEN** a supported STEP solid carries a presentation record outside its geometry and placement dependencies
+- **THEN** the solid imports with its units and topology intact, and the report identifies the omitted record
+
+#### Scenario: An edge depends on an unsupported curve
+
+- **WHEN** an edge of a transferred solid references an unsupported curve
+- **THEN** import refuses the curve by type before changing the document
+
+### Requirement: Transferable STEP single-part product
+
+A successful single-part STEP export SHALL associate the product definition with a shape representation containing the exported solid geometry and its representation context. This association SHALL exist even when the part has no PMI.
+
+#### Scenario: An independent reader transfers a plain or bored plate
+
+- **WHEN** `doc.export_step` exports a 40 × 24 × 10 mm plate, or that plate after a through hole of radius 4 mm
+- **THEN** an independent STEP reader using its ordinary root transfer finds one product root and transfers one valid solid with six or seven faces respectively
+- **AND** the volume in cubic millimetres agrees with 9600 or 9600 − 160π respectively within the test tolerance
+
+#### Scenario: An independent reader transfers a three-level assembly
+
+- **WHEN** a STEP assembly places two modules, each containing a plate and a rotated pair of pins
+- **THEN** an independent STEP reader transfers one root with six validly placed solids and all six centers of mass match their composed world positions
+
+#### Scenario: Separate part definitions share a display name
+
+- **WHEN** different sub-assemblies each define a part with the same display name
+- **THEN** their exported product definitions have distinct stable identifiers and read back with the same display name
+- **AND** repeated placements of one part share its definition identifier
+
+#### Scenario: An independent reader transfers multi-taper revolved parts
+
+- **WHEN** STEP exports a double taper or a grooved pulley formed by revolving a closed profile that includes widening and narrowing sections
+- **THEN** an independent STEP reader transfers one root containing one valid solid with the expected face count and analytical volume
+
+### Requirement: Quantity and rigid placement across linked assemblies
+
+An occurrence in a linked assembly SHALL contribute its quantity once per level to the bill of materials. The reported placement SHALL transform local coordinates through each enclosing placement in order. Reopening or reloading a link SHALL preserve this relationship.
+
+#### Scenario: A root places a sub-assembly containing three copies
+
+- **WHEN** a child document places a part at x = 5 mm with quantity three and its parent places that sub-assembly at x = 100 mm with quantity two
+- **THEN** the parent's bill reports six parts and the occurrence is at x = 105 mm
+
+#### Scenario: A rotated parent carries its child's local frame
+
+- **WHEN** a placed sub-assembly has a rotated parent and a child with a translation and rotation of its own
+- **THEN** the child's origin and axes follow the parent rotation and translation, including after the parent is saved and reopened or a changed child is reloaded
+
+#### Scenario: Only a nested source file changes
+
+- **WHEN** a leaf's quantity or placement changes on disk and the intermediate assembly file stays byte-for-byte unchanged
+- **THEN** reloading the root link and reopening the root document produce the same updated bill and world placement
+
+#### Scenario: A local placement override survives source geometry refresh
+
+- **WHEN** `doc.place` moves a linked occurrence and reloading its source changes the definition geometry
+- **THEN** the existing occurrence takes the refreshed geometry without losing the authored local placement
+- **AND** saving and reopening the assembly preserves that placement
+
+#### Scenario: A linked STEP product has instances at different angles
+
+- **WHEN** two occurrences reference the same STEP product and only one occurrence's tilt changes
+- **THEN** reloading or reopening preserves one definition, its total quantity and both world placements
+- **AND** a declared occurrence without its placement relationship is refused before the session changes
+
+#### Scenario: Link identity preserves a distinct member namespace
+
+- **WHEN** a caller supplies a link definition containing the slash reserved for member identities
+- **THEN** the command refuses it before modifying the document
+- **AND** independently named links continue to save, reopen, and reload with separate membership and quantities
+
+### Requirement: Circular geometry for associative diameter dimensions
+
+A model-associated diameter SHALL report the diameter of a circular model edge in model units, independently of view foreshortening. Creation and remeasurement SHALL refuse an edge whose geometry cannot establish a circle. A failed command SHALL leave the sheet unchanged.
+
+#### Scenario: A straight edge cannot supply a diameter
+
+- **WHEN** a diameter annotation targets a straight edge on a box, or asks for an edge implicitly on a body with no circular edge
+- **THEN** the command refuses the annotation and the sheet contains no such dimension
+
+#### Scenario: A projected bore retains its model diameter
+
+- **WHEN** a diameter annotation targets a circular bore edge of radius 4 mm
+- **THEN** the sheet reports a diameter of 8 mm, including in an oblique view
+
+### Requirement: A solid retains its material boundaries
+
+A STEP solid with voids SHALL preserve the ownership and inward orientation of its cavity boundaries through rigid placement, replay and export. The part and assembly writers SHALL transfer each outer boundary with its own voids. An unowned inward shell SHALL fail before replacing an output file.
+
+#### Scenario: A hollow block is placed in an assembly
+
+- **WHEN** a block enclosing 1000 cubic millimetres with an 8 cubic millimetre internal void is saved, reopened and placed
+- **THEN** the output transfers one valid solid with two shells and 992 cubic millimetres of material
+
+#### Scenario: A complete spherical boundary uses vertex loops
+
+- **WHEN** a complete spherical face is imported and exported
+- **THEN** the writer retains a complete sphere without introducing a circular trim
+
+### Requirement: A placed product retains its ancestry
+
+STEP assembly transfer SHALL preserve the parent chain, local frames, shared definitions and world geometry of placed products through document replay. An assembly's own solid SHALL transfer alongside its children.
+
+#### Scenario: Branches share a definition
+
+- **WHEN** two instances of a cluster and their parent all place the same pin
+- **THEN** the exported root and cluster refer to one pin definition, and three pins transfer at their evaluated positions
+
+### Requirement: Edited circular openings retain clearance
+
+After a direct surface edit the kernel SHALL reject a surviving circular opening on an affected planar face if its disk leaves the face or reaches any other trim within tolerance.
+
+#### Scenario: Losing material between boundaries
+- **WHEN** a hole grows to a side, moves outside the plate, meets another hole or loses clearance because a side moves inward
+- **THEN** the command explains the lost clearance and preserves the previous document
+
+#### Scenario: Keeping a thin web
+- **WHEN** the edited rim stays inside the face and clear of every other trim by more than tolerance
+- **THEN** a supported edit still produces the expected solid
+
+### Requirement: Polar patch measurement and mesh agree
+
+The kernel SHALL integrate a complete polar NURBS face over its full domain and join its mesh to the shared rim. A zero-area UV polygon alone SHALL NOT establish coverage.
+
+#### Scenario: Moving a domed part
+- **WHEN** a cylindrical part capped by a rational hemisphere with one circular boundary is rotated and translated
+- **THEN** its volume and area still agree with the analytic solid within integration tolerance and the oriented mesh remains closed
+
+#### Scenario: Other walks on the same patch
+- **WHEN** the boundary follows an interior latitude, reverses partway or winds twice
+- **THEN** it does not qualify as the complete outer rim
+
+### Requirement: Rigid placement preserves the volume of a trimmed solid
+
+The kernel SHALL keep a numerical trim's integration error independent of world translation. Signed contributions SHALL retain shell order and cavity orientation.
+
+#### Scenario: Position a clipped free-form part
+- **WHEN** a rational ball cut by a box leaves a spherical cap and that cap is placed by a rigid transform
+- **THEN** the placed and original volumes agree within numerical precision and the cap still satisfies its analytic volume test
+
+#### Scenario: Fillet or chamfer a tilted cylinder rim
+- **WHEN** a blend joins two complete rims on a closed spline surface
+- **THEN** its mesh closes against both neighbours, material is removed and rigid placement preserves volume
+
+### Requirement: Both sides of a complete perpendicular bore section share its analytic circle
+
+The kernel SHALL use the cutter radius for a complete circular intersection of a cylinder with a perpendicular plane, retaining restricted arc extents when the branch is partial.
+
+#### Scenario: An asymmetric rounded plate is cut and raised
+- **WHEN** a perpendicular cylindrical cutter pierces the rounded stock and the top cap is subsequently offset
+- **THEN** the solid before and after the edit has the volume of the perforated section times the respective height
+- **AND** an independent STEP reader observes the same volume and centroid for each solid
+
+### Requirement: Preserve STEP product display names
+
+The STEP assembly reader and writer SHALL preserve product display text independently of the definition identifier.
+
+#### Scenario: A placed product has a non-ASCII name
+- **WHEN** the source uses Part 21 hex escapes, punctuation or quoted apostrophes
+- **THEN** the application reads the decoded name
+- **AND** the output round-trips that name and keeps distinct definitions separate
+
+### Requirement: STEP shell definitions have coherent winding
+
+The STEP writer SHALL emit each closed shell with boundary walks consistent with its outward faces before an oriented cavity use reverses the shell. This SHALL hold for parts and occurrences.
+
+#### Scenario: An enclosed box after placement
+
+- **WHEN** a block with a centred box cavity is saved, reopened and placed
+- **THEN** the underlying box loops bound positive signed volumes of 1000 and 8 cubic millimetres
+- **AND** the placed solid contains 992 cubic millimetres of material
+
+#### Scenario: A curved cavity in a rectangular block
+
+- **WHEN** a block encloses a quarter torus
+- **THEN** the outer shell has positive signed volume and the cavity retains the quarter turn
+
+#### Scenario: An edge runs against its geometric curve
+
+- **WHEN** a box uses reversed line geometry or a slot uses reversed semicircle geometry without changing the order of its edge vertices
+- **THEN** the underlying shell retains its outward orientation
+- **AND** the slot volume agrees with the design dimensions and the exported solid
+
+### Requirement: Imported STEP part names are independent of their source directory
+
+A STEP part import SHALL use the filename for its default label and retain the supplied path on its recorded operation. The default label SHALL preserve the extension and exclude parent directories.
+
+#### Scenario: An imported part appears in an assembly
+
+- **WHEN** identical parts with the same filename are imported from different directories, placed identically, saved and reopened
+- **THEN** their bills and STEP assembly exports match
+- **AND** the product label contains the filename without any source directory

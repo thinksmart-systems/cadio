@@ -1,5 +1,14 @@
 # Tasks
 
+## Acceptance on main
+
+The notes below record intermediate results, including unsuccessful attempts. The landed implementation supersedes those experiments.
+
+- `face_domains` and `bounded_intersect` verify chart extents, inversion and explicit refusal of an unbounded analytic face. The cellular pipeline carries the domain through its prepared faces and cells.
+- `hemisphere_patch` and `fuse` cover closed patches and trimmed intersections. The two unit balls one unit apart validate as a closed lens. A local check on ec2af021 measured 1.3089238662 from faces and mesh against 5π/12, both within 1%. At requested marching tolerance 1e-9, the 137 upper and 134 lower samples had maximum radial residual 6.64e-14 against both spheres.
+
+## Implementation history
+
 - [x] 1.1 `cadio-model`: `Face::domain: Option<Domain>` with `u0, u1, v0, v1`,
   serialized with a default so existing bodies load; two tests hold it —
   `a_face_reads_back_the_box_it_states` and `a_body_written_without_a_box_still_loads`.
@@ -17,7 +26,7 @@
   every face stating a box with the wall one whole turn. The cone itself is held by a third crossing in
   `bounded_intersect`: the 45° cone `r = z` cut by `z = 2` is the circle of radius 2, **627** points at
   a worst residual of **2.2e-16**.
-- [ ] 1.2c A boolean's copies, and the march's refusal for a face whose box is `None`.
+- [x] 1.2c A boolean's copies, and the march's refusal for a face whose box is `None`.
 - [x] 1.3a The **trait** is in: `nurbs_intersect::Bounded` (domain, point and tangents,
   inversion, and whether a direction closes) with implementations for `NurbsSurface` and for
   `Analytic { surface, domain }` over a plane and a cylinder, and the whole march generalized to
@@ -43,7 +52,7 @@
   surfaces, so a free-form face against an analytic one is answered instead of refused. A face that
   states no box is refused by name — "the analytic face states no box, so there is nothing to seed the
   march from" — and `bounded_intersect` holds both: the routed circle, and the refusal's own words.
-- [ ] 1.3e A **bounded surface** — a surface and its box, evaluated and inverted in
+- [x] 1.3e A **bounded surface** — a surface and its box, evaluated and inverted in
   the surface's own parameters — with one implementation per analytic kind, and
   the march generalized to take two of them. Converting the analytic surface to a
   patch instead was built and measured: the rational arc lies on the circle to
@@ -70,7 +79,7 @@
   `is_closed` is still false and the residue is measured: **18** edges are used more than twice (**16** at
   four, **2** at eight), all at the pole where the last row collapses to a point (the near-pole ring stands
   at radius **8e-7**, `v = 1 − 2.5e-7`, and the fan's own edges are counted twice by two cells at once).
-- [ ] 2.1c The mesh is **open**, measured and named: 172 112 triangles, `is_closed` false, **816 edges
+- [x] 2.1c (historical diagnosis, resolved above) The mesh is **open**, measured and named: 172 112 triangles, `is_closed` false, **816 edges
   used once** — 400 at each pole (the degenerate cell next to a pole row is skipped, so its fan edge is
   drawn once) and the rest just off the equator, where each patch meshes its own rim from its own
   `sample_positions` (`bow` differs between the two). The model that closes it is the requirement itself:
@@ -123,7 +132,7 @@
   edges fall from **28** to **12** of 76 173 — and both modes of the closed cut still read 5.22860 / 5.22861 at
   0.14 %, closed. The 12 that remain are the cut's end standing `2.3e-3` off the equator, where the walk's own end
   is an edge away, and one piece walking the equator the long way.
-- [ ] 2.2h Two more assembly-side attempts are on record so they are not tried again. Computing the rim's two
+- [x] 2.2h (historical diagnosis, resolved above) Two more assembly-side attempts are on record so they are not tried again. Computing the rim's two
   vertices from the rim's own circle and the walk's own plane — a per-face stored-vertex shape — measured
   **19** open edges, worse than 12: the vertex lands a little off the walk's own line, and the two pieces then
   disagree about the step between them. That attempt also found a real defect: `circle_of` takes the **mean** of
@@ -140,7 +149,7 @@
   **band** whose two loops are both boundary rims, and the suite reads **1091 passed, 0 ignored, 0 failed**. The
   first attempt failed because it migrated the reader without the builders — **23** tests broke with a plane rule,
   **47** without it; the compatibility rule is what lets the builders be migrated one at a time.
-- [ ] 2.2i `Loop::internal` was built and then **reverted**, and the revert is the lesson. The field went in (45
+- [x] 2.2i (historical diagnosis, resolved above) `Loop::internal` was built and then **reverted**, and the revert is the lesson. The field went in (45
   construction sites), `mass` took its planar area as `+outer − internal`, `rings_of` ordered the outer first, and
   the bore through a ball became a **band** (two loops, neither a hole) while a bore through a **plate** marked its
   top and bottom faces `[outer, internal]` — both correct, both green. But the migration is **all or nothing**:
@@ -156,7 +165,7 @@
   whole-sphere face (`sphere_cap` refuses "a whole sphere, so there is no trim to end its rings on"). So both
   representations need the **open-cut piece**, and the remaining 12 edges are its two joint defects: a walk position
   at the cut's own azimuth, putting two points where the rim has one, and one piece walking the equator's long way.
-- [ ] 2.2f The **lens** still carries **12** open edges (28 before the rim took the cut's own points, 226 before
+- [x] 2.2f (historical diagnosis, resolved above) The **lens** still carries **12** open edges (28 before the rim took the cut's own points, 226 before
   the trimmed boundary came from the loop's ring), all at the rim's ends where the four cap pieces meet
   on the equator. Measured cause: the two half-arcs stop a march step short of the equator at *different*
   places — the upper at `z = +0.0018`, the lower at `z = −0.0024`, at different azimuths — so the pieces' ends
@@ -168,9 +177,9 @@
   not leave it by an intersection — `assemble::intersect` refuses with its own pair words ("the two surfaces
   meet in nothing this march can seed"), so the curve the removal walks never reaches its trim list. A
   removal and an intersection are two functions, and one closing is not evidence for the other.
-- [ ] 2.2 `assemble`: a patch face trimmed by a sampled loop, built from a loop of
+- [x] 2.2 Delivered through cellular fusion instead of the original assembler: a patch face trimmed by a sampled loop, built from a loop of
   line edges and meshed in its parameter domain, with the side chosen by the other
   body's material.
-- [ ] 3.1 The free-form boolean: two spheres of two hemisphere patches each, whose
+- [x] 3.1 The free-form boolean: two spheres of two hemisphere patches each, whose
   lens is `π (4R + d)(2R − d)² / 12` within one per cent, from faces and from mesh,
   with the mesh closed and `validate` clean.

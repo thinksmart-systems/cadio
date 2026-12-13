@@ -24,6 +24,10 @@ Read relevant terms in `CONTEXT.md`, `docs/architecture.md`, and affected ADRs u
 
 Every Cadio action is a typed command reached over a Unix socket rather than pixels: `skills/cadio/SKILL.md` is the procedure, and `docs/agent-workflow.md` is the worked example executed verbatim by `just agent-demo`.
 
+## OpenSpec scope
+
+Create a change under `openspec/changes/` only for a cross-crate contract change, a new user-facing capability, or an architecture or specification change. For a localized single-PR bug fix that preserves those contracts, record the reproduction and regression tests in the PR. Archive a change once its implementation and acceptance tests have landed on main. Keep only ongoing multi-PR work active.
+
 ## Local agent references
 
 - **OpenSpec & wayfinding**: `openspec/` (`just spec-check`) — see `docs/agents/issue-tracker.md`.

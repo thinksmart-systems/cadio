@@ -1619,12 +1619,16 @@ The registry and desktop shell SHALL expose path-free `.off_tile()` `#[serde(den
 
 ### Requirement: Inline + Config creation and per-SKU remove controls in CONFIGURATIONS header
 
-`panel:properties` SHALL render an inline `+ Config` (`inspector:config:add`) button and name input in the `CONFIGURATIONS` header wired to `doc.set_configuration` (snapshotting the session's active parameters into the named configuration) and a per-SKU remove control (`inspector:config:remove:{name}`) wired to `doc.remove_configuration`.
+`panel:properties` SHALL render an inline `+ Config` (`inspector:config:add`) button and name input in the `CONFIGURATIONS` header wired to `doc.set_configuration` (snapshotting the independent inputs and explicit overrides into a new named configuration) and a per-SKU remove control (`inspector:config:remove:{name}`) wired to `doc.remove_configuration`.
 
 #### Scenario: Create and remove SKU configurations inline in the CONFIGURATIONS inspector section
 
 - **WHEN** a user activates `inspector:config:add` in the `CONFIGURATIONS` header, enters a configuration name, submits to snapshot active parameters, and later activates `inspector:config:remove:{name}`
-- **THEN** `doc.set_configuration` persists the snapshot as a new `inspector:config:{name}` pill, `doc.remove_configuration` removes that SKU cleanly, empty/invalid names refuse without mutating configurations, and both mutations revert cleanly in one `doc.undo` step
+- **THEN** `doc.set_configuration` persists the snapshot as a new `inspector:config:{name}` pill, `doc.remove_configuration` removes that SKU cleanly, duplicate, empty or invalid names refuse without mutating configurations, and both mutations revert cleanly in one `doc.undo` step
+
+#### Scenario: Shared formula in a newly created row
+- **WHEN** a plate width is derived from pitch, the user snapshots the inputs and later changes the common width formula
+- **THEN** the plate follows the revised formula unless the user explicitly overrode width in that row
 
 ### Requirement: Unified Right Inspector Dock with segmented Inspector, Rust DSL, and Program tabs
 
@@ -1919,3 +1923,292 @@ A macOS install SHALL provide one Cadio.app and a CLI entry to its executable. S
 
 - **WHEN** the operator opens a Cadio document with the registered application, including a path containing spaces
 - **THEN** the native window loads that document from the installed package
+
+### Requirement: Compact command surface
+The desktop SHALL offer a single row for common tools with the complete workflow ribbon available on demand. The original wordmark, search, registered commands, availability checks and keyboard ownership SHALL survive the layout change.
+
+#### Scenario: Open a part
+- **WHEN** a document opens in a 1440 by 900 client area in Model
+- **THEN** the document bar and primary tool row use 37 and 35 logical points and history and status use 36 and 23 points
+- **AND** the host supplies its own caption controls and their clearances
+
+#### Scenario: Tile a window
+- **WHEN** width falls to 640 logical points
+- **THEN** the model and the active task remain reachable, including recovery from a refused edit and agent decisions
+- **AND** opening a temporary panel does not overwrite the wider arrangement
+
+#### Scenario: Change appearance with a field open
+- **WHEN** system appearance changes while following it, or a person chooses a fixed theme
+- **THEN** current values, drafts, selection and focus remain legible on matching surfaces
+
+### Requirement: Shared document workspaces
+The desktop SHALL expose Model, Code and Review with separate panel arrangements and one document state.
+
+#### Scenario: Start a part
+- **WHEN** a person starts from the welcome surface, sketches a rectangle and extrudes it
+- **THEN** the preview is transient and one undo restores the empty document
+
+#### Scenario: Trace a driven hole
+- **WHEN** a person selects the motor plate and edits its bore diameter through a supported driving expression
+- **THEN** the parameter, derived radius, evaluated shape and source agree and one undo restores the original
+- **AND** changing workspaces preserves selection and camera while hovering a line only prehighlights geometry
+
+#### Scenario: Inspect a transferred assembly
+- **WHEN** a person opens the two-plate STEP assembly
+- **THEN** both occurrences can be inspected and measured with their placements and no invented Rust authoring history
+
+### Requirement: Review and restore agent work
+The desktop SHALL distinguish completed changes, failures and proposals. It SHALL preserve authorization and revision checks and prevent task restoration from silently overwriting later human work.
+
+#### Scenario: Compare a parameter task
+- **WHEN** a person chooses Before for a restorable parameter task in Review
+- **THEN** the viewport shows a detached rebuild with that task's original expressions and preserves later independent changes
+- **AND** returning to Current preserves document revision, selection, camera and undo history
+- **AND** a different document or a subsequent edit invalidates the preview
+
+#### Scenario: Restore after a later edit
+- **WHEN** a completed task changes bore and the user subsequently changes thickness
+- **THEN** restoring the task leaves the manual thickness intact and is itself undoable
+
+#### Scenario: Overlapping changes
+- **WHEN** the user changes the same parameter or switches document before restoration
+- **THEN** the application refuses a stale write and offers a safe decision without altering either document
+
+### Requirement: Adaptive sketch controls
+A sketch SHALL retain a fixed drawing row and one active numeric editor. The viewport, inspector and status bar SHALL use draft geometry, selection and solve results. The full ribbon SHALL retain advanced tools.
+
+#### Scenario: Draw in a tiled window
+- **WHEN** the user chooses a plane, draws a profile and enters dimensions at a width of 640 logical points
+- **THEN** primary drawing tools, the numeric editor and the applicable action are reachable without horizontal paging
+- **AND** the editor keeps its value when the inspector opens or closes
+
+#### Scenario: Constrain the selection
+- **WHEN** the selection changes between lines, arcs and mixed pairs
+- **THEN** the selection count, measurements and suggested constraints follow the entire selection
+- **AND** the interface omits existing relations, direct opposites and pair actions for larger selections
+- **AND** Escape dismisses an input, then the selection, before exiting the draft
+
+#### Scenario: Recover from a conflicting constraint
+- **WHEN** a solver conflict occurs
+- **THEN** the inspector distinguishes mapped relations from other applied relations and supports locating or removing a relation
+- **AND** unmapped kernel indices never identify a removable relation
+- **AND** draft undo restores geometry, formula bindings and constraint status without consuming document undo
+
+### Requirement: Contextual workbench actions
+The native workbench SHALL keep a stable primary row, bind canvas actions to the current selection or task and show corresponding fields in the inspector. Compact controls SHALL use the same command paths as the expanded ribbon or registered direct commands.
+
+#### Scenario: Change selection during modeling
+- **WHEN** the user picks a body, a face, a set of edges, or two bodies
+- **THEN** body picks never imply direct editing of face zero, and incompatible selections suppress specialized edits
+- **AND** push and pull target actual faces, blend commands use their own edge indices and subtraction follows selection order
+- **AND** task actions replace selection actions until the preview is applied or cancelled
+
+#### Scenario: Inspect an assembly
+- **WHEN** the user selects an occurrence, a pair of occurrences, or their actual faces
+- **THEN** isolation uses the single selected object, interference checks name both operands and centre distance describes a pair of whole occurrences only
+- **AND** section offset and explosion factor can be entered numerically without editing the model
+
+#### Scenario: Switch workspaces or open a drawing
+- **WHEN** the user switches to Code, Review or Drawing
+- **THEN** the compact row presents source modes, journal filters or the drawing controls, respectively, without a duplicate row in the panel
+- **AND** projection exports remain distinct from authored sheet exports
+- **AND** compact controls fit at 640 logical points and the full ribbon remains available
+
+### Requirement: The Rust editor preserves unsupported operations
+
+The desktop SHALL allow inspection of partial Rust output and SHALL refuse editing or applying that output as a replacement for the current document.
+
+#### Scenario: A document contains an unsupported drawing
+- **WHEN** the model contains a drawing command without a Rust constructor
+- **THEN** the source pane can show and copy the lift, editing explains the unsupported command and Program remains available
+- **AND** revision and undo depth are unchanged
+
+#### Scenario: A drawing is added to a document with an open draft
+- **WHEN** an operator applies the earlier draft by button or shortcut
+- **THEN** the operation is refused and the drawing remains in the document
+
+### Requirement: Background refresh without a document edit
+
+Rebuilding an unchanged document SHALL preserve its dirty state, revision, undo, redo and Rust source ownership. A changed program or changed linked geometry SHALL still be applied in a single undoable step.
+
+#### Scenario: Rebuild after saving
+- **WHEN** the current program is rebuilt, either implicitly or by supplying the saved text
+- **THEN** the clean document stays clean, prior undo and redo entries remain usable and the authored Rust source is retained
+
+#### Scenario: A linked file changes
+- **WHEN** a linked motor changes width and the original assembly program is rebuilt
+- **THEN** the assembly shows the changed width and undo restores the original motor geometry
+
+### Requirement: Whole-entity picks have no implicit face or edge
+
+A whole-entity pick SHALL identify the object without supplying a subentity index to commands, measurement or direct manipulation.
+
+#### Scenario: An object is selected before opening push and pull
+- **WHEN** a designer selects a body in the browser and attempts to apply an offset without a face
+- **THEN** the task has no preview and cannot change the document or undo history
+- **AND** explicitly picking face zero permits a preview and one undoable edit
+
+#### Scenario: A task follows a different object
+- **WHEN** the designer cycles to another body during a face task
+- **THEN** the new target has no selected face until one is explicitly picked
+
+### Requirement: Choose and commit a mate in the native wizard
+The native wizard SHALL show the selected face pair and the mate kind. A user selection SHALL take precedence over geometry-based suggestions. The displayed scalar SHALL be committed with the chosen kind.
+
+#### Scenario: Choose distance on planar faces
+- **WHEN** the user picks two faces, chooses Distance, enters a partial number and clicks Apply
+- **THEN** no mate or undo record is created
+- **WHEN** the number is completed and Apply is clicked
+- **THEN** the new mate has the entered distance and contributes one undo step
+
+#### Scenario: Override a concentric suggestion
+- **WHEN** two cylindrical faces suggest Concentric and the user selects Coincident
+- **THEN** confirmation applies Coincident
+
+### Requirement: Applying a typed task uses its displayed values
+
+A typed task SHALL evaluate the current input without requiring Return. Incomplete input SHALL prevent the previous value from being applied.
+
+#### Scenario: Edit a distance and apply directly
+- **WHEN** a designer changes a face offset and clicks Apply without pressing Return
+- **THEN** the preview and committed shape use the displayed distance and one undo restores the original body
+
+#### Scenario: Apply with an incomplete distance
+- **WHEN** the distance consists of a minus sign
+- **THEN** the preview clears and Apply leaves the document and undo history unchanged
+- **AND** completing the negative distance permits a new preview and commit
+
+#### Scenario: Switch the active dimensions
+- **WHEN** a designer switches from a two-sided chamfer to an equal chamfer or from a face translation to an offset
+- **THEN** inactive dimensions no longer block a valid preview or commit
+- **AND** editing a translation component updates the vector and replacing the vector updates all three components
+
+#### Scenario: Remove an optional task value
+- **WHEN** a designer clears either loft tangent or an optional feature name
+- **THEN** preview and Apply omit the cleared value and keep the remaining inputs
+
+#### Scenario: Type the pattern mode
+- **WHEN** a designer replaces linear with circular one character at a time
+- **THEN** the input remains mounted through each incomplete prefix and no stale preview is shown
+- **AND** Apply records one circular pattern in one undo step
+
+#### Scenario: Submit the current mode without toggling it
+- **WHEN** a designer changes the pattern mode and presses Return before Apply
+- **THEN** the assigned mode remains selected and the toggle action is never rendered as an editable value
+
+#### Scenario: Retarget a task to another body
+- **WHEN** a designer changes the target of an open task
+- **THEN** face and edge references from the previous body disappear from both the inputs and the preview
+- **AND** independent dimensional inputs retain their values and unfinished dimensions still block Apply
+
+### Requirement: Apply the currently displayed preview parameters
+The standalone construction and mate preview panels SHALL update from changes to their text inputs. Neither panel SHALL commit a prior value while a visible field is invalid.
+
+#### Scenario: Change width without Return
+- **WHEN** a 20 by 30 by 10 preview receives width 27 and the user clicks Apply
+- **THEN** the committed width is 27 and the body has volume 8100
+- **AND** invalid or out-of-range text prevents commit even after another field changes
+
+#### Scenario: Adjust the distance of a mate
+- **WHEN** a user changes a mate from 2.5 to 6.5 and clicks Apply
+- **THEN** the mate has value 6.5 and one undo returns to 2.5
+
+### Requirement: Closing edge inference
+The workbench SHALL infer an axis constraint for a closing edge only when finishing an open outline with automatic constraints enabled. Continuing the outline SHALL preserve the actual picked geometry.
+
+#### Scenario: Extend an apparent rectangle
+- **WHEN** the user draws three aligned sides and continues with a diagonal
+- **THEN** the next segment remains diagonal after Finish, save and reopen
+
+#### Scenario: Close the aligned profile
+- **WHEN** the user undoes the extension and clicks the starting vertex
+- **THEN** the closing axis constraint persists with the other three sides
+
+### Requirement: Studio material response
+
+The GPU viewport and captures SHALL shade the display finishes with a common local radiance map, linear base colour, roughness and metallic fraction. Reflections SHALL use the view ray. Lighting SHALL leave the engineering model and pick identities unchanged.
+
+#### Scenario: Compare metal and dielectric panels
+- **WHEN** a user views a planar aluminum or slate panel with parallel rays and no occluders
+- **THEN** reflected lighting is uniform across the interior
+- **AND** perspective permits a gradient across that panel
+
+#### Scenario: Inspect a curved part
+- **WHEN** a user switches between aluminum and clay on a filleted part
+- **THEN** aluminum has higher highlight contrast
+- **AND** the curved wall shades continuously
+
+### Requirement: Incremental display during editing
+The desktop SHALL reuse unchanged placed geometry from an available unexploded scene during task previews and SHALL rebuild geometry when a body or its placement changes.
+
+#### Scenario: Resize a plate in multiple positions
+- **WHEN** a plate is edited in an assembly containing another occurrence and unrelated fasteners
+- **THEN** both plate positions reflect the edit while the fasteners retain their geometry
+- **AND** one undo after commit restores the initial scene
+
+### Requirement: Reflection rays follow projection
+
+Native and captured shading SHALL use the viewer's eye direction for an orthographic camera and its eye point for a perspective camera.
+
+#### Scenario: Inspect a flat untextured face
+- **WHEN** a designer looks at a planar panel with a directional studio light and no occluders in orthographic projection
+- **THEN** the specular response is uniform across the interior
+- **AND** switching to perspective permits the response to vary with the view ray
+
+#### Scenario: Section a shaded part
+- **WHEN** a section clips a portion of a shaded part
+- **THEN** surviving exterior faces SHALL use the same finish and camera response as in the solid view
+- **AND** the section retains its cut and cap styling
+
+### Requirement: Preview geometry in the active view
+The desktop SHALL display a model edit preview with the same isolation and radial explode settings as the committed scene, and SHALL update an open editing card when those settings change.
+
+#### Scenario: Edit an isolated plate in an assembly
+- **WHEN** the user opens a face edit on the isolated plate or drags its rotation handle
+- **THEN** its neighbours stay invisible throughout the preview
+
+#### Scenario: Change the display while a card is active
+- **WHEN** the user ends isolation and explodes the assembly before committing an edit
+- **THEN** the preview displays each visible part at its resulting exploded position
+- **AND** applying the edit adds only one model undo step
+
+#### Scenario: Change the display during an incomplete mate adjustment
+- **WHEN** the user enters an incomplete distance and changes isolation or explode
+- **THEN** the previous placement stays hidden and the incomplete value still blocks Apply
+- **AND** correcting the distance restores the preview in the current view
+
+### Requirement: Local depth occlusion in studio views
+
+Native and captured studio views SHALL shade nearby recesses using screen-space depth in both projections, while retaining background coverage and the separate picking pass.
+
+#### Scenario: Inspect a step on a plate
+
+- **WHEN** an opaque shaded plate has a raised step with studio shadows enabled
+- **THEN** the lower surface near the step darkens relative to a coplanar surface
+- **AND** a distant part in front of the plate does not cast a contact halo
+
+#### Scenario: Inspect a section or a ghost
+
+- **WHEN** the operator switches to a section, ghost or lines-only view
+- **THEN** the studio occlusion effect is disabled
+
+### Requirement: Display assembled geometry at its composed placement
+
+The viewport SHALL hide the definition on first placement and render each occurrence at the composed transform of its part. The tree SHALL retain access to hidden definitions. Explicitly showing a definition SHALL remain effective on additional placements.
+
+#### Scenario: Place a part
+- **WHEN** a user places a definition directly or through a pattern
+- **THEN** the source leaves the view in the same undo step and the bill counts its placements
+
+#### Scenario: Nest a placed part
+- **WHEN** a rotated placement references a translated instance
+- **THEN** the window draws the underlying part in the outer frame after replay and the bill multiplies quantities
+
+#### Scenario: Change the source
+- **WHEN** an occurrence is redirected to another part
+- **THEN** a refused cycle leaves visibility intact and undo restores the previous geometry and visibility
+
+#### Scenario: Measure or project a nested part
+- **WHEN** a sheet or sketch refers to the visible outer occurrence of a placed part
+- **THEN** the drawing and projection use the leaf geometry in the composed frame, retaining the outer occurrence as their target
+- **AND** a leaf dimension change and undo update the measured and projected geometry
