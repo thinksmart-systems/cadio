@@ -24,6 +24,19 @@ fn the_bevel_remains_on_the_same_edge_after_stock_resize_and_replay() {
     assert!((stock.volume().unwrap() - 70. * (36. * 8. - 0.5)).abs() < 1e-8);
     let before = driver.call("observe.document", json!({})).unwrap().result;
     let undo = driver.session().undo_depth();
+    for (command, args) in [
+        ("doc.cut_hole", json!({"id":"f1","radius":4})),
+        ("doc.union_rod", json!({"id":"f1","radius":4,"reach":7})),
+    ] {
+        driver
+            .call(command, args)
+            .expect_err("the same edge number could refer to another side");
+        assert_eq!(driver.session().undo_depth(), undo);
+        assert_eq!(
+            driver.call("observe.document", json!({})).unwrap().result,
+            before
+        );
+    }
     driver
         .call("doc.set_params", json!({"id":"f1","params":{"height":0.5}}))
         .expect_err("the bevel no longer fits");

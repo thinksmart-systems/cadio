@@ -206,6 +206,15 @@ impl Session {
         {
             return Err("this operation requires an unrounded plate".into());
         }
+        // Machining replaces the source topology. An equal edge ID in the
+        // new body is not evidence of descent from the selected edge.
+        if recipe
+            .direct_edits
+            .iter()
+            .any(|edit| matches!(edit, DirectEdit::Chamfer { .. }))
+        {
+            return Err("machining cannot retain the generating edges of a chamfer".into());
+        }
         // Drilling precedes the round in the new recipe. Any support moved
         // after rounding must resolve uniquely on the unrounded source first.
         if plate.fillet.is_some() && !recipe.direct_edits.is_empty() {

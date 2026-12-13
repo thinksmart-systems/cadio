@@ -130,3 +130,37 @@ fn top_round_tracks_the_source_segment_after_side_and_cap_displacement() {
     assert!(body.surfaces.iter().any(|s| matches!(s,
         cadio_model::SurfaceDef::Cylinder {origin, radius,..} if (origin.y+16.).abs()<1e-8 && (origin.z-4.).abs()<1e-8 && (radius-2.).abs()<1e-8)));
 }
+
+#[test]
+fn a_bore_offset_requires_a_surviving_cylinder_at_the_drilling_step() {
+    use cadio_app::session::driver::Driver;
+    let mut driver = Driver::new();
+    for (command, args) in [
+        (
+            "doc.create_body",
+            json!({"width":20,"height":36,"below":4,"above":4}),
+        ),
+        ("doc.cut_hole", json!({"id":"f1","radius":4})),
+        (
+            "doc.offset_faces",
+            json!({"id":"f1","faces":[2],"distance":2}),
+        ),
+    ] {
+        driver.call(command, args).unwrap();
+    }
+    let before = driver.call("observe.document", json!({})).unwrap().result;
+    let depth = driver.session().undo_depth();
+    driver
+        .call("doc.set_params", json!({"id":"f1","params":{"radius":11}}))
+        .expect_err("a 22 mm drill would cut both sides away before the wall offset");
+    assert_eq!(driver.session().undo_depth(), depth);
+    assert_eq!(
+        driver.call("observe.document", json!({})).unwrap().result,
+        before
+    );
+    driver
+        .call("doc.set_params", json!({"id":"f1","params":{"radius":9}}))
+        .unwrap();
+    let stock = driver.session().document_feature("f1").unwrap();
+    assert!((stock.volume().unwrap() - (720. - 49. * std::f64::consts::PI) * 8.).abs() < 1e-8);
+}
