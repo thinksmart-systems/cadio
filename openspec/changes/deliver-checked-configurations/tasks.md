@@ -1,0 +1,3 @@
+- [x] Share evaluated outcomes between the CLI and the export API.
+- [x] Include a machine-readable bill and reject collisions before writing.
+- [x] Exercise generated projects, policy failure, drawings and independent STEP transfer.

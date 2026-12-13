@@ -327,7 +327,7 @@ flange_h = 15.0
     assert_eq!(exports[0].name, "compact");
     assert_eq!(exports[1].name, "wide");
     for sku_export in &exports {
-        assert_eq!(sku_export.files.len(), 4);
+        assert_eq!(sku_export.files.len(), 5);
         let assembly =
             cadio_exchange::read_assembly(&sku_export.dir.join("assembly.step")).unwrap();
         assert_eq!(assembly.instances.len(), 6);
@@ -768,6 +768,12 @@ fn nested_step_keeps_mounts_and_matches_the_sku_bill() {
         .remove(0);
     let path = sku.dir.join("assembly.step");
     assert!(sku.files.contains(&path));
+    let bill: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(sku.dir.join("bom.json")).unwrap()).unwrap();
+    assert_eq!(bill["configuration"], "wide");
+    assert_eq!(bill["rows"][0]["definition"], "plate");
+    assert_eq!(bill["rows"][0]["quantity"], 6);
+    assert_eq!(bill["total_volume"], sku.outcome.total_volume);
     assert!(sku.files.contains(&sku.dir.join("plate.step")));
     let model = cadio_exchange::read_assembly(&path).unwrap();
     assert_eq!(model.instances.len(), 6);
@@ -837,4 +843,16 @@ fn lifting_repeated_carriers_restores_one_definition_and_local_counts() {
         .remove(0);
     assert_eq!(sku.bom[0].quantity, 8);
     assert!((sku.total_volume - 161280.).abs() < 1e-6);
+}
+
+#[test]
+fn variant_directories_cannot_overwrite_a_sibling_on_case_insensitive_volumes() {
+    let dir = scratch_dir("case");
+    let mut manifest = mounted_plate();
+    manifest
+        .configurations
+        .insert("Wide".into(), manifest.configurations["wide"].clone());
+    let error = export_configurations(NESTED, &manifest, &[], &dir).unwrap_err();
+    assert!(error.reason.contains("case"));
+    assert!(!dir.exists());
 }

@@ -55,7 +55,7 @@ pub struct PartMetrics {
 }
 
 /// One row in a configuration's bill of materials summary.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct ConfigurationBomRow {
     /// Part definition name.
     pub definition: String,
@@ -159,12 +159,12 @@ pub fn run_configurations(
             );
             Ok(crate::Exit::Passed)
         }
-        "check" => {
+        "check" | "export" => {
             let outcomes =
                 evaluate_configurations(source, manifest, &[]).map_err(|err| err.to_string())?;
             println!("{}", Context::from_manifest(manifest).header());
             let mut exit = crate::Exit::Passed;
-            for row in outcomes {
+            for row in &outcomes {
                 if !row.passed {
                     exit = crate::Exit::Findings;
                 }
@@ -172,15 +172,29 @@ pub fn run_configurations(
                     "{}",
                     Finding::new("sku", "configuration", "", &row.name, row.outcome).line()
                 );
-                for mut finding in row.findings {
+                for original in &row.findings {
+                    let mut finding = original.clone();
                     finding.value = format!("[{}] {}", row.name, finding.value);
                     println!("{}", finding.line());
+                }
+            }
+            if verb == "export" && exit == crate::Exit::Passed {
+                let dir = manifest
+                    .exports
+                    .dir
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or("set [export].dir to deliver configurations")?;
+                let exports = export_evaluated(outcomes, manifest, &[], Path::new(dir))
+                    .map_err(|e| e.to_string())?;
+                for file in exports.into_iter().flat_map(|sku| sku.files) {
+                    eprintln!("wrote {}", file.display());
                 }
             }
             Ok(exit)
         }
         _ => Err(format!(
-            "unknown project command `{verb}`; use emit or check"
+            "unknown project command `{verb}`; use emit, check or export"
         )),
     }
 }
@@ -232,6 +246,15 @@ pub fn export_configurations(
         reason: err.reason,
     })?;
 
+    export_evaluated(outcomes, manifest, rules, out_dir)
+}
+
+fn export_evaluated(
+    outcomes: Vec<ConfigurationOutcome>,
+    manifest: &Manifest,
+    rules: &[Rule],
+    out_dir: &Path,
+) -> Result<Vec<ConfigurationExport>, ExportError> {
     if let Some(failing) = outcomes.iter().find(|outcome| !outcome.passed) {
         let summary = failing
             .findings
@@ -260,7 +283,28 @@ pub fn export_configurations(
     }
 
     let mut prepared_skus = Vec::with_capacity(outcomes.len());
+    let mut destinations = std::collections::BTreeSet::new();
     for outcome in outcomes {
+        if !destinations.insert(outcome.name.to_ascii_lowercase()) {
+            return Err(ExportError {
+                part: outcome.name,
+                reason: "configuration directories differ only in case".into(),
+            });
+        }
+        for part in &outcome.design.parts {
+            if !outcome.bodies.contains_key(part.name()) {
+                return Err(ExportError {
+                    part: format!("{}/{}", outcome.name, part.name()),
+                    reason: "cannot deliver an unbuilt part".into(),
+                });
+            }
+            if part.name().is_empty() || part.name().contains(['/', '\\']) {
+                return Err(ExportError {
+                    part: part.name().to_owned(),
+                    reason: "a part export needs a file name without path separators".into(),
+                });
+            }
+        }
         let parts_with_rules = attach_rules(&outcome.design.parts, rules);
         let checked = Checked::new(
             &parts_with_rules,
@@ -296,20 +340,30 @@ pub fn export_configurations(
                 .contains(&crate::ExportFormat::Step)
         {
             let path = sku_dir.join("assembly.step");
-            if files.iter().any(|(_, file, _)| {
-                file.file_name()
-                    .is_some_and(|name| name.eq_ignore_ascii_case("assembly.step"))
-            }) {
-                return Err(ExportError {
-                    part: outcome.name.clone(),
-                    reason: "assembly.step conflicts with a part export".into(),
-                });
-            }
             let text = assembly_step(&outcome, manifest).map_err(|reason| ExportError {
                 part: outcome.name.clone(),
                 reason,
             })?;
             files.push(("assembly".into(), path, text.into_bytes()));
+        }
+        let bill = serde_json::json!({
+            "project":manifest.name,"configuration":outcome.name,"description":outcome.description,
+            "parameters":outcome.parameters,"units":manifest.units.as_str(),
+            "rows":outcome.bom,"total_volume":outcome.total_volume,"total_mass_grams":outcome.total_mass_grams,
+        });
+        files.push((
+            "bom".into(),
+            sku_dir.join("bom.json"),
+            bill.to_string().into_bytes(),
+        ));
+        let mut names = std::collections::BTreeSet::new();
+        for (_, path, _) in &files {
+            if !names.insert(path.to_string_lossy().to_ascii_lowercase()) {
+                return Err(ExportError {
+                    part: outcome.name.clone(),
+                    reason: format!("duplicate delivery path {}", path.display()),
+                });
+            }
         }
         prepared_skus.push(PreparedSku {
             outcome,
