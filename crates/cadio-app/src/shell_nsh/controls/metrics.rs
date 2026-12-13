@@ -15,49 +15,25 @@ pub(super) fn card(w: Window, compact: bool) -> impl IntoElement {
                     .iter()
                     .any(|f| f.recipe.as_ref().is_some_and(|r| r.command == command))
             };
-            // observe.report describes all feature bodies, including hidden definitions.
-            // Keep this assembly-specific total explicitly scoped to placed instances.
-            let (counts, volume, area, source, heading) = if has("doc.import_assembly") {
-                let placed = d
-                    .computed_features()
-                    .iter()
-                    .filter(|f| !f.suppressed && f.occurrence().is_some());
-                (
-                    [
-                        placed.clone().count(),
-                        placed.clone().filter_map(|f| f.face_count()).sum(),
-                        placed.clone().filter_map(|f| f.edge_count()).sum(),
-                        placed.clone().filter_map(|f| f.vertex_count()).sum(),
-                    ],
-                    placed.clone().map(|f| f.volume()).sum(),
-                    placed.map(|f| f.area()).sum(),
-                    "STEP assembly".to_owned(),
-                    "PLACED INSTANCES",
-                )
-            } else {
-                let report = crate::session::builtin::report_info(d);
+            crate::session::builtin::report_info(d).map(|report| {
+                let (source, heading) = if has("doc.import_assembly") {
+                    ("STEP assembly".to_owned(), "PLACED INSTANCES")
+                } else if has("doc.import_step") {
+                    ("STEP part".to_owned(), "Properties")
+                } else {
+                    (report.source, "Properties")
+                };
                 (
                     [report.bodies, report.faces, report.edges, report.vertices],
                     report.volume,
                     report.area,
-                    if has("doc.import_step") {
-                        "STEP part".into()
-                    } else {
-                        report.source
-                    },
-                    "Properties",
+                    source,
+                    heading,
+                    d.unit().as_str(),
+                    d.name().to_owned(),
+                    d.features().len(),
                 )
-            };
-            (
-                counts,
-                volume,
-                area,
-                source,
-                heading,
-                d.unit().as_str(),
-                d.name().to_owned(),
-                d.features().len(),
-            )
+            })
         })
     });
     let expanded = computed(move || {
@@ -66,7 +42,10 @@ pub(super) fn card(w: Window, compact: bool) -> impl IntoElement {
     });
     let t = w.colors();
     dynamic(move || {
-        let (counts, volume, area, source, heading, unit, document, features) = report.get();
+        let (counts, volume, area, source, heading, unit, document, features) = match report.get() {
+            Ok(metrics) => metrics,
+            Err(reason) => return pane(w, "inspector:metrics", data(&t, "Unavailable", reason)),
+        };
         let open = expanded.get();
         let label = format!(
             "{} {}",

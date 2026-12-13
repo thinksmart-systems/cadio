@@ -16,13 +16,13 @@ Five benchmarks author their parts in memory (nothing is added to `examples/`) a
 
 ## Summary Metrics (`mm`)
 
-> Note: `observe.report` sums across all `Feature` records carrying a body (including suppressed source features and hidden occurrence definitions). Both the `observe.report` aggregate and the active/visible assembly totals are listed below.
+`observe.report` measures the evaluated product. It counts each placed part with its nested quantity and each independent body once. Hiding a part leaves its contribution intact. Suppressing it removes that contribution. The active and visible columns sum feature records for comparison. Use `observe.document` to inspect the complete feature history.
 
 | Benchmark | Digest (`sha256`) | `observe.report` (`bodies` / `faces` / `edges` / `volume mm³` / `area mm²`) | Active Volume (`!suppressed`) | Visible Volume (`!suppressed && !hidden`) | BOM (`observe.bom`) |
 | --- | --- | --- | --- | --- | --- |
-| [`nema17_bracket.cadio`](../examples/benchmarks/nema17_bracket.cadio) | `681022028d32f10788d886a11c5dfc1c436f87bed1673bac1f181a126a704f3e` | `7` / `35` / `63` / `28768.5720` / `13090.7811` | `28768.5720` | `28697.8861` | `M3x10 Mounting Bolt` × `4` |
-| [`flanged_coupling.cadio`](../examples/benchmarks/flanged_coupling.cadio) | `f2c54f96cc48ac20c5e0bc7100ed7374d1c7f7cc1d373dd44a2a4139e5100ece` | `9` / `29` / `29` / `72613.4636` / `21922.7554` | `72613.4636` | `56609.7979` | `Drive Shaft Ø19.9` × `1`, `M6x16 Flange Bolt` × `4` |
-| [`enclosure_shell.cadio`](../examples/benchmarks/enclosure_shell.cadio) | `68837f9f5efb04f62007394285e0e5afee0437530e9162df38a63ee1eabe9c18` | `9` / `79` / `199` / `273846.3186` / `84030.0265` | `78846.3186` | `59051.7770` | `Enclosure Lid` × `1`, `PCB Standoff M3` × `4` |
+| [`nema17_bracket.cadio`](../examples/benchmarks/nema17_bracket.cadio) | `681022028d32f10788d886a11c5dfc1c436f87bed1673bac1f181a126a704f3e` | `6` / `32` / `60` / `28697.8861` / `12982.3961` | `28768.5720` | `28697.8861` | `M3x10 Mounting Bolt` × `4` |
+| [`flanged_coupling.cadio`](../examples/benchmarks/flanged_coupling.cadio) | `f2c54f96cc48ac20c5e0bc7100ed7374d1c7f7cc1d373dd44a2a4139e5100ece` | `7` / `23` / `23` / `56609.7979` / `17816.6781` | `72613.4636` | `56609.7979` | `Drive Shaft Ø19.9` × `1`, `M6x16 Flange Bolt` × `4` |
+| [`enclosure_shell.cadio`](../examples/benchmarks/enclosure_shell.cadio) | `68837f9f5efb04f62007394285e0e5afee0437530e9162df38a63ee1eabe9c18` | `6` / `50` / `118` / `59051.7770` / `46823.8637` | `78846.3186` | `59051.7770` | `Enclosure Lid` × `1`, `PCB Standoff M3` × `4` |
 
 ---
 
