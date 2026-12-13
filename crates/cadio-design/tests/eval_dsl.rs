@@ -75,17 +75,10 @@ fn round_trips_lifted_nema17_bracket_and_other_benchmarks() {
             original.program.len(),
             "{filename} record count mismatch"
         );
-        // `lift_document` + `eval_rust_dsl` emits parts first, then assembly occurrences and fits,
-        // matching `emit_with_assemblies`. Reorder `original` in that canonical partition.
-        let mut expected_records: Vec<&cadio_model::Record> = original
+        // In these benchmarks each occurrence before another creation supplies
+        // its layout. It must precede that creation. The final assembly follows.
+        for (idx, (orig_rec, eval_rec)) in original
             .program
-            .iter()
-            .filter(|r| r.command != OCCURRENCE && r.command != FIT)
-            .collect();
-        expected_records.extend(original.program.iter().filter(|r| r.command == OCCURRENCE));
-        expected_records.extend(original.program.iter().filter(|r| r.command == FIT));
-
-        for (idx, (orig_rec, eval_rec)) in expected_records
             .iter()
             .zip(evaluated.document.program.iter())
             .enumerate()
