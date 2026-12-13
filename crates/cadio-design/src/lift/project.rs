@@ -68,7 +68,7 @@ pub(super) fn build_design_bin(part_fns: &[String], assembly_fns: &[String]) -> 
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        r#"//! The builder binary: `cargo run --bin design -- emit | check`.
+        r#"//! Run `cargo run --bin design -- emit` or `check`. Configured projects also accept `export`.
 
 use std::collections::BTreeMap;
 

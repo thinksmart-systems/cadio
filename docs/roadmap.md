@@ -348,6 +348,16 @@ A design is authored as a Rust crate and lowers to the document program
 - **A project declares its inputs, policy and outputs.** `Cadio.toml` holds the unit, the
   kernel version, the entry points, the tolerance, the policies that fail a check and the
   export paths; an unknown section, key or policy is refused with its line.
+- **A configured project delivers every declared variant.** In a generated project,
+  `[design].active_configuration` selects the row that `cargo run --bin design -- emit`
+  opens. Each `[configurations.<name>]` table supplies parameter overrides.
+  `cargo run --bin design -- check` checks every row without writing deliverables.
+  `cargo run --bin design -- export` checks the same family and prepares all requested
+  formats before writing to `<export.dir>/<name>/`. Each directory includes `bom.json`
+  with overrides, quantities, units, volumes and any known masses in grams. Selecting
+  `step` for an assembly adds `assembly.step` alongside the part files. A blocking
+  finding or preparation failure leaves previous outputs untouched. File system errors
+  during writing can leave a partial delivery.
 - **Rules are values and answers are calls.** A minimum wall and a mass bound are declared on
   the part; `check` answers them against the built bodies under a header naming the kernel,
   the unit and the tolerance the project file states, one line per finding, ordered by part

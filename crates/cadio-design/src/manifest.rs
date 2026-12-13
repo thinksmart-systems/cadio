@@ -500,7 +500,7 @@ pub fn manifest_template(name: &str) -> String {
 ///
 /// `emit` prints the program; `check` answers the rules the source declares and exits with
 /// the code the answer carries under the project's own policy.
-pub const DESIGN_BIN: &str = r#"//! The builder binary: `cargo run --bin design -- emit | check`.
+pub const DESIGN_BIN: &str = r#"//! Run `cargo run --bin design -- emit` or `check`. Configured projects also accept `export`.
 
 use std::collections::BTreeMap;
 

@@ -237,5 +237,50 @@ fn cli_init_from_scaffolds_a_project_the_native_workbench_can_open_after_trust()
         9680.
     );
     assert!(!project_dir.join("out").exists());
+    let deliver = || {
+        let target = cadio_app::session::design::shared_build_dir().unwrap();
+        let _lock = cadio_app::session::design::BuilderLock::take(&target).unwrap();
+        Command::new("cargo")
+            .args(["run", "-q", "--bin", "design", "--", "export"])
+            .current_dir(&project_dir)
+            .env("CARGO_TARGET_DIR", target)
+            .output()
+            .unwrap()
+    };
+    let failed = deliver();
+    assert_eq!(
+        failed.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    assert!(!project_dir.join("out").exists());
+    std::fs::write(&source, text).unwrap();
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace(
+            "[export]",
+            "[export]\nformats = [\"step\", \"svg\", \"pdf\"]",
+        ),
+    )
+    .unwrap();
+    let done = deliver();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    for (name, volume) in [("standard", 9680.), ("wide.2", 15400.)] {
+        let dir = project_dir.join("out").join(name);
+        let bill: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("bom.json")).unwrap()).unwrap();
+        assert_eq!(bill["configuration"], name);
+        assert_eq!(bill["total_volume"], volume);
+        let id = bill["rows"][0]["definition"].as_str().unwrap();
+        for ext in ["pdf", "svg", "step"] {
+            assert!(dir.join(format!("{id}.{ext}")).is_file());
+        }
+    }
     std::fs::remove_dir_all(scratch).unwrap();
 }
