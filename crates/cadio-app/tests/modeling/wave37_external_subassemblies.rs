@@ -1277,3 +1277,78 @@ fn link_definition_rejects_the_member_separator_before_save_or_reload() {
         .collect();
     assert_eq!(quantities, [("kit/f1", 4), ("kit-spare/f1", 2)].into());
 }
+
+#[test]
+fn linked_assembly_keeps_its_document_folder_on_parameter_rebuild() {
+    let tmp = TempDirGuard::new("linked-width");
+    let leaf = write_part(&tmp, "motor.cadio", 10., 4.);
+    let root = tmp.path("assembly.cadio");
+    let registry = strict_registry();
+    let mut session = Session::new();
+    save_before_linking(&registry, &mut session, &root);
+    for (id, params) in [
+        (
+            "doc.create_body",
+            json!({"width":60,"height":36,"above":4,"below":4}),
+        ),
+        ("doc.set_parameter", json!({"name":"span","expr":"60"})),
+        (
+            "doc.bind_parameter",
+            json!({"target":"h1.width","expr":"span"}),
+        ),
+        (
+            "doc.link_component",
+            json!({"path":"motor.cadio","definition":"motor","place":true,"x":80}),
+        ),
+        ("doc.save", json!({"path":root})),
+    ] {
+        dispatch(&registry, &mut session, id, params);
+    }
+    let mut opened = Session::new();
+    dispatch(&registry, &mut opened, "doc.open", json!({"path":root}));
+    let compared = dispatch(&registry, &mut opened, "doc.compare", json!({"path":root}));
+    assert_eq!(compared["unchanged"], true);
+    let mut recovered = Session::new();
+    dispatch(
+        &registry,
+        &mut recovered,
+        "doc.recover",
+        json!({"path":root}),
+    );
+    let text = std::fs::read_to_string(&root).unwrap();
+    dispatch(
+        &registry,
+        &mut recovered,
+        "doc.load_text",
+        json!({"text":text}),
+    );
+    assert_eq!(recovered.features(), opened.features());
+    let before = opened.undo_depth();
+    dispatch(
+        &registry,
+        &mut opened,
+        "doc.set_parameter",
+        json!({"name":"span","expr":"70"}),
+    );
+    assert_eq!(opened.undo_depth(), before + 1);
+    assert!((cadio_kernel::mass::volume(&body_of(&opened, "f1")) - 20160.).abs() < 1e-7);
+    let motor = opened
+        .features()
+        .iter()
+        .find(|f| f.occurrence().is_some())
+        .unwrap();
+    assert_eq!(motor.placement.x, 80.);
+    assert!((motor.volume().unwrap() - 400.).abs() < 1e-7);
+    let revision = opened.revision();
+    std::fs::remove_file(leaf).unwrap();
+    let error = refuse(
+        &registry,
+        &mut opened,
+        "doc.set_parameter",
+        json!({"name":"span","expr":"80"}),
+    );
+    assert!(error.contains("motor.cadio"), "{error}");
+    assert_eq!(opened.revision(), revision);
+    assert_eq!(opened.undo_depth(), before + 1);
+    assert_eq!(opened.evaluated_parameters()["span"], 70.);
+}

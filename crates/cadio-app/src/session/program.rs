@@ -523,6 +523,54 @@ pub(super) fn resolve_document(document: &Document) -> Result<ResolvedDocument, 
     })
 }
 
+/// Where a document resolves its links and how far those links can reach.
+/// Capture both at submission time, before a worker leaves the owning tab.
+#[derive(Default)]
+pub struct ReplayLocation {
+    base: Option<std::path::PathBuf>,
+    project: Option<std::path::PathBuf>,
+}
+
+impl ReplayLocation {
+    fn new(base: Option<&std::path::Path>, project: Option<&std::path::Path>) -> Self {
+        Self {
+            base: base.map(Into::into),
+            project: project.map(Into::into),
+        }
+    }
+
+    pub(super) fn file(path: &str) -> Self {
+        Self::new(std::path::Path::new(path).parent(), None)
+    }
+
+    /// Use the same document folder and project boundary as the live session.
+    pub fn of(session: &Session) -> Self {
+        Self {
+            base: session.link_base(),
+            project: session.link_root(),
+        }
+    }
+
+    pub(super) fn install(self, session: &mut Session) {
+        session.set_link_base(self.base);
+        session.set_link_root(self.project);
+    }
+}
+
+pub(super) fn rebuild(
+    registry: &Registry,
+    document: &Document,
+    current: &Session,
+) -> Result<Session, ProgramError> {
+    replay_inner(
+        registry,
+        document,
+        Some(current.brep_scope()),
+        ReplayLocation::of(current),
+    )
+    .map(|(session, _)| session)
+}
+
 /// Initialize a non-recording session carrying a document's name, units, layout, and parameters.
 pub(super) fn prepare_replay_session(document: &Document) -> Session {
     let mut session = Session::new();
@@ -669,7 +717,8 @@ pub fn replay_at(
     document: &Document,
     parent: Option<&std::path::Path>,
 ) -> Result<Session, ProgramError> {
-    replay_inner(registry, document, None, parent, None).map(|(session, _)| session)
+    replay_inner(registry, document, None, ReplayLocation::new(parent, None))
+        .map(|(session, _)| session)
 }
 
 /// Replay a document that is one file of a project rooted at `project`.
@@ -682,7 +731,13 @@ pub fn replay_in_project(
     parent: Option<&std::path::Path>,
     project: Option<&std::path::Path>,
 ) -> Result<Session, ProgramError> {
-    replay_inner(registry, document, None, parent, project).map(|(session, _)| session)
+    replay_inner(
+        registry,
+        document,
+        None,
+        ReplayLocation::new(parent, project),
+    )
+    .map(|(session, _)| session)
 }
 
 /// Replay a document into a fresh [`Session`] seeded with optional prior [`super::brep_scope::BRepScope`]
@@ -692,16 +747,16 @@ pub fn replay_with_prior_scope(
     document: &Document,
     prior: Option<&super::brep_scope::BRepScope>,
 ) -> Result<Session, ProgramError> {
-    replay_inner(registry, document, prior, None, None).map(|(session, _)| session)
+    replay_inner(registry, document, prior, ReplayLocation::default()).map(|(session, _)| session)
 }
 
 /// Install a program for further editing, retaining the references bound during replay.
 pub(super) fn replay_editable(
     registry: &Registry,
     document: &Document,
-    parent: Option<&std::path::Path>,
+    location: ReplayLocation,
 ) -> Result<Session, ProgramError> {
-    let (mut session, program) = replay_inner(registry, document, None, parent, None)?;
+    let (mut session, program) = replay_inner(registry, document, None, location)?;
     session.set_recording(true);
     session.set_program(program);
     Ok(session)
@@ -711,17 +766,13 @@ fn replay_inner(
     registry: &Registry,
     document: &Document,
     prior: Option<&super::brep_scope::BRepScope>,
-    link_base: Option<&std::path::Path>,
-    project: Option<&std::path::Path>,
+    location: ReplayLocation,
 ) -> Result<(Session, Vec<cadio_model::Record>), ProgramError> {
     validate(registry, document)?;
     let mut resolved = resolve_document(document)?;
     let ui = UiSnapshot::default();
     let mut session = prepare_replay_session(&resolved.document);
-    // Relative links resolve against the folder the document was opened from, which replay has
-    // to be told: the session has no path of its own until it is saved again.
-    session.set_link_base(link_base.map(std::path::Path::to_path_buf));
-    session.set_link_root(project.map(std::path::Path::to_path_buf));
+    location.install(&mut session);
     if !resolved.document.anchors.is_empty() {
         session.seed_signature_anchors(&resolved.document.anchors);
     }

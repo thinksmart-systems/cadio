@@ -6,6 +6,7 @@ mod sketch_pointer;
 mod step_export;
 
 use super::mass::VolumeTotal;
+use super::program::{ReplayLocation, replay_editable};
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1465,8 +1466,7 @@ fn open_replayed_session(
         .map_err(|error| CommandError::Refused(format!("cannot read {path}: {error}")))?;
     let document = cadio_model::Document::parse(&text)
         .map_err(|error| CommandError::Refused(error.to_string()))?;
-    let parent = std::path::Path::new(path).parent();
-    let mut replayed = super::program::replay_editable(registry, &document, parent)
+    let mut replayed = replay_editable(registry, &document, ReplayLocation::file(path))
         .map_err(|error| CommandError::Refused(error.to_string()))?;
     replayed.mark_saved(path.to_owned());
     replayed.view_mut().reset_inspection();
@@ -5890,10 +5890,8 @@ pub fn builtin() -> Vec<Command> {
                 })?;
                 let document = cadio_model::Document::parse(&text)
                     .map_err(|error| CommandError::Refused(error.to_string()))?;
-                let mut replayed = super::program::replay(ctx.registry, &document)
+                let replayed = replay_editable(ctx.registry, &document, ReplayLocation::file(&path))
                     .map_err(|error| CommandError::Refused(error.to_string()))?;
-                replayed.set_recording(true);
-                replayed.set_program(document.program.clone());
                 let name = document.name.clone();
                 *ctx.session = replayed;
                 Ok(DocumentPath {
@@ -9832,7 +9830,7 @@ pub fn builtin() -> Vec<Command> {
                 })?;
                 let saved = cadio_model::Document::parse(&text)
                     .map_err(|error| CommandError::Refused(format!("{}: {error}", params.path)))?;
-                let saved_session = super::program::replay(ctx.registry, &saved)
+                let saved_session = replay_editable(ctx.registry, &saved, ReplayLocation::file(&params.path))
                     .map_err(|error| CommandError::Refused(format!("{}: {error}", params.path)))?;
                 compare_sessions(&saved_session, ctx.session, Some(&params.path))
                     .map_err(CommandError::Refused)
@@ -11524,7 +11522,7 @@ fn read_records(
 ) -> Result<RunResult, CommandError> {
     let document = parse_document_text(text)?;
     let ran = document.program.len();
-    let replayed = super::program::replay_editable(registry, &document, None)
+    let replayed = replay_editable(registry, &document, ReplayLocation::of(session))
         .map_err(|error| CommandError::Refused(error.to_string()))?;
     session.replace_with(replayed);
     Ok(RunResult {
@@ -11546,7 +11544,7 @@ fn apply_rust_dsl_source(
     let parameters = evaluated.document.parameters.len();
     let bindings = evaluated.document.bindings.len();
     let ownership_entries = evaluated.bindings.len();
-    let mut replayed = super::program::replay_editable(registry, &evaluated.document, None)
+    let mut replayed = replay_editable(registry, &evaluated.document, ReplayLocation::of(session))
         .map_err(|error| CommandError::Refused(error.to_string()))?;
     replayed.set_rust_dsl_state(Some(source.to_owned()), Some(evaluated.bindings));
     session.replace_with(replayed);

@@ -241,21 +241,7 @@ impl LoadedFile {
 /// not: a link in a document that was never written down has no folder yet, and reading it from
 /// wherever the process happens to run would make one document mean two things.
 pub(super) fn root_of(session: &Session) -> PathBuf {
-    if let Some(base) = session.link_base() {
-        return base;
-    }
-    if let Some(path) = session.path() {
-        let path = Path::new(path);
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            return parent.to_path_buf();
-        }
-    }
-    if let Some(root) = session.link_root() {
-        return root;
-    }
-    program::data_dir()
+    session.link_base().unwrap_or_else(program::data_dir)
 }
 
 /// The folder a project may not be read out of: the outermost folder its documents resolve in.

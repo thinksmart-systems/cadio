@@ -1,0 +1,3 @@
+- [x] Reproduce the failed resize and preserve both document and project directories.
+- [x] Verify background rebuild with the native workbench and atomic failure when a component disappears.
+- [x] Verify recovery, text replay, comparison and independent transfer.
