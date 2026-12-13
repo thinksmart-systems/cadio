@@ -115,3 +115,118 @@ fn copying_the_rust_source_copies_the_visible_lift_or_authored_draft_to_the_nati
     app.click("source:copy_rust");
     assert_eq!(app.clipboard.text().as_deref(), Some(SOURCE.trim_end()));
 }
+
+#[test]
+fn partial_rust_cannot_replace_a_document_with_a_drawing() {
+    use nsh_core::clipboard::ClipboardBackend;
+    let mut app = super::mounted();
+    app.call("doc.create_body", json!({})).unwrap();
+    app.call(
+        "doc.create_drawing_sheet",
+        json!({"name":"plate","size":"a4"}),
+    )
+    .unwrap();
+    app.call("ui.source_mode", json!({"mode":"rust"})).unwrap();
+    let lifted = app.call("observe.rust_dsl", json!({})).unwrap();
+    assert_eq!(lifted["complete"], false);
+    app.click("source:copy_rust");
+    assert_eq!(app.clipboard.text().as_deref(), lifted["source"].as_str());
+    let before = app.call("observe.document", json!({})).unwrap();
+    if app.has("source:rust:apply") {
+        app.click("source:rust:apply");
+    }
+    assert_eq!(
+        app.call("observe.rust_dsl", json!({})).unwrap()["unlifted"],
+        lifted["unlifted"]
+    );
+    let after = app.call("observe.document", json!({})).unwrap();
+    assert_eq!(after["revision"], before["revision"]);
+    assert_eq!(after["undo_depth"], before["undo_depth"]);
+    assert!(!app.has("source:rust:apply"));
+    let err = app
+        .call("ui.rust_edit", json!({"active":true}))
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("doc.create_drawing_sheet"),
+        "{err}"
+    );
+    app.call("ui.source_mode", json!({"mode":"program"}))
+        .unwrap();
+    assert!(app.has("source:apply"));
+}
+
+#[test]
+fn adding_a_sheet_while_editing_rust_blocks_both_apply_gestures() {
+    let mut app = super::mounted();
+    app.call("doc.create_body", json!({})).unwrap();
+    app.call("ui.rust_edit", json!({"active":true})).unwrap();
+    app.call(
+        "doc.create_drawing_sheet",
+        json!({"name":"drawing","size":"a4"}),
+    )
+    .unwrap();
+    let before = app.call("observe.document", json!({})).unwrap();
+    app.click("source:rust:apply");
+    assert!(app.has("source:rust:error"));
+    assert!(app.keyboard_chord("ctrl+enter"));
+    let after = app.call("observe.document", json!({})).unwrap();
+    assert_eq!(after["revision"], before["revision"]);
+    assert_eq!(after["undo_depth"], before["undo_depth"]);
+    assert_eq!(
+        app.call("observe.rust_dsl", json!({})).unwrap()["complete"],
+        false
+    );
+    app.click("source:rust:cancel");
+    assert!(!app.has("source:rust:apply"));
+}
+
+#[test]
+fn unavailable_projection_identifies_its_source_in_the_rust_editor() {
+    let mut app = super::mounted();
+    let text = r#"# cadio-document 2
+! id mount
+! name Mount
+! units mm
++ plate/base doc.create_body {"width":20,"height":8,"above":1,"below":1} @ src/lib.rs:2
++ rib/section doc.create_profile {"points":[[-10,-4],[10,-4],[0,4]],"below":1,"above":1,"projections":[{"entity":"plate/base","edge":10,"vertices":[0,1]}]} @ src/lib.rs:6
+"#;
+    app.call("doc.load_text", json!({"text":text})).unwrap();
+    let err = app
+        .call("ui.rust_edit", json!({"active":true}))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("plate/base") && err.contains("rib/section"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_staged_program_cannot_hide_new_drawing_records_from_the_rust_editor() {
+    let mut app = super::mounted();
+    app.call("doc.create_body", json!({})).unwrap();
+    let state = app.state.clone();
+    let snapshot = || cadio_app::session::program::save(state.borrow().session()).to_text();
+    let body_only = snapshot();
+    app.call("ui.set_text", json!({"text":body_only})).unwrap();
+    app.call("ui.rust_edit", json!({"active":true})).unwrap();
+    app.call(
+        "doc.create_drawing_sheet",
+        json!({"name":"layout","size":"a4"}),
+    )
+    .unwrap();
+
+    let before = snapshot();
+    app.click("source:rust:apply");
+    assert_eq!(snapshot(), before);
+    assert!(app.keyboard_chord("ctrl+enter"));
+    assert_eq!(snapshot(), before);
+    app.click("source:rust:cancel");
+    let err = app
+        .call("ui.rust_edit", json!({"active":true}))
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("doc.create_drawing_sheet"),
+        "{err}"
+    );
+}

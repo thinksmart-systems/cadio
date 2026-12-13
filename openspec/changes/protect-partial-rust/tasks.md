@@ -1,0 +1,2 @@
+- [x] Guard editing and committing using the lift result. Preserve explicit document replacement outside the editor.
+- [x] Exercise the mounted source controls, shortcut and undo state. Check literal drag and release with uncaptured logs.
