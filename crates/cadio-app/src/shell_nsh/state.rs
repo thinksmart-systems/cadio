@@ -926,6 +926,8 @@ impl Workbench {
                     Some("box_select")
                 } else if self.dismiss_dimension() {
                     Some("sketch_input")
+                } else if self.clear_sketch_selection() {
+                    Some("sketch_selection")
                 } else if self.sketch_open() {
                     self.cancel_sketch();
                     Some("sketch")

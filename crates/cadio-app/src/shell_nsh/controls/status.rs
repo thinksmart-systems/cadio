@@ -14,28 +14,31 @@ pub(super) fn strip(
             let agent = &s.agent;
             let agent_label = if let Some(command) = &agent.current {
                 format!("agent · {command}")
-            } else if let Some(last) = agent.journal.first() {
-                let outcome = if last.ok {
-                    format!("{:.1} ms", last.elapsed_ms)
-                } else {
-                    last.kind.as_deref().unwrap_or("refused").to_owned()
-                };
-                format!("agent · {outcome} · {}", agent.calls)
+            } else if let Some(last) = agent
+                .journal
+                .first()
+                .filter(|e| !e.ok || s.failed_plans.contains_key(&e.sequence))
+            {
+                format!("Agent · {}", last.kind.as_deref().unwrap_or("Check task"))
             } else if agent.listening {
-                "agent: listening".into()
+                "Agent".into()
             } else {
-                "agent: closed".into()
+                "Agent offline".into()
             };
             let selection = d.view().selection();
             (
                 d.unit().as_str(),
                 d.source(),
                 d.revision(),
-                d.undo_depth(),
+                s.sketch_draft()
+                    .map_or_else(|| d.undo_depth(), |draft| draft.undo_depth()),
                 agent.listening,
                 agent_label,
                 selection.filter(),
                 selection.picks().len(),
+                s.sketch_draft().map(|d| d.selection_count()),
+                d.view().camera().projection(),
+                s.window_width < 970.,
             )
         })
     });
@@ -56,7 +59,19 @@ pub(super) fn strip(
             .child(dynamic(move || {
                 is_dark.get();
                 let t = w.colors();
-                let (unit, source, rev, undo, listening, agent, filter, picks) = status.get();
+                let (
+                    unit,
+                    source,
+                    rev,
+                    undo,
+                    listening,
+                    agent,
+                    filter,
+                    picks,
+                    sketch,
+                    projection,
+                    narrow,
+                ) = status.get();
                 let dot = |ink| view().size(px(6.)).rounded_full().bg(ink);
                 let separated = || view().w(px(1.)).h(px(12.)).bg(color!(t, rule));
                 let label = |value: String| {
@@ -70,7 +85,9 @@ pub(super) fn strip(
                     Faces => ("faces", "edges"),
                     Edges => ("edges", "both"),
                 };
-                let select = if picks == 0 {
+                let select = if narrow {
+                    mode.to_owned()
+                } else if picks == 0 {
                     format!("{mode} · nothing selected")
                 } else {
                     format!("{mode} · {picks} selected")
@@ -83,23 +100,8 @@ pub(super) fn strip(
                 let field = || row().h(px(18.)).px(px(4.)).gap(px(4.));
                 row()
                     .gap(px(t.gap))
-                    .flex_shrink_0()
-                    .child(pane(
-                        w,
-                        "status:unit",
-                        field()
-                            .px(px(5.))
-                            .rounded(px(t.radius_chip))
-                            .bg(color!(t, chip))
-                            .child(ribbon::glyph(
-                                &t,
-                                crate::icons::CadioIcon::Measure,
-                                false,
-                                12.,
-                            ))
-                            .child(label(unit.into())),
-                    ))
-                    .child(separated())
+                    .flex_1()
+                    .min_w_0()
                     .child(pane(
                         w,
                         "status:source",
@@ -108,12 +110,32 @@ pub(super) fn strip(
                             .child(label(source.label().into())),
                     ))
                     .child(separated())
-                    .child(pane(
-                        w,
-                        "status:revision",
-                        field().child(label(format!("r{rev}"))),
-                    ))
-                    .child(separated())
+                    .child(if let Some(count) = sketch {
+                        if count == 0 {
+                            field().child(label("Sketch".into()))
+                        } else {
+                            button(
+                                w,
+                                "status:sketch",
+                                format!("{count} selected"),
+                                "sketch.select_segment",
+                                json!({"clear":true}),
+                            )
+                            .h(px(18.))
+                            .bg(color!(t, status))
+                            .tooltip(tooltip_text(t, "Clear sketch selection".into()))
+                        }
+                    } else {
+                        button(
+                            w,
+                            "status:filter",
+                            select,
+                            "select.filter",
+                            json!({"filter":next}),
+                        )
+                        .h(px(18.))
+                        .bg(color!(t, status))
+                    })
                     .child(pane(
                         w,
                         "status:agent",
@@ -125,39 +147,50 @@ pub(super) fn strip(
                             }))
                             .child(label(agent)),
                     ))
+                    .child(view().flex_1().min_w_0())
+                    .child(
+                        view()
+                            .child(label(match projection {
+                                cadio_viewer::Projection::Orthographic => "Orthographic".into(),
+                                cadio_viewer::Projection::Perspective => "Perspective".into(),
+                            }))
+                            .style_when(move || narrow, |v| v.hidden()),
+                    )
+                    .child(pane(w, "status:unit", field().child(label(unit.into()))))
+                    .child(separated())
+                    .child(pane(
+                        w,
+                        "status:revision",
+                        field().child(label(format!("Rev {rev}"))),
+                    ))
                     .child(separated())
                     .child(pane(
                         w,
                         "status:undo",
-                        field()
-                            .child(ribbon::glyph(&t, crate::icons::CadioIcon::Undo, false, 12.))
-                            .child(label(undo.to_string())),
+                        field().child(label(if sketch.is_some() {
+                            format!("Sketch undo {undo}")
+                        } else {
+                            format!("Undo {undo}")
+                        })),
                     ))
-                    .child(separated())
-                    .child(
-                        button(
-                            w,
-                            "status:filter",
-                            select,
-                            "select.filter",
-                            json!({"filter":next}),
-                        )
-                        .h(px(18.))
-                        .border(px(1.))
-                        .border_color(color!(t, rule)),
-                    )
             }))
             .child(updater)
-            .child(view().flex_1().min_w_0())
             .child(pane(
                 w,
                 "status:message",
                 view().max_w(px(280.)).min_w_0().child(
-                    text(move || message.get())
-                        .truncate()
-                        .min_w_0()
-                        .text_color(move || color!(crate::theme::tokens(is_dark.get()), dim))
-                        .text_size(px(t.text_caption)),
+                    text(move || {
+                        let m = message.get();
+                        if m == "ready" || m == "system.press" {
+                            String::new()
+                        } else {
+                            m
+                        }
+                    })
+                    .truncate()
+                    .min_w_0()
+                    .text_color(move || color!(crate::theme::tokens(is_dark.get()), dim))
+                    .text_size(px(t.text_caption)),
                 ),
             ))
             .child(

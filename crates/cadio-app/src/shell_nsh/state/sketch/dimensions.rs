@@ -63,17 +63,19 @@ impl Draft {
             self.freeform.typed.clear();
             return Ok(());
         }
-        let Some(expr) = expr else {
+        let on_edge = self.freeform.closed && !self.selected_segments.is_empty();
+        if expr.is_none() && !on_edge {
             self.numeric(raw)?;
             self.freeform.typed.clear();
             return Ok(());
         };
         let val = scalar
             .filter(|x| x.is_finite() && *x > 0.)
-            .ok_or_else(|| refusal("a sketch formula must evaluate to a finite positive number"))?;
-        if self.freeform.closed
-            && let Some(&i) = self.selected_segments.last()
-        {
+            .ok_or_else(|| refusal("enter a positive dimension or expression"))?;
+        if on_edge {
+            let &[i] = self.selected_segments.as_slice() else {
+                return Err(refusal("select one edge to dimension"));
+            };
             let (a, b) = self
                 .contour()
                 .segment_endpoints(i)
@@ -83,11 +85,16 @@ impl Draft {
             } else {
                 K::Distance { a, b, value: val }
             };
-            self.set_dimension(kind, Some(expr))?;
-            self.solve(None);
+            self.set_dimension(kind, expr)?;
+            if self.solve(None).status == ConstraintStatus::OverConstrained {
+                return Err(refusal("this value makes the sketch over-constrained"));
+            }
             self.freeform.typed.clear();
             return Ok(());
         }
+        let Some(expr) = expr else {
+            return Err(refusal("enter an expression"));
+        };
         let previous = self.points.len();
         let tool = self.tool.clone();
         let final_slot = self.freeform.slot_end.is_some();
@@ -305,31 +312,6 @@ impl Draft {
             .unwrap_or_default();
         (self.freeform.editing, value)
     }
-    pub(in crate::shell_nsh) fn detail(&self) -> String {
-        if let Some(i) = self.freeform.projection
-            && let Some(link) = self.links.get(i)
-        {
-            return format!(
-                "Projection of {} / edge {} · {} sampled points",
-                link.entity,
-                link.edge,
-                link.points.len()
-            );
-        }
-        if let Some(i) = self.freeform.editing {
-            return format!("Edit dimension {} · enter a number or =expression", i + 1);
-        }
-        if !self.freeform.typed.is_empty() {
-            return self.freeform.typed.clone();
-        }
-        if self.constraints.is_empty() {
-            return "Click to draw or enter coordinates".into();
-        }
-        self.status
-            .as_ref()
-            .map(|r| crate::sketch_tools::inference::status_text(r.status))
-            .unwrap_or_default()
-    }
 }
 impl Workbench {
     pub(in crate::shell_nsh) fn auto_constraints_enabled(&self) -> bool {
@@ -350,34 +332,12 @@ impl Workbench {
             .and_then(|n| n.parse::<usize>().ok())
         {
             let link = d.links.get(i)?;
+            d.selected_segments.clear();
             d.freeform.projection = Some(i);
             d.freeform.editing = None;
             return Some(Ok(done(json!({"entity":link.entity,"edge":link.edge}))));
         }
-        let i = name
-            .strip_prefix("sketch:constraint:")?
-            .parse::<usize>()
-            .ok()?;
-        let c = d.constraints.get(i)?;
-        d.freeform.projection = None;
-        match c.kind {
-            K::Distance { .. } | K::Radius { .. } => {
-                d.freeform.editing = Some(i);
-                d.freeform.typed = d.input_context().1;
-            }
-            K::Horizontal { segment } | K::Vertical { segment } => {
-                d.selected_segments = vec![segment];
-            }
-            K::Equal { a, b } | K::Perpendicular { a, b } | K::Parallel { a, b } => {
-                d.selected_segments = vec![a, b]
-            }
-            K::Tangent { line, arc } => d.selected_segments = vec![line, arc],
-            K::Concentric { a, .. } => d.selected_segments = vec![a],
-            K::Fixed { .. } => {}
-        }
-        Some(Ok(done(
-            json!({"index":i,"editing":d.freeform.editing,"selected_segments":d.selected_segments}),
-        )))
+        d.inspect_relation(name)
     }
 }
 pub(super) fn existing_bindings(
@@ -423,8 +383,10 @@ impl Workbench {
             .unwrap_or("")
     }
     pub(in crate::shell_nsh) fn set_sketch_buffer(&mut self, text: &str) {
-        if let Some(d) = self.tabs[self.active].sketch.as_mut() {
+        let tab = &mut self.tabs[self.active];
+        if let Some(d) = tab.sketch.as_mut() {
             text.clone_into(&mut d.freeform.typed);
+            d.frame_input(&mut tab.session);
         }
     }
     pub(in crate::shell_nsh) fn dismiss_dimension(&mut self) -> bool {
@@ -441,12 +403,18 @@ impl Workbench {
     /// Only the focused canvas forwards printable keys. Return/Escape use the window's existing
     /// registry shortcuts so that the same native key never submits or dismisses twice.
     pub(in crate::shell_nsh) fn sketch_character(&mut self, key: &str) -> bool {
-        let Some(d) = self.tabs[self.active].sketch.as_mut() else {
+        let tab = &mut self.tabs[self.active];
+        let Some(d) = tab.sketch.as_mut() else {
             return false;
         };
+        if !d.accepts_input() {
+            return false;
+        }
         let text = &mut d.freeform.typed;
         if key == "Backspace" {
-            return text.pop().is_some();
+            let changed = text.pop().is_some();
+            d.frame_input(&mut tab.session);
+            return changed;
         }
         let mut chars = key.chars();
         let Some(c) = chars.next() else {
@@ -458,9 +426,10 @@ impl Workbench {
         if c.is_ascii_digit()
             || matches!(c, '.' | '-' | '=')
             || text.starts_with('=')
-            || (!text.is_empty() && matches!(c, ',' | 'x' | 'X' | ' '))
+            || (!text.is_empty() && crate::session::sketch_constraints::input_separator(c))
         {
             text.push(c);
+            d.frame_input(&mut tab.session);
             true
         } else {
             false
