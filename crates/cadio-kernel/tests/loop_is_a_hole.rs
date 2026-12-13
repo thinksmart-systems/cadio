@@ -71,6 +71,11 @@ fn a_bored_plate_states_the_bore_and_the_bore_wall_states_no_hole() {
 fn both_hole_rims_wind_clockwise_as_seen_from_their_outward_cap_normal() {
     let bored =
         cadio_kernel::cut_through_hole(&plate(), cadio_kernel::Hole::at(0.0, 0.0, 3.0)).unwrap();
+    assert_inner_winding(&bored);
+    assert_inner_winding(&cut(&plate(), &bore(-3., 3.)).unwrap());
+}
+
+fn assert_inner_winding(bored: &Body) {
     let mut rims = 0;
     for cap in &bored.shells[0].faces {
         let Some(SurfaceDef::Plane { normal, .. }) = bored.surface(cap.surface) else {
@@ -78,7 +83,8 @@ fn both_hole_rims_wind_clockwise_as_seen_from_their_outward_cap_normal() {
         };
         for ring in cap.loops.iter().filter(|ring| ring.internal) {
             let coedge = &ring.coedges[0];
-            let curve = bored.curve(bored.edge(coedge.edge).unwrap().curve).unwrap();
+            let edge = bored.edge(coedge.edge).expect("cap edge");
+            let curve = bored.curve(edge.curve).expect("rim curve");
             let a = curve.point_at(0.0);
             let b = curve.point_at(0.25);
             let c = curve.point_at(0.5);

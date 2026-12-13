@@ -1,9 +1,24 @@
 use super::{checked_step_solid, run_plan};
+use cadio_app::session::driver::Driver;
 use serde_json::json;
+
+pub(super) fn right_side(driver: &Driver, id: &str) -> u64 {
+    let body = driver
+        .session()
+        .document_feature(id)
+        .unwrap()
+        .body
+        .as_deref()
+        .unwrap();
+    cadio_kernel::direct::support_planes(body)
+        .find(|(_, p)| p.normal.x > 0.99)
+        .expect("right side")
+        .0
+        .value()
+}
 
 #[test]
 fn edits_after_drilling_survive_a_plate_and_hole_resize() {
-    use cadio_app::session::driver::Driver;
     let tmp = crate::support::TempDirGuard::new("edited-drill");
     let file = tmp.path("resized.step");
     let saved = tmp.path("plate.cadio");

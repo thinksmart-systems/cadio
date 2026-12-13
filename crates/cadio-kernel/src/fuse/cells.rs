@@ -35,6 +35,56 @@ pub(super) struct CellCoedge {
     pub(super) sense: Sense,
 }
 
+/// A closed section is split into arcs to walk the planar arrangement.
+/// Reunite a full turn before sewing it to the opposite periodic boundary.
+fn whole_ellipse(
+    coedges: &[CellCoedge],
+    surface: &SurfaceDef,
+    tolerance: Tolerance,
+) -> Option<CellCoedge> {
+    if coedges.len() < 2 || !matches!(surface, SurfaceDef::Plane { .. }) {
+        return None;
+    }
+    let mut turned = 0.;
+    let mut section = None;
+    for coedge in coedges {
+        let CurveDef::Ellipse {
+            centre,
+            normal,
+            x_axis,
+            major,
+            minor,
+            span,
+            ..
+        } = coedge.curve
+        else {
+            return None;
+        };
+        let curve = CurveDef::ellipse(centre, normal, x_axis, major, minor);
+        if section.as_ref().is_some_and(|s| *s != curve) {
+            return None;
+        }
+        section = Some(curve);
+        turned += span * coedge.sense.sign();
+    }
+    if (turned.abs() - std::f64::consts::TAU).abs() > tolerance.angular {
+        return None;
+    }
+    let curve = section?;
+    let point = curve.point_at(0.);
+    Some(CellCoedge {
+        from: point,
+        to: point,
+        pcurve: pcurve::curve_on(surface, &curve),
+        curve,
+        sense: if turned > 0. {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        },
+    })
+}
+
 pub(super) fn cell_of(
     side: Side,
     origin: EntityId,
@@ -75,6 +125,9 @@ pub(super) fn cell_of(
                 sense: coedge.sense,
             });
         }
+        if let Some(section) = whole_ellipse(&coedges, &surface, body.tolerance) {
+            coedges = vec![section];
+        }
         if !coedges.is_empty() {
             loops.push(CellLoop {
                 internal: loop_.internal,
@@ -93,7 +146,7 @@ pub(super) fn cell_of(
     }
 }
 
-/// A cylindrical or conical wall cut by level circles, stated directly as the bands between them.
+/// A cylindrical or conical wall cut by non-crossing sections, stated directly as the bands between them.
 ///
 /// A wall's own chart is a rectangle with a doubled seam, and a single closed cut across it is the
 /// case the parameter-plane splitter leaves whole. The cut itself already states its height, so the
@@ -142,7 +195,33 @@ pub(super) fn split_band_levels(
         }
     };
 
+    // A plane cuts a cylinder at height v + slope · radial_unit.
+    // Successive sections bound a band only if ordered on *every* generator.
+    let mut sections = Vec::new();
     for cut in cuts {
+        if let CurveDef::Ellipse {
+            centre,
+            normal,
+            span,
+            ..
+        } = cut.curve_3d
+        {
+            let SurfaceDef::Cylinder { origin, radius, .. } = *surface else {
+                return Ok(None);
+            };
+            let along = normal.dot(axis);
+            if !cut.closed
+                || span.abs() != std::f64::consts::TAU
+                || along.abs() <= tolerance.angular
+                || domain.u1 - domain.u0 < std::f64::consts::TAU - tolerance.angular
+            {
+                return Ok(None);
+            }
+            let v = (centre - origin).dot(axis);
+            let slope = (axis - normal * (1. / along)) * radius;
+            sections.push((v, slope, Some(&cut.curve_3d)));
+            continue;
+        }
         let p_start = cut.pcurve.point_at(0.0);
         let p_end = cut.pcurve.point_at(1.0);
         if (p_start.x - p_end.x).abs() <= 1e-6
@@ -197,7 +276,7 @@ pub(super) fn split_band_levels(
             }
         }
     }
-    let mut levels: Vec<f64> = Vec::new();
+
     for mut entry in coverage {
         if !entry.closed {
             if entry.spans.is_empty() {
@@ -219,30 +298,35 @@ pub(super) fn split_band_levels(
                 return Ok(None);
             }
         }
-        levels.push(entry.v);
+        sections.push((entry.v, Vector3::ZERO, None));
     }
-    if levels.is_empty() {
+    if sections.is_empty() {
         return Ok(None);
     }
-    levels.sort_by(|one, other| one.total_cmp(other));
-    let mut bounds = vec![domain.v0];
-    bounds.extend(levels);
-    bounds.push(domain.v1);
+    sections.sort_by(|one, other| one.0.total_cmp(&other.0));
+    sections.insert(0, (domain.v0, Vector3::ZERO, None));
+    sections.push((domain.v1, Vector3::ZERO, None));
+    if sections
+        .windows(2)
+        .any(|p| p[1].0 - p[0].0 <= (p[1].1 - p[0].1).length() + tolerance.linear)
+    {
+        return Ok(None);
+    }
     let mut builder = Builder::new();
     let mut vertices: Vec<Vertex> = Vec::new();
     let mut curves: Vec<CurveDef> = Vec::new();
     let mut edges: Vec<Edge> = Vec::new();
     let mut faces = Vec::new();
     let mut ids = Vec::new();
-    let mut rims: Vec<(f64, EntityId, PCurve)> = Vec::new();
-    for v in bounds.iter().copied() {
-        let Some(circle) = level_circle(surface, v) else {
+    let mut rims = Vec::new();
+    for &(v, slope, section) in &sections {
+        let Some(curve) = section.cloned().or_else(|| level_circle(surface, v)) else {
             return Ok(None);
         };
-        let Some(pcurve) = sampled_pcurve(surface, &circle, tolerance) else {
+        let Some(pcurve) = sampled_pcurve(surface, &curve, tolerance) else {
             return Ok(None);
         };
-        let point = circle.point_at(0.0);
+        let point = curve.point_at(0.0);
         let vertex = builder.id();
         vertices.push(Vertex {
             id: vertex,
@@ -250,7 +334,7 @@ pub(super) fn split_band_levels(
             tolerance,
         });
         let index = curves.len();
-        curves.push(circle);
+        curves.push(curve);
         let edge = builder.id();
         edges.push(Edge {
             id: edge,
@@ -258,26 +342,11 @@ pub(super) fn split_band_levels(
             vertices: [vertex, vertex],
             tolerance,
         });
-        rims.push((v, edge, pcurve));
+        rims.push((v, slope.length(), edge, pcurve));
     }
-    let rim_of = |v: f64| -> Option<(EntityId, PCurve)> {
-        rims.iter()
-            .find(|(level, _, _)| (*level - v).abs() <= 1e-12)
-            .map(|(_, edge, pcurve)| (*edge, pcurve.clone()))
-    };
-    for pair in bounds.windows(2) {
-        let (low, high) = (pair[0], pair[1]);
-        if high - low <= tolerance.linear {
-            continue;
-        }
-        let (Some((low_edge, low_pcurve)), Some((high_edge, high_pcurve))) =
-            (rim_of(low), rim_of(high))
-        else {
-            return Err(KernelError::unsupported(
-                Capability::Boolean(BooleanOperation::Union),
-                "a wall's rim does not state a circle this build can write".to_owned(),
-            ));
-        };
+    for pair in rims.windows(2) {
+        let (low, low_range, low_edge, low_pcurve) = &pair[0];
+        let (high, high_range, high_edge, high_pcurve) = &pair[1];
         let id = builder.id();
         ids.push(id);
         faces.push(Face {
@@ -289,8 +358,8 @@ pub(super) fn split_band_levels(
                     internal: false,
                     split: None,
                     coedges: vec![Coedge {
-                        pcurve: Some(high_pcurve),
-                        edge: high_edge,
+                        pcurve: Some(high_pcurve.clone()),
+                        edge: *high_edge,
                         sense: Sense::Forward,
                     }],
                 },
@@ -298,20 +367,25 @@ pub(super) fn split_band_levels(
                     internal: false,
                     split: None,
                     coedges: vec![Coedge {
-                        pcurve: Some(low_pcurve),
-                        edge: low_edge,
+                        pcurve: Some(low_pcurve.clone()),
+                        edge: *low_edge,
                         sense: Sense::Reversed,
                     }],
                 },
             ],
-            domain: Some(Domain::new(domain.u0, domain.u1, low, high)),
+            domain: Some(Domain::new(
+                domain.u0,
+                domain.u1,
+                low - low_range,
+                high + high_range,
+            )),
             tolerance: face.tolerance,
         });
     }
     if faces.is_empty() {
         return Ok(None);
     }
-    let _ = axis;
+
     let mut body = Body {
         kind: BodyKind::Sheet,
         id: builder.id(),
@@ -373,7 +447,12 @@ pub(super) fn rewrite_band_sheet(sheet: &mut Body, tolerance: Tolerance) {
                     .edge(coedge.edge)
                     .and_then(|edge| sheet.curve(edge.curve))
                     .is_some_and(|curve| {
-                        matches!(curve, CurveDef::Nurbs(_) | CurveDef::CylinderSeam { .. })
+                        matches!(
+                            curve,
+                            CurveDef::Nurbs(_)
+                                | CurveDef::CylinderSeam { .. }
+                                | CurveDef::Ellipse { .. }
+                        )
                     })
             })
     });
@@ -554,6 +633,9 @@ pub(super) fn exact_cut(
 
 /// The cut restated as the one circle it lies on, when it does.
 pub(super) fn circle_restatement(cut: &SplitCurve, tolerance: Tolerance) -> Option<CurveDef> {
+    if matches!(cut.curve_3d, CurveDef::Ellipse { .. }) {
+        return None;
+    }
     if matches!(cut.curve_3d, CurveDef::Circle { .. }) {
         return Some(cut.curve_3d.clone());
     }
@@ -1119,6 +1201,45 @@ pub(super) fn dome_cell_probe(body: &Body, face: EntityId, tolerance: Tolerance)
     sheet_face_probe(body, face.id, tolerance)
 }
 
+/// A complete periodic band has no closed polygon in the chart. Probe
+/// halfway between the two rims along the same generator, even if tilted.
+fn band_probe(body: &Body, face: &Face, surface: &SurfaceDef) -> Option<Point3> {
+    let SurfaceDef::Cylinder { axis, .. } = surface else {
+        return None;
+    };
+    let [bottom, top] = face.loops.as_slice() else {
+        return None;
+    };
+    let ray = surface.eval(0., 0.).point;
+    let axis = axis.normalized()?;
+    let height = |rim: &Loop| {
+        let [coedge] = rim.coedges.as_slice() else {
+            return None;
+        };
+        let edge = body.edge(coedge.edge)?;
+        match *body.curve(edge.curve)? {
+            CurveDef::Circle {
+                centre,
+                normal,
+                span,
+                ..
+            }
+            | CurveDef::Ellipse {
+                centre,
+                normal,
+                span,
+                ..
+            } if span.abs() == std::f64::consts::TAU
+                && normal.dot(axis).abs() > body.tolerance.angular =>
+            {
+                Some((centre - ray).dot(normal) / normal.dot(axis))
+            }
+            _ => None,
+        }
+    };
+    Some(ray + axis * ((height(bottom)? + height(top)?) * 0.5))
+}
+
 /// A point inside a cell, read from its own parameter-plane boundary.
 ///
 /// A dome's cells are bounded by open arcs and a rim arc, a loop the generic interior search reads
@@ -1136,6 +1257,9 @@ pub(super) fn sheet_face_probe(
         .find(|candidate| candidate.id == face)?
         .clone();
     let surface = body.surface(face.surface)?.clone();
+    if let Some(point) = band_probe(body, &face, &surface) {
+        return Some(point);
+    }
     let period = surface_period_u(&surface, tolerance);
     let mut polygons: Vec<Vec<Point2>> = Vec::new();
     for loop_ in &face.loops {

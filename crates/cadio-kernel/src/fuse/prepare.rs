@@ -18,6 +18,30 @@ pub(super) fn prepare_pair(
         close_untrimmed(body, tolerance)?;
         pcurve::fill_pcurves(body);
         subdivide_line_pcurves(body);
+        // The UV box can belong to the opposite plane frame on an imported face.
+        // In that case the trims, not the stale bounds, determine the new box.
+        for face in body.shells.iter_mut().flat_map(|shell| &mut shell.faces) {
+            if let Some(domain) = face.domain
+                && matches!(
+                    body.surfaces.get(face.surface.0),
+                    Some(SurfaceDef::Plane { .. })
+                )
+                && face
+                    .loops
+                    .iter()
+                    .flat_map(|l| &l.coedges)
+                    .filter_map(|c| c.pcurve.as_ref())
+                    .any(|pc| {
+                        let p = pc.point_at(0.);
+                        p.x < domain.u0 - tolerance.linear
+                            || p.x > domain.u1 + tolerance.linear
+                            || p.y < domain.v0 - tolerance.linear
+                            || p.y > domain.v1 + tolerance.linear
+                    })
+            {
+                face.domain = None;
+            }
+        }
         stamp_domains(body, tolerance);
     }
     let prepared = |body: Body| {

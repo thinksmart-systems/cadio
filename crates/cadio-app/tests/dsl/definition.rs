@@ -1,21 +1,17 @@
 use cadio_app::session::driver::Driver;
+#[path = "../support/bore.rs"]
+mod bore;
 use serde_json::json;
 
 #[test]
 fn a_lifted_occurrence_still_places_the_selected_definition() {
-    let mut d = Driver::new();
+    let mut d = bore::cut_stock(3.);
+    let wall = bore::bore_at(&d, "f3", 3.);
     for (id, params) in [
-        (
-            "doc.create_body",
-            json!({"width":20,"height":10,"below":5,"above":5}),
-        ),
-        ("doc.create_cylinder", json!({"radius":2,"height":24})),
-        ("doc.place", json!({"id":"f2","x":3})),
-        ("doc.cut", json!({"target":"f1","tool":"f2"})),
         ("doc.occurrence", json!({"definition":"f3","x":80})),
         (
             "doc.offset_faces",
-            json!({"id":"f3","faces":[2],"distance":0.5}),
+            json!({"id":"f3","faces":[wall],"distance":0.5}),
         ),
         (
             "doc.create_body",

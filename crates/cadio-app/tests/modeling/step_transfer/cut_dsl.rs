@@ -7,15 +7,9 @@ use serde_json::json;
 #[test]
 fn a_placed_cut_and_its_edited_wall_round_trip_through_rust() {
     let dir = TempDirGuard::new("rust-cut");
-    let mut d = Driver::new();
+    let mut d = super::cut_stock(3.);
+    let bore = super::bore_at(&d, "f3", 3.);
     for (id, params) in [
-        (
-            "doc.create_body",
-            json!({"width":20,"height":10,"below":5,"above":5}),
-        ),
-        ("doc.create_cylinder", json!({"radius":2,"height":24})),
-        ("doc.place", json!({"id":"f2","x":3})),
-        ("doc.cut", json!({"target":"f1","tool":"f2"})),
         ("doc.set_parameter", json!({"name":"bore","expr":"4"})),
         (
             "doc.bind_parameter",
@@ -23,7 +17,7 @@ fn a_placed_cut_and_its_edited_wall_round_trip_through_rust() {
         ),
         (
             "doc.offset_faces",
-            json!({"id":"f3","faces":[2],"distance":0.5}),
+            json!({"id":"f3","faces":[bore],"distance":0.5}),
         ),
     ] {
         d.call(id, params).unwrap();

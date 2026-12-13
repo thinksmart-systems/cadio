@@ -23,7 +23,7 @@ crates/cadio-exchange/src/pdf.rs 2017
 crates/cadio-exchange/src/svg.rs 2737
 crates/cadio-exchange/tests/step_interop_corpus.rs 2593
 crates/cadio-kernel/src/blend.rs 18553
-crates/cadio-kernel/src/boolean.rs 2501
+crates/cadio-kernel/src/boolean.rs 2232
 crates/cadio-kernel/src/cellular_partition.rs 1562
 crates/cadio-kernel/src/constraint.rs 5220
 crates/cadio-kernel/src/direct.rs 2796
@@ -41,7 +41,7 @@ crates/cadio-kernel/src/tessellate.rs 6231
 crates/cadio-kernel/tests/blend.rs 1655
 crates/cadio-kernel/tests/blend_l5.rs 1880
 crates/cadio-kernel/tests/classify.rs 1561
-crates/cadio-kernel/tests/kernel.rs 2309
+crates/cadio-kernel/tests/kernel.rs 2183
 crates/cadio-kernel/tests/moments.rs 2090
 crates/cadio-kernel/tests/nurbs_ops.rs 1620
 crates/cadio-kernel/tests/shell.rs 1835

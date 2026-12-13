@@ -9,15 +9,12 @@
 //!
 //! Everything outside those closures is refused by name rather than approximated.
 
-use std::collections::BTreeSet;
-
 use cadio_model::{
     Body, Builder, Coedge, CurveDef, CurveRef, Edge, EntityId, Face, Loop, Point3, Sense, Shell,
     SurfaceDef, SurfaceRef, Tolerance, TopologyJournal, Vector3, Vertex,
 };
 
 use crate::capability::{BooleanOperation, Capability};
-use crate::cell_tracker::signatures_of;
 use crate::error::KernelError;
 use crate::intersect::{IntersectError, IntersectionCurve, surface_intersection};
 
@@ -147,272 +144,51 @@ pub fn cut_through_hole(target: &Body, hole: Hole) -> Result<Body, KernelError> 
     Ok(body)
 }
 
-/// Remove the part of a cylindrical tool that lies inside a plate.
-///
-/// The first boolean whose boundary is not read from a profile outline. Each cap's hole rim
-/// is where that cap's plane meets the tool's lateral surface — a **circle** when the axis is
-/// perpendicular to the cap, an **ellipse** (semi-axes `r` and `r / sin φ`) when it is oblique —
-/// and the seam on the tool's wall is the axial line the plane through the axis cuts. The
-/// perpendicular rims come from [`surface_intersection`]; the oblique rim's axes are stated
-/// here, because a section is not a curve that module returns as data.
-///
-/// Cut `tool` from `target`: uses the exact planar-plate cylindrical through-hole fast-path
-/// when applicable, and routes general/curved solid operands through [`crate::fuse::general_fuse`].
+/// Remove the tool using cellular fusion. Plate drilling requires a fully penetrating tool.
 pub fn cut(target: &Body, tool: &Body) -> Result<Body, KernelError> {
     cut_journalled(target, tool).map(|(body, _)| body)
 }
 
-/// Cut `tool` from `target` and return the resulting body together with its [`TopologyJournal`].
-///
-/// Uses the exact planar-plate cylindrical through-hole fast-path when applicable, and routes
-/// general/curved solid operands through [`crate::fuse::general_fuse`].
+/// Cut and retain the cell decomposition's topology history.
 pub fn cut_journalled(target: &Body, tool: &Body) -> Result<(Body, TopologyJournal), KernelError> {
-    let fast_tol = Tolerance::for_scale(target.extent());
-    let is_planar_plate = plate_of(target, BooleanOperation::Removal, fast_tol.linear).is_ok();
-    let has_general_curved = |body: &Body| {
-        body.surfaces.iter().any(|surface| {
-            !matches!(
-                surface,
-                SurfaceDef::Plane { .. } | SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. }
-            )
-        })
-    };
-    if !is_planar_plate || has_general_curved(target) || has_general_curved(tool) {
-        let general_tol = Tolerance::for_scale(target.extent().max(tool.extent()));
-        match crate::fuse::general_fuse(target, tool, BooleanOperation::Removal, general_tol) {
-            Ok(res) => return Ok((res.body, res.journal)),
-            Err(general_err) => {
-                if !has_general_curved(target)
-                    && !has_general_curved(tool)
-                    && let Err(fast_err) = cut_planar_plate(target, tool, fast_tol)
-                {
-                    return Err(fast_err);
-                }
-                return Err(general_err);
-            }
+    let operation = BooleanOperation::Removal;
+    let tolerance = Tolerance::for_scale(target.extent().max(tool.extent()));
+    let plate_tol = Tolerance::for_scale(target.extent());
+    let simple = target.surfaces.iter().chain(&tool.surfaces).all(|s| {
+        matches!(
+            s,
+            SurfaceDef::Plane { .. } | SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. }
+        )
+    });
+    let mut plate_error = None;
+    if simple {
+        match plate_of(target, operation, plate_tol.linear) {
+            Ok(bounds) => check_drill(bounds, target, tool, plate_tol)?,
+            Err(error) => plate_error = Some(error),
         }
     }
-    let out = cut_planar_plate(target, tool, fast_tol)?;
-    let journal = planar_plate_cut_journal(target, &out, fast_tol);
-    Ok((out, journal))
+    let result = crate::fuse::general_fuse(target, tool, operation, tolerance)
+        .map_err(|error| plate_error.unwrap_or(error))?;
+    Ok((result.body, result.journal))
 }
 
-fn planar_plate_cut_journal(before: &Body, after: &Body, tolerance: Tolerance) -> TopologyJournal {
-    let mut journal = TopologyJournal::default();
-    let before_faces: Vec<&Face> = before.shells.iter().flat_map(|s| &s.faces).collect();
-    let after_faces: Vec<&Face> = after.shells.iter().flat_map(|s| &s.faces).collect();
-
-    let mut before_ids: Vec<EntityId> = before_faces.iter().map(|f| f.id).collect();
-    before_ids.extend(before.edges.iter().map(|e| e.id));
-    before_ids.extend(before.vertices.iter().map(|v| v.id));
-
-    let mut after_ids: Vec<EntityId> = after_faces.iter().map(|f| f.id).collect();
-    after_ids.extend(after.edges.iter().map(|e| e.id));
-    after_ids.extend(after.vertices.iter().map(|v| v.id));
-
-    let sig_before = signatures_of(before, &before_ids);
-    let sig_after = signatures_of(after, &after_ids);
-    let plane_tol = (tolerance.linear * 10.0).max(1e-5);
-
-    let mut matched_faces = BTreeSet::new();
-    for face in &before_faces {
-        let Some(sb) = sig_before.get(&face.id) else {
-            continue;
-        };
-        let Some(SurfaceDef::Plane {
-            origin: ob,
-            normal: nb,
-        }) = before.surface(face.surface)
-        else {
-            continue;
-        };
-        let Some(nb_u) = nb.normalized() else {
-            continue;
-        };
-        let out_b = if face.sense == Sense::Forward {
-            nb_u
-        } else {
-            nb_u * -1.0
-        };
-        let mut best: Option<((u8, u8, u64, u64), EntityId)> = None;
-        for cand in &after_faces {
-            if matched_faces.contains(&cand.id) {
-                continue;
-            }
-            let Some(sa) = sig_after.get(&cand.id) else {
-                continue;
-            };
-            if sa.kind != sb.kind || sa.normal != sb.normal {
-                continue;
-            }
-            let Some(SurfaceDef::Plane {
-                origin: oa,
-                normal: na,
-            }) = after.surface(cand.surface)
-            else {
-                continue;
-            };
-            let Some(na_u) = na.normalized() else {
-                continue;
-            };
-            let out_a = if cand.sense == Sense::Forward {
-                na_u
-            } else {
-                na_u * -1.0
-            };
-            if out_b.dot(out_a) <= 1.0 - 1e-6 || (*oa - *ob).dot(out_b).abs() > plane_tol {
-                continue;
-            }
-            let rank = sa.apart_from(sb);
-            if best.is_none_or(|(standing, best_id)| (rank, cand.id) < (standing, best_id)) {
-                best = Some((rank, cand.id));
-            }
-        }
-        if let Some((_, out_id)) = best {
-            matched_faces.insert(out_id);
-            if out_id != face.id {
-                journal.split(face.id, vec![out_id]);
-            }
-        }
-    }
-    for cand in &after_faces {
-        if !matched_faces.contains(&cand.id) {
-            journal.created(cand.id);
-        }
-    }
-
-    let mut matched_edges = BTreeSet::new();
-    for edge in &before.edges {
-        let Some(sb) = sig_before.get(&edge.id) else {
-            continue;
-        };
-        let mut best: Option<((u8, u8, u64, u64), EntityId)> = None;
-        for cand in &after.edges {
-            if matched_edges.contains(&cand.id) {
-                continue;
-            }
-            let Some(sa) = sig_after.get(&cand.id) else {
-                continue;
-            };
-            if sa.kind != sb.kind {
-                continue;
-            }
-            let rank = sa.apart_from(sb);
-            if rank.2 > 100 || rank.3 > 100 {
-                continue;
-            }
-            if best.is_none_or(|(standing, best_id)| (rank, cand.id) < (standing, best_id)) {
-                best = Some((rank, cand.id));
-            }
-        }
-        if let Some((_, out_id)) = best {
-            matched_edges.insert(out_id);
-            if out_id != edge.id {
-                journal.split(edge.id, vec![out_id]);
-            }
-        }
-    }
-    for cand in &after.edges {
-        if !matched_edges.contains(&cand.id) {
-            journal.created(cand.id);
-        }
-    }
-
-    let mut matched_vertices = BTreeSet::new();
-    for vertex in &before.vertices {
-        let Some(sb) = sig_before.get(&vertex.id) else {
-            continue;
-        };
-        let mut best: Option<((u8, u8, u64, u64), EntityId)> = None;
-        for cand in &after.vertices {
-            if matched_vertices.contains(&cand.id) {
-                continue;
-            }
-            let Some(sa) = sig_after.get(&cand.id) else {
-                continue;
-            };
-            if sa.kind != sb.kind {
-                continue;
-            }
-            let rank = sa.apart_from(sb);
-            if rank.2 > 100 {
-                continue;
-            }
-            if best.is_none_or(|(standing, best_id)| (rank, cand.id) < (standing, best_id)) {
-                best = Some((rank, cand.id));
-            }
-        }
-        if let Some((_, out_id)) = best {
-            matched_vertices.insert(out_id);
-            if out_id != vertex.id {
-                journal.split(vertex.id, vec![out_id]);
-            }
-        }
-    }
-    for cand in &after.vertices {
-        if !matched_vertices.contains(&cand.id) {
-            journal.created(cand.id);
-        }
-    }
-
-    journal
-}
-
-fn cut_planar_plate(target: &Body, tool: &Body, tolerance: Tolerance) -> Result<Body, KernelError> {
+fn check_drill(
+    bounds: (f64, f64, f64, f64, f64, f64),
+    target: &Body,
+    tool: &Body,
+    tolerance: Tolerance,
+) -> Result<(), KernelError> {
     let operation = BooleanOperation::Removal;
     let unsupported =
         |reason: &'static str| KernelError::unsupported(Capability::Boolean(operation), reason);
-
-    let bounds = plate_of(target, operation, tolerance.linear)?;
     let (x0, x1, y0, y1, z0, z1) = bounds;
     let cylinder = cylinder_tool(tool, operation, tolerance)?;
-
-    // Both horizontal cap rims use +Z so their opposed inner-loop senses bound a hole.
-    let up = Vector3::new(0.0, 0.0, 1.0);
-    let mut sections = Vec::with_capacity(2);
-    for surface in &target.surfaces {
-        let SurfaceDef::Plane { origin, normal } = *surface else {
-            continue;
-        };
-        if normal.dot(up).abs() < 1.0 - tolerance.angular {
-            continue;
-        }
-        // Perpendicular to the cap: the rim is a circle, read from the intersection module.
-        // Oblique: the rim is an ellipse, and its axes are stated here because a section is
-        // not a curve the module returns as data.
-        let perpendicular = cylinder.axis.x.hypot(cylinder.axis.y) <= tolerance.angular;
-        let section = if perpendicular {
-            let curves = surface_intersection(surface, &cylinder.lateral, tolerance.linear)
-                .map_err(|error| refused(error, operation))?;
-            cap_section(&curves, up, tolerance.linear, operation)?
-        } else {
-            let SurfaceDef::Cylinder { radius, .. } = cylinder.lateral else {
-                return Err(unsupported(
-                    "the tool must be a cylinder: one cylindrical wall and two planar ends",
-                ));
-            };
-            oblique_section(
-                origin,
-                up,
-                cylinder.origin,
-                cylinder.axis,
-                radius,
-                tolerance.angular,
-                operation,
-            )?
-        };
-        sections.push(section);
-    }
-    if sections.len() != 2 {
+    if cylinder.axis.z.abs() <= tolerance.angular {
         return Err(unsupported(
-            "the target must be a plate: two caps perpendicular to the tool's axis",
+            "a cap plane parallel to the tool's axis meets its wall in lines, not a rim",
         ));
     }
-    sections.sort_by(|one, other| one.centre.z.total_cmp(&other.centre.z));
-    let (bottom, top) = (&sections[0], &sections[1]);
-
     let SurfaceDef::Cylinder { radius, .. } = cylinder.lateral else {
-        // Report the unsupported conic section in the intersection module's own terms.
         for surface in &target.surfaces {
             surface_intersection(surface, &cylinder.lateral, tolerance.linear)
                 .map_err(|error| refused(error, operation))?;
@@ -421,6 +197,9 @@ fn cut_planar_plate(target: &Body, tool: &Body, tolerance: Tolerance) -> Result<
             "the tool must be a cylinder: one cylindrical wall and two planar ends",
         ));
     };
+    let section_at =
+        |z| cylinder.origin + cylinder.axis * ((z - cylinder.origin.z) / cylinder.axis.z);
+    let (bottom, top) = (section_at(z0), section_at(z1));
     // The tool's own ends, as heights on its axis. Both have to clear the plate: a tool
     // that stops inside makes a blind pocket, whose floor this closure does not build.
     let end = |distance: f64| cylinder.origin.z + cylinder.axis.z * distance;
@@ -460,10 +239,10 @@ fn cut_planar_plate(target: &Body, tool: &Body, tolerance: Tolerance) -> Result<
     let rx = radius * (cylinder.axis.x / cylinder.axis.z).hypot(1.0);
     let ry = radius * (cylinder.axis.y / cylinder.axis.z).hypot(1.0);
     let reach = (
-        bottom.centre.x.min(top.centre.x) - rx,
-        bottom.centre.x.max(top.centre.x) + rx,
-        bottom.centre.y.min(top.centre.y) - ry,
-        bottom.centre.y.max(top.centre.y) + ry,
+        bottom.x.min(top.x) - rx,
+        bottom.x.max(top.x) + rx,
+        bottom.y.min(top.y) - ry,
+        bottom.y.max(top.y) + ry,
     );
     if reach.1 <= x0 + tolerance.linear
         || reach.0 >= x1 - tolerance.linear
@@ -490,13 +269,7 @@ fn cut_planar_plate(target: &Body, tool: &Body, tolerance: Tolerance) -> Result<
         ));
     }
 
-    // The two rims start on the same generator of the cylinder; their endpoints define the seam.
-    let mut body = build_through(bounds, bottom, top, cylinder.lateral);
-    crate::pcurve::fill_pcurves(&mut body);
-    crate::validate::validate(&body).map_err(|error| KernelError::InvalidTopology {
-        check: error.check(),
-    })?;
-    Ok(body)
+    Ok(())
 }
 
 /// A round feature on a plate, as the closure reads it and builds it.
@@ -1873,48 +1646,6 @@ fn refused(error: IntersectError, operation: BooleanOperation) -> KernelError {
 
 /// The plate with a through hole whose rims and seam were read from the tool's surface:
 /// four walls, two punctured caps and the tool's own wall.
-/// The rim where a cap plane meets the tool's wall obliquely: an ellipse whose major axis runs
-/// along the projection of the tool's axis into the cap.
-fn oblique_section(
-    plane_origin: Point3,
-    plane_normal: Vector3,
-    axis_origin: Point3,
-    axis: Vector3,
-    radius: f64,
-    tolerance: f64,
-    operation: BooleanOperation,
-) -> Result<CapSection, KernelError> {
-    let unsupported =
-        |reason: &'static str| KernelError::unsupported(Capability::Boolean(operation), reason);
-    let normal = plane_normal
-        .normalized()
-        .ok_or_else(|| unsupported("the cap has no normal"))?;
-    let along = normal.dot(axis);
-    if along.abs() <= tolerance {
-        return Err(unsupported(
-            "a cap plane parallel to the tool's axis meets its wall in lines, not a rim",
-        ));
-    }
-    let distance = normal.dot(plane_origin - axis_origin) / along;
-    let centre = axis_origin + axis * distance;
-    let in_plane = axis - normal * along;
-    let sine = in_plane.length();
-    if sine <= tolerance {
-        return Err(unsupported(
-            "the tool's axis is perpendicular to the cap, which is the other construction",
-        ));
-    }
-    // The projection along the cap normal foreshortens the major axis by |normal·axis|.
-    let x_axis = in_plane * (1.0 / sine);
-    let major = radius / along.abs();
-    let rim = CurveDef::ellipse(centre, normal, x_axis, major, radius);
-    Ok(CapSection {
-        centre,
-        start: rim.point_at(0.0),
-        rim,
-    })
-}
-
 fn build_through(
     (x0, x1, y0, y1, z0, z1): (f64, f64, f64, f64, f64, f64),
     bottom: &CapSection,

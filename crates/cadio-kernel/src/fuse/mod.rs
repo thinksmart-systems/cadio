@@ -294,14 +294,13 @@ pub fn general_fuse_with_options(
                 for branch in &branches {
                     let mut cut_a = SplitCurve::from_ssi_a(branch);
                     let mut cut_b = SplitCurve::from_ssi_b(branch);
-                    if let Some(exact_circle) =
-                        cylinder_section(surface_a, surface_b, &cut_a, tolerance)
+                    if let Some(section) = cylinder_section(surface_a, surface_b, &cut_a, tolerance)
                     {
-                        if let Some(pc_a) = sampled_pcurve(surface_a, &exact_circle, tolerance) {
-                            cut_a = SplitCurve::new(exact_circle.clone(), pc_a, true);
+                        if let Some(pc_a) = sampled_pcurve(surface_a, &section, tolerance) {
+                            cut_a = SplitCurve::new(section.clone(), pc_a, true);
                         }
-                        if let Some(pc_b) = sampled_pcurve(surface_b, &exact_circle, tolerance) {
-                            cut_b = SplitCurve::new(exact_circle, pc_b, true);
+                        if let Some(pc_b) = sampled_pcurve(surface_b, &section, tolerance) {
+                            cut_b = SplitCurve::new(section, pc_b, true);
                         }
                     }
                     push_unique_cut(&mut cuts_a[index_a], cut_a, tolerance);
@@ -463,7 +462,7 @@ pub fn general_fuse_with_options(
     Ok(built)
 }
 
-/// The same circle trims both faces. Use the cylinder's own radius, since
+/// The same conic trims both faces. Use the cylinder's own radius, since
 /// fitting samples of the intersection spline can leave a gap at the wall.
 fn cylinder_section(
     a: &SurfaceDef,
@@ -490,8 +489,21 @@ fn cylinder_section(
             origin: point,
             normal,
         } => {
+            let normal = normal.normalized()?;
             if axis.cross(normal).length() > tolerance.angular {
-                return None;
+                let along = normal.dot(axis);
+                if !cut.closed || along.abs() <= tolerance.angular {
+                    return None;
+                }
+                let centre = origin + axis * ((point - origin).dot(normal) / along);
+                // Orient the rim around the cylinder, independently of cap sense.
+                return Some(CurveDef::ellipse(
+                    centre,
+                    normal * along.signum(),
+                    axis - normal * along,
+                    radius / along.abs(),
+                    radius,
+                ));
             }
             // A restricted patch may cover only an arc of this section.
             let CurveDef::Circle { span, .. } = circle_restatement(cut, tolerance)? else {

@@ -6,6 +6,10 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
+#[path = "../support/bore.rs"]
+mod bore;
+use bore::{bore_at, cut_stock};
+
 mod chamfer;
 mod cut_dsl;
 mod design_mounts;
@@ -1167,39 +1171,28 @@ fn a_product_can_hold_geometry_alongside_child_usages() {
 
 #[test]
 fn a_direct_edit_keeps_the_whole_bore_inside_the_plate() {
-    use cadio_app::session::driver::Driver;
-
-    let mut driver = Driver::new();
-    for (command, params) in [
-        (
-            "doc.create_body",
-            json!({"width":20,"height":10,"below":5,"above":5}),
-        ),
-        ("doc.create_cylinder", json!({"radius":2,"height":24})),
-        ("doc.place", json!({"id":"f2","x":7})),
-        ("doc.cut", json!({"target":"f1","tool":"f2"})),
-    ] {
-        driver.call(command, params).unwrap();
-    }
+    let mut driver = cut_stock(7.);
+    let bore = bore_at(&driver, "f3", 7.);
+    let side = right_side(&driver, "f3");
     let before = driver.call("observe.document", json!({})).unwrap().result;
     // At x=7 the nearest side is 3 mm away. Contact, crossing and
     // jumping clear of that side would all require a topology change.
     for (command, params) in [
         (
             "doc.offset_faces",
-            json!({"id":"f3","faces":[2],"distance":-1}),
+            json!({"id":"f3","faces":[bore],"distance":-1}),
         ),
         (
             "doc.offset_faces",
-            json!({"id":"f3","faces":[2],"distance":-2}),
+            json!({"id":"f3","faces":[bore],"distance":-2}),
         ),
         (
             "doc.move_faces",
-            json!({"id":"f3","faces":[2],"translation":[8,0,0]}),
+            json!({"id":"f3","faces":[bore],"translation":[8,0,0]}),
         ),
         (
             "doc.offset_faces",
-            json!({"id":"f3","faces":[4],"distance":-1.5}),
+            json!({"id":"f3","faces":[side],"distance":-1.5}),
         ),
     ] {
         let error = driver.call(command, params).expect_err("lost clearance");
@@ -1212,7 +1205,7 @@ fn a_direct_edit_keeps_the_whole_bore_inside_the_plate() {
     driver
         .call(
             "doc.offset_faces",
-            json!({"id":"f3","faces":[2],"distance":-0.9}),
+            json!({"id":"f3","faces":[bore],"distance":-0.9}),
         )
         .unwrap();
     let tmp = super::support::TempDirGuard::new("edited-rim");
@@ -1244,7 +1237,8 @@ fn a_direct_edit_cannot_merge_adjacent_bores_by_crossing_their_rims() {
             .unwrap();
     }
     let before = driver.call("observe.document", json!({})).unwrap().result;
-    let edit = |distance: f64| json!({"id":"f5","faces":[2],"distance":distance});
+    let bore = bore_at(&driver, "f5", 3.);
+    let edit = |distance: f64| json!({"id":"f5","faces":[bore],"distance":distance});
     let error = driver
         .call("doc.offset_faces", edit(-2.2))
         .expect_err("overlapping holes");
@@ -1283,17 +1277,17 @@ fn a_bore_edit_follows_the_tool_and_survives_parameter_replay_and_reopening() {
     let resized = tmp.path("resized.step");
     let reopened = tmp.path("reopened.step");
     let saved = tmp.path("edited.cadio");
+    let mut driver = cut_stock(2.);
+    let bore = bore_at(&driver, "f3", 2.);
+    driver.call("doc.save", json!({"path":saved})).unwrap();
     run_plan(
         &tmp.path(""),
         json!([
-            {"id":"doc.create_body","params":{"width":20,"height":10,"below":5,"above":5}},
-            {"id":"doc.create_cylinder","params":{"radius":2,"height":24}},
-            {"id":"doc.place","params":{"id":"f2","x":2}},
-            {"id":"doc.cut","params":{"target":"f1","tool":"f2"}},
+            {"id":"doc.open","params":{"path":saved}},
             {"id":"doc.set_parameter","params":{"name":"tool_radius","expr":"2"}},
             {"id":"doc.bind_parameter","params":{"target":"h2.radius","expr":"tool_radius"}},
-            {"id":"doc.offset_faces","params":{"id":"f3","faces":[2],"distance":0.5}},
-            {"id":"doc.move_faces","params":{"id":"f3","faces":[2],"translation":[1,0,0]}},
+            {"id":"doc.offset_faces","params":{"id":"f3","faces":[bore],"distance":0.5}},
+            {"id":"doc.move_faces","params":{"id":"f3","faces":[bore],"translation":[1,0,0]}},
             {"id":"doc.place","params":{"id":"f2","x":3}},
             {"id":"doc.export_step","params":{"id":"f3","path":moved}},
             {"id":"doc.set_parameter","params":{"name":"tool_radius","expr":"3"}},
@@ -1335,13 +1329,18 @@ fn a_bore_edit_that_would_close_the_hole_refuses_the_tool_resize_atomically() {
             "doc.boolean",
             json!({"a":"f1","b":"f2","operation":"difference"}),
         ),
+    ] {
+        driver.call(command, params).unwrap();
+    }
+    let bore = bore_at(&driver, "f3", 0.);
+    for (command, params) in [
         (
             "doc.offset_faces",
-            json!({"id":"f3","faces":[2],"distance":1}),
+            json!({"id":"f3","faces":[bore],"distance":1}),
         ),
         (
             "doc.move_faces",
-            json!({"id":"f3","faces":[2],"translation":[2,0,0]}),
+            json!({"id":"f3","faces":[bore],"translation":[2,0,0]}),
         ),
     ] {
         driver.call(command, params).unwrap();
@@ -1488,6 +1487,7 @@ fn a_bore_on_an_edited_plate_keeps_the_extra_material_after_replay() {
 }
 
 mod drilling;
+use drilling::right_side;
 mod motor_mount;
 mod oriented_plate;
 mod replacement;
