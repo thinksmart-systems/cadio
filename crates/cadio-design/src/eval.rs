@@ -13,8 +13,8 @@ use cadio_model::commands::{
     DatumPlaneParams, DefeatureMode, DefeatureParams, DeleteFacesParams, DimensionParams,
     DirectionRef, DraftParams, ExplicitPlane, FilletParams, FilletRadiusLaw, FilletVariableParams,
     HealParams, LoftParams, LoftSectionSpec, MATE, MIRROR, MateParams, MirrorParams,
-    MoveFacesParams, OCCURRENCE, OffsetFacesParams, PartitionKeepMode, PartitionParams, PlaneRef,
-    ProfileArc, ReplaceFaceParams, ReplaceSurface, ShellParams, SweepCurve, SweepParams, SweepPath,
+    MoveFacesParams, OffsetFacesParams, PartitionKeepMode, PartitionParams, PlaneRef, ProfileArc,
+    ReplaceFaceParams, ReplaceSurface, ShellParams, SweepCurve, SweepParams, SweepPath,
     default_min_edge_length, default_sew_tolerance,
 };
 use cadio_model::{
@@ -7506,19 +7506,15 @@ fn build_evaluated_design(
         } else {
             source.cloned()
         };
-        let occurrence = leaf.placement.occurrence(&leaf.definition, leaf.quantity);
-        let mut params = serde_json::to_value(occurrence).unwrap_or(serde_json::Value::Null);
-        if let Some(resolved) = crate::definition_of(&raw_parts, &leaf.definition)
-            && let Some(slot) = params.get_mut("definition")
-        {
-            *slot = serde_json::Value::from(resolved);
-        }
+        let record = leaf
+            .record(
+                &raw_assemblies,
+                crate::definition_of(&raw_parts, &leaf.definition),
+            )
+            .map_err(|err| DslEvalError::new(at_line, 1, err))?;
         let record_index = document.program.len();
-        let record_id = leaf.id.clone();
-        document.push(
-            Record::new(leaf.id, OCCURRENCE, params)
-                .at(SourceLocation::new("src/lib.rs", at_line as u32)),
-        );
+        let record_id = leaf.id;
+        document.push(record.at(SourceLocation::new("src/lib.rs", at_line as u32)));
         if let Some(meta) = meta_opt {
             for entry in &meta.fields {
                 binding_map.entries.insert(

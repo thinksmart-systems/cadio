@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 mod chamfer;
 mod cut_dsl;
+mod design_mounts;
 mod import_labels;
 mod patterns;
 mod projected_dsl;

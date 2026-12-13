@@ -1,7 +1,17 @@
 //! Use the same feature name for a placed body and for its definition.
 use super::*;
 
-impl LiftContext<'_> {
+impl<'a> LiftContext<'a> {
+    pub(super) fn get(&self, record_id: &str, field_path: &str) -> Option<&'a str> {
+        self.bindings_by_record
+            .get(record_id)
+            .and_then(|fields| fields.get(field_path).copied())
+    }
+
+    pub(super) fn has(&self, record_id: &str, field_path: &str) -> bool {
+        self.get(record_id, field_path).is_some()
+    }
+
     pub(super) fn choose_ids(
         &mut self,
         part_name: &str,

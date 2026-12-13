@@ -39,6 +39,27 @@ pub struct Leaf {
 }
 
 impl Leaf {
+    pub(crate) fn record(
+        &self,
+        assemblies: &[Assembly],
+        definition: Option<String>,
+    ) -> Result<Record, String> {
+        let mut params = self.placement.occurrence(
+            definition.as_deref().unwrap_or(&self.definition),
+            self.quantity,
+        );
+        if self.path.len() > 1 || assemblies.len() > 1 {
+            params.assembly_path = self.frames(assemblies);
+            params.validate_path()?;
+        }
+        Ok(Record::new(
+            self.id.clone(),
+            OCCURRENCE,
+            serde_json::to_value(params).map_err(|e| e.to_string())?,
+        )
+        .at(self.at.clone()))
+    }
+
     /// Root and parent mounts in local coordinates. The solved leaf is world-space.
     pub(crate) fn frames(&self, assemblies: &[Assembly]) -> Vec<cadio_model::AssemblyFrame> {
         self.path

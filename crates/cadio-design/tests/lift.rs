@@ -146,6 +146,7 @@ fn lifts_complete_typed_document_with_links_and_scaffolds_project() {
         "chassis_inst#1",
         OCCURRENCE,
         serde_json::to_value(OccurrenceParams {
+            assembly_path: Vec::new(),
             definition: "chassis/hollow".to_owned(),
             x: 15.0,
             y: -5.0,
@@ -961,6 +962,7 @@ fn lifts_bound_mate_parameter_into_assembly_let_decl() {
         "asm/base#1",
         OCCURRENCE,
         serde_json::to_value(OccurrenceParams {
+            assembly_path: Vec::new(),
             definition: "base".to_owned(),
             x: 0.0,
             y: 0.0,
@@ -977,6 +979,7 @@ fn lifts_bound_mate_parameter_into_assembly_let_decl() {
         "asm/lid#1",
         OCCURRENCE,
         serde_json::to_value(OccurrenceParams {
+            assembly_path: Vec::new(),
             definition: "lid".to_owned(),
             x: 0.0,
             y: 0.0,

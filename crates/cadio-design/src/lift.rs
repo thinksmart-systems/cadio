@@ -221,10 +221,8 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
         emit_param_decls(&mut body, &document.parameters, let_names);
         body.push_str(&format!("    Part::new({})", rust_str(part_name)));
 
-        if items.is_empty() {
-            body.push_line("");
-        } else {
-            body.push_line("");
+        body.push_line("");
+        if !items.is_empty() {
             emit_part_body(&mut body, &mut imports, &mut bindings, part_name, items);
         }
         body.push_line("}");
@@ -1355,6 +1353,9 @@ fn emit_part_feature(
             Ok(Some(feature_id.to_owned()))
         }
         PLACE | OCCURRENCE => {
+            if record.params.get("assembly_path").is_some() {
+                return Err("a projected mount cannot become a local occurrence".into());
+            }
             let (p, quantity) = PlaceParams::read(&record.command, &record.params)?;
             let method = if quantity.is_some() {
                 identity::require_local(&p.id, part_name, emitted)?;
@@ -3401,6 +3402,9 @@ fn emit_assembly_step(
         OCCURRENCE => {
             let p: OccurrenceParams = serde_json::from_value(record.params.clone())
                 .map_err(|e| format!("invalid {OCCURRENCE} params: {e}"))?;
+            if !p.assembly_path.is_empty() {
+                return Err("a mounted occurrence needs its parent assemblies".into());
+            }
             let start_line = w.current_line();
             w.push_str(&format!(
                 "    assembly = assembly.place({}, ",
@@ -3920,16 +3924,6 @@ impl<'a> LiftContext<'a> {
             bindings_by_record,
             definitions: BTreeMap::new(),
         }
-    }
-
-    fn get(&self, record_id: &str, field_path: &str) -> Option<&'a str> {
-        self.bindings_by_record
-            .get(record_id)
-            .and_then(|fields| fields.get(field_path).copied())
-    }
-
-    fn has(&self, record_id: &str, field_path: &str) -> bool {
-        self.get(record_id, field_path).is_some()
     }
 }
 
