@@ -163,9 +163,18 @@ fn authored_records(doc: &Document) -> Result<BTreeMap<&str, Record>, Conflict> 
 
 // A source edit and an appended inspector edit can write the same dimension
 // under different record IDs. Compare the final assignment in each branch.
-fn dimensions(doc: &Document) -> BTreeMap<String, Value> {
+#[derive(Clone, PartialEq)]
+struct Assignment<'a> {
+    value: &'a Value,
+    expressions: Vec<&'a str>,
+}
+
+fn assignments<'a>(
+    doc: &'a Document,
+    records: impl Iterator<Item = &'a Record>,
+) -> BTreeMap<String, Assignment<'a>> {
     let mut values = BTreeMap::new();
-    for record in &doc.program {
+    for record in records {
         let (target, params, prefix) = if record.command == "doc.set_params" {
             (
                 record.params["id"].as_str(),
@@ -188,13 +197,22 @@ fn dimensions(doc: &Document) -> BTreeMap<String, Value> {
             continue;
         };
         for (name, value) in params {
-            let key = format!("{target}.{name}");
-            let binding = doc.bindings.get(&format!("{}.{prefix}{name}", record.id));
-            if let Some(expr) = binding {
-                values.insert(key, Value::String(expr.clone()));
-            } else if value.is_number() {
-                values.insert(key, value.clone());
-            }
+            // A recipe update replaces the entire value, including a sketch's
+            // points or holes. Only declared bindings are expressions.
+            let path = format!("{}.{prefix}{name}", record.id);
+            let expressions = doc
+                .bindings
+                .range(path.clone()..)
+                .take_while(|(key, _)| key.starts_with(&path))
+                .filter(|(key, _)| {
+                    matches!(key.as_bytes().get(path.len()), None | Some(b'.' | b'['))
+                })
+                .map(|(_, expr)| expr.as_str())
+                .collect();
+            values.insert(
+                format!("{target}.{name}"),
+                Assignment { value, expressions },
+            );
         }
     }
     values
@@ -203,9 +221,9 @@ fn dimensions(doc: &Document) -> BTreeMap<String, Value> {
 // Follow authored dependencies, including overrides in inactive configurations.
 // Comparing just the evaluated number would confuse a configuration switch with
 // a source edit and reject independent changes to the operands of one formula.
-fn dependencies(doc: &Document, expr: &str) -> Result<BTreeSet<String>, Conflict> {
+fn dependencies(doc: &Document, expressions: &[&str]) -> Result<BTreeSet<String>, Conflict> {
     let mut names = BTreeSet::new();
-    let mut pending = vec![expr];
+    let mut pending = expressions.to_vec();
     while let Some(expression) = pending.pop() {
         for name in crate::referenced_identifiers(expression)
             .map_err(|e| Conflict::new("inputs", &e.to_string()))?
@@ -301,22 +319,22 @@ pub fn merge(base: &Document, ours: &Document, theirs: &Document) -> Result<Docu
             "a statement has no agreed position",
         ));
     }
-    let original = dimensions(base);
-    let left = dimensions(ours);
-    let right = dimensions(theirs);
+    let original = assignments(base, base.program.iter().map(|r| &original[r.id.as_str()]));
+    let left = assignments(ours, ours.program.iter().map(|r| &left[r.id.as_str()]));
+    let right = assignments(theirs, theirs.program.iter().map(|r| &right[r.id.as_str()]));
     let expected = entries("feature", &original, &left, &right)?;
     // A binding can keep its name while a formula upstream stops using
     // another author's input. Compare each author's graph with the candidate.
     for (side, assignments) in [(ours, &left), (theirs, &right)] {
         for (key, assignment) in assignments {
-            let Some(expr) = assignment.as_str() else {
+            if assignment.expressions.is_empty() {
                 continue;
-            };
-            let retained = match expected.get(key).and_then(Value::as_str) {
-                Some(next) => dependencies(&doc, next)?,
+            }
+            let retained = match expected.get(key) {
+                Some(next) => dependencies(&doc, &next.expressions)?,
                 None => BTreeSet::new(),
             };
-            for name in dependencies(side, expr)?.difference(&retained) {
+            for name in dependencies(side, &assignment.expressions)?.difference(&retained) {
                 if changed_input(base, side, name) {
                     return Err(Conflict::new(
                         &format!("feature.{key}"),
@@ -326,7 +344,7 @@ pub fn merge(base: &Document, ours: &Document, theirs: &Document) -> Result<Docu
             }
         }
     }
-    if dimensions(&doc) != expected {
+    if assignments(&doc, doc.program.iter()) != expected {
         return Err(Conflict::new(
             "program.order",
             "a later assignment would hide an edit",

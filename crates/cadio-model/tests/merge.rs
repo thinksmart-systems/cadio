@@ -238,3 +238,41 @@ fn keeping_a_binding_name_cannot_hide_a_disconnected_dependency() {
         70.
     );
 }
+
+#[test]
+fn inspector_replacements_cannot_hide_a_profile_edit_or_a_bound_coordinate() {
+    let mut base = plate();
+    base.program[0].command = "doc.create_profile".into();
+    base.program[0].params = json!({
+        "points":[[0,0],[20,0],[20,10],[0,10]],"above":4,"below":4,"name":"Motor plate"
+    });
+    let mut b = base.clone();
+    b.push(Record::new(
+        "h2",
+        "doc.set_params",
+        json!({
+            "id":"f1","params":{"points":[[0,0],[25,0],[20,10],[0,10]]}
+        }),
+    ));
+    let mut a = base.clone();
+    a.program[0].params["points"][2][0] = json!(24);
+    for (left, right) in [(&a, &b), (&b, &a)] {
+        assert_eq!(
+            merge(&base, left, right).unwrap_err().target,
+            "feature.f1.points"
+        );
+    }
+    for doc in [&mut base, &mut a, &mut b] {
+        doc.parameters.insert("span".into(), "20".into());
+        doc.bindings.insert("h1.points[2][0]".into(), "span".into());
+    }
+    a.parameters.insert("span".into(), "24".into());
+    assert_eq!(
+        merge(&base, &a, &b).unwrap_err().target,
+        "feature.f1.points"
+    );
+    b.program[1].params["params"] = json!({"above":6});
+    let result = merge(&base, &a, &b).unwrap();
+    assert_eq!(result.program[0].params["points"][2][0], 24.);
+    assert_eq!(result.program[1].params["params"]["above"], 6);
+}

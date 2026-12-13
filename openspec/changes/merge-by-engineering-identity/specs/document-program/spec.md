@@ -20,3 +20,7 @@ The model SHALL reconcile independent edits by stable record and input identity 
 #### Scenario: A named formula loses an input
 - **WHEN** one author changes an input and another disconnects it from a feature by replacing an intermediate formula
 - **THEN** the merge reports the affected dimension even if its binding name is unchanged
+
+#### Scenario: A later assignment replaces a sketch
+- **WHEN** an inspector edit replaces the point list that another branch changed directly or through a bound coordinate
+- **THEN** the whole list is compared as one feature parameter and the conflict names that parameter
