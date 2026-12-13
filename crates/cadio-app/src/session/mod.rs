@@ -14,6 +14,7 @@ pub mod display;
 pub mod drawing;
 pub mod driver;
 pub mod fixture;
+mod history;
 pub mod links;
 mod placement;
 use placement::compose_occurrence_placements;
@@ -920,7 +921,7 @@ impl Default for Document {
 pub struct Session {
     primitives: primitives::PrimitiveBodies,
     document: Document,
-    undo: Vec<(Document, Vec<cadio_model::Record>, brep_scope::BRepScope)>,
+    undo: Vec<history::Checkpoint>,
     /// Whether the operator asked the agent channel to stop before its next command. A boundary, not
     /// an interrupt: a command already inside the kernel is not cancelled.
     stop_requested: bool,
@@ -932,7 +933,7 @@ pub struct Session {
     clash_cache: std::cell::RefCell<Option<(u64, Vec<String>)>>,
     /// Scope `(model_key, a, b)` from the last `observe.clash` highlight evaluation so edits clear stale highlights.
     clash_eval: Option<(u64, Option<String>, Option<String>)>,
-    redo: Vec<(Document, Vec<cadio_model::Record>, brep_scope::BRepScope)>,
+    redo: Vec<history::Checkpoint>,
     revision: u64,
     dirty: bool,
     view: ViewState,
@@ -1476,13 +1477,6 @@ impl Session {
             drawing_sheets: evaluated.drawing_sheets,
         };
         self.apply_document_state(document, evaluated.program, *evaluated.brep_scope);
-    }
-
-    /// Adopt a reviewed patch session as one undo step, preserving `dirty = false`
-    /// and updating the saved path.
-    pub fn replace_with_patch(&mut self, other: Session, path: String) {
-        self.replace_with(other);
-        self.mark_saved(path);
     }
 
     fn prune_stale_view_refs(&mut self) {
@@ -2258,29 +2252,6 @@ impl Session {
 
     pub fn is_dirty(&self) -> bool {
         self.dirty
-    }
-
-    /// One command is one undo step: the previous document and program are stored whole.
-    fn checkpoint(&mut self) {
-        // Replay has no matching program prefix to restore. A live drag
-        // records the state before its first change only.
-        if self.recording && (!self.editing || !self.edit_snapshot) {
-            self.undo.push((
-                self.document.clone(),
-                self.program.clone(),
-                self.brep_scope.clone(),
-            ));
-            self.redo.clear();
-            self.edit_snapshot = self.editing;
-        }
-        self.document.authored_rust_source = None;
-        self.document.ast_bindings = None;
-        if self.editing {
-            self.edit_dirty = true;
-        } else {
-            self.dirty = true;
-            self.revision += 1;
-        }
     }
 
     /// Open an edit group: everything until [`Session::end_edit`] is one undo
@@ -7136,62 +7107,6 @@ impl Session {
             return false;
         }
         self.undo.pop();
-        true
-    }
-
-    pub fn undo(&mut self) -> bool {
-        let Some((previous, program, brep_scope)) = self.undo.pop() else {
-            return false;
-        };
-        let at_end = self.rollback() == self.document.features.len();
-        self.redo.push((
-            self.document.clone(),
-            self.program.clone(),
-            self.brep_scope.clone(),
-        ));
-        self.document = previous;
-        self.program = program;
-        self.brep_scope = brep_scope;
-        self.feature_aliases.clear();
-        self.rollback = if at_end {
-            self.document.features.len()
-        } else {
-            self.rollback.min(self.document.features.len())
-        };
-        self.prune_stale_view_refs();
-        *self.scene_cache.borrow_mut() = None;
-        *self.clash_cache.borrow_mut() = None;
-        self.clash_eval = None;
-        self.dirty = true;
-        self.revision += 1;
-        true
-    }
-
-    pub fn redo(&mut self) -> bool {
-        let Some((next, program, brep_scope)) = self.redo.pop() else {
-            return false;
-        };
-        let at_end = self.rollback() == self.document.features.len();
-        self.undo.push((
-            self.document.clone(),
-            self.program.clone(),
-            self.brep_scope.clone(),
-        ));
-        self.document = next;
-        self.program = program;
-        self.brep_scope = brep_scope;
-        self.feature_aliases.clear();
-        self.rollback = if at_end {
-            self.document.features.len()
-        } else {
-            self.rollback.min(self.document.features.len())
-        };
-        self.prune_stale_view_refs();
-        *self.scene_cache.borrow_mut() = None;
-        *self.clash_cache.borrow_mut() = None;
-        self.clash_eval = None;
-        self.dirty = true;
-        self.revision += 1;
         true
     }
 }

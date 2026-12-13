@@ -1,0 +1,101 @@
+//! Only a document replacement changes where a subsequent Save or link reload goes.
+//! Ordinary edit history must keep the latest Save As destination.
+
+use super::{Document, Session, brep_scope::BRepScope};
+use std::path::PathBuf;
+
+pub(super) struct Checkpoint {
+    document: Document,
+    program: Vec<cadio_model::Record>,
+    scope: BRepScope,
+    location: Option<Location>,
+}
+
+struct Location {
+    path: Option<String>,
+    base: Option<PathBuf>,
+    root: Option<PathBuf>,
+}
+
+impl Session {
+    pub(super) fn checkpoint(&mut self) {
+        // Replay has no matching program prefix to restore. A live drag
+        // records the state before its first change only.
+        if self.recording && (!self.editing || !self.edit_snapshot) {
+            self.undo.push(Checkpoint {
+                document: self.document.clone(),
+                program: self.program.clone(),
+                scope: self.brep_scope.clone(),
+                location: None,
+            });
+            self.redo.clear();
+            self.edit_snapshot = self.editing;
+        }
+        self.document.authored_rust_source = None;
+        self.document.ast_bindings = None;
+        if self.editing {
+            self.edit_dirty = true;
+        } else {
+            self.dirty = true;
+            self.revision += 1;
+        }
+    }
+
+    /// Adopt a reviewed document and its location as one undoable edit.
+    pub fn replace_with_patch(&mut self, other: Session, path: String) {
+        let project = other.link_root();
+        self.replace_with(other);
+        let location = Location {
+            path: self.path.replace(path),
+            base: self.link_base.take(),
+            root: std::mem::replace(&mut self.link_root, project),
+        };
+        if self.recording
+            && let Some(step) = self.undo.last_mut()
+        {
+            step.location.get_or_insert(location);
+        }
+        self.dirty = false;
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(mut step) = self.undo.pop() else {
+            return false;
+        };
+        self.exchange(&mut step);
+        self.redo.push(step);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(mut step) = self.redo.pop() else {
+            return false;
+        };
+        self.exchange(&mut step);
+        self.undo.push(step);
+        true
+    }
+
+    fn exchange(&mut self, step: &mut Checkpoint) {
+        use std::mem::swap;
+        let at_end = self.rollback() == self.document.features.len();
+        swap(&mut self.document, &mut step.document);
+        swap(&mut self.program, &mut step.program);
+        swap(&mut self.brep_scope, &mut step.scope);
+        if let Some(location) = &mut step.location {
+            swap(&mut self.path, &mut location.path);
+            swap(&mut self.link_base, &mut location.base);
+            swap(&mut self.link_root, &mut location.root);
+        }
+        self.feature_aliases.clear();
+        self.rollback = if at_end {
+            self.document.features.len()
+        } else {
+            self.rollback.min(self.document.features.len())
+        };
+        self.prune_stale_view_refs();
+        self.invalidate_caches();
+        self.dirty = true;
+        self.revision += 1;
+    }
+}
