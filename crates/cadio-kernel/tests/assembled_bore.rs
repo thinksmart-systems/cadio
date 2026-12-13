@@ -89,8 +89,12 @@ fn ball(radius: f64) -> Body {
 
 /// The tool: a cylinder long enough to pass through the ball.
 fn cylinder(radius: f64) -> Body {
+    shifted_cylinder(radius, 0.)
+}
+
+fn shifted_cylinder(radius: f64, x: f64) -> Body {
     let plane = Plane::new(
-        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(x, 0.0, 0.0),
         Vector3::new(0.0, 0.0, 1.0),
         Vector3::new(1.0, 0.0, 0.0),
     );
@@ -312,4 +316,26 @@ fn an_enclosed_tool_removes_a_void_with_both_caps() {
     validate(&result).unwrap();
     let expected = std::f64::consts::PI * (4. * 7_f64.powi(3) / 3. - 9. * 12.);
     assert!((cadio_kernel::mass::volume(&result) - expected).abs() < 1e-8);
+}
+
+#[test]
+fn a_cap_box_crossing_the_sphere_does_not_imprint_either_body() {
+    // Even the far side of the shifted disk clears the section at z = ±6.
+    // Its bounding square, however, crosses that section at all four corners.
+    let sphere = ball(7.);
+    let tool = shifted_cylinder(3., 0.25);
+    let ball_volume = std::f64::consts::PI * 4. * 7_f64.powi(3) / 3.;
+    let tool_volume = std::f64::consts::PI * 9. * 12.;
+    for (a, b) in [(&sphere, &tool), (&tool, &sphere)] {
+        for (operation, expected) in [
+            (BooleanOperation::Intersection, tool_volume),
+            (BooleanOperation::Union, ball_volume),
+        ] {
+            let result = general_fuse(a, b, operation, Tolerance::default())
+                .unwrap()
+                .body;
+            validate(&result).unwrap();
+            assert!((cadio_kernel::mass::volume(&result) - expected).abs() < 1e-8);
+        }
+    }
 }

@@ -292,6 +292,11 @@ pub fn general_fuse_with_options(
             SsiOutcome::Coincident { .. } => {}
             SsiOutcome::Transverse { branches } => {
                 for branch in &branches {
+                    if outside_trim(&prepared_a.body, face_a, domain_a, branch, tolerance)
+                        || outside_trim(&prepared_b.body, face_b, domain_b, branch, tolerance)
+                    {
+                        continue;
+                    }
                     let mut cut_a = SplitCurve::from_ssi_a(branch);
                     let mut cut_b = SplitCurve::from_ssi_b(branch);
                     if let Some(section) = cylinder_section(surface_a, surface_b, &cut_a, tolerance)
@@ -708,6 +713,21 @@ fn split_solid_by_sheet_with_options(
         match outcome {
             SsiOutcome::Transverse { branches } => {
                 for branch in &branches {
+                    if outside_trim(
+                        &prepared_solid.body,
+                        face_solid,
+                        domain_solid,
+                        branch,
+                        tolerance,
+                    ) || outside_trim(
+                        &prepared_sheet.body,
+                        face_sheet,
+                        domain_sheet,
+                        branch,
+                        tolerance,
+                    ) {
+                        continue;
+                    }
                     push_unique_cut(
                         &mut cuts_solid[index_solid],
                         SplitCurve::from_ssi_a(branch),

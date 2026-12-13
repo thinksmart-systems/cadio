@@ -568,3 +568,48 @@ pub(super) fn natural_domain(surface: &SurfaceDef) -> Option<Domain> {
         SurfaceDef::Offset { base, .. } => natural_domain(base),
     }
 }
+
+/// SSI clips to parameter boxes. A branch in a corner outside the actual trim
+/// must not imprint either operand. Use the midpoint only to pick a separating
+/// direction. The entire positive-weight control hull must clear every outer rim.
+pub(super) fn outside_trim(
+    body: &Body,
+    face: &Face,
+    domain: Domain,
+    branch: &crate::ssi::SsiBranch,
+    tolerance: Tolerance,
+) -> bool {
+    let Some(surface @ SurfaceDef::Plane { .. }) = body.surface(face.surface) else {
+        return false;
+    };
+    let origin = surface
+        .eval((domain.u0 + domain.u1) * 0.5, (domain.v0 + domain.v1) * 0.5)
+        .point;
+    let curve = &branch.curve_3d;
+    let [low, high] = curve.domain();
+    let Some(axis) = (curve.point_at((low + high) * 0.5) - origin).normalized() else {
+        return false;
+    };
+    let project = |p: Point3| (p - origin).dot(axis);
+    let mut bound = f64::NEG_INFINITY;
+    for coedge in face
+        .loops
+        .iter()
+        .filter(|rim| !rim.internal)
+        .flat_map(|rim| &rim.coedges)
+    {
+        let Some(edge) = body.edge(coedge.edge) else {
+            return false;
+        };
+        let extent = match body.curve(edge.curve) {
+            Some(line @ CurveDef::Line { .. }) => {
+                project(line.point_at(0.)).max(project(line.point_at(1.)))
+            }
+            Some(CurveDef::Circle { centre, radius, .. }) => project(*centre) + radius,
+            _ => return false,
+        };
+        bound = bound.max(extent + edge.tolerance.linear);
+    }
+    let margin = tolerance.linear.max(face.tolerance.linear) + branch.max_error;
+    bound.is_finite() && curve.control.iter().all(|&p| project(p) > bound + margin)
+}
