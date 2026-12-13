@@ -144,8 +144,11 @@ fn placed_definitions_leave_the_view_but_can_still_be_shown_for_editing() {
         assert_eq!(visible(&w), ["f1"]);
         w.call("doc.redo", json!({})).unwrap();
         assert_eq!(visible(&w), ids);
+        let project = json!({"entity":"f1"});
+        assert!(w.call("sketch.project_edges", project.clone()).is_err());
         w.call("doc.set_hidden", json!({"id":"f1","hidden":false}))
             .unwrap();
+        w.call("sketch.project_edges", project).unwrap();
         w.call("doc.occurrence", json!({"definition":"f1","x":120}))
             .unwrap();
         assert!(visible(&w).contains(&"f1".to_owned()));
