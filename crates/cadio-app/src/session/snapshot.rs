@@ -1,0 +1,198 @@
+use super::*;
+
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct HandleInfo {
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// The command the control runs, or nothing when it is furniture.
+    pub command: Option<String>,
+    /// The parameters that control would send, so a caller presses it exactly
+    /// as a click would.
+    pub params: Option<serde_json::Value>,
+    /// Whether the control can be pressed right now.
+    pub enabled: bool,
+}
+
+/// One rendered frame, in the renderer's own bytes.
+///
+/// The command layer never renders: it asks the process for a picture through this type, so the
+/// session keeps no dependency on a graphics API and `just ui-layering` keeps passing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Capture {
+    /// PNG bytes.
+    pub png: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Whether this camera puts any part of `bounds` inside the viewport.
+///
+/// A capture that shows nothing is a picture of the background, and an agent that asks for a picture
+/// wants the model: when the camera has never been framed (a headless session has no window to frame
+/// it), the capture frames it first.
+pub fn camera_shows(
+    camera: &cadio_viewer::CameraState,
+    bounds: cadio_viewer::Bounds,
+    viewport: cadio_viewer::Viewport,
+) -> bool {
+    let (min, max) = (bounds.min, bounds.max);
+    let mut corners = Vec::with_capacity(8);
+    for x in [min.x, max.x] {
+        for y in [min.y, max.y] {
+            for z in [min.z, max.z] {
+                corners.push(cadio_viewer::Vec3::new(x, y, z));
+            }
+        }
+    }
+    let (width, height) = (viewport.width, viewport.height);
+    corners.iter().any(|corner| {
+        camera
+            .project(*corner, viewport)
+            .map(|projected| {
+                projected.depth > 0.0
+                    && projected.screen.x >= 0.0
+                    && projected.screen.y >= 0.0
+                    && projected.screen.x <= width
+                    && projected.screen.y <= height
+            })
+            .unwrap_or(false)
+    })
+}
+
+/// Base64 of bytes, for the one place a result must carry a picture as text.
+///
+/// Hand-rolled because the alternative is a dependency for twenty lines, and the alphabet is fixed by
+/// RFC 4648.
+pub fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let three = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let packed = (u32::from(three[0]) << 16) | (u32::from(three[1]) << 8) | u32::from(three[2]);
+        out.push(ALPHABET[(packed >> 18) as usize & 63] as char);
+        out.push(ALPHABET[(packed >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(packed >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[packed as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// How a process renders one frame of what the session describes.
+pub type CaptureFn = fn(
+    &[cadio_viewer::SceneEntity],
+    &cadio_viewer::CameraState,
+    u32,
+    u32,
+    [u8; 3],
+) -> Option<Capture>;
+
+/// Studio rendering options active during a `view.capture` call.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaptureStyle {
+    pub display: DisplayStyle,
+    pub material: MaterialPreset,
+    pub section_plane: [f32; 4],
+    pub ground_shadow: bool,
+    pub dark_theme: Option<bool>,
+}
+
+impl Default for CaptureStyle {
+    fn default() -> Self {
+        Self {
+            display: DisplayStyle::default(),
+            material: MaterialPreset::default(),
+            section_plane: [0.0; 4],
+            ground_shadow: true,
+            dark_theme: None,
+        }
+    }
+}
+
+std::thread_local! {
+    static CAPTURE_STYLE: std::cell::Cell<Option<CaptureStyle>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with `style` scoped as the active headless `view.capture` configuration on this thread.
+pub fn with_capture_style<R>(style: CaptureStyle, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<CaptureStyle>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CAPTURE_STYLE.with(|slot| slot.set(self.0));
+        }
+    }
+    let previous = CAPTURE_STYLE.with(|slot| slot.replace(Some(style)));
+    let _reset = Reset(previous);
+    f()
+}
+
+/// Active [`CaptureStyle`] for the in-progress `view.capture` call on this thread, if any.
+pub fn active_capture_style() -> Option<CaptureStyle> {
+    CAPTURE_STYLE.with(|slot| slot.get())
+}
+
+/// Interface state at the moment of a call. Read-only for commands, and empty in
+/// a headless session, which is what makes observation testable without a window.
+///
+/// Not `PartialEq`: it carries the process's capture hook, and two function pointers compare by
+/// address, which is not a meaningful answer to "are these the same interface state".
+#[derive(Clone, Debug, Default)]
+pub struct UiSnapshot {
+    pub theme: &'static str,
+    pub handles: Vec<HandleInfo>,
+    /// Where the viewport was painted, in logical window points, as `[x, y, width, height]`.
+    pub viewport: Option<[f32; 4]>,
+    /// The camera the view commands move, so an observer can read back the view.
+    pub camera: Option<CameraView>,
+    /// Whether the sheet draws its grid.
+    pub grid: bool,
+    /// How the sheet presents the model.
+    pub display: DisplayStyle,
+    /// Whether the document text is open beside the model.
+    pub text_open: bool,
+    /// What the text pane currently holds. A command that runs the pane's text
+    /// reads it here, so the pane and the command cannot disagree about the
+    /// source.
+    pub text_source: String,
+    /// Whether the bill of materials is open beside the model.
+    pub bom_open: bool,
+    /// Whether the version comparison is open beside the model.
+    pub diff_open: bool,
+    /// Whether the agent journal is open beside the model.
+    pub agent_open: bool,
+    /// Whether the floating B-Rep measure readout is open.
+    pub measure_open: bool,
+    /// What the agent channel is doing: whether it is listening, what it has carried. A window fills
+    /// this from its own channel; a headless session has none, and says so.
+    pub agent: crate::agent::AgentState,
+    /// How this process renders a frame, when it can. A plain function pointer rather than a closure,
+    /// so the snapshot stays `Clone`, `Debug` and `PartialEq` and a headless host can point at the
+    /// same renderer a window does.
+    pub capture: Option<CaptureFn>,
+    /// Active or latest background document rebuild progress reported by `observe.ui`.
+    pub rebuild: Option<RebuildProgress>,
+}
+
+/// The camera as an observer sees it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraView {
+    pub target: [f32; 3],
+    pub distance: f32,
+    /// Orbit angles in radians.
+    pub yaw: f32,
+    pub pitch: f32,
+}

@@ -1,0 +1,193 @@
+use super::*;
+
+impl Session {
+    /// Import one STEP part and retain its source for rebuild.
+    pub fn import_step(&mut self, path: &str) -> Result<Feature, String> {
+        let (feature, _) = self.import_step_with_report(path)?;
+        Ok(feature)
+    }
+
+    /// Read a body out of a STEP file together with its non-mutating Stage 3 diagnostic report.
+    pub fn import_step_with_report(
+        &mut self,
+        path: &str,
+    ) -> Result<(Feature, cadio_exchange::StepImportReport), String> {
+        let source = std::path::Path::new(path);
+        let (body, report) =
+            cadio_exchange::read_step_with_report(source).map_err(|error| match error {
+                cadio_exchange::StepError::IsAssembly => {
+                    format!("{path}: use doc.import_assembly to retain placed instances")
+                }
+                other => format!("{path}: {other}"),
+            })?;
+        if report.unit != self.unit() {
+            return Err(format!(
+                "{path} is in {} and the document is in {}: importing across units needs a \
+                 conversion this reader does not have",
+                report.unit.as_str(),
+                self.unit().as_str()
+            ));
+        }
+        let recipe = Recipe::new("doc.import_step", serde_json::json!({ "path": path }));
+        self.checkpoint();
+        // The label also becomes the product name in a delivered assembly.
+        let label = links::file_label(source);
+        let id = self.push_feature(recipe, body, Some(format!("Imported {label}")));
+        let feature = self
+            .document_feature(&id)
+            .cloned()
+            .ok_or_else(|| "the imported body vanished".to_owned())?;
+        Ok((feature, report))
+    }
+
+    /// Import closed 2D contours from DXF or SVG and extrude each `Profile` in one undo step.
+    pub fn import_2d_profiles(
+        &mut self,
+        command_id: &str,
+        path: &str,
+        below: Option<f64>,
+        above: Option<f64>,
+        plane: Option<&str>,
+        name: Option<String>,
+    ) -> Result<Vec<String>, String> {
+        if path.trim().is_empty() {
+            return Err("name a path for the file: import path cannot be empty".to_owned());
+        }
+        let unit = self.unit();
+        let below = below.unwrap_or_else(cadio_model::commands::default_depth);
+        let above = above.unwrap_or_else(cadio_model::commands::default_depth);
+        let plane_word = plane.unwrap_or("xy");
+        let sketch_plane = cadio_model::commands::plane(Some(plane_word))?;
+
+        let profiles = match command_id {
+            "doc.import_dxf" => cadio_exchange::read_dxf_profiles(std::path::Path::new(path), unit)
+                .map_err(|error| format!("{path}: {error}"))?,
+            "doc.import_svg" => cadio_exchange::read_svg_profiles(std::path::Path::new(path), unit)
+                .map_err(|error| format!("{path}: {error}"))?,
+            other => return Err(format!("unsupported 2D profile import command `{other}`")),
+        };
+        if profiles.is_empty() {
+            return Err(format!("{path}: contains no closed 2D contours"));
+        }
+
+        let tol = cadio_model::Tolerance::default();
+        let mut bodies = Vec::with_capacity(profiles.len());
+        for profile in &profiles {
+            let body = cadio_kernel::extrude_on(
+                profile,
+                sketch_plane,
+                cadio_kernel::Limit::offset(below),
+                cadio_kernel::Limit::offset(above),
+                tol,
+            )
+            .map_err(|error| format!("{path}: {error}"))?;
+            bodies.push(body);
+        }
+
+        let count = bodies.len();
+        self.checkpoint();
+        let mut ids = Vec::with_capacity(count);
+        for (index, body) in bodies.into_iter().enumerate() {
+            let mut params = serde_json::json!({
+                "path": path,
+                "index": index,
+                "below": below,
+                "above": above,
+                "plane": plane_word,
+                "unit": unit.as_str(),
+            });
+            if let Some(base) = &name {
+                params["name"] = serde_json::json!(base);
+            }
+            let feature_name = name.as_ref().map(|base| {
+                if count == 1 {
+                    base.clone()
+                } else {
+                    format!("{base} ({})", index + 1)
+                }
+            });
+            let id = self.push_feature(Recipe::new(command_id, params), body, feature_name);
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
+    pub(super) fn imported_definition(
+        &mut self,
+        command: &'static str,
+        path: &str,
+        source_id: &str,
+        name: String,
+        body: cadio_model::Body,
+    ) -> String {
+        let id = self.push_feature(
+            Recipe::new(
+                command,
+                serde_json::json!({"path": path, "source_id": source_id}),
+            ),
+            body,
+            Some(name),
+        );
+        let feature = self
+            .document
+            .features
+            .last_mut()
+            .expect("pushed definition");
+        feature.placement = Placement::default();
+        feature.hidden = true;
+        id
+    }
+
+    /// Read one definition per STEP product and one occurrence per placed instance.
+    ///
+    /// Keep each definition hidden and let its placed occurrences drive the bill of materials.
+    pub fn import_assembly(&mut self, path: &str) -> Result<Vec<Feature>, String> {
+        let assembly = cadio_exchange::read_assembly(std::path::Path::new(path))
+            .map_err(|error| format!("{path}: {error}"))?;
+        if assembly.unit != self.unit() {
+            return Err(format!(
+                "{path} is in {} and the document is in {}: importing across units needs a \
+                 conversion this reader does not have",
+                assembly.unit.as_str(),
+                self.unit().as_str()
+            ));
+        }
+        if assembly.instances.is_empty() {
+            return Err(format!(
+                "{path} states no instance, so there is no part to place"
+            ));
+        }
+        self.checkpoint();
+        let mut made = Vec::new();
+        let mut definitions = std::collections::BTreeMap::new();
+        let scope = format!("import:{}", self.document.next_feature);
+        for mut instance in assembly.instances {
+            links::mount(&mut instance.parents, Default::default(), &scope);
+            let def = definitions
+                .entry(instance.product_id.clone())
+                .or_insert_with(|| {
+                    let id = self.imported_definition(
+                        "doc.import_assembly",
+                        path,
+                        &instance.product_id,
+                        instance.name,
+                        instance.body,
+                    );
+                    let added = self.document_feature(&id).expect("pushed definition");
+                    made.push(added.clone());
+                    id
+                });
+            let at = instance.placement;
+            let placed = self.occurrence_inner(
+                def,
+                Placement::from_degrees(at.x, at.y, at.z, at.spin, at.tilt, at.roll),
+                1,
+                None,
+                false,
+                &instance.parents,
+            )?;
+            made.push(placed.clone());
+        }
+        Ok(made)
+    }
+}

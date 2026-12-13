@@ -1,0 +1,284 @@
+use super::*;
+
+impl Session {
+    /// Active parametric assembly mates declared in this document.
+    pub fn mates(&self) -> &[cadio_model::mate::AssemblyMate] {
+        &self.document.mates
+    }
+
+    /// Latest solved mate tree when at least one mate is active.
+    pub fn solved_mates(&self) -> Option<&cadio_model::mate::SolvedMateTree> {
+        self.document.solved_mates.as_ref()
+    }
+
+    /// Base (pre-mate) occurrence placements keyed by active non-suppressed computed feature ID.
+    pub(super) fn build_base_placements(
+        &self,
+    ) -> std::collections::BTreeMap<String, cadio_model::OccurrencePlacement> {
+        self.computed_features()
+            .iter()
+            .filter(|feature| !feature.suppressed)
+            .map(|feature| {
+                let placement = self
+                    .document
+                    .base_placements
+                    .get(&feature.id)
+                    .copied()
+                    .unwrap_or_else(|| feature.placement.to_occurrence_placement());
+                (feature.id.clone(), placement)
+            })
+            .collect()
+    }
+
+    pub(super) fn apply_solved_placements(&mut self, solved: &cadio_model::mate::SolvedMateTree) {
+        for feature in &mut self.document.features {
+            if let Some(placed) = solved.placements.get(&feature.id) {
+                feature.placement = Placement::from_degrees(
+                    placed.x,
+                    placed.y,
+                    placed.z,
+                    placed.spin,
+                    placed.tilt,
+                    placed.roll,
+                );
+            }
+        }
+    }
+
+    /// Re-solve active mates whose parent and child are currently active and apply solved
+    /// transforms to child features.
+    pub(super) fn resolve_mates(&mut self) {
+        if self.document.mates.is_empty() {
+            self.document.solved_mates = None;
+            self.invalidate_scene_cache();
+            return;
+        }
+        let base = self.build_base_placements();
+        for (id, placement) in &base {
+            self.document
+                .base_placements
+                .entry(id.clone())
+                .or_insert(*placement);
+        }
+        let active_mates: Vec<cadio_model::mate::AssemblyMate> = self
+            .document
+            .mates
+            .iter()
+            .filter(|mate| {
+                base.contains_key(&mate.parent.entity) && base.contains_key(&mate.child.entity)
+            })
+            .cloned()
+            .collect();
+        if let Ok(outcome) = mate_solver::solve_assembly_mates(&base, &active_mates) {
+            let solved = outcome.to_solved_mate_tree();
+            self.apply_solved_placements(&solved);
+            self.document.solved_mates = Some(solved);
+        }
+        self.invalidate_scene_cache();
+    }
+
+    /// Validate, add, and solve a parametric assembly mate atomically in one undo step.
+    pub fn add_mate(
+        &mut self,
+        mate: cadio_model::mate::AssemblyMate,
+    ) -> Result<cadio_model::mate::SolvedMateInfo, String> {
+        mate.validate().map_err(|error| error.to_string())?;
+        let base = self.build_base_placements();
+        let mut candidate = self.document.mates.clone();
+        candidate.push(mate.clone());
+        let outcome = mate_solver::solve_assembly_mates(&base, &candidate)
+            .map_err(|error| error.to_string())?;
+        let solved = outcome.to_solved_mate_tree();
+        let info = solved
+            .mate(&mate.id)
+            .cloned()
+            .ok_or_else(|| format!("solved mate `{}` missing from mate tree", mate.id))?;
+        self.commit_mate_solution(base, candidate, solved)?;
+        Ok(info)
+    }
+
+    /// Remove an existing mate by ID and re-solve remaining mates atomically in one undo step.
+    pub fn remove_mate(&mut self, id: &str) -> Result<(), String> {
+        if id.trim().is_empty() {
+            return Err("mate removal names no mate identity".to_owned());
+        }
+        if !self.document.mates.iter().any(|mate| mate.id == id) {
+            return Err(
+                cadio_model::mate::MateError::UnknownMate { id: id.to_owned() }.to_string(),
+            );
+        }
+        let base = self.build_base_placements();
+        let remaining: Vec<cadio_model::mate::AssemblyMate> = self
+            .document
+            .mates
+            .iter()
+            .filter(|mate| mate.id != id)
+            .cloned()
+            .collect();
+        let outcome = mate_solver::solve_assembly_mates(&base, &remaining)
+            .map_err(|error| error.to_string())?;
+        let solved = outcome.to_solved_mate_tree();
+        self.commit_mate_solution(base, remaining, solved)
+    }
+
+    /// Update a scalar mate's value (`distance`, `angle`, `revolute`, or `slider`) and re-solve
+    /// atomically in one undo step.
+    pub fn set_mate_value(
+        &mut self,
+        id: &str,
+        value: f64,
+    ) -> Result<cadio_model::mate::SolvedMateInfo, String> {
+        if id.trim().is_empty() {
+            return Err("mate value update names no mate identity".to_owned());
+        }
+        let mut candidate = self.document.mates.clone();
+        cadio_model::mate::apply_mate_value(&mut candidate, id, value)
+            .map_err(|error| error.to_string())?;
+        let base = self.build_base_placements();
+        let outcome = mate_solver::solve_assembly_mates(&base, &candidate)
+            .map_err(|error| error.to_string())?;
+        let solved = outcome.to_solved_mate_tree();
+        let info = solved
+            .mate(id)
+            .cloned()
+            .ok_or_else(|| format!("solved mate `{id}` missing from mate tree"))?;
+        self.commit_mate_solution(base, candidate, solved)?;
+        Ok(info)
+    }
+
+    fn commit_mate_solution(
+        &mut self,
+        base: std::collections::BTreeMap<String, cadio_model::OccurrencePlacement>,
+        mates: Vec<cadio_model::mate::AssemblyMate>,
+        solved: cadio_model::mate::SolvedMateTree,
+    ) -> Result<(), String> {
+        let dependents = self.dependent_bodies_after_mates(&solved)?;
+        self.checkpoint();
+        for (id, placement) in base {
+            self.document.base_placements.entry(id).or_insert(placement);
+        }
+        self.document.mates = mates;
+        self.apply_solved_placements(&solved);
+        self.document.solved_mates = (!self.document.mates.is_empty()).then_some(solved);
+        self.install_dependent_bodies(dependents);
+        self.invalidate_caches();
+        Ok(())
+    }
+
+    /// Solve a candidate scalar mate value without mutating `Session`, revision, or undo history.
+    pub fn preview_mate_value(
+        &self,
+        id: &str,
+        value: f64,
+    ) -> Result<cadio_model::mate::SolvedMateTree, String> {
+        if id.trim().is_empty() {
+            return Err("mate preview names no mate identity".to_owned());
+        }
+        let mut candidate = self.document.mates.clone();
+        cadio_model::mate::apply_mate_value(&mut candidate, id, value)
+            .map_err(|error| error.to_string())?;
+        let base = self.build_base_placements();
+        mate_solver::solve_assembly_mates(&base, &candidate)
+            .map(|outcome| outcome.to_solved_mate_tree())
+            .map_err(|error| error.to_string())
+    }
+
+    /// Observe current assembly Jacobian rank, remaining DOF, residual, and cycle status
+    /// without mutating `Session`.
+    pub fn observe_assembly_dof(&self) -> Result<mate_solver::AssemblySolveOutcome, String> {
+        let base = self.build_base_placements();
+        let active_mates: Vec<cadio_model::mate::AssemblyMate> = self
+            .document
+            .mates
+            .iter()
+            .filter(|mate| {
+                base.contains_key(&mate.parent.entity) && base.contains_key(&mate.child.entity)
+            })
+            .cloned()
+            .collect();
+        mate_solver::solve_assembly_mates(&base, &active_mates).map_err(|error| error.to_string())
+    }
+
+    /// Articulate an assembly occurrence or mate along its remaining DOF (non-mutating when
+    /// `commit == false`, or 1-step undoable when `commit == true`).
+    pub fn drag_dof(
+        &mut self,
+        params: &cadio_model::commands::DragDofParams,
+    ) -> Result<mate_solver::AssemblySolveOutcome, String> {
+        params.validate()?;
+        let base = self.build_base_placements();
+        let mut current = std::collections::BTreeMap::new();
+        for feature in self.computed_features() {
+            if !feature.suppressed && base.contains_key(&feature.id) {
+                current.insert(
+                    feature.id.clone(),
+                    feature.placement.to_occurrence_placement(),
+                );
+            }
+        }
+        let active_mates: Vec<cadio_model::mate::AssemblyMate> = self
+            .document
+            .mates
+            .iter()
+            .filter(|mate| {
+                base.contains_key(&mate.parent.entity) && base.contains_key(&mate.child.entity)
+            })
+            .cloned()
+            .collect();
+
+        let target_is_mate = active_mates.iter().any(|m| m.id == params.target);
+        let target_has_scalar_mate = !target_is_mate
+            && active_mates
+                .iter()
+                .filter(|m| m.child.entity == params.target && m.kind.scalar_value().is_some())
+                .count()
+                == 1;
+
+        let mut eff_delta = params.delta;
+        let mut eff_value = params.value;
+        if let Some(ax) = params.axis {
+            let len = (ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]).sqrt();
+            let u = [ax[0] / len, ax[1] / len, ax[2] / len];
+            if let Some(d) = eff_delta {
+                let proj = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
+                eff_delta = Some([u[0] * proj, u[1] * proj, u[2] * proj]);
+            } else if let Some(v) = eff_value
+                && !target_is_mate
+                && !target_has_scalar_mate
+            {
+                eff_delta = Some([u[0] * v, u[1] * v, u[2] * v]);
+                eff_value = None;
+            }
+        }
+
+        let outcome = mate_solver::drag_assembly_dof(
+            &base,
+            &current,
+            &active_mates,
+            &params.target,
+            eff_delta,
+            eff_value,
+        )
+        .map_err(|error| error.to_string())?;
+
+        if params.commit {
+            let mut candidate = self.document.mates.clone();
+            let scalar_mate = if target_is_mate {
+                Some(params.target.as_str())
+            } else if target_has_scalar_mate {
+                active_mates
+                    .iter()
+                    .find(|m| m.child.entity == params.target && m.kind.scalar_value().is_some())
+                    .map(|m| m.id.as_str())
+            } else {
+                None
+            };
+            if let Some((id, value)) = scalar_mate.zip(eff_value) {
+                cadio_model::mate::apply_mate_value(&mut candidate, id, value)
+                    .map_err(|error| error.to_string())?;
+            }
+            self.commit_mate_solution(base, candidate, outcome.to_solved_mate_tree())?;
+        }
+        Ok(outcome)
+    }
+}
