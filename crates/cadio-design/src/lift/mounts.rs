@@ -60,7 +60,7 @@ enum Step<'a> {
         definition: String,
         at: At,
         quantity: i64,
-        source: Option<(usize, &'a Record)>,
+        sources: Vec<(usize, &'a Record)>,
     },
 }
 
@@ -77,7 +77,7 @@ impl Step<'_> {
                 definition,
                 at,
                 quantity,
-                source,
+                sources,
             } => {
                 // Local coordinates are not editable world-space literals.
                 let line = w.current_line();
@@ -98,7 +98,7 @@ impl Step<'_> {
                     }
                 }
                 w.push_line(&format!(", {quantity})?;"));
-                if let Some((i, r)) = source {
+                for (i, r) in sources {
                     w.record_line_range(line, line, i, &r.id, &collect_entity_ids(r));
                 }
             }
@@ -185,7 +185,7 @@ fn collect<'a>(
                         definition: frame.product.clone(),
                         at: frame.placement,
                         quantity: frame.quantity,
-                        source: None,
+                        sources: Vec::new(),
                     });
                 }
                 groups.push((frame.product.clone(), Vec::new()));
@@ -220,16 +220,25 @@ fn collect<'a>(
                 definition,
                 at,
                 quantity,
-                source: Some((index, r)),
+                sources: vec![(index, r)],
             });
     }
     let mut products: Vec<Group<'a>> = Vec::new();
     for (name, steps) in groups {
-        if let Some((_, existing)) = products.iter().find(|(product, _)| product == &name) {
+        if let Some((_, existing)) = products.iter_mut().find(|(product, _)| product == &name) {
             if existing.len() != steps.len()
                 || !existing.iter().zip(&steps).all(|(a, b)| a.equivalent(b))
             {
                 return Err(format!("mounts of `{name}` have distinct contents"));
+            }
+            // Emit one definition, but link each local placement to every
+            // occurrence contributed by that same step across mounts.
+            for (step, copy) in existing.iter_mut().zip(steps) {
+                if let (Step::Place { sources, .. }, Step::Place { sources: more, .. }) =
+                    (step, copy)
+                {
+                    sources.extend(more);
+                }
             }
         } else {
             products.push((name, steps));

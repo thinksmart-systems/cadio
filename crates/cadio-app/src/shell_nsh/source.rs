@@ -801,3 +801,47 @@ fn driven_bore_highlights_the_parameter_and_its_lifted_cut_even_when_offset() {
         );
     }
 }
+
+#[test]
+fn repeated_mounts_link_each_local_placement_to_its_own_instances() {
+    let source = r#"use cadio_design::{Assembly, Part, Placement, mm};
+pub fn plate() -> Part {
+    Part::new("plate").box_("stock", 10.0, 8.0, 2.0, 2.0)
+}
+pub fn carrier() -> Result<Assembly, String> {
+    let a = Assembly::new("carrier");
+    let a = a.place("plate", Placement::origin(), 1)?;
+    a.place("plate", Placement::at(mm(20.0),mm(0.0),mm(0.0)), 1)
+}
+pub fn module() -> Result<Assembly, String> {
+    let a = Assembly::new("module");
+    let a = a.place("carrier", Placement::origin(), 1)?;
+    a.place("carrier", Placement::at(mm(0.0),mm(40.0),mm(0.0)), 1)
+}"#;
+    let doc = cadio_design::eval_rust_dsl(source).unwrap().document;
+    let mut w = Workbench::new();
+    w.call("doc.load_text", json!({"text":doc.to_text()}))
+        .unwrap();
+    w.call("ui.source_mode", json!({"mode":"rust"})).unwrap();
+    assert!(w.session().authored_rust_source().is_none());
+    let lines: Vec<_> = rows(&w)
+        .iter()
+        .filter(|r| r.text.contains("assembly.place(\"plate\""))
+        .map(|r| r.line)
+        .collect();
+    assert_eq!(lines.len(), 2);
+    for (i, line) in lines.into_iter().enumerate() {
+        let ids = [&doc.program[1 + i].id, &doc.program[3 + i].id];
+        let hover = w.call("ui.source_hover", json!({"line":line})).unwrap();
+        assert_eq!(hover.result["entities"], json!(ids));
+        for id in ids {
+            w.call("select.entity", json!({"entity":id})).unwrap();
+            let selected: Vec<_> = rows(&w)
+                .iter()
+                .filter(|r| r.selected)
+                .map(|r| r.line)
+                .collect();
+            assert_eq!(selected, [line]);
+        }
+    }
+}

@@ -11,3 +11,7 @@ A lifted design SHALL retain each recoverable subassembly definition once, with 
 #### Scenario: Divergent copies
 - **WHEN** copies of a common mount cannot represent the recorded quantity or contents
 - **THEN** the Rust projection reports the unsupported records and does not silently flatten the hierarchy
+
+#### Scenario: Select a placement in a shared carrier
+- **WHEN** a carrier has multiple local placements of a plate and is mounted more than once
+- **THEN** each local placement line links to its corresponding occurrence in every mount, and selecting any occurrence highlights that line without highlighting the other plate placements
