@@ -1,0 +1,3 @@
+- [x] Distinguish a local body from a seed that already carries its pose in the assembly chain.
+- [x] Use the existing assembly rotation conversions.
+- [x] Exercise both seed types through the public commands, replay and STEP transfer.

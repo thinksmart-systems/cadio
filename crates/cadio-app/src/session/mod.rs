@@ -4435,21 +4435,22 @@ impl Session {
             ));
         }
         let source = &self.document.features[index];
-        let body = if source.occurrence().is_some() {
-            None
+        // A nested seed already contributes its pose when the assembly is
+        // evaluated. Only the pattern transform belongs on the new parent.
+        let (body, placement) = if source.occurrence().is_some() {
+            (None, Placement::default())
+        } else if let Some(body) = &source.body {
+            (Some(body.clone()), source.placement)
         } else {
-            source.body.clone()
-        };
-        if body.is_none() && source.occurrence().is_none() {
             return Err(format!(
                 "`{definition}` has no body, so there is no part to place"
             ));
-        }
+        };
         Ok(OccurrenceSource {
             index,
             body,
             name: source.name.clone(),
-            placement: source.placement,
+            placement,
         })
     }
 
@@ -4528,11 +4529,12 @@ impl Session {
         let mut created = Vec::with_capacity(params.count as usize);
         for idx in 0..params.count {
             let step = (idx as f64) * spacing;
-            let placement = Placement::at(
-                base_offset[0] + dir.x * step,
-                base_offset[1] + dir.y * step,
-                base_offset[2] + dir.z * step,
-            );
+            let placement = Placement {
+                x: def.placement.x + base_offset[0] + dir.x * step,
+                y: def.placement.y + base_offset[1] + dir.y * step,
+                z: def.placement.z + base_offset[2] + dir.z * step,
+                ..def.placement
+            };
             created.push(self.push_pattern_occurrence(&def, placement));
         }
         self.rollback = self.document.features.len();
@@ -4573,7 +4575,11 @@ impl Session {
             def.placement.y - axis_origin[1],
             def.placement.z - axis_origin[2],
         ];
-        let base_rot = pattern_placement_matrix(def.placement);
+        let base_rot = mate_solver::euler_to_rotation_matrix(
+            def.placement.spin,
+            def.placement.tilt,
+            def.placement.roll,
+        );
 
         self.checkpoint();
         self.hide_new_definition(def.index);
@@ -4588,7 +4594,7 @@ impl Session {
                 axis_origin[2] + rotated_rel[2],
             ];
             let combined = pattern_mat_mul(rot, base_rot);
-            let (spin, tilt, roll) = pattern_matrix_to_euler(combined);
+            let (spin, tilt, roll) = mate_solver::rotation_matrix_to_euler(combined);
             let placement = Placement::from_degrees(pos[0], pos[1], pos[2], spin, tilt, roll);
             created.push(self.push_pattern_occurrence(&def, placement));
         }
@@ -7557,20 +7563,6 @@ struct OccurrenceSource {
     placement: Placement,
 }
 
-fn pattern_placement_matrix(placement: Placement) -> [[f64; 3]; 3] {
-    let (a, b, g) = (
-        placement.spin.to_radians(),
-        placement.tilt.to_radians(),
-        placement.roll.to_radians(),
-    );
-    let (sa, ca, sb, cb, sg, cg) = (a.sin(), a.cos(), b.sin(), b.cos(), g.sin(), g.cos());
-    [
-        [cg * ca + sg * sb * sa, -cg * sa + sg * sb * ca, sg * cb],
-        [cb * sa, cb * ca, -sb],
-        [-sg * ca + cg * sb * sa, sg * sa + cg * sb * ca, cg * cb],
-    ]
-}
-
 fn pattern_axis_angle_matrix(axis: cadio_model::Vector3, theta: f64) -> [[f64; 3]; 3] {
     let (s, c) = theta.sin_cos();
     let omc = 1.0 - c;
@@ -7598,25 +7590,6 @@ fn pattern_mat_mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
         }
     }
     out
-}
-
-fn pattern_matrix_to_euler(m: [[f64; 3]; 3]) -> (f64, f64, f64) {
-    let clean_zero = |v: f64| if v.abs() <= 1e-12 { 0.0 } else { v };
-    let sb = (-m[1][2]).clamp(-1.0, 1.0);
-    let tilt = sb.asin();
-    let cb = tilt.cos();
-    let (spin, roll) = if cb.abs() > 1e-12 {
-        (m[1][0].atan2(m[1][1]), m[0][2].atan2(m[2][2]))
-    } else if sb > 0.0 {
-        (0.0, m[0][1].atan2(m[0][0]))
-    } else {
-        (0.0, (-m[0][1]).atan2(m[0][0]))
-    };
-    (
-        clean_zero(spin.to_degrees()),
-        clean_zero(tilt.to_degrees()),
-        clean_zero(roll.to_degrees()),
-    )
 }
 
 /// Output returned by [`Session::import_subassembly`].
