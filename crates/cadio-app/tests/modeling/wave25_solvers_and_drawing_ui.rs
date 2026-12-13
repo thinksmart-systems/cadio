@@ -228,6 +228,7 @@ fn wave25_closed_loop_mates_drag_dof_and_observe_assembly_dof() {
     assert!(dof_info["residual"].as_f64().unwrap() < 1e-4);
 
     // Interactive `doc.drag_dof` (`commit: false`) articulates `occ2` without mutating Session.
+    let records = session.program().len();
     let rev_before_drag = session.revision();
     let undo_before_drag = session.undo_depth();
     let preview_drag = call_session(
@@ -242,6 +243,7 @@ fn wave25_closed_loop_mates_drag_dof_and_observe_assembly_dof() {
     )
     .expect("drag_dof preview");
     assert_eq!(preview_drag["committed"], json!(false));
+    assert_eq!(session.program().len(), records);
     assert_eq!(session.revision(), rev_before_drag);
     assert_eq!(session.undo_depth(), undo_before_drag);
 
@@ -265,6 +267,10 @@ fn wave25_closed_loop_mates_drag_dof_and_observe_assembly_dof() {
     )
     .expect("drag_dof commit");
     assert_eq!(commit_drag["committed"], json!(true));
+    assert_eq!(session.program().len(), records + 1);
+    let mut preview = cadio_app::session::program::save(&session);
+    preview.program.last_mut().unwrap().params["commit"] = json!(false);
+    assert!(cadio_app::session::program::validate(&registry, &preview).is_err());
     assert_eq!(session.undo_depth(), undo_before_drag + 1);
     let dragged_x = session
         .features()

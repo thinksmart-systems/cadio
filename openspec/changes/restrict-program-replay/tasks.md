@@ -1,2 +1,3 @@
 - [x] Validate the registry's recorded flag before dispatch.
 - [x] Verify the CLI, patch review, six mechanical design samples, link and identity replay, desktop state and export handling.
+- [x] Verify committed and preview drags, changed and unchanged link reloads and saved assembly replay.

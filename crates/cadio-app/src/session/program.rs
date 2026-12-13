@@ -520,7 +520,7 @@ pub fn validate(registry: &Registry, document: &Document) -> Result<(), ProgramE
                     record: record.id.clone(),
                     command: record.command.clone(),
                 })?;
-        if !command.records {
+        if !command.records_call(&record.params) {
             return Err(ProgramError::Refused {
                 record: record.id.clone(),
                 message: format!("{} is an action outside document history", record.command),

@@ -126,6 +126,20 @@ fn tilting_one_step_occurrence_preserves_its_definition_and_frame_on_reload_and_
     assert_eq!(reload["reloaded"][0]["definition"], "kit", "{reload}");
     assert_plates(&mut driver, members, definition, true);
 
+    // Reopen the history that actually contains the reload.
+    project.save(&mut driver);
+    let saved = cadio_app::session::program::save(driver.session());
+    assert_eq!(saved.program.last().unwrap().command, "doc.reload_links");
+    let undo = driver.session().undo_depth();
+    let repeated = call(&mut driver, "doc.reload_links", json!({}));
+    assert_eq!(repeated["unchanged"], json!(["kit"]));
+    assert_eq!(driver.session().undo_depth(), undo);
+    assert_eq!(
+        cadio_app::session::program::save(driver.session()).digest(),
+        saved.digest(),
+        "checking a current link must not invalidate a patch review"
+    );
+
     let mut reopened = Driver::new();
     call(
         &mut reopened,

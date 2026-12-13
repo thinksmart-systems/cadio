@@ -9906,15 +9906,11 @@ pub fn builtin() -> Vec<Command> {
                         named.join("; ")
                     )));
                 }
-                let params_json = serde_json::to_value(&params)
-                    .map_err(|error| CommandError::InvalidParams(error.to_string()))?;
-                let result_json = serde_json::to_value(&report)
-                    .map_err(|error| CommandError::InvalidParams(error.to_string()))?;
-                ctx.session
-                    .record(cadio_model::commands::RELOAD_LINKS, params_json, &result_json, Vec::new());
+                ctx.unchanged = report.reloaded.is_empty();
                 Ok(report)
             },
         )
+        .recorded()
         .off_tile(),
         command::<ImportStepParams, ImportStepResult>(
             "doc.import_step",
@@ -10890,8 +10886,8 @@ pub fn builtin() -> Vec<Command> {
                         )
                     })
                     .collect();
-                let info = DragDofInfo {
-                    target: params.target.clone(),
+                Ok(DragDofInfo {
+                    target: params.target,
                     committed: params.commit,
                     placements,
                     dof: outcome.dof,
@@ -10899,22 +10895,10 @@ pub fn builtin() -> Vec<Command> {
                     residual: outcome.residual,
                     status: outcome.status_label().to_owned(),
                     has_cycles: outcome.has_cycles,
-                };
-                if params.commit {
-                    let params_json = serde_json::to_value(&params)
-                        .map_err(|e| CommandError::InvalidParams(e.to_string()))?;
-                    let result_json = serde_json::to_value(&info)
-                        .map_err(|e| CommandError::InvalidParams(e.to_string()))?;
-                    ctx.session.record(
-                        cadio_model::commands::DRAG_DOF,
-                        params_json,
-                        &result_json,
-                        Vec::new(),
-                    );
-                }
-                Ok(info)
+                })
             },
         )
+        .recorded()
         .off_tile(),
         command::<MatePreviewParams, MatePreviewInfo>(
             "ui.mate_preview",

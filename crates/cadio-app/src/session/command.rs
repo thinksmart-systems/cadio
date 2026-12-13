@@ -46,6 +46,8 @@ pub struct CallCtx<'a> {
     pub session: &'a mut Session,
     pub ui: &'a UiSnapshot,
     pub registry: &'a Registry,
+    /// A successful check that found no changes must leave history untouched.
+    pub(super) unchanged: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -301,6 +303,12 @@ impl Command {
         self
     }
 
+    /// Use the same rule when recording a call and validating a saved step.
+    /// A drag without a commit only measures a candidate pose.
+    pub(super) fn records_call(&self, params: &Value) -> bool {
+        self.records && (self.id != cadio_model::commands::DRAG_DOF || params["commit"] == true)
+    }
+
     /// Declare that running this command writes the document's history.
     pub fn recorded(mut self) -> Self {
         self.records = true;
@@ -477,6 +485,7 @@ impl Registry {
             session,
             ui,
             registry: self,
+            unchanged: false,
         };
         let command = self
             .get(id)
@@ -515,11 +524,13 @@ impl Registry {
 
         // Which features exist before the call, so a record can say what it made
         // even when the command reports only the feature it returns.
-        let result = if command.records && ctx.session.recording {
+        let result = if ctx.session.recording && command.records_call(&params) {
             let known = ctx.session.feature_ids();
             let result = (command.run)(&mut ctx, params.clone(), true)?;
-            let created = ctx.session.created_since(&known);
-            ctx.session.record(command.id, params, &result, created);
+            if !ctx.unchanged {
+                let created = ctx.session.created_since(&known);
+                ctx.session.record(command.id, params, &result, created);
+            }
             result
         } else {
             (command.run)(&mut ctx, params, reply)?
