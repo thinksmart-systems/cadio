@@ -115,7 +115,7 @@ fn build_saved_constrained_profile_document() -> String {
 fn run_program_refuses_unsupported_version_unknown_command_and_identity_mismatch() {
     // 1. Unsupported format version (# cadio-document 999)
     let unsupported = "# cadio-document 999\n! id bad\n! name Bad\n! units mm\n";
-    let version_report: PlanReport = plan::run_program(unsupported);
+    let version_report: PlanReport = plan::run_program(unsupported, Default::default());
     assert!(!version_report.ok);
     assert_eq!(version_report.failed_at, Some(0));
     assert!(!version_report.rolled_back);
@@ -140,7 +140,7 @@ fn run_program_refuses_unsupported_version_unknown_command_and_identity_mismatch
         "+ h1 doc.create_body {\"above\":2.5,\"below\":2.5,\"height\":10.0,\"width\":10.0} -> {\"created\":[\"f1\"]}\n",
         "+ h2 doc.does_not_exist {}\n",
     );
-    let unknown_report = plan::run_program(unknown_cmd);
+    let unknown_report = plan::run_program(unknown_cmd, Default::default());
     assert!(!unknown_report.ok);
     assert_eq!(unknown_report.failed_at, Some(1));
     assert!(!unknown_report.rolled_back);
@@ -170,7 +170,7 @@ fn run_program_refuses_unsupported_version_unknown_command_and_identity_mismatch
         "! units mm\n",
         "+ h1 doc.create_body {\"above\":2.5,\"below\":2.5,\"height\":10.0,\"width\":10.0} -> {\"created\":[\"wrong_id\"]}\n",
     );
-    let mismatch_report = plan::run_program(mismatch);
+    let mismatch_report = plan::run_program(mismatch, Default::default());
     assert!(!mismatch_report.ok);
     assert_eq!(mismatch_report.failed_at, Some(0));
     assert!(!mismatch_report.rolled_back);
@@ -199,6 +199,7 @@ fn run_against_document_refuses_invalid_base_and_rolls_back_failing_step() {
     let bad_base = plan::run_against_document(
         "# cadio-document 999\n! id bad\n! name Bad\n! units mm\n",
         &empty_plan,
+        Default::default(),
     );
     assert!(!bad_base.ok);
     assert_eq!(bad_base.failed_at, Some(0));
@@ -214,7 +215,7 @@ fn run_against_document_refuses_invalid_base_and_rolls_back_failing_step() {
         ]
     }))
     .expect("plan");
-    let stale_report = plan::run_against_document(&base_text, &stale_plan);
+    let stale_report = plan::run_against_document(&base_text, &stale_plan, Default::default());
     assert!(!stale_report.ok);
     assert_eq!(stale_report.failed_at, Some(0));
     assert!(!stale_report.rolled_back);
@@ -234,7 +235,7 @@ fn run_against_document_refuses_invalid_base_and_rolls_back_failing_step() {
         ]
     }))
     .expect("failing plan");
-    let report = plan::run_against_document(&base_text, &failing_plan);
+    let report = plan::run_against_document(&base_text, &failing_plan, Default::default());
     assert!(!report.ok);
     assert_eq!(report.failed_at, Some(1));
     assert!(report.rolled_back, "mutating step 0 must roll back");
@@ -263,7 +264,7 @@ fn run_against_document_refuses_invalid_base_and_rolls_back_failing_step() {
         ]
     }))
     .expect("cross unit plan");
-    let cross_unit = plan::run_against_document(&base_text, &cross_unit_plan);
+    let cross_unit = plan::run_against_document(&base_text, &cross_unit_plan, Default::default());
     assert!(!cross_unit.ok);
     assert_eq!(cross_unit.failed_at, Some(1));
     assert!(cross_unit.rolled_back, "cross-unit step must roll back");
@@ -859,4 +860,61 @@ fn cli_and_plan_replay_resolve_the_selected_inputs_before_building_or_reviewing(
         );
         assert!(report["patch"].is_null());
     }
+}
+
+#[test]
+fn cli_plan_review_and_apply_read_the_part_beside_the_document() {
+    let dir = TempDir::new("review-links");
+    let folder = dir.path().join("assembly");
+    std::fs::create_dir(&folder).unwrap();
+    let data = dir.path().join("data");
+    let child = folder.join("plate.cadio");
+    std::fs::write(&child, build_saved_box_document()).unwrap();
+    let root = folder.join("frame.cadio");
+    let mut driver = cadio_app::session::driver::Driver::new();
+    for (id, params) in [
+        ("doc.save", json!({"path":root})),
+        (
+            "doc.link_component",
+            json!({"path":"plate.cadio","definition":"motor","place":true,"x":80}),
+        ),
+        ("doc.save", json!({"path":root})),
+    ] {
+        driver.call(id, params).unwrap();
+    }
+    std::fs::write(dir.path().join("edit.json"), r#"{"steps":[]}"#).unwrap();
+    let run = |args: &[&str]| {
+        let out = run_cadio_cli(dir.path(), &data, args);
+        let report = parse_stdout_json(&out);
+        assert!(out.status.success(), "{report}");
+        report
+    };
+    let standalone = run(&["run", "assembly/frame.cadio"]);
+    assert_eq!(standalone["ok"], true);
+    let plan = run(&["run", "edit.json", "--base", "assembly/frame.cadio"]);
+    let patch = &plan["patch"];
+    assert_eq!(patch["valid"], true, "{patch}");
+    assert_eq!(patch["volume_after"], 3000.);
+    let proposal = folder.join("proposal.cadio");
+    std::fs::write(&proposal, patch["text"].as_str().unwrap()).unwrap();
+    let mut target = cadio_app::session::driver::Driver::new();
+    let review = target
+        .call("doc.patch", json!({"path":proposal}))
+        .unwrap()
+        .result;
+    assert_eq!(review["volume_after"], 3000.);
+    target
+        .call(
+            "doc.apply_patch",
+            json!({"path":proposal,"expected_digest":review["digest"]}),
+        )
+        .unwrap();
+    assert_eq!(
+        target.call("observe.report", json!({})).unwrap().result["volume"],
+        3000.
+    );
+    std::fs::remove_file(child).unwrap();
+    let before = program::save(target.session()).to_text();
+    assert!(target.call("doc.patch", json!({"path":proposal})).is_err());
+    assert_eq!(program::save(target.session()).to_text(), before);
 }

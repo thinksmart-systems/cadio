@@ -63,9 +63,14 @@ impl PendingPatchReview {
         review: crate::session::builtin::PatchReview,
     ) -> Self {
         let proposed_doc = cadio_model::Document::parse(&review.text).ok();
-        let replayed = proposed_doc
-            .as_ref()
-            .and_then(|doc| crate::session::program::replay(registry, doc).ok());
+        let replayed = proposed_doc.as_ref().and_then(|doc| {
+            crate::session::program::replay_editable(
+                registry,
+                doc,
+                crate::session::program::ReplayLocation::file(&path),
+            )
+            .ok()
+        });
 
         let mut record_to_entity = BTreeMap::new();
         let insert_record_mapping =
