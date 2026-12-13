@@ -703,14 +703,7 @@ pub(super) fn emit_edge_curves(
             })?);
         }
         let definition = &body.curves[edge.curve.0];
-        let start = curve_start(definition);
-        if edge.vertices[0] != edge.vertices[1]
-            && let (Some(one), Some(two)) = (
-                body.vertex(edge.vertices[0]).map(|vertex| vertex.point),
-                body.vertex(edge.vertices[1]).map(|vertex| vertex.point),
-            )
-            && one.distance(start) > two.distance(start)
-        {
+        if body.edge_curve_sense(edge) == Sense::Reversed {
             curve = match reversed_curve_refs.get(&edge.curve.0).copied() {
                 Some(existing) => existing,
                 None => {

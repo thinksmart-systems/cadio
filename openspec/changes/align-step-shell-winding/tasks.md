@@ -1,0 +1,4 @@
+- [x] Check signed STEP boundary walks before any geometric repair.
+- [x] Align each shell without changing toroidal trim selection.
+- [x] Check the exported solids and placements with independent readers.
+- [x] Use the same curve direction relative to the edge in measurement and serialization.

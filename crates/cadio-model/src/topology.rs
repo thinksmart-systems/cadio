@@ -44,6 +44,14 @@ pub enum Sense {
 }
 
 impl Sense {
+    /// Multiplier for an oriented integral.
+    pub fn sign(self) -> f64 {
+        match self {
+            Self::Forward => 1.,
+            Self::Reversed => -1.,
+        }
+    }
+
     pub fn flipped(self) -> Self {
         match self {
             Sense::Forward => Sense::Reversed,
@@ -418,6 +426,21 @@ impl Body {
 
     pub fn curve(&self, reference: CurveRef) -> Option<&CurveDef> {
         self.curves.get(reference.0)
+    }
+
+    /// The stored curve's direction relative to the edge's ordered vertices.
+    /// A closed edge keeps its stated turn since its endpoints coincide.
+    pub fn edge_curve_sense(&self, edge: &Edge) -> Sense {
+        if edge.vertices[0] != edge.vertices[1]
+            && let [Some(a), Some(b)] = edge.vertices.map(|id| self.vertex(id))
+            && let Some(curve) = self.curve(edge.curve)
+        {
+            let start = curve.point_at(0.);
+            if a.point.distance(start) > b.point.distance(start) {
+                return Sense::Reversed;
+            }
+        }
+        Sense::Forward
     }
 
     /// How many faces the body has, over all shells.

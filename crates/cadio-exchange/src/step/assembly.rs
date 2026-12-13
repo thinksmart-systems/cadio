@@ -650,6 +650,20 @@ pub(super) fn emit_body_brep(
                 let alignment = |u: f64, v: f64| (u - stated.u0).cos() + (v - stated.v0).cos();
                 Some(alignment(band.u0, band.v0) >= alignment(band.u1, band.v1))
             })
+            .or_else(|| {
+                // A coherent shell can still walk every loop backwards. Use
+                // the outer rim of a plane to align the walk with the face,
+                // before reversing the oriented use of a cavity.
+                shell.faces.iter().find_map(|face| {
+                    let SurfaceDef::Plane { normal, .. } = body.surface(face.surface)? else {
+                        return None;
+                    };
+                    let area = cadio_kernel::mass::loop_vector_area(body, face.outer_loop()?);
+                    let signed = area.dot(*normal);
+                    (signed.abs() > body.tolerance.resolution.powi(2))
+                        .then_some((signed > 0.) == (face.sense == Sense::Forward))
+                })
+            })
             .unwrap_or(true)
             != void;
         let mut face_refs = Vec::with_capacity(shell.faces.len());
