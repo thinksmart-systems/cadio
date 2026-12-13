@@ -84,6 +84,22 @@ pub fn diff(before: &Document, after: &Document) -> Result<DocumentDiff, DiffErr
     }
     let earlier = index(before);
     let later = index(after);
+    // Compare relative order among surviving statements. Insertions and
+    // deletions alone do not move their unchanged neighbours.
+    fn preceding<'a>(
+        doc: &'a Document,
+        other: &BTreeMap<&str, &Record>,
+    ) -> BTreeMap<&'a str, Option<&'a str>> {
+        let mut previous = None;
+        doc.program
+            .iter()
+            .map(|r| r.id.as_str())
+            .filter(|id| other.contains_key(id))
+            .map(|id| (id, previous.replace(id)))
+            .collect()
+    }
+    let old_order = preceding(before, &later);
+    let new_order = preceding(after, &earlier);
     let mut result = DocumentDiff {
         changed: input_changes(before, after),
         ..Default::default()
@@ -91,6 +107,15 @@ pub fn diff(before: &Document, after: &Document) -> Result<DocumentDiff, DiffErr
     for (&id, record) in &later {
         if let Some(old) = earlier.get(id) {
             changes_of(old, record, &mut result.changed);
+            if old_order[id] != new_order[id] {
+                result.changed.push(ParameterChange {
+                    id: id.to_owned(),
+                    command: record.command.clone(),
+                    parameter: "program.after".into(),
+                    before: Some(json!(old_order[id])),
+                    after: Some(json!(new_order[id])),
+                });
+            }
         } else {
             result.added.push(id.to_owned());
         }
@@ -191,6 +216,22 @@ pub fn input_changes(before: &Document, after: &Document) -> Vec<ParameterChange
         before.active_configuration.clone().map(Value::String),
         after.active_configuration.clone().map(Value::String),
     );
+    fn sources(doc: &Document) -> BTreeMap<String, &crate::ExternalLink> {
+        doc.links
+            .iter()
+            .map(|link| (link.definition.clone(), &link.source))
+            .collect()
+    }
+    let (a, b) = (sources(before), sources(after));
+    for name in keys(&a, &b) {
+        add(
+            &format!("! link {name}"),
+            "doc.link_component",
+            "source",
+            a.get(name).map(|s| json!(s)),
+            b.get(name).map(|s| json!(s)),
+        );
+    }
     changes
 }
 

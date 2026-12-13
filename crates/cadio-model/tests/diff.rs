@@ -166,7 +166,13 @@ fn changes_come_out_in_a_stable_order() {
 
     assert_eq!(
         names,
-        vec![("f1", "height"), ("f1", "width"), ("f2", "width")]
+        vec![
+            ("f1", "height"),
+            ("f1", "width"),
+            ("f1", "program.after"),
+            ("f2", "width"),
+            ("f2", "program.after")
+        ]
     );
 }
 
@@ -220,4 +226,22 @@ fn formulas_and_inactive_overrides_are_reviewable_without_geometry_changes() {
         diff(&before, &after).unwrap().changed.last().unwrap().after,
         Some(json!("wide.2"))
     );
+}
+
+#[test]
+fn inserting_a_statement_does_not_report_spurious_moves() {
+    let mut before = document(Unit::Millimetre);
+    before.push(plate(40.));
+    before.push(Record::new("e", "doc.place", json!({"id":"f1","x":40})));
+    let mut after = before.clone();
+    after.program.insert(
+        1,
+        Record::new(
+            "x",
+            "doc.set_params",
+            json!({"id":"f1","params":{"width":45}}),
+        ),
+    );
+    assert!(diff(&before, &after).unwrap().changed.is_empty());
+    assert!(diff(&after, &before).unwrap().changed.is_empty());
 }
