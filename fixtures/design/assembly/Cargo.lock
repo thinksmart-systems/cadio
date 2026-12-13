@@ -28,6 +28,7 @@ dependencies = [
  "cadio-kernel",
  "cadio-model",
  "proc-macro2",
+ "serde",
  "serde_json",
  "syn 2.0.119",
 ]
