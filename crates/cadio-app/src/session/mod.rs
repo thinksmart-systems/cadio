@@ -1533,7 +1533,7 @@ impl Session {
         self.dirty = false;
     }
 
-    /// Stop or resume appending to the program. Replay disables it.
+    /// Stop or resume recording the program and undo steps. Replay disables both.
     pub fn set_recording(&mut self, recording: bool) {
         self.recording = recording;
     }
@@ -2331,33 +2331,25 @@ impl Session {
 
     /// One command is one undo step: the previous document and program are stored whole.
     fn checkpoint(&mut self) {
-        if self.editing {
-            // A drag is one edit: the first change in the group takes the
-            // snapshot, the rest only move the value.
-            if !self.edit_snapshot {
-                self.undo.push((
-                    self.document.clone(),
-                    self.program.clone(),
-                    self.brep_scope.clone(),
-                ));
-                self.redo.clear();
-                self.edit_snapshot = true;
-            }
-            self.document.authored_rust_source = None;
-            self.document.ast_bindings = None;
-            self.edit_dirty = true;
-            return;
+        // Replay has no matching program prefix to restore. A live drag
+        // records the state before its first change only.
+        if self.recording && (!self.editing || !self.edit_snapshot) {
+            self.undo.push((
+                self.document.clone(),
+                self.program.clone(),
+                self.brep_scope.clone(),
+            ));
+            self.redo.clear();
+            self.edit_snapshot = self.editing;
         }
-        self.undo.push((
-            self.document.clone(),
-            self.program.clone(),
-            self.brep_scope.clone(),
-        ));
-        self.redo.clear();
         self.document.authored_rust_source = None;
         self.document.ast_bindings = None;
-        self.dirty = true;
-        self.revision += 1;
+        if self.editing {
+            self.edit_dirty = true;
+        } else {
+            self.dirty = true;
+            self.revision += 1;
+        }
     }
 
     /// Open an edit group: everything until [`Session::end_edit`] is one undo

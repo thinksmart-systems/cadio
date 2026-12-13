@@ -7530,17 +7530,15 @@ pub fn builtin() -> Vec<Command> {
             Group::Document,
             Some("ctrl-z"),
             |ctx, _| {
-                let registry = ctx.registry;
-                if ctx.session.has_design_undo() {
-                    registry.call("design.undo", serde_json::json!({}), ctx.session, ctx.ui)?;
-                    return Ok(UndoInfo {
-                        undone: "source".to_owned(),
-                    });
-                }
-                registry.call("doc.undo", serde_json::json!({}), ctx.session, ctx.ui)?;
-                Ok(UndoInfo {
-                    undone: "document".to_owned(),
-                })
+                let undone = if ctx.session.has_design_undo() {
+                    ctx.registry.call("design.undo", json!({}), ctx.session, ctx.ui)?;
+                    "source"
+                } else if ctx.session.undo() {
+                    "document"
+                } else {
+                    return Err(CommandError::Refused("nothing to undo".to_owned()));
+                };
+                Ok(UndoInfo { undone: undone.to_owned() })
             },
         )
         .off_tile(),
