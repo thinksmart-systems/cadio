@@ -214,3 +214,28 @@ Crossing from a "feature-demo kernel" to a **general-purpose B-Rep kernel** requ
   1. Expand industrial STEP secondary-edit closure (`bored-bspline-cap.step` holed-trim fillet loop & `single_solid.step` imported-body fillet closure) and broaden the offline STEP corpus.
   2. Retire legacy `boolean.rs` / `solid_boolean.rs` / `assemble.rs` / `zone.rs` code paths into `fuse` / `cellular_partition` and generalize NURBS–NURBS boolean trimming & face-to-face blends.
   3. Stand up the P6b DSL/program LSP, deepen 2D drawing & constraint UI workflows, and revisit assembly-scale GPU picking/parallelism.
+
+## M3 retirement sequence ([#143](https://github.com/thinksmart-systems/cadio/issues/143))
+
+Retire each operation with its replacement. Check closed topology and geometric
+validation independently of volume. Exercise both operand orders for intersection,
+compare with closed forms and verify deterministic cell identities on repeat runs.
+The stored inputs and the meaning of the requested operation must survive a
+refusal. A failed cellular operation must not invoke a second assembler.
+
+1. **Curved intersection.** Use `fuse::general_fuse` via `combine_bodies`.
+   The old `assemble::intersect` is removed. Compare a ball and a through drill
+   with the complement of the drilled ring. Intersect an analytic sphere and
+   rational hemisphere patches in either order and enforce the lens gate above.
+2. **Curved removal.** Replace the remaining standalone bore assembler with the
+   cellular removal operation. Keep the ring volume, closure and ID tests. Add a
+   fully enclosed cutter to distinguish a void from a through hole.
+3. **Cylindrical cuts.** Migrate `boolean::cut_journalled` and the cylinder
+   dispatch in `solid_boolean`. Verify perpendicular and inclined sections,
+   cap trims, disjoint tools, repeated cuts, lineage and application replay.
+   Delete each displaced closure alongside its passing equivalence tests.
+4. **Remaining dispatch.** Qualify planar subdivision, outline operations and
+   union against the same cell selection and assembly rules before removing
+   duplicate paths. Keep profile construction separate from solid selection.
+   Record unsupported contacts explicitly. The full M3 exit gate remains open
+   until the complete operation and surface matrix above passes.

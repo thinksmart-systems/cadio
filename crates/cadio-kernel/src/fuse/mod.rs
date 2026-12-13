@@ -1302,7 +1302,7 @@ fn bicylinder_lenses(a: &Body, b: &Body, tolerance: Tolerance) -> Option<FuseRes
     for edge in &mut body.edges {
         edge.tolerance = corner;
     }
-    orient_loops(&mut body);
+    orient_loops(&mut body, &BTreeMap::new());
     for _ in 0..2 {
         let Ok(parts) = crate::tessellate::tessellate_faces(&body, tolerance) else {
             break;

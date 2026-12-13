@@ -127,6 +127,25 @@ fn a_bore_through_a_ball_is_assembled_from_its_own_circles() {
     );
 }
 
+#[test]
+fn the_common_material_of_a_ball_and_a_drill_complements_the_bore() {
+    use cadio_kernel::{
+        capability::BooleanOperation, solid_boolean::combine_bodies, validate::validate,
+    };
+    let kept = ball(5.);
+    for radius in [2., 4.] {
+        let tool = cylinder(radius);
+        let ring = 4. * std::f64::consts::PI / 3. * (25. - radius * radius).powf(1.5);
+        let expected = 4. * std::f64::consts::PI / 3. * 125. - ring;
+        for (a, b) in [(&kept, &tool), (&tool, &kept)] {
+            let result =
+                combine_bodies(a, b, BooleanOperation::Intersection, Tolerance::default()).unwrap();
+            validate(&result).unwrap();
+            assert!((cadio_kernel::mass::volume(&result) - expected).abs() < 1e-8);
+        }
+    }
+}
+
 /// The general entry reaches it: `combine_bodies` with the curved kept body and a removal now returns
 /// the assembled collar instead of refusing, and it weighs the same closed form.
 #[test]
