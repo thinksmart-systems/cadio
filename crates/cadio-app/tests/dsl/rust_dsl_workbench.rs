@@ -118,6 +118,27 @@ fn cli_init_from_scaffolds_a_project_the_native_workbench_can_open_after_trust()
         json!({ "width": 44.0, "height": 22.0, "below": 3.0, "above": 7.0 }),
     )
     .expect("create body");
+    for (command, params) in [
+        ("doc.set_parameter", json!({"name":"span","expr":"44"})),
+        (
+            "doc.bind_parameter",
+            json!({"target":"h1.width","expr":"span"}),
+        ),
+        (
+            "doc.set_configuration",
+            json!({"name":"standard","parameters":{"span":44}}),
+        ),
+        (
+            "doc.set_configuration",
+            json!({"name":"wide.2","parameters":{"span":70},"description":"机座 #2 | \"宽\"\n电机"}),
+        ),
+        ("doc.activate_configuration", json!({"name":"wide.2"})),
+        // Only the two configured widths are manufacturable.
+        ("doc.set_parameter", json!({"name":"span","expr":"0"})),
+    ] {
+        app.call(command, params).unwrap();
+    }
+    let table = app.call("observe.configurations", json!({})).unwrap();
     app.call("doc.save", json!({ "path": doc_path.to_string_lossy() }))
         .expect("save .cadio");
 
@@ -163,6 +184,34 @@ fn cli_init_from_scaffolds_a_project_the_native_workbench_can_open_after_trust()
             .expect("project parts")
             .is_empty(),
         "{design}"
+    );
+    assert_eq!(
+        native
+            .call("observe.configurations", json!({}))
+            .unwrap()
+            .result,
+        table
+    );
+    assert_eq!(
+        native.call("observe.report", json!({})).unwrap().result["volume"],
+        15400.
+    );
+    let manifest = project_dir.join("Cadio.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace(
+            "active_configuration = \"wide.2\"",
+            "active_configuration = \"standard\"",
+        ),
+    )
+    .unwrap();
+    native
+        .call("design.open", json!({"path": project_dir}))
+        .unwrap();
+    assert_eq!(
+        native.call("observe.report", json!({})).unwrap().result["volume"],
+        9680.
     );
     std::fs::remove_dir_all(scratch).unwrap();
 }

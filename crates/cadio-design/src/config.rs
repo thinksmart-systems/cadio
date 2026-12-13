@@ -22,16 +22,7 @@ use crate::manifest::Manifest;
 use crate::part::Part;
 use crate::rules::{Context, Report, Rule, Status, check_with_assembly};
 
-/// One named product configuration (SKU) parsed from `[configurations.<name>]` in `Cadio.toml`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Configuration {
-    /// Configuration (SKU) identifier.
-    pub name: String,
-    /// Optional human-readable description for the SKU.
-    pub description: Option<String>,
-    /// Scalar parameter overrides applied when evaluating this SKU.
-    pub parameters: BTreeMap<String, f64>,
-}
+pub use cadio_model::Configuration;
 
 /// Why multi-SKU configuration evaluation failed before producing per-SKU findings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +117,28 @@ pub struct ConfigurationExport {
     pub outcome: ConfigurationOutcome,
 }
 
+/// Evaluate a generated Rust project with its original input expressions intact.
+/// The selected dimensions drive both the emitted program and the checked parts.
+pub fn configured_project(source: &str, manifest: &Manifest) -> Result<EvaluatedDesign, String> {
+    let id = cadio_model::DocumentId::new(&manifest.name).map_err(|error| error.to_string())?;
+    let mut doc = cadio_model::Document::new(id, &manifest.name, manifest.units);
+    doc.configurations.clone_from(&manifest.configurations);
+    doc.active_configuration
+        .clone_from(&manifest.active_configuration);
+    match &manifest.active_configuration {
+        Some(name) => {
+            let row = manifest
+                .configurations
+                .get(name)
+                .ok_or_else(|| format!("unknown configuration `{name}`"))?;
+            crate::eval::evaluate_source(source, &row.parameters, Some(doc))
+                .map_err(|error| format!("configuration `{name}`: {error}"))
+        }
+        None => crate::eval::evaluate_source(source, &BTreeMap::new(), Some(doc))
+            .map_err(|error| error.to_string()),
+    }
+}
+
 /// Evaluate every `[configurations.<name>]` SKU declared in `manifest` against `source` and `rules`.
 ///
 /// Results are returned sorted deterministically by configuration name.
@@ -138,11 +151,18 @@ pub fn evaluate_configurations(
     let mut outcomes = Vec::with_capacity(manifest.configurations.len());
 
     for (name, config) in &manifest.configurations {
-        let outcome = evaluate_single_configuration(source, manifest, config, rules, &context)
-            .map_err(|reason| ConfigurationError {
+        if !cadio_model::document::is_valid_config_name(name) {
+            return Err(ConfigurationError {
                 configuration: name.clone(),
-                reason,
-            })?;
+                reason: "invalid configuration name".to_owned(),
+            });
+        }
+        let outcome =
+            evaluate_single_configuration(source, manifest, name, config, rules, &context)
+                .map_err(|reason| ConfigurationError {
+                    configuration: name.clone(),
+                    reason,
+                })?;
         outcomes.push(outcome);
     }
 
@@ -258,6 +278,7 @@ pub fn export_configurations(
 fn evaluate_single_configuration(
     source: &str,
     manifest: &Manifest,
+    name: &str,
     config: &Configuration,
     extra_rules: &[Rule],
     context: &Context,
@@ -313,7 +334,7 @@ fn evaluate_single_configuration(
 
     let findings = report.findings.clone();
     Ok(ConfigurationOutcome {
-        name: config.name.clone(),
+        name: name.to_owned(),
         description: config.description.clone(),
         parameters: config.parameters.clone(),
         design,

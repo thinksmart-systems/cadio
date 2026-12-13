@@ -66,12 +66,12 @@ dir = "out"
 formats = ["stl", "step"]
 
 [configurations.small]
-description = "Compact SKU"
+meta.description = "Compact SKU"
 width = 20.0
 wall = 2.0
 
 [configurations.large-rev1]
-description = "Heavy duty SKU"
+meta.description = "Heavy duty SKU"
 width = "50.0"
 wall = 4.0
 flange_h = 30.0
@@ -80,13 +80,11 @@ flange_h = 30.0
     assert_eq!(manifest.configurations.len(), 2);
 
     let small = &manifest.configurations["small"];
-    assert_eq!(small.name, "small");
     assert_eq!(small.description.as_deref(), Some("Compact SKU"));
     assert_eq!(small.parameters["width"], 20.0);
     assert_eq!(small.parameters["wall"], 2.0);
 
     let large = &manifest.configurations["large-rev1"];
-    assert_eq!(large.name, "large-rev1");
     assert_eq!(large.description.as_deref(), Some("Heavy duty SKU"));
     assert_eq!(large.parameters["width"], 50.0);
     assert_eq!(large.parameters["wall"], 4.0);
@@ -104,6 +102,16 @@ fn refuses_invalid_configuration_names_identifiers_duplicates_and_non_finite() {
     let bad_name = format!("{base}[configurations.bad.sku]\n");
     let err = Manifest::parse(&bad_name).expect_err("dotted SKU name rejected");
     assert_eq!(err.line, 3);
+
+    for invalid in ["\".\"", "\"..\"", "\"outside/dir\""] {
+        assert!(Manifest::parse(&format!("{base}[configurations.{invalid}]\n")).is_err());
+    }
+    assert!(
+        Manifest::parse(&format!(
+            "{base}[design]\nactive_configuration = \"absent\"\n"
+        ))
+        .is_err()
+    );
 
     let dup_config =
         format!("{base}[configurations.sku1]\nw = 10\n[configurations.sku1]\nw = 20\n");
@@ -538,6 +546,44 @@ flange_h = 10.0
 }
 
 #[test]
+fn project_and_rule_checks_follow_the_selected_row_and_keep_the_base_formula() {
+    let source = r#"
+        use cadio_design::Part;
+        pub fn motor() -> Part {
+            let description = 30.0;
+            let width = description * 2.0;
+            Part::new("motor").box_("stock", width, 36.0, 4.0, 4.0)
+        }
+    "#;
+    let manifest = Manifest::parse(
+        r#"
+        [project]
+        units = "mm"
+        [design]
+        active_configuration = "wide.2"
+        [configurations."wide.2"]
+        meta.description = "电机 #2 \"机座\"" # double width
+        description = 35
+    "#,
+    )
+    .unwrap();
+    let selected = cadio_design::config::configured_project(source, &manifest).unwrap();
+    let mut doc = selected.document;
+    assert_eq!(
+        doc.configurations["wide.2"].description.as_deref(),
+        Some("电机 #2 \"机座\"")
+    );
+    assert_eq!(doc.program[0].params["width"], 70.);
+    assert_eq!(
+        cadio_kernel::mass::volume(&selected.parts[0].body().unwrap()),
+        20160.
+    );
+    doc.active_configuration = None;
+    doc.resolve_bindings().unwrap();
+    assert_eq!(doc.program[0].params["width"], 60.);
+}
+
+#[test]
 fn local_input_names_in_different_parts_use_their_document_identities() {
     let source = r#"
         use cadio_design::Part;
@@ -569,4 +615,50 @@ fn local_input_names_in_different_parts_use_their_document_identities() {
             assert_eq!(outcome.bom[index].unit_volume, width * 288.);
         }
     }
+}
+
+#[test]
+fn validate_only_the_selected_geometry_and_preserve_unselected_expressions() {
+    let source = r#"
+        use cadio_design::Part;
+        pub fn plate() -> Part {
+            let width = 0.0;
+            Part::new("plate")
+                .param("pitch", "4")
+                .params([("depth", "pitch * 2")])
+                .box_("blank", width, 10.0, 1.0, 1.0)
+                .bind("blank.height", "depth")
+        }
+    "#;
+    let mut manifest = Manifest::parse(
+        r#"
+        [project]
+        units = "mm"
+        [design]
+        active_configuration = "working"
+        [configurations.working]
+        width = 20
+        pitch = 5
+        depth = 12
+        [configurations.empty]
+        width = 0
+    "#,
+    )
+    .unwrap();
+    let row = &manifest.configurations["working"];
+    let direct = eval_rust_dsl_with_overrides(source, &row.parameters).unwrap();
+    let selected = cadio_design::config::configured_project(source, &manifest).unwrap();
+    assert_eq!(selected.document.program, direct.document.program);
+    assert_eq!(
+        cadio_kernel::mass::volume(&selected.parts[0].body().unwrap()),
+        480.
+    );
+    let mut doc = selected.document;
+    doc.active_configuration = None;
+    doc.resolve_bindings().unwrap();
+    assert_eq!(doc.program[0].params["width"], 0.);
+    assert_eq!(doc.program[0].params["height"], 8.);
+    manifest.active_configuration = Some("empty".into());
+    let err = cadio_design::config::configured_project(source, &manifest).unwrap_err();
+    assert!(err.contains("empty") && err.contains("width"), "{err}");
 }

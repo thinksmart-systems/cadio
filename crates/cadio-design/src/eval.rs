@@ -204,23 +204,15 @@ pub fn eval_rust_dsl_with_overrides(
     source: &str,
     overrides: &BTreeMap<String, f64>,
 ) -> Result<EvaluatedDesign, DslEvalError> {
-    for (key, value) in overrides {
-        if !cadio_model::is_valid_identifier(key) {
-            return Err(DslEvalError::new(
-                1,
-                1,
-                format!("override `{key}` is not a valid parameter identifier"),
-            ));
-        }
-        if !value.is_finite() {
-            return Err(DslEvalError::new(
-                1,
-                1,
-                format!("override `{key}` must be a finite number, got {value}"),
-            ));
-        }
-    }
+    evaluate_source(source, overrides, None)
+}
 
+pub(crate) fn evaluate_source(
+    source: &str,
+    overrides: &BTreeMap<String, f64>,
+    project: Option<Document>,
+) -> Result<EvaluatedDesign, DslEvalError> {
+    inputs::validate(overrides)?;
     let index = SourceIndex::new(source);
     let file = syn::parse_file(source).map_err(|err| {
         let pos = err.span().start();
@@ -252,20 +244,7 @@ pub fn eval_rust_dsl_with_overrides(
         }
     }
 
-    if let Some(unknown) = overrides
-        .keys()
-        .find(|key| !ctx.matched_overrides.contains(*key))
-    {
-        return Err(DslEvalError::new(
-            1,
-            1,
-            format!(
-                "unknown configuration override `{unknown}`: no matching `const`, `let`, or `Part::param` binding found"
-            ),
-        ));
-    }
-
-    build_evaluated_design(ctx)
+    build_evaluated_design(ctx, project)
 }
 
 // --- Tracked Runtime Values ---
@@ -547,6 +526,7 @@ struct TrackedPlacement {
     roll: TrackedScalar,
 }
 
+mod inputs;
 mod placement;
 
 #[derive(Clone, Debug)]
@@ -3760,11 +3740,7 @@ impl<'a> EvalCtx<'a> {
             "param" => {
                 check_arity(method, args, 2, span, self.source)?;
                 let name = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
-                let mut expr = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
-                if let Some(&override_val) = self.overrides.get(&name) {
-                    expr = fmt_rust_float(clean_zero(override_val));
-                    self.matched_overrides.insert(name.clone());
-                }
+                let expr = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 tp.part = tp.part.param(name, expr);
                 Ok(Value::Part(tp))
             }
@@ -3790,11 +3766,7 @@ impl<'a> EvalCtx<'a> {
                         ));
                     }
                     let k = expect_str(&pair[0], arg_exprs[0].span(), self.source)?;
-                    let mut v = expect_str(&pair[1], arg_exprs[0].span(), self.source)?;
-                    if let Some(&override_val) = self.overrides.get(&k) {
-                        v = fmt_rust_float(clean_zero(override_val));
-                        self.matched_overrides.insert(k.clone());
-                    }
+                    let v = expect_str(&pair[1], arg_exprs[0].span(), self.source)?;
                     tp.part = tp.part.param(k, v);
                 }
                 Ok(Value::Part(tp))
@@ -7449,26 +7421,23 @@ impl<'a> EvalCtx<'a> {
 
 // --- Final Document & AstBindingMap Assembly ---
 
-fn build_evaluated_design(ctx: EvalCtx<'_>) -> Result<EvaluatedDesign, DslEvalError> {
-    let doc_name = ctx
-        .parts
-        .first()
-        .map(|p| p.part.name().to_owned())
-        .or_else(|| ctx.assemblies.first().map(|a| a.assembly.name().to_owned()))
-        .unwrap_or_else(|| "design".to_owned());
-    let doc_id = DocumentId::new(&doc_name)
-        .unwrap_or_else(|_| DocumentId::new("design").expect("valid fallback id"));
+fn build_evaluated_design(
+    ctx: EvalCtx<'_>,
+    project: Option<Document>,
+) -> Result<EvaluatedDesign, DslEvalError> {
+    let mut document = project.unwrap_or_else(|| {
+        let doc_name = ctx
+            .parts
+            .first()
+            .map(|p| p.part.name().to_owned())
+            .or_else(|| ctx.assemblies.first().map(|a| a.assembly.name().to_owned()))
+            .unwrap_or_else(|| "design".to_owned());
+        let doc_id = DocumentId::new(&doc_name)
+            .unwrap_or_else(|_| DocumentId::new("design").expect("valid fallback id"));
 
-    let mut document = Document::new(doc_id, doc_name, Unit::Millimetre);
-    // Compare declarations using the authored expressions, even if a selected
-    // value happens to equal another part's default.
-    for (name, expr) in ctx.parameters {
-        let value = ctx
-            .overrides
-            .get(&name)
-            .map(|v| fmt_rust_float(clean_zero(*v)));
-        document.parameters.insert(name, value.unwrap_or(expr));
-    }
+        Document::new(doc_id, doc_name, Unit::Millimetre)
+    });
+    document.parameters = ctx.parameters;
 
     let mut binding_map = AstBindingMap::default();
     let mut explicit_binds: Vec<ExplicitBind> = Vec::new();
@@ -7504,7 +7473,12 @@ fn build_evaluated_design(ctx: EvalCtx<'_>) -> Result<EvaluatedDesign, DslEvalEr
         }
     }
 
-    let raw_parts: Vec<Part> = ctx.parts.iter().map(|tp| tp.part.clone()).collect();
+    let raw_parts = inputs::resolve(
+        ctx.parts,
+        ctx.overrides,
+        ctx.matched_overrides,
+        &mut document,
+    )?;
     let raw_assemblies: Vec<Assembly> = ctx
         .assemblies
         .iter()
@@ -7622,11 +7596,9 @@ fn build_evaluated_design(ctx: EvalCtx<'_>) -> Result<EvaluatedDesign, DslEvalEr
         }
     }
 
-    if !document.parameters.is_empty() || !document.bindings.is_empty() {
-        document
-            .resolve_bindings()
-            .map_err(|err| DslEvalError::new(1, 1, err.to_string()))?;
-    }
+    document
+        .resolve_bindings()
+        .map_err(|err| DslEvalError::new(1, 1, err.to_string()))?;
 
     // Explicit `.bind(target, expr)` overrides any literal classification on that target with
     // `FormulaLocked` carrying the resolved scalar value.
