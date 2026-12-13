@@ -223,9 +223,16 @@ fn main() -> std::process::ExitCode {
                 eprintln!("cannot read {base_path}: {error}");
                 std::process::exit(2);
             });
-            cadio_app::session::plan::run_against_document(&base_text, &plan)
+            cadio_app::session::plan::run_against_document(
+                &base_text,
+                &plan,
+                cadio_app::session::program::ReplayLocation::file(&base_path),
+            )
         } else if path.ends_with(".cadio") || text.trim().starts_with("# cadio-document") {
-            cadio_app::session::plan::run_program(&text)
+            cadio_app::session::plan::run_program(
+                &text,
+                cadio_app::session::program::ReplayLocation::file(&path),
+            )
         } else {
             let plan = parse_plan(&path, &text);
             cadio_app::session::plan::run(&plan)

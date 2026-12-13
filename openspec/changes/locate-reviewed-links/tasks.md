@@ -1,0 +1,2 @@
+- [x] Pass file locations to replay and reuse the replayed editable session for apply.
+- [x] Run the CLI from a different directory and verify missing-component refusal.

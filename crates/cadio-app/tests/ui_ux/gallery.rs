@@ -40,12 +40,12 @@ fn gallery_examples_parse_replay_deterministically_and_build_valid_geometry() {
             "gallery `{slug}` must contain program records"
         );
 
-        let report_a = plan::run_program(&text);
+        let report_a = plan::run_program(&text, Default::default());
         assert!(
             report_a.ok,
             "gallery `{slug}` headless replay failed: {report_a:?}"
         );
-        let report_b = plan::run_program(&text);
+        let report_b = plan::run_program(&text, Default::default());
         assert!(report_b.ok);
 
         program::with_data_dir(&tmp.0, || {

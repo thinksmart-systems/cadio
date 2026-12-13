@@ -568,8 +568,16 @@ impl ReplayLocation {
         }
     }
 
-    pub(super) fn file(path: &str) -> Self {
-        Self::new(std::path::Path::new(path).parent(), None)
+    /// A file owns the links beside it, including a bare filename in the current folder.
+    pub fn file(path: &str) -> Self {
+        let parent = std::path::Path::new(path).parent().map(|p| {
+            if p.as_os_str().is_empty() {
+                std::path::Path::new(".")
+            } else {
+                p
+            }
+        });
+        Self::new(parent, None)
     }
 
     /// Use the same document folder and project boundary as the live session.
@@ -824,7 +832,7 @@ pub(crate) fn rust_edit(
 }
 
 /// Install a program for further editing, retaining the references bound during replay.
-pub(super) fn replay_editable(
+pub(crate) fn replay_editable(
     registry: &Registry,
     document: &Document,
     location: ReplayLocation,

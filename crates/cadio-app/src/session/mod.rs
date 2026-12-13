@@ -1479,8 +1479,7 @@ impl Session {
     /// and updating the saved path.
     pub fn replace_with_patch(&mut self, other: Session, path: String) {
         self.replace_with(other);
-        self.path = Some(path);
-        self.dirty = false;
+        self.mark_saved(path);
     }
 
     fn prune_stale_view_refs(&mut self) {

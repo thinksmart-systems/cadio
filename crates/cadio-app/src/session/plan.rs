@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::agent::{AgentCore, Request as AgentRequest};
 
 use super::driver::Request;
+use super::program::ReplayLocation;
 use super::{ProgramError, Registry, Session, UiSnapshot};
 
 /// A script: commands in order.
@@ -112,10 +113,10 @@ pub fn run(plan: &Plan) -> PlanReport {
 /// Refuses unknown schema versions, unknown commands, refused calls, and entity identity
 /// mismatches with `ok: false`, `failed_at: Some(idx)`, structured error, and `rolled_back: false`.
 /// On success, returns the observed `document` and identity-level `diff` from an empty document.
-pub fn run_program(source: &str) -> PlanReport {
+pub fn run_program(source: &str, location: ReplayLocation) -> PlanReport {
     let registry = Registry::new(super::builtin());
     let mut core = AgentCore::new();
-    let (document, mut session, steps) = match replay_document(source, &registry) {
+    let (document, mut session, steps) = match replay_document(source, &registry, location) {
         Ok(replayed) => replayed,
         Err(report) => return *report,
     };
@@ -141,10 +142,14 @@ pub fn run_program(source: &str) -> PlanReport {
 /// Replay `base_source` into a session, run `plan` against it via [`run_steps`], and on success
 /// emit both an identity-level `diff` against `base_source` and a canonical `patch` bound to
 /// `base_digest`.
-pub fn run_against_document(base_source: &str, plan: &Plan) -> PlanReport {
+pub fn run_against_document(
+    base_source: &str,
+    plan: &Plan,
+    location: ReplayLocation,
+) -> PlanReport {
     let registry = Registry::new(super::builtin());
     let mut core = AgentCore::new();
-    let (base_doc, mut session, _) = match replay_document(base_source, &registry) {
+    let (base_doc, mut session, _) = match replay_document(base_source, &registry, location) {
         Ok(replayed) => replayed,
         Err(report) => return *report,
     };
@@ -401,6 +406,7 @@ fn program_error_json(error: &ProgramError) -> Value {
 fn replay_document(
     source: &str,
     registry: &Registry,
+    location: ReplayLocation,
 ) -> Result<(Document, Session, Vec<StepReport>), Box<PlanReport>> {
     let parse_started = Instant::now();
     let document = match Document::parse(source) {
@@ -431,7 +437,7 @@ fn replay_document(
         registry,
         &document,
         None,
-        Default::default(),
+        location,
         Default::default(),
         |record| {
             steps.push(StepReport {
@@ -493,7 +499,11 @@ fn build_patch(
     // Keep the base document's identity so an empty plan yields an identical digest.
     after_doc.id = base_doc.id.clone();
 
-    let (replay_ok, drift) = match super::builtin::replay_patch_document(registry, &after_doc) {
+    let (replay_ok, drift) = match super::builtin::replay_patch_document(
+        registry,
+        &after_doc,
+        ReplayLocation::of(after_session),
+    ) {
         Ok((_, drift)) => (drift.is_empty(), drift),
         Err(other) => (false, vec![other.to_string()]),
     };

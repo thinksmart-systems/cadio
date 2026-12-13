@@ -11672,8 +11672,9 @@ pub(super) fn compare_sessions(
 pub(super) fn replay_patch_document(
     registry: &super::Registry,
     proposed: &cadio_model::Document,
+    location: ReplayLocation,
 ) -> Result<(Option<Session>, Vec<String>), super::program::ProgramError> {
-    match super::program::replay(registry, proposed) {
+    match replay_editable(registry, proposed, location) {
         Ok(session) => Ok((Some(session), Vec::new())),
         Err(super::program::ProgramError::IdentityMismatch {
             record,
@@ -11776,15 +11777,12 @@ pub(super) fn build_patch_review(
 ///
 /// Nothing is applied here. The proposed text is parsed and replayed into a session of its own,
 /// so a review says whether it would apply; the open document is untouched either way.
-fn review_patch(
-    ctx: &crate::session::command::CallCtx<'_>,
-    path: &str,
-) -> Result<PatchReview, CommandError> {
+fn review_patch(ctx: &CallCtx<'_>, path: &str) -> Result<PatchReview, CommandError> {
     review_patch_inner(ctx, path).map(|(review, _, _)| review)
 }
 
 fn review_patch_inner(
-    ctx: &crate::session::command::CallCtx<'_>,
+    ctx: &CallCtx<'_>,
     path: &str,
 ) -> Result<(PatchReview, Option<Session>, cadio_model::Document), CommandError> {
     let text = std::fs::read_to_string(path)
@@ -11799,10 +11797,9 @@ fn review_patch_inner(
             ctx.session.unit().as_str()
         )));
     }
-    // A patch is written against a version. A statement that resolves to a different entity means
-    // the two versions have diverged, which a review reports and an application refuses.
-    let (replayed, drift) = replay_patch_document(ctx.registry, &proposed)
-        .map_err(|other| CommandError::Refused(format!("{path} cannot be applied: {other}")))?;
+    let (replayed, drift) =
+        replay_patch_document(ctx.registry, &proposed, ReplayLocation::file(path))
+            .map_err(|other| CommandError::Refused(format!("{path} cannot be applied: {other}")))?;
     let current = super::program::save(ctx.session);
     let review = build_patch_review(
         &current,

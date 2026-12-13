@@ -47,16 +47,8 @@ pub(super) fn apply(
     }
     // Replay into a session of its own and swap it in as one undoable step: a patch
     // that cannot be applied leaves the open document exactly as it was.
-    let resolved = crate::session::program::resolve_document(&proposed)
-        .map_err(|error| CommandError::Refused(error.to_string()))?;
-    let mut replayed = match replayed {
-        Some(session) => session,
-        None => crate::session::program::replay(ctx.registry, &resolved.document)
-            .map_err(|error| CommandError::Refused(error.to_string()))?,
-    };
-    replayed.set_recording(true);
-    replayed.set_path(Some(params.path.clone()));
-    replayed.set_program(resolved.document.program);
+    let replayed = replayed
+        .ok_or_else(|| CommandError::Refused("the proposed document did not replay".into()))?;
     crate::session::program::remember(&params.path);
     let name = proposed.name;
     ctx.session
