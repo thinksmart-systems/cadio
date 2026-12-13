@@ -73,41 +73,67 @@ impl Session {
                 .any(|edit| matches!(edit, DirectEdit::Local { stock: true, .. }));
         // A direct edit clears the sweep metadata. Capture edge identities
         // before displacement, then blend on the actual edited boundary.
-        let edges = if let Some(round) = &fillet {
-            if recipe.command == "doc.cut_hole" {
-                let plane = self.resolve_plane_word(recipe.params["plane"].as_str())?;
-                Some(prism::drilled_corners(&source, plane).map_err(|e| e.to_string())?)
-            } else if displaced {
-                Some(if round.edges.is_some() {
-                    cadio_kernel::fillet::vertical_edges(&source)
-                } else {
-                    cadio_kernel::fillet::convex_vertical_edges(&source)
-                })
-            } else {
-                None
+        let blend = match (&fillet, top) {
+            (Some(_), Some(_)) => {
+                return Err("a vertical and a top round would meet at a corner".into());
             }
-        } else {
-            None
+            (None, Some(top)) if displaced => {
+                let sweep = source
+                    .sweep
+                    .ok_or("no source sweep for the selected top edge")?;
+                let mut caps = source.shells.iter().flat_map(|shell| &shell.faces).filter(|face| {
+                    matches!(source.surface(face.surface), Some(cadio_model::SurfaceDef::Plane { normal, .. })
+                        if (*normal - sweep.plane.normal).length() <= source.tolerance.angular)
+                });
+                let Some(cap) = caps.next().filter(|_| caps.next().is_none()) else {
+                    return Err("no unique top support for the selected edge".into());
+                };
+                let [rim] = cap.loops.as_slice() else {
+                    return Err("the top edge needs a single outline".into());
+                };
+                // The top rim walks the source segments in reverse.
+                let edge = rim
+                    .coedges
+                    .iter()
+                    .rev()
+                    .nth(top.segment)
+                    .ok_or("no such top segment")?;
+                Some((vec![edge.edge], top.radius))
+            }
+            (Some(round), None) if displaced || recipe.command == "doc.cut_hole" => {
+                let corners = if displaced {
+                    if round.edges.is_some() {
+                        cadio_kernel::fillet::vertical_edges(&source)
+                    } else {
+                        cadio_kernel::fillet::convex_vertical_edges(&source)
+                    }
+                } else {
+                    let plane = self.resolve_plane_word(recipe.params["plane"].as_str())?;
+                    prism::drilled_corners(&source, plane).map_err(|e| e.to_string())?
+                };
+                let chosen = match &round.edges {
+                    None => corners,
+                    Some(indices) => indices
+                        .iter()
+                        .map(|&i| {
+                            corners
+                                .get(i)
+                                .copied()
+                                .ok_or_else(|| format!("no longitudinal edge {i}"))
+                        })
+                        .collect::<Result<_, _>>()?,
+                };
+                Some((chosen, round.radius))
+            }
+            _ => None,
         };
         let body = if displaced {
             recipe.apply_stock_edits(source)?
         } else {
             source
         };
-        if let (Some(corners), Some(round)) = (edges, &fillet) {
-            let chosen = match &round.edges {
-                None => corners,
-                Some(indices) => indices
-                    .iter()
-                    .map(|&i| {
-                        corners
-                            .get(i)
-                            .copied()
-                            .ok_or_else(|| format!("no longitudinal edge {i}"))
-                    })
-                    .collect::<Result<_, _>>()?,
-            };
-            return cadio_kernel::blend::fillet_edges(&body, &chosen, round.radius, body.tolerance)
+        if let Some((edges, radius)) = blend {
+            return cadio_kernel::blend::fillet_edges(&body, &edges, radius, body.tolerance)
                 .map(|result| result.body)
                 .map_err(|error| error.to_string());
         }

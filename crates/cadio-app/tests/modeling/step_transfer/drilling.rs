@@ -99,3 +99,34 @@ fn drilling_and_rounding_use_the_displaced_stock() {
         checked_step_solid(&file, faces, area * 8., x);
     }
 }
+
+#[test]
+fn top_round_tracks_the_source_segment_after_side_and_cap_displacement() {
+    let tmp = crate::support::TempDirGuard::new("top-after-edit");
+    let saved = tmp.path("plate.cadio");
+    let file = tmp.path("top.step");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.create_body","params":{"width":20,"height":36,"below":4,"above":4}},
+            {"id":"doc.offset_faces","params":{"id":"f1","faces":[1],"distance":10}},
+            {"id":"doc.offset_faces","params":{"id":"f1","faces":[5],"distance":2}},
+            {"id":"doc.fillet_top","params":{"id":"f1","segment":0,"radius":2}},
+            {"id":"doc.save","params":{"path":saved}}
+        ]),
+    );
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":saved}},
+            {"id":"doc.set_params","params":{"id":"f1","params":{"width":24}}},
+            {"id":"doc.export_step","params":{"id":"f1","path":file}}
+        ]),
+    );
+    let body = cadio_exchange::read_step(&file).unwrap().0;
+    cadio_kernel::validate::validate(&body).unwrap();
+    let expected = 34. * (36. * 10. - (4. - std::f64::consts::PI));
+    assert!((cadio_kernel::mass::volume(&body) - expected).abs() < 1e-8);
+    assert!(body.surfaces.iter().any(|s| matches!(s,
+        cadio_model::SurfaceDef::Cylinder {origin, radius,..} if (origin.y+16.).abs()<1e-8 && (origin.z-4.).abs()<1e-8 && (radius-2.).abs()<1e-8)));
+}

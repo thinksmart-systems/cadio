@@ -5577,23 +5577,19 @@ impl Session {
             .iter()
             .position(|feature| feature.id == id)
             .ok_or_else(|| format!("no feature `{id}`"))?;
-        if self.document.features[index].recipe.is_none() {
-            return Err(format!(
-                "`{id}` is fixture geometry and has nothing to round"
-            ));
+        let feature = &self.document.features[index];
+        let mut recipe = feature
+            .recipe
+            .clone()
+            .ok_or_else(|| format!("`{id}` is fixture geometry and has nothing to round"))?;
+        if feature.top_fillet.is_some() || feature.four_edge.is_some() {
+            return Err("the body already carries a top round".into());
         }
-        let inside_body = self.document.features[index].body.clone();
-        let Some(inside_body) = inside_body else {
-            return Err(format!("`{id}` has no body to round"));
-        };
-        let fillet = self.document.features[index].fillet.clone();
-        let candidate = Self::with_top_fillet(
-            Ok((*inside_body).clone()),
-            fillet,
-            Some(TopFillet { segment, radius }),
-        )?;
+        let top = Some(TopFillet { segment, radius });
+        let candidate = self.rounded_body(&mut recipe, feature.fillet.clone(), top, None, true)?;
         let updated = self.commit_body_edit(index, candidate, None, |feature| {
-            feature.top_fillet = Some(TopFillet { segment, radius });
+            feature.top_fillet = top;
+            feature.recipe = Some(recipe);
         })?;
         self.revision += 1;
         Ok(updated)
