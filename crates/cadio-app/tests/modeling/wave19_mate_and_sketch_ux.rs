@@ -464,11 +464,12 @@ fn wave19_doc_mate_from_picks_and_ui_mate_wizard_flow_undo_and_escape() {
     };
 
     // Verify top/bottom fixed chrome heights stay invariant (`72 px` / `59 px`).
+    assert!(!has_handle(&mut visual, "outcome:refusal:dismiss"));
     let viewport = find_handle(&mut visual, "viewport");
     let history = find_handle(&mut visual, "history");
     assert!(
-        (viewport.y - 95.).abs() <= 0.5,
-        "72 px chrome plus 23 px message row: {}",
+        (viewport.y - 72.).abs() <= 0.5,
+        "corrected input clears the refusal row: {}",
         viewport.y
     );
     assert!(
