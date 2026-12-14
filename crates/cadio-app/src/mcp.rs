@@ -14,8 +14,18 @@ use crate::agent::journal::digest;
 use crate::agent::{Host, Request, Response, channel};
 use crate::session::{Registry, builtin};
 
-/// The protocol version this server implements.
-const PROTOCOL: &str = "2025-06-18";
+/// Tool-surface exposure mode for `cadio mcp`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum McpMode {
+    /// Default O(1) progressive-disclosure facade (`cmd_catalog`, `cmd_exec`,
+    /// `cadio_eval`, `cadio_inspect`).
+    #[default]
+    Compact,
+    /// Legacy 1:1 enumeration of every registered command as an individual MCP tool (`--raw-tools`).
+    RawTools,
+}
+
+pub use crate::mcp_facade::{CadioCatalogAdapter, serve_compact};
 
 /// Where a bridge sends its calls.
 pub enum Backend {
@@ -76,7 +86,7 @@ impl Backend {
         Ok(Self::Owned(Box::new(host)))
     }
 
-    fn call(
+    pub(crate) fn call(
         &mut self,
         id: &str,
         params: Value,
@@ -131,8 +141,33 @@ fn tool_descriptions(registry: &Registry) -> Vec<Value> {
         .collect()
 }
 
-/// Answer requests until the input ends. One line in, one line out.
+/// Answer requests using the requested [`McpMode`]. One line in, one line out.
+pub fn serve_with_mode<R: BufRead, W: Write>(
+    input: R,
+    output: W,
+    backend: &mut Backend,
+    allow: &[PathBuf],
+    mode: McpMode,
+) -> std::io::Result<()> {
+    match mode {
+        McpMode::Compact => serve_compact(input, output, backend, allow),
+        McpMode::RawTools => serve_raw(input, output, backend, allow),
+    }
+}
+
+/// Answer requests until the input ends in raw 1:1 registry mode. One line in, one line out.
 pub fn serve<R: BufRead, W: Write>(
+    input: R,
+    output: W,
+    backend: &mut Backend,
+    allow: &[PathBuf],
+) -> std::io::Result<()> {
+    serve_raw(input, output, backend, allow)
+}
+
+const PROTOCOL: &str = "2025-06-18";
+
+fn serve_raw<R: BufRead, W: Write>(
     mut input: R,
     mut output: W,
     backend: &mut Backend,
@@ -276,15 +311,17 @@ fn error_answer(id: Value, code: i64, message: &str) -> String {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }).to_string()
 }
 
-/// `cadio mcp [--headless --document <path>] [--allow <dir>]`.
+/// `cadio mcp [--headless --document <path>] [--raw-tools] [--allow <dir>]`.
 pub fn run(args: Vec<String>) {
     let mut args = args.into_iter();
     let mut headless = false;
+    let mut raw_tools = false;
     let mut document: Option<PathBuf> = None;
     let mut allow: Vec<PathBuf> = Vec::new();
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--headless" => headless = true,
+            "--raw-tools" => raw_tools = true,
             "--document" => document = args.next().map(PathBuf::from),
             "--allow" => allow.extend(args.next().map(PathBuf::from)),
             other => {
@@ -320,9 +357,14 @@ pub fn run(args: Vec<String>) {
         }
     };
 
+    let mode = if raw_tools {
+        McpMode::RawTools
+    } else {
+        McpMode::Compact
+    };
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    let _ = serve(stdin.lock(), stdout.lock(), &mut backend, &allow);
+    let _ = serve_with_mode(stdin.lock(), stdout.lock(), &mut backend, &allow, mode);
 }
 
 /// A parameter digest, for a log line that should not print a whole argument object.
