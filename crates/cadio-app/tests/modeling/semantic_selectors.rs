@@ -573,3 +573,63 @@ fn union_with_derived_bored_tool_preserves_tool_ancestor_lineage() {
     .expect("seam_of bore survives union as tool b");
     assert_eq!(bore_seam.len(), 2, "surviving bore top+bottom rims");
 }
+
+#[test]
+fn union_of_equal_thickness_offset_boxes_remaps_parent_lineage_without_journal() {
+    let reg = strict_registry();
+    let mut session = Session::new();
+
+    let box_a = call_session(
+        &reg,
+        &mut session,
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "below": 2.0, "above": 2.0 }),
+    )
+    .expect("box_a");
+    let box_a_id = box_a["id"].as_str().expect("box_a id").to_owned();
+
+    let box_b = call_session(
+        &reg,
+        &mut session,
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "below": 2.0, "above": 2.0 }),
+    )
+    .expect("box_b");
+    let box_b_id = box_b["id"].as_str().expect("box_b id").to_owned();
+    call_session(
+        &reg,
+        &mut session,
+        "doc.place",
+        json!({ "id": box_b_id, "x": 5.0, "y": 5.0, "z": 0.0 }),
+    )
+    .expect("place box_b diagonally");
+
+    let union = call_session(
+        &reg,
+        &mut session,
+        "doc.boolean",
+        json!({ "a": box_a_id, "b": box_b_id, "operation": "union" }),
+    )
+    .expect("union equal-thickness diagonally offset boxes");
+    let union_id = union["id"].as_str().expect("union id").to_owned();
+
+    let body = session
+        .document_feature(&union_id)
+        .and_then(|f| f.body.as_deref())
+        .expect("union body");
+    let journal = session
+        .brep_scope()
+        .feature_journal(&union_id)
+        .expect("union journal");
+
+    let a_faces = cadio_kernel::selector::select_faces_required(
+        body,
+        Some(journal),
+        &FaceSelector::CreatedBy { feature: box_a_id },
+    )
+    .expect("created_by(box_a) must remap surviving faces even without an operation journal");
+    assert!(
+        !a_faces.is_empty(),
+        "expected surviving faces from box_a in L-shaped prism union"
+    );
+}

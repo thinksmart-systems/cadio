@@ -418,7 +418,16 @@ impl BRepScope {
         {
             let child_entry = self.features.entry(child_feature.to_owned()).or_default();
             if let Some(pj) = parent_journal {
-                child_entry.journal.merge_from(&pj);
+                if journal.is_some() {
+                    child_entry.journal.merge_from(&pj);
+                } else {
+                    propagate_parent_lineage_geometrically(
+                        &mut child_entry.journal,
+                        &pj,
+                        parent_body,
+                        child_body,
+                    );
+                }
             }
             for (id, sig) in parent_priors {
                 child_entry.prior_signatures.entry(id).or_insert(sig);
@@ -705,6 +714,41 @@ fn anchor_kind_to_cell(kind: AnchorKind) -> CellKind {
             AnchorCurveKind::FreeForm => CurveKind::FreeForm,
         }),
         AnchorKind::Vertex => CellKind::Vertex,
+    }
+}
+
+fn propagate_parent_lineage_geometrically(
+    dst: &mut TopologyJournal,
+    parent_journal: &TopologyJournal,
+    parent_body: &Body,
+    result_body: &Body,
+) {
+    let tol = result_body.tolerance.linear.max(1e-4);
+    let feature_ids: Vec<String> = parent_journal.feature_ids().map(str::to_owned).collect();
+    for feature_id in feature_ids {
+        let Some(prev_ids) = parent_journal.surviving_descendants(&feature_id) else {
+            continue;
+        };
+        let prev_set: BTreeSet<EntityId> = prev_ids.iter().copied().collect();
+        let ancestor_surfaces: Vec<&cadio_model::SurfaceDef> = parent_body
+            .shells
+            .iter()
+            .flat_map(|s| s.faces.iter())
+            .filter(|f| prev_set.contains(&f.id))
+            .filter_map(|f| parent_body.surface(f.surface))
+            .collect();
+        let mut next_ids: Vec<EntityId> = Vec::new();
+        for face in result_body.shells.iter().flat_map(|s| s.faces.iter()) {
+            let matches_ancestor = result_body.surface(face.surface).is_some_and(|surf| {
+                ancestor_surfaces
+                    .iter()
+                    .any(|anc| surfaces_coincide(surf, anc, tol))
+            });
+            if matches_ancestor && !next_ids.contains(&face.id) {
+                next_ids.push(face.id);
+            }
+        }
+        dst.set_feature_origins(&feature_id, next_ids);
     }
 }
 
