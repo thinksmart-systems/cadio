@@ -637,3 +637,160 @@ fn cadio_inspect_reports_delta_and_sync_staleness_and_clears_after_reexport() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cadio_eval_dsl_preserves_record_identities_and_references() {
+    let dsl = r#"
+pub fn plate() -> Part {
+    Part::new("p")
+        .box_("b", 20.0, 10.0, 5.0, 5.0)
+        .cut_hole("h", "b", 3.0)
+}
+"#;
+    let answers = exchange_compact(
+        &mut owned(),
+        &[call_tool(1, "cadio_eval", json!({ "dsl": dsl }))],
+        &[],
+    );
+    let payload: Value = serde_json::from_str(
+        answers[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("dsl text"),
+    )
+    .expect("dsl JSON");
+    assert_eq!(payload["ok"], json!(true), "{payload}");
+    let vol = payload["observation"]["report"]["volume"]
+        .as_f64()
+        .expect("volume");
+    let expected = 2000.0 - std::f64::consts::PI * 9.0 * 10.0;
+    assert!(
+        (vol - expected).abs() < 1e-2,
+        "expected bored plate volume ~{expected}, got {vol}"
+    );
+}
+
+#[test]
+fn cadio_eval_rolls_back_geometry_and_staged_files_when_second_output_fails() {
+    let dir = temp_test_dir("stage-rollback");
+    let first_step = dir.join("first.step");
+    let missing_stl = dir.join("no-such-subdir").join("second.stl");
+    let mut backend = owned();
+
+    let answers = exchange_compact(
+        &mut backend,
+        &[
+            call_tool(
+                1,
+                "cadio_eval",
+                json!({
+                    "steps": [
+                        {
+                            "id": "doc.create_body",
+                            "params": { "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }
+                        }
+                    ],
+                    "out": [
+                        first_step.display().to_string(),
+                        missing_stl.display().to_string()
+                    ]
+                }),
+            ),
+            call_tool(2, "cadio_inspect", json!({ "mode": "full" })),
+        ],
+        std::slice::from_ref(&dir),
+    );
+
+    let eval_payload: Value = serde_json::from_str(
+        answers[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("eval text"),
+    )
+    .expect("eval JSON");
+    assert_eq!(eval_payload["ok"], json!(false), "{eval_payload}");
+    assert!(
+        !first_step.exists(),
+        "earlier output must not be left behind"
+    );
+    assert!(!missing_stl.exists());
+    // Ensure no `.cadio-stage-*` temp files remain in `dir`.
+    let leftover: Vec<_> = std::fs::read_dir(&dir)
+        .expect("read dir")
+        .filter_map(Result::ok)
+        .collect();
+    assert!(leftover.is_empty(), "leftover staged files: {leftover:?}");
+
+    let inspect: Value = serde_json::from_str(
+        answers[1]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("inspect text"),
+    )
+    .expect("inspect JSON");
+    assert_eq!(
+        inspect["bodies"],
+        json!([]),
+        "geometry must be rolled back when fused export fails: {inspect}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cadio_inspect_detects_in_place_geometry_edit_and_supports_part_drill_down() {
+    let mut backend = owned();
+    let answers = exchange_compact(
+        &mut backend,
+        &[
+            call_tool(
+                1,
+                "cmd_exec",
+                json!({
+                    "id": "doc.create_body",
+                    "params": { "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 },
+                    "observe_mode": "none"
+                }),
+            ),
+            // Baseline observation of f1 (volume = 2000).
+            call_tool(2, "cadio_inspect", json!({})),
+            // In-place geometry edit on f1 (cut through-hole).
+            call_tool(
+                3,
+                "cmd_exec",
+                json!({
+                    "id": "doc.cut_hole",
+                    "params": { "id": "f1", "radius": 3.0 },
+                    "observe_mode": "none"
+                }),
+            ),
+            // Delta inspection MUST report f1 in `changed_bodies` (not unchanged).
+            call_tool(4, "cadio_inspect", json!({})),
+            // Part drill-down by `id` must return exact feature metrics without invalid_params.
+            call_tool(5, "cadio_inspect", json!({ "id": "f1" })),
+        ],
+        &[],
+    );
+
+    let delta: Value = serde_json::from_str(
+        answers[3]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("delta text"),
+    )
+    .expect("delta JSON");
+    assert_eq!(delta["unchanged_count"], json!(0), "{delta}");
+    let changed = delta["changed_bodies"].as_array().expect("changed_bodies");
+    assert_eq!(changed.len(), 1, "{delta}");
+    assert_eq!(changed[0]["id"], json!("f1"));
+    assert!(
+        changed[0]["volume"].as_f64().expect("volume") < 1900.0,
+        "hole cut reduced f1 volume: {changed:?}"
+    );
+
+    let drill: Value = serde_json::from_str(
+        answers[4]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("drill text"),
+    )
+    .expect("drill JSON");
+    assert_eq!(drill["part"]["id"], json!("f1"), "{drill}");
+    assert!(drill["part"]["faces"].as_u64().is_some(), "{drill}");
+    assert!(drill["part"]["volume"].as_f64().is_some(), "{drill}");
+}

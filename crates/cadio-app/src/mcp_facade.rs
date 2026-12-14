@@ -168,15 +168,10 @@ fn extract_body_map(doc: &Value) -> BTreeMap<String, Value> {
         if feat.get("hidden").and_then(Value::as_bool) == Some(true) {
             continue;
         }
-        map.insert(
-            id.to_owned(),
-            json!({
-                "id": id,
-                "name": feat.get("name").cloned().unwrap_or(Value::Null),
-                "suppressed": feat.get("suppressed").and_then(Value::as_bool).unwrap_or(false),
-                "placement": feat.get("placement").cloned().unwrap_or(Value::Null),
-            }),
-        );
+        // Retain full geometric/topological fields (`faces`, `edges`, `vertices`, `volume`,
+        // `area`, `centroid`, `inertia`, `placement`, `constraints`, `datum`) so in-place
+        // edits such as `doc.cut_hole` or `doc.fillet` are always detected as changed.
+        map.insert(id.to_owned(), feat.clone());
     }
     map
 }
@@ -515,14 +510,9 @@ impl CustomToolHandler for CadioEvalTool {
         }
 
         // 2. Lower DSL (if provided) or deserialize steps BEFORE mutating the document.
-        let steps: Vec<ExecStep> = if let Some(source) = dsl {
+        let lowered_dsl_doc = if let Some(source) = dsl {
             match cadio_design::eval_rust_dsl(source) {
-                Ok(evaluated) => evaluated
-                    .document
-                    .program
-                    .into_iter()
-                    .map(|rec| ExecStep::new(rec.command, rec.params))
-                    .collect(),
+                Ok(evaluated) => Some(evaluated.document),
                 Err(err) => {
                     let rev = self.backend.current_revision();
                     return Ok(McpToolResult::json(&ExecResponse::refused(
@@ -532,7 +522,11 @@ impl CustomToolHandler for CadioEvalTool {
                     )));
                 }
             }
-        } else if let Some(arr) = raw_steps {
+        } else {
+            None
+        };
+
+        let steps: Vec<ExecStep> = if let Some(arr) = raw_steps {
             let mut parsed = Vec::with_capacity(arr.len());
             for item in arr {
                 match serde_json::from_value::<ExecStep>(item.clone()) {
@@ -560,9 +554,66 @@ impl CustomToolHandler for CadioEvalTool {
             .unwrap_or(DEFAULT_PREVIEW_SIZE);
         let view = arguments.get("view").and_then(Value::as_str);
 
-        // 3. Execute steps atomically via `plan.run` (or verify `if_revision` when no steps).
+        // Snapshot rollback state BEFORE mutating so any fused output failure rolls back both
+        // disk outputs and document mutations atomically.
+        let pre_doc = self
+            .backend
+            .call("observe.document", json!({}), None, Vec::new())
+            .result
+            .unwrap_or(Value::Null);
+        let pre_undo_depth = pre_doc
+            .get("undo_depth")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let pre_program = if lowered_dsl_doc.is_some() {
+            self.backend
+                .call("observe.program", json!({}), None, Vec::new())
+                .result
+        } else {
+            None
+        };
+
+        // 3. Execute DSL (via `doc.open` / `program::replay` to preserve record IDs and target
+        //    aliases) or step batch (via `plan.run`), enforcing `if_revision` first.
         let mut step_outcomes = Vec::new();
-        if !steps.is_empty() {
+        let used_dsl = lowered_dsl_doc.is_some();
+        if let Some(doc_program) = lowered_dsl_doc {
+            if let Some(expected_rev) = if_revision {
+                let current = self.backend.current_revision();
+                if current != expected_rev {
+                    return Ok(McpToolResult::json(&ExecResponse::refused(
+                        current,
+                        Some(0),
+                        ExecRefusal::new(
+                            "stale_revision",
+                            format!(
+                                "Expected revision {expected_rev}, current revision is {current}"
+                            ),
+                        ),
+                    )));
+                }
+            }
+            if let Err(refusal) = replay_document_via_open(&self.backend, &doc_program.to_text()) {
+                let rev = self.backend.current_revision();
+                return Ok(McpToolResult::json(&ExecResponse::refused(
+                    rev,
+                    Some(0),
+                    refusal,
+                )));
+            }
+            step_outcomes = doc_program
+                .program
+                .iter()
+                .enumerate()
+                .map(|(idx, rec)| ExecStepOutcome {
+                    step: idx,
+                    id: rec.command.clone(),
+                    ok: true,
+                    result: Some(json!({ "id": rec.id })),
+                    refusal: None,
+                })
+                .collect();
+        } else if !steps.is_empty() {
             let plan_steps: Vec<Value> = steps
                 .iter()
                 .map(|s| json!({ "id": s.id, "params": s.params }))
@@ -627,32 +678,39 @@ impl CustomToolHandler for CadioEvalTool {
 
         let current_rev = self.backend.current_revision();
 
-        // 4. Execute fused `out[]` exports & PNG captures.
-        let mut exported = Vec::new();
+        // 4. Execute fused `out[]` exports & PNG captures into sibling staged files so any
+        //    failure rolls back both staged disk files and document mutations atomically.
+        let mut staged_outputs: Vec<(PathBuf, PathBuf, &'static str)> = Vec::new();
         let mut png_blocks = Vec::new();
-        for path in &out_paths {
-            let Some(kind) = export_kind_for_path(Path::new(path)) else {
+        let mut output_failure: Option<ExecRefusal> = None;
+
+        for (idx, path) in out_paths.iter().enumerate() {
+            let dest = PathBuf::from(path);
+            let Some(kind) = export_kind_for_path(&dest) else {
                 continue;
             };
+            let Some(staged) = sibling_staged_path(&dest, idx) else {
+                output_failure = Some(ExecRefusal::new(
+                    "invalid_params",
+                    format!("Output path has no parent directory: `{path}`"),
+                ));
+                break;
+            };
+            let staged_str = staged.display().to_string();
             match kind {
                 OutKind::Command(cmd_id) => {
                     let resp = self.backend.call(
                         cmd_id,
-                        json!({ "path": path }),
+                        json!({ "path": staged_str }),
                         None,
                         allow_paths.clone(),
                     );
                     if !resp.ok {
-                        return Ok(McpToolResult::json(&ExecResponse::refused(
-                            current_rev,
-                            None,
-                            response_to_refusal(&resp),
-                        )));
+                        let _ = std::fs::remove_file(&staged);
+                        output_failure = Some(response_to_refusal(&resp));
+                        break;
                     }
-                    if let Ok(mut tracker) = self.backend.tracker.lock() {
-                        tracker.record_artifact(path, current_rev);
-                    }
-                    exported.push(json!({ "path": path, "command": cmd_id }));
+                    staged_outputs.push((staged, dest, cmd_id));
                 }
                 OutKind::Png => {
                     if let Some(view_name) = view
@@ -672,11 +730,8 @@ impl CustomToolHandler for CadioEvalTool {
                         allow_paths.clone(),
                     );
                     if !cap_resp.ok {
-                        return Ok(McpToolResult::json(&ExecResponse::refused(
-                            current_rev,
-                            None,
-                            response_to_refusal(&cap_resp),
-                        )));
+                        output_failure = Some(response_to_refusal(&cap_resp));
+                        break;
                     }
                     let b64 = cap_resp
                         .result
@@ -684,19 +739,81 @@ impl CustomToolHandler for CadioEvalTool {
                         .and_then(|v| v.get("data"))
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    let png_bytes = decode_base64(b64).map_err(|err| {
-                        format!("Failed to decode captured PNG from `view.capture`: {err}")
-                    })?;
-                    std::fs::write(path, &png_bytes).map_err(|err| {
-                        format!("Failed to write captured PNG to `{path}`: {err}")
-                    })?;
-                    if let Ok(mut tracker) = self.backend.tracker.lock() {
-                        tracker.record_artifact(path, current_rev);
+                    let png_bytes = match decode_base64(b64) {
+                        Ok(bytes) => bytes,
+                        Err(err) => {
+                            output_failure = Some(ExecRefusal::new(
+                                "internal_error",
+                                format!("Failed to decode captured PNG from `view.capture`: {err}"),
+                            ));
+                            break;
+                        }
+                    };
+                    if let Err(err) = std::fs::write(&staged, &png_bytes) {
+                        let _ = std::fs::remove_file(&staged);
+                        output_failure = Some(ExecRefusal::new(
+                            "io_error",
+                            format!("Failed to write captured PNG to `{path}`: {err}"),
+                        ));
+                        break;
                     }
-                    exported.push(json!({ "path": path, "command": "view.capture" }));
+                    staged_outputs.push((staged, dest, "view.capture"));
                     png_blocks.push(McpContentBlock::png(png_bytes));
                 }
             }
+        }
+
+        if let Some(refusal) = output_failure {
+            for (staged, _, _) in &staged_outputs {
+                let _ = std::fs::remove_file(staged);
+            }
+            rollback_eval_document(
+                &self.backend,
+                used_dsl,
+                pre_undo_depth,
+                steps.len(),
+                pre_program.as_ref(),
+            );
+            let rev = self.backend.current_revision();
+            return Ok(McpToolResult::json(&ExecResponse::refused(
+                rev, None, refusal,
+            )));
+        }
+
+        // All exports & captures succeeded: atomically promote staged files to final destinations.
+        let mut exported = Vec::with_capacity(staged_outputs.len());
+        let mut promoted: Vec<PathBuf> = Vec::with_capacity(staged_outputs.len());
+        for (idx, (staged, dest, cmd_id)) in staged_outputs.iter().enumerate() {
+            if let Err(err) = std::fs::rename(staged, dest) {
+                for (rem_staged, _, _) in &staged_outputs[idx..] {
+                    let _ = std::fs::remove_file(rem_staged);
+                }
+                for done_dest in &promoted {
+                    let _ = std::fs::remove_file(done_dest);
+                }
+                rollback_eval_document(
+                    &self.backend,
+                    used_dsl,
+                    pre_undo_depth,
+                    steps.len(),
+                    pre_program.as_ref(),
+                );
+                let rev = self.backend.current_revision();
+                return Ok(McpToolResult::json(&ExecResponse::refused(
+                    rev,
+                    None,
+                    ExecRefusal::new(
+                        "io_error",
+                        format!("Failed to finalize `{}`: {err}", dest.display()),
+                    ),
+                )));
+            }
+            promoted.push(dest.clone());
+            let dest_str = dest.display().to_string();
+            if let Ok(mut tracker) = self.backend.tracker.lock() {
+                tracker.record_artifact(&dest_str, current_rev);
+            }
+            exported.push(json!({ "path": dest_str, "command": cmd_id }));
         }
 
         // 5. Build compact delta observation + sync markers + inline PNG blocks.
@@ -774,17 +891,27 @@ impl CustomToolHandler for CadioInspectTool {
             .unwrap_or_else(|| json!({ "revision": 0, "sync": [] }));
 
         if let Some(id) = target_id {
-            let measure =
-                self.backend
-                    .call("observe.measure", json!({ "id": id }), None, Vec::new());
+            // Read-only ID-aware drill-down using the exact `FeatureInfo` already returned by
+            // `observe.document` (faces, edges, vertices, volume, area, centroid, inertia,
+            // placement, constraints, datum) without mutating selection.
+            let found = doc
+                .get("features")
+                .and_then(Value::as_array)
+                .and_then(|feats| {
+                    feats
+                        .iter()
+                        .find(|f| f.get("id").and_then(Value::as_str) == Some(id))
+                        .cloned()
+                });
             if let Some(obj) = summary.as_object_mut() {
                 obj.insert(
                     "part".to_owned(),
-                    if measure.ok {
-                        measure.result.unwrap_or(Value::Null)
-                    } else {
-                        measure.error.unwrap_or(Value::Null)
-                    },
+                    found.unwrap_or_else(|| {
+                        json!({
+                            "kind": "not_found",
+                            "message": format!("No feature with id `{id}`"),
+                        })
+                    }),
                 );
             }
         }
@@ -796,6 +923,97 @@ impl CustomToolHandler for CadioInspectTool {
 enum OutKind {
     Command(&'static str),
     Png,
+}
+
+fn replay_document_via_open(
+    backend: &BackendHandle,
+    program_text: &str,
+) -> Result<(), ExecRefusal> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_dir =
+        std::env::temp_dir().join(format!("cadio-mcp-dsl-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&tmp_dir).map_err(|err| {
+        ExecRefusal::new(
+            "io_error",
+            format!("Failed to create temporary DSL replay dir: {err}"),
+        )
+    })?;
+    let tmp_file = tmp_dir.join("eval.cadio");
+    let write_res = std::fs::write(&tmp_file, program_text);
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(ExecRefusal::new(
+            "io_error",
+            format!("Failed to write temporary DSL program: {err}"),
+        ));
+    }
+    let resp = backend.call(
+        "doc.open",
+        json!({ "path": tmp_file.display().to_string(), "discard": true }),
+        None,
+        vec![tmp_dir.clone()],
+    );
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    if resp.ok {
+        Ok(())
+    } else {
+        Err(response_to_refusal(&resp))
+    }
+}
+
+fn rollback_eval_document(
+    backend: &BackendHandle,
+    used_dsl: bool,
+    pre_undo_depth: u64,
+    step_count: usize,
+    pre_program: Option<&Value>,
+) {
+    if used_dsl {
+        let had_records = pre_program
+            .and_then(|p| p.get("records"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if had_records == 0 {
+            let _ = backend.call("doc.new", json!({ "discard": true }), None, Vec::new());
+        } else if let Some(text) = pre_program
+            .and_then(|p| p.get("text"))
+            .and_then(Value::as_str)
+        {
+            let _ = replay_document_via_open(backend, text);
+        }
+        return;
+    }
+    let max_undos = step_count.saturating_add(4);
+    for _ in 0..max_undos {
+        let depth = backend
+            .call("observe.document", json!({}), None, Vec::new())
+            .result
+            .and_then(|d| d.get("undo_depth").and_then(Value::as_u64))
+            .unwrap_or(0);
+        if depth <= pre_undo_depth {
+            break;
+        }
+        let undo_resp = backend.call("edit.undo", json!({}), None, Vec::new());
+        if !undo_resp.ok {
+            break;
+        }
+    }
+}
+
+fn sibling_staged_path(dest: &Path, idx: usize) -> Option<PathBuf> {
+    let parent = dest.parent()?;
+    let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("tmp");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    Some(parent.join(format!(
+        ".cadio-stage-{}-{nanos}-{idx}.{ext}",
+        std::process::id()
+    )))
 }
 
 fn export_kind_for_path(path: &Path) -> Option<OutKind> {
