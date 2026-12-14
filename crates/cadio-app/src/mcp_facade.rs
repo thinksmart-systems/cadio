@@ -601,7 +601,12 @@ impl CustomToolHandler for CadioEvalTool {
                     allow_paths.clone(),
                 );
                 if !resp.ok {
-                    rollback_eval_document(&self.backend, pre_undo_depth, applied_step_count);
+                    rollback_eval_document(
+                        &self.backend,
+                        pre_undo_depth,
+                        applied_step_count,
+                        expected_rev,
+                    );
                     let rev = self.backend.current_revision();
                     return Ok(McpToolResult::json(&ExecResponse::refused(
                         rev,
@@ -782,7 +787,12 @@ impl CustomToolHandler for CadioEvalTool {
             for (staged, _, _) in &staged_outputs {
                 let _ = std::fs::remove_file(staged);
             }
-            rollback_eval_document(&self.backend, pre_undo_depth, applied_step_count);
+            rollback_eval_document(
+                &self.backend,
+                pre_undo_depth,
+                applied_step_count,
+                current_rev,
+            );
             let rev = self.backend.current_revision();
             return Ok(McpToolResult::json(&ExecResponse::refused(
                 rev, None, refusal,
@@ -799,7 +809,12 @@ impl CustomToolHandler for CadioEvalTool {
                 if let Some(bak) = sibling_backup_path(dest, idx) {
                     if let Err(err) = std::fs::rename(dest, &bak) {
                         restore_promoted_outputs(&promoted, &staged_outputs[idx..]);
-                        rollback_eval_document(&self.backend, pre_undo_depth, applied_step_count);
+                        rollback_eval_document(
+                            &self.backend,
+                            pre_undo_depth,
+                            applied_step_count,
+                            current_rev,
+                        );
                         let rev = self.backend.current_revision();
                         return Ok(McpToolResult::json(&ExecResponse::refused(
                             rev,
@@ -823,7 +838,12 @@ impl CustomToolHandler for CadioEvalTool {
                     let _ = std::fs::rename(bak, dest);
                 }
                 restore_promoted_outputs(&promoted, &staged_outputs[idx..]);
-                rollback_eval_document(&self.backend, pre_undo_depth, applied_step_count);
+                rollback_eval_document(
+                    &self.backend,
+                    pre_undo_depth,
+                    applied_step_count,
+                    current_rev,
+                );
                 let rev = self.backend.current_revision();
                 return Ok(McpToolResult::json(&ExecResponse::refused(
                     rev,
@@ -982,21 +1002,29 @@ fn rewrite_dsl_ids(value: &mut Value, id_map: &BTreeMap<String, String>) {
     }
 }
 
-fn rollback_eval_document(backend: &BackendHandle, pre_undo_depth: u64, step_count: usize) {
-    let max_undos = step_count.saturating_add(4);
-    for _ in 0..max_undos {
-        let depth = backend
+fn rollback_eval_document(
+    backend: &BackendHandle,
+    pre_undo_depth: u64,
+    step_count: usize,
+    mut expected_rev: u64,
+) {
+    // Guard every `edit.undo` with `if_revision: Some(expected_rev)` so an intervening
+    // human edit on `Backend::Live` immediately halts rollback instead of being undone.
+    for _ in 0..step_count {
+        let doc = backend
             .call("observe.document", json!({}), None, Vec::new())
             .result
-            .and_then(|d| d.get("undo_depth").and_then(Value::as_u64))
-            .unwrap_or(0);
-        if depth <= pre_undo_depth {
+            .unwrap_or(Value::Null);
+        let depth = doc.get("undo_depth").and_then(Value::as_u64).unwrap_or(0);
+        let cur_rev = doc.get("revision").and_then(Value::as_u64).unwrap_or(0);
+        if depth <= pre_undo_depth || cur_rev != expected_rev {
             break;
         }
-        let undo_resp = backend.call("edit.undo", json!({}), None, Vec::new());
+        let undo_resp = backend.call("edit.undo", json!({}), Some(expected_rev), Vec::new());
         if !undo_resp.ok {
             break;
         }
+        expected_rev = backend.current_revision();
     }
 }
 
