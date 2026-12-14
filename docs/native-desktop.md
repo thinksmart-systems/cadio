@@ -14,7 +14,7 @@ The Rust DSL pane embeds the nsh code editor with Rust highlighting, multiline a
 
 ## Installation on macOS
 
-Build a development bundle on the target Mac. An ordinary local build uses an ad-hoc signature. The installer uses Python 3.9 or later and the system ditto utility.
+Build a development bundle on the target Mac. An ordinary local build uses an ad-hoc signature. The build script uses Python on the development machine. The native installer uses system ditto.
 
 ```sh
 python3 scripts/package-macos.py --out build/cadio-macos
@@ -26,7 +26,7 @@ The app defaults to `/Applications/Cadio.app`. Use `--app-dir "$HOME/Application
 
 ## Installation on Linux
 
-The application uses GTK 4.14 or newer. The installer requires Python 3.9+ and uses the Freedesktop desktop and shared MIME databases when their update tools are available. The executable, SDK and examples install together under `~/.local/opt/cadio/Cadio`. The CLI link defaults to `~/.local/bin/cadio`. The application menu entry and the handler for `.cadio` respect `XDG_DATA_HOME` and preserve existing default handlers.
+The application uses GTK 4.14 or newer. The native installer uses the Freedesktop desktop and shared MIME databases when their update tools are available. The executable, SDK and examples install together under `~/.local/opt/cadio/Cadio`. The CLI link defaults to `~/.local/bin/cadio`. The application menu entry and the handler for `.cadio` respect `XDG_DATA_HOME` and preserve existing default handlers.
 
 ```sh
 python3 scripts/package-linux.py --out build/cadio-linux
@@ -44,6 +44,12 @@ sh install-cadio.sh --channel beta
 ```
 
 The [beta channel](https://github.com/thinksmart-systems/cadio/releases/tag/beta) also hosts the bootstrap script and manifest. Use `--version` to pin a build or `--dry-run` to preview the transaction.
+
+### Upgrading from the original beta
+
+Older betas required Python 3.9+. Rerun the current installer with `--channel beta` once, keeping your original `--app-dir` if customized. It reuses the CLI location in the receipt and preserves documents and file associations. Subsequent `cadio update` calls use the native helper.
+
+The bootstrap requires a release containing that helper. It uses a shell and curl, plus shasum and unzip on macOS or sha256sum and tar with gzip on Linux. It verifies the archive and passes it to the helper for validation. See the [native distribution contract](native-distribution.md).
 
 The installer resolves GitHub release metadata, checks product, version, architecture and SHA-256, verifies the macOS signature and Gatekeeper assessment, and refuses to replace an unowned app or CLI. Development bundles require the explicit `--local` option and cannot replace a managed public installation.
 

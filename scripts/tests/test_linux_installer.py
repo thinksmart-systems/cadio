@@ -9,7 +9,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from installer_fixture import HELPER
+from installer_fixture import HELPER, forbid_interpreters
 from pathlib import Path
 
 
@@ -17,6 +17,7 @@ from pathlib import Path
 @unittest.skipUnless(sys.platform == "linux","Linux installation")
 class LinuxInstall(unittest.TestCase):
     def test_upgrade_refuses_bad_digest_and_keeps_the_approved_version(self):
+        forbid_interpreters(self)
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             home = root/"home"

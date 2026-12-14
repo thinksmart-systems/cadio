@@ -38,7 +38,7 @@ export function Download() {
           <button onClick={copy} aria-live="polite">{copied()?t('Copied','已复制'):t('Copy command','复制命令')}</button>
         </div>
         <code ref={el=>{command=el}}>{BETA_INSTALL[0]} <span>{BETA_INSTALL[1]}</span></code>
-        <div><a href={REPO_URL+'/blob/main/scripts/install.sh'}>{t('Inspect script','查看脚本')} <Arrow/></a><span>Python 3.9+</span></div>
+        <div><a href={REPO_URL+'/blob/main/scripts/install.sh'}>{t('Inspect script','查看脚本')} <Arrow/></a><span>{t('Native installer','原生安装器')}</span></div>
       </div>
     </div>
   </section>

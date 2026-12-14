@@ -36,7 +36,7 @@ The [fit tests](website/film/tests/fit.rs) rebuild the plate for 16, 22 and 30 m
 
 [Download CADIO Beta](https://usecad.io/#download) for **macOS (Apple Silicon)** or **Linux (x86_64, GTK 4.14+)**. The macOS build is signed and notarized.
 
-To install the desktop app and the `cadio` CLI together, use the [installer](https://usecad.io/install.sh) with Python 3.9 or newer.
+To install the desktop app and the `cadio` CLI together, use the [installer](https://usecad.io/install.sh) for macOS Apple Silicon or Linux x86_64. The native installer and updater require no Python runtime.
 
 ```sh
 curl -fsSL https://usecad.io/install.sh | sh -s -- --channel beta

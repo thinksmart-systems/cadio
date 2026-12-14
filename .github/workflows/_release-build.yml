@@ -297,6 +297,7 @@ jobs:
             "${extra_flags[@]}" \
             --out dist/native
           python3 scripts/tests/test_linux_installer.py
+          sh scripts/tests/test-bootstrap.sh dist/native/Cadio/bin/cadio-installer
           python3 scripts/tests/test_linux_desktop.py
           scripts/check-installed-cadio.sh dist/native/Cadio
 
