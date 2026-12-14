@@ -112,11 +112,8 @@ fn order(doc: &Document) -> Vec<&str> {
 // A saved record carries the last evaluated numbers. Compare the expressions
 // that own those fields instead, including bound coordinates inside arrays.
 fn authored_records(doc: &Document) -> Result<BTreeMap<&str, Record>, Conflict> {
-    let mut records: BTreeMap<_, _> = doc
-        .program
-        .iter()
-        .map(|r| (r.id.as_str(), r.clone()))
-        .collect();
+    let records = doc.program.iter().map(|r| (r.id.as_str(), r.clone()));
+    let mut records = BTreeMap::from_iter(records);
     for (target, expr) in &doc.bindings {
         let (id, path) = crate::parse_binding_target(target)
             .ok_or_else(|| Conflict::new(target, "invalid binding target"))?;
@@ -138,13 +135,24 @@ struct Assignment<'a> {
     expressions: Vec<&'a str>,
 }
 
+fn ids(value: &Value) -> impl Iterator<Item = &str> {
+    let items = value
+        .as_array()
+        .map_or(std::slice::from_ref(value), Vec::as_slice);
+    items.iter().filter_map(Value::as_str)
+}
+
 fn assignments<'a>(
     doc: &'a Document,
     records: impl Iterator<Item = &'a Record>,
 ) -> BTreeMap<String, Assignment<'a>> {
     let mut values = BTreeMap::<String, Assignment>::new();
     let mut joints = BTreeMap::new();
-    let mut suppressed = BTreeMap::new();
+    let mut instances = BTreeMap::new();
+    let enabled = Assignment {
+        value: &Value::Bool(true),
+        expressions: Vec::new(),
+    };
     for r in records {
         let cmd = r.command.as_str();
         let resolved = |role| r.resolved.get(role)?.first().map(String::as_str);
@@ -154,13 +162,37 @@ fn assignments<'a>(
             .or_else(|| r.params["target"].as_str());
         let created = resolved("created")
             .or_else(|| (r.at.is_some() && target.is_none()).then_some(r.id.as_str()));
-        let mut retire = |owner: String| values.retain(|key, _| !key.starts_with(&owner));
+        // Placing a definition hides it once. Later instances respect an explicit Show.
+        let params = r.params.get("params").unwrap_or(&r.params);
+        if let Some(def) = params["definition"].as_str()
+            && !matches!(cmd, commands::LINK_COMPONENT | commands::RELOAD_LINKS)
+        {
+            if !instances.values().any(|&prior| prior == def) {
+                values.insert(format!("feature.{def}.hidden"), enabled.clone());
+            }
+            let placed = r.resolved.get("created").into_iter().flatten();
+            for instance in placed.map(String::as_str).chain(created.or(target)) {
+                instances.insert(instance, def);
+            }
+        }
+        let sources: &[&str] = match cmd {
+            commands::BOOLEAN => &["a", "b", "tools"],
+            commands::CUT => &["target", "tool"],
+            commands::SHELL => &["id"],
+            commands::PARTITION => &["bodies"],
+            commands::SWEEP if params["source"].is_null() => &["profile", "on"],
+            _ => &[],
+        };
+        for id in sources.iter().flat_map(|k| ids(&params[*k])) {
+            values.insert(format!("feature.{id}.suppressed"), enabled.clone());
+        }
+        let retire =
+            |map: &mut BTreeMap<String, _>, key: String| map.retain(|k, _| !k.starts_with(&key));
         if matches!(cmd, "doc.delete_feature" | "doc.delete_features") {
-            let ids = r.params["ids"].as_array().into_iter().flatten();
-            let targets = r.params.get("id").into_iter().chain(ids);
-            for id in targets.filter_map(Value::as_str) {
-                retire(format!("feature.{id}."));
-                retire(format!("motion.{id}."));
+            for id in ids(&r.params["id"]).chain(ids(&r.params["ids"])) {
+                instances.remove(id);
+                retire(&mut values, format!("feature.{id}."));
+                retire(&mut values, format!("motion.{id}."));
             }
             continue;
         }
@@ -175,13 +207,13 @@ fn assignments<'a>(
             commands::DRAG_DOF => false,
             "doc.set_suppressed" => {
                 let Some(id) = target else { continue };
-                let next = r.params["suppressed"].as_bool().unwrap_or(false);
-                suppressed.insert(id, next).unwrap_or(false) != next
+                let prior = values.get(&format!("feature.{id}.suppressed")) == Some(&enabled);
+                r.params["suppressed"] != prior
             }
             _ => !metadata && target.is_some() && created.is_none(),
         };
         if rebuild && (!joints.is_empty() || cmd == commands::MATE) {
-            retire("motion.".into());
+            retire(&mut values, "motion.".into());
         }
         let Some(id) = created.or(target) else {
             continue;
@@ -193,7 +225,7 @@ fn assignments<'a>(
             commands::MATE => owner = format!("mate.{id}"),
             commands::REMOVE_MATE => {
                 joints.remove(id);
-                retire(format!("mate.{id}."));
+                retire(&mut values, format!("mate.{id}."));
                 continue;
             }
             // A later recipe finish replaces all its fields, including omitted edges.
@@ -203,10 +235,10 @@ fn assignments<'a>(
                     .all(|k| r.params[*k].is_null()) =>
             {
                 owner = format!("{owner}.{cmd}");
-                retire(format!("{owner}."));
+                retire(&mut values, format!("{owner}."));
             }
             "doc.place" => {
-                retire(format!("motion.{id}."));
+                retire(&mut values, format!("motion.{id}."));
                 for axis in ["x", "y", "z", "spin", "tilt", "roll"] {
                     values.remove(&format!("{owner}.{axis}"));
                 }
@@ -236,7 +268,7 @@ fn assignments<'a>(
             "doc.set_params" => {
                 let update = &r.params["params"];
                 if update.get("points").is_some() || update.get("dimensions").is_some() {
-                    retire(format!("{owner}.dimensions."));
+                    retire(&mut values, format!("{owner}.dimensions."));
                 }
             }
             "doc.set_suppressed" | "doc.set_arc" | "doc.set_constraints" => {}

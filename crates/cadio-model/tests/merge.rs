@@ -39,18 +39,17 @@ fn independent_dimensions_on_one_record_merge_in_either_direction() {
 fn interactive_parameter_changes_share_a_target_but_new_features_cannot_share_an_id() {
     let base = plate();
     let (mut a, mut b) = (base.clone(), base.clone());
-    append_width(&mut a, "h2", 70);
+    a.push(inspect("h2", json!({"width":70})));
     b.push(inspect("h2", json!({"height":40})));
     let result = merge(&base, &a, &b).unwrap();
-    let params = &result.program[1].params["params"];
-    assert_eq!(params, &json!({"width":70,"height":40}));
+    let params = json!({"width":70,"height":40});
+    assert_eq!(result.program[1].params["params"], params);
     b.program[1].params["params"]["width"] = json!(72);
     assert_eq!(conflict(&base, &a, &b), "h2.params.width");
     b.program[1].params["id"] = json!("f2");
     assert_eq!(conflict(&base, &a, &b), "h2");
-    for d in [&mut a, &mut b] {
-        d.program[1].command = "doc.create_body".into();
-    }
+    a.program[1].command = "doc.create_body".into();
+    b.program[1].command = "doc.create_body".into();
     assert!(merge(&base, &a, &b).is_err());
 }
 
@@ -73,7 +72,7 @@ fn an_appended_inspector_edit_cannot_mask_an_edit_of_the_original_width() {
     let base = plate();
     let (mut a, mut b) = (base.clone(), base.clone());
     a.program[0].params["width"] = json!(65);
-    append_width(&mut b, "h2", 70);
+    b.push(inspect("h2", json!({"width":70})));
     assert_eq!(conflict(&base, &a, &b), "feature.f1.width");
     b.program[1].params["params"] = json!({"height":40});
     let doc = merge(&base, &a, &b).unwrap();
@@ -121,7 +120,7 @@ fn a_configuration_switch_and_a_default_edit_share_the_same_bound_values() {
 fn merged_formulas_recompute_numbers_that_neither_branch_had() {
     let mut base = plate();
     base.parameters = [("span".into(), "70".into()), ("gap".into(), "10".into())].into();
-    append_width(&mut base, "h2", 60);
+    base.push(inspect("h2", json!({"width":60})));
     base.bindings
         .insert("h2.params.width".into(), "span - gap".into());
     base.resolve_bindings().unwrap();
@@ -133,6 +132,10 @@ fn merged_formulas_recompute_numbers_that_neither_branch_had() {
     let result = merge(&base, &a, &b).unwrap();
     assert_eq!(result.program[1].params["params"]["width"], 63.);
     assert_eq!(result, merge(&base, &b, &a).unwrap());
+    let (mut a, mut b) = (base.clone(), base.clone());
+    a.bindings.insert("h2.params.width".into(), "65".into());
+    b.push(inspect("h3", json!({"width":70})));
+    assert_eq!(conflict(&base, &a, &b), "feature.f1.width");
 }
 
 fn edit(id: &str, cmd: &str, mut params: Value) -> Record {
@@ -144,37 +147,14 @@ fn inspect(id: &str, params: Value) -> Record {
     edit(id, "doc.set_params", json!({"params":params}))
 }
 
-fn append_width(doc: &mut Document, id: &str, width: i32) {
-    doc.push(inspect(id, json!({"width":width})));
-}
-
-#[test]
-fn a_later_assignment_cannot_hide_a_bound_inspector_edit() {
-    let mut base = plate();
-    append_width(&mut base, "h2", 60);
-    base.bindings.insert("h2.params.width".into(), "60".into());
-    let (mut a, mut b) = (base.clone(), base.clone());
-    a.bindings.insert("h2.params.width".into(), "65".into());
-    append_width(&mut b, "h3", 70);
-    assert_eq!(conflict(&base, &a, &b), "feature.f1.width");
-}
-
-fn driven_plate() -> Document {
-    let mut base = plate();
-    base.parameters = [
-        ("pitch".into(), "30".into()),
-        ("span".into(), "pitch * 2".into()),
-    ]
-    .into();
-    base.bindings.insert("h1.width".into(), "span".into());
-    base
-}
-
 #[test]
 fn an_override_cannot_hide_a_change_to_a_named_dimension_input() {
-    let base = driven_plate();
+    let mut base = plate();
+    base.parameters.insert("pitch".into(), "30".into());
+    base.parameters.insert("span".into(), "pitch * 2".into());
+    base.bindings.insert("h1.width".into(), "span".into());
     let (mut a, mut b) = (base.clone(), base.clone());
-    append_width(&mut b, "h2", 70);
+    b.push(inspect("h2", json!({"width":70})));
     a.parameters.insert("span".into(), "65".into());
     assert_eq!(conflict(&base, &a, &b), "feature.f1.width");
     a = base.clone();
@@ -183,6 +163,13 @@ fn an_override_cannot_hide_a_change_to_a_named_dimension_input() {
     b.program[1].params["params"] = json!({"height":40});
     let result = merge(&base, &a, &b).unwrap();
     assert_eq!(result.program[0].params["width"], 64.);
+    b = base.clone();
+    b.parameters.insert("span".into(), "70".into());
+    assert_eq!(conflict(&base, &a, &b), "feature.f1.width");
+    // Disconnecting and editing the input together is one author's decision.
+    b.parameters.insert("pitch".into(), "35".into());
+    let result = merge(&base, &b, &base).unwrap();
+    assert_eq!(result.program[0].params["width"], 70.);
 }
 
 #[test]
@@ -191,7 +178,7 @@ fn an_inactive_override_is_protected_but_a_retained_dependency_can_merge() {
     let (mut a, mut b) = (base.clone(), base.clone());
     let wide = a.configurations.get_mut("wide").unwrap();
     wide.parameters.insert("span".into(), 72.);
-    append_width(&mut b, "h2", 75);
+    b.push(inspect("h2", json!({"width":75})));
     assert_eq!(conflict(&base, &a, &b), "feature.f1.width");
     b.bindings
         .insert("h2.params.width".into(), "span + 5".into());
@@ -199,19 +186,6 @@ fn an_inactive_override_is_protected_but_a_retained_dependency_can_merge() {
     result.active_configuration = Some("wide".into());
     result.resolve_bindings().unwrap();
     assert_eq!(result.program[1].params["params"]["width"], 77.);
-}
-
-#[test]
-fn keeping_a_binding_name_cannot_hide_a_disconnected_dependency() {
-    let base = driven_plate();
-    let (mut a, mut b) = (base.clone(), base.clone());
-    a.parameters.insert("pitch".into(), "32".into());
-    b.parameters.insert("span".into(), "70".into());
-    assert_eq!(conflict(&base, &a, &b), "feature.f1.width");
-    // Disconnecting and editing the input together is one author's decision.
-    b.parameters.insert("pitch".into(), "35".into());
-    let result = merge(&base, &b, &base).unwrap();
-    assert_eq!(result.program[0].params["width"], 70.);
 }
 
 #[test]
@@ -241,6 +215,11 @@ fn a_later_replacement_cannot_hide_an_edit_to_the_same_feature_state() {
         ("doc.place", "x", json!([10, 20, 30])),
         ("doc.rename_feature", "name", json!(["A", "B", "C"])),
         ("doc.set_hidden", "hidden", json!([true, false, true])),
+        (
+            "doc.set_suppressed",
+            "suppressed",
+            json!([true, false, true]),
+        ),
     ] {
         let write = |id, i: usize| edit(id, command, json!({(field):values[i]}));
         let mut base = plate();
@@ -253,27 +232,17 @@ fn a_later_replacement_cannot_hide_an_edit_to_the_same_feature_state() {
             // A y-only placement resets x. A size edit does not.
             b.program[2].params = json!({"id":"f1","y":15});
             assert_eq!(conflict(&base, &a, &b), "feature.f1.x");
-            b.program[2].command = "doc.set_params".into();
-            b.program[2].params = json!({"id":"f1","params":{"width":30}});
+            b.program[2] = inspect("h3", json!({"width":30}));
             assert_eq!(merge(&base, &a, &b).unwrap().program[1].params["x"], 20);
         }
+        let (cmd, params) = match field {
+            "hidden" => ("doc.occurrence", json!({"definition":"f1"})),
+            "suppressed" => ("doc.boolean", json!({"a":"f1","b":"f2"})),
+            _ => continue,
+        };
+        b.program[2] = Record::new("h3", cmd, params).resolving("created", ["f3".into()]);
+        assert_eq!(conflict(&base, &a, &b), format!("feature.f1.{field}"));
     }
-}
-
-fn offset(id: &str, distance: i32) -> Record {
-    let params = json!({"faces":[1],"distance":distance});
-    edit(id, "doc.offset_faces", params)
-}
-
-#[test]
-fn successive_offsets_on_one_body_compose_in_program_order() {
-    let mut base = plate();
-    base.push(offset("h2", 1));
-    let (mut a, mut b) = (base.clone(), base.clone());
-    a.program[1] = offset("h2", 2);
-    b.push(offset("h3", 3));
-    let result = merge(&base, &a, &b).unwrap();
-    assert_eq!(&result.program[1..], &[offset("h2", 2), offset("h3", 3)]);
 }
 
 #[test]
@@ -282,22 +251,15 @@ fn constraints_share_the_same_target_inside_and_outside_a_recipe_edit() {
     let constraint = |segment| json!([{"kind":"horizontal","segment":segment}]);
     let params = json!({"params":{"above":6},"constraints":constraint(0)});
     base.push(edit("h2", "doc.set_params", params));
-    let mut a = base.clone();
+    let (mut a, mut b) = (base.clone(), base.clone());
     a.program[1].params["constraints"] = constraint(2);
-    for command in ["doc.set_params", "doc.set_constraints"] {
-        let mut b = base.clone();
-        let mut params = json!({"id":"f1","constraints":[]});
-        if command == "doc.set_params" {
-            params["params"] = json!({"above":8});
-        }
-        b.push(Record::new("h3", command, params));
-        assert_eq!(conflict(&base, &a, &b), "feature.f1.constraints");
-        if command == "doc.set_params" {
-            b.program[2].params["constraints"] = json!(null);
-            let result = merge(&base, &a, &b).unwrap();
-            assert_eq!(result.program[1].params["constraints"], constraint(2));
-        }
-    }
+    b.push(edit("h3", "doc.set_constraints", json!({"constraints":[]})));
+    assert_eq!(conflict(&base, &a, &b), "feature.f1.constraints");
+    b.program[2] = inspect("h3", json!({"above":8}));
+    b.program[2].params["constraints"] = json!([]);
+    assert_eq!(conflict(&base, &a, &b), "feature.f1.constraints");
+    b.program[2].params["constraints"] = json!(null);
+    assert_eq!(merge(&base, &a, &b).unwrap().program[1], a.program[1]);
 }
 
 fn joint(kind: Value) -> Record {
@@ -328,11 +290,18 @@ fn mate_scalar_edits_share_an_identity_with_the_declaration() {
 }
 
 #[test]
-fn deletion_discards_the_targets_in_place_history_and_mate_anchors() {
+fn offsets_compose_but_deletion_retires_edits_and_mate_anchors() {
     let mut base = plate();
+    let offset = |id, distance: i32| {
+        let params = json!({"faces":[1],"distance":distance});
+        edit(id, "doc.offset_faces", params)
+    };
     base.push(offset("h2", 1));
-    let mut a = base.clone();
-    a.program[1].params["distance"] = json!(2);
+    let (mut a, mut b) = (base.clone(), base.clone());
+    a.program[1] = offset("h2", 2);
+    b.push(offset("h3", 3));
+    let result = merge(&base, &a, &b).unwrap();
+    assert_eq!(&result.program[1..], &[offset("h2", 2), offset("h3", 3)]);
     for (command, params) in [
         ("doc.delete_feature", json!({"id":"f1"})),
         ("doc.delete_features", json!({"ids":["f1"]})),
@@ -387,11 +356,10 @@ fn independent_finish_fields_merge_but_replacement_clears_unspecified_edges() {
     let (mut a, mut b) = (base.clone(), base.clone());
     a.program[1].params["radius"] = json!(2);
     b.program[1].params["edges"] = json!([1]);
-    for (left, right) in [(&a, &b), (&b, &a)] {
-        let result = merge(&base, left, right).unwrap();
-        let expected = json!({"id":"f1","radius":2,"edges":[1]});
-        assert_eq!(result.program[1].params, expected);
-    }
+    let result = merge(&base, &a, &b).unwrap();
+    assert_eq!(result, merge(&base, &b, &a).unwrap());
+    let expected = json!({"id":"f1","radius":2,"edges":[1]});
+    assert_eq!(result.program[1].params, expected);
     a.push(edit("h3", "doc.fillet", json!({"radius":3})));
     assert_eq!(conflict(&base, &a, &b), "feature.f1.doc.fillet.edges");
 }
