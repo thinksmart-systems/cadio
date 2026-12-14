@@ -936,6 +936,10 @@ pub(super) fn value_kind_name(val: &Value) -> &'static str {
         Value::PartitionKeepMode(_) => "PartitionKeepMode",
         Value::BlendContinuityMode(_) => "BlendContinuityMode",
         Value::FilletRadiusLaw(_) => "FilletRadiusLaw",
+        Value::Axis(_) => "Axis",
+        Value::SurfaceKindFilter(_) => "SurfaceKindFilter",
+        Value::FaceQuery(_) => "FaceQuery",
+        Value::EdgeQuery(_) => "EdgeQuery",
         Value::Sense(_) => "Sense",
         Value::ReplaceSurface(_) => "ReplaceSurface",
         Value::Point3(_) => "Point3",
@@ -952,5 +956,66 @@ pub(super) fn value_kind_name(val: &Value) -> &'static str {
         Value::Assembly(_) => "Assembly",
         Value::ConstraintBuilderRef => "ConstraintBuilder",
         Value::DefaultMarker => "Default",
+    }
+}
+
+pub(super) fn expect_axis(
+    val: &Value,
+    span: Span,
+    source: &SourceIndex,
+) -> Result<cadio_model::Axis, DslEvalError> {
+    match val {
+        Value::Axis(axis) => Ok(*axis),
+        Value::Str(s) => cadio_model::Axis::parse(s)
+            .ok_or_else(|| source.err(span, format!("expected Axis (`x`, `y`, `z`), found `{s}`"))),
+        other => Err(source.err(
+            span,
+            format!("expected Axis, found {}", value_kind_name(other)),
+        )),
+    }
+}
+
+pub(super) fn expect_surface_kind(
+    val: &Value,
+    span: Span,
+    source: &SourceIndex,
+) -> Result<cadio_model::SurfaceKindFilter, DslEvalError> {
+    match val {
+        Value::SurfaceKindFilter(kind) => Ok(*kind),
+        other => Err(source.err(
+            span,
+            format!(
+                "expected SurfaceKindFilter, found {}",
+                value_kind_name(other)
+            ),
+        )),
+    }
+}
+
+pub(super) fn expect_face_selector(
+    val: &Value,
+    span: Span,
+    source: &SourceIndex,
+) -> Result<cadio_model::FaceSelector, DslEvalError> {
+    match val {
+        Value::FaceQuery(q) => Ok(q.clone().into_selector()),
+        other => Err(source.err(
+            span,
+            format!("expected FaceQuery, found {}", value_kind_name(other)),
+        )),
+    }
+}
+
+pub(super) fn expect_edge_selector(
+    val: &Value,
+    span: Span,
+    source: &SourceIndex,
+) -> Result<cadio_model::EdgeSelector, DslEvalError> {
+    match val {
+        Value::EdgeQuery(q) => Ok(q.clone().into_selector()),
+        other => Err(source.err(
+            span,
+            format!("expected EdgeQuery, found {}", value_kind_name(other)),
+        )),
     }
 }

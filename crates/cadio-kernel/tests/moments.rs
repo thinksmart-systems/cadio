@@ -1195,11 +1195,7 @@ fn a_hollow_sphere_with_reversed_inner_cavity_answers_exact_mass_and_mesh() {
     let solid = ball(centre, outer_r);
     let hollow = shell(
         &solid,
-        &ShellParams {
-            id: "hollow".to_owned(),
-            wall,
-            open: Some("none".to_owned()),
-        },
+        &ShellParams::new("hollow", wall, Some("none".to_owned())),
         Tolerance::default(),
     )
     .expect("hollow sphere");

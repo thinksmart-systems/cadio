@@ -405,6 +405,16 @@ pub(super) fn finish(commands: &mut Vec<Command>) {
             Group::Modify,
             None,
             |ctx, params| {
+                if params.selector.is_some()
+                    && (params.edges.is_some()
+                        || params.edge_ids.is_some()
+                        || params.seed_edge.is_some())
+                {
+                    return Err(CommandError::InvalidParams(
+                        "fillet cannot combine `selector` with explicit `edges`, `edge_ids`, or `seed_edge`"
+                            .to_owned(),
+                    ));
+                }
                 let feature = ctx
                     .session
                     .fillet_with_params(&params)
@@ -421,6 +431,16 @@ pub(super) fn finish(commands: &mut Vec<Command>) {
             Group::Modify,
             None,
             |ctx, params| {
+                if params.selector.is_some()
+                    && (params.edges.is_some()
+                        || params.edge_ids.is_some()
+                        || params.seed_edge.is_some())
+                {
+                    return Err(CommandError::InvalidParams(
+                        "chamfer cannot combine `selector` with explicit `edges`, `edge_ids`, or `seed_edge`"
+                            .to_owned(),
+                    ));
+                }
                 let feature = ctx
                     .session
                     .chamfer_feature(&params)
@@ -507,6 +527,14 @@ pub(super) fn finish(commands: &mut Vec<Command>) {
             Group::Modify,
             None,
             |ctx, params| {
+                if params.selector.is_some()
+                    && (!params.faces.is_empty() || params.face_ids.is_some())
+                {
+                    return Err(CommandError::InvalidParams(
+                        "draft cannot combine `selector` with explicit `faces` or `face_ids`"
+                            .to_owned(),
+                    ));
+                }
                 let feature = ctx
                     .session
                     .draft_feature(&params)
@@ -923,9 +951,16 @@ pub(super) fn operations(commands: &mut Vec<Command>) {
             Group::Modify,
             None,
             |ctx, params| {
+                if params.selector.is_some() && (params.open.is_some() || params.face_ids.is_some())
+                {
+                    return Err(CommandError::InvalidParams(
+                        "shell cannot combine `selector` with explicit `open` or `face_ids`"
+                            .to_owned(),
+                    ));
+                }
                 let feature = ctx
                     .session
-                    .shell(&params.id, params.wall, params.open.as_deref())
+                    .shell_with_params(&params)
                     .map_err(CommandError::Refused)?;
                 Ok(FeatureInfo::of(feature))
             },

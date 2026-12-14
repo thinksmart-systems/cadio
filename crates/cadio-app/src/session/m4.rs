@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 
 use cadio_model::commands::{
     BlendContinuityMode, CHAMFER, CONCATENATE_SURFACES, ChamferParams, ConcatenateSurfacesParams,
-    DATUM_AXIS, DATUM_PLANE, DRAFT, DatumAxisParams, DatumPlaneParams, DirectionRef, DraftParams,
-    EXTRUDE_TO_LIMIT, ExtrudeToLimitParams, FILL_N_SIDED, FILLET, FILLET_TRITANGENT,
-    FILLET_VARIABLE, FillNSidedParams, FilletParams, FilletRadiusLaw, FilletTritangentParams,
-    FilletVariableParams, LOFT, LimitKind, LoftParams, OverflowMode, PlaneRef, SWEEP, SweepParams,
-    SweepPath, SweepSourceRecipe, validate_record,
+    DATUM_AXIS, DATUM_PLANE, DatumAxisParams, DatumPlaneParams, DirectionRef, EXTRUDE_TO_LIMIT,
+    ExtrudeToLimitParams, FILL_N_SIDED, FILLET, FILLET_TRITANGENT, FILLET_VARIABLE,
+    FillNSidedParams, FilletParams, FilletRadiusLaw, FilletTritangentParams, FilletVariableParams,
+    LOFT, LimitKind, LoftParams, OverflowMode, PlaneRef, SWEEP, SweepParams, SweepPath,
+    SweepSourceRecipe, validate_record,
 };
 use cadio_model::{Body, EntityId, Plane, Point3, Profile, Tolerance, Vector3};
 use schemars::JsonSchema;
@@ -1053,18 +1053,21 @@ impl Session {
         validate_record(CHAMFER, &params_value)?;
         let (index, body) = self.feature_body_index(&params.id, "chamfer")?;
         let mut rebinds = Vec::new();
-        let edge_ids = resolve_edge_list(
-            &body,
-            params.edges.as_deref(),
-            params.edge_ids.as_deref(),
-            params.seed_edge,
-            params.tangent_chain,
-            params.angle_tolerance,
-            &self.brep_scope,
-            &params.id,
-            CHAMFER,
-            &mut rebinds,
-        )?;
+        let edge_ids = match &params.selector {
+            Some(sel) => self.select_edges_for_feature(&body, &params.id, sel)?,
+            None => resolve_edge_list(
+                &body,
+                params.edges.as_deref(),
+                params.edge_ids.as_deref(),
+                params.seed_edge,
+                params.tangent_chain,
+                params.angle_tolerance,
+                &self.brep_scope,
+                &params.id,
+                CHAMFER,
+                &mut rebinds,
+            )?,
+        };
         use super::m5::Chamfer;
         let mut reference = || match params.face_a {
             Some(sel) => super::m5::resolve_face_selector(
@@ -1112,6 +1115,7 @@ impl Session {
         let force_general = params.seed_edge.is_some()
             || params.tangent_chain
             || params.edge_ids.is_some()
+            || params.selector.is_some()
             || params.chordal_width.is_some()
             || params.overflow_mode.is_some()
             || params.keep_edges.is_some()
@@ -1160,9 +1164,9 @@ impl Session {
         }
 
         let mut rebinds = Vec::new();
-        let edges = if params.edges.is_none()
-            && params.edge_ids.is_none()
-            && params.seed_edge.is_none()
+        let edges = if let Some(sel) = &params.selector {
+            self.select_edges_for_feature(&body, &params.id, sel)?
+        } else if params.edges.is_none() && params.edge_ids.is_none() && params.seed_edge.is_none()
         {
             let vertical = cadio_kernel::fillet::vertical_edges(&body);
             if vertical.is_empty() {
@@ -1516,40 +1520,6 @@ impl Session {
             .collect();
         let edge_ids = chain.into_iter().map(|eid| eid.value()).collect();
         Ok(TangentChainObservation { edges, edge_ids })
-    }
-
-    /// Draft (taper) selected faces about a neutral plane along a pull direction in one undo step.
-    pub fn draft_feature(&mut self, params: &DraftParams) -> Result<Feature, String> {
-        let params_value = serde_json::to_value(params).map_err(|e| e.to_string())?;
-        validate_record(DRAFT, &params_value)?;
-        let (index, body) = self.feature_body_index(&params.id, "draft")?;
-        let mut rebinds = Vec::new();
-        let face_ids = resolve_face_list(
-            &body,
-            &params.faces,
-            params.face_ids.as_deref(),
-            &self.brep_scope,
-            &params.id,
-            DRAFT,
-            &mut rebinds,
-        )?;
-        let neutral_plane =
-            self.resolve_plane_ref(&params.neutral_plane, params.unit.as_deref())?;
-        let pull_direction = self.resolve_direction_ref(&params.pull_direction)?;
-        let result = cadio_kernel::draft::draft_faces(
-            &body,
-            &face_ids,
-            neutral_plane,
-            pull_direction,
-            params.angle_degrees.to_radians(),
-            Tolerance::default(),
-        )
-        .map_err(|error| error.to_string())?;
-        let updated = self.apply_body_edit(index, result.body, None, Some(&result.journal))?;
-        for record in rebinds {
-            self.brep_scope.record_rebind(record);
-        }
-        Ok(updated)
     }
 
     /// Extract a 2D [`Profile`] and its host [`Plane`] from a feature for lofting.

@@ -3263,7 +3263,7 @@ fn contract_matrix() -> Vec<ContractSpec> {
                     "path": c.design_lib.display().to_string(),
                     "part": "frame",
                     "id": "shell_feat",
-                    "command": "cadio_model::commands::Command::Shell(cadio_model::commands::ShellParams { id: \"frame/wall\".to_owned(), wall: 1.5, open: Some(\"top\".to_owned()) })"
+                    "command": "cadio_model::commands::Command::Shell(cadio_model::commands::ShellParams { id: \"frame/wall\".to_owned(), wall: 1.5, open: Some(\"top\".to_owned()), ..Default::default() })"
                 })
             },
             invalid_params: |c| {

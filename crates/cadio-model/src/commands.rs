@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::drawing::{SheetSize, ToleranceSpec};
 use crate::mate::{AssemblyMate, MateKind, TopologyAnchor};
 use crate::nurbs::{NurbsCurve, NurbsSurface};
+use crate::selector::{EdgeSelector, FaceSelector};
 use crate::{CurveDef, Plane, Point3, Sense, SurfaceDef, Vector3};
 
 /// A body extruded from a rectangle.
@@ -19,7 +20,9 @@ pub const CREATE_BODY: &str = "doc.create_body";
 /// A body extruded from a drawn outline.
 pub const CREATE_PROFILE: &str = "doc.create_profile";
 mod boolean;
+mod selectors;
 pub use boolean::{BooleanParams, CutBodiesParams};
+use selectors::{validate_edge_selectors, validate_shell};
 
 /// A journalled removal with two explicit operands.
 pub const CUT: &str = "doc.cut";
@@ -609,6 +612,9 @@ pub struct FilletParams {
     /// Optional cross-section continuity mode (`g1` default or `g2` curvature-continuous).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuity: Option<BlendContinuityMode>,
+    /// Optional semantic edge selector, mutually exclusive with `edges`/`edge_ids`/`seed_edge`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<EdgeSelector>,
 }
 
 impl FilletParams {
@@ -899,7 +905,10 @@ pub fn validate(command: &Command) -> Result<(), String> {
                     return Err("G2 fillet requires a positive `radius`".to_owned());
                 }
             }
-            if (params.seed_edge.is_some() || params.tangent_chain || params.edge_ids.is_some())
+            if (params.seed_edge.is_some()
+                || params.tangent_chain
+                || params.edge_ids.is_some()
+                || params.selector.is_some())
                 && params.chordal_width.is_none()
                 && params.radius <= 0.0
             {
@@ -910,6 +919,7 @@ pub fn validate(command: &Command) -> Result<(), String> {
                 params.edges.as_deref(),
                 params.edge_ids.as_deref(),
                 params.seed_edge,
+                params.selector.as_ref(),
                 params.chordal_width.is_some() || params.overflow_mode.is_some(),
             )?;
             validate_angle_tolerance(params.angle_tolerance)
@@ -918,13 +928,7 @@ pub fn validate(command: &Command) -> Result<(), String> {
             dimension_kind(&params.kind)?;
             length("value", params.value, 0.05, 500.0)
         }
-        Command::Shell(params) => {
-            if params.id.trim().is_empty() {
-                return Err("a shell names the body it hollows, and this one names none".to_owned());
-            }
-            length("wall", params.wall, 0.05, 50.0)?;
-            open_face(params.open.as_deref()).map(|_| ())
-        }
+        Command::Shell(params) => validate_shell(params),
         Command::DatumPlane(params) => validate_datum_plane(params),
         Command::DatumAxis(params) => validate_datum_axis(params),
         Command::Chamfer(params) => validate_chamfer(params),
@@ -957,7 +961,7 @@ pub fn default_fit_tolerance() -> f64 {
 }
 
 /// A body hollowed to a wall, with one of its faces left open.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ShellParams {
     /// The body to hollow.
@@ -969,6 +973,12 @@ pub struct ShellParams {
     /// Which face is left open: `top`, `bottom`, or `none` for a closed hollow.
     #[serde(default)]
     pub open: Option<String>,
+    /// Optional explicit topology face entity IDs (`EntityId::value()`) to leave open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face_ids: Option<Vec<u64>>,
+    /// Optional semantic face selector for faces to leave open, mutually exclusive with `open`/`face_ids`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<FaceSelector>,
 }
 
 /// A wall the panel offers when nothing is written.
@@ -1502,6 +1512,9 @@ pub struct ChamferParams {
     /// Reference adjacent face entity ID or 0-based face index for asymmetric or distance-angle chamfer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face_a: Option<u64>,
+    /// Optional semantic edge selector, mutually exclusive with `edges`/`edge_ids`/`seed_edge`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<EdgeSelector>,
 }
 
 /// Radius variation law along an edge (`doc.fillet_variable`).
@@ -1575,6 +1588,9 @@ pub struct DraftParams {
     /// Optional unit for explicit `neutral_plane.origin` coordinates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+    /// Optional semantic face selector, mutually exclusive with `faces`/`face_ids`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<FaceSelector>,
 }
 
 /// A 3D curve definition carried in `doc.sweep` parameters.
@@ -2699,17 +2715,7 @@ pub fn validate_record(name: &str, params: &serde_json::Value) -> Result<(), Str
         SHELL => {
             let shell: ShellParams =
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
-            if shell.id.trim().is_empty() {
-                return Err("a shell names the body it hollows, and this one names none".to_owned());
-            }
-            if !(shell.wall.is_finite() && (0.05..=50.0).contains(&shell.wall)) {
-                return Err(format!(
-                    "`wall` is {}; a wall is between 0.05 and 50",
-                    shell.wall
-                ));
-            }
-            open_face(shell.open.as_deref())?;
-            return Ok(());
+            return validate_shell(&shell);
         }
         MIRROR => {
             let mirror: MirrorParams =
@@ -2956,35 +2962,6 @@ fn validate_angle_tolerance(angle_tolerance: Option<f64>) -> Result<(), String> 
     Ok(())
 }
 
-fn validate_edge_selectors(
-    what: &str,
-    edges: Option<&[usize]>,
-    edge_ids: Option<&[u64]>,
-    seed_edge: Option<usize>,
-    require_any: bool,
-) -> Result<(), String> {
-    if let Some(edges) = edges
-        && edges.is_empty()
-        && edge_ids.is_none_or(<[u64]>::is_empty)
-        && seed_edge.is_none()
-    {
-        return Err(format!("{what} `edges` must not be empty when provided"));
-    }
-    if let Some(ids) = edge_ids
-        && ids.is_empty()
-        && edges.is_none_or(<[usize]>::is_empty)
-        && seed_edge.is_none()
-    {
-        return Err(format!("{what} `edge_ids` must not be empty when provided"));
-    }
-    if require_any && edges.is_none() && edge_ids.is_none() && seed_edge.is_none() {
-        return Err(format!(
-            "a {what} selects one or more edges, and this one selects none"
-        ));
-    }
-    Ok(())
-}
-
 fn validate_plane_ref(what: &str, plane_ref: &PlaneRef) -> Result<(), String> {
     match plane_ref {
         PlaneRef::Named(name) => {
@@ -3121,6 +3098,7 @@ fn validate_chamfer(params: &ChamferParams) -> Result<(), String> {
         params.edges.as_deref(),
         params.edge_ids.as_deref(),
         params.seed_edge,
+        params.selector.as_ref(),
         true,
     )?;
     validate_angle_tolerance(params.angle_tolerance)
@@ -3206,7 +3184,14 @@ fn validate_draft(params: &DraftParams) -> Result<(), String> {
     if params.id.trim().is_empty() {
         return Err("a draft names the body it tilts, and this one names none".to_owned());
     }
-    if params.faces.is_empty() && params.face_ids.as_ref().is_none_or(Vec::is_empty) {
+    if let Some(selector) = &params.selector {
+        if !params.faces.is_empty() || params.face_ids.is_some() {
+            return Err(
+                "draft cannot combine `selector` with explicit `faces` or `face_ids`".to_owned(),
+            );
+        }
+        selector.validate()?;
+    } else if params.faces.is_empty() && params.face_ids.as_ref().is_none_or(Vec::is_empty) {
         return Err("a draft selects one or more faces, and this one selects none".to_owned());
     }
     validate_plane_ref("neutral_plane", &params.neutral_plane)?;

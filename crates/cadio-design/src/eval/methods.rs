@@ -101,6 +101,8 @@ impl EvalCtx<'_> {
                     .err(span, format!("unsupported method `.{method}` on array"))),
             },
             Value::Placement(p) => self.eval_placement_method(p, &method, &args, &m.args, span),
+            Value::FaceQuery(q) => self.eval_face_query_method(q, &method, &args, &m.args, span),
+            Value::EdgeQuery(q) => self.eval_edge_query_method(q, &method, &args, &m.args, span),
             Value::SweepOptions(opts) => {
                 self.eval_sweep_options_method(opts, &method, &args, &m.args, line, span)
             }
@@ -583,5 +585,204 @@ impl EvalCtx<'_> {
                 format!("unsupported method `.{method}` on `Assembly`"),
             )),
         }
+    }
+
+    fn eval_face_query_method(
+        &self,
+        q: FaceQuery,
+        method: &str,
+        args: &[Value],
+        arg_exprs: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
+        span: Span,
+    ) -> Result<Value, DslEvalError> {
+        let next = match method {
+            "all" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.all()
+            }
+            "top" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.top()
+            }
+            "bottom" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.bottom()
+            }
+            "front" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.front()
+            }
+            "back" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.back()
+            }
+            "left" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.left()
+            }
+            "right" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.right()
+            }
+            "sides" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.sides()
+            }
+            "bore" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.bore()
+            }
+            "boss" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.boss()
+            }
+            "not" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.not()
+            }
+            "max_axis" => {
+                check_arity(method, args, 1, span, self.source)?;
+                let axis = expect_axis(&args[0], arg_exprs[0].span(), self.source)?;
+                q.max_axis(axis)
+            }
+            "min_axis" => {
+                check_arity(method, args, 1, span, self.source)?;
+                let axis = expect_axis(&args[0], arg_exprs[0].span(), self.source)?;
+                q.min_axis(axis)
+            }
+            "coord_gt" => {
+                check_arity(method, args, 2, span, self.source)?;
+                let axis = expect_axis(&args[0], arg_exprs[0].span(), self.source)?;
+                let val = expect_into_mm(&args[1], arg_exprs[1].span(), self.source)?;
+                q.coord_gt(axis, val.value)
+            }
+            "coord_lt" => {
+                check_arity(method, args, 2, span, self.source)?;
+                let axis = expect_axis(&args[0], arg_exprs[0].span(), self.source)?;
+                let val = expect_into_mm(&args[1], arg_exprs[1].span(), self.source)?;
+                q.coord_lt(axis, val.value)
+            }
+            "surface_kind" => {
+                check_arity(method, args, 1, span, self.source)?;
+                let kind = expect_surface_kind(&args[0], arg_exprs[0].span(), self.source)?;
+                q.surface_kind(kind)
+            }
+            "created_by" => {
+                check_arity(method, args, 1, span, self.source)?;
+                let feature = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
+                q.created_by(feature)
+            }
+            "and" => {
+                check_arity(method, args, 1, span, self.source)?;
+                let other = expect_face_selector(&args[0], arg_exprs[0].span(), self.source)?;
+                q.and(other)
+            }
+            "or" => {
+                check_arity(method, args, 1, span, self.source)?;
+                let other = expect_face_selector(&args[0], arg_exprs[0].span(), self.source)?;
+                q.or(other)
+            }
+            "into_selector" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q
+            }
+            _ => {
+                return Err(self.source.err(
+                    span,
+                    format!("unsupported method `.{method}` on `FaceQuery`"),
+                ));
+            }
+        };
+        Ok(Value::FaceQuery(next))
+    }
+
+    fn eval_edge_query_method(
+        &self,
+        q: EdgeQuery,
+        method: &str,
+        args: &[Value],
+        arg_exprs: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
+        span: Span,
+    ) -> Result<Value, DslEvalError> {
+        let next = match method {
+            "all" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.all()
+            }
+            "vertical" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.vertical()
+            }
+            "horizontal" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.horizontal()
+            }
+            "top_rim" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.top_rim()
+            }
+            "bottom_rim" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.bottom_rim()
+            }
+            "outer_rim" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.outer_rim()
+            }
+            "convex" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.convex()
+            }
+            "concave" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.concave()
+            }
+            "not" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q.not()
+            }
+            "sharp" => {
+                check_arity(method, args, 1, span, self.source)?;
+                let min_deg = expect_scalar(&args[0], arg_exprs[0].span(), self.source)?;
+                q.sharp(min_deg.value)
+            }
+            "seam_of" => {
+                check_arity(method, args, 1, span, self.source)?;
+                let feature = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
+                q.seam_of(feature)
+            }
+            "on_faces" => {
+                check_arity(method, args, 1, span, self.source)?;
+                let faces = expect_face_selector(&args[0], arg_exprs[0].span(), self.source)?;
+                q.on_faces(faces)
+            }
+            "between" => {
+                check_arity(method, args, 2, span, self.source)?;
+                let a = expect_face_selector(&args[0], arg_exprs[0].span(), self.source)?;
+                let b = expect_face_selector(&args[1], arg_exprs[1].span(), self.source)?;
+                q.between(a, b)
+            }
+            "and" => {
+                check_arity(method, args, 1, span, self.source)?;
+                let other = expect_edge_selector(&args[0], arg_exprs[0].span(), self.source)?;
+                q.and(other)
+            }
+            "or" => {
+                check_arity(method, args, 1, span, self.source)?;
+                let other = expect_edge_selector(&args[0], arg_exprs[0].span(), self.source)?;
+                q.or(other)
+            }
+            "into_selector" => {
+                check_arity(method, args, 0, span, self.source)?;
+                q
+            }
+            _ => {
+                return Err(self.source.err(
+                    span,
+                    format!("unsupported method `.{method}` on `EdgeQuery`"),
+                ));
+            }
+        };
+        Ok(Value::EdgeQuery(next))
     }
 }

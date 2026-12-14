@@ -24,6 +24,7 @@ pub mod outline;
 pub mod part;
 pub mod placement;
 pub mod rules;
+pub mod selector;
 pub mod sketch;
 pub mod source;
 pub mod stdlib;
@@ -36,7 +37,8 @@ pub use cadio_model::commands::{
     DefeatureMode, DirectionRef, ExplicitPlane, PlaneRef, ReplaceSurface, SweepCurve,
 };
 pub use cadio_model::{
-    AssemblyMate, MateDofKind, MateError, MateKind, SolvedMateTree, TopologyAnchor,
+    AssemblyMate, Axis, EdgeSelector, FaceSelector, MateDofKind, MateError, MateKind,
+    SolvedMateTree, SurfaceKindFilter, TopologyAnchor,
 };
 pub use config::{
     Configuration, ConfigurationBomRow, ConfigurationError, ConfigurationExport,
@@ -63,6 +65,9 @@ pub use part::{
 };
 pub use placement::Placement;
 pub use rules::{Context, Exit, Refusal, Rule, Status};
+pub use selector::{
+    EdgeQuery, FaceQuery, edges, faces, format_edge_selector, format_face_selector,
+};
 pub use sketch::{
     ArcTarget, ConstraintBuilder, ConstraintKind, ExtrudedSketch, IntoMm, Plane, Sketch,
     SketchConstraint,

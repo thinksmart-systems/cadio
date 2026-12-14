@@ -157,7 +157,8 @@ impl Add<Vector3> for Point3 {
 ///
 /// A construction names its axis rather than carrying a free direction, so a document
 /// can say "about z" and get the same thing back when it is reopened.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
 pub enum Axis {
     X,
     Y,

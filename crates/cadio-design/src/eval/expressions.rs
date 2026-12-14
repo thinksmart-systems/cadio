@@ -470,6 +470,57 @@ impl EvalCtx<'_> {
             | "cadio_design::BlendContinuityMode::G2" => {
                 return Ok(Value::BlendContinuityMode(BlendContinuityMode::G2));
             }
+            "Axis::X" | "cadio_model::Axis::X" | "cadio_design::Axis::X" => {
+                return Ok(Value::Axis(cadio_model::Axis::X));
+            }
+            "Axis::Y" | "cadio_model::Axis::Y" | "cadio_design::Axis::Y" => {
+                return Ok(Value::Axis(cadio_model::Axis::Y));
+            }
+            "Axis::Z" | "cadio_model::Axis::Z" | "cadio_design::Axis::Z" => {
+                return Ok(Value::Axis(cadio_model::Axis::Z));
+            }
+            "SurfaceKindFilter::Plane"
+            | "cadio_model::SurfaceKindFilter::Plane"
+            | "cadio_design::SurfaceKindFilter::Plane" => {
+                return Ok(Value::SurfaceKindFilter(
+                    cadio_model::SurfaceKindFilter::Plane,
+                ));
+            }
+            "SurfaceKindFilter::Cylinder"
+            | "cadio_model::SurfaceKindFilter::Cylinder"
+            | "cadio_design::SurfaceKindFilter::Cylinder" => {
+                return Ok(Value::SurfaceKindFilter(
+                    cadio_model::SurfaceKindFilter::Cylinder,
+                ));
+            }
+            "SurfaceKindFilter::Cone"
+            | "cadio_model::SurfaceKindFilter::Cone"
+            | "cadio_design::SurfaceKindFilter::Cone" => {
+                return Ok(Value::SurfaceKindFilter(
+                    cadio_model::SurfaceKindFilter::Cone,
+                ));
+            }
+            "SurfaceKindFilter::Sphere"
+            | "cadio_model::SurfaceKindFilter::Sphere"
+            | "cadio_design::SurfaceKindFilter::Sphere" => {
+                return Ok(Value::SurfaceKindFilter(
+                    cadio_model::SurfaceKindFilter::Sphere,
+                ));
+            }
+            "SurfaceKindFilter::Torus"
+            | "cadio_model::SurfaceKindFilter::Torus"
+            | "cadio_design::SurfaceKindFilter::Torus" => {
+                return Ok(Value::SurfaceKindFilter(
+                    cadio_model::SurfaceKindFilter::Torus,
+                ));
+            }
+            "SurfaceKindFilter::Nurbs"
+            | "cadio_model::SurfaceKindFilter::Nurbs"
+            | "cadio_design::SurfaceKindFilter::Nurbs" => {
+                return Ok(Value::SurfaceKindFilter(
+                    cadio_model::SurfaceKindFilter::Nurbs,
+                ));
+            }
             "Sense::Forward" | "cadio_model::Sense::Forward" => {
                 return Ok(Value::Sense(Sense::Forward));
             }

@@ -553,6 +553,10 @@ pub enum TopologyChange {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopologyJournal {
     changes: Vec<TopologyChange>,
+    /// Feature-level lineage tags: maps a feature ID (for example `"bore"` or `"plate/bore"`)
+    /// to the entity IDs originally created or introduced by that feature.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    feature_origins: std::collections::BTreeMap<String, Vec<EntityId>>,
 }
 
 impl TopologyJournal {
@@ -574,6 +578,81 @@ impl TopologyJournal {
     /// The entity left the result.
     pub fn deleted(&mut self, id: EntityId) {
         self.changes.push(TopologyChange::Deleted { id });
+    }
+
+    /// Record that `feature_id` created or introduced `ids` in deterministic order.
+    pub fn tag_feature(
+        &mut self,
+        feature_id: impl Into<String>,
+        ids: impl IntoIterator<Item = EntityId>,
+    ) {
+        let entry = self.feature_origins.entry(feature_id.into()).or_default();
+        for id in ids {
+            if !entry.contains(&id) {
+                entry.push(id);
+            }
+        }
+    }
+
+    /// Whether `feature_id` is recorded in this journal's feature lineage map.
+    pub fn has_feature(&self, feature_id: &str) -> bool {
+        self.feature_origins.contains_key(feature_id)
+    }
+
+    /// The raw entity IDs tagged for `feature_id`, before split/merge/delete propagation.
+    pub fn feature_entities(&self, feature_id: &str) -> Option<&[EntityId]> {
+        self.feature_origins.get(feature_id).map(Vec::as_slice)
+    }
+
+    /// All feature IDs recorded in this journal, in deterministic alphabetical order.
+    pub fn feature_ids(&self) -> impl Iterator<Item = &str> {
+        self.feature_origins.keys().map(String::as_str)
+    }
+
+    /// Resolve all surviving descendant entity IDs of `feature_id` by propagating its
+    /// tagged origin entities forward through every `Split`, `Merged`, and `Deleted` entry.
+    ///
+    /// Returns `None` if `feature_id` is not present in this journal.
+    pub fn surviving_descendants(&self, feature_id: &str) -> Option<Vec<EntityId>> {
+        let seeds = self.feature_origins.get(feature_id)?;
+        let mut active: std::collections::BTreeSet<EntityId> = seeds.iter().copied().collect();
+        for change in &self.changes {
+            match change {
+                TopologyChange::Created { .. } => {}
+                TopologyChange::Split { from, into } => {
+                    if active.contains(from) {
+                        if !into.contains(from) {
+                            active.remove(from);
+                        }
+                        for child in into {
+                            active.insert(*child);
+                        }
+                    }
+                }
+                TopologyChange::Merged { from, into } => {
+                    if from.iter().any(|id| active.contains(id)) {
+                        for id in from {
+                            if id != into {
+                                active.remove(id);
+                            }
+                        }
+                        active.insert(*into);
+                    }
+                }
+                TopologyChange::Deleted { id } => {
+                    active.remove(id);
+                }
+            }
+        }
+        Some(active.into_iter().collect())
+    }
+
+    /// Append all changes and feature origin tags from `other` into `self`.
+    pub fn merge_from(&mut self, other: &TopologyJournal) {
+        self.changes.extend(other.changes.iter().cloned());
+        for (feature_id, ids) in &other.feature_origins {
+            self.tag_feature(feature_id.clone(), ids.iter().copied());
+        }
     }
 
     /// The changes, in the order they happened.

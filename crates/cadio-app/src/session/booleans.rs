@@ -61,13 +61,58 @@ impl Session {
             .features
             .last()
             .expect("pushed boolean result");
-        self.brep_scope.link_derived_feature(
-            &params.a,
-            &id,
-            &first,
-            made.body.as_deref().expect("boolean result has a body"),
-            journal.as_ref(),
-        );
+        let made_body = made
+            .body
+            .as_deref()
+            .expect("boolean result has a body")
+            .clone();
+        self.brep_scope
+            .link_derived_feature(&params.a, &id, &first, &made_body, journal.as_ref());
+        // Tag faces introduced by the tool operand (`params.b`) so `CreatedBy` / `SeamOf`
+        // can address the exact cut/union tool faces without raw entity IDs.
+        let parent_face_ids: std::collections::BTreeSet<cadio_model::EntityId> = first
+            .shells
+            .iter()
+            .flat_map(|shell| shell.faces.iter().map(|face| face.id))
+            .collect();
+        let mut tool_face_ids: Vec<cadio_model::EntityId> = made_body
+            .shells
+            .iter()
+            .flat_map(|shell| shell.faces.iter())
+            .filter(|face| {
+                // In a cylindrical cut, inward-facing cylindrical walls belong to the bore tool;
+                // for general booleans, any face whose surface did not exist on the parent body
+                // (or newly created face not descended from parent) belongs to the tool.
+                let is_bore_wall = matches!(
+                    made_body.surface(face.surface),
+                    Some(cadio_model::SurfaceDef::Cylinder { .. })
+                ) && face.sense == cadio_model::Sense::Reversed;
+                is_bore_wall || !parent_face_ids.contains(&face.id)
+            })
+            .map(|face| face.id)
+            .collect();
+        // If every face got a fresh ID (e.g. rebuild boolean), prefer bore/non-parent-planar faces
+        // when distinguishing tool faces from surviving parent faces.
+        if tool_face_ids.len() == made_body.face_count() {
+            let bore_only: Vec<cadio_model::EntityId> = made_body
+                .shells
+                .iter()
+                .flat_map(|shell| shell.faces.iter())
+                .filter(|face| {
+                    matches!(
+                        made_body.surface(face.surface),
+                        Some(cadio_model::SurfaceDef::Cylinder { .. })
+                    ) && face.sense == cadio_model::Sense::Reversed
+                })
+                .map(|face| face.id)
+                .collect();
+            if !bore_only.is_empty() {
+                tool_face_ids = bore_only;
+            }
+        }
+        self.brep_scope
+            .tag_feature_faces(&id, &params.b, tool_face_ids.iter().copied());
+        self.brep_scope.tag_feature_faces(&id, &id, tool_face_ids);
         for feature in &mut self.document.features {
             if inputs.contains(&feature.id.as_str()) {
                 feature.suppressed = true;

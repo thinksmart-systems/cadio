@@ -916,6 +916,7 @@ impl EvalCtx<'_> {
                         pull_direction: pull_direction.to_direction_ref(),
                         angle_degrees: angle_degrees.value,
                         unit,
+                        selector: None,
                     }),
                     fields,
                 }))
@@ -1136,6 +1137,7 @@ impl EvalCtx<'_> {
                         id,
                         wall: wall.value,
                         open,
+                        ..Default::default()
                     }),
                     fields,
                 }))

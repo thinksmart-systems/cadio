@@ -1005,7 +1005,7 @@ impl Part {
     }
 
     #[track_caller]
-    fn push_command(self, id: &str, command: Command) -> Self {
+    pub(crate) fn push_command(self, id: &str, command: Command) -> Self {
         self.feature(id, command)
             .unwrap_or_else(|error| panic!("{error}"))
     }
@@ -1691,6 +1691,7 @@ impl Part {
                 pull_direction: pull_direction.into_direction_ref(),
                 angle_degrees,
                 unit: None,
+                selector: None,
             }),
         )
     }
@@ -1865,11 +1866,7 @@ impl Part {
         let qualified = self.resolve(target);
         self.push_command(
             id,
-            Command::Shell(ShellParams {
-                id: qualified,
-                wall,
-                open: Some(open.to_owned()),
-            }),
+            Command::Shell(ShellParams::new(qualified, wall, Some(open.to_owned()))),
         )
     }
 
@@ -4287,7 +4284,7 @@ impl Part {
     }
 
     /// A feature name resolved within this part: `wall` and `frame/wall` name one body.
-    fn resolve(&self, name: &str) -> String {
+    pub(crate) fn resolve(&self, name: &str) -> String {
         if name.contains('/') {
             name.to_owned()
         } else {

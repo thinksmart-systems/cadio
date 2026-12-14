@@ -603,6 +603,7 @@ fn chained_cut_offset_shell_and_delete_keep_lineage() {
             id: "body".to_owned(),
             wall: 1.0,
             open: Some("top".to_owned()),
+            ..Default::default()
         },
         Tolerance::default(),
     )

@@ -32,6 +32,14 @@ impl EvalCtx<'_> {
                     explicit_binds: Vec::new(),
                 }))
             }
+            "faces" | "cadio_design::faces" | "cadio_design::selector::faces" => {
+                check_arity(&fn_name, &args, 0, span, self.source)?;
+                Ok(Value::FaceQuery(faces()))
+            }
+            "edges" | "cadio_design::edges" | "cadio_design::selector::edges" => {
+                check_arity(&fn_name, &args, 0, span, self.source)?;
+                Ok(Value::EdgeQuery(edges()))
+            }
             "Assembly::new" | "cadio_design::Assembly::new" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;
                 let name = expect_str(&args[0], c.args[0].span(), self.source)?;

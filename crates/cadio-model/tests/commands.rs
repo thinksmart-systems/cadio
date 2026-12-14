@@ -633,6 +633,7 @@ fn wave23_m4_command_round_trips_deterministically_through_cadio_document() {
                 pull_direction: DirectionRef::Named("z_axis".to_owned()),
                 angle_degrees: 3.0,
                 unit: None,
+                selector: None,
             }),
         ),
         (

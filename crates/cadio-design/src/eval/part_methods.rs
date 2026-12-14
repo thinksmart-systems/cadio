@@ -479,6 +479,9 @@ impl EvalCtx<'_> {
                 Ok(Value::Part(tp))
             }
             "fillet" => {
+                if args.len() == 4 && matches!(&args[2], Value::EdgeQuery(_)) {
+                    return self.eval_fillet_selected(tp, args, arg_exprs, line, span);
+                }
                 check_arity(method, args, 3, span, self.source)?;
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let target = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
@@ -491,6 +494,10 @@ impl EvalCtx<'_> {
                     fields: self.scalar_fields(&[("radius", radius)], active_loop),
                 });
                 Ok(Value::Part(tp))
+            }
+            "fillet_selected" => {
+                check_arity(method, args, 4, span, self.source)?;
+                self.eval_fillet_selected(tp, args, arg_exprs, line, span)
             }
             "fillet_edges" => {
                 check_arity(method, args, 4, span, self.source)?;
@@ -678,6 +685,9 @@ impl EvalCtx<'_> {
             }
             "chamfer" => {
                 check_arity(method, args, 4, span, self.source)?;
+                if matches!(&args[2], Value::EdgeQuery(_)) {
+                    return self.eval_chamfer_selected(tp, args, arg_exprs, line, span);
+                }
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let target = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 let edges = expect_usize_list(&args[2], arg_exprs[2].span(), self.source)?;
@@ -695,6 +705,10 @@ impl EvalCtx<'_> {
                     fields: self.scalar_fields(&[("distance", distance)], active_loop),
                 });
                 Ok(Value::Part(tp))
+            }
+            "chamfer_selected" => {
+                check_arity(method, args, 4, span, self.source)?;
+                self.eval_chamfer_selected(tp, args, arg_exprs, line, span)
             }
             "chamfer_chain" => {
                 check_arity(method, args, 4, span, self.source)?;
@@ -862,6 +876,9 @@ impl EvalCtx<'_> {
             }
             "draft" => {
                 check_arity(method, args, 6, span, self.source)?;
+                if matches!(&args[2], Value::FaceQuery(_)) {
+                    return self.eval_draft_selected(tp, args, arg_exprs, line, span);
+                }
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let target = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 let faces = expect_usize_list(&args[2], arg_exprs[2].span(), self.source)?;
@@ -877,6 +894,7 @@ impl EvalCtx<'_> {
                     pull_direction: pull_direction.to_direction_ref(),
                     angle_degrees: angle_degrees.value,
                     unit: None,
+                    selector: None,
                 });
                 self.validate_cmd(&tp.part, &id, &cmd, span)?;
                 tp.part = tp.part.draft(
@@ -893,6 +911,10 @@ impl EvalCtx<'_> {
                 push_scalar_field("angle_degrees", &angle_degrees, active_loop, &mut fields);
                 tp.feature_metas.push(FeatureMeta { line, fields });
                 Ok(Value::Part(tp))
+            }
+            "draft_selected" => {
+                check_arity(method, args, 6, span, self.source)?;
+                self.eval_draft_selected(tp, args, arg_exprs, line, span)
             }
             "sweep" | "sweep_with" => {
                 let expected = if method == "sweep" { 3 } else { 4 };
@@ -1008,15 +1030,18 @@ impl EvalCtx<'_> {
             }
             "shell" => {
                 check_arity(method, args, 4, span, self.source)?;
+                if matches!(&args[3], Value::FaceQuery(_)) {
+                    return self.eval_shell_selected(tp, args, arg_exprs, line, span);
+                }
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let target = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
-                let wall = expect_scalar(&args[2], arg_exprs[2].span(), self.source)?;
+                let wall = expect_into_mm(&args[2], arg_exprs[2].span(), self.source)?;
                 let open = expect_str(&args[3], arg_exprs[3].span(), self.source)?;
-                let cmd = Command::Shell(ShellParams {
-                    id: target.clone(),
-                    wall: wall.value,
-                    open: Some(open.clone()),
-                });
+                let cmd = Command::Shell(ShellParams::new(
+                    target.clone(),
+                    wall.value,
+                    Some(open.clone()),
+                ));
                 self.validate_cmd(&tp.part, &id, &cmd, span)?;
                 tp.part = tp.part.shell(&id, &target, wall.value, &open);
                 tp.feature_metas.push(FeatureMeta {
@@ -1024,6 +1049,10 @@ impl EvalCtx<'_> {
                     fields: self.scalar_fields(&[("wall", wall)], active_loop),
                 });
                 Ok(Value::Part(tp))
+            }
+            "shell_selected" => {
+                check_arity(method, args, 4, span, self.source)?;
+                self.eval_shell_selected(tp, args, arg_exprs, line, span)
             }
             "offset_faces" => {
                 check_arity(method, args, 4, span, self.source)?;

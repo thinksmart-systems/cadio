@@ -71,6 +71,7 @@ pub struct RebindRecord {
 #[derive(Clone, Debug, Default)]
 struct FeatureScope {
     tracker: CellTracker,
+    journal: TopologyJournal,
     signatures: BTreeMap<u64, CellSignature>,
     prior_signatures: BTreeMap<u64, CellSignature>,
     deleted_cells: BTreeSet<u64>,
@@ -80,6 +81,7 @@ struct FeatureScope {
 impl PartialEq for FeatureScope {
     fn eq(&self, other: &Self) -> bool {
         if self.step_count != other.step_count
+            || self.journal != other.journal
             || self.signatures != other.signatures
             || self.prior_signatures != other.prior_signatures
             || self.deleted_cells != other.deleted_cells
@@ -221,6 +223,42 @@ impl BRepScope {
         if entry.signatures.is_empty() {
             record_signatures(&mut entry.signatures, body);
         }
+        let face_ids = cell_ids_for_category(body, EntityCategory::Face);
+        if !entry.journal.has_feature(feature_id) {
+            entry
+                .journal
+                .tag_feature(feature_id, face_ids.iter().copied());
+            if let Some((_, leaf)) = feature_id.rsplit_once('/')
+                && !leaf.is_empty()
+                && !entry.journal.has_feature(leaf)
+            {
+                entry.journal.tag_feature(leaf, face_ids);
+            }
+        }
+    }
+
+    /// Tag specific faces on `owner_feature`'s lineage journal as originating from `source_feature`.
+    pub fn tag_feature_faces(
+        &mut self,
+        owner_feature: &str,
+        source_feature: &str,
+        face_ids: impl IntoIterator<Item = EntityId>,
+    ) {
+        let ids: Vec<EntityId> = face_ids.into_iter().collect();
+        let entry = self.features.entry(owner_feature.to_owned()).or_default();
+        entry
+            .journal
+            .tag_feature(source_feature, ids.iter().copied());
+        if let Some((_, leaf)) = source_feature.rsplit_once('/')
+            && !leaf.is_empty()
+        {
+            entry.journal.tag_feature(leaf, ids);
+        }
+    }
+
+    /// Return the accumulated [`TopologyJournal`] for `feature_id`, if tracked.
+    pub fn feature_journal(&self, feature_id: &str) -> Option<&TopologyJournal> {
+        self.features.get(feature_id).map(|scope| &scope.journal)
     }
 
     /// Record one topology transition `(before -> after, journal)` for `feature_id`.
@@ -237,6 +275,7 @@ impl BRepScope {
         }
         if let Some(j) = journal {
             entry.tracker.push_journal_with_bodies(j, before, after);
+            entry.journal.merge_from(j);
             apply_journal_deletions(entry, j);
         }
         record_signatures(&mut entry.signatures, after);
@@ -303,8 +342,15 @@ impl BRepScope {
             })
             .unwrap_or_default();
 
+        let parent_journal = self
+            .features
+            .get(parent_feature)
+            .map(|scope| scope.journal.clone());
         {
             let child_entry = self.features.entry(child_feature.to_owned()).or_default();
+            if let Some(pj) = parent_journal {
+                child_entry.journal.merge_from(&pj);
+            }
             for (id, sig) in parent_priors {
                 child_entry.prior_signatures.entry(id).or_insert(sig);
             }

@@ -1,0 +1,548 @@
+//! Fluent semantic topology selector builders for the `cadio-design` Rust DSL.
+//!
+//! [`FaceQuery`] and [`EdgeQuery`] lower directly to [`FaceSelector`] and [`EdgeSelector`]
+//! in `cadio-model`, and [`format_face_selector`] / [`format_edge_selector`] lift those
+//! ASTs back into canonical fluent Rust DSL expressions.
+
+use cadio_model::commands::{ChamferParams, Command, DraftParams, FilletParams, ShellParams};
+use cadio_model::selector::{Axis, EdgeSelector, FaceSelector, SurfaceKindFilter};
+
+use crate::part::{IntoDirectionRef, IntoPlaneRef, Part};
+use crate::sketch::IntoMm;
+
+impl Part {
+    /// Round edges of `target` selected by a semantic [`EdgeSelector`] (`doc.fillet`).
+    #[track_caller]
+    pub fn fillet_selected(
+        self,
+        id: &str,
+        target: &str,
+        selector: impl Into<EdgeSelector>,
+        radius: f64,
+    ) -> Self {
+        let qualified = self.resolve(target);
+        self.push_command(
+            id,
+            Command::Fillet(FilletParams {
+                id: qualified,
+                radius,
+                selector: Some(selector.into()),
+                ..Default::default()
+            }),
+        )
+    }
+
+    /// Chamfer edges of `target` selected by a semantic [`EdgeSelector`] (`doc.chamfer`).
+    #[track_caller]
+    pub fn chamfer_selected(
+        self,
+        id: &str,
+        target: &str,
+        selector: impl Into<EdgeSelector>,
+        distance: f64,
+    ) -> Self {
+        let qualified = self.resolve(target);
+        self.push_command(
+            id,
+            Command::Chamfer(ChamferParams {
+                id: qualified,
+                distance,
+                selector: Some(selector.into()),
+                ..Default::default()
+            }),
+        )
+    }
+
+    /// Draft faces of `target` selected by a semantic [`FaceSelector`] (`doc.draft`).
+    #[track_caller]
+    pub fn draft_selected(
+        self,
+        id: &str,
+        target: &str,
+        selector: impl Into<FaceSelector>,
+        neutral_plane: impl IntoPlaneRef,
+        pull_direction: impl IntoDirectionRef,
+        angle_degrees: f64,
+    ) -> Self {
+        let qualified = self.resolve(target);
+        self.push_command(
+            id,
+            Command::Draft(DraftParams {
+                id: qualified,
+                faces: Vec::new(),
+                face_ids: None,
+                neutral_plane: neutral_plane.into_plane_ref(),
+                pull_direction: pull_direction.into_direction_ref(),
+                angle_degrees,
+                unit: None,
+                selector: Some(selector.into()),
+            }),
+        )
+    }
+
+    /// Hollow `target` to `wall` thickness leaving faces matched by `selector` open (`doc.shell`).
+    #[track_caller]
+    pub fn shell_selected(
+        self,
+        id: &str,
+        target: &str,
+        wall: f64,
+        selector: impl Into<FaceSelector>,
+    ) -> Self {
+        let qualified = self.resolve(target);
+        self.push_command(
+            id,
+            Command::Shell(ShellParams {
+                id: qualified,
+                wall,
+                selector: Some(selector.into()),
+                ..Default::default()
+            }),
+        )
+    }
+}
+
+/// Start a fluent face selector query (initially matching all faces).
+pub fn faces() -> FaceQuery {
+    FaceQuery(FaceSelector::All)
+}
+
+/// Start a fluent edge selector query (initially matching all edges).
+pub fn edges() -> EdgeQuery {
+    EdgeQuery(EdgeSelector::All)
+}
+
+/// Fluent builder for [`FaceSelector`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaceQuery(FaceSelector);
+
+impl FaceQuery {
+    /// Wrap an existing [`FaceSelector`] in a fluent query builder.
+    pub fn from_selector(selector: FaceSelector) -> Self {
+        Self(selector)
+    }
+
+    /// Extract the underlying [`FaceSelector`].
+    pub fn into_selector(self) -> FaceSelector {
+        self.0
+    }
+
+    fn refine(self, predicate: FaceSelector) -> Self {
+        match self.0 {
+            FaceSelector::All => Self(predicate),
+            existing => Self(existing.and(predicate)),
+        }
+    }
+
+    pub fn all(self) -> Self {
+        Self(FaceSelector::All)
+    }
+
+    pub fn top(self) -> Self {
+        self.refine(FaceSelector::Top)
+    }
+
+    pub fn bottom(self) -> Self {
+        self.refine(FaceSelector::Bottom)
+    }
+
+    pub fn front(self) -> Self {
+        self.refine(FaceSelector::Front)
+    }
+
+    pub fn back(self) -> Self {
+        self.refine(FaceSelector::Back)
+    }
+
+    pub fn left(self) -> Self {
+        self.refine(FaceSelector::Left)
+    }
+
+    pub fn right(self) -> Self {
+        self.refine(FaceSelector::Right)
+    }
+
+    pub fn sides(self) -> Self {
+        self.refine(FaceSelector::Sides)
+    }
+
+    pub fn max_axis(self, axis: Axis) -> Self {
+        self.refine(FaceSelector::MaxAxis { axis })
+    }
+
+    pub fn min_axis(self, axis: Axis) -> Self {
+        self.refine(FaceSelector::MinAxis { axis })
+    }
+
+    pub fn coord_gt(self, axis: Axis, value: impl IntoMm) -> Self {
+        self.refine(FaceSelector::CoordGt {
+            axis,
+            value: value.into_mm(),
+        })
+    }
+
+    pub fn coord_lt(self, axis: Axis, value: impl IntoMm) -> Self {
+        self.refine(FaceSelector::CoordLt {
+            axis,
+            value: value.into_mm(),
+        })
+    }
+
+    pub fn surface_kind(self, surface: SurfaceKindFilter) -> Self {
+        self.refine(FaceSelector::SurfaceKind { surface })
+    }
+
+    pub fn bore(self) -> Self {
+        self.refine(FaceSelector::Bore)
+    }
+
+    pub fn boss(self) -> Self {
+        self.refine(FaceSelector::Boss)
+    }
+
+    pub fn created_by(self, feature: impl Into<String>) -> Self {
+        self.refine(FaceSelector::CreatedBy {
+            feature: feature.into(),
+        })
+    }
+
+    pub fn and(self, other: impl Into<FaceSelector>) -> Self {
+        self.refine(other.into())
+    }
+
+    pub fn or(self, other: impl Into<FaceSelector>) -> Self {
+        Self(self.0.or(other.into()))
+    }
+
+    #[allow(clippy::should_implement_trait)]
+    pub fn not(self) -> Self {
+        Self(self.0.negated())
+    }
+}
+
+impl From<FaceQuery> for FaceSelector {
+    fn from(query: FaceQuery) -> Self {
+        query.0
+    }
+}
+
+/// Fluent builder for [`EdgeSelector`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct EdgeQuery(EdgeSelector);
+
+impl EdgeQuery {
+    /// Wrap an existing [`EdgeSelector`] in a fluent query builder.
+    pub fn from_selector(selector: EdgeSelector) -> Self {
+        Self(selector)
+    }
+
+    /// Extract the underlying [`EdgeSelector`].
+    pub fn into_selector(self) -> EdgeSelector {
+        self.0
+    }
+
+    fn refine(self, predicate: EdgeSelector) -> Self {
+        match self.0 {
+            EdgeSelector::All => Self(predicate),
+            existing => Self(existing.and(predicate)),
+        }
+    }
+
+    pub fn all(self) -> Self {
+        Self(EdgeSelector::All)
+    }
+
+    pub fn vertical(self) -> Self {
+        self.refine(EdgeSelector::Vertical)
+    }
+
+    pub fn horizontal(self) -> Self {
+        self.refine(EdgeSelector::Horizontal)
+    }
+
+    pub fn top_rim(self) -> Self {
+        self.refine(EdgeSelector::TopRim)
+    }
+
+    pub fn bottom_rim(self) -> Self {
+        self.refine(EdgeSelector::BottomRim)
+    }
+
+    pub fn outer_rim(self) -> Self {
+        self.refine(EdgeSelector::OuterRim)
+    }
+
+    pub fn convex(self) -> Self {
+        self.refine(EdgeSelector::Convex)
+    }
+
+    pub fn concave(self) -> Self {
+        self.refine(EdgeSelector::Concave)
+    }
+
+    pub fn sharp(self, min_deg: f64) -> Self {
+        self.refine(EdgeSelector::Sharp { min_deg })
+    }
+
+    pub fn seam_of(self, feature: impl Into<String>) -> Self {
+        self.refine(EdgeSelector::SeamOf {
+            feature: feature.into(),
+        })
+    }
+
+    pub fn on_faces(self, faces: impl Into<FaceSelector>) -> Self {
+        self.refine(EdgeSelector::OnFaces {
+            faces: Box::new(faces.into()),
+        })
+    }
+
+    pub fn between(self, a: impl Into<FaceSelector>, b: impl Into<FaceSelector>) -> Self {
+        self.refine(EdgeSelector::Between {
+            a: Box::new(a.into()),
+            b: Box::new(b.into()),
+        })
+    }
+
+    pub fn and(self, other: impl Into<EdgeSelector>) -> Self {
+        self.refine(other.into())
+    }
+
+    pub fn or(self, other: impl Into<EdgeSelector>) -> Self {
+        Self(self.0.or(other.into()))
+    }
+
+    #[allow(clippy::should_implement_trait)]
+    pub fn not(self) -> Self {
+        Self(self.0.negated())
+    }
+}
+
+impl From<EdgeQuery> for EdgeSelector {
+    fn from(query: EdgeQuery) -> Self {
+        query.0
+    }
+}
+
+/// Format an [`Axis`] as a Rust DSL expression.
+fn format_axis(axis: Axis) -> &'static str {
+    match axis {
+        Axis::X => "Axis::X",
+        Axis::Y => "Axis::Y",
+        Axis::Z => "Axis::Z",
+    }
+}
+
+/// Format a [`SurfaceKindFilter`] as a Rust DSL expression.
+fn format_surface_kind(kind: SurfaceKindFilter) -> &'static str {
+    match kind {
+        SurfaceKindFilter::Plane => "SurfaceKindFilter::Plane",
+        SurfaceKindFilter::Cylinder => "SurfaceKindFilter::Cylinder",
+        SurfaceKindFilter::Cone => "SurfaceKindFilter::Cone",
+        SurfaceKindFilter::Sphere => "SurfaceKindFilter::Sphere",
+        SurfaceKindFilter::Torus => "SurfaceKindFilter::Torus",
+        SurfaceKindFilter::Nurbs => "SurfaceKindFilter::Nurbs",
+    }
+}
+
+fn format_float(v: f64) -> String {
+    if v.fract() == 0.0 && v.is_finite() {
+        format!("{v:.1}")
+    } else {
+        format!("{v}")
+    }
+}
+
+fn face_method_suffix(selector: &FaceSelector) -> Option<String> {
+    match selector {
+        FaceSelector::Top => Some(".top()".to_owned()),
+        FaceSelector::Bottom => Some(".bottom()".to_owned()),
+        FaceSelector::Front => Some(".front()".to_owned()),
+        FaceSelector::Back => Some(".back()".to_owned()),
+        FaceSelector::Left => Some(".left()".to_owned()),
+        FaceSelector::Right => Some(".right()".to_owned()),
+        FaceSelector::Sides => Some(".sides()".to_owned()),
+        FaceSelector::MaxAxis { axis } => Some(format!(".max_axis({})", format_axis(*axis))),
+        FaceSelector::MinAxis { axis } => Some(format!(".min_axis({})", format_axis(*axis))),
+        FaceSelector::CoordGt { axis, value } => Some(format!(
+            ".coord_gt({}, {})",
+            format_axis(*axis),
+            format_float(*value)
+        )),
+        FaceSelector::CoordLt { axis, value } => Some(format!(
+            ".coord_lt({}, {})",
+            format_axis(*axis),
+            format_float(*value)
+        )),
+        FaceSelector::SurfaceKind { surface } => {
+            Some(format!(".surface_kind({})", format_surface_kind(*surface)))
+        }
+        FaceSelector::Bore => Some(".bore()".to_owned()),
+        FaceSelector::Boss => Some(".boss()".to_owned()),
+        FaceSelector::CreatedBy { feature } => Some(format!(".created_by({feature:?})")),
+        _ => None,
+    }
+}
+
+/// Lift a [`FaceSelector`] to its canonical fluent Rust DSL expression (`faces()...`).
+pub fn format_face_selector(selector: &FaceSelector) -> String {
+    if matches!(selector, FaceSelector::All) {
+        return "faces()".to_owned();
+    }
+    if let Some(suffix) = face_method_suffix(selector) {
+        return format!("faces(){suffix}");
+    }
+    match selector {
+        FaceSelector::And { selectors } => {
+            let mut out = "faces()".to_owned();
+            for child in selectors {
+                if let Some(suffix) = face_method_suffix(child) {
+                    out.push_str(&suffix);
+                } else {
+                    out.push_str(&format!(".and({})", format_face_selector(child)));
+                }
+            }
+            out
+        }
+        FaceSelector::Or { selectors } => {
+            let mut iter = selectors.iter();
+            let Some(first) = iter.next() else {
+                return "faces()".to_owned();
+            };
+            let mut out = format_face_selector(first);
+            for child in iter {
+                out.push_str(&format!(".or({})", format_face_selector(child)));
+            }
+            out
+        }
+        FaceSelector::Not { selector: inner } => {
+            format!("{}.not()", format_face_selector(inner))
+        }
+        _ => "faces()".to_owned(),
+    }
+}
+
+fn edge_method_suffix(selector: &EdgeSelector) -> Option<String> {
+    match selector {
+        EdgeSelector::Vertical => Some(".vertical()".to_owned()),
+        EdgeSelector::Horizontal => Some(".horizontal()".to_owned()),
+        EdgeSelector::TopRim => Some(".top_rim()".to_owned()),
+        EdgeSelector::BottomRim => Some(".bottom_rim()".to_owned()),
+        EdgeSelector::OuterRim => Some(".outer_rim()".to_owned()),
+        EdgeSelector::Convex => Some(".convex()".to_owned()),
+        EdgeSelector::Concave => Some(".concave()".to_owned()),
+        EdgeSelector::Sharp { min_deg } => Some(format!(".sharp({})", format_float(*min_deg))),
+        EdgeSelector::SeamOf { feature } => Some(format!(".seam_of({feature:?})")),
+        EdgeSelector::OnFaces { faces } => {
+            Some(format!(".on_faces({})", format_face_selector(faces)))
+        }
+        EdgeSelector::Between { a, b } => Some(format!(
+            ".between({}, {})",
+            format_face_selector(a),
+            format_face_selector(b)
+        )),
+        _ => None,
+    }
+}
+
+/// Lift an [`EdgeSelector`] to its canonical fluent Rust DSL expression (`edges()...`).
+pub fn format_edge_selector(selector: &EdgeSelector) -> String {
+    if matches!(selector, EdgeSelector::All) {
+        return "edges()".to_owned();
+    }
+    if let Some(suffix) = edge_method_suffix(selector) {
+        return format!("edges(){suffix}");
+    }
+    match selector {
+        EdgeSelector::And { selectors } => {
+            let mut out = "edges()".to_owned();
+            for child in selectors {
+                if let Some(suffix) = edge_method_suffix(child) {
+                    out.push_str(&suffix);
+                } else {
+                    out.push_str(&format!(".and({})", format_edge_selector(child)));
+                }
+            }
+            out
+        }
+        EdgeSelector::Or { selectors } => {
+            let mut iter = selectors.iter();
+            let Some(first) = iter.next() else {
+                return "edges()".to_owned();
+            };
+            let mut out = format_edge_selector(first);
+            for child in iter {
+                out.push_str(&format!(".or({})", format_edge_selector(child)));
+            }
+            out
+        }
+        EdgeSelector::Not { selector: inner } => {
+            format!("{}.not()", format_edge_selector(inner))
+        }
+        _ => "edges()".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fluent_builders_lower_and_format_canonically() {
+        let e = edges().vertical().convex().into_selector();
+        assert_eq!(
+            e,
+            EdgeSelector::And {
+                selectors: vec![EdgeSelector::Vertical, EdgeSelector::Convex]
+            }
+        );
+        assert_eq!(format_edge_selector(&e), "edges().vertical().convex()");
+
+        let seam = edges().seam_of("bore").into_selector();
+        assert_eq!(format_edge_selector(&seam), "edges().seam_of(\"bore\")");
+
+        let f = faces().top().coord_gt(Axis::Z, 1.5).into_selector();
+        assert_eq!(
+            format_face_selector(&f),
+            "faces().top().coord_gt(Axis::Z, 1.5)"
+        );
+    }
+
+    #[test]
+    fn dsl_eval_and_lift_round_trip_preserves_semantic_selectors() {
+        let src = r#"
+use cadio_design::{Part, edges, faces, mm};
+
+pub fn bracket() -> Part {
+    Part::new("bracket")
+        .box_("body", 40.0, 20.0, 3.0, 3.0)
+        .fillet("round", "body", edges().vertical().convex(), mm(2.0))
+        .chamfer("bevel", "body", edges().top_rim(), mm(0.5))
+        .draft("taper", "body", faces().sides(), "xy", "z", 2.0)
+        .shell("hollow", "body", mm(1.5), faces().top())
+}
+"#;
+        let eval1 = crate::eval_rust_dsl(src).expect("eval dsl with selectors");
+        assert_eq!(eval1.document.program.len(), 5);
+        let lifted = crate::lift_document(&eval1.document);
+        assert!(
+            lifted.unlifted.is_empty(),
+            "all selector records must lift cleanly"
+        );
+        assert!(lifted.source.contains("edges().vertical().convex()"));
+        assert!(lifted.source.contains("edges().top_rim()"));
+        assert!(lifted.source.contains("faces().sides()"));
+        assert!(lifted.source.contains("faces().top()"));
+
+        let eval2 = crate::eval_rust_dsl(&lifted.source).expect("re-eval lifted source");
+        assert_eq!(eval2.document.program.len(), eval1.document.program.len());
+        for (a, b) in eval1
+            .document
+            .program
+            .iter()
+            .zip(eval2.document.program.iter())
+        {
+            assert_eq!(a.command, b.command);
+            assert_eq!(a.params, b.params);
+        }
+    }
+}

@@ -22,6 +22,7 @@ mod rebuild_scheduler;
 mod rollback;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 mod selection;
+mod semantic_selectors;
 mod sketch_arcs_and_projection;
 mod sketch_constraints_persistence;
 mod step_transfer;

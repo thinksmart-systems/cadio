@@ -406,6 +406,7 @@ pub fn cmd_part() -> Part {
                 pull_direction: DirectionRef::Vector([0.0, 0.0, 1.0]),
                 angle_degrees: 3.5,
                 unit: None,
+                selector: None,
             }),
         )
         .expect("unique")
