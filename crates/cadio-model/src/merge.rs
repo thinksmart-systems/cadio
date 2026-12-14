@@ -59,19 +59,13 @@ fn fields(
     let (Some(Value::Object(a)), Some(Value::Object(b))) = (ours, theirs) else {
         return Err(Conflict::new(path, "competing values or deletion"));
     };
-    let ancestor = match base {
-        Some(Value::Object(object)) => Some(object),
-        None => None,
-        _ => return Err(Conflict::new(path, "the type of this value changed")),
-    };
+    if base.is_some_and(|v| !v.is_object()) {
+        return Err(Conflict::new(path, "the type of this value changed"));
+    }
     let mut result = serde_json::Map::new();
     for key in a.keys().chain(b.keys()).collect::<BTreeSet<_>>() {
-        if let Some(v) = fields(
-            &format!("{path}.{key}"),
-            ancestor.and_then(|m| m.get(key)),
-            a.get(key),
-            b.get(key),
-        )? {
+        let before = base.and_then(|v| v.get(key));
+        if let Some(v) = fields(&format!("{path}.{key}"), before, a.get(key), b.get(key))? {
             result.insert(key.clone(), v);
         }
     }
@@ -110,13 +104,9 @@ fn statement(
         a.at.clone(),
         b.at.clone(),
     )?;
-    result.params = fields(
-        id,
-        base.map(|r| &r.params),
-        Some(&a.params),
-        Some(&b.params),
-    )?
-    .ok_or_else(|| Conflict::new(id, "missing statement parameters"))?;
+    let before = base.map(|r| &r.params);
+    result.params = fields(id, before, Some(&a.params), Some(&b.params))?
+        .ok_or_else(|| Conflict::new(id, "missing statement parameters"))?;
     Ok(Some(result))
 }
 
@@ -162,11 +152,19 @@ fn assignments<'a>(
     for r in records {
         let cmd = r.command.as_str();
         let mut retire = |owner: String| values.retain(|key, _| !key.starts_with(&owner));
+        // A fresh mate solve starts from base placements. Drags use the current pose.
+        if matches!(
+            cmd,
+            commands::MATE | commands::REMOVE_MATE | commands::SET_MATE_VALUE
+        ) {
+            retire("motion.".into());
+        }
         if matches!(cmd, "doc.delete_feature" | "doc.delete_features") {
             let ids = r.params["ids"].as_array().into_iter().flatten();
             let targets = r.params.get("id").into_iter().chain(ids);
             for id in targets.filter_map(Value::as_str) {
                 retire(format!("feature.{id}."));
+                retire(format!("motion.{id}."));
             }
             continue;
         }
@@ -195,6 +193,7 @@ fn assignments<'a>(
                 retire(format!("{owner}."));
             }
             "doc.place" => {
+                retire(format!("motion.{id}."));
                 for axis in ["x", "y", "z", "spin", "tilt", "roll"] {
                     values.remove(&format!("{owner}.{axis}"));
                 }
@@ -231,24 +230,31 @@ fn assignments<'a>(
                     Some("revolute") => Some("angle"),
                     _ => None,
                 };
+                joints.insert(id, (r.params["child"]["entity"].as_str(), field.is_some()));
                 if let Some(field) = field {
-                    joints.insert(id, r.params["child"]["entity"].as_str());
                     let path = format!("kind.{field}");
                     write(format!("{owner}.value"), &path, &kind[field]);
                 }
                 (&r.params, "")
             }
             commands::SET_MATE_VALUE | commands::DRAG_DOF => {
-                // A scalar drag can name a joint or its uniquely driven child.
-                let mut drivers = joints.iter().filter(|(_, child)| **child == Some(id));
-                let joint = match (joints.contains_key(id), drivers.next(), drivers.next()) {
-                    (false, Some((joint, _)), None) => *joint,
-                    _ => id,
+                let mut drivers = joints
+                    .iter()
+                    .filter(|(_, state)| **state == (Some(id), true));
+                let joint = match (joints.get(id), drivers.next(), drivers.next()) {
+                    (None, Some((joint, _)), None) => Some(*joint),
+                    (Some(_), _, _) => Some(id),
+                    _ => None,
                 };
-                if let Some(value) = r.params.get("value").filter(|v| !v.is_null()) {
-                    write(format!("mate.{joint}.value"), "value", value);
+                if let Some(joint) = joint
+                    && !r.params["value"].is_null()
+                {
+                    write(format!("mate.{joint}.value"), "value", &r.params["value"]);
+                    continue;
                 }
-                continue;
+                let child = joints.get(id).and_then(|j| j.0).unwrap_or(id);
+                owner = format!("motion.{child}.{}", r.id);
+                (&r.params, "")
             }
             "doc.set_params" => {
                 if let Some(list) = r.params.get("constraints").filter(|v| !v.is_null()) {
@@ -292,16 +298,12 @@ fn dependencies(doc: &Document, expressions: &[&str]) -> Result<BTreeSet<String>
 }
 
 fn changed_input(base: &Document, side: &Document, name: &str) -> bool {
+    let mut rows = base.configurations.keys().chain(side.configurations.keys());
     base.parameters.get(name) != side.parameters.get(name)
-        || base
-            .configurations
-            .keys()
-            .chain(side.configurations.keys())
-            .any(|row| {
-                let at =
-                    |doc: &Document| doc.configurations.get(row)?.parameters.get(name).copied();
-                at(base) != at(side)
-            })
+        || rows.any(|row| {
+            let at = |doc: &Document| doc.configurations.get(row)?.parameters.get(name).copied();
+            at(base) != at(side)
+        })
 }
 
 /// Reconcile independent changes against a common ancestor, without renumbering

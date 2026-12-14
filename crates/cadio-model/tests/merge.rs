@@ -1,6 +1,13 @@
 use cadio_model::{Document, DocumentId, Record, Unit, merge::merge};
 use serde_json::json;
 
+#[track_caller]
+fn conflict(base: &Document, left: &Document, right: &Document) -> String {
+    merge(base, left, right)
+        .expect_err("expected a merge conflict")
+        .target
+}
+
 fn plate() -> Document {
     let mut doc = Document::new(
         DocumentId::new("motor").expect("valid plate identity"),
@@ -33,9 +40,9 @@ fn independent_dimensions_on_one_record_merge_in_either_direction() {
     assert_eq!(merge(&base, &a, &a).unwrap(), a);
     assert_eq!(Document::parse(&result.to_text()).unwrap(), result);
     b.program[0].params["width"] = json!(72);
-    assert_eq!(merge(&base, &a, &b).unwrap_err().target, "h1.width");
+    assert_eq!(conflict(&base, &a, &b), "h1.width");
     b.program.clear();
-    assert_eq!(merge(&base, &a, &b).unwrap_err().target, "h1");
+    assert_eq!(conflict(&base, &a, &b), "h1");
 }
 
 #[test]
@@ -56,9 +63,9 @@ fn interactive_parameter_changes_share_a_target_but_new_features_cannot_share_an
         json!({"width":70,"height":40})
     );
     b.program[1].params["params"]["width"] = json!(72);
-    assert_eq!(merge(&base, &a, &b).unwrap_err().target, "h2.params.width");
+    assert_eq!(conflict(&base, &a, &b), "h2.params.width");
     b.program[1].params["id"] = json!("f2");
-    assert_eq!(merge(&base, &a, &b).unwrap_err().target, "h2");
+    assert_eq!(conflict(&base, &a, &b), "h2");
     for d in [&mut a, &mut b] {
         d.program[1].command = "doc.create_body".into();
     }
@@ -72,11 +79,11 @@ fn reject_ambiguous_contexts_and_new_input_cycles() {
     let (mut a, mut b) = (base.clone(), base.clone());
     a.parameters.insert("width".into(), "gap * 6".into());
     b.parameters.insert("gap".into(), "width / 6".into());
-    assert_eq!(merge(&base, &a, &b).unwrap_err().target, "inputs");
+    assert_eq!(conflict(&base, &a, &b), "inputs");
     a.units = Unit::Inch;
-    assert_eq!(merge(&base, &a, &base).unwrap_err().target, "! units");
+    assert_eq!(conflict(&base, &a, &base), "! units");
     b.id = DocumentId::new("other").unwrap();
-    assert_eq!(merge(&base, &base, &b).unwrap_err().target, "! id");
+    assert_eq!(conflict(&base, &base, &b), "! id");
 }
 
 #[test]
@@ -89,13 +96,13 @@ fn an_appended_inspector_edit_cannot_mask_an_edit_of_the_original_width() {
         "doc.set_params",
         json!({"id":"f1","params":{"width":70}}),
     ));
-    assert_eq!(merge(&base, &a, &b).unwrap_err().target, "feature.f1.width");
+    assert_eq!(conflict(&base, &a, &b), "feature.f1.width");
     b.program[1].params["params"] = json!({"height":40});
     let doc = merge(&base, &a, &b).unwrap();
     assert_eq!(doc.program[0].params["width"], 65);
     assert_eq!(doc.program[1].params["params"]["height"], 40);
     b.bindings.insert("h1.width".into(), "80".into());
-    assert_eq!(merge(&base, &a, &b).unwrap_err().target, "h1.width");
+    assert_eq!(conflict(&base, &a, &b), "h1.width");
 }
 
 #[test]
@@ -124,7 +131,7 @@ fn a_configuration_switch_and_a_default_edit_share_the_same_bound_values() {
     assert_eq!(result.program[0].params["width"], 65.);
     assert_eq!(result.program[0].params["points"][1][0], 32.5);
     b.parameters.insert("span".into(), "68".into());
-    assert_eq!(merge(&base, &a, &b).unwrap_err().target, "! param.span");
+    assert_eq!(conflict(&base, &a, &b), "! param.span");
 }
 
 #[test]
@@ -165,7 +172,7 @@ fn a_later_assignment_cannot_hide_a_bound_inspector_edit() {
     let (mut a, mut b) = (base.clone(), base.clone());
     a.bindings.insert("h2.params.width".into(), "65".into());
     append_width(&mut b, "h3", 70);
-    assert_eq!(merge(&base, &a, &b).unwrap_err().target, "feature.f1.width");
+    assert_eq!(conflict(&base, &a, &b), "feature.f1.width");
 }
 
 #[test]
@@ -180,10 +187,10 @@ fn an_override_cannot_hide_a_change_to_a_named_dimension_input() {
     let (mut a, mut b) = (base.clone(), base.clone());
     append_width(&mut b, "h2", 70);
     a.parameters.insert("span".into(), "65".into());
-    assert_eq!(merge(&base, &a, &b).unwrap_err().target, "feature.f1.width");
+    assert_eq!(conflict(&base, &a, &b), "feature.f1.width");
     a = base.clone();
     a.parameters.insert("pitch".into(), "32".into());
-    assert_eq!(merge(&base, &b, &a).unwrap_err().target, "feature.f1.width");
+    assert_eq!(conflict(&base, &b, &a), "feature.f1.width");
     b.program[1].params["params"] = json!({"height":40});
     let result = merge(&base, &a, &b).unwrap();
     assert_eq!(result.program[0].params["width"], 64.);
@@ -204,7 +211,7 @@ fn an_inactive_override_is_protected_but_a_retained_dependency_can_merge() {
         .parameters
         .insert("span".into(), 72.);
     append_width(&mut b, "h2", 75);
-    assert_eq!(merge(&base, &a, &b).unwrap_err().target, "feature.f1.width");
+    assert_eq!(conflict(&base, &a, &b), "feature.f1.width");
     b.bindings
         .insert("h2.params.width".into(), "span + 5".into());
     let mut result = merge(&base, &a, &b).unwrap();
@@ -226,10 +233,7 @@ fn keeping_a_binding_name_cannot_hide_a_disconnected_dependency() {
     a.parameters.insert("pitch".into(), "32".into());
     b.parameters.insert("span".into(), "70".into());
     for (left, right) in [(&a, &b), (&b, &a)] {
-        assert_eq!(
-            merge(&base, left, right).unwrap_err().target,
-            "feature.f1.width"
-        );
+        assert_eq!(conflict(&base, left, right), "feature.f1.width");
     }
     // Disconnecting and editing the input together is one author's decision.
     b.parameters.insert("pitch".into(), "35".into());
@@ -257,20 +261,14 @@ fn inspector_replacements_cannot_hide_a_profile_edit_or_a_bound_coordinate() {
     let mut a = base.clone();
     a.program[0].params["points"][2][0] = json!(24);
     for (left, right) in [(&a, &b), (&b, &a)] {
-        assert_eq!(
-            merge(&base, left, right).unwrap_err().target,
-            "feature.f1.points"
-        );
+        assert_eq!(conflict(&base, left, right), "feature.f1.points");
     }
     for doc in [&mut base, &mut a, &mut b] {
         doc.parameters.insert("span".into(), "20".into());
         doc.bindings.insert("h1.points[2][0]".into(), "span".into());
     }
     a.parameters.insert("span".into(), "24".into());
-    assert_eq!(
-        merge(&base, &a, &b).unwrap_err().target,
-        "feature.f1.points"
-    );
+    assert_eq!(conflict(&base, &a, &b), "feature.f1.points");
     b.program[1].params["params"] = json!({"above":6});
     let result = merge(&base, &a, &b).unwrap();
     assert_eq!(result.program[0].params["points"][2][0], 24.);
@@ -306,15 +304,12 @@ fn a_later_replacement_cannot_hide_an_edit_to_the_same_feature_state() {
         a.program[1] = write("h2", edited);
         b.push(write("h3", replacement));
         for (left, right) in [(&a, &b), (&b, &a)] {
-            assert_eq!(
-                merge(&base, left, right).unwrap_err().target,
-                format!("feature.f1.{field}")
-            );
+            assert_eq!(conflict(&base, left, right), format!("feature.f1.{field}"));
         }
         if command == "doc.place" {
             // A y-only placement resets x. A size edit does not.
             b.program[2].params = json!({"id":"f1","y":15});
-            assert_eq!(merge(&base, &a, &b).unwrap_err().target, "feature.f1.x");
+            assert_eq!(conflict(&base, &a, &b), "feature.f1.x");
             b.program[2].command = "doc.set_params".into();
             b.program[2].params = json!({"id":"f1","params":{"width":30}});
             assert_eq!(merge(&base, &a, &b).unwrap().program[1].params["x"], 20);
@@ -363,10 +358,7 @@ fn constraints_share_the_same_target_inside_and_outside_a_recipe_edit() {
             params["params"] = json!({"above":8});
         }
         b.push(Record::new("h3", command, params));
-        assert_eq!(
-            merge(&base, &a, &b).unwrap_err().target,
-            "feature.f1.constraints"
-        );
+        assert_eq!(conflict(&base, &a, &b), "feature.f1.constraints");
         if command == "doc.set_params" {
             b.program[2].params["constraints"] = json!(null);
             assert_eq!(
@@ -398,11 +390,11 @@ fn mate_scalar_edits_share_an_identity_with_the_declaration() {
             "doc.set_mate_value",
             json!({"id":"joint","value":30}),
         ));
-        assert_eq!(merge(&base, &a, &b).unwrap_err().target, "mate.joint.value");
-        assert_eq!(merge(&base, &b, &a).unwrap_err().target, "mate.joint.value");
+        assert_eq!(conflict(&base, &a, &b), "mate.joint.value");
+        assert_eq!(conflict(&base, &b, &a), "mate.joint.value");
         b.program[2].command = "doc.drag_dof".into();
         b.program[2].params = json!({"target":"f2","value":30,"commit":true});
-        assert_eq!(merge(&base, &a, &b).unwrap_err().target, "mate.joint.value");
+        assert_eq!(conflict(&base, &a, &b), "mate.joint.value");
         assert_eq!(merge(&base, &base, &b).unwrap(), b);
     }
 }
@@ -416,7 +408,7 @@ fn a_recorded_deletion_cannot_hide_a_concurrent_size_change() {
         Record::new("h2", "doc.delete_feature", json!({"id":"f1"}))
             .resolving("deleted", ["f1".into()]),
     );
-    assert_eq!(merge(&base, &a, &b).unwrap_err().target, "feature.f1.width");
+    assert_eq!(conflict(&base, &a, &b), "feature.f1.width");
     assert_eq!(merge(&base, &base, &b).unwrap(), b);
 }
 
@@ -441,12 +433,7 @@ fn deletion_discards_the_targets_in_place_history_and_mate_anchors() {
             json!({"ids":["f1"]})
         };
         b.push(Record::new("h3", command, params).resolving("deleted", ["f1".into()]));
-        assert!(
-            merge(&base, &a, &b)
-                .unwrap_err()
-                .target
-                .starts_with("feature.f1.")
-        );
+        assert_eq!(conflict(&base, &a, &b), "feature.f1.h2.distance");
         assert_eq!(merge(&base, &base, &b).unwrap(), b);
     }
     for kind in [
@@ -461,12 +448,7 @@ fn deletion_discards_the_targets_in_place_history_and_mate_anchors() {
         let (mut a, mut b) = (base.clone(), base.clone());
         a.program[1].params["parent"]["origin"][0] = json!(5);
         b.push(Record::new("h3", "doc.remove_mate", json!({"id":"joint"})));
-        assert!(
-            merge(&base, &b, &a)
-                .unwrap_err()
-                .target
-                .starts_with("mate.joint.")
-        );
+        assert_eq!(conflict(&base, &b, &a), "mate.joint.parent");
         assert_eq!(merge(&base, &base, &b).unwrap(), b);
     }
 }
@@ -486,11 +468,9 @@ fn a_feature_finish_is_independent_of_its_stock_and_edge_operations() {
                 .resolving("target", ["f1".into()]),
         );
         for (left, right) in [(&a, &b), (&b, &a)] {
-            assert!(
-                merge(&base, left, right)
-                    .unwrap_err()
-                    .target
-                    .starts_with("feature.f1.")
+            assert_eq!(
+                conflict(&base, left, right),
+                format!("feature.f1.{command}.radius")
             );
         }
         if command == "doc.fillet" {
@@ -524,8 +504,36 @@ fn independent_finish_fields_merge_but_replacement_clears_unspecified_edges() {
         "doc.fillet",
         json!({"id":"f1","radius":3}),
     ));
-    assert_eq!(
-        merge(&base, &a, &b).unwrap_err().target,
-        "feature.f1.doc.fillet.edges"
-    );
+    assert_eq!(conflict(&base, &a, &b), "feature.f1.doc.fillet.edges");
+}
+
+#[test]
+fn a_placement_replaces_free_motion_but_successive_drags_compose() {
+    for target in ["f2", "joint"] {
+        let mut base = plate();
+        base.push(Record::new(
+            "h2",
+            "doc.mate",
+            json!({"id":"joint","kind":{"kind":"concentric"},"child":{"entity":"f2"}}),
+        ));
+        let drag = |id, z| {
+            Record::new(
+                id,
+                "doc.drag_dof",
+                json!({"target":target,"commit":true,"delta":[0,0,z]}),
+            )
+        };
+        base.push(drag("h3", 10));
+        let (mut a, mut b) = (base.clone(), base.clone());
+        a.program[2] = drag("h3", 20);
+        b.push(Record::new("h4", "doc.place", json!({"id":"f2","z":30})));
+        assert_eq!(conflict(&base, &a, &b), "motion.f2.h3.delta");
+        b.program[3] = Record::new("h4", "doc.remove_mate", json!({"id":"joint"}));
+        assert_eq!(conflict(&base, &a, &b), "motion.f2.h3.delta");
+        b.program[3] = drag("h4", 5);
+        assert_eq!(
+            &merge(&base, &a, &b).unwrap().program[2..],
+            &[drag("h3", 20), drag("h4", 5)]
+        );
+    }
 }
