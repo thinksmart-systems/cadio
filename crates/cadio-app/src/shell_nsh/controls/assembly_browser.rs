@@ -1,6 +1,50 @@
 //! The native feature tree and the document's grouped bill of materials.
 use super::*;
 use crate::icons::{CadioIcon, ribbon_tile_icon};
+use nsh_ui_sdk::{
+    TablePartsConfig, TableRowMeta, TreeNode, TreeParts, TreePartsConfig, use_table_parts,
+    use_tree_parts,
+};
+
+pub(super) fn sync_tree_selection(w: Window, tree_selected: Signal<Option<String>>) {
+    effect(move || {
+        if let Some(id) = tree_selected.get()
+            && id != "bodies"
+            && w.read(|s| {
+                !s.session()
+                    .selected_feature_ids()
+                    .iter()
+                    .any(|sel| sel == &id)
+            })
+        {
+            let _ = w.run("select.entity", json!({"entity": id, "additive": false}));
+        }
+    });
+}
+
+pub(super) fn tree_parts(
+    document: &str,
+    rows: &[FeatureRow],
+    expanded: Signal<Vec<String>>,
+    selected: Signal<Option<String>>,
+) -> TreeParts {
+    let mut nodes = Vec::with_capacity(rows.len() + 1);
+    nodes.push(TreeNode::new("bodies", "Bodies").has_children(!rows.is_empty()));
+    for row in rows {
+        nodes.push(TreeNode::new(row.id.clone(), row.title.clone()).parent("bodies"));
+    }
+    let current_selected = rows.iter().rev().find(|r| r.selected).map(|r| r.id.clone());
+    if selected.get_untracked() != current_selected {
+        selected.set(current_selected);
+    }
+    use_tree_parts(TreePartsConfig::from_signals(
+        "cadio.browser:tree",
+        format!("{document} browser"),
+        nodes,
+        expanded,
+        selected,
+    ))
+}
 
 #[derive(Clone, PartialEq)]
 pub(super) struct FeatureRow {
@@ -222,6 +266,23 @@ pub(super) fn bill(w: Window) -> View {
         let Some(rows) = rows.get() else {
             return view();
         };
+        let row_metas: Vec<TableRowMeta> = rows
+            .iter()
+            .map(|r| {
+                let volume = r
+                    .volume
+                    .map_or_else(|| "Unavailable".into(), |v| format!("{v:.2} {}³", r.unit));
+                TableRowMeta::new(
+                    r.definition.clone(),
+                    format!("{} ×{} · {volume}", r.name, r.quantity),
+                )
+            })
+            .collect();
+        let table = use_table_parts(TablePartsConfig::new(
+            "cadio.bom:table",
+            "Bill of materials",
+            row_metas,
+        ));
         let mut list = col().gap(px(2.)).child(
             text("Bill of materials")
                 .text_color(color!(t, ink))
@@ -238,13 +299,17 @@ pub(super) fn bill(w: Window) -> View {
             list = list.child(pane(
                 w,
                 format!("bom:row:{}", r.definition),
-                row().min_h(px(t.row_height)).child(
-                    text(label)
-                        .text_color(color!(t, ink))
-                        .text_size(px(t.text_caption)),
+                table.bind_row(
+                    row().min_h(px(t.row_height)).child(
+                        text(label.clone())
+                            .text_color(color!(t, ink))
+                            .text_size(px(t.text_caption)),
+                    ),
+                    r.definition,
+                    label,
                 ),
             ));
         }
-        pane(w, "bom", list)
+        pane(w, "bom", table.bind_root(list))
     }))
 }

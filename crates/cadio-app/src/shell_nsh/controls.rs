@@ -456,10 +456,14 @@ mod assembly_browser;
 mod catalog;
 mod divider;
 pub(super) mod metrics;
+mod palette;
 pub(super) mod ribbon;
 mod status;
 
 fn browser(w: Window) -> View {
+    let tree_expanded = signal(vec!["bodies".to_string()]);
+    let tree_selected = signal(None::<String>);
+    assembly_browser::sync_tree_selection(w, tree_selected);
     let tree_state = computed(move || {
         w.changed.get();
         w.read(|s| {
@@ -520,6 +524,8 @@ fn browser(w: Window) -> View {
         .child(scroll().flex_1().child(dynamic(move || {
             let (document, rows) = rows.get();
             tree_state.get();
+            let tree = assembly_browser::tree_parts(&document, &rows, tree_expanded, tree_selected);
+            let show_bodies = tree_expanded.get().iter().any(|k| k == "bodies");
             let tree_label = |s| {
                 text(s)
                     .truncate()
@@ -572,18 +578,23 @@ fn browser(w: Window) -> View {
                     }
                 }
             }
-            let mut rail = col()
-                .ml(px(15.))
-                .pl(px(5.))
-                .border_l(px(1.))
-                .border_color(color!(t, rule));
-            for feature in rows {
-                rail = rail.child(assembly_browser::feature(w, feature));
+            if show_bodies {
+                let mut rail = col()
+                    .ml(px(15.))
+                    .pl(px(5.))
+                    .border_l(px(1.))
+                    .border_color(color!(t, rule));
+                for feature in rows {
+                    rail = rail.child(assembly_browser::feature(w, feature));
+                }
+                list = list.child(rail);
             }
-            list.child(rail)
-                .child(inspection::tree(w))
-                .child(document_metadata::tree_mates(w))
-                .child(catalog::panel(w, "tree"))
+            tree.bind_root(
+                list.child(inspection::tree(w))
+                    .child(document_metadata::tree_mates(w))
+                    .child(catalog::panel(w, "tree")),
+                "Feature browser",
+            )
         })))
 }
 
@@ -935,64 +946,7 @@ fn properties(w: Window) -> View {
 }
 
 fn palette(w: Window) -> View {
-    let t = w.colors();
-    let query = computed(move || {
-        w.changed.get();
-        w.read(|s| s.query.to_lowercase())
-    });
-    col()
-        .w_full()
-        .h(px(230.))
-        .p(px(6.))
-        .bg(color!(t, card_header))
-        .child(
-            input()
-                .placeholder("Find command by name, identifier or group")
-                .h(px(t.control_height))
-                .bg(color!(t, chip))
-                .text_color(color!(t, ink))
-                .on_change(move |v: &str| {
-                    let _ = w.run("ui.picker_query", json!({"query":v}));
-                }),
-        )
-        .child(scroll().flex_1().child(dynamic(move || {
-            let q = query.get();
-            let found = w.read(|s| {
-                s.registry
-                    .commands()
-                    .iter()
-                    .filter(|c| {
-                        q.is_empty()
-                            || format!("{} {} {}", c.id, c.label, c.group.label())
-                                .to_lowercase()
-                                .contains(&q)
-                    })
-                    .map(|c| {
-                        (
-                            c.id,
-                            c.label,
-                            c.group.label(),
-                            c.unavailable_reason(s.session()),
-                            c.shortcut,
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            });
-            let mut list = col().gap(px(2.));
-            for (id, label, group, reason, shortcut) in found {
-                let shortcut = shortcut.map(super::shortcuts::label);
-                let caption = format!(
-                    "{label}    {group}    {}",
-                    reason.or(shortcut.as_deref()).unwrap_or("")
-                );
-                if matches!(id, "ui.palette_run" | "system.press" | "ui.task") {
-                    continue;
-                }
-                let (action, params) = ("ui.palette_run", json!({"command":id}));
-                list = list.child(button(w, format!("palette:{id}"), caption, action, params));
-            }
-            list
-        })))
+    palette::render(w)
 }
 
 /// Builds the desktop workbench around its embedded presentation surface. The same

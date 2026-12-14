@@ -6,6 +6,9 @@ use crate::{
     ribbon::{self, RibbonItem, RibbonMenu, RibbonSlot, RibbonTab},
     theme::Tokens,
 };
+use nsh_ui_sdk::{
+    AgentItem, PopoverPartsConfig, TabsPartsConfig, use_popover_parts, use_tabs_parts,
+};
 use std::collections::BTreeSet;
 
 /// A layout measurement already includes the scroll offset at the instant
@@ -455,34 +458,6 @@ pub(super) fn render(w: Window, inspector: Memo<bool>) -> View {
     let full = w.read(|s| s.workspace.expanded);
     let layout = workspace::layout(w);
     let divider = || view().w(px(1.)).h(px(15.)).mx(px(4.)).bg(color!(t, rule));
-    let mut tabs = row()
-        .h(px(crate::theme::TOOL_ROW))
-        .w_full()
-        .gap(px(2.))
-        .px(px(7.))
-        .border_b(px(1.))
-        .border_color(color!(t, rule))
-        .flex_shrink_0()
-        .bg(color!(t, card))
-        .child(dynamic(move || {
-            workspace::action(w, "workspace:browser", "◧", layout.get().browser).w(px(29.))
-        }))
-        .child(divider())
-        .child(if w.read(|s| s.sketch_open()) {
-            button(
-                w,
-                "appbar:undo",
-                "Undo sketch change",
-                "sketch.undo_point",
-                json!({}),
-            )
-        } else {
-            button(w, "appbar:undo", "Undo", "edit.undo", json!({}))
-        })
-        .child(button(w, "appbar:redo", "Redo", "doc.redo", json!({})));
-    if !full && active == RibbonTab::Model {
-        tabs = tabs.child(divider());
-    }
     let mut pages = (0..ribbon::TABS.len())
         .map(RibbonTab::from_base_index)
         .collect::<Vec<_>>();
@@ -491,6 +466,47 @@ pub(super) fn render(w: Window, inspector: Memo<bool>) -> View {
     }
     if w.read(|s| s.drawing().is_open()) {
         pages.push(RibbonTab::Drawing);
+    }
+    let tab_items: Vec<AgentItem> = pages
+        .iter()
+        .map(|tab| AgentItem::new(tab.label(), tab.label()))
+        .collect();
+    let tabs_parts = use_tabs_parts(TabsPartsConfig::new(
+        "cadio.ribbon:tabs",
+        "Ribbon tabs",
+        tab_items,
+        move || w.read(|s| s.ribbon.clone()),
+        move |tab| w.run("ui.tab", json!({"tab": tab})),
+    ));
+    let mut tabs = tabs_parts.bind_list(
+        row()
+            .h(px(crate::theme::TOOL_ROW))
+            .w_full()
+            .gap(px(2.))
+            .px(px(7.))
+            .border_b(px(1.))
+            .border_color(color!(t, rule))
+            .flex_shrink_0()
+            .bg(color!(t, card))
+            .child(dynamic(move || {
+                workspace::action(w, "workspace:browser", "◧", layout.get().browser).w(px(29.))
+            }))
+            .child(divider())
+            .child(if w.read(|s| s.sketch_open()) {
+                button(
+                    w,
+                    "appbar:undo",
+                    "Undo sketch change",
+                    "sketch.undo_point",
+                    json!({}),
+                )
+            } else {
+                button(w, "appbar:undo", "Undo", "edit.undo", json!({}))
+            })
+            .child(button(w, "appbar:redo", "Redo", "doc.redo", json!({}))),
+    );
+    if !full && active == RibbonTab::Model {
+        tabs = tabs.child(divider());
     }
     for tab in pages.into_iter().filter(|_| full) {
         let label = tab.label();
@@ -690,14 +706,40 @@ pub(super) fn menu_overlay(w: Window) -> impl IntoElement {
         w.changed.get();
         w.read(|s| s.ribbon_menu)
     });
+    let export_popover = use_popover_parts(PopoverPartsConfig::new(
+        "cadio.ribbon:popover:export",
+        "Export menu",
+        move || w.read(|s| s.ribbon_menu == Some(RibbonMenu::Export)),
+        move |open| {
+            w.workbench_event(|s| {
+                s.ribbon_menu = open.then_some(RibbonMenu::Export);
+                Ok(())
+            });
+        },
+    ));
+    let boolean_popover = use_popover_parts(PopoverPartsConfig::new(
+        "cadio.ribbon:popover:boolean",
+        "Boolean menu",
+        move || w.read(|s| s.ribbon_menu == Some(RibbonMenu::Boolean)),
+        move |open| {
+            w.workbench_event(|s| {
+                s.ribbon_menu = open.then_some(RibbonMenu::Boolean);
+                Ok(())
+            });
+        },
+    ));
     dynamic(move || {
         let Some(menu) = active.get() else {
             return view().hidden();
         };
         let t = w.colors();
-        let (handle, list) = match menu {
-            RibbonMenu::Export => ("appbar:export", ribbon::EXPORT_MENU_ITEMS),
-            RibbonMenu::Boolean => ("toolbar:dropdown:boolean", ribbon::BOOLEAN_MENU_ITEMS),
+        let (handle, list, popover) = match menu {
+            RibbonMenu::Export => ("appbar:export", ribbon::EXPORT_MENU_ITEMS, &export_popover),
+            RibbonMenu::Boolean => (
+                "toolbar:dropdown:boolean",
+                ribbon::BOOLEAN_MENU_ITEMS,
+                &boolean_popover,
+            ),
         };
         let (x, y) = w.read(|s| {
             s.handles
@@ -708,32 +750,33 @@ pub(super) fn menu_overlay(w: Window) -> impl IntoElement {
                     t.app_bar_height + t.tabs_height + t.ribbon_tiles_height + 10.,
                 ))
         });
-        let card = list
-            .iter()
-            .filter_map(|&id| {
-                tile(
-                    w,
-                    if id == cadio_model::commands::PARTITION {
-                        RibbonItem::Trigger(id)
-                    } else {
-                        RibbonItem::Command(id)
-                    },
-                    Tier::Menu,
-                )
-            })
-            .fold(
-                col()
-                    .absolute()
-                    .left(px(x.max(0.)))
-                    .top(px(y))
-                    .w(px(168.))
-                    .p(px(3.))
-                    .rounded(px(t.radius_card))
-                    .border_1()
-                    .border_color(color!(t, card_border))
-                    .bg(color!(t, card)),
-                View::child,
-            );
+        let card = popover.bind_content(
+            list.iter()
+                .filter_map(|&id| {
+                    tile(
+                        w,
+                        if id == cadio_model::commands::PARTITION {
+                            RibbonItem::Trigger(id)
+                        } else {
+                            RibbonItem::Command(id)
+                        },
+                        Tier::Menu,
+                    )
+                })
+                .fold(
+                    col()
+                        .absolute()
+                        .left(px(x.max(0.)))
+                        .top(px(y))
+                        .w(px(168.))
+                        .p(px(3.))
+                        .rounded(px(t.radius_card))
+                        .border_1()
+                        .border_color(color!(t, card_border))
+                        .bg(color!(t, card)),
+                    View::child,
+                ),
+        );
         view()
             .absolute()
             .top(px(0.))
@@ -741,18 +784,7 @@ pub(super) fn menu_overlay(w: Window) -> impl IntoElement {
             .w_full()
             .h_full()
             .z_index(30)
-            .child(
-                view()
-                    .absolute()
-                    .w_full()
-                    .h_full()
-                    .on_press(move |_: &PressEvent| {
-                        w.workbench_event(|s| {
-                            s.ribbon_menu = None;
-                            Ok(())
-                        })
-                    }),
-            )
+            .child(popover.bind_backdrop(view().absolute().w_full().h_full()))
             .child(pane(w, format!("ribbon:menu:{}", menu.as_str()), card))
     })
 }
