@@ -256,9 +256,18 @@ impl BackendHandle {
         (doc, report)
     }
 
-    fn record_export_if_applicable(&self, command_id: &str, params: &Value, revision: u64) {
+    fn record_export_if_applicable(
+        &self,
+        command_id: &str,
+        params: &Value,
+        result: Option<&Value>,
+        revision: u64,
+    ) {
         if command_id.starts_with("doc.export_")
-            && let Some(path) = params.get("path").and_then(Value::as_str)
+            && let Some(path) = result
+                .and_then(|v| v.get("path"))
+                .and_then(Value::as_str)
+                .or_else(|| params.get("path").and_then(Value::as_str))
             && let Ok(mut tracker) = self.tracker.lock()
         {
             tracker.record_artifact(path, revision);
@@ -299,8 +308,12 @@ impl CommandExecutor for CadioExecutorAdapter {
                 .call(&step.id, step.params.clone(), request.if_revision, allow);
             let rev = self.backend.current_revision();
             if resp.ok {
-                self.backend
-                    .record_export_if_applicable(&step.id, &step.params, rev);
+                self.backend.record_export_if_applicable(
+                    &step.id,
+                    &step.params,
+                    resp.result.as_ref(),
+                    rev,
+                );
                 let observation = self.build_observation_for_mode(request.observe_mode);
                 return ExecResponse::ok(
                     rev,
@@ -364,13 +377,14 @@ impl CommandExecutor for CadioExecutorAdapter {
 
         let report_steps = report.get("steps").and_then(Value::as_array);
         for (idx, step) in steps.iter().enumerate() {
-            let step_rev = report_steps
-                .and_then(|arr| arr.get(idx))
+            let step_entry = report_steps.and_then(|arr| arr.get(idx));
+            let step_rev = step_entry
                 .and_then(|s| s.get("revision"))
                 .and_then(Value::as_u64)
                 .unwrap_or(plan_rev);
+            let step_result = step_entry.and_then(|s| s.get("result"));
             self.backend
-                .record_export_if_applicable(&step.id, &step.params, step_rev);
+                .record_export_if_applicable(&step.id, &step.params, step_result, step_rev);
         }
 
         let outcomes = extract_plan_outcomes(&report);
@@ -565,6 +579,26 @@ impl CustomToolHandler for CadioEvalTool {
         } else {
             Vec::new()
         };
+
+        // Reject file-writing commands inside `cadio_eval.steps` before mutating so all disk
+        // writes go through `out[]` atomic staging and backup/restore.
+        if let Some((idx, step)) = steps.iter().enumerate().find(|(_, s)| {
+            s.id.starts_with("doc.export_") || matches!(s.id.as_str(), "doc.save" | "doc.save_as")
+        }) {
+            let rev = self.backend.current_revision();
+            return Ok(McpToolResult::json(&ExecResponse::refused(
+                rev,
+                Some(idx),
+                ExecRefusal::new(
+                    "invalid_params",
+                    format!(
+                        "File-writing command `{}` cannot run inside `cadio_eval.steps`; declare \
+                         exports in `out[]` so disk writes are atomically staged",
+                        step.id
+                    ),
+                ),
+            )));
+        }
 
         let if_revision = arguments.get("if_revision").and_then(Value::as_u64);
         let size = arguments
