@@ -3,25 +3,27 @@ import hashlib
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+from installer_fixture import HELPER, forbid_interpreters
 from pathlib import Path
 
-INSTALL = Path(__file__).resolve().parents[1]/"install.sh"
 
 
 @unittest.skipUnless(sys.platform == "linux","Linux installation")
 class LinuxInstall(unittest.TestCase):
     def test_upgrade_refuses_bad_digest_and_keeps_the_approved_version(self):
+        forbid_interpreters(self)
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             home = root/"home"
             home.mkdir()
             def install(*args, ok=True):
-                res = subprocess.run(["sh", INSTALL, *args],text=True,capture_output=True,
+                res = subprocess.run([HELPER, *args],text=True,capture_output=True,
                                      env={**os.environ,"HOME":str(home),"XDG_DATA_HOME":str(root/"xdg-data"),"XDG_CONFIG_HOME":str(root/"xdg-config")})
                 self.assertEqual(res.returncode==0,ok,res.stdout+res.stderr)
                 return res.stdout if ok else res.stderr
@@ -39,6 +41,7 @@ class LinuxInstall(unittest.TestCase):
             self.assertEqual(exe.resolve(),app/"bin/cadio")
             archive = root/"release.tar.gz"
             candidate = bundle("0.1.1")
+            shutil.copy2(HELPER, candidate / "bin/cadio-installer")
             with tarfile.open(archive,"w:gz") as tar: tar.add(candidate,arcname="Cadio")
             feed = root/"latest.json"
             target = platform.machine()+"-unknown-linux-gnu"

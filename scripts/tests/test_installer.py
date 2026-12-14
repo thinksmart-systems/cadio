@@ -7,12 +7,14 @@ import plistlib
 import subprocess
 import tempfile
 import unittest
+from installer_fixture import HELPER, forbid_interpreters
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class InstallTest(unittest.TestCase):
     def setUp(self):
+        self.legacy_env = forbid_interpreters(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
@@ -23,7 +25,7 @@ class InstallTest(unittest.TestCase):
 
     def run_installer(self, *args, ok=True, installed=False):
         paths = ["--installed-app", self.bundle] if installed else ["--app-dir", self.apps, "--bin-dir", self.bin]
-        proc = subprocess.run(["sh", ROOT / "scripts/install.sh", *paths, *args], capture_output=True, text=True,
+        proc = subprocess.run([HELPER, *paths, *args], capture_output=True, text=True,
                               env={**os.environ, "HOME": str(self.root / "home")})
         self.assertEqual(proc.returncode == 0, ok, proc.stdout + proc.stderr)
         return proc.stdout if ok else proc.stderr
@@ -101,18 +103,12 @@ class InstallTest(unittest.TestCase):
         before = (self.apps / ".cadio-install.json").read_bytes()
         new = self.fixture("0.1.1")
         # Fail at the last durable step, after the two bundles have exchanged names.
-        hook = self.root / "python-hook"
-        hook.mkdir()
-        (hook / "sitecustomize.py").write_text(
-            "import os\nfrom pathlib import Path\nsaved=os.replace\n"
-            "def replace(a,b,*args,**kwargs):\n"
-            "    if Path(b).name=='.cadio-install.json': raise OSError('receipt write failed')\n"
-            "    return saved(a,b,*args,**kwargs)\nos.replace=replace\n")
-        proc = subprocess.run(["sh", ROOT/"scripts/install.sh", "--installed-app", self.bundle,
-                               "--local", new], capture_output=True, text=True,
-                              env={**os.environ, "PYTHONPATH":str(hook)})
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("receipt write failed", proc.stderr)
+        receipt = self.apps / ".cadio-install.json"
+        subprocess.run(["chflags", "uchg", receipt], check=True)
+        try:
+            self.assertIn("receipt write failed", self.run_installer("--local", new, installed=True, ok=False))
+        finally:
+            subprocess.run(["chflags", "nouchg", receipt], check=True)
         self.assertEqual((self.apps / ".cadio-install.json").read_bytes(), before)
         self.assertEqual(subprocess.check_output([self.link], text=True).strip(), "0.1.0")
 
@@ -122,8 +118,10 @@ class InstallTest(unittest.TestCase):
         result = subprocess.run(["sh", "-s", "--", "--channel", "beta", "--local", local,
                                  "--app-dir", self.apps, "--bin-dir", self.bin],
                                 input=stream, capture_output=True,
-                                env={**os.environ, "HOME": str(self.root/"home")})
+                                env={**self.legacy_env, "HOME": str(self.root/"home")})
         self.assertEqual(result.returncode, 0, result.stderr.decode())
+        # Read the old bootstrap receipt with the native updater.
+        self.run_installer("--local", self.fixture("0.1.1"), installed=True)
         self.assertEqual(self.run_installer("channel", installed=True).strip(), "beta")
         self.assertEqual(self.link.resolve(), self.bundle/"Contents/MacOS/cadio")
 
