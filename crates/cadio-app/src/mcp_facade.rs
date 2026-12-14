@@ -321,7 +321,6 @@ impl CommandExecutor for CadioExecutorAdapter {
 
         // Multi-step batch: execute atomically via `plan.run` (enforces `if_revision`,
         // `allow_paths`, journaling, and full rollback on any failure).
-        let pre_rev = self.backend.current_revision();
         let plan_steps: Vec<Value> = steps
             .iter()
             .map(|s| json!({ "id": s.id, "params": s.params }))
@@ -363,23 +362,15 @@ impl CommandExecutor for CadioExecutorAdapter {
                 .with_sync(self.backend.stale_markers(plan_rev));
         }
 
-        let mut prior_mutating: u64 = 0;
+        let report_steps = report.get("steps").and_then(Value::as_array);
         for (idx, step) in steps.iter().enumerate() {
-            let later_mutates = steps[idx + 1..]
-                .iter()
-                .any(|later| is_likely_mutating_command(&later.id));
-            let step_rev = if later_mutates && plan_rev > pre_rev {
-                pre_rev
-                    .saturating_add(prior_mutating)
-                    .min(plan_rev.saturating_sub(1))
-            } else {
-                plan_rev
-            };
+            let step_rev = report_steps
+                .and_then(|arr| arr.get(idx))
+                .and_then(|s| s.get("revision"))
+                .and_then(Value::as_u64)
+                .unwrap_or(plan_rev);
             self.backend
                 .record_export_if_applicable(&step.id, &step.params, step_rev);
-            if is_likely_mutating_command(&step.id) {
-                prior_mutating = prior_mutating.saturating_add(1);
-            }
         }
 
         let outcomes = extract_plan_outcomes(&report);
@@ -1185,13 +1176,6 @@ fn sibling_backup_path(dest: &Path, idx: usize) -> Option<PathBuf> {
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
     Some(parent.join(format!(".cadio-bak-{}-{nanos}-{idx}", std::process::id())))
-}
-
-fn is_likely_mutating_command(command_id: &str) -> bool {
-    !command_id.starts_with("observe.")
-        && !command_id.starts_with("view.")
-        && !command_id.starts_with("doc.export_")
-        && !command_id.starts_with("system.")
 }
 
 fn export_kind_for_path(path: &Path) -> Option<OutKind> {
