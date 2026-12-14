@@ -190,6 +190,25 @@ fn compute_tight_body_bounds(body: &Body, faces: &[&Face], tolerance: Tolerance)
                     }
                 }
             }
+            SurfaceDef::Sphere { centre, radius } => {
+                // Include every cardinal sphere extremum that lies inside the trimmed face so
+                // full spheres and hemispheres with equatorial rims get exact analytic bounds.
+                let cardinals = [
+                    Point3::new(centre.x + radius, centre.y, centre.z),
+                    Point3::new(centre.x - radius, centre.y, centre.z),
+                    Point3::new(centre.x, centre.y + radius, centre.z),
+                    Point3::new(centre.x, centre.y - radius, centre.z),
+                    Point3::new(centre.x, centre.y, centre.z + radius),
+                    Point3::new(centre.x, centre.y, centre.z - radius),
+                ];
+                for p in cardinals {
+                    if let Some((u, v)) = surface.invert(p, face.domain, tolerance.linear)
+                        && crate::wall::in_face(body, face, (u, v), tolerance)
+                    {
+                        push(p);
+                    }
+                }
+            }
             _ => {
                 // Sample interior of curved faces tightly on their parameter domain (no 5% padding).
                 let ((u0, u1), (v0, v1)) = parameter_box(body, face, surface, tolerance);
