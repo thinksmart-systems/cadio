@@ -38,12 +38,8 @@ fn entries<T: Clone + PartialEq>(
 ) -> Result<BTreeMap<String, T>, Conflict> {
     let mut result = BTreeMap::new();
     for key in ours.keys().chain(theirs.keys()).collect::<BTreeSet<_>>() {
-        if let Some(value) = choose(
-            &format!("{path}.{key}"),
-            base.get(key),
-            ours.get(key),
-            theirs.get(key),
-        )? {
+        let field = format!("{path}.{key}");
+        if let Some(value) = choose(&field, base.get(key), ours.get(key), theirs.get(key))? {
             result.insert(key.clone(), value.clone());
         }
     }
@@ -212,12 +208,21 @@ fn assignments<'a>(
                 let Some(tail) = key.strip_prefix(&path) else {
                     break;
                 };
-                if tail.is_empty() || tail.starts_with(['.', '[']) {
+                if field.is_empty() || tail.is_empty() || tail.starts_with(['.', '[']) {
                     expressions.push(expr.as_str());
                 }
             }
             values.insert(key, Assignment { value, expressions });
         };
+        // The recipe stores a single finish including its selected edges.
+        // Topology-addressed blends remain separate operations.
+        if matches!(cmd, commands::FILLET | "doc.fillet_four")
+            && r.params["edge_ids"].is_null()
+            && r.params["seed_edge"].is_null()
+        {
+            write(format!("feature.{id}.{cmd}"), "", &r.params);
+            continue;
+        }
         let (fields, prefix) = match cmd {
             commands::MATE => {
                 let kind = &r.params["kind"];
@@ -372,10 +377,7 @@ pub fn merge(base: &Document, ours: &Document, theirs: &Document) -> Result<Docu
             let Some(a) = writes.get(key) else { continue };
             for name in dependencies(side, &a.expressions)?.difference(&retained) {
                 if changed_input(base, side, name) {
-                    return Err(Conflict::new(
-                        key,
-                        &format!("assignment would hide an edit to {name}"),
-                    ));
+                    return Err(Conflict::new(key, &format!("hidden edit to {name}")));
                 }
             }
         }

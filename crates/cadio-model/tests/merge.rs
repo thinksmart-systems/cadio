@@ -470,3 +470,34 @@ fn deletion_discards_the_targets_in_place_history_and_mate_anchors() {
         assert_eq!(merge(&base, &base, &b).unwrap(), b);
     }
 }
+
+#[test]
+fn a_feature_finish_is_independent_of_its_stock_and_edge_operations() {
+    for command in ["doc.fillet", "doc.fillet_four"] {
+        let mut base = plate();
+        base.push(
+            Record::new("h2", command, json!({"id":"f1","radius":1}))
+                .resolving("target", ["f1".into()]),
+        );
+        let (mut a, mut b) = (base.clone(), base.clone());
+        a.program[1].params["radius"] = json!(2);
+        b.push(
+            Record::new("h3", command, json!({"id":"f1","radius":3}))
+                .resolving("target", ["f1".into()]),
+        );
+        for (left, right) in [(&a, &b), (&b, &a)] {
+            assert!(
+                merge(&base, left, right)
+                    .unwrap_err()
+                    .target
+                    .starts_with("feature.f1.")
+            );
+        }
+        if command == "doc.fillet" {
+            b.program[2].params["edge_ids"] = json!([7]);
+            let result = merge(&base, &a, &b).unwrap();
+            assert_eq!(result.program[1].params["radius"], 2);
+            assert_eq!(result.program[2].params["radius"], 3);
+        }
+    }
+}
