@@ -48,6 +48,7 @@ pub fn native_workbench(
     state: Rc<RefCell<state::Workbench>>,
     changed: Signal<u64>,
 ) -> impl IntoElement {
+    crate::theme::nsh::apply_default();
     let (wake, ready) = async_channel::bounded(1);
     state.borrow_mut().rebuild_waker(wake);
     let owner = Rc::downgrade(&state);
@@ -158,6 +159,7 @@ pub fn launch(path: Option<PathBuf>) -> ExitCode {
     let root = platform::Root::new::<WorkbenchRoot>(move || LaunchProps {
         path: initial.clone().map(SharedString::from).into(),
     })
+    .tokens(crate::theme::nsh::default_tokens())
     .app_id("systems.thinksmart.cadio")
     .url_schemes([nsh_core::file_type::FILE_SCHEME])
     .capabilities_json(r#"{"windows":{"kinds":["normal"],"levels":["normal"],"max":1},"picker":true,"clipboard":true,"host":["workbench.quit"]}"#);

@@ -1017,12 +1017,20 @@ pub fn workbench(
         let dark = nsh_core::element::dark();
         w.workbench_event(|s| {
             s.window_width = width;
-            s.system_dark = dark;
             if s.follow_system {
+                s.system_dark = dark;
                 s.dark = dark;
             }
             Ok(())
         })
+    });
+    let appearance = computed(move || {
+        changed.get();
+        w.read(|s| (s.follow_system, s.dark))
+    });
+    effect(move || {
+        let (follow_system, is_dark) = appearance.get();
+        crate::theme::nsh::sync_appearance(follow_system, is_dark);
     });
     let t = w.colors();
     let updater = super::updates::Updater::new();
@@ -1217,7 +1225,7 @@ pub fn workbench(
     col()
         .w_full()
         .h_full()
-        .bg(move || color!(colors(), viewport))
+        .bg(crate::theme::nsh::background)
         .child(dynamic(move || {
             dark.get();
             bar_state.get();

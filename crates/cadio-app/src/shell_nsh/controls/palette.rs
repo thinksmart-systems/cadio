@@ -62,8 +62,8 @@ pub(super) fn render(w: Window) -> View {
             input()
                 .placeholder("Find command by name, identifier or group")
                 .h(px(t.control_height))
-                .bg(color!(t, chip))
-                .text_color(color!(t, ink)),
+                .bg(crate::theme::nsh::secondary)
+                .text_color(crate::theme::nsh::foreground),
         )
         .on_change(move |v: &str| {
             change_parts.set_query(v);
@@ -74,7 +74,7 @@ pub(super) fn render(w: Window) -> View {
         .w_full()
         .h(px(230.))
         .p(px(6.))
-        .bg(color!(t, card_header))
+        .bg(crate::theme::nsh::muted)
         .child(field)
         .child(scroll().flex_1().child(dynamic(move || {
             query_rev.get();

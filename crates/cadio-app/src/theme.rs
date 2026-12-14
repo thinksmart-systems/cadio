@@ -374,3 +374,232 @@ pub(crate) mod type_scale {
     pub const COVER: f32 = 48.;
     pub const START: f32 = 82.;
 }
+
+/// NSH 0.9 design-token bridge backed by `nsh_base::Theme::from_json` and
+/// `nsh_core::element::set_tokens`, enabling zero-rebuild theme and appearance switches
+/// while keeping CAD domain rendering palettes in [`Tokens`].
+#[cfg(feature = "nsh-workbench")]
+pub mod nsh {
+    use std::sync::LazyLock;
+
+    use nsh_core::{element::AdaptiveColor, platform::Appearance};
+
+    /// Cadio's default shadcn/NSH `cssVars` theme aligned with standard semantic roles.
+    pub const DEFAULT_THEME_JSON: &str = include_str!("../assets/theme.json");
+
+    static DEFAULT_NSH_TOKENS: LazyLock<nsh_core::element::Tokens> = LazyLock::new(|| {
+        nsh_base::Theme::from_json(DEFAULT_THEME_JSON)
+            .map(nsh_base::Theme::into_tokens)
+            .unwrap_or_else(|_| nsh_base::Theme::default().into_tokens())
+    });
+
+    /// Parse a standard NSH `cssVars` theme JSON into an [`nsh_base::Theme`].
+    pub fn parse_theme(json: &str) -> Result<nsh_base::Theme, nsh_base::ThemeError> {
+        nsh_base::Theme::from_json(json)
+    }
+
+    /// Return Cadio's default NSH design tokens (for `Root::tokens` and `set_tokens`).
+    pub fn default_tokens() -> nsh_core::element::Tokens {
+        DEFAULT_NSH_TOKENS.clone()
+    }
+
+    /// Apply Cadio's default design tokens to the active NSH core without rebuilding views.
+    pub fn apply_default() {
+        nsh_core::element::set_tokens(default_tokens());
+    }
+
+    /// Apply any standard NSH `cssVars` theme JSON at runtime without rebuilding views.
+    pub fn apply_json(json: &str) -> Result<(), nsh_base::ThemeError> {
+        let theme = parse_theme(json)?;
+        nsh_core::element::set_tokens(theme.into_tokens());
+        Ok(())
+    }
+
+    /// Synchronize NSH's active appearance (`System`, `Dark`, or `Light`) with Cadio's mode.
+    pub fn sync_appearance(follow_system: bool, dark: bool) {
+        let appearance = if follow_system {
+            Appearance::System
+        } else if dark {
+            Appearance::Dark
+        } else {
+            Appearance::Light
+        };
+        nsh_core::element::set_color_scheme(appearance);
+    }
+
+    fn custom(
+        name: &str,
+        fallback: impl FnOnce(&nsh_base::Theme) -> AdaptiveColor,
+    ) -> AdaptiveColor {
+        let theme = nsh_base::theme();
+        theme.color(name).unwrap_or_else(|| fallback(&theme))
+    }
+
+    pub fn background() -> AdaptiveColor {
+        nsh_base::theme().background
+    }
+
+    pub fn foreground() -> AdaptiveColor {
+        nsh_base::theme().foreground
+    }
+
+    pub fn card() -> AdaptiveColor {
+        nsh_base::theme().card
+    }
+
+    pub fn popover() -> AdaptiveColor {
+        nsh_base::theme().popover
+    }
+
+    pub fn primary() -> AdaptiveColor {
+        nsh_base::theme().primary
+    }
+
+    pub fn primary_foreground() -> AdaptiveColor {
+        nsh_base::theme().primary_foreground
+    }
+
+    pub fn secondary() -> AdaptiveColor {
+        nsh_base::theme().secondary
+    }
+
+    pub fn secondary_foreground() -> AdaptiveColor {
+        nsh_base::theme().secondary_foreground
+    }
+
+    pub fn muted() -> AdaptiveColor {
+        nsh_base::theme().muted
+    }
+
+    pub fn muted_foreground() -> AdaptiveColor {
+        nsh_base::theme().muted_foreground
+    }
+
+    pub fn accent() -> AdaptiveColor {
+        nsh_base::theme().accent
+    }
+
+    pub fn accent_foreground() -> AdaptiveColor {
+        nsh_base::theme().accent_foreground
+    }
+
+    pub fn destructive() -> AdaptiveColor {
+        nsh_base::theme().destructive
+    }
+
+    pub fn border() -> AdaptiveColor {
+        nsh_base::theme().border
+    }
+
+    pub fn input() -> AdaptiveColor {
+        nsh_base::theme().input
+    }
+
+    pub fn ring() -> AdaptiveColor {
+        nsh_base::theme().ring
+    }
+
+    pub fn dim() -> AdaptiveColor {
+        custom("cadio-dim", |t| t.muted_foreground)
+    }
+
+    pub fn pressed() -> AdaptiveColor {
+        custom("cadio-pressed", |t| t.border)
+    }
+
+    pub fn accent_soft() -> AdaptiveColor {
+        custom("cadio-accent-soft", |t| t.secondary)
+    }
+
+    pub fn accent_ink() -> AdaptiveColor {
+        custom("cadio-accent-ink", |t| t.accent)
+    }
+
+    pub fn warning() -> AdaptiveColor {
+        custom("cadio-warning", |t| t.accent)
+    }
+
+    pub fn ok() -> AdaptiveColor {
+        custom("cadio-ok", |t| t.primary)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn assert_color_matches(actual: AdaptiveColor, dark: bool, expected: crate::theme::Rgba) {
+            let hsla = if dark { actual.dark } else { actual.light };
+            let actual_rgba: nsh_core::Rgba = hsla.into();
+            let tol = 1.5 / 255.0;
+            assert!(
+                (actual_rgba.r - expected.r).abs() <= tol
+                    && (actual_rgba.g - expected.g).abs() <= tol
+                    && (actual_rgba.b - expected.b).abs() <= tol,
+                "dark={dark}: actual={actual_rgba:?}, expected={expected:?}"
+            );
+        }
+
+        #[test]
+        fn default_theme_json_parses_cleanly_and_matches_cadio_tokens() {
+            let (parsed, ignored) = nsh_base::Theme::from_json_lenient(DEFAULT_THEME_JSON)
+                .expect("default theme.json parses");
+            assert!(
+                ignored.is_empty(),
+                "default theme.json should have no ignored entries: {ignored:?}"
+            );
+            assert_eq!(parsed.radius.0, 0.0);
+
+            for dark in [false, true] {
+                let legacy = crate::theme::tokens(dark);
+                assert_color_matches(parsed.background, dark, legacy.viewport);
+                assert_color_matches(parsed.foreground, dark, legacy.ink);
+                assert_color_matches(parsed.card, dark, legacy.card);
+                assert_color_matches(parsed.popover, dark, legacy.card);
+                assert_color_matches(parsed.secondary, dark, legacy.chip);
+                assert_color_matches(parsed.muted, dark, legacy.card_header);
+                assert_color_matches(parsed.muted_foreground, dark, legacy.muted);
+                assert_color_matches(parsed.accent, dark, legacy.accent);
+                assert_color_matches(parsed.accent_foreground, dark, legacy.on_accent);
+                assert_color_matches(parsed.border, dark, legacy.card_border);
+                assert_color_matches(parsed.ring, dark, legacy.accent);
+                assert_color_matches(
+                    parsed.color("cadio-dim").expect("cadio-dim"),
+                    dark,
+                    legacy.dim,
+                );
+                assert_color_matches(
+                    parsed.color("cadio-pressed").expect("cadio-pressed"),
+                    dark,
+                    legacy.pressed,
+                );
+                assert_color_matches(
+                    parsed
+                        .color("cadio-accent-soft")
+                        .expect("cadio-accent-soft"),
+                    dark,
+                    legacy.accent_soft,
+                );
+                assert_color_matches(
+                    parsed.color("cadio-accent-ink").expect("cadio-accent-ink"),
+                    dark,
+                    legacy.accent_ink,
+                );
+            }
+        }
+
+        #[test]
+        fn alternate_css_vars_theme_json_parses() {
+            let ortho = r##"{
+                "cssVars": {
+                    "theme": { "radius": "0px" },
+                    "light": { "background": "#eae9e4", "card": "#f7f6f2", "accent": "#f74200", "border": "#111111" },
+                    "dark": { "background": "#111111", "card": "#2d2c2a", "accent": "#ff4400", "border": "#9a9890" }
+                }
+            }"##;
+            let parsed = parse_theme(ortho).expect("alternate cssVars theme parses");
+            assert_eq!(parsed.radius.0, 0.0);
+            assert!(parsed.color("background").is_some());
+            assert!(parsed.color("accent").is_some());
+        }
+    }
+}

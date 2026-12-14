@@ -67,7 +67,9 @@ impl Mounted {
         core.set_environment(env);
         let clipboard = std::sync::Arc::new(nsh_core::clipboard::MemoryClipboard::new(None));
         core.set_clipboard(Some(clipboard.clone()));
-        core.mount_root(&Root::new::<GestureRoot>(|| ()));
+        core.mount_root(
+            &Root::new::<GestureRoot>(|| ()).tokens(cadio_app::theme::nsh::default_tokens()),
+        );
         let mut me = Self {
             core,
             environment: env,
