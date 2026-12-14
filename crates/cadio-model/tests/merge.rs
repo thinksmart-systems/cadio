@@ -1,4 +1,4 @@
-use cadio_model::{Document, DocumentId, Record, Unit, merge::merge};
+use cadio_model::{Document, DocumentId, Record, SourceLocation, Unit, merge::merge};
 use serde_json::{Value, json};
 
 #[track_caller]
@@ -211,24 +211,25 @@ fn inspector_replacements_cannot_hide_a_profile_edit_or_a_bound_coordinate() {
 
 #[test]
 fn a_later_replacement_cannot_hide_an_edit_to_the_same_feature_state() {
+    let toggle = json!([true, false, true]);
     for (command, field, values) in [
         ("doc.place", "x", json!([10, 20, 30])),
         ("doc.rename_feature", "name", json!(["A", "B", "C"])),
-        ("doc.set_hidden", "hidden", json!([true, false, true])),
-        (
-            "doc.set_suppressed",
-            "suppressed",
-            json!([true, false, true]),
-        ),
+        ("doc.set_hidden", "hidden", toggle.clone()),
+        ("doc.set_suppressed", "suppressed", toggle),
     ] {
         let write = |id, i: usize| edit(id, command, json!({(field):values[i]}));
         let mut base = plate();
-        base.push(write("h2", 0));
+        base.push(write("h2", 0).at(SourceLocation::new("mount.rs", 2)));
         let (mut a, mut b) = (base.clone(), base.clone());
-        a.program[1] = write("h2", 1);
+        a.program[1].params[field] = values[1].clone();
         b.push(write("h3", 2));
         assert_eq!(conflict(&base, &a, &b), format!("feature.f1.{field}"));
         if command == "doc.place" {
+            b.program[2].params["id"] = json!("h2");
+            assert_eq!(conflict(&base, &a, &b), "feature.f1.x");
+            b.program[2] = b.program[2].clone().resolving("target", ["h2".into()]);
+            assert_eq!(conflict(&base, &a, &b), "feature.f1.x");
             // A y-only placement resets x. A size edit does not.
             b.program[2].params = json!({"id":"f1","y":15});
             assert_eq!(conflict(&base, &a, &b), "feature.f1.x");
@@ -314,10 +315,8 @@ fn offsets_compose_but_deletion_retires_edits_and_mate_anchors() {
         assert_eq!(conflict(&base, &wider, &b), "feature.f1.width");
         assert_eq!(merge(&base, &base, &b).unwrap(), b);
     }
-    for kind in [
-        json!({"kind":"coincident"}),
-        json!({"kind":"distance","value":10}),
-    ] {
+    let distance = json!({"kind":"distance","value":10});
+    for kind in [json!({"kind":"coincident"}), distance] {
         base.program[1] = joint(kind);
         let (mut a, mut b) = (base.clone(), base.clone());
         a.program[1].params["parent"]["origin"][0] = json!(5);

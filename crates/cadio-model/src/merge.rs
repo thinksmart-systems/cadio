@@ -136,10 +136,8 @@ struct Assignment<'a> {
 }
 
 fn ids(value: &Value) -> impl Iterator<Item = &str> {
-    let items = value
-        .as_array()
-        .map_or(std::slice::from_ref(value), Vec::as_slice);
-    items.iter().filter_map(Value::as_str)
+    let list = value.as_array().into_iter().flatten();
+    std::iter::once(value).chain(list).filter_map(Value::as_str)
 }
 
 fn assignments<'a>(
@@ -149,6 +147,7 @@ fn assignments<'a>(
     let mut values = BTreeMap::<String, Assignment>::new();
     let mut joints = BTreeMap::new();
     let mut instances = BTreeMap::new();
+    let mut aliases = BTreeMap::new();
     let enabled = Assignment {
         value: &Value::Bool(true),
         expressions: Vec::new(),
@@ -156,15 +155,20 @@ fn assignments<'a>(
     for r in records {
         let cmd = r.command.as_str();
         let resolved = |role| r.resolved.get(role)?.first().map(String::as_str);
-        let target = r.params["id"]
-            .as_str()
-            .or_else(|| resolved("target"))
-            .or_else(|| r.params["target"].as_str());
+        // Source edits name the result of the edit, as in program replay.
+        if let (Some(_), Some(id)) = (&r.at, resolved("target")) {
+            let source = aliases.get(id).copied().unwrap_or(id);
+            aliases.insert(r.id.as_str(), resolved("created").unwrap_or(source));
+        }
+        let canonical = |id| aliases.get(id).copied().unwrap_or(id);
+        let param = |key: &str| r.params[key].as_str();
+        let literal = param("id").or_else(|| param("target"));
+        let target = literal.or_else(|| resolved("target")).map(canonical);
         let created = resolved("created")
             .or_else(|| (r.at.is_some() && target.is_none()).then_some(r.id.as_str()));
         // Placing a definition hides it once. Later instances respect an explicit Show.
         let params = r.params.get("params").unwrap_or(&r.params);
-        if let Some(def) = params["definition"].as_str()
+        if let Some(def) = params["definition"].as_str().map(canonical)
             && !matches!(cmd, commands::LINK_COMPONENT | commands::RELOAD_LINKS)
         {
             if !instances.values().any(|&prior| prior == def) {
@@ -183,13 +187,14 @@ fn assignments<'a>(
             commands::SWEEP if params["source"].is_null() => &["profile", "on"],
             _ => &[],
         };
-        for id in sources.iter().flat_map(|k| ids(&params[*k])) {
+        for id in sources.iter().flat_map(|k| ids(&params[*k])).map(canonical) {
             values.insert(format!("feature.{id}.suppressed"), enabled.clone());
         }
         let retire =
             |map: &mut BTreeMap<String, _>, key: String| map.retain(|k, _| !k.starts_with(&key));
         if matches!(cmd, "doc.delete_feature" | "doc.delete_features") {
-            for id in ids(&r.params["id"]).chain(ids(&r.params["ids"])) {
+            let deleted = ids(&r.params["id"]).chain(ids(&r.params["ids"]));
+            for id in deleted.map(canonical) {
                 instances.remove(id);
                 retire(&mut values, format!("feature.{id}."));
                 retire(&mut values, format!("motion.{id}."));
@@ -198,10 +203,7 @@ fn assignments<'a>(
         }
         // In-place geometry and placement edits re-solve the entire assembly
         // from base poses. Metadata and drags keep the current poses.
-        let metadata = matches!(
-            cmd,
-            "doc.set_hidden" | "doc.rename_feature" | "doc.set_feature"
-        );
+        let metadata = ["doc.set_hidden", "doc.rename_feature", "doc.set_feature"].contains(&cmd);
         let rebuild = match cmd {
             commands::MATE | commands::PARTITION => true,
             commands::DRAG_DOF => false,
@@ -219,6 +221,8 @@ fn assignments<'a>(
             continue;
         };
         let mut owner = format!("feature.{id}");
+        let edge_keys = ["edge_ids", "seed_edge", "selector"];
+        let recipe = || edge_keys.iter().all(|k| r.params[*k].is_null());
         // Replacements share a key. Relative operations keep their own identity
         // under the same owner, so deletion retires those operations too.
         match cmd {
@@ -229,11 +233,7 @@ fn assignments<'a>(
                 continue;
             }
             // A later recipe finish replaces all its fields, including omitted edges.
-            commands::FILLET | "doc.fillet_four"
-                if ["edge_ids", "seed_edge", "selector"]
-                    .iter()
-                    .all(|k| r.params[*k].is_null()) =>
-            {
+            commands::FILLET | "doc.fillet_four" if recipe() => {
                 owner = format!("{owner}.{cmd}");
                 retire(&mut values, format!("{owner}."));
             }
@@ -245,10 +245,9 @@ fn assignments<'a>(
             }
             commands::DIMENSION => {
                 // Driving a free outline recomputes both scale factors from its new points.
-                let projections = values
-                    .get(&format!("{owner}.projections"))
-                    .and_then(|a| a.value.as_array());
-                if projections.is_none_or(Vec::is_empty) {
+                let projections = values.get(&format!("{owner}.projections"));
+                let links = projections.and_then(|a| a.value.as_array());
+                if links.is_none_or(Vec::is_empty) {
                     values.remove(&format!("{owner}.width"));
                     values.remove(&format!("{owner}.height"));
                 }
@@ -319,7 +318,8 @@ fn assignments<'a>(
                     Some("revolute") => Some("angle"),
                     _ => None,
                 };
-                joints.insert(id, (r.params["child"]["entity"].as_str(), field.is_some()));
+                let child = r.params["child"]["entity"].as_str().map(canonical);
+                joints.insert(id, (child, field.is_some()));
                 if let Some(field) = field {
                     let path = format!("kind.{field}");
                     values.insert(format!("{owner}.value"), assignment(&path, &kind[field]));
