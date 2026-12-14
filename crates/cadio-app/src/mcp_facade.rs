@@ -580,10 +580,25 @@ impl CustomToolHandler for CadioEvalTool {
             Vec::new()
         };
 
-        // Reject file-writing commands inside `cadio_eval.steps` before mutating so all disk
-        // writes go through `out[]` atomic staging and backup/restore.
+        // Reject file-writing and history-replacing commands inside `cadio_eval.steps` before
+        // mutating so disk writes go through `out[]` atomic staging and rollback never loses
+        // prior document history.
         if let Some((idx, step)) = steps.iter().enumerate().find(|(_, s)| {
-            s.id.starts_with("doc.export_") || matches!(s.id.as_str(), "doc.save" | "doc.save_as")
+            s.id.starts_with("doc.export_")
+                || matches!(
+                    s.id.as_str(),
+                    "doc.save"
+                        | "doc.save_as"
+                        | "doc.new"
+                        | "doc.open"
+                        | "doc.undo"
+                        | "doc.redo"
+                        | "edit.undo"
+                        | "edit.redo"
+                        | "design.open"
+                        | "design.fixture_project"
+                        | "design.undo"
+                )
         }) {
             let rev = self.backend.current_revision();
             return Ok(McpToolResult::json(&ExecResponse::refused(
@@ -592,8 +607,9 @@ impl CustomToolHandler for CadioEvalTool {
                 ExecRefusal::new(
                     "invalid_params",
                     format!(
-                        "File-writing command `{}` cannot run inside `cadio_eval.steps`; declare \
-                         exports in `out[]` so disk writes are atomically staged",
+                        "Command `{}` cannot run inside atomic `cadio_eval.steps` (file-writing \
+                         exports belong in `out[]`, and document-lifecycle/history commands must \
+                         be called via `cmd_exec`)",
                         step.id
                     ),
                 ),
