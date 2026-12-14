@@ -580,11 +580,11 @@ impl CustomToolHandler for CadioEvalTool {
             Vec::new()
         };
 
-        // Allowlist only atomic modeling/inspection namespaces (`doc.*` minus file-writing and
-        // lifecycle/history commands, plus `sketch.*`, `view.*`, `select.*`, `observe.*`) inside
-        // `cadio_eval.steps` so disk writes go through `out[]` atomic staging, channel-control
-        // (`agent.*`) and indirect-dispatch (`plan.*`, `ui.*`, `system.*`) commands cannot break
-        // rollback or drop `Backend::Live`, and every applied step maps cleanly to document undo.
+        // Allowlist only pure `observe.*` and checkpointed `doc.*` modeling commands inside
+        // `cadio_eval.steps` so disk writes go through `out[]` atomic staging, non-checkpointed
+        // session state (pending construction, interactive sketch, view/selection, channel control,
+        // indirect dispatch, lifecycle/history) cannot leak past rollback, and every applied step
+        // maps cleanly to document undo.
         if let Some((idx, step)) = steps
             .iter()
             .enumerate()
@@ -597,10 +597,10 @@ impl CustomToolHandler for CadioEvalTool {
                 ExecRefusal::new(
                     "invalid_params",
                     format!(
-                        "Command `{}` cannot run inside atomic `cadio_eval.steps` (file-writing \
-                         exports belong in `out[]`, and channel-control, indirect-dispatch, \
-                         UI/system, or document-lifecycle/history commands must be called via \
-                         `cmd_exec`)",
+                        "Command `{}` cannot run inside atomic `cadio_eval.steps` (only \
+                         checkpointed `doc.*` modeling commands and `observe.*` are allowed; \
+                         file exports belong in `out[]`, and pending-construction, interactive, \
+                         or lifecycle commands must be called via `cmd_exec`)",
                         step.id
                     ),
                 ),
@@ -1440,11 +1440,7 @@ fn b64_val(b: u8) -> Result<u8, String> {
 }
 
 fn is_allowed_eval_step_command(id: &str) -> bool {
-    if id.starts_with("sketch.")
-        || id.starts_with("view.")
-        || id.starts_with("select.")
-        || id.starts_with("observe.")
-    {
+    if id.starts_with("observe.") {
         return true;
     }
     id.starts_with("doc.")
@@ -1462,5 +1458,12 @@ fn is_allowed_eval_step_command(id: &str) -> bool {
                 | "doc.undo"
                 | "doc.rollback"
                 | "doc.redo"
+                | "doc.begin"
+                | "doc.begin_body"
+                | "doc.begin_cylinder"
+                | "doc.set_pending_param"
+                | "doc.preview_body_size"
+                | "doc.commit_body"
+                | "doc.cancel_body"
         )
 }
