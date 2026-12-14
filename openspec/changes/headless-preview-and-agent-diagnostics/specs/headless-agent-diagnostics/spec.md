@@ -1,0 +1,38 @@
+## ADDED Requirements
+
+### Requirement: `cadio-viewer` SHALL provide a deterministic zero-GPU software preview renderer
+
+`cadio-viewer` SHALL render single-view (`front`, `back`, `right`, `left`, `top`, `iso`) and 2x2 `quad` contact-sheet images directly from `DisplayScene` in pure safe Rust without requiring `wgpu`, a display server, or native GPU drivers, and repeated renders of the same scene and camera SHALL be byte-identical.
+
+#### Scenario: Headless `view.capture` succeeds without a GPU or display server
+
+- **WHEN** `view.capture` is called in a headless session with `backend: "software"` and `view: "quad"` at `512 x 512`
+- **THEN** it returns a valid `512 x 512` PNG showing all four framed orthographic/isometric views with depth-occluded B-Rep feature edges
+- **AND** calling `view.capture` twice with the same inputs produces byte-identical PNG bytes
+- **AND** the document revision is unchanged
+
+### Requirement: `cadio-kernel` SHALL compile exact B-Rep geometric facts and pairwise assembly contact graphs
+
+`cadio-kernel` SHALL provide deterministic geometric fact extraction (`planes`, `cylinders` classified as exact `bore` vs `boss`, `symmetry`, and `wall_thickness`) and pairwise assembly contact classification (`INTERSECTING`, `CONTACT`, `NEAR_GAP`, `DISJOINT`) over exact B-Rep geometry, exposed read-only via `observe.facts` and `observe.lint`.
+
+#### Scenario: Bored plate facts report exact analytic planes and bore diameter
+
+- **WHEN** `observe.facts` runs on a 20 x 10 x 4 plate containing a radius-3 through-bore
+- **THEN** it reports the exact `+z` and `-z` planar faces and a single `bore` cylinder with diameter `6.0` (within `1e-9`) and axis `[0, 0, 1]`
+- **AND** the document revision is unchanged
+
+#### Scenario: Assembly contact graph distinguishes contact, near-gap, and intersection
+
+- **WHEN** `observe.lint` runs on an assembly containing a touching pair (gap `0.0`), a slightly separated pair (gap `0.05 mm`), and an overlapping pair (interference `1.0 mm`)
+- **THEN** the contact graph classifies them as `CONTACT`, `NEAR_GAP`, and `INTERSECTING` respectively
+- **AND** on a valid single-body or cleanly touching assembly with zero defects, `observe.lint` returns `{ "clean": true }` without spurious warnings
+
+### Requirement: Deterministic offline benchmark replay SHALL gate MCP turn and token budgets
+
+Cadio SHALL include an offline deterministic benchmark harness that replays compact MCP sessions against its mechanical benchmark parts and asserts closed-form volume, valid topology, and bounded MCP response size without invoking paid live LLM APIs during CI.
+
+#### Scenario: Offline benchmark replay verifies geometry and token budget in CI
+
+- **WHEN** the offline agent benchmark suite runs in CI
+- **THEN** every benchmark part validates as a closed manifold matching its closed-form volume within tolerance
+- **AND** median tool turns and serialized MCP response bytes remain within the declared budget ceilings

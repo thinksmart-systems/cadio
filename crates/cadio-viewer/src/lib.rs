@@ -16,6 +16,7 @@ mod grid;
 mod maths;
 mod pick;
 mod select;
+pub mod software_render;
 
 use std::fmt;
 use std::sync::Arc;
@@ -29,6 +30,9 @@ pub use grid::ground_grid;
 pub use maths::{Bounds, Point2, Vec3, normal};
 pub use pick::{MarqueeMode, Pick, PickFilter, PickKind};
 pub use select::Selection;
+pub use software_render::{
+    SoftwareImage, SoftwareRenderOptions, SoftwareView, render_scene, scene_bounds,
+};
 
 /// Identity of one engineering entity, spelled by whoever builds the scene.
 ///

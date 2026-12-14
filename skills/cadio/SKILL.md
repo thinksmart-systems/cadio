@@ -20,7 +20,7 @@ Two doors, the same verbs:
   sends one command, `cadio agent status` and `cadio agent journal` read the channel.
 
 **Done when** `agent.status` answers `listening: true` and the tool list answers with the registry's
-own count (264 today). A bridge that cannot find a window says so in one sentence and exits 2; read the
+own count (266 today). A bridge that cannot find a window says so in one sentence and exits 2; read the
 socket path it names rather than starting a second session.
 
 ## 2. Read the surface before planning
