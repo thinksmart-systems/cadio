@@ -27,20 +27,24 @@ pub(super) fn action(w: Window, name: &'static str, label: &'static str, selecte
         .px(px(6.))
         .style_when(tab, |v| v.w(px(65.)).pt(px(3.)))
         .h(px(if tab { t.app_bar_height - 1. } else { 25. }))
-        .bg(if selected && !tab {
-            color!(t, chip)
-        } else {
-            color!(t, card)
+        .bg(move || {
+            if selected && !tab {
+                crate::theme::nsh::secondary()
+            } else {
+                crate::theme::nsh::card()
+            }
         })
         .border_b(px(2.))
-        .border_color(if selected && tab {
-            color!(t, accent)
-        } else if selected {
-            color!(t, chip)
-        } else {
-            color!(t, card)
+        .border_color(move || {
+            if selected && tab {
+                crate::theme::nsh::accent()
+            } else if selected {
+                crate::theme::nsh::secondary()
+            } else {
+                crate::theme::nsh::card()
+            }
         })
-        .hover(move |v| v.bg(color!(t, hover)))
+        .hover(move |v| v.bg(crate::theme::nsh::secondary))
         .child(
             text(label)
                 .text_size(px(if tab {
@@ -50,10 +54,12 @@ pub(super) fn action(w: Window, name: &'static str, label: &'static str, selecte
                 } else {
                     t.text_ui
                 }))
-                .text_color(if selected {
-                    color!(t, ink)
-                } else {
-                    color!(t, dim)
+                .text_color(move || {
+                    if selected {
+                        crate::theme::nsh::foreground()
+                    } else {
+                        crate::theme::nsh::dim()
+                    }
                 })
                 .font_weight(if selected {
                     FontWeight::SEMIBOLD

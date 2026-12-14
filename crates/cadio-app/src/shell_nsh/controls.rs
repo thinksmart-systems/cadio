@@ -100,11 +100,11 @@ pub(super) fn tooltip_text(t: crate::theme::Tokens, hint: String) -> View {
         .px(px(6.))
         .py(px(3.))
         .rounded(px(t.radius_control))
-        .bg(color!(t, card_header))
+        .bg(crate::theme::nsh::muted)
         .child(
             text(hint)
                 .text_size(px(t.text_caption))
-                .text_color(color!(t, ink)),
+                .text_color(crate::theme::nsh::foreground),
         )
 }
 
@@ -174,20 +174,14 @@ fn command_button(
         .h(px(t.control_height))
         .px(px(8.))
         .rounded(px(t.radius_control))
-        .bg(if appbar {
-            color!(t, app_bar)
-        } else if history {
-            color!(t, card)
-        } else {
-            color!(t, chip)
-        })
-        .hover(move |v| {
-            v.bg(if appbar {
-                color!(t, app_bar_alt)
+        .bg(move || {
+            if appbar || history {
+                crate::theme::nsh::card()
             } else {
-                color!(t, hover)
-            })
-        });
+                crate::theme::nsh::secondary()
+            }
+        })
+        .hover(move |v| v.bg(crate::theme::nsh::secondary));
     if let Some(icon) = icon {
         let size = if close_tab {
             12.
@@ -241,21 +235,21 @@ fn command_button(
             .gap(px(6.))
             .rounded(px(t.radius_control))
             .border(px(1.))
-            .border_color(color!(t, card_border))
-            .bg(color!(t, app_bar))
+            .border_color(crate::theme::nsh::border)
+            .bg(crate::theme::nsh::card)
             .justify_between()
             .child(
                 text(label)
                     .text_size(px(t.text_caption))
-                    .text_color(color!(t, app_bar_dim)),
+                    .text_color(crate::theme::nsh::dim),
             )
             .child(
                 text(super::shortcuts::label("ctrl-k"))
                     .text_size(px(t.text_micro))
-                    .text_color(color!(t, app_bar_dim))
-                    .bg(color!(t, app_bar))
+                    .text_color(crate::theme::nsh::dim)
+                    .bg(crate::theme::nsh::card)
                     .border(px(1.))
-                    .border_color(color!(t, card_border))
+                    .border_color(crate::theme::nsh::border)
                     .rounded(px(t.radius_chip))
                     .px(px(5.)),
             );
@@ -277,13 +271,13 @@ fn command_button(
         let mut caption = text(label.clone())
             .text_color(move || {
                 if inverse {
-                    color!(t, card)
+                    crate::theme::nsh::card()
                 } else if primary {
-                    color!(t, on_accent)
+                    crate::theme::nsh::accent_foreground()
                 } else if allowed.get() {
-                    color!(t, chip_ink)
+                    crate::theme::nsh::secondary_foreground()
                 } else {
-                    color!(t, muted)
+                    crate::theme::nsh::muted_foreground()
                 }
             })
             .text_size(px(if name.starts_with("start:") {
@@ -323,13 +317,13 @@ fn command_button(
             .h(px(t.row_height - 2.))
             .ml(px(21.))
             .px(px(0.))
-            .bg(color!(t, card))
+            .bg(crate::theme::nsh::card)
             .overflow_hidden();
     }
     if name == "panel:add_body" {
         body = body
-            .bg(color!(t, accent))
-            .hover(move |v| v.bg(color!(t, pressed)));
+            .bg(crate::theme::nsh::accent)
+            .hover(move |v| v.bg(crate::theme::nsh::pressed));
     }
     let control = parts.bind_trigger(body);
     named(w, name, Some(id), Some(params), control)
@@ -361,11 +355,11 @@ pub(super) fn local_button(
                 .px(px(6.))
                 .justify_center()
                 .rounded(px(t.radius_control))
-                .bg(color!(t, chip))
+                .bg(crate::theme::nsh::secondary)
                 .child(
                     text(label)
                         .text_size(px(t.text_ui))
-                        .text_color(color!(t, chip_ink)),
+                        .text_color(crate::theme::nsh::secondary_foreground),
                 ),
         ),
     )
@@ -489,13 +483,13 @@ fn browser(w: Window) -> View {
         .h_full()
         .px(px(t.card_padding))
         .gap(px(4.))
-        .bg(color!(t, card))
+        .bg(crate::theme::nsh::card)
         .child(
             row()
                 .gap(px(5.))
                 .h(px(28.))
                 .border_b(px(1.))
-                .border_color(color!(t, rule))
+                .border_color(crate::theme::nsh::border)
                 .child(ribbon::glyph(
                     &t,
                     crate::icons::CadioIcon::DisplayLayers,
@@ -506,7 +500,7 @@ fn browser(w: Window) -> View {
                     text("Model")
                         .text_size(px(t.text_ui))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color!(t, ink))
+                        .text_color(crate::theme::nsh::foreground)
                         .flex_1(),
                 )
                 .child(
@@ -515,10 +509,10 @@ fn browser(w: Window) -> View {
                         count => format!("{count} bodies"),
                     })
                     .text_size(px(t.text_micro))
-                    .text_color(color!(t, chip_ink))
+                    .text_color(crate::theme::nsh::secondary_foreground)
                     .px(px(4.))
                     .rounded(px(t.radius_chip))
-                    .bg(color!(t, chip)),
+                    .bg(crate::theme::nsh::secondary),
                 ),
         )
         .child(scroll().flex_1().child(dynamic(move || {
@@ -530,7 +524,7 @@ fn browser(w: Window) -> View {
                 text(s)
                     .truncate()
                     .text_size(px(t.text_body))
-                    .text_color(color!(t, ink))
+                    .text_color(crate::theme::nsh::foreground)
             };
             let mut list = col()
                 .gap(px(2.))
@@ -563,7 +557,8 @@ fn browser(w: Window) -> View {
                 ));
             if rows.is_empty() && !w.read(Workbench::sketch_open) {
                 list = list.child(
-                    text("Start a document or open an example").text_color(color!(t, muted)),
+                    text("Start a document or open an example")
+                        .text_color(crate::theme::nsh::muted_foreground),
                 );
                 for example in crate::gallery::GALLERY_EXAMPLES {
                     let path = crate::gallery::resolve_gallery_path(example.file);
@@ -583,7 +578,7 @@ fn browser(w: Window) -> View {
                     .ml(px(15.))
                     .pl(px(5.))
                     .border_l(px(1.))
-                    .border_color(color!(t, rule));
+                    .border_color(crate::theme::nsh::border);
                 for feature in rows {
                     rail = rail.child(assembly_browser::feature(w, feature));
                 }
@@ -656,7 +651,7 @@ fn properties(w: Window) -> View {
     col()
         .h_full()
         .p(px(t.card_padding))
-        .bg(color!(t, card))
+        .bg(crate::theme::nsh::card)
         .child(
             row()
                 .gap(px(3.))
@@ -664,7 +659,7 @@ fn properties(w: Window) -> View {
                 .px(px(t.card_padding))
                 .h(px(24.))
                 .border_b(px(1.))
-                .border_color(color!(t, rule))
+                .border_color(crate::theme::nsh::border)
                 .child(
                     text(move || {
                         w.changed.get();
@@ -681,7 +676,7 @@ fn properties(w: Window) -> View {
                     .text_size(px(crate::theme::type_scale::PANEL_TITLE))
                     .letter_spacing(px(-0.3))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(color!(t, ink))
+                    .text_color(crate::theme::nsh::foreground)
                     .pb(px(4.))
                     .px(px(4.)),
                 )
@@ -703,15 +698,17 @@ fn properties(w: Window) -> View {
                             .w(px(26.))
                             .h(px(23.))
                             .justify_center()
-                            .bg(if details.get() {
-                                color!(t, card_header)
-                            } else {
-                                color!(t, card)
+                            .bg(move || {
+                                if details.get() {
+                                    crate::theme::nsh::muted()
+                                } else {
+                                    crate::theme::nsh::card()
+                                }
                             })
                             .child(
                                 text("•••")
                                     .text_size(px(t.text_micro))
-                                    .text_color(color!(t, dim)),
+                                    .text_color(crate::theme::nsh::dim),
                             ),
                     )
                 })),
@@ -731,7 +728,7 @@ fn properties(w: Window) -> View {
                     } else {
                         view().px(px(5.)).py(px(6.)).child(
                             text(value)
-                                .text_color(color!(t, dim))
+                                .text_color(crate::theme::nsh::dim)
                                 .text_size(px(t.text_caption)),
                         )
                     }
@@ -762,7 +759,7 @@ fn properties(w: Window) -> View {
                 });
                 panel = panel.child(
                     text(label)
-                        .text_color(color!(t, ink))
+                        .text_color(crate::theme::nsh::foreground)
                         .text_size(px(t.text_lead)),
                 );
                 if w.read(|s| {
@@ -865,7 +862,7 @@ fn properties(w: Window) -> View {
                                     })
                                     .unwrap_or_default()
                                 })
-                                .text_color(color!(t, ink)),
+                                .text_color(crate::theme::nsh::foreground),
                             )
                             .child(
                                 row()
@@ -895,17 +892,19 @@ fn properties(w: Window) -> View {
                                 .map_or_else(String::new, |task| task.input_value(&field))
                         })
                     });
-                    panel = panel.child(text(f.label).text_color(color!(t, dim))).child(
-                        input()
-                            .test_id(&format!("task:field:{key}"))
-                            .value(move || value.get())
-                            .h(px(t.control_height))
-                            .text_color(color!(t, ink))
-                            .bg(color!(t, chip))
-                            .on_change(move |v: &str| {
-                                let _ = w.run("ui.task_param", json!({"key":key,"value":v}));
-                            }),
-                    );
+                    panel = panel
+                        .child(text(f.label).text_color(crate::theme::nsh::dim))
+                        .child(
+                            input()
+                                .test_id(&format!("task:field:{key}"))
+                                .value(move || value.get())
+                                .h(px(t.control_height))
+                                .text_color(crate::theme::nsh::foreground)
+                                .bg(crate::theme::nsh::secondary)
+                                .on_change(move |v: &str| {
+                                    let _ = w.run("ui.task_param", json!({"key":key,"value":v}));
+                                }),
+                        );
                 }
                 panel = panel
                     .child(button(
@@ -1390,7 +1389,7 @@ pub fn workbench(
                         Side::Closed => view(),
                         Side::Source => panel.child(super::source::panel(w)),
                         Side::Review => panel
-                            .bg(color!(w.colors(), card))
+                            .bg(crate::theme::nsh::card)
                             .child(super::journal::panel(w, true)),
                         Side::Design => super::design::panel(w)
                             .w(move || px(side_width()))

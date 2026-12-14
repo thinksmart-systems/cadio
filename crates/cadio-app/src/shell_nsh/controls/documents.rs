@@ -19,11 +19,11 @@ pub(super) fn panels(w: Window) -> View {
                 "confirm",
                 row()
                     .h(px(t.row_height))
-                    .bg(color!(t, card_header))
+                    .bg(crate::theme::nsh::muted)
                     .gap(px(8.))
                     .child(
                         text(format!("Discard unsaved changes to {title}?"))
-                            .text_color(color!(t, ink)),
+                            .text_color(crate::theme::nsh::foreground),
                     )
                     .child(button(
                         w,
@@ -45,7 +45,6 @@ pub(super) fn panels(w: Window) -> View {
             if !choosing.get() {
                 return view();
             }
-            let t = w.colors();
             let tabs = w.read(|s| s.tabs().tabs);
             let mut rows = col()
                 .gap(px(2.))
@@ -56,7 +55,7 @@ pub(super) fn panels(w: Window) -> View {
                     "ui.new_tab",
                     json!({}),
                 )))
-                .child(text("Open documents").text_color(color!(t, dim)));
+                .child(text("Open documents").text_color(crate::theme::nsh::dim));
             if tabs.len() == 1 {
                 rows = rows.child(super::super::design::open(w));
                 rows = rows.child(button(
@@ -83,7 +82,7 @@ pub(super) fn panels(w: Window) -> View {
             }
             let paths = crate::session::program::recent_paths();
             if !paths.is_empty() {
-                rows = rows.child(text("Recently opened").text_color(color!(t, dim)));
+                rows = rows.child(text("Recently opened").text_color(crate::theme::nsh::dim));
                 for (i, path) in paths.iter().enumerate() {
                     rows = rows.child(button(
                         w,
@@ -100,7 +99,7 @@ pub(super) fn panels(w: Window) -> View {
                 col()
                     .w_full()
                     .max_h(px(220.))
-                    .bg(color!(t, card))
+                    .bg(crate::theme::nsh::card)
                     .child(scroll().child(rows))
                     .child(button(w, "switcher:close", "Close", "ui.escape", json!({}))),
             )

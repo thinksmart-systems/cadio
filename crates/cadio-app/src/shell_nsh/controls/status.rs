@@ -72,11 +72,13 @@ pub(super) fn strip(
                     projection,
                     narrow,
                 ) = status.get();
-                let dot = |ink| view().size(px(6.)).rounded_full().bg(ink);
-                let separated = || view().w(px(1.)).h(px(12.)).bg(color!(t, rule));
+                let dot = |ink: fn() -> nsh_core::element::AdaptiveColor| {
+                    view().size(px(6.)).rounded_full().bg(ink)
+                };
+                let separated = || view().w(px(1.)).h(px(12.)).bg(crate::theme::nsh::border);
                 let label = |value: String| {
                     text(value)
-                        .text_color(color!(t, dim))
+                        .text_color(crate::theme::nsh::dim)
                         .text_size(px(t.text_caption))
                 };
                 use cadio_viewer::PickFilter::*;
@@ -92,10 +94,10 @@ pub(super) fn strip(
                 } else {
                     format!("{mode} · {picks} selected")
                 };
-                let source_ink = match source {
-                    crate::session::Source::Empty => color!(t, muted),
-                    crate::session::Source::Kernel => color!(t, ok),
-                    _ => color!(t, warning),
+                let source_ink: fn() -> nsh_core::element::AdaptiveColor = match source {
+                    crate::session::Source::Empty => crate::theme::nsh::muted_foreground,
+                    crate::session::Source::Kernel => crate::theme::nsh::ok,
+                    _ => crate::theme::nsh::warning,
                 };
                 let field = || row().h(px(18.)).px(px(4.)).gap(px(4.));
                 row()
@@ -122,7 +124,7 @@ pub(super) fn strip(
                                 json!({"clear":true}),
                             )
                             .h(px(18.))
-                            .bg(color!(t, status))
+                            .bg(crate::theme::nsh::card)
                             .tooltip(tooltip_text(t, "Clear sketch selection".into()))
                         }
                     } else {
@@ -134,16 +136,16 @@ pub(super) fn strip(
                             json!({"filter":next}),
                         )
                         .h(px(18.))
-                        .bg(color!(t, status))
+                        .bg(crate::theme::nsh::card)
                     })
                     .child(pane(
                         w,
                         "status:agent",
                         field()
                             .child(dot(if listening {
-                                color!(t, ok)
+                                crate::theme::nsh::ok
                             } else {
-                                color!(t, muted)
+                                crate::theme::nsh::muted_foreground
                             }))
                             .child(label(agent)),
                     ))
@@ -189,18 +191,12 @@ pub(super) fn strip(
                     })
                     .truncate()
                     .min_w_0()
-                    .text_color(move || color!(crate::theme::tokens(is_dark.get()), dim))
+                    .text_color(crate::theme::nsh::dim)
                     .text_size(px(t.text_caption)),
                 ),
             ))
-            .child(
-                view()
-                    .w(px(1.))
-                    .h(px(12.))
-                    .bg(move || color!(crate::theme::tokens(is_dark.get()), rule)),
-            )
+            .child(view().w(px(1.)).h(px(12.)).bg(crate::theme::nsh::border))
             .child(dynamic(move || {
-                let t = crate::theme::tokens(is_dark.get());
                 let mode = match status.get().1 {
                     crate::session::Source::Empty => "empty",
                     crate::session::Source::Kernel => "invariant-only",
@@ -214,11 +210,11 @@ pub(super) fn strip(
                         .h(px(18.))
                         .px(px(5.))
                         .rounded(px(t.radius_chip))
-                        .bg(color!(t, chip))
+                        .bg(crate::theme::nsh::secondary)
                         .child(
                             text(mode)
                                 .text_size(px(t.text_caption))
-                                .text_color(color!(t, chip_ink)),
+                                .text_color(crate::theme::nsh::secondary_foreground),
                         ),
                 )
             })),

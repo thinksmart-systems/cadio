@@ -18,7 +18,7 @@ fn cover(w: Window, width: f32) -> View {
         .w(px(width))
         .h(px(height))
         .overflow_hidden()
-        .bg(color!(t, viewport));
+        .bg(crate::theme::nsh::background);
     if let Ok(photo) = ::image::load_from_memory(bytes) {
         let bitmap = photo.to_rgba8();
         let src = ImageSrc::rgba(bitmap.width(), bitmap.height(), bitmap.into_raw());
@@ -52,29 +52,33 @@ fn cover(w: Window, width: f32) -> View {
                 text("01    /    PARAMETRIC PART")
                     .text_size(px(t.text_caption))
                     .font_family("monospace")
-                    .text_color(color!(t, dim)),
+                    .text_color(crate::theme::nsh::dim),
             )
             .child(
                 text("Motor plate")
                     .mt(px(inset * 0.58))
                     .text_size(px(type_scale::COVER.min(width * 0.065)))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(color!(t, ink)),
+                    .text_color(crate::theme::nsh::foreground),
             )
             .child(
                 text("46 × 46 × 6 mm")
                     .font_family("monospace")
                     .text_size(px(t.text_ui))
-                    .text_color(color!(t, ink)),
+                    .text_color(crate::theme::nsh::foreground),
             )
             .child(view().flex_1())
             .child(
-                row().h(px(42.)).px(px(15.)).bg(color!(t, ink)).child(
-                    text("Open example      ↗")
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(t.text_ui))
-                        .text_color(color!(t, card)),
-                ),
+                row()
+                    .h(px(42.))
+                    .px(px(15.))
+                    .bg(crate::theme::nsh::primary)
+                    .child(
+                        text("Open example      ↗")
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(t.text_ui))
+                            .text_color(crate::theme::nsh::primary_foreground),
+                    ),
             ),
     );
     named(
@@ -98,7 +102,7 @@ pub(super) fn page(w: Window) -> View {
             .mb(px(12.))
             .text_size(px(type_scale::TITLE))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(color!(t, ink))
+            .text_color(crate::theme::nsh::foreground)
     };
     let entry = |item: View, hint: &str| {
         item.w_full()
@@ -106,14 +110,14 @@ pub(super) fn page(w: Window) -> View {
             .justify_start()
             .gap(px(10.))
             .px(px(5.))
-            .bg(color!(t, card))
+            .bg(crate::theme::nsh::card)
             .border_b(px(1.))
-            .border_color(color!(t, rule))
+            .border_color(crate::theme::nsh::border)
             .child(view().flex_1())
             .child(
                 text(format!("{hint}    ›"))
                     .text_size(px(t.text_caption))
-                    .text_color(color!(t, dim)),
+                    .text_color(crate::theme::nsh::dim),
             )
     };
     let mut list = col()
@@ -126,7 +130,7 @@ pub(super) fn page(w: Window) -> View {
                     type_scale::START
                 }))
                 .font_weight(FontWeight::BOLD)
-                .text_color(color!(t, ink))
+                .text_color(crate::theme::nsh::foreground)
                 .mb(px(24.)),
         )
         .child(entry(
@@ -197,7 +201,7 @@ pub(super) fn page(w: Window) -> View {
             .w_full()
             .flex_1()
             .min_h(px(0.))
-            .bg(color!(t, card))
+            .bg(crate::theme::nsh::card)
             .child(
                 scroll().flex_1().child(
                     col()
