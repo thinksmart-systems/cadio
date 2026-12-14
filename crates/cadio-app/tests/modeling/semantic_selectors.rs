@@ -473,3 +473,103 @@ fn multi_tool_boolean_registers_every_tool_operand_lineage() {
     assert_ne!(b1_faces, b2_faces);
     assert_eq!(cut_faces.len(), 2, "combined bore1 + bore2 walls");
 }
+
+#[test]
+fn union_with_derived_bored_tool_preserves_tool_ancestor_lineage() {
+    let reg = strict_registry();
+    let mut session = Session::new();
+
+    // Create a base block at x = -12 and a separate bored plate at x = +4, then union(base, bored).
+    let base = call_session(
+        &reg,
+        &mut session,
+        "doc.create_body",
+        json!({ "width": 16.0, "height": 16.0, "below": 2.0, "above": 2.0 }),
+    )
+    .expect("base");
+    let base_id = base["id"].as_str().expect("base id").to_owned();
+    call_session(
+        &reg,
+        &mut session,
+        "doc.place",
+        json!({ "id": base_id, "x": -10.0, "y": 0.0, "z": 0.0 }),
+    )
+    .expect("place base");
+
+    let plate = call_session(
+        &reg,
+        &mut session,
+        "doc.create_body",
+        json!({ "width": 16.0, "height": 16.0, "below": 2.0, "above": 2.0 }),
+    )
+    .expect("plate");
+    let plate_id = plate["id"].as_str().expect("plate id").to_owned();
+    call_session(
+        &reg,
+        &mut session,
+        "doc.place",
+        json!({ "id": plate_id, "x": 4.0, "y": 0.0, "z": 0.0 }),
+    )
+    .expect("place plate");
+
+    let bore = call_session(
+        &reg,
+        &mut session,
+        "doc.create_cylinder",
+        json!({ "radius": 2.0, "height": 10.0 }),
+    )
+    .expect("bore");
+    let bore_id = bore["id"].as_str().expect("bore id").to_owned();
+    call_session(
+        &reg,
+        &mut session,
+        "doc.place",
+        json!({ "id": bore_id, "x": 6.0, "y": 0.0, "z": 0.0 }),
+    )
+    .expect("place bore");
+
+    let bored = call_session(
+        &reg,
+        &mut session,
+        "doc.cut",
+        json!({ "target": plate_id, "tool": bore_id }),
+    )
+    .expect("cut bore");
+    let bored_id = bored["id"].as_str().expect("bored id").to_owned();
+
+    let joined = call_session(
+        &reg,
+        &mut session,
+        "doc.boolean",
+        json!({ "a": base_id, "b": bored_id, "operation": "union" }),
+    )
+    .expect("union base with bored plate");
+    let joined_id = joined["id"].as_str().expect("joined id").to_owned();
+
+    let body = session
+        .document_feature(&joined_id)
+        .and_then(|f| f.body.as_deref())
+        .expect("joined body");
+    let journal = session
+        .brep_scope()
+        .feature_journal(&joined_id)
+        .expect("joined journal");
+
+    let bore_faces = cadio_kernel::selector::select_faces(
+        body,
+        Some(journal),
+        &FaceSelector::CreatedBy {
+            feature: bore_id.clone(),
+        },
+    )
+    .expect("created_by bore survives union as tool b");
+    assert_eq!(bore_faces.len(), 1, "surviving bore cylindrical wall");
+
+    let bore_seam = cadio_kernel::selector::select_edges(
+        body,
+        Some(journal),
+        &EdgeSelector::SeamOf { feature: bore_id },
+    )
+    .expect("seam_of bore survives union as tool b");
+    assert_eq!(bore_seam.len(), 2, "surviving bore top+bottom rims");
+}

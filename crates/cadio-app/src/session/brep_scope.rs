@@ -269,6 +269,62 @@ impl BRepScope {
         self.set_feature_faces(owner_feature, edit_feature, introduced);
     }
 
+    /// Propagate surviving ancestor lineage tags from a boolean tool operand's journal into
+    /// `owner_feature`'s journal by matching analytic carrier surfaces against `result_body`.
+    pub fn propagate_tool_lineage(
+        &mut self,
+        owner_feature: &str,
+        tool_feature: &str,
+        parent_body: &Body,
+        tool_body: &Body,
+        result_body: &Body,
+    ) {
+        let Some(tool_journal) = self.features.get(tool_feature).map(|s| s.journal.clone()) else {
+            return;
+        };
+        let tol = result_body.tolerance.linear.max(1e-4);
+        let parent_surfaces: Vec<&cadio_model::SurfaceDef> = parent_body
+            .shells
+            .iter()
+            .flat_map(|s| s.faces.iter())
+            .filter_map(|f| parent_body.surface(f.surface))
+            .collect();
+        let entry = self.features.entry(owner_feature.to_owned()).or_default();
+        let feature_ids: Vec<String> = tool_journal.feature_ids().map(str::to_owned).collect();
+        for feature_id in feature_ids {
+            let Some(prev_ids) = tool_journal.surviving_descendants(&feature_id) else {
+                continue;
+            };
+            let prev_set: BTreeSet<EntityId> = prev_ids.iter().copied().collect();
+            let ancestor_surfaces: Vec<&cadio_model::SurfaceDef> = tool_body
+                .shells
+                .iter()
+                .flat_map(|s| s.faces.iter())
+                .filter(|f| prev_set.contains(&f.id))
+                .filter_map(|f| tool_body.surface(f.surface))
+                .collect();
+            let mut merged: Vec<EntityId> = entry
+                .journal
+                .surviving_descendants(&feature_id)
+                .unwrap_or_default();
+            for face in result_body.shells.iter().flat_map(|s| s.faces.iter()) {
+                let Some(surf) = result_body.surface(face.surface) else {
+                    continue;
+                };
+                let on_ancestor = ancestor_surfaces
+                    .iter()
+                    .any(|anc| surfaces_coincide(surf, anc, tol));
+                let on_parent = parent_surfaces
+                    .iter()
+                    .any(|p| surfaces_coincide(surf, p, tol));
+                if on_ancestor && !on_parent && !merged.contains(&face.id) {
+                    merged.push(face.id);
+                }
+            }
+            entry.journal.set_feature_origins(&feature_id, merged);
+        }
+    }
+
     /// Return the accumulated [`TopologyJournal`] for `feature_id`, if tracked.
     pub fn feature_journal(&self, feature_id: &str) -> Option<&TopologyJournal> {
         self.features.get(feature_id).map(|scope| &scope.journal)

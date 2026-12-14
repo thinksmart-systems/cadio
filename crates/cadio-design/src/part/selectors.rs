@@ -45,6 +45,15 @@ impl NativeLineage {
                 std::collections::BTreeSet::new();
             for tool_id in &tool_ids {
                 let tool_body = built.get(tool_id).map(|(b, _)| b);
+                if let Some(tool_j) = self.journals.get(tool_id) {
+                    propagate_tool_ancestor_lineage(
+                        &mut journal,
+                        tool_j,
+                        tool_body,
+                        parent_body,
+                        body,
+                    );
+                }
                 let tool_faces = detect_tool_faces(parent_body, tool_body, body, allow_fallback);
                 combined.extend(tool_faces.iter().copied());
                 set_tagged_faces(&mut journal, tool_id, &tool_faces);
@@ -245,6 +254,58 @@ fn propagate_ancestor_lineage(
             }
         }
         dst.set_feature_origins(feature_id, next_ids);
+    }
+}
+
+fn propagate_tool_ancestor_lineage(
+    dst: &mut TopologyJournal,
+    tool_journal: &TopologyJournal,
+    tool_body: Option<&Body>,
+    parent_body: Option<&Body>,
+    result_body: &Body,
+) {
+    let Some(tool) = tool_body else {
+        return;
+    };
+    let tol = result_body.tolerance.linear.max(1e-4);
+    let parent_surfaces: Vec<&SurfaceDef> = parent_body
+        .map(|p| {
+            p.shells
+                .iter()
+                .flat_map(|s| s.faces.iter())
+                .filter_map(|f| p.surface(f.surface))
+                .collect()
+        })
+        .unwrap_or_default();
+    let feature_ids: Vec<String> = tool_journal.feature_ids().map(str::to_owned).collect();
+    for feature_id in feature_ids {
+        let Some(prev_ids) = tool_journal.surviving_descendants(&feature_id) else {
+            continue;
+        };
+        let prev_set: std::collections::BTreeSet<EntityId> = prev_ids.iter().copied().collect();
+        let ancestor_surfaces: Vec<&SurfaceDef> = tool
+            .shells
+            .iter()
+            .flat_map(|s| s.faces.iter())
+            .filter(|f| prev_set.contains(&f.id))
+            .filter_map(|f| tool.surface(f.surface))
+            .collect();
+        let mut merged: Vec<EntityId> = dst.surviving_descendants(&feature_id).unwrap_or_default();
+        for face in result_body.shells.iter().flat_map(|s| s.faces.iter()) {
+            let Some(surf) = result_body.surface(face.surface) else {
+                continue;
+            };
+            let on_ancestor = ancestor_surfaces
+                .iter()
+                .any(|anc| surfaces_coincide(surf, anc, tol));
+            let on_parent = parent_surfaces
+                .iter()
+                .any(|p| surfaces_coincide(surf, p, tol));
+            if on_ancestor && !on_parent && !merged.contains(&face.id) {
+                merged.push(face.id);
+            }
+        }
+        dst.set_feature_origins(&feature_id, merged);
     }
 }
 

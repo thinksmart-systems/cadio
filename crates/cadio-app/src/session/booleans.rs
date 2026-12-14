@@ -79,6 +79,10 @@ impl Session {
             std::iter::once(params.b.as_str()).chain(params.tools.iter().map(String::as_str))
         {
             let tool_body = self.operand(tool_id).ok();
+            if let Some(tool_b) = tool_body.as_deref() {
+                self.brep_scope
+                    .propagate_tool_lineage(&id, tool_id, &first, tool_b, &made_body);
+            }
             let tool_face_ids = detect_boolean_tool_faces(
                 &first,
                 tool_body.as_deref(),
