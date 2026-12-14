@@ -60,7 +60,7 @@ pub(super) fn render(w: Window) -> View {
     let field = palette_parts
         .bind_input(
             input()
-                .placeholder("Find command by name, identifier or group")
+                .placeholder("Find command or ask Alan (⌘K)")
                 .h(px(t.control_height))
                 .bg(crate::theme::nsh::secondary)
                 .text_color(crate::theme::nsh::foreground),
@@ -70,12 +70,84 @@ pub(super) fn render(w: Window) -> View {
             query_rev.update(|n| *n = n.wrapping_add(1));
             let _ = w.run("ui.picker_query", json!({"query": v}));
         });
+    let alan_strip = dynamic(move || {
+        w.changed.get();
+        let (prompt_text, busy, status_line, output_preview, can_undo, rollback_steps) =
+            w.read(|s| {
+                let rev = s.session().revision();
+                let undo_depth = s.session().undo_depth();
+                let origin = s.document_origin();
+                (
+                    s.query.trim().to_owned(),
+                    s.alan_bar.is_busy(),
+                    s.alan_bar.status_line.clone(),
+                    s.alan_bar.output_preview.clone(),
+                    s.alan_bar.can_undo(rev, undo_depth, origin),
+                    s.alan_bar.rollback_steps(rev, undo_depth, origin),
+                )
+            });
+        let ask_label = if prompt_text.is_empty() {
+            "Ask Alan".to_owned()
+        } else {
+            format!("Ask Alan: {prompt_text}")
+        };
+        let mut bar_row = row().gap(px(6.)).items_center();
+        if !busy {
+            bar_row = bar_row.child(local_button(w, "palette:ask_alan", &ask_label, move || {
+                w.workbench_event(|s| {
+                    let prompt = s.query.trim().to_owned();
+                    let rev = s.session().revision();
+                    let depth = s.session().undo_depth();
+                    let origin = s.document_origin();
+                    s.alan_bar.request_submit(&prompt, rev, depth, origin);
+                    Ok(())
+                });
+            }));
+        }
+        if busy {
+            bar_row = bar_row.child(local_button(w, "palette:alan_stop", "Stop", move || {
+                w.workbench_event(|s| {
+                    s.alan_bar.request_stop();
+                    Ok(())
+                });
+            }));
+        }
+        if can_undo && rollback_steps > 0 {
+            bar_row = bar_row.child(local_button(
+                w,
+                "palette:alan_undo",
+                "Undo Alan",
+                move || {
+                    for _ in 0..rollback_steps {
+                        let _ = w.run("edit.undo", json!({}));
+                    }
+                    w.workbench_event(|s| {
+                        let rev = s.session().revision();
+                        s.alan_bar.mark_undone(rev);
+                        Ok(())
+                    });
+                },
+            ));
+        }
+        let mut container = col().gap(px(4.)).child(bar_row);
+        if !status_line.is_empty() {
+            container =
+                container.child(text(status_line).text_color(crate::theme::nsh::muted_foreground));
+        }
+        if !output_preview.is_empty() {
+            container =
+                container.child(text(output_preview).text_color(crate::theme::nsh::foreground));
+        }
+        container
+    });
     col()
         .w_full()
         .h(px(230.))
         .p(px(6.))
+        .gap(px(4.))
         .bg(crate::theme::nsh::muted)
         .child(field)
+        .child(alan_strip)
         .child(scroll().flex_1().child(dynamic(move || {
             query_rev.get();
             let q = query.get();

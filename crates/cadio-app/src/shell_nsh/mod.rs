@@ -20,6 +20,7 @@ macro_rules! color {
 }
 
 mod agent;
+mod alan_bar;
 mod controls;
 mod design;
 mod drawing;
@@ -60,7 +61,9 @@ pub fn native_workbench(
             }
         }
     });
-    agent::mount(state.clone(), changed);
+    let agent_core = Rc::new(RefCell::new(crate::agent::AgentCore::new()));
+    agent::mount(state.clone(), agent_core.clone(), changed);
+    alan_bar::mount(state.clone(), agent_core, changed);
     let viewport = viewport::viewport(state.clone(), changed);
     controls::workbench(state, changed, viewport)
 }
