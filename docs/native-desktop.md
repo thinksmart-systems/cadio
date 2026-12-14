@@ -36,14 +36,14 @@ sh scripts/install.sh --local build/cadio-linux/Cadio
 
 ## Updates
 
-After a public release and its manifest exist, run `sh scripts/install.sh --channel stable` or `--channel beta`. A local checkout is unnecessary when using a verified copy of that script. For the first install, the public release includes the same bootstrap script that ships inside the application.
+For a managed install of [CADIO Beta](https://usecad.io/#download), download the installer and select the beta channel explicitly. The installer defaults to stable on a new machine, which requires a published stable release.
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSLo install-cadio.sh https://github.com/thinksmart-systems/cadio/releases/latest/download/install.sh
-sh install-cadio.sh --channel stable
+curl --proto '=https' --tlsv1.2 -fsSLo install-cadio.sh https://usecad.io/install.sh
+sh install-cadio.sh --channel beta
 ```
 
-The beta bootstrap is also available at `https://github.com/thinksmart-systems/cadio/releases/download/beta/install.sh` after the first published beta. The one-line bootstrap also accepts the channel through standard input, for example `curl -fsSL https://github.com/thinksmart-systems/cadio/releases/download/beta/install.sh | sh -s -- --channel beta`. A pinned install accepts `--version`, and `--dry-run` previews the transaction.
+The [beta channel](https://github.com/thinksmart-systems/cadio/releases/tag/beta) also hosts the bootstrap script and manifest. Use `--version` to pin a build or `--dry-run` to preview the transaction.
 
 The installer resolves GitHub release metadata, checks product, version, architecture and SHA-256, verifies the macOS signature and Gatekeeper assessment, and refuses to replace an unowned app or CLI. Development bundles require the explicit `--local` option and cannot replace a managed public installation.
 

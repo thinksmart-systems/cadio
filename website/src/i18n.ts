@@ -26,25 +26,7 @@ export const MCP_SNIPPETS = {
 }`,
 } as const
 
-export const INSTALL_SNIPPETS = {
-  stable: `# macOS (Apple Silicon) & Linux (x86_64)
-curl -fsSL ${SITE_URL}/install.sh | sh
-
-# Self-update anytime
-cadio update`,
-  beta: `# Beta channel — macOS (Apple Silicon) & Linux (x86_64)
-curl -fsSL ${SITE_URL}/install.sh | sh -s -- --channel beta
-
-# Switch channels or update
-cadio update`,
-  source: `git clone ${REPO_URL}.git
-cd cadio
-cargo fetch --locked
-just ui          # desktop workbench
-just agent-demo  # worked agent example`,
-} as const
-
-export const QUICKSTART_CMD = INSTALL_SNIPPETS.stable
+export const BETA_INSTALL = [`curl -fsSL ${SITE_URL}/install.sh |`, 'sh -s -- --channel beta'] as const
 
 export function detectInitialLocale(): Locale {
   if (typeof document === 'undefined') return 'en'
