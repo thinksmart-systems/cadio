@@ -138,8 +138,7 @@ impl AlanBarState {
     }
 
     pub(super) fn matches_origin(&self, current_origin: (u64, u64)) -> bool {
-        self.target_origin
-            .is_none_or(|expected| expected == current_origin)
+        self.target_origin == Some(current_origin)
     }
 
     pub(super) fn take_pending_submit(&mut self) -> Option<String> {
@@ -223,15 +222,16 @@ impl AlanBarState {
         }
     }
 
-    /// Whether one-click Undo Alan is available (Alan actually produced edits on the
-    /// originating document and no unrelated human edit intervened).
+    /// Whether one-click Undo Alan is available (turn has completed, Alan actually produced edits
+    /// on the originating document, and no unrelated human edit intervened).
     pub(super) fn can_undo(
         &self,
         current_revision: u64,
         current_undo_depth: usize,
         current_origin: (u64, u64),
     ) -> bool {
-        if self.human_intervened
+        if self.is_busy()
+            || self.human_intervened
             || self.alan_undo_steps == 0
             || !self.matches_origin(current_origin)
         {
@@ -1147,6 +1147,9 @@ mod tests {
 
         // Alan explicitly applies a 2-step mutation (rev 0 -> 2, undo 0 -> 2).
         bar.record_alan_mutation(0, 2, 0, 2);
+        // Undo Alan must stay disabled while the turn is still running.
+        assert!(!bar.can_undo(2, 2, origin));
+        assert_eq!(bar.rollback_steps(2, 2, origin), 0);
 
         bar.apply_update(
             AlanBarUpdate::TurnFinished {
