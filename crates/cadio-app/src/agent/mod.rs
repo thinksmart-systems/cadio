@@ -10,11 +10,16 @@
 
 use std::path::PathBuf;
 
+pub mod ap_fs;
+pub mod ap_server;
+pub mod ap_wire;
 pub mod channel;
 pub mod host;
 pub mod journal;
 pub mod policy;
 
+pub use ap_fs::CadioApFs;
+pub use ap_server::{AP_SOCKET_NAME, ApClient, ApServer};
 pub use channel::{Channel, Next};
 pub use host::{AgentCore, Decision, Host};
 pub use journal::{Entry, Journal};

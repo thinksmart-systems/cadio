@@ -6,23 +6,25 @@
 
 use std::path::PathBuf;
 
-use crate::agent::{Host, Request, channel};
+use crate::agent::{ApServer, CadioApFs, Host, Request, channel};
 
 pub fn run(args: Vec<String>) {
     let mut args = args.into_iter();
     let subcommand = args.next().unwrap_or_default();
     match subcommand.as_str() {
         "serve" => serve(args.collect()),
+        "ap" => serve_ap(args.collect()),
         "status" => status(),
         "call" => call(args.collect()),
         "journal" => journal(args.collect()),
         other => {
             eprintln!(
-                "usage: cadio agent <serve|status|call|journal>\n\
-                 \x20 serve [--document <path>]   run a headless host and open the channel\n\
-                 \x20 status                      what is listening\n\
-                 \x20 call <id> [<json>]          send one command to the running channel\n\
-                 \x20 journal                    read what the channel has carried\n\
+                "usage: cadio agent <serve|ap|status|call|journal>\n\
+                 \x20 serve [--document <path>]                     run a headless host and open the channel\n\
+                 \x20 ap [--document <path>] [--socket <path>]      export /mnt/cadio as an aP FileServer\n\
+                 \x20 status                                        what is listening\n\
+                 \x20 call <id> [<json>]                            send one command to the running channel\n\
+                 \x20 journal                                       read what the channel has carried\n\
                  (unknown subcommand `{other}`)"
             );
             std::process::exit(2);
@@ -224,6 +226,70 @@ fn serve(args: Vec<String>) {
     };
     if let Err(error) = channel.serve(answer) {
         eprintln!("the agent channel stopped: {error}");
+        std::process::exit(1);
+    }
+}
+
+/// A headless host exporting `/mnt/cadio` as an `aP` FileServer over `cadio.ap.sock`.
+fn serve_ap(args: Vec<String>) {
+    let mut args = args.into_iter();
+    let mut document: Option<PathBuf> = None;
+    let mut socket: Option<PathBuf> = None;
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--document" => {
+                document = args.next().map(PathBuf::from);
+            }
+            "--socket" => {
+                socket = args.next().map(PathBuf::from);
+            }
+            other => {
+                eprintln!("unknown option `{other}`");
+                std::process::exit(2);
+            }
+        }
+    }
+
+    let mut host = Host::new();
+    if let Some(path) = document {
+        let request = Request {
+            id: "doc.open".to_owned(),
+            params: serde_json::json!({ "path": path.display().to_string() }),
+            token: String::new(),
+            if_revision: None,
+            allow_paths: vec![
+                path.parent()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from(".")),
+            ],
+        };
+        let opened = host.call(request);
+        if !opened.ok {
+            eprintln!(
+                "cannot open {}: {}",
+                path.display(),
+                opened
+                    .error
+                    .map(|error| error.to_string())
+                    .unwrap_or_default()
+            );
+            std::process::exit(2);
+        }
+    }
+
+    let server = match socket {
+        Some(path) => ApServer::open_at(&path),
+        None => ApServer::open(),
+    }
+    .unwrap_or_else(|error| {
+        eprintln!("cannot open the aP FileServer socket: {error}");
+        std::process::exit(2);
+    });
+    println!("listening on {}", server.socket().display());
+
+    let fs = CadioApFs::new(host);
+    if let Err(error) = server.serve(fs) {
+        eprintln!("the aP FileServer stopped: {error}");
         std::process::exit(1);
     }
 }
