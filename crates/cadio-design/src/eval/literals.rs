@@ -903,6 +903,21 @@ impl EvalCtx<'_> {
                     Some((v, fspan)) => expect_opt_str(v, *fspan, self.source)?,
                     None => None,
                 };
+                let selector = match field_vals.get("selector") {
+                    Some((Value::Option(Some(inner)), fspan)) => {
+                        Some(expect_face_selector(inner, *fspan, self.source)?)
+                    }
+                    Some((Value::Option(None), _)) | None => None,
+                    Some((other, fspan)) => {
+                        return Err(self.source.err(
+                            *fspan,
+                            format!(
+                                "expected Option<FaceSelector>, found {}",
+                                value_kind_name(other)
+                            ),
+                        ));
+                    }
+                };
                 let mut fields = Vec::new();
                 neutral_plane.push_fields("neutral_plane", active_loop, &mut fields);
                 pull_direction.push_fields("pull_direction", active_loop, &mut fields);
@@ -916,7 +931,7 @@ impl EvalCtx<'_> {
                         pull_direction: pull_direction.to_direction_ref(),
                         angle_degrees: angle_degrees.value,
                         unit,
-                        selector: None,
+                        selector,
                     }),
                     fields,
                 }))
@@ -1131,13 +1146,44 @@ impl EvalCtx<'_> {
                     Some((v, fspan)) => expect_opt_str(v, *fspan, self.source)?,
                     None => None,
                 };
+                let face_ids = match field_vals.get("face_ids") {
+                    Some((Value::Option(Some(inner)), fspan)) => {
+                        Some(expect_u64_list(inner, *fspan, self.source)?)
+                    }
+                    Some((Value::Option(None), _)) | None => None,
+                    Some((other, fspan)) => {
+                        return Err(self.source.err(
+                            *fspan,
+                            format!(
+                                "expected Option<Vec<u64>>, found {}",
+                                value_kind_name(other)
+                            ),
+                        ));
+                    }
+                };
+                let selector = match field_vals.get("selector") {
+                    Some((Value::Option(Some(inner)), fspan)) => {
+                        Some(expect_face_selector(inner, *fspan, self.source)?)
+                    }
+                    Some((Value::Option(None), _)) | None => None,
+                    Some((other, fspan)) => {
+                        return Err(self.source.err(
+                            *fspan,
+                            format!(
+                                "expected Option<FaceSelector>, found {}",
+                                value_kind_name(other)
+                            ),
+                        ));
+                    }
+                };
                 let fields = self.scalar_fields(&[("wall", wall.clone())], active_loop);
                 Ok(Value::Command(TrackedCommand {
                     command: Command::Shell(ShellParams {
                         id,
                         wall: wall.value,
                         open,
-                        ..Default::default()
+                        face_ids,
+                        selector,
                     }),
                     fields,
                 }))

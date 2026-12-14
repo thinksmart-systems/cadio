@@ -545,4 +545,66 @@ pub fn bracket() -> Part {
             assert_eq!(a.params, b.params);
         }
     }
+
+    #[test]
+    fn lift_and_eval_preserve_shell_face_ids_and_unit_aware_draft_selector() {
+        use cadio_model::{Document, DocumentId, Record, Unit};
+        let mut doc = Document::new(
+            DocumentId::new("fallback-roundtrip").expect("id"),
+            "Fallback Roundtrip",
+            Unit::Millimetre,
+        );
+        doc.push(Record::new(
+            "p/box",
+            cadio_model::commands::CREATE_BODY,
+            serde_json::json!({ "width": 20.0, "height": 10.0, "below": 2.0, "above": 2.0 }),
+        ));
+        doc.push(Record::new(
+            "p/taper",
+            cadio_model::commands::DRAFT,
+            serde_json::to_value(DraftParams {
+                id: "p/box".to_owned(),
+                faces: Vec::new(),
+                face_ids: None,
+                neutral_plane: cadio_model::commands::PlaneRef::Named("xy".to_owned()),
+                pull_direction: cadio_model::commands::DirectionRef::Named("z".to_owned()),
+                angle_degrees: 3.0,
+                unit: Some("mm".to_owned()),
+                selector: Some(FaceSelector::Sides),
+            })
+            .expect("draft params"),
+        ));
+        doc.push(Record::new(
+            "p/hollow",
+            cadio_model::commands::SHELL,
+            serde_json::to_value(ShellParams {
+                id: "p/taper".to_owned(),
+                wall: 1.5,
+                open: None,
+                face_ids: Some(vec![7, 9]),
+                selector: None,
+            })
+            .expect("shell params"),
+        ));
+
+        let lifted = crate::lift_document(&doc);
+        assert!(lifted.unlifted.is_empty(), "records must lift cleanly");
+        assert!(lifted.source.contains("face_ids: Some(vec![7, 9])"));
+        assert!(
+            lifted
+                .source
+                .contains("selector: Some(faces().sides().into_selector())")
+        );
+
+        let re_eval = crate::eval_rust_dsl(&lifted.source).expect("re-eval fallback source");
+        assert_eq!(re_eval.document.program.len(), 3);
+        let decoded_draft: DraftParams =
+            serde_json::from_value(re_eval.document.program[1].params.clone()).expect("draft");
+        assert_eq!(decoded_draft.selector, Some(FaceSelector::Sides));
+        assert_eq!(decoded_draft.unit.as_deref(), Some("mm"));
+        let decoded_shell: ShellParams =
+            serde_json::from_value(re_eval.document.program[2].params.clone()).expect("shell");
+        assert_eq!(decoded_shell.face_ids, Some(vec![7, 9]));
+        assert_eq!(decoded_shell.open, None);
+    }
 }

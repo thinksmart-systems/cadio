@@ -237,8 +237,8 @@ impl BRepScope {
         }
     }
 
-    /// Tag specific faces on `owner_feature`'s lineage journal as originating from `source_feature`.
-    pub fn tag_feature_faces(
+    /// Replace the origin face set for `source_feature` on `owner_feature`'s lineage journal.
+    pub fn set_feature_faces(
         &mut self,
         owner_feature: &str,
         source_feature: &str,
@@ -248,11 +248,11 @@ impl BRepScope {
         let entry = self.features.entry(owner_feature.to_owned()).or_default();
         entry
             .journal
-            .tag_feature(source_feature, ids.iter().copied());
+            .set_feature_origins(source_feature, ids.iter().copied());
         if let Some((_, leaf)) = source_feature.rsplit_once('/')
             && !leaf.is_empty()
         {
-            entry.journal.tag_feature(leaf, ids);
+            entry.journal.set_feature_origins(leaf, ids);
         }
     }
 

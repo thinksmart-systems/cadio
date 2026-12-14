@@ -594,6 +594,21 @@ impl TopologyJournal {
         }
     }
 
+    /// Replace the origin entity list for `feature_id` with `ids` in deterministic order.
+    pub fn set_feature_origins(
+        &mut self,
+        feature_id: impl Into<String>,
+        ids: impl IntoIterator<Item = EntityId>,
+    ) {
+        let mut deduped = Vec::new();
+        for id in ids {
+            if !deduped.contains(&id) {
+                deduped.push(id);
+            }
+        }
+        self.feature_origins.insert(feature_id.into(), deduped);
+    }
+
     /// Whether `feature_id` is recorded in this journal's feature lineage map.
     pub fn has_feature(&self, feature_id: &str) -> bool {
         self.feature_origins.contains_key(feature_id)

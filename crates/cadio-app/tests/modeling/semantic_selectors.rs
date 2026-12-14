@@ -269,3 +269,114 @@ fn empty_selection_and_unknown_feature_refuse_without_mutating_revision() {
     assert!(err.to_string().contains("missing_bore"));
     assert_eq!(session.revision(), rev_before);
 }
+
+#[test]
+fn sequential_bores_keep_distinct_tool_and_cut_lineage() {
+    let reg = strict_registry();
+    let mut session = Session::new();
+    let plate = call_session(
+        &reg,
+        &mut session,
+        "doc.create_body",
+        json!({ "width": 40.0, "height": 16.0, "below": 2.0, "above": 2.0 }),
+    )
+    .expect("create plate");
+    let plate_id = plate["id"].as_str().expect("plate id").to_owned();
+
+    let bore1 = call_session(
+        &reg,
+        &mut session,
+        "doc.create_cylinder",
+        json!({ "radius": 2.0, "height": 10.0 }),
+    )
+    .expect("bore1");
+    let bore1_id = bore1["id"].as_str().expect("bore1 id").to_owned();
+    call_session(
+        &reg,
+        &mut session,
+        "doc.place",
+        json!({ "id": bore1_id, "x": -8.0, "y": 0.0, "z": 0.0 }),
+    )
+    .expect("place bore1");
+
+    let cut1 = call_session(
+        &reg,
+        &mut session,
+        "doc.cut",
+        json!({ "target": plate_id, "tool": bore1_id }),
+    )
+    .expect("cut1");
+    let cut1_id = cut1["id"].as_str().expect("cut1 id").to_owned();
+
+    let bore2 = call_session(
+        &reg,
+        &mut session,
+        "doc.create_cylinder",
+        json!({ "radius": 2.5, "height": 10.0 }),
+    )
+    .expect("bore2");
+    let bore2_id = bore2["id"].as_str().expect("bore2 id").to_owned();
+    call_session(
+        &reg,
+        &mut session,
+        "doc.place",
+        json!({ "id": bore2_id, "x": 8.0, "y": 0.0, "z": 0.0 }),
+    )
+    .expect("place bore2");
+
+    let cut2 = call_session(
+        &reg,
+        &mut session,
+        "doc.cut",
+        json!({ "target": cut1_id, "tool": bore2_id }),
+    )
+    .expect("cut2");
+    let cut2_id = cut2["id"].as_str().expect("cut2 id").to_owned();
+
+    let body = session
+        .features()
+        .iter()
+        .find(|f| f.id == cut2_id)
+        .and_then(|f| f.body.as_ref())
+        .expect("cut2 body");
+    let journal = session
+        .brep_scope()
+        .feature_journal(&cut2_id)
+        .expect("cut2 journal");
+
+    // CreatedBy(bore2) and CreatedBy(cut2) select ONLY the second bore wall (1 face), never bore1.
+    let bore2_faces = cadio_kernel::selector::select_faces(
+        body,
+        Some(journal),
+        &FaceSelector::CreatedBy {
+            feature: bore2_id.clone(),
+        },
+    )
+    .expect("created_by bore2");
+    let cut2_faces = cadio_kernel::selector::select_faces(
+        body,
+        Some(journal),
+        &FaceSelector::CreatedBy {
+            feature: cut2_id.clone(),
+        },
+    )
+    .expect("created_by cut2");
+    assert_eq!(bore2_faces.len(), 1, "only second bore wall");
+    assert_eq!(cut2_faces, bore2_faces);
+
+    // SeamOf(bore2) and SeamOf(cut2) select ONLY the 2 rims of the second bore (not bore1's rims).
+    let bore2_seam = cadio_kernel::selector::select_edges(
+        body,
+        Some(journal),
+        &EdgeSelector::SeamOf { feature: bore2_id },
+    )
+    .expect("seam_of bore2");
+    let cut2_seam = cadio_kernel::selector::select_edges(
+        body,
+        Some(journal),
+        &EdgeSelector::SeamOf { feature: cut2_id },
+    )
+    .expect("seam_of cut2");
+    assert_eq!(bore2_seam.len(), 2, "only second bore top+bottom rims");
+    assert_eq!(cut2_seam, bore2_seam);
+}

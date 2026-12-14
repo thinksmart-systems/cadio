@@ -76,6 +76,24 @@ pub(super) fn lift_shell_record(
             ", {})",
             crate::selector::format_face_selector(selector)
         ));
+    } else if let Some(face_ids) = &p.face_ids {
+        imports.cmd_imports.insert("Command");
+        imports.cmd_imports.insert("ShellParams");
+        let items = face_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        w.push_str(&format!(
+            "        .feature({}, Command::Shell(ShellParams {{ id: {}.to_owned(), wall: ",
+            rust_str(feature_id),
+            rust_str(&p.id),
+        ));
+        w.push_field(p.wall, record, record_index, "wall", "wall", bindings);
+        w.push_line(&format!(
+            ", open: None, face_ids: Some(vec![{items}]), selector: None }}))"
+        ));
+        w.push_line("        .expect(\"valid unique feature id\")");
     } else {
         let open = p.open.as_deref().unwrap_or("top");
         w.push_str(&format!(
@@ -283,8 +301,18 @@ pub(super) fn lift_draft_record(
             "angle_degrees",
             bindings,
         );
+        let selector_expr = match &p.selector {
+            Some(sel) => {
+                imports.selectors = true;
+                format!(
+                    "Some({}.into_selector())",
+                    crate::selector::format_face_selector(sel)
+                )
+            }
+            None => "None".to_owned(),
+        };
         w.push_line(&format!(
-            ", unit: {}, selector: None }}))",
+            ", unit: {}, selector: {selector_expr} }}))",
             opt_str_owned(p.unit.as_deref())
         ));
         w.push_line("        .expect(\"valid unique feature id\")");
