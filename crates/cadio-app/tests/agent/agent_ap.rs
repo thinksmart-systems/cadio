@@ -144,13 +144,12 @@ fn unix_socket_exports_cadio_ap_tree_enforces_ro_and_preserves_stale_revision() 
         .expect("wire")
         .expect("read report");
     let report: serde_json::Value = serde_json::from_slice(&report_bytes).expect("report json");
-    let volume = report["bodies"][0]["volume"]
-        .as_f64()
-        .or_else(|| report["features"][0]["volume"].as_f64());
-    if let Some(v) = volume {
-        let expected = 2000.0 - 90.0 * std::f64::consts::PI;
-        assert!((v - expected).abs() < 1e-2, "unexpected volume {v}");
-    }
+    let volume = report["volume"].as_f64().expect("numeric report volume");
+    let expected = 2000.0 - 90.0 * std::f64::consts::PI;
+    assert!(
+        (volume - expected).abs() < 1e-2,
+        "unexpected volume {volume}"
+    );
 
     // 6. Stale if_revision refuses without mutating.
     let stale_bytes = client
@@ -306,13 +305,12 @@ fn alan_host_serve_mounts_cadio_ap_and_executes_modeling_loop() {
             .expect("read /mnt/cadio/doc/report.json");
         let report: serde_json::Value =
             serde_json::from_slice(&report_bytes).expect("valid report JSON");
-        let volume = report["bodies"][0]["volume"]
-            .as_f64()
-            .or_else(|| report["features"][0]["volume"].as_f64());
-        if let Some(v) = volume {
-            let expected = 2000.0 - 90.0 * std::f64::consts::PI;
-            assert!((v - expected).abs() < 1e-2, "unexpected volume {v}");
-        }
+        let volume = report["volume"].as_f64().expect("numeric report volume");
+        let expected = 2000.0 - 90.0 * std::f64::consts::PI;
+        assert!(
+            (volume - expected).abs() < 1e-2,
+            "unexpected volume {volume}"
+        );
 
         // 4. Verify /mnt/cadio/view/capture.png returns a valid PNG without mutating revision.
         match client.read_file("/mnt/cadio/view/capture.png").await {
