@@ -42,10 +42,8 @@ fn interactive_parameter_changes_share_a_target_but_new_features_cannot_share_an
     append_width(&mut a, "h2", 70);
     b.push(inspect("h2", json!({"height":40})));
     let result = merge(&base, &a, &b).unwrap();
-    assert_eq!(
-        result.program[1].params["params"],
-        json!({"width":70,"height":40})
-    );
+    let params = &result.program[1].params["params"];
+    assert_eq!(params, &json!({"width":70,"height":40}));
     b.program[1].params["params"]["width"] = json!(72);
     assert_eq!(conflict(&base, &a, &b), "h2.params.width");
     b.program[1].params["id"] = json!("f2");
@@ -371,10 +369,13 @@ fn a_feature_finish_is_independent_of_its_stock_and_edge_operations() {
         let key = format!("feature.f1.{command}.radius");
         assert_eq!(conflict(&base, &a, &b), key);
         if command == "doc.fillet" {
-            b.program[2].params["edge_ids"] = json!([7]);
-            let result = merge(&base, &a, &b).unwrap();
-            assert_eq!(result.program[1].params["radius"], 2);
-            assert_eq!(result.program[2].params["radius"], 3);
+            let selector = json!({"kind":"vertical"});
+            for (key, value) in [("edge_ids", json!([7])), ("selector", selector)] {
+                b.program[2] = edit("h3", command, json!({"radius":3,(key):value}));
+                let result = merge(&base, &a, &b).unwrap();
+                assert_eq!(result.program[1].params["radius"], 2);
+                assert_eq!(result.program[2].params["radius"], 3);
+            }
         }
     }
 }
@@ -388,10 +389,8 @@ fn independent_finish_fields_merge_but_replacement_clears_unspecified_edges() {
     b.program[1].params["edges"] = json!([1]);
     for (left, right) in [(&a, &b), (&b, &a)] {
         let result = merge(&base, left, right).unwrap();
-        assert_eq!(
-            result.program[1].params,
-            json!({"id":"f1","radius":2,"edges":[1]})
-        );
+        let expected = json!({"id":"f1","radius":2,"edges":[1]});
+        assert_eq!(result.program[1].params, expected);
     }
     a.push(edit("h3", "doc.fillet", json!({"radius":3})));
     assert_eq!(conflict(&base, &a, &b), "feature.f1.doc.fillet.edges");

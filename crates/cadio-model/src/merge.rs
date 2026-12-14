@@ -198,7 +198,9 @@ fn assignments<'a>(
             }
             // A later recipe finish replaces all its fields, including omitted edges.
             commands::FILLET | "doc.fillet_four"
-                if r.params["edge_ids"].is_null() && r.params["seed_edge"].is_null() =>
+                if ["edge_ids", "seed_edge", "selector"]
+                    .iter()
+                    .all(|k| r.params[*k].is_null()) =>
             {
                 owner = format!("{owner}.{cmd}");
                 retire(format!("{owner}."));
