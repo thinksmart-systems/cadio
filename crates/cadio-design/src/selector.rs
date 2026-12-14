@@ -742,6 +742,22 @@ pub fn bracket() -> Part {
             .body()
             .expect("native non-boolean feature created_by(bevel) resolves introduced faces");
         assert!(cadio_kernel::mass::volume(&bevel_draft) > 0.0);
+
+        // 6. Native shell preserves parent lineage for downstream selectors targeting the shell.
+        let shelled_draft = Part::new("shell_lineage")
+            .box_("base", 24.0, 16.0, 4.0, 4.0)
+            .shell_selected("hollow", "base", 1.0, faces().top())
+            .draft_selected(
+                "taper",
+                "hollow",
+                faces().created_by("base").sides(),
+                "xy",
+                "z",
+                1.0,
+            )
+            .body()
+            .expect("native shell preserves parent lineage for created_by(base)");
+        assert!(cadio_kernel::mass::volume(&shelled_draft) > 0.0);
     }
 
     #[test]
@@ -783,6 +799,16 @@ pub fn param_part() -> Part {
             lifted.source.contains(".coord_gt(Axis::Z, z_cut)"),
             "{}",
             lifted.source
+        );
+
+        // Typed fallback (e.g. fillet with continuity: Some(G1)) must also preserve selector bindings.
+        let mut fallback_doc = eval.document.clone();
+        fallback_doc.program[1].params["continuity"] = serde_json::json!("g1");
+        let lifted_fallback = crate::lift_document(&fallback_doc);
+        assert!(
+            lifted_fallback.source.contains(".sharp(sharp_deg)"),
+            "typed fallback lost selector binding:\n{}",
+            lifted_fallback.source
         );
     }
 }

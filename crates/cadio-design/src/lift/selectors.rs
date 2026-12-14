@@ -244,17 +244,59 @@ fn push_edge_selector_expr(
     }
 }
 
+pub(super) fn finish_fillet_fallback(
+    w: &mut SourceWriter,
+    imports: &mut UsedImports,
+    bindings: &LiftContext<'_>,
+    record: &Record,
+    record_index: usize,
+    p: &FilletParams,
+) {
+    if let Some(chordal_width) = p.chordal_width {
+        w.push_str(", chordal_width: Some(");
+        w.push_field(
+            chordal_width,
+            record,
+            record_index,
+            "chordal_width",
+            "chordal_width",
+            bindings,
+        );
+        w.push_str(")");
+    }
+    if let Some(continuity) = p.continuity {
+        imports.cmd_imports.insert("BlendContinuityMode");
+        let variant = match continuity {
+            cadio_model::commands::BlendContinuityMode::G1 => "G1",
+            cadio_model::commands::BlendContinuityMode::G2 => "G2",
+        };
+        w.push_str(&format!(
+            ", continuity: Some(BlendContinuityMode::{variant})"
+        ));
+    }
+    finish_edge_fallback(
+        w,
+        imports,
+        bindings,
+        record,
+        record_index,
+        p.selector.as_ref(),
+    );
+}
+
 pub(super) fn finish_edge_fallback(
     w: &mut SourceWriter,
     imports: &mut UsedImports,
+    bindings: &LiftContext<'_>,
+    record: &Record,
+    record_index: usize,
     selector: Option<&cadio_model::EdgeSelector>,
 ) {
     if let Some(sel) = selector {
         imports.selectors = true;
-        w.push_str(&format!(
-            ", selector: Some({}.into_selector())",
-            crate::selector::format_edge_selector(sel)
-        ));
+        w.push_str(", selector: Some(");
+        push_edge_selector_expr(w, sel, "selector", record, record_index, bindings);
+        w.push_str(".into_selector())");
     }
     w.push_line(", ..Default::default() }))");
     w.push_line("        .expect(\"valid unique feature id\")");

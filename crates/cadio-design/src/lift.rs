@@ -1293,29 +1293,7 @@ fn emit_part_feature(
                 }
                 w.push_str(", radius: ");
                 w.push_field(p.radius, record, record_index, "radius", "radius", bindings);
-                if let Some(chordal_width) = p.chordal_width {
-                    w.push_str(", chordal_width: Some(");
-                    w.push_field(
-                        chordal_width,
-                        record,
-                        record_index,
-                        "chordal_width",
-                        "chordal_width",
-                        bindings,
-                    );
-                    w.push_str(")");
-                }
-                if let Some(continuity) = p.continuity {
-                    imports.cmd_imports.insert("BlendContinuityMode");
-                    let variant = match continuity {
-                        BlendContinuityMode::G1 => "G1",
-                        BlendContinuityMode::G2 => "G2",
-                    };
-                    w.push_str(&format!(
-                        ", continuity: Some(BlendContinuityMode::{variant})"
-                    ));
-                }
-                selectors::finish_edge_fallback(w, imports, p.selector.as_ref());
+                selectors::finish_fillet_fallback(w, imports, bindings, record, record_index, &p);
             }
             let end_line = w.current_line() - 1;
             w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
@@ -1732,7 +1710,14 @@ fn emit_part_feature(
                     "distance",
                     bindings,
                 );
-                selectors::finish_edge_fallback(w, imports, p.selector.as_ref());
+                selectors::finish_edge_fallback(
+                    w,
+                    imports,
+                    bindings,
+                    record,
+                    record_index,
+                    p.selector.as_ref(),
+                );
             }
             let end_line = w.current_line() - 1;
             w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);

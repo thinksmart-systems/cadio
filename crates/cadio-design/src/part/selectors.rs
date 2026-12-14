@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use cadio_model::commands::{
-    BOOLEAN, BooleanParams, CUT, ChamferParams, CutBodiesParams, ShellParams,
+    BOOLEAN, BooleanParams, CUT, ChamferParams, CutBodiesParams, SHELL, ShellParams,
 };
 use cadio_model::{
     Body, EdgeSelector, EntityId, FaceSelector, SurfaceDef, Tolerance, TopologyJournal,
@@ -44,9 +44,9 @@ impl NativeLineage {
             let tool_faces = detect_tool_faces(parent_body, tool_body, body);
             set_tagged_faces(&mut journal, &tool_id, &tool_faces);
             set_tagged_faces(&mut journal, identity, &tool_faces);
-        } else if let Some(target) = &feature.target {
-            let parent_body = built.get(target).map(|(b, _)| b);
-            if let Some(parent_j) = self.journals.get(target) {
+        } else if let Some(target) = native_target_id(feature) {
+            let parent_body = built.get(&target).map(|(b, _)| b);
+            if let Some(parent_j) = self.journals.get(&target) {
                 propagate_ancestor_lineage(&mut journal, parent_j, parent_body, body);
             }
             if identity != target.as_str() {
@@ -62,6 +62,18 @@ impl NativeLineage {
         }
         self.journals.insert(identity.to_owned(), journal);
     }
+}
+
+fn native_target_id(feature: &Feature) -> Option<String> {
+    if let Some(target) = &feature.target {
+        return Some(target.clone());
+    }
+    if feature.command == SHELL {
+        return serde_json::from_value::<ShellParams>(feature.params.clone())
+            .ok()
+            .map(|p| p.id);
+    }
+    None
 }
 
 /// Evaluate `doc.chamfer` natively, honoring `selector` or explicit edge addressing.
