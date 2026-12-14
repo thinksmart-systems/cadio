@@ -726,6 +726,22 @@ pub fn bracket() -> Part {
             .body()
             .expect("native ancestor created_by(plate) survives boolean cut");
         assert!(cadio_kernel::mass::volume(&plate_draft) > 0.0);
+
+        // 5. Native non-boolean feature registers its own introduced faces for created_by & seam_of.
+        let bevel_draft = Part::new("bevel_lineage")
+            .box_("plate", 24.0, 16.0, 2.0, 2.0)
+            .chamfer_selected("bevel", "plate", edges().vertical(), 1.5)
+            .draft_selected(
+                "taper",
+                "plate",
+                faces().created_by("bevel"),
+                "xy",
+                "z",
+                1.0,
+            )
+            .body()
+            .expect("native non-boolean feature created_by(bevel) resolves introduced faces");
+        assert!(cadio_kernel::mass::volume(&bevel_draft) > 0.0);
     }
 
     #[test]

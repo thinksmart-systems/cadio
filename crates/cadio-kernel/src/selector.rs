@@ -4,7 +4,7 @@
 //! exact analytic surfaces, face orientation (`Face::sense`), dihedral convexity, and
 //! [`TopologyJournal`] lineage without tessellation heuristics or hash-ordered iteration.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cadio_model::selector::{Axis, EdgeSelector, FaceSelector, SurfaceKindFilter};
 use cadio_model::{
@@ -533,22 +533,35 @@ fn matches_surface_kind(surface: &SurfaceDef, filter: SurfaceKindFilter) -> bool
 }
 
 fn face_centroid(body: &Body, face: &Face) -> Option<Point3> {
+    let mut edge_counts: BTreeMap<EntityId, usize> = BTreeMap::new();
+    for loop_ in &face.loops {
+        for coedge in &loop_.coedges {
+            *edge_counts.entry(coedge.edge).or_insert(0) += 1;
+        }
+    }
+    let has_non_seam = edge_counts.values().any(|&c| c == 1);
+
     let mut sum = Vector3::ZERO;
     let mut count = 0usize;
     for loop_ in &face.loops {
         for coedge in &loop_.coedges {
+            if has_non_seam && edge_counts.get(&coedge.edge).copied().unwrap_or(0) > 1 {
+                continue;
+            }
             if let Some(edge) = body.edge(coedge.edge)
                 && let Some(curve) = body.curve(edge.curve)
             {
                 let samples: &[f64] = match curve {
-                    CurveDef::Line { .. } => &[0.0, 0.5],
-                    _ => &[0.0, 0.25, 0.5, 0.75],
+                    CurveDef::Line { .. } => &[0.5],
+                    _ => &[0.125, 0.375, 0.625, 0.875],
                 };
+                let mut edge_sum = Vector3::ZERO;
                 for &t in samples {
-                    let pt = curve.point_at(t);
-                    sum = sum + Vector3::from(pt);
-                    count += 1;
+                    edge_sum = edge_sum + Vector3::from(curve.point_at(t));
                 }
+                let inv_samples = 1.0 / (samples.len() as f64);
+                sum = sum + edge_sum * inv_samples;
+                count += 1;
             }
         }
     }
@@ -1339,5 +1352,58 @@ mod tests {
             .expect_err("free-form dihedral must refuse");
         assert!(matches!(err, KernelError::Unsupported { .. }));
         assert!(err.to_string().contains("outside the analytic closure"));
+    }
+
+    #[test]
+    fn face_centroid_is_orientation_independent_for_centered_extrusion() {
+        // `make_box` extrudes symmetrically from Z = -2 to Z = +2, so all four side faces
+        // are centered at Z = 0.
+        let body = make_box(10.0, 8.0, 4.0);
+
+        let sides_lt_zero = FaceSelector::And {
+            selectors: vec![
+                FaceSelector::Sides,
+                FaceSelector::CoordLt {
+                    axis: Axis::Z,
+                    value: 0.0,
+                },
+            ],
+        };
+        let selected = select_faces(&body, None, &sides_lt_zero).expect("sides coord_lt");
+        assert!(
+            selected.is_empty(),
+            "side faces centered at Z = 0 must not match coord_lt(Z, 0.0): {selected:?}"
+        );
+
+        // Reversing every stored line curve must not change centroid-based selection.
+        let mut reversed = body.clone();
+        for curve in &mut reversed.curves {
+            if let CurveDef::Line {
+                origin,
+                direction,
+                length,
+            } = curve
+            {
+                *origin = Point3::new(
+                    origin.x + direction.x * *length,
+                    origin.y + direction.y * *length,
+                    origin.z + direction.z * *length,
+                );
+                *direction = Vector3::new(-direction.x, -direction.y, -direction.z);
+            }
+        }
+        let sides_lt_eps = FaceSelector::And {
+            selectors: vec![
+                FaceSelector::Sides,
+                FaceSelector::CoordLt {
+                    axis: Axis::Z,
+                    value: 1e-3,
+                },
+            ],
+        };
+        let before = select_faces(&body, None, &sides_lt_eps).expect("before");
+        let after = select_faces(&reversed, None, &sides_lt_eps).expect("after");
+        assert_eq!(before.len(), 4);
+        assert_eq!(before, after);
     }
 }

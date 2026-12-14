@@ -49,6 +49,10 @@ impl NativeLineage {
             if let Some(parent_j) = self.journals.get(target) {
                 propagate_ancestor_lineage(&mut journal, parent_j, parent_body, body);
             }
+            if identity != target.as_str() {
+                let introduced = detect_introduced_faces(parent_body, body);
+                set_tagged_faces(&mut journal, identity, &introduced);
+            }
         } else {
             let all_faces = body_face_ids(body);
             set_tagged_faces(&mut journal, identity, &all_faces);
@@ -284,6 +288,33 @@ fn detect_tool_faces(parent: Option<&Body>, tool: Option<&Body>, result: &Body) 
         .collect()
 }
 
+fn detect_introduced_faces(parent: Option<&Body>, result: &Body) -> Vec<EntityId> {
+    let Some(parent) = parent else {
+        return body_face_ids(result);
+    };
+    let tol = result.tolerance.linear.max(1e-4);
+    let parent_ids: std::collections::BTreeSet<EntityId> =
+        body_face_ids(parent).into_iter().collect();
+    let parent_surfaces: Vec<&SurfaceDef> = parent
+        .shells
+        .iter()
+        .flat_map(|s| s.faces.iter())
+        .filter_map(|f| parent.surface(f.surface))
+        .collect();
+    result
+        .shells
+        .iter()
+        .flat_map(|s| s.faces.iter())
+        .filter(|face| match result.surface(face.surface) {
+            Some(SurfaceDef::Nurbs(_)) | None => !parent_ids.contains(&face.id),
+            Some(surf) => !parent_surfaces
+                .iter()
+                .any(|p| surfaces_coincide(surf, p, tol)),
+        })
+        .map(|face| face.id)
+        .collect()
+}
+
 fn surfaces_coincide(a: &SurfaceDef, b: &SurfaceDef, tol: f64) -> bool {
     match (a, b) {
         (
@@ -335,6 +366,48 @@ fn surfaces_coincide(a: &SurfaceDef, b: &SurfaceDef, tol: f64) -> bool {
                 radius: rb,
             },
         ) => (ra - rb).abs() <= tol && ca.distance(*cb) <= tol,
+        (
+            SurfaceDef::Cone {
+                apex: aa,
+                axis: axa,
+                slope: sa,
+            },
+            SurfaceDef::Cone {
+                apex: ab,
+                axis: axb,
+                slope: sb,
+            },
+        ) => {
+            if (sa - sb).abs() > 1e-4 || aa.distance(*ab) > tol {
+                return false;
+            }
+            let (Some(na), Some(nb)) = (axa.normalized(), axb.normalized()) else {
+                return false;
+            };
+            na.dot(nb).abs() >= 1.0 - 1e-4
+        }
+        (
+            SurfaceDef::Torus {
+                centre: ca,
+                axis: axa,
+                major_radius: ma,
+                minor_radius: mia,
+            },
+            SurfaceDef::Torus {
+                centre: cb,
+                axis: axb,
+                major_radius: mb,
+                minor_radius: mib,
+            },
+        ) => {
+            if (ma - mb).abs() > tol || (mia - mib).abs() > tol || ca.distance(*cb) > tol {
+                return false;
+            }
+            let (Some(na), Some(nb)) = (axa.normalized(), axb.normalized()) else {
+                return false;
+            };
+            na.dot(nb).abs() >= 1.0 - 1e-4
+        }
         _ => false,
     }
 }
