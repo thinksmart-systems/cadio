@@ -765,7 +765,7 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
     }
 }
 
-fn face_area(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
+pub(crate) fn face_area(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
     match surface {
         SurfaceDef::Extrusion {
             generator,

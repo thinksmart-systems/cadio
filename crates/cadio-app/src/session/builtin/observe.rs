@@ -531,5 +531,351 @@ pub(super) fn reports(commands: &mut Vec<Command>) {
             |ctx, _| Ok(ctx.session.bom()),
         )
         .off_tile(),
+        command::<FactsParams, FactsResult>(
+            "observe.facts",
+            "Compile exact B-Rep geometric facts (planes, bores/bosses, symmetry, wall thickness)",
+            "Facts",
+            Group::Observe,
+            None,
+            |ctx, params| compile_session_facts(ctx.session, params.id.as_deref()),
+        )
+        .off_tile(),
+        command::<LintParams, LintResult>(
+            "observe.lint",
+            "Run deterministic B-Rep validity, wall-thickness, and assembly contact-graph checks",
+            "Lint",
+            Group::Observe,
+            None,
+            |ctx, params| lint_session(ctx.session, &params),
+        )
+        .off_tile(),
     ]);
+}
+
+/// Parameters for `observe.facts`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FactsParams {
+    /// Optional feature/body ID to inspect; omit to inspect all active visible bodies.
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
+/// Merged coplanar planar face summary returned by `observe.facts`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct PlaneFactInfo {
+    pub orientation: String,
+    pub normal: [f64; 3],
+    pub offset: f64,
+    pub area: f64,
+    pub centroid: [f64; 3],
+    pub span: [f64; 2],
+    pub face_count: usize,
+}
+
+/// Merged coaxial cylindrical feature summary returned by `observe.facts`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct CylinderFactInfo {
+    /// `"bore"` or `"boss"`.
+    pub kind: String,
+    pub diameter: f64,
+    pub radius: f64,
+    pub axis: [f64; 3],
+    pub center: [f64; 3],
+    pub height: f64,
+    pub angular_span: f64,
+    pub face_count: usize,
+}
+
+/// Mirror-symmetry flags about the body bounding-box midplanes.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SymmetryFactsInfo {
+    pub x: bool,
+    pub y: bool,
+    pub z: bool,
+}
+
+/// Exact wall-thickness percentiles.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct WallThicknessInfo {
+    pub min: f64,
+    pub p01: f64,
+    pub median: f64,
+}
+
+/// Compiled geometric fact sheet for one placed body.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct BodyFactsInfo {
+    pub id: String,
+    pub name: String,
+    pub bounds: [[f64; 3]; 2],
+    pub planes: Vec<PlaneFactInfo>,
+    pub cylinders: Vec<CylinderFactInfo>,
+    pub symmetry: SymmetryFactsInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_thickness: Option<WallThicknessInfo>,
+}
+
+/// Result of `observe.facts`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct FactsResult {
+    pub bodies: Vec<BodyFactsInfo>,
+}
+
+/// Parameters for `observe.lint`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LintParams {
+    /// Optional minimum wall thickness threshold; emits a finding when any body wall is thinner.
+    #[serde(default)]
+    pub min_wall: Option<f64>,
+    /// Optional maximum surface gap classified as `CONTACT` (default `1e-3`).
+    #[serde(default)]
+    pub contact_tol: Option<f64>,
+    /// Optional maximum surface gap classified as `NEAR_GAP` (default `0.25`).
+    #[serde(default)]
+    pub near_tol: Option<f64>,
+    /// Include the full contact graph even when the assembly is clean.
+    #[serde(default)]
+    pub include_contacts: Option<bool>,
+}
+
+/// One deterministic defect finding reported by `observe.lint`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct LintFinding {
+    pub code: String,
+    pub severity: String,
+    pub message: String,
+    pub bodies: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+}
+
+/// Pairwise assembly contact edge reported by `observe.lint`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ContactEdgeInfo {
+    pub a: String,
+    pub b: String,
+    /// One of `"INTERSECTING"`, `"CONTACT"`, `"NEAR_GAP"`, `"DISJOINT"`.
+    pub state: String,
+    pub gap: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlap_volume: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlap_depth: Option<f64>,
+}
+
+/// Compact result of `observe.lint` (serializes to `{"clean":true}` when zero defects exist).
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct LintResult {
+    pub clean: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<LintFinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contacts: Vec<ContactEdgeInfo>,
+}
+
+fn compile_session_facts(session: &Session, id: Option<&str>) -> Result<FactsResult, CommandError> {
+    let tolerance = cadio_model::Tolerance::default();
+    let active: Vec<&crate::session::Feature> = session
+        .computed_features()
+        .iter()
+        .filter(|f| !f.suppressed && !f.hidden && f.body.is_some())
+        .collect();
+    let selected: Vec<&crate::session::Feature> = if let Some(target) = id {
+        let matched: Vec<_> = active.into_iter().filter(|f| f.id == target).collect();
+        if matched.is_empty() {
+            return Err(CommandError::Refused(format!(
+                "`{target}` is not an active visible body"
+            )));
+        }
+        matched
+    } else {
+        active
+    };
+
+    let mut bodies = Vec::with_capacity(selected.len());
+    for feature in selected {
+        let Some(body) = feature.body.as_ref() else {
+            continue;
+        };
+        let placed = feature.placement.apply_body(body);
+        let facts = cadio_kernel::facts::compile_body_facts(&placed, tolerance);
+        bodies.push(BodyFactsInfo {
+            id: feature.id.clone(),
+            name: feature.name.clone(),
+            bounds: facts.bounds,
+            planes: facts
+                .planes
+                .into_iter()
+                .map(|p| PlaneFactInfo {
+                    orientation: p.orientation,
+                    normal: p.normal,
+                    offset: p.offset,
+                    area: p.area,
+                    centroid: p.centroid,
+                    span: p.span,
+                    face_count: p.face_count,
+                })
+                .collect(),
+            cylinders: facts
+                .cylinders
+                .into_iter()
+                .map(|c| CylinderFactInfo {
+                    kind: match c.kind {
+                        cadio_kernel::facts::CylinderKind::Bore => "bore".to_owned(),
+                        cadio_kernel::facts::CylinderKind::Boss => "boss".to_owned(),
+                    },
+                    diameter: c.diameter,
+                    radius: c.radius,
+                    axis: c.axis,
+                    center: c.center,
+                    height: c.height,
+                    angular_span: c.angular_span,
+                    face_count: c.face_count,
+                })
+                .collect(),
+            symmetry: SymmetryFactsInfo {
+                x: facts.symmetry.x,
+                y: facts.symmetry.y,
+                z: facts.symmetry.z,
+            },
+            wall_thickness: facts.wall_thickness.map(|w| WallThicknessInfo {
+                min: w.min,
+                p01: w.p01,
+                median: w.median,
+            }),
+        });
+    }
+
+    Ok(FactsResult { bodies })
+}
+
+fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, CommandError> {
+    if let Some(mw) = params.min_wall
+        && (!mw.is_finite() || mw <= 0.0)
+    {
+        return Err(CommandError::InvalidParams(
+            "`min_wall` must be a positive finite number".to_owned(),
+        ));
+    }
+    let mut contact_tols = cadio_kernel::contact::ContactTolerances::default();
+    if let Some(ct) = params.contact_tol {
+        if !ct.is_finite() || ct < 0.0 {
+            return Err(CommandError::InvalidParams(
+                "`contact_tol` must be a non-negative finite number".to_owned(),
+            ));
+        }
+        contact_tols.contact_tol = ct;
+    }
+    if let Some(nt) = params.near_tol {
+        if !nt.is_finite() || nt < contact_tols.contact_tol {
+            return Err(CommandError::InvalidParams(
+                "`near_tol` must be finite and >= `contact_tol`".to_owned(),
+            ));
+        }
+        contact_tols.near_tol = nt;
+    }
+
+    let tolerance = cadio_model::Tolerance::default();
+    let placed_bodies: Vec<(String, Cow<'_, cadio_model::Body>)> = session
+        .computed_features()
+        .iter()
+        .filter(|f| !f.suppressed && !f.hidden)
+        .filter_map(|f| {
+            f.body
+                .as_ref()
+                .map(|b| (f.id.clone(), f.placement.apply_body(b)))
+        })
+        .collect();
+
+    let mut findings = Vec::new();
+    for (id, body) in &placed_bodies {
+        if let Err(err) = cadio_kernel::validate::validate(body.as_ref()) {
+            findings.push(LintFinding {
+                code: "invalid_body".to_owned(),
+                severity: "error".to_owned(),
+                message: format!("body `{id}` failed B-Rep validation: {err:?}"),
+                bodies: vec![id.clone()],
+                value: None,
+            });
+        }
+        if let Some(min_wall_limit) = params.min_wall
+            && let Ok(wall) = cadio_kernel::wall::min_wall(body.as_ref(), tolerance)
+            && wall.thickness < min_wall_limit
+        {
+            findings.push(LintFinding {
+                code: "thin_wall".to_owned(),
+                severity: "warning".to_owned(),
+                message: format!(
+                    "body `{id}` minimum wall {:.4} is below threshold {:.4}",
+                    wall.thickness, min_wall_limit
+                ),
+                bodies: vec![id.clone()],
+                value: Some(wall.thickness),
+            });
+        }
+    }
+
+    let refs: Vec<(String, &cadio_model::Body)> = placed_bodies
+        .iter()
+        .map(|(id, body)| (id.clone(), body.as_ref()))
+        .collect();
+    let graph = cadio_kernel::contact::assembly_contact_graph(&refs, tolerance, contact_tols);
+
+    let mut contact_edges = Vec::with_capacity(graph.pairs.len());
+    for edge in graph.pairs {
+        let state_str = match edge.state {
+            cadio_kernel::contact::ContactState::Intersecting => {
+                findings.push(LintFinding {
+                    code: "intersecting".to_owned(),
+                    severity: "error".to_owned(),
+                    message: format!(
+                        "bodies `{}` and `{}` intersect (overlap volume {:.4})",
+                        edge.a,
+                        edge.b,
+                        edge.overlap_volume.unwrap_or(0.0)
+                    ),
+                    bodies: vec![edge.a.clone(), edge.b.clone()],
+                    value: edge.overlap_depth.or(edge.overlap_volume),
+                });
+                "INTERSECTING"
+            }
+            cadio_kernel::contact::ContactState::Contact => "CONTACT",
+            cadio_kernel::contact::ContactState::NearGap => {
+                findings.push(LintFinding {
+                    code: "near_gap".to_owned(),
+                    severity: "warning".to_owned(),
+                    message: format!(
+                        "bodies `{}` and `{}` have a near-gap of {:.4}",
+                        edge.a, edge.b, edge.gap
+                    ),
+                    bodies: vec![edge.a.clone(), edge.b.clone()],
+                    value: Some(edge.gap),
+                });
+                "NEAR_GAP"
+            }
+            cadio_kernel::contact::ContactState::Disjoint => "DISJOINT",
+        };
+        contact_edges.push(ContactEdgeInfo {
+            a: edge.a,
+            b: edge.b,
+            state: state_str.to_owned(),
+            gap: edge.gap,
+            overlap_volume: edge.overlap_volume,
+            overlap_depth: edge.overlap_depth,
+        });
+    }
+
+    let clean = findings.is_empty();
+    let include_contacts = !clean || params.include_contacts == Some(true);
+    Ok(LintResult {
+        clean,
+        findings,
+        contacts: if include_contacts {
+            contact_edges
+        } else {
+            Vec::new()
+        },
+    })
 }

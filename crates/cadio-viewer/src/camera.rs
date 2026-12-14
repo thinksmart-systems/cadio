@@ -189,6 +189,15 @@ impl CameraState {
         (self.yaw, self.pitch) = view.orbit();
     }
 
+    /// Set explicit orbit angles in radians, clamping pitch short of the poles.
+    pub fn set_orbit(&mut self, yaw: f32, pitch: f32) {
+        if !yaw.is_finite() || !pitch.is_finite() {
+            return;
+        }
+        self.yaw = yaw.rem_euclid(TAU);
+        self.pitch = pitch.clamp(-PITCH_LIMIT, PITCH_LIMIT);
+    }
+
     /// Orbit by angles in radians, wrapping yaw and clamping pitch short of the
     /// poles so the camera basis never collapses.
     pub fn orbit(&mut self, delta_yaw: f32, delta_pitch: f32) {

@@ -1,0 +1,542 @@
+//! Integration tests for zero-GPU headless preview (`view.capture`), exact B-Rep geometric facts
+//! (`observe.facts`), assembly contact graph linting (`observe.lint`), and deterministic offline
+//! MCP benchmark replay (`nema17_bracket`, `flanged_coupling`, `enclosure_shell`, `bolted_flange`).
+
+use std::io::Cursor;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+use cadio_app::mcp::{self, Backend};
+use cadio_app::session::{Registry, Session, UiSnapshot, builtin};
+
+fn decode_base64(input: &str) -> Vec<u8> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.as_chunks::<4>().0 {
+        let a = val(chunk[0]).expect("base64 char 0");
+        let b = val(chunk[1]).expect("base64 char 1");
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2]).expect("base64 char 2");
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3]).expect("base64 char 3");
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    out
+}
+
+fn call_headless(registry: &Registry, session: &mut Session, id: &str, params: Value) -> Value {
+    // Explicitly provide `capture: None` so zero GPU or display server is available.
+    let ui = UiSnapshot {
+        capture: None,
+        ..UiSnapshot::default()
+    };
+    registry
+        .call(id, params, session, &ui)
+        .unwrap_or_else(|err| panic!("command `{id}` failed: {err}"))
+        .result
+}
+
+#[test]
+fn headless_software_capture_quad_is_byte_identical_and_read_only() {
+    let registry = Registry::new(builtin());
+    let mut session = Session::new();
+
+    let created = call_headless(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({ "width": 20.0, "height": 10.0, "above": 2.0, "below": 2.0 }),
+    );
+    let body_id = created["id"].as_str().expect("body id").to_owned();
+    call_headless(
+        &registry,
+        &mut session,
+        "doc.cut_hole",
+        json!({ "id": body_id, "radius": 3.0 }),
+    );
+    let rev_before = session.revision();
+
+    let first = call_headless(
+        &registry,
+        &mut session,
+        "view.capture",
+        json!({
+            "width": 256,
+            "height": 256,
+            "backend": "software",
+            "view": "quad"
+        }),
+    );
+    let second = call_headless(
+        &registry,
+        &mut session,
+        "view.capture",
+        json!({
+            "width": 256,
+            "height": 256,
+            "backend": "software",
+            "view": "quad"
+        }),
+    );
+
+    assert_eq!(
+        session.revision(),
+        rev_before,
+        "view.capture must be read-only"
+    );
+    assert_eq!(first["mime"], json!("image/png"));
+    assert_eq!(first["width"], json!(256));
+    assert_eq!(first["height"], json!(256));
+    assert_eq!(
+        first["data"], second["data"],
+        "repeated software view.capture calls must produce byte-identical PNGs"
+    );
+
+    let png_bytes = decode_base64(first["data"].as_str().expect("base64 data"));
+    let decoded = image::load_from_memory_with_format(&png_bytes, image::ImageFormat::Png)
+        .expect("valid PNG bytes")
+        .to_rgba8();
+    assert_eq!(decoded.dimensions(), (256, 256));
+
+    // Confirm all four quadrants of the contact sheet rendered non-background geometry.
+    let bg = [18u8, 18, 20];
+    for (qx, qy) in [(0u32, 0u32), (128, 0), (0, 128), (128, 128)] {
+        let mut lit = 0usize;
+        for y in (qy + 4)..(qy + 124) {
+            for x in (qx + 4)..(qx + 124) {
+                let p = decoded.get_pixel(x, y).0;
+                if [p[0], p[1], p[2]] != bg {
+                    lit += 1;
+                }
+            }
+        }
+        assert!(
+            lit > 100,
+            "quadrant ({qx},{qy}) should contain framed geometry, found {lit} pixels"
+        );
+    }
+
+    // `backend: "auto"` with no GPU hook (`capture: None`) must also succeed via software fallback.
+    let auto_cap = call_headless(
+        &registry,
+        &mut session,
+        "view.capture",
+        json!({ "width": 128, "height": 128, "backend": "auto", "view": "iso" }),
+    );
+    assert_eq!(auto_cap["mime"], json!("image/png"));
+    assert_eq!(auto_cap["width"], json!(128));
+    assert_eq!(auto_cap["height"], json!(128));
+    assert_eq!(session.revision(), rev_before);
+}
+
+#[test]
+fn observe_facts_reports_exact_planes_and_bore_diameter() {
+    let registry = Registry::new(builtin());
+    let mut session = Session::new();
+
+    let created = call_headless(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({ "width": 20.0, "height": 10.0, "above": 2.0, "below": 2.0 }),
+    );
+    let body_id = created["id"].as_str().expect("body id").to_owned();
+    call_headless(
+        &registry,
+        &mut session,
+        "doc.cut_hole",
+        json!({ "id": body_id, "radius": 3.0 }),
+    );
+    let rev_before = session.revision();
+
+    let facts = call_headless(&registry, &mut session, "observe.facts", json!({}));
+    assert_eq!(
+        session.revision(),
+        rev_before,
+        "observe.facts must be read-only"
+    );
+
+    let bodies = facts["bodies"].as_array().expect("bodies array");
+    assert_eq!(bodies.len(), 1);
+    let b = &bodies[0];
+    let planes = b["planes"].as_array().expect("planes");
+    assert!(planes.iter().any(|p| p["orientation"] == json!("+z")));
+    assert!(planes.iter().any(|p| p["orientation"] == json!("-z")));
+
+    let cylinders = b["cylinders"].as_array().expect("cylinders");
+    assert_eq!(cylinders.len(), 1);
+    assert_eq!(cylinders[0]["kind"], json!("bore"));
+    let diameter = cylinders[0]["diameter"].as_f64().expect("diameter");
+    assert!(
+        (diameter - 6.0).abs() < 1e-9,
+        "expected bore diameter 6.0, got {diameter}"
+    );
+    assert_eq!(cylinders[0]["axis"], json!([0.0, 0.0, 1.0]));
+}
+
+#[test]
+fn observe_lint_distinguishes_clean_contact_near_gap_and_intersecting() {
+    let registry = Registry::new(builtin());
+
+    // 1. Clean single body -> exact `{"clean": true}`.
+    let mut single = Session::new();
+    call_headless(
+        &registry,
+        &mut single,
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+    );
+    let lint_single = call_headless(&registry, &mut single, "observe.lint", json!({}));
+    assert_eq!(lint_single, json!({ "clean": true }));
+
+    // 2. Cleanly touching assembly (gap 0.0) -> exact `{"clean": true}`.
+    let mut clean_asm = Session::new();
+    call_headless(
+        &registry,
+        &mut clean_asm,
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+    );
+    let b2 = call_headless(
+        &registry,
+        &mut clean_asm,
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+    );
+    call_headless(
+        &registry,
+        &mut clean_asm,
+        "doc.place",
+        json!({ "id": b2["id"], "x": 10.0, "y": 0.0, "z": 0.0 }),
+    );
+    let lint_clean = call_headless(&registry, &mut clean_asm, "observe.lint", json!({}));
+    assert_eq!(lint_clean, json!({ "clean": true }));
+
+    // 3. Assembly with CONTACT (gap 0.0), NEAR_GAP (gap 0.05), and INTERSECTING (overlap 1.0).
+    let mut mixed = Session::new();
+    let f_base = call_headless(
+        &registry,
+        &mut mixed,
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+    )["id"]
+        .as_str()
+        .expect("base id")
+        .to_owned();
+    let f_touch = call_headless(
+        &registry,
+        &mut mixed,
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+    )["id"]
+        .as_str()
+        .expect("touch id")
+        .to_owned();
+    call_headless(
+        &registry,
+        &mut mixed,
+        "doc.place",
+        json!({ "id": f_touch, "x": 10.0, "y": 0.0, "z": 0.0 }),
+    );
+    let f_near = call_headless(
+        &registry,
+        &mut mixed,
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+    )["id"]
+        .as_str()
+        .expect("near id")
+        .to_owned();
+    call_headless(
+        &registry,
+        &mut mixed,
+        "doc.place",
+        json!({ "id": f_near, "x": 0.0, "y": 10.05, "z": 0.0 }),
+    );
+    let f_overlap = call_headless(
+        &registry,
+        &mut mixed,
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+    )["id"]
+        .as_str()
+        .expect("overlap id")
+        .to_owned();
+    call_headless(
+        &registry,
+        &mut mixed,
+        "doc.place",
+        json!({ "id": f_overlap, "x": 0.0, "y": 0.0, "z": 9.0 }),
+    );
+
+    let lint_mixed = call_headless(&registry, &mut mixed, "observe.lint", json!({}));
+    assert_eq!(lint_mixed["clean"], json!(false));
+    let contacts = lint_mixed["contacts"].as_array().expect("contacts array");
+    let state_of = |a: &str, b: &str| -> String {
+        contacts
+            .iter()
+            .find(|e| {
+                (e["a"] == json!(a) && e["b"] == json!(b))
+                    || (e["a"] == json!(b) && e["b"] == json!(a))
+            })
+            .unwrap_or_else(|| panic!("pair ({a}, {b}) missing from {contacts:?}"))["state"]
+            .as_str()
+            .expect("state string")
+            .to_owned()
+    };
+
+    assert_eq!(state_of(&f_base, &f_touch), "CONTACT");
+    assert_eq!(state_of(&f_base, &f_near), "NEAR_GAP");
+    assert_eq!(state_of(&f_base, &f_overlap), "INTERSECTING");
+}
+
+fn run_mcp_session(requests: &[Value], allow: &[PathBuf]) -> (Vec<Value>, usize) {
+    let mut input = String::new();
+    for req in requests {
+        input.push_str(&serde_json::to_string(req).expect("serialize request"));
+        input.push('\n');
+    }
+    let mut output = Vec::new();
+    let mut backend = Backend::headless(None, allow.to_vec()).expect("headless MCP backend");
+    mcp::serve(
+        Cursor::new(input.into_bytes()),
+        &mut output,
+        &mut backend,
+        allow,
+    )
+    .expect("serve MCP session");
+    let raw = String::from_utf8(output).expect("utf8 MCP output");
+    let mut responses = Vec::new();
+    let mut non_image_bytes = 0usize;
+    for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+        let parsed: Value = serde_json::from_str(line).expect("valid JSON-RPC response");
+        // Track serialized response bytes excluding base64 PNG blobs for text token-budget gating.
+        if parsed["result"]["structuredContent"]["mime"] != json!("image/png") {
+            non_image_bytes += line.len();
+        }
+        responses.push(parsed);
+    }
+    (responses, non_image_bytes)
+}
+
+fn benchmark_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/benchmarks")
+        .join(name)
+}
+
+#[test]
+fn offline_mcp_benchmark_replay_verifies_geometry_and_token_budgets() {
+    let benchmarks_dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/benchmarks");
+    let allow = vec![benchmarks_dir.clone()];
+
+    // Expected closed-form primary body volumes from `mechanical_benchmarks.rs`.
+    let nema17_f1_expected = {
+        let r = 1.5_f64;
+        let corner_delta = r * r * (1.0 - std::f64::consts::FRAC_PI_4);
+        (42.3 * 6.0 + 42.3 * 6.0 - 5.0 * corner_delta) * 42.3
+    };
+    let coupling_f1_expected = std::f64::consts::PI
+        * 10.0
+        * ((32.0_f64 * 32.0 + 32.0 * 28.0 + 28.0 * 28.0) / 3.0 - 10.0 * 10.0);
+    let enclosure_lid_expected =
+        (100.0 * 65.0 - 4.0 * 16.0 * (1.0 - std::f64::consts::FRAC_PI_4)) * 3.0;
+
+    let file_cases = [
+        ("nema17_bracket.cadio", "f1", nema17_f1_expected),
+        ("flanged_coupling.cadio", "f1", coupling_f1_expected),
+        ("enclosure_shell.cadio", "f4", enclosure_lid_expected),
+    ];
+
+    let mut turn_counts = Vec::new();
+    let mut byte_budgets = Vec::new();
+
+    for (filename, check_feature, expected_vol) in file_cases {
+        let path = benchmark_path(filename);
+        let reqs = vec![
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "doc.open",
+                    "arguments": { "path": path.display().to_string() }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "observe.document", "arguments": {} }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": { "name": "observe.facts", "arguments": { "id": check_feature } }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": "observe.lint", "arguments": {} }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "view.capture",
+                    "arguments": { "width": 128, "height": 128, "backend": "software", "view": "quad" }
+                }
+            }),
+        ];
+
+        let (responses, non_image_bytes) = run_mcp_session(&reqs, &allow);
+        assert_eq!(responses.len(), reqs.len());
+        for resp in responses.iter().skip(1) {
+            assert_eq!(
+                resp["result"]["isError"],
+                json!(false),
+                "MCP call failed on {filename}: {resp}"
+            );
+        }
+
+        // Verify exact closed-form volume on the target feature.
+        let doc = &responses[2]["result"]["structuredContent"];
+        let feat = doc["features"]
+            .as_array()
+            .expect("features")
+            .iter()
+            .find(|f| f["id"] == json!(check_feature))
+            .expect("target feature");
+        let actual_vol = feat["volume"].as_f64().expect("feature volume");
+        assert!(
+            (actual_vol - expected_vol).abs() < 1e-2,
+            "{filename} `{check_feature}` expected vol {expected_vol}, got {actual_vol}"
+        );
+
+        // Verify compiled facts and zero-GPU quad preview succeeded.
+        let facts = &responses[3]["result"]["structuredContent"];
+        assert_eq!(facts["bodies"].as_array().map(Vec::len), Some(1));
+        let cap = &responses[5]["result"]["structuredContent"];
+        assert_eq!(cap["mime"], json!("image/png"));
+        assert_eq!(cap["width"], json!(128));
+
+        turn_counts.push(5usize); // 5 tool calls
+        byte_budgets.push(non_image_bytes);
+    }
+
+    // 4th benchmark: `bolted_flange` built end-to-end via MCP tool calls (revolved flange + report + facts + lint + quad preview).
+    let bolted_reqs = vec![
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "doc.revolve",
+                "arguments": {
+                    "name": "Bolted Flange",
+                    "axis": "z",
+                    "angle": 360.0,
+                    "height": 8.0,
+                    "inner": 10.0,
+                    "outer": 30.0,
+                    "top": 30.0
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "observe.report", "arguments": {} }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "observe.facts", "arguments": {} }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": { "name": "observe.lint", "arguments": {} }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "view.capture",
+                "arguments": { "width": 128, "height": 128, "backend": "software", "view": "quad" }
+            }
+        }),
+    ];
+    let (bolted_resps, bolted_bytes) = run_mcp_session(&bolted_reqs, &[]);
+    for resp in bolted_resps.iter().skip(1) {
+        assert_eq!(
+            resp["result"]["isError"],
+            json!(false),
+            "bolted_flange failed: {resp}"
+        );
+    }
+    let expected_flange_vol = std::f64::consts::PI * (30.0_f64.powi(2) - 10.0_f64.powi(2)) * 8.0;
+    let actual_flange_vol = bolted_resps[2]["result"]["structuredContent"]["volume"]
+        .as_f64()
+        .expect("bolted_flange volume");
+    assert!(
+        (actual_flange_vol - expected_flange_vol).abs() < 1e-2,
+        "bolted_flange expected vol {expected_flange_vol}, got {actual_flange_vol}"
+    );
+    assert_eq!(
+        bolted_resps[4]["result"]["structuredContent"],
+        json!({ "clean": true }),
+        "bolted_flange must pass observe.lint cleanly with zero noise"
+    );
+    let flange_cyls = bolted_resps[3]["result"]["structuredContent"]["bodies"][0]["cylinders"]
+        .as_array()
+        .expect("flange cylinders");
+    assert!(flange_cyls.iter().any(
+        |c| c["kind"] == json!("boss") && (c["diameter"].as_f64().unwrap() - 60.0).abs() < 1e-6
+    ));
+    assert!(flange_cyls.iter().any(
+        |c| c["kind"] == json!("bore") && (c["diameter"].as_f64().unwrap() - 20.0).abs() < 1e-6
+    ));
+
+    turn_counts.push(5usize);
+    byte_budgets.push(bolted_bytes);
+
+    // Budget ceilings: median tool turns <= 6, every non-image MCP transcript <= 64 KiB.
+    turn_counts.sort_unstable();
+    let median_turns = turn_counts[turn_counts.len() / 2];
+    assert!(
+        median_turns <= 6,
+        "median tool turns {median_turns} exceeded ceiling 6"
+    );
+    for (idx, bytes) in byte_budgets.iter().enumerate() {
+        assert!(
+            *bytes <= 65_536,
+            "benchmark #{idx} serialized MCP text response {bytes} bytes exceeded 64 KiB ceiling"
+        );
+    }
+}

@@ -1,5 +1,48 @@
 use super::*;
 
+/// Rendering backend selector for `view.capture`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureBackend {
+    /// Use GPU rendering when available and fall back to pure-Rust software rendering.
+    #[default]
+    Auto,
+    /// Pure-Rust deterministic zero-GPU software rasterizer.
+    Software,
+    /// Require the GPU rendering adapter.
+    Gpu,
+}
+
+/// Camera view preset for `view.capture`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureView {
+    #[default]
+    Current,
+    Front,
+    Back,
+    Right,
+    Left,
+    Top,
+    Iso,
+    Quad,
+}
+
+impl CaptureView {
+    fn to_software_view(self) -> cadio_viewer::SoftwareView {
+        match self {
+            Self::Current => cadio_viewer::SoftwareView::Current,
+            Self::Front => cadio_viewer::SoftwareView::Front,
+            Self::Back => cadio_viewer::SoftwareView::Back,
+            Self::Right => cadio_viewer::SoftwareView::Right,
+            Self::Left => cadio_viewer::SoftwareView::Left,
+            Self::Top => cadio_viewer::SoftwareView::Top,
+            Self::Iso => cadio_viewer::SoftwareView::Iso,
+            Self::Quad => cadio_viewer::SoftwareView::Quad,
+        }
+    }
+}
+
 /// What a picture of the viewport is asked for.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -21,6 +64,12 @@ pub struct CaptureParams {
     /// picture handed to a client has an opaque background rather than transparency.
     #[serde(default)]
     pub background: Option<[u8; 3]>,
+    /// Rendering backend (`auto`, `software`, or `gpu`). Defaults to `auto`.
+    #[serde(default)]
+    pub backend: Option<CaptureBackend>,
+    /// Camera preset (`current`, `front`, `back`, `right`, `left`, `top`, `iso`, or `quad`).
+    #[serde(default)]
+    pub view: Option<CaptureView>,
 }
 
 fn capture_width() -> u32 {
@@ -1121,15 +1170,40 @@ pub(super) fn capture(commands: &mut Vec<Command>) {
                 let width = ((params.width as f32 * scale).round() as u32).clamp(16, 4096);
                 let height = ((params.height as f32 * scale).round() as u32).clamp(16, 4096);
                 let background = params.background.unwrap_or([18, 18, 20]);
-                let render = ctx.ui.capture.ok_or_else(|| {
-                    CommandError::Refused(
-                        "this build cannot render a picture: no capture hook was provided"
-                            .to_owned(),
-                    )
-                })?;
+                let backend = params.backend.unwrap_or(CaptureBackend::Auto);
+                let requested_view = params.view.unwrap_or(CaptureView::Current);
+                let software_view = requested_view.to_software_view();
+
                 let scene = ctx.session.scene();
                 let viewport = cadio_viewer::Viewport::new(width as f32, height as f32);
                 let mut camera = *ctx.session.view().camera();
+                match requested_view {
+                    CaptureView::Current | CaptureView::Quad => {}
+                    CaptureView::Front => {
+                        camera.set_projection(Projection::Orthographic);
+                        camera.set_named_view(NamedView::Front);
+                    }
+                    CaptureView::Back => {
+                        camera.set_projection(Projection::Orthographic);
+                        camera.set_orbit(std::f32::consts::PI, 0.0);
+                    }
+                    CaptureView::Right => {
+                        camera.set_projection(Projection::Orthographic);
+                        camera.set_named_view(NamedView::Right);
+                    }
+                    CaptureView::Left => {
+                        camera.set_projection(Projection::Orthographic);
+                        camera.set_orbit(3.0 * std::f32::consts::FRAC_PI_2, 0.0);
+                    }
+                    CaptureView::Top => {
+                        camera.set_projection(Projection::Orthographic);
+                        camera.set_named_view(NamedView::Top);
+                    }
+                    CaptureView::Iso => {
+                        camera.set_projection(Projection::Perspective);
+                        camera.set_named_view(NamedView::Iso);
+                    }
+                }
                 // A session no window has painted has a camera nobody framed — a default one sits
                 // *inside* a twenty-millimetre body, so every face is behind the eye and the picture
                 // is the background. A windowed session states the size it painted, and there the
@@ -1137,7 +1211,9 @@ pub(super) fn capture(commands: &mut Vec<Command>) {
                 let painted = ctx.session.view().viewport();
                 let framed = painted.width > 1.0 && painted.height > 1.0;
                 if let Some(bounds) = ctx.session.scene_bounds()
-                    && (!framed || !crate::session::camera_shows(&camera, bounds, viewport))
+                    && (requested_view != CaptureView::Current
+                        || !framed
+                        || !crate::session::camera_shows(&camera, bounds, viewport))
                 {
                     camera.fit(bounds, viewport);
                 }
@@ -1156,14 +1232,84 @@ pub(super) fn capture(commands: &mut Vec<Command>) {
                         _ => None,
                     },
                 };
-                let capture = crate::session::with_capture_style(style, || {
-                    render(&scene, &camera, width, height, background)
-                })
-                .ok_or_else(|| {
-                    CommandError::Refused(format!(
-                        "no adapter here can render {width} by {height}; ask for a smaller picture"
-                    ))
-                })?;
+
+                let capture = match backend {
+                    CaptureBackend::Software => crate::session::software_capture(
+                        &scene,
+                        &camera,
+                        width,
+                        height,
+                        background,
+                        software_view,
+                        style,
+                    )
+                    .ok_or_else(|| {
+                        CommandError::Refused(format!(
+                            "software renderer could not render {width} by {height}"
+                        ))
+                    })?,
+                    CaptureBackend::Gpu => {
+                        if requested_view == CaptureView::Quad {
+                            return Err(CommandError::Refused(
+                                "`view: \"quad\"` requires `backend: \"software\"` or `\"auto\"`"
+                                    .to_owned(),
+                            ));
+                        }
+                        let render = ctx.ui.capture.ok_or_else(|| {
+                            CommandError::Refused(
+                                "this build cannot render a GPU picture: no capture hook was provided"
+                                    .to_owned(),
+                            )
+                        })?;
+                        crate::session::with_capture_style(style, || {
+                            render(&scene, &camera, width, height, background)
+                        })
+                        .ok_or_else(|| {
+                            CommandError::Refused(format!(
+                                "no GPU adapter here can render {width} by {height}; try `backend: \"software\"`"
+                            ))
+                        })?
+                    }
+                    CaptureBackend::Auto => {
+                        if requested_view == CaptureView::Quad {
+                            crate::session::software_capture(
+                                &scene,
+                                &camera,
+                                width,
+                                height,
+                                background,
+                                software_view,
+                                style,
+                            )
+                            .ok_or_else(|| {
+                                CommandError::Refused(format!(
+                                    "software renderer could not render {width} by {height}"
+                                ))
+                            })?
+                        } else if let Some(render) = ctx.ui.capture
+                            && let Some(gpu_cap) = crate::session::with_capture_style(style, || {
+                                render(&scene, &camera, width, height, background)
+                            })
+                        {
+                            gpu_cap
+                        } else {
+                            crate::session::software_capture(
+                                &scene,
+                                &camera,
+                                width,
+                                height,
+                                background,
+                                software_view,
+                                style,
+                            )
+                            .ok_or_else(|| {
+                                CommandError::Refused(format!(
+                                    "no adapter here can render {width} by {height}; ask for a smaller picture"
+                                ))
+                            })?
+                        }
+                    }
+                };
                 Ok(CaptureInfo {
                     data: crate::session::base64(&capture.png),
                     mime: "image/png".to_owned(),

@@ -101,6 +101,38 @@ pub type CaptureFn = fn(
     [u8; 3],
 ) -> Option<Capture>;
 
+/// Render a deterministic zero-GPU software preview frame and encode it as PNG.
+pub fn software_capture(
+    scene: &[cadio_viewer::SceneEntity],
+    camera: &cadio_viewer::CameraState,
+    width: u32,
+    height: u32,
+    background: [u8; 3],
+    view: cadio_viewer::SoftwareView,
+    style: CaptureStyle,
+) -> Option<Capture> {
+    let options = cadio_viewer::SoftwareRenderOptions {
+        width,
+        height,
+        background,
+        view,
+        draw_faces: style.display.paints_faces(),
+        draw_edges: style.display.paints_edges(),
+        ..cadio_viewer::SoftwareRenderOptions::default()
+    };
+    let rendered = cadio_viewer::render_scene(scene, camera, options)?;
+    let image = image::RgbaImage::from_raw(rendered.width, rendered.height, rendered.rgba)?;
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    Some(Capture {
+        png,
+        width: rendered.width,
+        height: rendered.height,
+    })
+}
+
 /// Studio rendering options active during a `view.capture` call.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CaptureStyle {

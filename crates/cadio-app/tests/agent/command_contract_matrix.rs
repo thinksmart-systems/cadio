@@ -16,33 +16,7 @@ use cadio_exchange::step_text;
 use cadio_kernel::{Limit, extrude};
 use cadio_model::{Profile, Tolerance, Unit};
 
-struct TempDirGuard(PathBuf);
-
-impl TempDirGuard {
-    fn new(tag: &str) -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default();
-        let dir = std::env::temp_dir().join(format!(
-            "cadio-contract-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use super::TempDirGuard;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SeedKind {
@@ -1137,6 +1111,32 @@ fn contract_matrix() -> Vec<ContractSpec> {
             invalid_params: bogus,
             expect_result_keys: &[],
             result_check: Some(|r| r.as_array().is_some_and(|a| a.len() == 1)),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "observe.facts",
+            seed: HoledBox,
+            undo: ReadOnly,
+            valid_params: empty,
+            invalid_params: |_| json!({ "id": "missing_body" }),
+            expect_result_keys: &["bodies"],
+            result_check: Some(|r| {
+                r["bodies"].as_array().is_some_and(|b| {
+                    b.len() == 1
+                        && b[0]["planes"].as_array().is_some_and(|p| !p.is_empty())
+                        && b[0]["cylinders"].as_array().is_some_and(|c| c.len() == 1)
+                })
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "observe.lint",
+            seed: ExtrudedBox,
+            undo: ReadOnly,
+            valid_params: empty,
+            invalid_params: |_| json!({ "min_wall": -1.0 }),
+            expect_result_keys: &["clean"],
+            result_check: Some(|r| *r == json!({ "clean": true })),
             needs_allow_paths: false,
         },
         ContractSpec {
