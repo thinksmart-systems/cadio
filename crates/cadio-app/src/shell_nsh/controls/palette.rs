@@ -76,13 +76,14 @@ pub(super) fn render(w: Window) -> View {
             w.read(|s| {
                 let rev = s.session().revision();
                 let undo_depth = s.session().undo_depth();
+                let origin = s.document_origin();
                 (
                     s.query.trim().to_owned(),
                     s.alan_bar.is_busy(),
                     s.alan_bar.status_line.clone(),
                     s.alan_bar.output_preview.clone(),
-                    s.alan_bar.can_undo(rev, undo_depth),
-                    s.alan_bar.rollback_steps(rev, undo_depth),
+                    s.alan_bar.can_undo(rev, undo_depth, origin),
+                    s.alan_bar.rollback_steps(rev, undo_depth, origin),
                 )
             });
         let ask_label = if prompt_text.is_empty() {
@@ -99,7 +100,8 @@ pub(super) fn render(w: Window) -> View {
                     let prompt = s.query.trim().to_owned();
                     let rev = s.session().revision();
                     let depth = s.session().undo_depth();
-                    s.alan_bar.request_submit(&prompt, rev, depth);
+                    let origin = s.document_origin();
+                    s.alan_bar.request_submit(&prompt, rev, depth, origin);
                     Ok(())
                 });
             },

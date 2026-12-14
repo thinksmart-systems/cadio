@@ -74,17 +74,23 @@ pub(super) struct AlanBarState {
     pub pre_prompt_revision: Option<u64>,
     pub pre_prompt_undo_depth: Option<usize>,
     pub last_applied_revision: Option<u64>,
+    pub target_origin: Option<(u64, u64)>,
+    alan_undo_steps: usize,
+    expected_revision: Option<u64>,
+    human_intervened: bool,
     pending_submit: Option<String>,
     pending_stop: bool,
 }
 
 impl AlanBarState {
-    /// Queue a natural-language intent for Alan, snapshotting the pre-prompt revision and undo depth.
+    /// Queue a natural-language intent for Alan, snapshotting the originating document,
+    /// pre-prompt revision, and undo depth.
     pub(super) fn request_submit(
         &mut self,
         prompt: &str,
         current_revision: u64,
         undo_depth: usize,
+        origin: (u64, u64),
     ) -> bool {
         let trimmed = prompt.trim();
         if trimmed.is_empty() {
@@ -97,9 +103,40 @@ impl AlanBarState {
         self.pre_prompt_revision = Some(current_revision);
         self.pre_prompt_undo_depth = Some(undo_depth);
         self.last_applied_revision = None;
+        self.target_origin = Some(origin);
+        self.alan_undo_steps = 0;
+        self.expected_revision = Some(current_revision);
+        self.human_intervened = false;
         self.pending_stop = false;
         self.pending_submit = Some(trimmed.to_owned());
         true
+    }
+
+    /// Record a mutation actually applied by Alan over `/mnt/cadio`. If unrelated edits
+    /// intervened before this mutation, bulk rollback is disabled so human edits are preserved.
+    pub(super) fn record_alan_mutation(
+        &mut self,
+        before_revision: u64,
+        after_revision: u64,
+        before_undo_depth: usize,
+        after_undo_depth: usize,
+    ) {
+        if self.expected_revision != Some(before_revision) {
+            self.human_intervened = true;
+            return;
+        }
+        if after_revision > before_revision && after_undo_depth > before_undo_depth {
+            self.alan_undo_steps = self
+                .alan_undo_steps
+                .saturating_add(after_undo_depth.saturating_sub(before_undo_depth));
+            self.expected_revision = Some(after_revision);
+            self.last_applied_revision = Some(after_revision);
+        }
+    }
+
+    pub(super) fn matches_origin(&self, current_origin: (u64, u64)) -> bool {
+        self.target_origin
+            .is_none_or(|expected| expected == current_origin)
     }
 
     pub(super) fn take_pending_submit(&mut self) -> Option<String> {
@@ -162,12 +199,15 @@ impl AlanBarState {
                     self.status_line = "Alan: stopped".to_owned();
                 } else {
                     self.phase = AlanBarPhase::Done;
+                    if self.expected_revision != Some(current_revision) {
+                        self.human_intervened = true;
+                    }
                     if let Some(before) = self.pre_prompt_revision
-                        && current_revision > before
+                        && let Some(applied) = self.last_applied_revision
+                        && applied > before
                     {
-                        self.last_applied_revision = Some(current_revision);
                         self.status_line =
-                            format!("Alan applied changes (rev {before} → {current_revision})");
+                            format!("Alan applied changes (rev {before} → {applied})");
                     } else {
                         self.status_line = "Alan finished (no document changes)".to_owned();
                     }
@@ -180,22 +220,38 @@ impl AlanBarState {
         }
     }
 
-    /// Whether one-click Undo Alan is available (document moved forward by Alan and no later
-    /// human edit has superseded Alan's revision).
-    pub(super) fn can_undo(&self, current_revision: u64, current_undo_depth: usize) -> bool {
+    /// Whether one-click Undo Alan is available (Alan actually produced edits on the
+    /// originating document and no unrelated human edit intervened).
+    pub(super) fn can_undo(
+        &self,
+        current_revision: u64,
+        current_undo_depth: usize,
+        current_origin: (u64, u64),
+    ) -> bool {
+        if self.human_intervened
+            || self.alan_undo_steps == 0
+            || !self.matches_origin(current_origin)
+        {
+            return false;
+        }
         let Some(target_depth) = self.pre_prompt_undo_depth else {
             return false;
         };
-        current_undo_depth > target_depth && self.last_applied_revision == Some(current_revision)
+        current_undo_depth == target_depth.saturating_add(self.alan_undo_steps)
+            && self.last_applied_revision == Some(current_revision)
     }
 
-    /// Number of undo steps required to roll back Alan's changes to `pre_prompt_undo_depth`.
-    pub(super) fn rollback_steps(&self, current_revision: u64, current_undo_depth: usize) -> usize {
-        if !self.can_undo(current_revision, current_undo_depth) {
+    /// Number of Alan-owned undo steps to roll back.
+    pub(super) fn rollback_steps(
+        &self,
+        current_revision: u64,
+        current_undo_depth: usize,
+        current_origin: (u64, u64),
+    ) -> usize {
+        if !self.can_undo(current_revision, current_undo_depth, current_origin) {
             return 0;
         }
-        self.pre_prompt_undo_depth
-            .map_or(0, |depth| current_undo_depth.saturating_sub(depth))
+        self.alan_undo_steps
     }
 
     pub(super) fn mark_undone(&mut self, restored_revision: u64) {
@@ -203,6 +259,10 @@ impl AlanBarState {
         self.pre_prompt_revision = None;
         self.pre_prompt_undo_depth = None;
         self.last_applied_revision = None;
+        self.target_origin = None;
+        self.alan_undo_steps = 0;
+        self.expected_revision = None;
+        self.human_intervened = false;
         self.status_line = format!("Undid Alan changes (rev {restored_revision})");
     }
 }
@@ -772,6 +832,13 @@ impl WindowApState {
         if let Some(listing) = node.dir_listing() {
             return Ok(listing);
         }
+        if matches!(
+            node,
+            NodeId::DocRevision | NodeId::DocTree | NodeId::DocReport | NodeId::ViewCapture
+        ) && !wb.alan_bar.matches_origin(wb.document_origin())
+        {
+            return Err(ErrorCode::NoAccess);
+        }
         match node {
             NodeId::DocRevision => Ok(format!("{}\n", wb.session().revision()).into_bytes()),
             NodeId::DocTree => observe_wb_json(wb, "observe.document"),
@@ -814,10 +881,26 @@ impl WindowApState {
         node: NodeId,
         payload: &[u8],
     ) -> Result<Vec<u8>, ErrorCode> {
+        if !wb.alan_bar.matches_origin(wb.document_origin()) {
+            let refused = crate::agent::Response::refused(
+                "stale_document",
+                "active document tab changed since Alan prompt started; nothing was applied",
+            );
+            let mut bytes = serde_json::to_vec(&refused).map_err(|_| ErrorCode::Io)?;
+            bytes.push(b'\n');
+            match node {
+                NodeId::Ctl => self.last_ctl = bytes.clone(),
+                NodeId::PlanRun => self.last_plan = bytes.clone(),
+                _ => return Err(ErrorCode::NoAccess),
+            }
+            return Ok(bytes);
+        }
         match node {
             NodeId::Ctl => {
                 let ctl: CtlRequest =
                     serde_json::from_slice(payload).map_err(|_| ErrorCode::BadRequest)?;
+                let before_rev = wb.session().revision();
+                let before_undo = wb.session().undo_depth();
                 let resp = wb.answer_agent(
                     &mut self.core,
                     Request {
@@ -829,8 +912,16 @@ impl WindowApState {
                     },
                 );
                 if resp.ok {
+                    let after_rev = wb.session().revision();
+                    let after_undo = wb.session().undo_depth();
+                    wb.alan_bar.record_alan_mutation(
+                        before_rev,
+                        after_rev,
+                        before_undo,
+                        after_undo,
+                    );
                     self.state_generation = self.state_generation.wrapping_add(1);
-                    self.last_seen_revision = wb.session().revision();
+                    self.last_seen_revision = after_rev;
                 }
                 let mut bytes = serde_json::to_vec(&resp).map_err(|_| ErrorCode::Io)?;
                 bytes.push(b'\n');
@@ -841,6 +932,8 @@ impl WindowApState {
                 let plan: Plan =
                     serde_json::from_slice(payload).map_err(|_| ErrorCode::BadRequest)?;
                 let params = serde_json::to_value(&plan).map_err(|_| ErrorCode::BadRequest)?;
+                let before_rev = wb.session().revision();
+                let before_undo = wb.session().undo_depth();
                 let resp = wb.answer_agent(
                     &mut self.core,
                     Request {
@@ -852,8 +945,16 @@ impl WindowApState {
                     },
                 );
                 if resp.ok {
+                    let after_rev = wb.session().revision();
+                    let after_undo = wb.session().undo_depth();
+                    wb.alan_bar.record_alan_mutation(
+                        before_rev,
+                        after_rev,
+                        before_undo,
+                        after_undo,
+                    );
                     self.state_generation = self.state_generation.wrapping_add(1);
-                    self.last_seen_revision = wb.session().revision();
+                    self.last_seen_revision = after_rev;
                 }
                 let body = if resp.ok {
                     resp.result.unwrap_or(serde_json::Value::Null)
@@ -969,6 +1070,10 @@ pub(super) fn mount(workbench: Rc<RefCell<Workbench>>, changed: Signal<u64>) {
         };
         if let Some(prompt) = pending_submit {
             let mut slot = worker.borrow_mut();
+            // Drop any dead worker whose async startup failed so the next submission retries cleanly.
+            if slot.as_ref().is_some_and(|w| w.cmd_tx.is_closed()) {
+                *slot = None;
+            }
             if slot.is_none() {
                 match AlanWorker::spawn(ap_tx.clone(), reset_tx.clone(), update_tx.clone()) {
                     Ok(w) => *slot = Some(w),
@@ -981,14 +1086,27 @@ pub(super) fn mount(workbench: Rc<RefCell<Workbench>>, changed: Signal<u64>) {
                     }
                 }
             }
-            if let Some(w) = slot.as_ref() {
-                let _ = w
-                    .cmd_tx
-                    .send_blocking(WorkerCommand::Submit { prompt, revision });
+            if let Some(w) = slot.as_ref()
+                && w.cmd_tx
+                    .send_blocking(WorkerCommand::Submit { prompt, revision })
+                    .is_err()
+            {
+                *slot = None;
+                let mut wb = workbench.borrow_mut();
+                let rev = wb.session().revision();
+                wb.alan_bar.apply_update(
+                    AlanBarUpdate::Error("Alan worker disconnected; retry submission".to_owned()),
+                    rev,
+                );
             }
         }
-        if pending_stop && let Some(w) = worker.borrow().as_ref() {
-            let _ = w.cmd_tx.send_blocking(WorkerCommand::Stop);
+        if pending_stop {
+            let mut slot = worker.borrow_mut();
+            if let Some(w) = slot.as_ref()
+                && w.cmd_tx.send_blocking(WorkerCommand::Stop).is_err()
+            {
+                *slot = None;
+            }
         }
     });
 }
@@ -999,9 +1117,10 @@ mod tests {
 
     #[test]
     fn alan_bar_state_tracks_submission_streaming_and_one_click_undo() {
+        let origin = (1, 1);
         let mut bar = AlanBarState::default();
-        assert!(!bar.request_submit("   ", 0, 0));
-        assert!(bar.request_submit("create a 20x10x10 plate", 0, 0));
+        assert!(!bar.request_submit("   ", 0, 0, origin));
+        assert!(bar.request_submit("create a 20x10x10 plate", 0, 0, origin));
         assert_eq!(bar.phase, AlanBarPhase::Connecting);
         assert_eq!(
             bar.take_pending_submit().as_deref(),
@@ -1020,6 +1139,9 @@ mod tests {
         );
         assert!(bar.status_line.contains("Run modeling plan"));
 
+        // Alan explicitly applies a 2-step mutation (rev 0 -> 2, undo 0 -> 2).
+        bar.record_alan_mutation(0, 2, 0, 2);
+
         bar.apply_update(
             AlanBarUpdate::TurnFinished {
                 status: "completed".to_owned(),
@@ -1028,15 +1150,128 @@ mod tests {
             2,
         );
         assert_eq!(bar.phase, AlanBarPhase::Done);
-        assert!(bar.can_undo(2, 2));
-        assert_eq!(bar.rollback_steps(2, 2), 2);
+        assert!(bar.can_undo(2, 2, origin));
+        assert_eq!(bar.rollback_steps(2, 2, origin), 2);
+
+        // Switching tabs disables undo on a different document origin.
+        assert!(!bar.can_undo(2, 2, (2, 1)));
+        assert_eq!(bar.rollback_steps(2, 2, (2, 1)), 0);
 
         // If the human makes a newer edit (rev -> 3), Alan one-click undo must not clobber it.
-        assert!(!bar.can_undo(3, 3));
-        assert_eq!(bar.rollback_steps(3, 3), 0);
+        assert!(!bar.can_undo(3, 3, origin));
+        assert_eq!(bar.rollback_steps(3, 3, origin), 0);
 
         bar.mark_undone(0);
         assert_eq!(bar.phase, AlanBarPhase::Idle);
-        assert!(!bar.can_undo(0, 0));
+        assert!(!bar.can_undo(0, 0, origin));
+    }
+
+    #[test]
+    fn intervening_human_edit_during_turn_disables_bulk_alan_undo() {
+        let origin = (1, 1);
+        let mut bar = AlanBarState::default();
+        assert!(bar.request_submit("add a hole", 0, 0, origin));
+        bar.apply_update(AlanBarUpdate::Connected, 0);
+
+        // Human edits while Alan is running (rev 0 -> 1); Alan makes no mutation (refused).
+        bar.apply_update(
+            AlanBarUpdate::TurnFinished {
+                status: "completed".to_owned(),
+                error: None,
+            },
+            1,
+        );
+        assert!(!bar.can_undo(1, 1, origin));
+        assert_eq!(bar.rollback_steps(1, 1, origin), 0);
+
+        // Even if Alan later mutated after an intervening human edit, bulk undo stays disabled.
+        assert!(bar.request_submit("add fillet", 1, 1, origin));
+        bar.record_alan_mutation(2, 3, 2, 3);
+        bar.apply_update(
+            AlanBarUpdate::TurnFinished {
+                status: "completed".to_owned(),
+                error: None,
+            },
+            3,
+        );
+        assert!(!bar.can_undo(3, 3, origin));
+    }
+
+    #[test]
+    fn tab_switch_rejects_in_flight_alan_document_reads_and_writes() {
+        let mut wb = Workbench::at_start();
+        let origin_a = wb.document_origin();
+        assert!(wb.alan_bar.request_submit("make a box", 0, 0, origin_a));
+
+        // Open a second tab so active document origin changes to B.
+        wb.call("ui.new_tab", json!({})).expect("new tab");
+        assert_ne!(wb.document_origin(), origin_a);
+
+        let mut ap = WindowApState::new();
+        let rev_fid = Fid(10);
+        ap.handle(
+            &mut wb,
+            ApRequest::Walk {
+                fid: Fid::ROOT,
+                newfid: rev_fid,
+                names: vec!["doc".to_owned(), "revision".to_owned()],
+            },
+        )
+        .expect("walk rev");
+        assert_eq!(
+            ap.handle(
+                &mut wb,
+                ApRequest::Open {
+                    fid: rev_fid,
+                    mode: OpenMode::Read,
+                },
+            ),
+            Err(ErrorCode::NoAccess)
+        );
+
+        let ctl_fid = Fid(11);
+        ap.handle(
+            &mut wb,
+            ApRequest::Walk {
+                fid: Fid::ROOT,
+                newfid: ctl_fid,
+                names: vec!["ctl".to_owned()],
+            },
+        )
+        .expect("walk ctl");
+        ap.handle(
+            &mut wb,
+            ApRequest::Open {
+                fid: ctl_fid,
+                mode: OpenMode::ReadWrite,
+            },
+        )
+        .expect("open ctl");
+        ap.handle(
+            &mut wb,
+            ApRequest::Write {
+                fid: ctl_fid,
+                offset: 0,
+                data: br#"{"id":"doc.create_body","params":{"width":10,"height":10,"below":5,"above":5},"if_revision":0}"#.to_vec(),
+            },
+        )
+        .expect("write ctl");
+        let ApResponse::Read { data } = ap
+            .handle(
+                &mut wb,
+                ApRequest::Read {
+                    fid: ctl_fid,
+                    offset: 0,
+                    count: 4096,
+                },
+            )
+            .expect("read ctl refusal")
+        else {
+            unreachable!();
+        };
+        let resp: serde_json::Value = serde_json::from_slice(&data).expect("json");
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["kind"], "stale_document");
+        assert_eq!(wb.session().revision(), 0);
     }
 }

@@ -53,6 +53,13 @@ impl Workbench {
         }
     }
 
+    pub(in crate::shell_nsh) fn document_origin(&self) -> (u64, u64) {
+        (
+            self.active_tab_id(),
+            self.tabs[self.active].document_generation,
+        )
+    }
+
     pub(in crate::shell_nsh) fn closing_tab(&self) -> Option<(usize, String)> {
         let id = self.pending_close?;
         self.tabs
