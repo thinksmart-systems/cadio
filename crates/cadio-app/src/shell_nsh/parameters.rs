@@ -279,11 +279,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
             let min = f64::from(r.min);
             let max = f64::from(r.max);
             let span = (max - min).max(0.0);
-            let step = if span > 0.0 {
-                (span * 0.025).max(0.01)
-            } else {
-                1.0
-            };
+            let step = if span > 0.0 { span.min(0.01) } else { 0.01 };
             let stored_row = stored(r);
             let owner = stored(id.clone());
             let editable = stored_row.with(|row| edit(w, &id, row, current).is_ok());
@@ -323,6 +319,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 .scrub_config(
                     nsh_ui_sdk::ScrubConfig::new()
                         .range(min, max)
+                        .step(step)
                         .sensitivity(if span > 0.0 { span / 160.0 } else { 0.01 })
                         .drag_threshold(0.0),
                 )
