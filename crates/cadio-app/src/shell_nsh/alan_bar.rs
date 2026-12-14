@@ -1068,7 +1068,7 @@ pub(super) fn mount(
     changed: Signal<u64>,
 ) {
     let (ap_tx, ap_rx) = async_channel::bounded::<ApMessage>(32);
-    let (update_tx, update_rx) = async_channel::bounded::<AlanBarUpdate>(64);
+    let (update_tx, update_rx) = async_channel::unbounded::<AlanBarUpdate>();
     let worker: Rc<RefCell<Option<AlanWorker>>> = Rc::new(RefCell::new(None));
     let ap_state = Rc::new(RefCell::new(WindowApState::new(core)));
 
