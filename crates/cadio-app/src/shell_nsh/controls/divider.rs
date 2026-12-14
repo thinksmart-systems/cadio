@@ -35,10 +35,6 @@ pub(super) fn handle(
     let move_parts = parts.clone();
     let release_parts = parts.clone();
     let cancel_parts = parts.clone();
-    let dark = computed(move || {
-        w.changed.get();
-        w.read(|s| s.dark)
-    });
     pane(
         w,
         format!("split:{name}"),
@@ -56,7 +52,7 @@ pub(super) fn handle(
                     view()
                         .w(px(1.))
                         .h_full()
-                        .bg(move || color!(crate::theme::tokens(dark.get()), rule))
+                        .bg(crate::theme::nsh::border)
                         .pointer_events(nsh_core::PointerEvents::None),
                 )
                 .claim_touches(TouchClaim::on_start())

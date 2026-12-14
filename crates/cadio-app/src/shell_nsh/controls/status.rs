@@ -54,8 +54,8 @@ pub(super) fn strip(
             .gap(px(t.gap))
             .overflow_hidden()
             .border_t(px(1.))
-            .border_color(move || color!(crate::theme::tokens(is_dark.get()), card_border))
-            .bg(move || color!(crate::theme::tokens(is_dark.get()), status))
+            .border_color(crate::theme::nsh::border)
+            .bg(crate::theme::nsh::card)
             .child(dynamic(move || {
                 is_dark.get();
                 let t = w.colors();

@@ -281,11 +281,30 @@ fn a_dock_cannot_be_dragged_out_of_existence() {
 #[test]
 fn the_theme_switches_by_command_and_says_which_way_it_went() {
     let mut a = app();
+    let split_before = a.node("split:browser");
+    let status_before = a.node("status:bar");
+    assert!(
+        a.core_mut().tokens().color("background").is_some()
+            && a.core_mut().tokens().color("accent").is_some(),
+        "mounted workbench should publish standard NSH theme tokens"
+    );
     assert_eq!(a.call("observe.ui", json!({})).unwrap()["theme"], "dark");
     a.click("appbar:theme");
     assert_eq!(a.call("observe.ui", json!({})).unwrap()["theme"], "light");
+    assert_eq!(
+        a.node("split:browser"),
+        split_before,
+        "token-backed split divider should restyle without rebuilding"
+    );
+    assert_eq!(
+        a.node("status:bar"),
+        status_before,
+        "token-backed status bar should restyle without rebuilding"
+    );
     a.call("ui.toggle_theme", json!({})).unwrap();
     assert_eq!(a.call("observe.ui", json!({})).unwrap()["theme"], "dark");
+    assert_eq!(a.node("split:browser"), split_before);
+    assert_eq!(a.node("status:bar"), status_before);
 }
 #[test]
 fn the_grid_can_be_turned_off_and_reported() {
