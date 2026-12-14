@@ -218,6 +218,17 @@ fn assignments<'a>(
                     values.remove(&format!("{owner}.width"));
                     values.remove(&format!("{owner}.height"));
                 }
+                let points = format!("{owner}.points");
+                let vertices = values.get(&points).and_then(|a| a.value.as_array());
+                if let (Some(v), Some(i)) = (vertices, r.params["segment"].as_u64())
+                    && i < v.len() as u64
+                {
+                    let end = (i + 1) % v.len() as u64;
+                    values.remove(&format!("{points}.{end}"));
+                    if values.remove(&format!("{owner}.arcs.{i}")).is_some() {
+                        values.remove(&format!("{points}.{i}"));
+                    }
+                }
                 owner = format!("{owner}.dimensions.{}", r.params["segment"]);
             }
             "doc.set_params" => {
@@ -313,14 +324,20 @@ fn assignments<'a>(
         for (field, v) in fields.as_object().into_iter().flatten() {
             let path = format!("{prefix}{field}");
             let key = format!("{owner}.{field}");
-            if field == "arcs" {
+            if field == "arcs" || field == "points" {
                 let stem = format!("{key}.");
                 values.retain(|k, _| !k.starts_with(&stem));
-                for (i, arc) in v.as_array().into_iter().flatten().enumerate() {
-                    let point = assignment(&format!("{path}[{i}].through"), &arc["through"]);
-                    values.insert(format!("{stem}{}", arc["after"]), point);
+                for (i, item) in v.as_array().into_iter().flatten().enumerate() {
+                    let slot = format!("{path}[{i}]");
+                    if field == "arcs" {
+                        let arc = assignment(&format!("{slot}.through"), &item["through"]);
+                        values.insert(format!("{stem}{}", item["after"]), arc);
+                    } else {
+                        values.insert(format!("{stem}{i}"), assignment(&slot, item));
+                    }
                 }
-            } else if field != "id" {
+            }
+            if field != "id" && field != "arcs" {
                 values.insert(key, assignment(&path, v));
             }
         }
