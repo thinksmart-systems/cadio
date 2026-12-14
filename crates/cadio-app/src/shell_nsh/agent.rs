@@ -131,10 +131,13 @@ impl Drop for Listener {
     }
 }
 
-pub(super) fn mount(workbench: Rc<RefCell<Workbench>>, changed: Signal<u64>) {
+pub(super) fn mount(
+    workbench: Rc<RefCell<Workbench>>,
+    core: Rc<RefCell<AgentCore>>,
+    changed: Signal<u64>,
+) {
     let (sender, receiver) = async_channel::bounded::<Call>(32);
     let listener = Rc::new(RefCell::new(None::<Listener>));
-    let core = Rc::new(RefCell::new(AgentCore::new()));
     let ui = workbench.clone();
     let dispatch = core.clone();
     let _task = spawn(async move {

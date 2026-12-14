@@ -533,7 +533,7 @@ impl Drop for AlanWorker {
 
 /// UI-thread `/mnt/cadio` `aP` state dispatching directly against the live `Workbench`.
 struct WindowApState {
-    core: AgentCore,
+    core: Rc<RefCell<AgentCore>>,
     fids: BTreeMap<Fid, WindowFidState>,
     last_ctl: Vec<u8>,
     last_plan: Vec<u8>,
@@ -662,11 +662,11 @@ impl WindowFidState {
 }
 
 impl WindowApState {
-    fn new() -> Self {
+    fn new(core: Rc<RefCell<AgentCore>>) -> Self {
         let mut fids = BTreeMap::new();
         fids.insert(Fid::ROOT, WindowFidState::at(NodeId::Root));
         Self {
-            core: AgentCore::new(),
+            core,
             fids,
             last_ctl: Vec::new(),
             last_plan: Vec::new(),
@@ -694,7 +694,12 @@ impl WindowApState {
             NodeId::DocRevision | NodeId::DocTree | NodeId::DocReport | NodeId::ViewCapture => {
                 self.state_generation
             }
-            NodeId::Journal => self.core.journal().len() as u32,
+            NodeId::Journal => self
+                .core
+                .borrow()
+                .journal()
+                .first()
+                .map_or(0, |e| e.sequence as u32),
             _ => 0,
         };
         Qid {
@@ -906,7 +911,7 @@ impl WindowApState {
                 decode_base64(data).ok_or(ErrorCode::Io)
             }
             NodeId::Journal => {
-                let mut entries = self.core.journal();
+                let mut entries = self.core.borrow().journal();
                 entries.reverse();
                 let mut out = Vec::new();
                 for e in entries {
@@ -950,7 +955,7 @@ impl WindowApState {
                 let before_rev = wb.session().revision();
                 let before_undo = wb.session().undo_depth();
                 let resp = wb.answer_agent(
-                    &mut self.core,
+                    &mut self.core.borrow_mut(),
                     Request {
                         id: ctl.id,
                         params: ctl.params,
@@ -983,7 +988,7 @@ impl WindowApState {
                 let before_rev = wb.session().revision();
                 let before_undo = wb.session().undo_depth();
                 let resp = wb.answer_agent(
-                    &mut self.core,
+                    &mut self.core.borrow_mut(),
                     Request {
                         id: "plan.run".to_owned(),
                         params,
@@ -1061,12 +1066,16 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Mount the lazy `⌘K` Alan bridge onto the NSH workbench.
-pub(super) fn mount(workbench: Rc<RefCell<Workbench>>, changed: Signal<u64>) {
+/// Mount the lazy `⌘K` Alan bridge onto the NSH workbench, sharing the window's `AgentCore`.
+pub(super) fn mount(
+    workbench: Rc<RefCell<Workbench>>,
+    core: Rc<RefCell<AgentCore>>,
+    changed: Signal<u64>,
+) {
     let (ap_tx, ap_rx) = async_channel::bounded::<ApMessage>(32);
     let (update_tx, update_rx) = async_channel::bounded::<AlanBarUpdate>(64);
     let worker: Rc<RefCell<Option<AlanWorker>>> = Rc::new(RefCell::new(None));
-    let ap_state = Rc::new(RefCell::new(WindowApState::new()));
+    let ap_state = Rc::new(RefCell::new(WindowApState::new(core)));
 
     // Pump /mnt/cadio aP requests and connection resets in strict FIFO order on the UI thread.
     let wb_ap = workbench.clone();
@@ -1256,7 +1265,7 @@ mod tests {
         wb.call("ui.new_tab", json!({})).expect("new tab");
         assert_ne!(wb.document_origin(), origin_a);
 
-        let mut ap = WindowApState::new();
+        let mut ap = WindowApState::new(Rc::new(RefCell::new(AgentCore::new())));
         let rev_fid = Fid(10);
         ap.handle(
             &mut wb,
