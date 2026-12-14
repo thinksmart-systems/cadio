@@ -554,8 +554,9 @@ impl CustomToolHandler for CadioEvalTool {
             .unwrap_or(DEFAULT_PREVIEW_SIZE);
         let view = arguments.get("view").and_then(Value::as_str);
 
-        // Snapshot rollback state BEFORE mutating so any fused output failure rolls back both
-        // disk outputs and document mutations atomically.
+        // Snapshot rollback state BEFORE mutating so any mid-DSL or fused-output failure rolls
+        // back both disk outputs and document mutations atomically without touching saved-file
+        // persistence metadata or resetting session revision.
         let pre_doc = self
             .backend
             .call("observe.document", json!({}), None, Vec::new())
@@ -565,54 +566,67 @@ impl CustomToolHandler for CadioEvalTool {
             .get("undo_depth")
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        let pre_program = if lowered_dsl_doc.is_some() {
-            self.backend
-                .call("observe.program", json!({}), None, Vec::new())
-                .result
-        } else {
-            None
-        };
 
-        // 3. Execute DSL (via `doc.open` / `program::replay` to preserve record IDs and target
-        //    aliases) or step batch (via `plan.run`), enforcing `if_revision` first.
+        // 3. Execute DSL (replaying each lowered record on the current session while mapping
+        //    symbolic record IDs -> runtime feature IDs so revision advances monotonically and
+        //    saved-file metadata stays untouched) or step batch (via `plan.run`).
         let mut step_outcomes = Vec::new();
-        let used_dsl = lowered_dsl_doc.is_some();
+        let mut applied_step_count = 0usize;
         if let Some(doc_program) = lowered_dsl_doc {
-            if let Some(expected_rev) = if_revision {
+            let mut expected_rev = if let Some(req_rev) = if_revision {
                 let current = self.backend.current_revision();
-                if current != expected_rev {
+                if current != req_rev {
                     return Ok(McpToolResult::json(&ExecResponse::refused(
                         current,
                         Some(0),
                         ExecRefusal::new(
                             "stale_revision",
-                            format!(
-                                "Expected revision {expected_rev}, current revision is {current}"
-                            ),
+                            format!("Expected revision {req_rev}, current revision is {current}"),
                         ),
                     )));
                 }
-            }
-            if let Err(refusal) = replay_document_via_open(&self.backend, &doc_program.to_text()) {
-                let rev = self.backend.current_revision();
-                return Ok(McpToolResult::json(&ExecResponse::refused(
-                    rev,
-                    Some(0),
-                    refusal,
-                )));
-            }
-            step_outcomes = doc_program
-                .program
-                .iter()
-                .enumerate()
-                .map(|(idx, rec)| ExecStepOutcome {
+                req_rev
+            } else {
+                self.backend.current_revision()
+            };
+
+            let mut id_map: BTreeMap<String, String> = BTreeMap::new();
+            for (idx, rec) in doc_program.program.iter().enumerate() {
+                let mut params = rec.params.clone();
+                rewrite_dsl_ids(&mut params, &id_map);
+                let resp = self.backend.call(
+                    &rec.command,
+                    params,
+                    Some(expected_rev),
+                    allow_paths.clone(),
+                );
+                if !resp.ok {
+                    rollback_eval_document(&self.backend, pre_undo_depth, applied_step_count);
+                    let rev = self.backend.current_revision();
+                    return Ok(McpToolResult::json(&ExecResponse::refused(
+                        rev,
+                        Some(idx),
+                        response_to_refusal(&resp),
+                    )));
+                }
+                applied_step_count += 1;
+                if let Some(created_id) = resp
+                    .result
+                    .as_ref()
+                    .and_then(|v| v.get("id"))
+                    .and_then(Value::as_str)
+                {
+                    id_map.insert(rec.id.clone(), created_id.to_owned());
+                }
+                expected_rev = self.backend.current_revision();
+                step_outcomes.push(ExecStepOutcome {
                     step: idx,
                     id: rec.command.clone(),
                     ok: true,
-                    result: Some(json!({ "id": rec.id })),
+                    result: resp.result,
                     refusal: None,
-                })
-                .collect();
+                });
+            }
         } else if !steps.is_empty() {
             let plan_steps: Vec<Value> = steps
                 .iter()
@@ -661,6 +675,7 @@ impl CustomToolHandler for CadioEvalTool {
                     extract_plan_refusal(&report),
                 )));
             }
+            applied_step_count = steps.len();
             step_outcomes = extract_plan_outcomes(&report);
         } else if let Some(expected_rev) = if_revision {
             let current = self.backend.current_revision();
@@ -767,37 +782,48 @@ impl CustomToolHandler for CadioEvalTool {
             for (staged, _, _) in &staged_outputs {
                 let _ = std::fs::remove_file(staged);
             }
-            rollback_eval_document(
-                &self.backend,
-                used_dsl,
-                pre_undo_depth,
-                steps.len(),
-                pre_program.as_ref(),
-            );
+            rollback_eval_document(&self.backend, pre_undo_depth, applied_step_count);
             let rev = self.backend.current_revision();
             return Ok(McpToolResult::json(&ExecResponse::refused(
                 rev, None, refusal,
             )));
         }
 
-        // All exports & captures succeeded: atomically promote staged files to final destinations.
+        // All exports & captures succeeded: atomically promote staged files while backing up any
+        // pre-existing destination files so a mid-promotion error restores originals intact.
         let mut exported = Vec::with_capacity(staged_outputs.len());
-        let mut promoted: Vec<PathBuf> = Vec::with_capacity(staged_outputs.len());
+        let mut promoted: Vec<(PathBuf, Option<PathBuf>)> =
+            Vec::with_capacity(staged_outputs.len());
         for (idx, (staged, dest, cmd_id)) in staged_outputs.iter().enumerate() {
+            let backup = if dest.is_file() {
+                if let Some(bak) = sibling_backup_path(dest, idx) {
+                    if let Err(err) = std::fs::rename(dest, &bak) {
+                        restore_promoted_outputs(&promoted, &staged_outputs[idx..]);
+                        rollback_eval_document(&self.backend, pre_undo_depth, applied_step_count);
+                        let rev = self.backend.current_revision();
+                        return Ok(McpToolResult::json(&ExecResponse::refused(
+                            rev,
+                            None,
+                            ExecRefusal::new(
+                                "io_error",
+                                format!("Failed to back up `{}`: {err}", dest.display()),
+                            ),
+                        )));
+                    }
+                    Some(bak)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
             if let Err(err) = std::fs::rename(staged, dest) {
-                for (rem_staged, _, _) in &staged_outputs[idx..] {
-                    let _ = std::fs::remove_file(rem_staged);
+                if let Some(ref bak) = backup {
+                    let _ = std::fs::rename(bak, dest);
                 }
-                for done_dest in &promoted {
-                    let _ = std::fs::remove_file(done_dest);
-                }
-                rollback_eval_document(
-                    &self.backend,
-                    used_dsl,
-                    pre_undo_depth,
-                    steps.len(),
-                    pre_program.as_ref(),
-                );
+                restore_promoted_outputs(&promoted, &staged_outputs[idx..]);
+                rollback_eval_document(&self.backend, pre_undo_depth, applied_step_count);
                 let rev = self.backend.current_revision();
                 return Ok(McpToolResult::json(&ExecResponse::refused(
                     rev,
@@ -808,12 +834,18 @@ impl CustomToolHandler for CadioEvalTool {
                     ),
                 )));
             }
-            promoted.push(dest.clone());
+            promoted.push((dest.clone(), backup));
             let dest_str = dest.display().to_string();
             if let Ok(mut tracker) = self.backend.tracker.lock() {
                 tracker.record_artifact(&dest_str, current_rev);
             }
             exported.push(json!({ "path": dest_str, "command": cmd_id }));
+        }
+        // Promotion fully succeeded: remove backup copies.
+        for (_, backup) in promoted {
+            if let Some(bak) = backup {
+                let _ = std::fs::remove_file(bak);
+            }
         }
 
         // 5. Build compact delta observation + sync markers + inline PNG blocks.
@@ -925,67 +957,32 @@ enum OutKind {
     Png,
 }
 
-fn replay_document_via_open(
-    backend: &BackendHandle,
-    program_text: &str,
-) -> Result<(), ExecRefusal> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_dir =
-        std::env::temp_dir().join(format!("cadio-mcp-dsl-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&tmp_dir).map_err(|err| {
-        ExecRefusal::new(
-            "io_error",
-            format!("Failed to create temporary DSL replay dir: {err}"),
-        )
-    })?;
-    let tmp_file = tmp_dir.join("eval.cadio");
-    let write_res = std::fs::write(&tmp_file, program_text);
-    if let Err(err) = write_res {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        return Err(ExecRefusal::new(
-            "io_error",
-            format!("Failed to write temporary DSL program: {err}"),
-        ));
-    }
-    let resp = backend.call(
-        "doc.open",
-        json!({ "path": tmp_file.display().to_string(), "discard": true }),
-        None,
-        vec![tmp_dir.clone()],
-    );
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    if resp.ok {
-        Ok(())
-    } else {
-        Err(response_to_refusal(&resp))
+fn rewrite_dsl_ids(value: &mut Value, id_map: &BTreeMap<String, String>) {
+    match value {
+        Value::String(s) => {
+            if let Some(actual) = id_map.get(s.as_str()) {
+                *s = actual.clone();
+            } else if let Some((prefix, rest)) = s.split_once(':')
+                && let Some(actual) = id_map.get(prefix)
+            {
+                *s = format!("{actual}:{rest}");
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                rewrite_dsl_ids(item, id_map);
+            }
+        }
+        Value::Object(map) => {
+            for inner in map.values_mut() {
+                rewrite_dsl_ids(inner, id_map);
+            }
+        }
+        _ => {}
     }
 }
 
-fn rollback_eval_document(
-    backend: &BackendHandle,
-    used_dsl: bool,
-    pre_undo_depth: u64,
-    step_count: usize,
-    pre_program: Option<&Value>,
-) {
-    if used_dsl {
-        let had_records = pre_program
-            .and_then(|p| p.get("records"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        if had_records == 0 {
-            let _ = backend.call("doc.new", json!({ "discard": true }), None, Vec::new());
-        } else if let Some(text) = pre_program
-            .and_then(|p| p.get("text"))
-            .and_then(Value::as_str)
-        {
-            let _ = replay_document_via_open(backend, text);
-        }
-        return;
-    }
+fn rollback_eval_document(backend: &BackendHandle, pre_undo_depth: u64, step_count: usize) {
     let max_undos = step_count.saturating_add(4);
     for _ in 0..max_undos {
         let depth = backend
@@ -1003,6 +1000,22 @@ fn rollback_eval_document(
     }
 }
 
+fn restore_promoted_outputs(
+    promoted: &[(PathBuf, Option<PathBuf>)],
+    remaining_staged: &[(PathBuf, PathBuf, &'static str)],
+) {
+    for (staged, _, _) in remaining_staged {
+        let _ = std::fs::remove_file(staged);
+    }
+    for (dest, backup) in promoted.iter().rev() {
+        if let Some(bak) = backup {
+            let _ = std::fs::rename(bak, dest);
+        } else {
+            let _ = std::fs::remove_file(dest);
+        }
+    }
+}
+
 fn sibling_staged_path(dest: &Path, idx: usize) -> Option<PathBuf> {
     let parent = dest.parent()?;
     let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("tmp");
@@ -1014,6 +1027,15 @@ fn sibling_staged_path(dest: &Path, idx: usize) -> Option<PathBuf> {
         ".cadio-stage-{}-{nanos}-{idx}.{ext}",
         std::process::id()
     )))
+}
+
+fn sibling_backup_path(dest: &Path, idx: usize) -> Option<PathBuf> {
+    let parent = dest.parent()?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    Some(parent.join(format!(".cadio-bak-{}-{nanos}-{idx}", std::process::id())))
 }
 
 fn export_kind_for_path(path: &Path) -> Option<OutKind> {

@@ -659,6 +659,10 @@ pub fn plate() -> Part {
     )
     .expect("dsl JSON");
     assert_eq!(payload["ok"], json!(true), "{payload}");
+    assert!(
+        payload["revision"].as_u64().expect("revision") > 0,
+        "DSL eval must advance revision monotonically rather than resetting to 0: {payload}"
+    );
     let vol = payload["observation"]["report"]["volume"]
         .as_f64()
         .expect("volume");
@@ -667,6 +671,63 @@ pub fn plate() -> Part {
         (vol - expected).abs() < 1e-2,
         "expected bored plate volume ~{expected}, got {vol}"
     );
+}
+
+#[test]
+fn cadio_eval_preserves_existing_file_when_later_promotion_fails() {
+    let dir = temp_test_dir("promote-backup");
+    let existing_step = dir.join("existing.step");
+    std::fs::write(&existing_step, b"ORIGINAL-STEP-SENTINEL").expect("write sentinel");
+    // A directory at the second destination causes staging to succeed and promotion rename to fail.
+    let blocking_dir = dir.join("blocked.stl");
+    std::fs::create_dir_all(&blocking_dir).expect("create blocking dir");
+    let mut backend = owned();
+
+    let answers = exchange_compact(
+        &mut backend,
+        &[
+            call_tool(
+                1,
+                "cadio_eval",
+                json!({
+                    "steps": [
+                        {
+                            "id": "doc.create_body",
+                            "params": { "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }
+                        }
+                    ],
+                    "out": [
+                        existing_step.display().to_string(),
+                        blocking_dir.display().to_string()
+                    ]
+                }),
+            ),
+            call_tool(2, "cadio_inspect", json!({ "mode": "full" })),
+        ],
+        std::slice::from_ref(&dir),
+    );
+
+    let eval_payload: Value = serde_json::from_str(
+        answers[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("eval text"),
+    )
+    .expect("eval JSON");
+    assert_eq!(eval_payload["ok"], json!(false), "{eval_payload}");
+    assert_eq!(
+        std::fs::read(&existing_step).expect("sentinel still present"),
+        b"ORIGINAL-STEP-SENTINEL",
+        "pre-existing destination must be restored intact when a later promotion fails"
+    );
+    let inspect: Value = serde_json::from_str(
+        answers[1]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("inspect text"),
+    )
+    .expect("inspect JSON");
+    assert_eq!(inspect["bodies"], json!([]));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
