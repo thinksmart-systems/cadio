@@ -98,9 +98,21 @@ pub struct WallThicknessSummary {
 /// Compile exact geometric facts from `body`.
 pub fn compile_body_facts(body: &Body, tolerance: Tolerance) -> BodyFacts {
     let faces: Vec<&Face> = body.shells.iter().flat_map(|s| &s.faces).collect();
-    let body_bounds = compute_body_aabb(body, &faces, tolerance);
-    let bounds = body_bounds
-        .map(|b| [[b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]])
+    let bounds = compute_tight_body_bounds(body, &faces, tolerance)
+        .map(|b| {
+            [
+                [
+                    clean_scalar(b.min.x),
+                    clean_scalar(b.min.y),
+                    clean_scalar(b.min.z),
+                ],
+                [
+                    clean_scalar(b.max.x),
+                    clean_scalar(b.max.y),
+                    clean_scalar(b.max.z),
+                ],
+            ]
+        })
         .unwrap_or([[0.0; 3], [0.0; 3]]);
 
     let planes = compile_planes(body, &faces, tolerance);
@@ -115,6 +127,86 @@ pub fn compile_body_facts(body: &Body, tolerance: Tolerance) -> BodyFacts {
         symmetry,
         wall_thickness,
     }
+}
+
+/// Tight geometric bounding box for fact reporting (no broad-phase inflation).
+fn compute_tight_body_bounds(body: &Body, faces: &[&Face], tolerance: Tolerance) -> Option<Aabb3> {
+    use crate::surface_eval::SurfaceEval;
+
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    let mut any = false;
+    let mut push = |p: Point3| {
+        if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
+            any = true;
+            min[0] = min[0].min(p.x);
+            min[1] = min[1].min(p.y);
+            min[2] = min[2].min(p.z);
+            max[0] = max[0].max(p.x);
+            max[1] = max[1].max(p.y);
+            max[2] = max[2].max(p.z);
+        }
+    };
+
+    for face in faces {
+        for p in rim_points(body, face, 32) {
+            push(p);
+        }
+        let Some(surface) = body.surface(face.surface) else {
+            continue;
+        };
+        match surface {
+            SurfaceDef::Plane { .. } => {}
+            SurfaceDef::Cylinder {
+                origin,
+                axis,
+                radius,
+            } => {
+                // If this cylindrical face covers a full 2*pi revolution, include exact analytic
+                // cardinal extrema along X/Y/Z at both axial endpoints.
+                let ((u0, u1), _) = parameter_box(body, face, surface, tolerance);
+                if (u1 - u0).abs() >= TAU - 1e-4
+                    && let Some(unit_axis) = axis.normalized()
+                {
+                    let pts = rim_points(body, face, 16);
+                    let mut z_min = f64::INFINITY;
+                    let mut z_max = f64::NEG_INFINITY;
+                    for p in &pts {
+                        let z = dot(Vector3::from(*p) - Vector3::from(*origin), unit_axis);
+                        z_min = z_min.min(z);
+                        z_max = z_max.max(z);
+                    }
+                    if z_min.is_finite() && z_max.is_finite() {
+                        let rx = radius * (1.0 - unit_axis.x * unit_axis.x).max(0.0).sqrt();
+                        let ry = radius * (1.0 - unit_axis.y * unit_axis.y).max(0.0).sqrt();
+                        let rz = radius * (1.0 - unit_axis.z * unit_axis.z).max(0.0).sqrt();
+                        for z in [z_min, z_max] {
+                            let c = Vector3::from(*origin) + unit_axis * z;
+                            push(Point3::new(c.x - rx, c.y - ry, c.z - rz));
+                            push(Point3::new(c.x + rx, c.y + ry, c.z + rz));
+                        }
+                    }
+                }
+            }
+            _ => {
+                // Sample interior of curved faces tightly on their parameter domain (no 5% padding).
+                let ((u0, u1), (v0, v1)) = parameter_box(body, face, surface, tolerance);
+                const GRID: usize = 12;
+                for iu in 0..=GRID {
+                    let u = u0 + (u1 - u0) * (iu as f64) / (GRID as f64);
+                    for iv in 0..=GRID {
+                        let v = v0 + (v1 - v0) * (iv as f64) / (GRID as f64);
+                        push(surface.eval(u, v).point);
+                    }
+                }
+            }
+        }
+    }
+
+    any.then_some(Aabb3::new(
+        Point3::new(min[0], min[1], min[2]),
+        Point3::new(max[0], max[1], max[2]),
+    ))
 }
 
 pub(crate) fn compute_body_aabb(
@@ -821,5 +913,28 @@ mod tests {
         assert!(!facts.symmetry.x, "Z-shape is not X mirror symmetric");
         assert!(!facts.symmetry.y, "Z-shape is not Y mirror symmetric");
         assert!(facts.symmetry.z, "Z-shape extrusion is Z mirror symmetric");
+    }
+
+    #[test]
+    fn cylinder_facts_report_tight_unpadded_bounds() {
+        let tol = Tolerance::default();
+        let cyl = extrude(
+            &Profile::circle(1.0),
+            Limit::offset(1.0),
+            Limit::offset(1.0),
+            tol,
+        )
+        .expect("extrude unit cylinder");
+        let facts = compile_body_facts(&cyl, tol);
+        assert!(
+            (facts.bounds[0][0] - (-1.0)).abs() < 1e-9
+                && (facts.bounds[0][1] - (-1.0)).abs() < 1e-9
+                && (facts.bounds[0][2] - (-1.0)).abs() < 1e-9
+                && (facts.bounds[1][0] - 1.0).abs() < 1e-9
+                && (facts.bounds[1][1] - 1.0).abs() < 1e-9
+                && (facts.bounds[1][2] - 1.0).abs() < 1e-9,
+            "cylinder bounds must be tight [[-1,-1,-1],[1,1,1]], got {:?}",
+            facts.bounds
+        );
     }
 }

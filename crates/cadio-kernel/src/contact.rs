@@ -64,6 +64,12 @@ pub struct ContactEdge {
     /// Minimum bounding penetration depth when `state == ContactState::Intersecting`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overlap_depth: Option<f64>,
+    /// `true` when overlap volume/depth came from the ray-grid fallback rather than an exact boolean solid.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overlap_approximate: bool,
+    /// Grid resolution used when `overlap_approximate` is `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlap_resolution: Option<f64>,
 }
 
 /// Complete pairwise contact graph for an assembly of placed bodies.
@@ -161,6 +167,8 @@ fn classify_pair(
             gap_is_lower_bound: true,
             overlap_volume: None,
             overlap_depth: None,
+            overlap_approximate: false,
+            overlap_resolution: None,
         };
     }
 
@@ -182,6 +190,8 @@ fn classify_pair(
                 gap_is_lower_bound: false,
                 overlap_volume: Some(hit.overlap_volume),
                 overlap_depth: depth,
+                overlap_approximate: hit.fallback_used || hit.shared_body.is_none(),
+                overlap_resolution: hit.resolution,
             };
         }
         return ContactEdge {
@@ -192,6 +202,8 @@ fn classify_pair(
             gap_is_lower_bound,
             overlap_volume: None,
             overlap_depth: None,
+            overlap_approximate: false,
+            overlap_resolution: None,
         };
     }
 
@@ -204,6 +216,8 @@ fn classify_pair(
             gap_is_lower_bound,
             overlap_volume: None,
             overlap_depth: None,
+            overlap_approximate: false,
+            overlap_resolution: None,
         };
     }
 
@@ -215,6 +229,8 @@ fn classify_pair(
         gap_is_lower_bound,
         overlap_volume: None,
         overlap_depth: None,
+        overlap_approximate: false,
+        overlap_resolution: None,
     }
 }
 

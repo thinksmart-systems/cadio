@@ -665,6 +665,10 @@ pub struct ContactEdgeInfo {
     pub overlap_volume: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlap_depth: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overlap_approximate: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlap_resolution: Option<f64>,
 }
 
 /// Compact result of `observe.lint` (serializes to `{"clean":true}` when zero defects exist).
@@ -871,6 +875,8 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
             gap_is_lower_bound: edge.gap_is_lower_bound,
             overlap_volume: edge.overlap_volume,
             overlap_depth: edge.overlap_depth,
+            overlap_approximate: edge.overlap_approximate,
+            overlap_resolution: edge.overlap_resolution,
         });
     }
 
