@@ -2,20 +2,15 @@ import { createSignal, For } from 'solid-js'
 import { REPO_URL, t, toggleLocale } from './i18n'
 import { Fit } from './sections/Fit'
 import { Model, type Mode } from './sections/Model'
-import { Workbench } from './sections/Workbench'
 import { Local } from './sections/Local'
 import { Arrow, Wordmark } from './ui'
 import { Film, films } from './sections/Film'
 
 export function App(props: {filmPage?: boolean}) {
-  const [sample, setSample] = createSignal(224)
+  const [sample, setSample] = createSignal(210)
   const [mode, setMode] = createSignal<Mode>('rust')
   let play!: (index: number)=>void
-  let open!: (value: number)=>void
-  const player = () => <>
-    <Film page={props.filmPage} register={handler=>{play=handler}} tryModel={()=>open(210)}/>
-    <Workbench register={handler=>{open=handler}}/>
-  </>
+  const player = () => <Film page={props.filmPage} register={handler=>{play=handler}}/>
   if (props.filmPage) return player()
   return <>
     <nav aria-label={t('Primary','主导航')}>
@@ -25,7 +20,7 @@ export function App(props: {filmPage?: boolean}) {
       <a href="#films">{t('Films','影片')}</a>
       <a href={REPO_URL}>GitHub <Arrow/></a>
       <button class="language" onClick={toggleLocale}>{t('中文','EN')}</button>
-      <button class="btn solid" onClick={()=>open(210)}>{t('Try the model','试用模型')} <Arrow/></button>
+      <a class="btn solid" href="#try">{t('Try the model','试用模型')} <Arrow down/></a>
     </nav>
     <main id="home">
       <section class="hero">
@@ -34,8 +29,8 @@ export function App(props: {filmPage?: boolean}) {
           <span>Ø22.4 <Arrow down/></span>
         </a>
         <div class="copy">
-          <h1><strong>{t('3D CAD','三维 CAD')}</strong> <span>{t('for people','人与智能体')}</span> <span>{t('and agents.','协同建模。')}</span></h1>
-          <p>{t('Model visually or in Rust. Agents edit the same part in code and test the fit with the CADIO CLI. ', '用图形界面或 Rust 建模。智能体直接修改 Rust 设计源码，用 CADIO CLI 验证结果。')}<span>{t('Review changes in Git.', '在 Git 中审阅变更。')}</span></p>
+          <h1><strong>{t('3D CAD','三维 CAD')}</strong> <span>{t('for people','人与智能体')}</span> <span>{t('and agents.','协同建模')}</span></h1>
+          <p>{t('Model visually or in Rust. Agents edit the same part in code and test the fit with the CADIO CLI. ', '用图形界面或 Rust 建模。\n智能体修改源码，用 CADIO CLI 验证结果。\n')}<span>{t('Review changes in Git.', '你可以在 Git 中审阅每次变更。')}</span></p>
           <div class="hero-actions">
             <a class="btn solid" href="#model" onClick={()=>setMode('rust')}>{t('Explore the model','探索模型')} <Arrow down/></a>
             <a class="play" href="/film" onClick={e=>{
@@ -47,7 +42,7 @@ export function App(props: {filmPage?: boolean}) {
         </div>
       </section>
       <div class="rail"><span>01 <i>/</i> {t('Motor plate','电机安装板')}</span><span>Ø21.0 → Ø22.4 mm</span><span>Rust DSL <i>/</i> CLI <i>/</i> Apache 2.0</span></div>
-      <Model sample={sample()} setSample={setSample} mode={mode()} setMode={setMode} open={k=>open(k)}/>
+      <Model sample={sample()} setSample={setSample} mode={mode()} setMode={setMode}/>
       <Fit/>
       <Local/>
       <section class="padded films" id="films">
@@ -64,7 +59,6 @@ export function App(props: {filmPage?: boolean}) {
       <a href="#home" class="logo"><Wordmark/></a>
       <a href={REPO_URL}>GitHub <Arrow/></a>
       <a href={REPO_URL+'/blob/main/docs/product/roadmap.md'} id="roadmap">{t('Roadmap','路线图')} <Arrow/></a>
-      <button onClick={()=>open(sample())}>{t('Workbench','工作台')} <Arrow/></button>
       <a href="#home">{t('Top','顶部')} ↑</a>
     </footer>
     {player()}

@@ -11,7 +11,6 @@ export function Model(props: {
   setSample: (key: number) => void
   mode: Mode
   setMode: (m: Mode) => void
-  open: (key: number) => void
 }) {
   const key = () => props.sample
   const radius = () => 25 * key() / 73
@@ -49,13 +48,16 @@ export function Model(props: {
     return <>{n ? '\n' : ''}{content}</>
   })
   return <section id="model" class="padded">
-    <div class="intro" id="workbench">
+    <div class="intro">
       <h2>{t('One part.', '同一个零件，')}<br/>{t('Three ways in.', '三种操作方式。')}</h2>
-      <p>{t('A 22 mm motor pilot won’t fit a 21 mm hole. Change the bore and follow the edit from geometry to source to agent.', '直径 22 mm 的电机定位凸台装不进 21 mm 的孔。试着改变孔径，看几何、源码和智能体指令怎样联动。')}</p>
+      <p>
+        <strong>{t('A 22 mm motor pilot won’t fit a 21 mm hole.', '直径 22 mm 的电机定位凸台装不进 21 mm 的孔。')}</strong>
+        {t('Change the bore and follow the edit from geometry to source to agent.', '试着改变孔径，看几何、源码和智能体指令怎样联动。')}
+      </p>
     </div>
-    <div class="demo">
+    <div class="demo" id="try">
       <div class="model-stage">
-        <div class="bar"><span>plate.cadio</span><button onClick={() => props.open(key())}>{t('Open workbench','打开工作台')} <Arrow/></button></div>
+        <div class="bar"><span>plate.cadio</span></div>
         <div class="plate">
           <img src={'/plate/1-'+key()+'.webp'} alt={t('Motor plate, top view','安装板俯视图')} width="1050" height="1050"/>
           <svg viewBox="0 0 500 500" aria-hidden="true">

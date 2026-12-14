@@ -12,7 +12,6 @@ export const project = REPO_URL + '/tree/main/website/film'
 export function Film(props: {
   page?: boolean
   register: (start: (index: number) => void) => void
-  tryModel: () => void
 }) {
   const [index, setIndex] = createSignal(0)
   const [state, setState] = createSignal<'cover'|'watch'|'end'|'error'>('cover')
@@ -48,10 +47,6 @@ export function Film(props: {
     movie.load()
     setState('cover')
   }
-  function tryPlate() {
-    if (!props.page) modal.close()
-    props.tryModel()
-  }
   const content = () => <>
     <header>
       {props.page ? <a class="logo" href="/"><Wordmark/></a> :
@@ -76,7 +71,7 @@ export function Film(props: {
     <div class="credits">
       {props.page && <h1>{current().title()}</h1>}
       <div class="next" hidden={state()==='watch'||state()==='cover'}>
-        <button class="btn" onClick={tryPlate}>{t('Try the same model','试用同款模型')} <Arrow/></button>
+        <a class="btn" href="/#try" onClick={()=>modal?.close()}>{t('Try the same model','试用同款模型')} <Arrow/></a>
         {index()===0 ? <a href={project}>{t('View source','查看源码')} <Arrow/></a> :
           <a href="/plate/Replay.zip" download>{t('Replay files','复现文件')} <Arrow down/></a>}
         <button onClick={()=>start(index())}>{t('Replay','重播')}</button>
