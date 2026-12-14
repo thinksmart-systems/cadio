@@ -430,13 +430,13 @@ fn resolve_occurrence<'a>(
 
 /// Keep the outer feature as the association target, even when its geometry
 /// comes from a leaf several placements below it.
-pub(super) struct PlacedBody<'a> {
+pub(crate) struct PlacedBody<'a> {
     pub feature: &'a Feature,
     pub body: &'a Arc<Body>,
     pub placement: Placement,
 }
 
-pub(super) fn placed_body<'a>(
+pub(crate) fn placed_body<'a>(
     session: &'a Session,
     feature: &'a Feature,
     placement: impl Fn(&Feature) -> Placement,

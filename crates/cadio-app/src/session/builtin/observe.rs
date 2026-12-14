@@ -683,13 +683,17 @@ pub struct LintResult {
 
 fn compile_session_facts(session: &Session, id: Option<&str>) -> Result<FactsResult, CommandError> {
     let tolerance = cadio_model::Tolerance::default();
-    let active: Vec<&crate::session::Feature> = session
+    let active: Vec<crate::session::links::PlacedBody<'_>> = session
         .computed_features()
         .iter()
-        .filter(|f| !f.suppressed && !f.hidden && f.body.is_some())
+        .filter(|f| !f.suppressed && !f.hidden)
+        .filter_map(|f| crate::session::links::placed_body(session, f, |feat| feat.placement))
         .collect();
-    let selected: Vec<&crate::session::Feature> = if let Some(target) = id {
-        let matched: Vec<_> = active.into_iter().filter(|f| f.id == target).collect();
+    let selected: Vec<crate::session::links::PlacedBody<'_>> = if let Some(target) = id {
+        let matched: Vec<_> = active
+            .into_iter()
+            .filter(|pb| pb.feature.id == target)
+            .collect();
         if matched.is_empty() {
             return Err(CommandError::Refused(format!(
                 "`{target}` is not an active visible body"
@@ -701,15 +705,12 @@ fn compile_session_facts(session: &Session, id: Option<&str>) -> Result<FactsRes
     };
 
     let mut bodies = Vec::with_capacity(selected.len());
-    for feature in selected {
-        let Some(body) = feature.body.as_ref() else {
-            continue;
-        };
-        let placed = feature.placement.apply_body(body);
+    for placed_entry in selected {
+        let placed = placed_entry.placement.apply_body(placed_entry.body);
         let facts = cadio_kernel::facts::compile_body_facts(&placed, tolerance);
         bodies.push(BodyFactsInfo {
-            id: feature.id.clone(),
-            name: feature.name.clone(),
+            id: placed_entry.feature.id.clone(),
+            name: placed_entry.feature.name.clone(),
             bounds: facts.bounds,
             planes: facts
                 .planes
@@ -793,9 +794,8 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
         .iter()
         .filter(|f| !f.suppressed && !f.hidden)
         .filter_map(|f| {
-            f.body
-                .as_ref()
-                .map(|b| (f.id.clone(), f.placement.apply_body(b)))
+            crate::session::links::placed_body(session, f, |feat| feat.placement)
+                .map(|pb| (pb.feature.id.clone(), pb.placement.apply_body(pb.body)))
         })
         .collect();
 

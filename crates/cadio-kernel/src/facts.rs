@@ -506,13 +506,24 @@ fn is_mirror_symmetric(
         }
     }
 
-    // Verify reflected B-Rep vertices (excluding pure seam vertices on closed full circles)
-    // match existing vertices so sheared/Z-shaped trimmed regions cannot pass as symmetric.
+    // Verify reflected B-Rep vertices (excluding pure seam edges that appear twice in a face
+    // loop and closed full-circle rims) match existing vertices so sheared/Z-shaped trimmed
+    // regions cannot pass as symmetric while symmetric cylinders are not penalized by seam placement.
     let mut non_seam_vertices: Vec<[f64; 3]> = Vec::new();
     for shell in &body.shells {
         for face in &shell.faces {
+            let mut edge_counts: std::collections::BTreeMap<cadio_model::EntityId, usize> =
+                std::collections::BTreeMap::new();
             for loop_ in &face.loops {
                 for coedge in &loop_.coedges {
+                    *edge_counts.entry(coedge.edge).or_insert(0) += 1;
+                }
+            }
+            for loop_ in &face.loops {
+                for coedge in &loop_.coedges {
+                    if edge_counts.get(&coedge.edge).copied().unwrap_or(0) > 1 {
+                        continue;
+                    }
                     let Some(edge) = body.edge(coedge.edge) else {
                         continue;
                     };
@@ -935,6 +946,11 @@ mod tests {
                 && (facts.bounds[1][2] - 1.0).abs() < 1e-9,
             "cylinder bounds must be tight [[-1,-1,-1],[1,1,1]], got {:?}",
             facts.bounds
+        );
+        assert!(
+            facts.symmetry.x && facts.symmetry.y && facts.symmetry.z,
+            "centered cylinder must be symmetric on all axes despite axial seam, got {:?}",
+            facts.symmetry
         );
     }
 }
