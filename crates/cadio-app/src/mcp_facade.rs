@@ -509,10 +509,24 @@ impl CustomToolHandler for CadioEvalTool {
             )));
         }
 
-        // 2. Lower DSL (if provided) or deserialize steps BEFORE mutating the document.
+        let strict = arguments
+            .get("strict")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+
+        // 2. Lower DSL (if provided) and evaluate declared design rules in strict mode BEFORE
+        //    mutating the document or writing any files.
         let lowered_dsl_doc = if let Some(source) = dsl {
             match cadio_design::eval_rust_dsl(source) {
-                Ok(evaluated) => Some(evaluated.document),
+                Ok(evaluated) => {
+                    if strict && let Err(refusal) = check_dsl_rules(&evaluated) {
+                        let rev = self.backend.current_revision();
+                        return Ok(McpToolResult::json(&ExecResponse::refused(
+                            rev, None, refusal,
+                        )));
+                    }
+                    Some(evaluated.document)
+                }
                 Err(err) => {
                     let rev = self.backend.current_revision();
                     return Ok(McpToolResult::json(&ExecResponse::refused(
@@ -975,6 +989,48 @@ impl CustomToolHandler for CadioInspectTool {
 enum OutKind {
     Command(&'static str),
     Png,
+}
+
+fn check_dsl_rules(evaluated: &cadio_design::EvaluatedDesign) -> Result<(), ExecRefusal> {
+    let has_rules = evaluated.parts.iter().any(|p| !p.rules().is_empty())
+        || evaluated.assemblies.iter().any(|a| !a.fits().is_empty());
+    if !has_rules {
+        return Ok(());
+    }
+    let mut bodies = BTreeMap::new();
+    for part in &evaluated.parts {
+        match part.body() {
+            Ok(body) => {
+                bodies.insert(part.name().to_owned(), body);
+            }
+            Err(refusal) => {
+                return Err(ExecRefusal::new("refused", refusal.reason));
+            }
+        }
+    }
+    let context = cadio_design::Context {
+        kernel: cadio_kernel::VERSION.to_owned(),
+        units: cadio_model::Unit::Millimetre,
+        tolerance: cadio_model::Tolerance::default(),
+    };
+    let report = cadio_design::rules::check_with_assembly(
+        &evaluated.parts,
+        &bodies,
+        &[],
+        &context,
+        &evaluated.assemblies,
+    );
+    let failures: Vec<String> = report
+        .findings
+        .iter()
+        .filter(|f| f.outcome != cadio_design::Outcome::Ok)
+        .map(cadio_design::Finding::line)
+        .collect();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(ExecRefusal::new("rule_failed", failures.join("; ")))
+    }
 }
 
 fn rewrite_dsl_ids(value: &mut Value, id_map: &BTreeMap<String, String>) {

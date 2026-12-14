@@ -674,6 +674,56 @@ pub fn plate() -> Part {
 }
 
 #[test]
+fn cadio_eval_refuses_failing_dsl_rule_in_strict_mode_before_mutation() {
+    let dir = temp_test_dir("rule-fail");
+    let step_path = dir.join("should-not-write.step");
+    let dsl = r#"
+pub fn oversized() -> Part {
+    Part::new("p")
+        .box_("b", 20.0, 10.0, 5.0, 5.0)
+        .rule(Rule::envelope(mm(10.0), mm(200.0), mm(50.0)))
+}
+"#;
+    let mut backend = owned();
+    let answers = exchange_compact(
+        &mut backend,
+        &[
+            call_tool(
+                1,
+                "cadio_eval",
+                json!({
+                    "dsl": dsl,
+                    "strict": true,
+                    "out": [step_path.display().to_string()]
+                }),
+            ),
+            call_tool(2, "cadio_inspect", json!({ "mode": "full" })),
+        ],
+        std::slice::from_ref(&dir),
+    );
+    let eval_payload: Value = serde_json::from_str(
+        answers[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("eval text"),
+    )
+    .expect("eval JSON");
+    assert_eq!(eval_payload["ok"], json!(false), "{eval_payload}");
+    assert_eq!(eval_payload["refusal"]["kind"], json!("rule_failed"));
+    assert!(!step_path.exists(), "failing rule must write zero files");
+
+    let inspect: Value = serde_json::from_str(
+        answers[1]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("inspect text"),
+    )
+    .expect("inspect JSON");
+    assert_eq!(inspect["revision"], json!(0));
+    assert_eq!(inspect["bodies"], json!([]));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cadio_eval_preserves_existing_file_when_later_promotion_fails() {
     let dir = temp_test_dir("promote-backup");
     let existing_step = dir.join("existing.step");
