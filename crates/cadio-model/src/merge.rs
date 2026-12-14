@@ -1,7 +1,7 @@
 //! Three-way merge of authored engineering values. The caller must replay the
 //! candidate against the actual kernel and linked files before writing it.
 use crate::{Document, Record, commands};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -96,12 +96,14 @@ fn statement(
         return Err(Conflict::new(id, "operation or target changed"));
     }
     let mut result = a.clone();
+    let source = base.and_then(|r| r.at.as_ref());
     result.at = choose(
         &format!("{id}.source"),
-        base.and_then(|r| r.at.clone()),
-        a.at.clone(),
-        b.at.clone(),
-    )?;
+        source,
+        a.at.as_ref(),
+        b.at.as_ref(),
+    )?
+    .cloned();
     let before = base.map(|r| &r.params);
     result.params = fields(id, before, Some(&a.params), Some(&b.params))?
         .ok_or_else(|| Conflict::new(id, "missing statement parameters"))?;
@@ -145,7 +147,7 @@ fn assignments<'a>(
     doc: &'a Document,
     records: impl Iterator<Item = &'a Record>,
 ) -> BTreeMap<String, Assignment<'a>> {
-    let mut values = BTreeMap::<String, _>::new();
+    let mut values = BTreeMap::<String, Assignment>::new();
     let mut joints = BTreeMap::new();
     let mut suppressed = BTreeMap::new();
     for r in records {
@@ -215,11 +217,12 @@ fn assignments<'a>(
             | "doc.set_feature"
             | "doc.set_hidden"
             | "doc.set_suppressed"
+            | "doc.set_arc"
             | "doc.set_constraints" => {}
             _ if created.is_none() => owner = format!("{owner}.{}", r.id),
             _ => {}
         }
-        let mut write = |key: String, field: &str, value: &'a Value| {
+        let assignment = |field: &str, value: &'a Value| {
             let path = format!("{}.{field}", r.id);
             let mut expressions = Vec::new();
             for (key, expr) in doc.bindings.range(path.clone()..) {
@@ -230,8 +233,29 @@ fn assignments<'a>(
                     expressions.push(expr.as_str());
                 }
             }
-            values.insert(key, Assignment { value, expressions });
+            Assignment { value, expressions }
         };
+        if cmd == "doc.set_arc" {
+            let arcs = format!("{owner}.arcs.");
+            let segment = || {
+                let points = values.get(&format!("{owner}.points"))?.value;
+                crate::sketch::outline_segment(
+                    &Vec::deserialize(points).ok()?,
+                    Deserialize::deserialize(&r.params["from"]).ok()?,
+                    Deserialize::deserialize(&r.params["to"]).ok()?,
+                )
+            };
+            let key = match segment() {
+                Some(i) => format!("{arcs}{i}"),
+                None => {
+                    // Without a proven segment, compare the whole arc edit conservatively.
+                    values.retain(|k, _| !k.starts_with(&arcs));
+                    format!("{arcs}unknown")
+                }
+            };
+            values.insert(key, assignment("through", &r.params["through"]));
+            continue;
+        }
         let (fields, prefix) = match cmd {
             commands::MATE => {
                 let kind = &r.params["kind"];
@@ -245,7 +269,7 @@ fn assignments<'a>(
                 joints.insert(id, (r.params["child"]["entity"].as_str(), field.is_some()));
                 if let Some(field) = field {
                     let path = format!("kind.{field}");
-                    write(format!("{owner}.value"), &path, &kind[field]);
+                    values.insert(format!("{owner}.value"), assignment(&path, &kind[field]));
                 }
                 (&r.params, "")
             }
@@ -261,7 +285,8 @@ fn assignments<'a>(
                 if let Some(joint) = joint
                     && !r.params["value"].is_null()
                 {
-                    write(format!("mate.{joint}.value"), "value", &r.params["value"]);
+                    let scalar = assignment("value", &r.params["value"]);
+                    values.insert(format!("mate.{joint}.value"), scalar);
                     continue;
                 }
                 let child = joints.get(id).and_then(|j| j.0).unwrap_or(id);
@@ -270,19 +295,25 @@ fn assignments<'a>(
             }
             "doc.set_params" => {
                 if let Some(list) = r.params.get("constraints").filter(|v| !v.is_null()) {
-                    write(format!("feature.{id}.constraints"), "constraints", list);
+                    let constraints = assignment("constraints", list);
+                    values.insert(format!("{owner}.constraints"), constraints);
                 }
                 (&r.params["params"], "params.")
             }
             _ => (&r.params, ""),
         };
-        let Some(fields) = fields.as_object() else {
-            continue;
-        };
-        for (field, v) in fields {
-            if field != "id" {
-                let path = format!("{prefix}{field}");
-                write(format!("{owner}.{field}"), &path, v);
+        for (field, v) in fields.as_object().into_iter().flatten() {
+            let path = format!("{prefix}{field}");
+            let key = format!("{owner}.{field}");
+            if field == "arcs" {
+                let stem = format!("{key}.");
+                values.retain(|k, _| !k.starts_with(&stem));
+                for (i, arc) in v.as_array().into_iter().flatten().enumerate() {
+                    let point = assignment(&format!("{path}[{i}].through"), &arc["through"]);
+                    values.insert(format!("{stem}{}", arc["after"]), point);
+                }
+            } else if field != "id" {
+                values.insert(key, assignment(&path, v));
             }
         }
     }
@@ -340,13 +371,8 @@ pub fn merge(base: &Document, ours: &Document, theirs: &Document) -> Result<Docu
     doc.parameters = entries("! param", docs.map(|d| &d.parameters))?;
     doc.bindings = entries("! bind", docs.map(|d| &d.bindings))?;
     doc.configurations = entries("! config", docs.map(|d| &d.configurations))?;
-    doc.active_configuration = choose(
-        "! active_config",
-        &base.active_configuration,
-        &ours.active_configuration,
-        &theirs.active_configuration,
-    )?
-    .clone();
+    let [before, a, b] = docs.map(|d| &d.active_configuration);
+    doc.active_configuration = choose("! active_config", before, a, b)?.clone();
     doc.links = choose("! link", &base.links, &ours.links, &theirs.links)?.clone();
     doc.anchors = choose("! anchor", &base.anchors, &ours.anchors, &theirs.anchors)?.clone();
 

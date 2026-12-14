@@ -1,5 +1,5 @@
 use cadio_model::{Document, DocumentId, Record, Unit, merge::merge};
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[track_caller]
 fn conflict(base: &Document, left: &Document, right: &Document) -> String {
@@ -9,19 +9,10 @@ fn conflict(base: &Document, left: &Document, right: &Document) -> String {
 }
 
 fn plate() -> Document {
-    let mut doc = Document::new(
-        DocumentId::new("motor").expect("valid plate identity"),
-        "Plate",
-        Unit::Millimetre,
-    );
-    doc.push(
-        Record::new(
-            "h1",
-            "doc.create_body",
-            json!({"width":60,"height":36,"above":4,"below":4}),
-        )
-        .resolving("created", ["f1".into()]),
-    );
+    let id = DocumentId::new("motor").expect("valid plate identity");
+    let mut doc = Document::new(id, "Plate", Unit::Millimetre);
+    let body = json!({"width":60,"height":36,"above":4,"below":4});
+    doc.push(Record::new("h1", "doc.create_body", body).resolving("created", ["f1".into()]));
     doc
 }
 
@@ -49,15 +40,12 @@ fn independent_dimensions_on_one_record_merge_in_either_direction() {
 fn interactive_parameter_changes_share_a_target_but_new_features_cannot_share_an_id() {
     let base = plate();
     let (mut a, mut b) = (base.clone(), base.clone());
-    for (doc, params) in [
-        (&mut a, json!({"width":70})),
-        (&mut b, json!({"height":40})),
-    ] {
-        doc.push(
-            Record::new("h2", "doc.set_params", json!({"id":"f1","params":params}))
-                .resolving("target", ["f1".into()]),
-        );
-    }
+    a.push(edit("h2", "doc.set_params", json!({"params":{"width":70}})));
+    b.push(edit(
+        "h2",
+        "doc.set_params",
+        json!({"params":{"height":40}}),
+    ));
     assert_eq!(
         merge(&base, &a, &b).unwrap().program[1].params["params"],
         json!({"width":70,"height":40})
@@ -91,11 +79,7 @@ fn an_appended_inspector_edit_cannot_mask_an_edit_of_the_original_width() {
     let base = plate();
     let (mut a, mut b) = (base.clone(), base.clone());
     a.program[0].params["width"] = json!(65);
-    b.push(Record::new(
-        "h2",
-        "doc.set_params",
-        json!({"id":"f1","params":{"width":70}}),
-    ));
+    append_width(&mut b, "h2", 70);
     assert_eq!(conflict(&base, &a, &b), "feature.f1.width");
     b.program[1].params["params"] = json!({"height":40});
     let doc = merge(&base, &a, &b).unwrap();
@@ -105,17 +89,22 @@ fn an_appended_inspector_edit_cannot_mask_an_edit_of_the_original_width() {
     assert_eq!(conflict(&base, &a, &b), "h1.width");
 }
 
-#[test]
-fn a_configuration_switch_and_a_default_edit_share_the_same_bound_values() {
+fn configured_plate() -> Document {
     let mut base = plate();
     base.parameters.insert("span".into(), "60".into());
     base.bindings.insert("h1.width".into(), "span".into());
-    base.program[0].params["points"] = json!([[0, 0], [30, 4]]);
-    base.bindings
-        .insert("h1.points[1][0]".into(), "span / 2".into());
     let mut wide = cadio_model::Configuration::default();
     wide.parameters.insert("span".into(), 70.);
     base.configurations.insert("wide".into(), wide);
+    base
+}
+
+#[test]
+fn a_configuration_switch_and_a_default_edit_share_the_same_bound_values() {
+    let mut base = configured_plate();
+    base.program[0].params["points"] = json!([[0, 0], [30, 4]]);
+    base.bindings
+        .insert("h1.points[1][0]".into(), "span / 2".into());
     base.resolve_bindings().unwrap();
     let (mut a, mut b) = (base.clone(), base.clone());
     a.parameters.insert("span".into(), "65".into());
@@ -138,11 +127,7 @@ fn a_configuration_switch_and_a_default_edit_share_the_same_bound_values() {
 fn merged_formulas_recompute_numbers_that_neither_branch_had() {
     let mut base = plate();
     base.parameters = [("span".into(), "70".into()), ("gap".into(), "10".into())].into();
-    base.push(Record::new(
-        "h2",
-        "doc.set_params",
-        json!({"id":"f1","params":{"width":60}}),
-    ));
+    append_width(&mut base, "h2", 60);
     base.bindings
         .insert("h2.params.width".into(), "span - gap".into());
     base.resolve_bindings().unwrap();
@@ -156,12 +141,14 @@ fn merged_formulas_recompute_numbers_that_neither_branch_had() {
     assert_eq!(result, merge(&base, &b, &a).unwrap());
 }
 
+fn edit(id: &str, cmd: &str, mut params: Value) -> Record {
+    params["id"] = json!("f1");
+    Record::new(id, cmd, params).resolving("target", ["f1".into()])
+}
+
 fn append_width(doc: &mut Document, id: &str, width: i32) {
-    doc.push(Record::new(
-        id,
-        "doc.set_params",
-        json!({"id":"f1","params":{"width":width}}),
-    ));
+    let params = json!({"params":{"width":width}});
+    doc.push(edit(id, "doc.set_params", params));
 }
 
 #[test]
@@ -175,8 +162,7 @@ fn a_later_assignment_cannot_hide_a_bound_inspector_edit() {
     assert_eq!(conflict(&base, &a, &b), "feature.f1.width");
 }
 
-#[test]
-fn an_override_cannot_hide_a_change_to_a_named_dimension_input() {
+fn driven_plate() -> Document {
     let mut base = plate();
     base.parameters = [
         ("pitch".into(), "30".into()),
@@ -184,6 +170,12 @@ fn an_override_cannot_hide_a_change_to_a_named_dimension_input() {
     ]
     .into();
     base.bindings.insert("h1.width".into(), "span".into());
+    base
+}
+
+#[test]
+fn an_override_cannot_hide_a_change_to_a_named_dimension_input() {
+    let base = driven_plate();
     let (mut a, mut b) = (base.clone(), base.clone());
     append_width(&mut b, "h2", 70);
     a.parameters.insert("span".into(), "65".into());
@@ -198,12 +190,7 @@ fn an_override_cannot_hide_a_change_to_a_named_dimension_input() {
 
 #[test]
 fn an_inactive_override_is_protected_but_a_retained_dependency_can_merge() {
-    let mut base = plate();
-    base.parameters.insert("span".into(), "60".into());
-    base.bindings.insert("h1.width".into(), "span".into());
-    let mut wide = cadio_model::Configuration::default();
-    wide.parameters.insert("span".into(), 70.);
-    base.configurations.insert("wide".into(), wide);
+    let base = configured_plate();
     let (mut a, mut b) = (base.clone(), base.clone());
     a.configurations
         .get_mut("wide")
@@ -222,13 +209,7 @@ fn an_inactive_override_is_protected_but_a_retained_dependency_can_merge() {
 
 #[test]
 fn keeping_a_binding_name_cannot_hide_a_disconnected_dependency() {
-    let mut base = plate();
-    base.parameters = [
-        ("pitch".into(), "30".into()),
-        ("span".into(), "pitch * 2".into()),
-    ]
-    .into();
-    base.bindings.insert("h1.width".into(), "span".into());
+    let base = driven_plate();
     let (mut a, mut b) = (base.clone(), base.clone());
     a.parameters.insert("pitch".into(), "32".into());
     b.parameters.insert("span".into(), "70".into());
@@ -245,19 +226,11 @@ fn keeping_a_binding_name_cannot_hide_a_disconnected_dependency() {
 
 #[test]
 fn inspector_replacements_cannot_hide_a_profile_edit_or_a_bound_coordinate() {
-    let mut base = plate();
-    base.program[0].command = "doc.create_profile".into();
-    base.program[0].params = json!({
-        "points":[[0,0],[20,0],[20,10],[0,10]],"above":4,"below":4,"name":"Motor plate"
-    });
+    let mut base = profile();
     let mut b = base.clone();
-    b.push(Record::new(
-        "h2",
-        "doc.set_params",
-        json!({
-            "id":"f1","params":{"points":[[0,0],[25,0],[20,10],[0,10]]}
-        }),
-    ));
+    let points = json!([[0, 0], [25, 0], [20, 10], [0, 10]]);
+    let params = json!({"params":{"points":points}});
+    b.push(edit("h2", "doc.set_params", params));
     let mut a = base.clone();
     a.program[0].params["points"][2][0] = json!(24);
     for (left, right) in [(&a, &b), (&b, &a)] {
@@ -277,32 +250,17 @@ fn inspector_replacements_cannot_hide_a_profile_edit_or_a_bound_coordinate() {
 
 #[test]
 fn a_later_replacement_cannot_hide_an_edit_to_the_same_feature_state() {
-    for (command, field, before, edited, replacement) in [
-        ("doc.place", "x", json!(10), json!(20), json!(30)),
-        (
-            "doc.rename_feature",
-            "name",
-            json!("A"),
-            json!("B"),
-            json!("C"),
-        ),
-        (
-            "doc.set_hidden",
-            "hidden",
-            json!(true),
-            json!(false),
-            json!(true),
-        ),
+    for (command, field, values) in [
+        ("doc.place", "x", json!([10, 20, 30])),
+        ("doc.rename_feature", "name", json!(["A", "B", "C"])),
+        ("doc.set_hidden", "hidden", json!([true, false, true])),
     ] {
-        let write = |id, value| {
-            Record::new(id, command, json!({"id":"f1", (field):value}))
-                .resolving("target", ["f1".into()])
-        };
+        let write = |id, i: usize| edit(id, command, json!({(field):values[i]}));
         let mut base = plate();
-        base.push(write("h2", before));
+        base.push(write("h2", 0));
         let (mut a, mut b) = (base.clone(), base.clone());
-        a.program[1] = write("h2", edited);
-        b.push(write("h3", replacement));
+        a.program[1] = write("h2", 1);
+        b.push(write("h3", 2));
         for (left, right) in [(&a, &b), (&b, &a)] {
             assert_eq!(conflict(&base, left, right), format!("feature.f1.{field}"));
         }
@@ -317,38 +275,31 @@ fn a_later_replacement_cannot_hide_an_edit_to_the_same_feature_state() {
     }
 }
 
+fn offset(id: &str, distance: i32) -> Record {
+    edit(
+        id,
+        "doc.offset_faces",
+        json!({"faces":[1],"distance":distance}),
+    )
+}
+
 #[test]
 fn successive_offsets_on_one_body_compose_in_program_order() {
-    let edit = |id, distance| {
-        Record::new(
-            id,
-            "doc.offset_faces",
-            json!({
-                "id":"f1","faces":[1],"distance":distance
-            }),
-        )
-        .resolving("target", ["f1".into()])
-    };
     let mut base = plate();
-    base.push(edit("h2", 1));
+    base.push(offset("h2", 1));
     let (mut a, mut b) = (base.clone(), base.clone());
-    a.program[1] = edit("h2", 2);
-    b.push(edit("h3", 3));
+    a.program[1] = offset("h2", 2);
+    b.push(offset("h3", 3));
     let result = merge(&base, &a, &b).unwrap();
-    assert_eq!(&result.program[1..], &[edit("h2", 2), edit("h3", 3)]);
+    assert_eq!(&result.program[1..], &[offset("h2", 2), offset("h3", 3)]);
 }
 
 #[test]
 fn constraints_share_the_same_target_inside_and_outside_a_recipe_edit() {
-    let mut base = plate();
+    let mut base = profile();
     let constraint = |segment| json!([{"kind":"horizontal","segment":segment}]);
-    base.program[0].command = "doc.create_profile".into();
-    base.program[0].params = json!({"points":[[0,0],[20,0],[20,10],[0,10]],"above":4,"below":4});
-    base.push(Record::new(
-        "h2",
-        "doc.set_params",
-        json!({"id":"f1","params":{"above":6},"constraints":constraint(0)}),
-    ));
+    let params = json!({"params":{"above":6},"constraints":constraint(0)});
+    base.push(edit("h2", "doc.set_params", params));
     let mut a = base.clone();
     a.program[1].params["constraints"] = constraint(2);
     for command in ["doc.set_params", "doc.set_constraints"] {
@@ -369,6 +320,11 @@ fn constraints_share_the_same_target_inside_and_outside_a_recipe_edit() {
     }
 }
 
+fn joint(kind: Value) -> Record {
+    let params = json!({"id":"joint","parent":{"entity":"f1","origin":[0,0,0]},"child":{"entity":"f2"},"kind":kind});
+    Record::new("h2", "doc.mate", params)
+}
+
 #[test]
 fn mate_scalar_edits_share_an_identity_with_the_declaration() {
     for (kind, field) in [
@@ -378,11 +334,7 @@ fn mate_scalar_edits_share_an_identity_with_the_declaration() {
         ("slider", "offset"),
     ] {
         let mut base = plate();
-        base.push(Record::new(
-            "h2",
-            "doc.mate",
-            json!({"id":"joint","child":{"entity":"f2"},"kind":{"kind":kind,(field):10}}),
-        ));
+        base.push(joint(json!({"kind":kind,(field):10})));
         let (mut a, mut b) = (base.clone(), base.clone());
         a.program[1].params["kind"][field] = json!(20);
         b.push(Record::new(
@@ -415,23 +367,14 @@ fn a_recorded_deletion_cannot_hide_a_concurrent_size_change() {
 #[test]
 fn deletion_discards_the_targets_in_place_history_and_mate_anchors() {
     let mut base = plate();
-    base.push(
-        Record::new(
-            "h2",
-            "doc.offset_faces",
-            json!({"id":"f1","faces":[1],"distance":1}),
-        )
-        .resolving("target", ["f1".into()]),
-    );
+    base.push(offset("h2", 1));
     let mut a = base.clone();
     a.program[1].params["distance"] = json!(2);
-    for command in ["doc.delete_feature", "doc.delete_features"] {
+    for (command, params) in [
+        ("doc.delete_feature", json!({"id":"f1"})),
+        ("doc.delete_features", json!({"ids":["f1"]})),
+    ] {
         let mut b = base.clone();
-        let params = if command == "doc.delete_feature" {
-            json!({"id":"f1"})
-        } else {
-            json!({"ids":["f1"]})
-        };
         b.push(Record::new("h3", command, params).resolving("deleted", ["f1".into()]));
         assert_eq!(conflict(&base, &a, &b), "feature.f1.h2.distance");
         assert_eq!(merge(&base, &base, &b).unwrap(), b);
@@ -440,11 +383,7 @@ fn deletion_discards_the_targets_in_place_history_and_mate_anchors() {
         json!({"kind":"coincident"}),
         json!({"kind":"distance","value":10}),
     ] {
-        base.program[1] = Record::new(
-            "h2",
-            "doc.mate",
-            json!({"id":"joint","parent":{"entity":"f1","origin":[0,0,0]},"child":{"entity":"f2"},"kind":kind}),
-        );
+        base.program[1] = joint(kind);
         let (mut a, mut b) = (base.clone(), base.clone());
         a.program[1].params["parent"]["origin"][0] = json!(5);
         b.push(Record::new("h3", "doc.remove_mate", json!({"id":"joint"})));
@@ -457,16 +396,10 @@ fn deletion_discards_the_targets_in_place_history_and_mate_anchors() {
 fn a_feature_finish_is_independent_of_its_stock_and_edge_operations() {
     for command in ["doc.fillet", "doc.fillet_four"] {
         let mut base = plate();
-        base.push(
-            Record::new("h2", command, json!({"id":"f1","radius":1}))
-                .resolving("target", ["f1".into()]),
-        );
+        base.push(edit("h2", command, json!({"radius":1})));
         let (mut a, mut b) = (base.clone(), base.clone());
         a.program[1].params["radius"] = json!(2);
-        b.push(
-            Record::new("h3", command, json!({"id":"f1","radius":3}))
-                .resolving("target", ["f1".into()]),
-        );
+        b.push(edit("h3", command, json!({"radius":3})));
         for (left, right) in [(&a, &b), (&b, &a)] {
             assert_eq!(
                 conflict(&base, left, right),
@@ -485,11 +418,7 @@ fn a_feature_finish_is_independent_of_its_stock_and_edge_operations() {
 #[test]
 fn independent_finish_fields_merge_but_replacement_clears_unspecified_edges() {
     let mut base = plate();
-    base.push(Record::new(
-        "h2",
-        "doc.fillet",
-        json!({"id":"f1","radius":1,"edges":[0]}),
-    ));
+    base.push(edit("h2", "doc.fillet", json!({"radius":1,"edges":[0]})));
     let (mut a, mut b) = (base.clone(), base.clone());
     a.program[1].params["radius"] = json!(2);
     b.program[1].params["edges"] = json!([1]);
@@ -499,11 +428,7 @@ fn independent_finish_fields_merge_but_replacement_clears_unspecified_edges() {
             json!({"id":"f1","radius":2,"edges":[1]})
         );
     }
-    a.push(Record::new(
-        "h3",
-        "doc.fillet",
-        json!({"id":"f1","radius":3}),
-    ));
+    a.push(edit("h3", "doc.fillet", json!({"radius":3})));
     assert_eq!(conflict(&base, &a, &b), "feature.f1.doc.fillet.edges");
 }
 
@@ -511,11 +436,7 @@ fn independent_finish_fields_merge_but_replacement_clears_unspecified_edges() {
 fn only_rebuilding_the_assembly_replaces_free_motion() {
     for target in ["f2", "joint"] {
         let mut base = plate();
-        base.push(Record::new(
-            "h2",
-            "doc.mate",
-            json!({"id":"joint","kind":{"kind":"concentric"},"child":{"entity":"f2"}}),
-        ));
+        base.push(joint(json!({"kind":"concentric"})));
         let drag = |id, z| {
             let params = json!({"target":target,"commit":true,"delta":[0,0,z]});
             Record::new(id, "doc.drag_dof", params)
@@ -545,4 +466,38 @@ fn only_rebuilding_the_assembly_replaces_free_motion() {
             assert_eq!(merge(&base, &a, &b).unwrap().program[2], a.program[2]);
         }
     }
+}
+
+fn profile() -> Document {
+    let mut base = plate();
+    base.program[0].command = "doc.create_profile".into();
+    base.program[0].params = json!({"points":[[0,0],[20,0],[20,10],[0,10]],"above":4,"below":4});
+    base
+}
+
+#[test]
+fn arcs_are_replaced_by_outline_segment() {
+    let mut base = profile();
+    let arc = |id, y: i32| {
+        let params = json!({"from":[0,0],"to":[20,0],"through":[10,y]});
+        edit(id, "doc.set_arc", params)
+    };
+    base.push(arc("h2", -2));
+    let (mut a, mut b) = (base.clone(), base.clone());
+    a.program[1] = arc("h2", -3);
+    b.push(arc("h3", -5));
+    assert_eq!(conflict(&base, &a, &b), "feature.f1.arcs.0");
+    b.program[2] = edit("h3", "doc.set_params", json!({"params":{"arcs":[]}}));
+    assert_eq!(conflict(&base, &b, &a), "feature.f1.arcs.0");
+    let other = json!({"from":[20,10],"to":[0,10],"through":[10,12]});
+    b.program[2] = edit("h3", "doc.set_arc", other);
+    let merged = merge(&base, &a, &b).unwrap();
+    assert_eq!(&merged.program[1..], &[arc("h2", -3), b.program[2].clone()]);
+
+    let mut base = profile();
+    base.program[0].params["arcs"] = json!([{"after":0,"through":[10,-2]}]);
+    let (mut a, mut b) = (base.clone(), base.clone());
+    a.program[0].params["arcs"][0]["through"][1] = json!(-3);
+    b.push(arc("h2", -5));
+    assert_eq!(conflict(&base, &a, &b), "feature.f1.arcs.0");
 }

@@ -8,22 +8,15 @@ The model SHALL reconcile independent edits by stable record and input identity 
 - **WHEN** one branch changes width and the other changes height in the same statement
 - **THEN** both dimensions survive and reversing the branch arguments yields the same candidate
 
-#### Scenario: A later operation would obscure an edit
-- **WHEN** a source number and an appended assignment change the same feature dimension to different values
-- **THEN** the merge identifies the affected dimension and returns no candidate
-
-#### Scenario: An assignment would mask a bound dimension
-- **WHEN** a later assignment would discard a change to an inspector expression or its named inputs
-- **THEN** the merge reports the affected feature dimension, including changes to inactive overrides
+#### Scenario: A later assignment disconnects a dimension or its inputs
+- **WHEN** a later assignment replaces a changed source dimension, its binding or an edited input, including through an intermediate formula or inactive override
+- **THEN** the merge names the affected feature dimension and returns no candidate
 - **AND** independent changes to the inputs of a retained expression are evaluated together
 
-#### Scenario: A named formula loses an input
-- **WHEN** one author changes an input and another disconnects it from a feature by replacing an intermediate formula
-- **THEN** the merge reports the affected dimension even if its binding name is unchanged
-
-#### Scenario: A later assignment replaces a sketch
-- **WHEN** an inspector edit replaces the point list that another branch changed directly or through a bound coordinate
-- **THEN** the whole list is compared as one feature parameter and the conflict names that parameter
+#### Scenario: Two commands edit the same sketch
+- **WHEN** an inspector replaces points edited directly or through a bound coordinate, or an arc replaces another edit to the same directed segment
+- **THEN** the merge names the point list or affected arc and preserves both alternatives
+- **AND** edits of separate identifiable arcs can be combined
 
 #### Scenario: A later placement resets an axis
 - **WHEN** one author changes a position and another appends a placement that replaces or resets that coordinate

@@ -106,17 +106,12 @@ impl Session {
             ));
         }
         let points: Vec<[f64; 2]> = Self::pairs_of(recipe.params.get("points"));
-        let same =
-            |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() <= 1e-9 && (a[1] - b[1]).abs() <= 1e-9;
-        let count = points.len();
-        let start = (0..count)
-            .find(|after| same(points[*after], from) && same(points[(after + 1) % count], to))
-            .ok_or_else(|| {
-                format!(
-                    "`{id}` has no segment from {},{} to {},{}",
-                    from[0], from[1], to[0], to[1]
-                )
-            })?;
+        let start = cadio_model::sketch::outline_segment(&points, from, to).ok_or_else(|| {
+            format!(
+                "`{id}` has no segment from {},{} to {},{}",
+                from[0], from[1], to[0], to[1]
+            )
+        })?;
         let mut arcs: Vec<(usize, [f64; 2])> = Self::arcs_of(recipe.params.get("arcs"))
             .into_iter()
             .filter(|(after, _)| *after != start)
