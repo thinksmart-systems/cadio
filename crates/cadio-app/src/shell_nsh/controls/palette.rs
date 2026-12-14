@@ -91,11 +91,9 @@ pub(super) fn render(w: Window) -> View {
         } else {
             format!("Ask Alan: {prompt_text}")
         };
-        let mut bar_row = row().gap(px(6.)).items_center().child(local_button(
-            w,
-            "palette:ask_alan",
-            &ask_label,
-            move || {
+        let mut bar_row = row().gap(px(6.)).items_center();
+        if !busy {
+            bar_row = bar_row.child(local_button(w, "palette:ask_alan", &ask_label, move || {
                 w.workbench_event(|s| {
                     let prompt = s.query.trim().to_owned();
                     let rev = s.session().revision();
@@ -104,8 +102,8 @@ pub(super) fn render(w: Window) -> View {
                     s.alan_bar.request_submit(&prompt, rev, depth, origin);
                     Ok(())
                 });
-            },
-        ));
+            }));
+        }
         if busy {
             bar_row = bar_row.child(local_button(w, "palette:alan_stop", "Stop", move || {
                 w.workbench_event(|s| {

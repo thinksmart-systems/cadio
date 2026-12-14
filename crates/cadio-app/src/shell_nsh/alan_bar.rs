@@ -92,6 +92,9 @@ impl AlanBarState {
         undo_depth: usize,
         origin: (u64, u64),
     ) -> bool {
+        if self.is_busy() {
+            return false;
+        }
         let trimmed = prompt.trim();
         if trimmed.is_empty() {
             return false;
@@ -412,14 +415,15 @@ impl AlanWorker {
                     };
                     let _ = update_tx.send(AlanBarUpdate::Connected).await;
                     let mut stream = match runtime.client().event_stream().await {
-                        Ok(stream) => Some(stream),
+                        Ok(stream) => stream,
                         Err(err) => {
                             let _ = update_tx
                                 .send(AlanBarUpdate::Error(format!(
                                     "could not attach event stream: {err}"
                                 )))
                                 .await;
-                            None
+                            let _ = runtime.shutdown().await;
+                            return;
                         }
                     };
                     loop {
@@ -444,15 +448,17 @@ impl AlanWorker {
                                     Ok(WorkerCommand::Shutdown) | Err(_) => break,
                                 }
                             }
-                            maybe_ev = async {
-                                match stream.as_mut() {
-                                    Some(s) => s.next_event().await.ok(),
-                                    None => std::future::pending().await,
-                                }
-                            } => {
-                                let Some(ev) = maybe_ev else {
-                                    stream = None;
-                                    continue;
+                            ev_res = stream.next_event() => {
+                                let ev = match ev_res {
+                                    Ok(ev) => ev,
+                                    Err(err) => {
+                                        let _ = update_tx
+                                            .send(AlanBarUpdate::Error(format!(
+                                                "event stream disconnected: {err}"
+                                            )))
+                                            .await;
+                                        break;
+                                    }
                                 };
                                 let mapped = match ev {
                                     AppEvent::TextDelta { chunk, .. } if !chunk.is_empty() => {
@@ -1273,5 +1279,23 @@ mod tests {
         assert_eq!(resp["ok"], false);
         assert_eq!(resp["error"]["kind"], "stale_document");
         assert_eq!(wb.session().revision(), 0);
+    }
+
+    #[test]
+    fn request_submit_rejects_overlapping_submission_while_busy() {
+        let origin_a = (1, 1);
+        let origin_b = (2, 1);
+        let mut bar = AlanBarState::default();
+        assert!(bar.request_submit("first prompt", 0, 0, origin_a));
+        assert_eq!(bar.target_origin, Some(origin_a));
+
+        // Second submission while Connecting/Running must be rejected without overwriting origin_a.
+        assert!(!bar.request_submit("second prompt", 0, 0, origin_b));
+        assert_eq!(bar.target_origin, Some(origin_a));
+        assert_eq!(bar.prompt, "first prompt");
+
+        bar.apply_update(AlanBarUpdate::Connected, 0);
+        assert!(!bar.request_submit("third prompt", 0, 0, origin_b));
+        assert_eq!(bar.target_origin, Some(origin_a));
     }
 }
