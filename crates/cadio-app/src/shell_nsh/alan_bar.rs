@@ -432,23 +432,19 @@ impl AlanWorker {
                     let runtime = match AlanRuntime::spawn(config).await {
                         Ok(rt) => rt,
                         Err(err) => {
-                            let _ = update_tx
-                                .send(AlanBarUpdate::Error(format!(
-                                    "could not start alan host serve: {err}"
-                                )))
-                                .await;
+                            let _ = update_tx.try_send(AlanBarUpdate::Error(format!(
+                                "could not start alan host serve: {err}"
+                            )));
                             return;
                         }
                     };
-                    let _ = update_tx.send(AlanBarUpdate::Connected).await;
+                    let _ = update_tx.try_send(AlanBarUpdate::Connected);
                     let mut stream = match runtime.client().event_stream().await {
                         Ok(stream) => stream,
                         Err(err) => {
-                            let _ = update_tx
-                                .send(AlanBarUpdate::Error(format!(
-                                    "could not attach event stream: {err}"
-                                )))
-                                .await;
+                            let _ = update_tx.try_send(AlanBarUpdate::Error(format!(
+                                "could not attach event stream: {err}"
+                            )));
                             let _ = runtime.shutdown().await;
                             return;
                         }
@@ -464,9 +460,9 @@ impl AlanWorker {
                                              via /mnt/cadio/plan/run or /mnt/cadio/ctl with if_revision={revision}.\n\nUser request: {prompt}"
                                         );
                                         if let Err(err) = runtime.client().submit_text(&framed).await {
-                                            let _ = update_tx
-                                                .send(AlanBarUpdate::Error(format!("submit failed: {err}")))
-                                                .await;
+                                            let _ = update_tx.try_send(AlanBarUpdate::Error(
+                                                format!("submit failed: {err}"),
+                                            ));
                                         }
                                     }
                                     Ok(WorkerCommand::Stop) => {
@@ -479,11 +475,9 @@ impl AlanWorker {
                                 let ev = match ev_res {
                                     Ok(ev) => ev,
                                     Err(err) => {
-                                        let _ = update_tx
-                                            .send(AlanBarUpdate::Error(format!(
-                                                "event stream disconnected: {err}"
-                                            )))
-                                            .await;
+                                        let _ = update_tx.try_send(AlanBarUpdate::Error(format!(
+                                            "event stream disconnected: {err}"
+                                        )));
                                         break;
                                     }
                                 };
@@ -506,7 +500,7 @@ impl AlanWorker {
                                     _ => None,
                                 };
                                 if let Some(update) = mapped {
-                                    let _ = update_tx.send(update).await;
+                                    let _ = update_tx.try_send(update);
                                 }
                             }
                         }
@@ -524,7 +518,8 @@ impl AlanWorker {
 
 impl Drop for AlanWorker {
     fn drop(&mut self) {
-        let _ = self.cmd_tx.send_blocking(WorkerCommand::Shutdown);
+        let _ = self.cmd_tx.try_send(WorkerCommand::Shutdown);
+        self.cmd_tx.close();
         if let Some(worker) = self.thread.take() {
             let _ = worker.join();
         }
