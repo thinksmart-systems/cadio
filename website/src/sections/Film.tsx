@@ -71,7 +71,8 @@ export function Film(props: {
     <div class="credits">
       {props.page && <h1>{current().title()}</h1>}
       <div class="next" hidden={state()==='watch'||state()==='cover'}>
-        <a class="btn" href="/#try" onClick={()=>modal?.close()}>{t('Try the same model','试用同款模型')} <Arrow/></a>
+        <a class="btn" href="/#download" onClick={()=>modal?.close()}>{t('Download beta','下载 Beta')} <Arrow down/></a>
+        <a href="/#try" onClick={()=>modal?.close()}>{t('Try the same model','试用同款模型')} <Arrow/></a>
         {index()===0 ? <a href={project}>{t('View source','查看源码')} <Arrow/></a> :
           <a href="/plate/Replay.zip" download>{t('Replay files','复现文件')} <Arrow down/></a>}
         <button onClick={()=>start(index())}>{t('Replay','重播')}</button>

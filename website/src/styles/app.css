@@ -307,3 +307,42 @@ html:lang(zh) h2 {line-height:1.2}
   nav .logo {width:min(30vw,7.6rem)}
   nav .btn {padding-inline:.65rem}
 }
+
+.download {
+  display:grid;
+  grid-template-columns: minmax(0,1.18fr) minmax(25rem,1fr);
+  align-items:center;
+  gap:clamp(2rem,5vw,6rem);
+  background:var(--panel);
+  border-block:1px solid var(--rule);
+}
+.download-view img {display:block;width:100%;height:auto;border:1px solid var(--rule)}
+.download-view p {margin-top:1rem;font-size:var(--ui);color:var(--dim);max-width:none}
+.download h2 {display:flex;gap:.32em;align-items:center;font-size:clamp(2.4rem,4vw,4.5rem)}
+.download h2 img {width:1.2em;height:auto;margin-left:-.07em}
+.download-meta,.package,.terminal div {display:flex;align-items:center;justify-content:space-between;gap:1rem}
+.download-meta {font-size:var(--small);color:var(--dim);margin:1.25rem 0 2rem}
+.download-meta a:first-child {font-family:var(--mono)}
+.download-meta a:hover,.terminal a:hover,.terminal button:hover {text-decoration:underline;text-underline-offset:.25em}
+.package {border-top:1px solid var(--nickel);padding:1.15rem 0}
+.package span {font-size:1.6rem;font-weight:500;letter-spacing:-.025em}
+.package small {font-size:var(--ui);font-weight:400;color:var(--dim);letter-spacing:0;margin-left:1rem}
+.package b {display:flex;align-items:center;gap:.8rem;font:var(--small) var(--mono)}
+.package b svg {width:1.4em;height:1.4em}
+.package:hover b {text-decoration:underline;text-underline-offset:.25em}
+.terminal {background:var(--ink);color:var(--stock);padding:var(--gutter);margin-top:.8rem}
+.terminal strong,.terminal button {font-weight:500}
+.terminal button {font-size:var(--small);color:var(--stock);border-bottom:1px solid var(--nickel)}
+.terminal code {display:block;white-space:pre-wrap;overflow-wrap:anywhere;font:var(--small)/1.65 var(--mono);margin:1.3rem 0;user-select:all}
+.terminal code span {white-space:nowrap}
+.terminal div:last-child {font-size:.8125rem;color:var(--rule)}
+@media(max-width:58rem) {
+  .download {grid-template-columns:minmax(0,1fr)}
+  .download-options {grid-row:1}
+}
+@media(max-width:32rem) {
+  .package small {display:block;margin:0;font-size:var(--small)}
+  .download-meta,.terminal div {flex-wrap:wrap;gap:.5rem}
+  .download-meta a:first-child,.terminal code {font-size:.8125rem}
+  .terminal div:last-child {font-size:.75rem}
+}

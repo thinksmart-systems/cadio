@@ -2,6 +2,7 @@ import { createSignal, For } from 'solid-js'
 import { REPO_URL, t, toggleLocale } from './i18n'
 import { Fit } from './sections/Fit'
 import { Model, type Mode } from './sections/Model'
+import { Download } from './sections/Download'
 import { Local } from './sections/Local'
 import { Arrow, Wordmark } from './ui'
 import { Film, films } from './sections/Film'
@@ -20,7 +21,7 @@ export function App(props: {filmPage?: boolean}) {
       <a href="#films">{t('Films','影片')}</a>
       <a href={REPO_URL}>GitHub <Arrow/></a>
       <button class="language" onClick={toggleLocale}>{t('中文','EN')}</button>
-      <a class="btn solid" href="#try">{t('Try the model','试用模型')} <Arrow down/></a>
+      <a class="btn solid" href="#download">{t('Download beta','下载 Beta')} <Arrow down/></a>
     </nav>
     <main id="home">
       <section class="hero">
@@ -44,6 +45,7 @@ export function App(props: {filmPage?: boolean}) {
       <div class="rail"><span>01 <i>/</i> {t('Motor plate','电机安装板')}</span><span>Ø21.0 → Ø22.4 mm</span><span>Rust DSL <i>/</i> CLI <i>/</i> Apache 2.0</span></div>
       <Model sample={sample()} setSample={setSample} mode={mode()} setMode={setMode}/>
       <Fit/>
+      <Download/>
       <Local/>
       <section class="padded films" id="films">
         <h2>{t('Films','影片')}</h2>
@@ -58,6 +60,7 @@ export function App(props: {filmPage?: boolean}) {
     <footer>
       <a href="#home" class="logo"><Wordmark/></a>
       <a href={REPO_URL}>GitHub <Arrow/></a>
+      <a href="#download">{t('Download beta','下载 Beta')} <Arrow down/></a>
       <a href={REPO_URL+'/blob/main/docs/product/roadmap.md'} id="roadmap">{t('Roadmap','路线图')} <Arrow/></a>
       <a href="#home">{t('Top','顶部')} ↑</a>
     </footer>

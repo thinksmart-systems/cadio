@@ -18,14 +18,12 @@ const ANSI_BANNER = `
   ${D}Deterministic pure-Rust B-Rep CAD stack. Zero binary black boxes.${X}
   ${M}确定性纯 Rust B-Rep 几何内核 · 实时双向 Rust DSL · CLI${X}
 
-  ${S}INSTALL (macOS / Linux)${X}
-    curl -fsSL https://usecad.io/install.sh | sh
-
-  ${S}BETA CHANNEL${X}
+  ${S}CADIO BETA (macOS Apple Silicon / Linux x86_64)${X}
+    https://usecad.io/#download
     curl -fsSL https://usecad.io/install.sh | sh -s -- --channel beta
 
-  ${S}MANIFESTS${X}
-    https://usecad.io/latest.json · /beta.json
+  ${S}BETA MANIFEST${X}
+    https://usecad.io/beta.json
 
   ${S}DESIGN AS CODE${X}
     ${REPO_URL}/tree/main/website/film
