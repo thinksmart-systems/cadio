@@ -20,6 +20,7 @@ macro_rules! color {
 }
 
 mod agent;
+mod alan_bar;
 mod controls;
 mod design;
 mod drawing;
@@ -61,6 +62,7 @@ pub fn native_workbench(
         }
     });
     agent::mount(state.clone(), changed);
+    alan_bar::mount(state.clone(), changed);
     let viewport = viewport::viewport(state.clone(), changed);
     controls::workbench(state, changed, viewport)
 }

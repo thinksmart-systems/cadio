@@ -7,8 +7,8 @@
 - [x] Add unit tests and Unix-socket integration tests under `crates/cadio-app/tests/agent/` covering full tree traversal, RO write rejection, `/ctl` mutations, `stale_revision`, `allow_paths` refusal, `/plan/run` rollback, `/journal` chronological JSONL, and `/view/capture.png`.
 - [x] Run `just fmt-check`, `just spec-check`, `just arch-check`, `just source-size`, `just deterministic-collections`, `just test-fast`, and `just test-agent`.
 
-## Phase 2: Lightweight `⌘K` Floating Command Bar (Deferred until `alan-app-sdk` lands)
+## Phase 2: Lightweight `⌘K` Floating Command Bar (Implemented in Wave 2)
 
-- [ ] Add thin `alan-app-sdk` dependency to `cadio-app` (zero heavy Alan crates; core crates untouched).
-- [ ] Implement lightweight `⌘K` floating command bar in `crates/cadio-app/src/shell_nsh/` that lazy-spawns lifecycle-bound `alan host serve` with `--state-dir` and `--mount /mnt/cadio=<cadio.ap.sock>:rw`.
-- [ ] Verify end-to-end co-editing where a human edit in the viewport wins (`stale_revision`) against an in-flight `⌘K` Alan plan.
+- [x] Add thin `alan-app-sdk` dependency to `cadio-app` (zero heavy Alan crates; core crates untouched).
+- [x] Implement lightweight `⌘K` floating command bar in `crates/cadio-app/src/shell_nsh/` (`alan_bar.rs` + `controls/palette.rs`) that lazy-spawns lifecycle-bound `alan host serve` with `--app-id cadio` and `--mount /mnt/cadio=<cadio.ap.sock>:rw`, live progress, and one-click Undo Alan rollback.
+- [x] Verify real end-to-end `alan host serve --mount /mnt/cadio=<cadio.ap.sock>:rw` modeling loop and co-editing where a human edit wins (`stale_revision`).

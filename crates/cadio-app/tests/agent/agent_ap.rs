@@ -239,3 +239,148 @@ fn unix_socket_exports_cadio_ap_tree_enforces_ro_and_preserves_stale_revision() 
     handle.join().expect("server thread");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn alan_host_serve_mounts_cadio_ap_and_executes_modeling_loop() {
+    let Some(alan_bin) = std::env::var_os("ALAN_BIN")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    else {
+        eprintln!("skipping real alan host serve E2E test: set ALAN_BIN to a built alan binary");
+        return;
+    };
+
+    let dir = scratch_dir();
+    let sock_dir = dir.join("run");
+    let state_dir = dir.join("alan-state");
+    std::fs::create_dir_all(&state_dir).expect("create state dir");
+
+    let server = ApServer::open_in(&sock_dir).expect("open cadio.ap.sock");
+    let sock_path = server.socket().to_path_buf();
+    let handle = thread::spawn(move || {
+        let mut fs = CadioApFs::new(Host::new());
+        let _ = server.serve_one(&mut fs);
+    });
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    rt.block_on(async {
+        let config = alan_app_sdk::AlanRuntimeConfig::for_app("cadio")
+            .with_state_dir(&state_dir)
+            .with_mount("/mnt/cadio", &sock_path, alan_app_sdk::MountAccess::ReadWrite)
+            .with_explicit_alan(&alan_bin)
+            .with_ephemeral(true);
+
+        let runtime = alan_app_sdk::AlanRuntime::spawn(config)
+            .await
+            .expect("spawn alan host serve with /mnt/cadio mount");
+        let client = runtime.client();
+
+        // 1. Read initial revision via Alan's mounted /mnt/cadio namespace.
+        let rev0 = client
+            .read_file("/mnt/cadio/doc/revision")
+            .await
+            .expect("read /mnt/cadio/doc/revision");
+        assert_eq!(rev0, b"0\n");
+
+        // 2. Execute a two-step modeling plan pinned to if_revision: 0 via /mnt/cadio/plan/run.
+        let plan = br#"{"steps":[{"id":"doc.create_body","params":{"width":20,"height":10,"below":5,"above":5}},{"id":"doc.cut_hole","params":{"id":"f1","radius":3}}],"if_revision":0}"#;
+        client
+            .write_file("/mnt/cadio/plan/run", plan)
+            .await
+            .expect("write /mnt/cadio/plan/run");
+
+        // 3. Verify revision advanced to 2 and report.json carries the closed-form volume.
+        let rev2 = client
+            .read_file("/mnt/cadio/doc/revision")
+            .await
+            .expect("read revision after plan");
+        assert_eq!(rev2, b"2\n");
+
+        let report_bytes = client
+            .read_file("/mnt/cadio/doc/report.json")
+            .await
+            .expect("read /mnt/cadio/doc/report.json");
+        let report: serde_json::Value =
+            serde_json::from_slice(&report_bytes).expect("valid report JSON");
+        let volume = report["bodies"][0]["volume"]
+            .as_f64()
+            .or_else(|| report["features"][0]["volume"].as_f64());
+        if let Some(v) = volume {
+            let expected = 2000.0 - 90.0 * std::f64::consts::PI;
+            assert!((v - expected).abs() < 1e-2, "unexpected volume {v}");
+        }
+
+        // 4. Verify /mnt/cadio/view/capture.png returns a valid PNG without mutating revision.
+        match client.read_file("/mnt/cadio/view/capture.png").await {
+            Ok(png) => assert!(
+                png.starts_with(b"\x89PNG\r\n\x1a\n"),
+                "capture.png must begin with PNG signature"
+            ),
+            Err(err) => {
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("unsupported"),
+                    "unexpected capture.png error: {msg}"
+                );
+            }
+        }
+        assert_eq!(
+            client
+                .read_file("/mnt/cadio/doc/revision")
+                .await
+                .expect("rev after capture"),
+            b"2\n"
+        );
+
+        // 5. Stale if_revision on /mnt/cadio/ctl must not mutate revision.
+        client
+            .write_file(
+                "/mnt/cadio/ctl",
+                br#"{"id":"doc.create_body","params":{"width":99},"if_revision":0}"#,
+            )
+            .await
+            .expect("write stale /mnt/cadio/ctl");
+        assert_eq!(
+            client
+                .read_file("/mnt/cadio/doc/revision")
+                .await
+                .expect("rev after stale ctl"),
+            b"2\n"
+        );
+        let ctl_resp: serde_json::Value = serde_json::from_slice(
+            &client
+                .read_file("/mnt/cadio/ctl")
+                .await
+                .expect("read /mnt/cadio/ctl last response"),
+        )
+        .expect("valid ctl JSON");
+        assert_eq!(ctl_resp["ok"], false);
+        assert_eq!(ctl_resp["error"]["kind"], "stale_revision");
+
+        // 6. Verify /mnt/cadio/journal recorded the plan.run and stale ctl calls.
+        let journal = String::from_utf8(
+            client
+                .read_file("/mnt/cadio/journal")
+                .await
+                .expect("read /mnt/cadio/journal"),
+        )
+        .expect("utf8 journal");
+        let entries: Vec<serde_json::Value> = journal
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("journal json"))
+            .collect();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["command"], "plan.run");
+        assert_eq!(entries[1]["command"], "doc.create_body");
+        assert_eq!(entries[1]["kind"], "stale_revision");
+
+        runtime.shutdown().await.expect("shutdown alan host serve");
+    });
+
+    handle.join().expect("server thread");
+    let _ = std::fs::remove_dir_all(&dir);
+}

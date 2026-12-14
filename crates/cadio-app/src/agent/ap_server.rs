@@ -82,6 +82,11 @@ impl ApServer {
         &self.socket
     }
 
+    /// Accept one raw Unix stream connection on this `aP` listener.
+    pub fn accept(&self) -> std::io::Result<UnixStream> {
+        self.listener.accept().map(|(stream, _)| stream)
+    }
+
     /// Accept and serve a single client connection until EOF or transport error.
     pub fn serve_one(&self, fs: &mut CadioApFs) -> Result<(), WireError> {
         let (stream, _) = self.listener.accept()?;
