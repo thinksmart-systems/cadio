@@ -1,0 +1,295 @@
+//! Native `Part` evaluation support for semantic topology selectors and feature lineage.
+
+use std::collections::BTreeMap;
+
+use cadio_model::commands::{
+    BOOLEAN, BooleanParams, CUT, ChamferParams, CutBodiesParams, ShellParams,
+};
+use cadio_model::{
+    Body, EdgeSelector, EntityId, FaceSelector, SurfaceDef, Tolerance, TopologyJournal,
+};
+
+use super::{Feature, resolve_edge_list, resolve_face_selector};
+
+/// Per-feature accumulated [`TopologyJournal`] tracker for native `Part::build_with_cache`.
+#[derive(Default)]
+pub(super) struct NativeLineage {
+    journals: BTreeMap<String, TopologyJournal>,
+}
+
+impl NativeLineage {
+    /// Return the accumulated journal for `feature_id`, if any.
+    pub(super) fn journal(&self, feature_id: &str) -> Option<&TopologyJournal> {
+        self.journals.get(feature_id)
+    }
+
+    /// Record lineage for a newly built feature body.
+    pub(super) fn record_feature(
+        &mut self,
+        feature: &Feature,
+        identity: &str,
+        built: &BTreeMap<String, (Body, u64)>,
+        body: &Body,
+    ) {
+        let mut journal = TopologyJournal::default();
+        if let Some(target) = &feature.target
+            && let Some(parent_j) = self.journals.get(target)
+        {
+            journal.merge_from(parent_j);
+        }
+        if matches!(feature.command.as_str(), CUT | BOOLEAN)
+            && let Some((parent_id, tool_id)) =
+                boolean_operand_ids(&feature.command, &feature.params)
+        {
+            if let Some(parent_j) = self.journals.get(&parent_id) {
+                journal.merge_from(parent_j);
+            }
+            let parent_body = built.get(&parent_id).map(|(b, _)| b);
+            let tool_body = built.get(&tool_id).map(|(b, _)| b);
+            let tool_faces = detect_tool_faces(parent_body, tool_body, body);
+            set_tagged_faces(&mut journal, &tool_id, &tool_faces);
+            set_tagged_faces(&mut journal, identity, &tool_faces);
+        } else if feature.target.is_none() {
+            let all_faces = body_face_ids(body);
+            set_tagged_faces(&mut journal, identity, &all_faces);
+        }
+        if let Some(target) = &feature.target {
+            self.journals.insert(target.clone(), journal.clone());
+        }
+        self.journals.insert(identity.to_owned(), journal);
+    }
+}
+
+/// Evaluate `doc.chamfer` natively, honoring `selector` or explicit edge addressing.
+pub(super) fn eval_native_chamfer(
+    target: &Body,
+    journal: Option<&TopologyJournal>,
+    params: &ChamferParams,
+) -> Result<Body, String> {
+    let edges = match &params.selector {
+        Some(sel) => resolve_native_edge_selector(target, journal, sel)?,
+        None => resolve_edge_list(
+            target,
+            params.edges.as_deref(),
+            params.edge_ids.as_deref(),
+            params.seed_edge,
+            params.tangent_chain,
+            params.angle_tolerance,
+        )?,
+    };
+    let default_face_a = |edge_id: EntityId| {
+        target
+            .index()
+            .faces_of_edge(edge_id)
+            .iter()
+            .copied()
+            .min_by_key(|f| f.value())
+            .ok_or_else(|| format!("edge {} has no adjacent face for `face_a`", edge_id.value()))
+    };
+    let result = if let (Some(d_a), Some(d_b)) = (params.distance_a, params.distance_b) {
+        let face_a = match params.face_a {
+            Some(sel) => resolve_face_selector(target, sel)?,
+            None => default_face_a(edges[0])?,
+        };
+        cadio_kernel::blend::chamfer_edges_asymmetric(
+            target,
+            &edges,
+            face_a,
+            d_a,
+            d_b,
+            Tolerance::default(),
+        )
+    } else if let Some(angle_deg) = params.angle {
+        let face_a = match params.face_a {
+            Some(sel) => resolve_face_selector(target, sel)?,
+            None => default_face_a(edges[0])?,
+        };
+        cadio_kernel::blend::chamfer_edges_distance_angle(
+            target,
+            &edges,
+            face_a,
+            params.distance,
+            angle_deg.to_radians(),
+            Tolerance::default(),
+        )
+    } else {
+        cadio_kernel::blend::chamfer_edges(target, &edges, params.distance, Tolerance::default())
+    };
+    result
+        .map(|res| res.body)
+        .map_err(|error| error.to_string())
+}
+
+/// Evaluate `doc.shell` natively, honoring `selector`, `face_ids`, or `open`.
+pub(super) fn eval_native_shell(
+    target: &Body,
+    journal: Option<&TopologyJournal>,
+    params: &ShellParams,
+) -> Result<Body, String> {
+    if let Some(selector) = &params.selector {
+        let open_faces = cadio_kernel::selector::select_faces_required(target, journal, selector)
+            .map_err(|e| e.to_string())?;
+        cadio_kernel::shell::shell_faces(target, &open_faces, params.wall, Tolerance::default())
+            .map_err(|e| e.to_string())
+    } else if let Some(face_ids) = &params.face_ids {
+        let open_faces: Vec<EntityId> = face_ids.iter().copied().map(EntityId::new).collect();
+        cadio_kernel::shell::shell_faces(target, &open_faces, params.wall, Tolerance::default())
+            .map_err(|e| e.to_string())
+    } else {
+        cadio_kernel::shell::shell(target, params, Tolerance::default()).map_err(|e| e.to_string())
+    }
+}
+
+/// Resolve an optional [`EdgeSelector`] natively against `target` and `journal`.
+pub(super) fn resolve_native_edge_selector(
+    target: &Body,
+    journal: Option<&TopologyJournal>,
+    selector: &EdgeSelector,
+) -> Result<Vec<EntityId>, String> {
+    cadio_kernel::selector::select_edges_required(target, journal, selector)
+        .map_err(|e| e.to_string())
+}
+
+/// Resolve an optional [`FaceSelector`] natively against `target` and `journal`.
+pub(super) fn resolve_native_face_selector(
+    target: &Body,
+    journal: Option<&TopologyJournal>,
+    selector: &FaceSelector,
+) -> Result<Vec<EntityId>, String> {
+    cadio_kernel::selector::select_faces_required(target, journal, selector)
+        .map_err(|e| e.to_string())
+}
+
+fn boolean_operand_ids(command: &str, params: &serde_json::Value) -> Option<(String, String)> {
+    if command == CUT
+        && let Ok(cut) = serde_json::from_value::<CutBodiesParams>(params.clone())
+    {
+        return Some((cut.target, cut.tool));
+    }
+    serde_json::from_value::<BooleanParams>(params.clone())
+        .ok()
+        .map(|b| (b.a, b.b))
+}
+
+fn body_face_ids(body: &Body) -> Vec<EntityId> {
+    body.shells
+        .iter()
+        .flat_map(|s| s.faces.iter().map(|f| f.id))
+        .collect()
+}
+
+fn set_tagged_faces(journal: &mut TopologyJournal, feature_id: &str, ids: &[EntityId]) {
+    journal.set_feature_origins(feature_id, ids.iter().copied());
+    if let Some((_, leaf)) = feature_id.rsplit_once('/')
+        && !leaf.is_empty()
+    {
+        journal.set_feature_origins(leaf, ids.iter().copied());
+    }
+}
+
+fn detect_tool_faces(parent: Option<&Body>, tool: Option<&Body>, result: &Body) -> Vec<EntityId> {
+    let tol = result.tolerance.linear.max(1e-4);
+    let parent_surfaces: Vec<&SurfaceDef> = parent
+        .map(|p| {
+            p.shells
+                .iter()
+                .flat_map(|s| s.faces.iter())
+                .filter_map(|f| p.surface(f.surface))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(tool_body) = tool {
+        let tool_surfaces: Vec<&SurfaceDef> = tool_body
+            .shells
+            .iter()
+            .flat_map(|s| s.faces.iter())
+            .filter_map(|f| tool_body.surface(f.surface))
+            .collect();
+        let matched: Vec<EntityId> = result
+            .shells
+            .iter()
+            .flat_map(|s| s.faces.iter())
+            .filter(|face| {
+                let Some(surf) = result.surface(face.surface) else {
+                    return false;
+                };
+                let on_tool = tool_surfaces
+                    .iter()
+                    .any(|t| surfaces_coincide(surf, t, tol));
+                let on_parent = parent_surfaces
+                    .iter()
+                    .any(|p| surfaces_coincide(surf, p, tol));
+                on_tool && !on_parent
+            })
+            .map(|face| face.id)
+            .collect();
+        if !matched.is_empty() {
+            return matched;
+        }
+    }
+    let parent_ids: std::collections::BTreeSet<EntityId> = parent
+        .map(|p| body_face_ids(p).into_iter().collect())
+        .unwrap_or_default();
+    result
+        .shells
+        .iter()
+        .flat_map(|s| s.faces.iter())
+        .filter(|face| !parent_ids.contains(&face.id))
+        .map(|face| face.id)
+        .collect()
+}
+
+fn surfaces_coincide(a: &SurfaceDef, b: &SurfaceDef, tol: f64) -> bool {
+    match (a, b) {
+        (
+            SurfaceDef::Cylinder {
+                origin: oa,
+                axis: aa,
+                radius: ra,
+            },
+            SurfaceDef::Cylinder {
+                origin: ob,
+                axis: ab,
+                radius: rb,
+            },
+        ) => {
+            if (ra - rb).abs() > tol {
+                return false;
+            }
+            let (Some(na), Some(nb)) = (aa.normalized(), ab.normalized()) else {
+                return false;
+            };
+            if na.dot(nb).abs() < 1.0 - 1e-4 {
+                return false;
+            }
+            let delta = *ob - *oa;
+            (delta - na * delta.dot(na)).length() <= tol
+        }
+        (
+            SurfaceDef::Plane {
+                origin: oa,
+                normal: na,
+            },
+            SurfaceDef::Plane {
+                origin: ob,
+                normal: nb,
+            },
+        ) => {
+            let (Some(ua), Some(ub)) = (na.normalized(), nb.normalized()) else {
+                return false;
+            };
+            ua.dot(ub).abs() >= 1.0 - 1e-4 && ((*ob - *oa).dot(ua)).abs() <= tol
+        }
+        (
+            SurfaceDef::Sphere {
+                centre: ca,
+                radius: ra,
+            },
+            SurfaceDef::Sphere {
+                centre: cb,
+                radius: rb,
+            },
+        ) => (ra - rb).abs() <= tol && ca.distance(*cb) <= tol,
+        _ => false,
+    }
+}

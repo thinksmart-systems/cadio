@@ -607,4 +607,108 @@ pub fn bracket() -> Part {
         assert_eq!(decoded_shell.face_ids, Some(vec![7, 9]));
         assert_eq!(decoded_shell.open, None);
     }
+
+    #[test]
+    fn lift_and_eval_preserve_edge_selectors_in_non_fluent_fillet_and_chamfer_fallbacks() {
+        use cadio_model::commands::BlendContinuityMode;
+        use cadio_model::{Document, DocumentId, Record, Unit};
+        let mut doc = Document::new(
+            DocumentId::new("edge-fallback-roundtrip").expect("id"),
+            "Edge Fallback Roundtrip",
+            Unit::Millimetre,
+        );
+        doc.push(Record::new(
+            "p/box",
+            cadio_model::commands::CREATE_BODY,
+            serde_json::json!({ "width": 20.0, "height": 10.0, "below": 2.0, "above": 2.0 }),
+        ));
+        let vertical = edges().vertical().convex().into_selector();
+        doc.push(Record::new(
+            "p/round",
+            cadio_model::commands::FILLET,
+            serde_json::to_value(FilletParams {
+                id: "p/box".to_owned(),
+                radius: 2.0,
+                continuity: Some(BlendContinuityMode::G1),
+                selector: Some(vertical.clone()),
+                ..Default::default()
+            })
+            .expect("fillet params"),
+        ));
+        let top_right = edges()
+            .between(faces().top(), faces().right())
+            .into_selector();
+        doc.push(Record::new(
+            "p/bevel",
+            cadio_model::commands::CHAMFER,
+            serde_json::to_value(ChamferParams {
+                id: "p/box".to_owned(),
+                distance: 0.5,
+                angle_tolerance: Some(0.01),
+                selector: Some(top_right.clone()),
+                ..Default::default()
+            })
+            .expect("chamfer params"),
+        ));
+
+        let lifted = crate::lift_document(&doc);
+        assert!(lifted.unlifted.is_empty());
+        let re_eval = crate::eval_rust_dsl(&lifted.source).expect("re-eval edge fallback source");
+        let decoded_fillet: FilletParams =
+            serde_json::from_value(re_eval.document.program[1].params.clone()).expect("fillet");
+        assert_eq!(decoded_fillet.selector, Some(vertical));
+        assert_eq!(decoded_fillet.continuity, Some(BlendContinuityMode::G1));
+        let decoded_chamfer: ChamferParams =
+            serde_json::from_value(re_eval.document.program[2].params.clone()).expect("chamfer");
+        assert_eq!(decoded_chamfer.selector, Some(top_right));
+    }
+
+    #[test]
+    fn native_part_body_evaluation_honors_semantic_selectors_and_lineage() {
+        use std::f64::consts::PI;
+
+        // 1. Native shell_selected(faces().bottom()) opens the bottom face (z = -2), not the top.
+        let shelled = Part::new("cup")
+            .box_("base", 20.0, 10.0, 2.0, 2.0)
+            .shell_selected("hollow", "base", 1.0, faces().bottom())
+            .body()
+            .expect("native shell_selected");
+        let top_faces =
+            cadio_kernel::selector::select_faces(&shelled, None, &FaceSelector::Top).expect("top");
+        assert_eq!(
+            top_faces.len(),
+            1,
+            "top cap remains closed when bottom is opened"
+        );
+        let vol = cadio_kernel::mass::volume(&shelled);
+        let expected_shell_vol = 20.0 * 10.0 * 4.0 - 18.0 * 8.0 * 3.0;
+        assert!((vol - expected_shell_vol).abs() < 1e-2);
+
+        // 2. Native fillet_selected(edges().vertical().convex()) rounds the 4 vertical edges.
+        let filleted = Part::new("rounded")
+            .box_("base", 20.0, 10.0, 2.0, 2.0)
+            .fillet_selected("round", "base", edges().vertical().convex(), 2.0)
+            .body()
+            .expect("native fillet_selected");
+        let expected_fillet_vol = 20.0 * 10.0 * 4.0 - (4.0 - PI) * 4.0 * 4.0;
+        assert!((cadio_kernel::mass::volume(&filleted) - expected_fillet_vol).abs() < 1e-3);
+
+        // 3. Native draft_selected(faces().sides()) tapers side faces cleanly.
+        let drafted = Part::new("tapered")
+            .box_("base", 20.0, 10.0, 2.0, 2.0)
+            .draft_selected("taper", "base", faces().sides(), "xy", "z", 3.0)
+            .body()
+            .expect("native draft_selected");
+        assert!(cadio_kernel::mass::volume(&drafted) > 0.0);
+
+        // 4. Native lineage-backed edges().seam_of("bore") fillets the bore rims cleanly.
+        let bored = Part::new("flange")
+            .box_("plate", 24.0, 16.0, 2.0, 2.0)
+            .cylinder("bore", 3.0, 12.0)
+            .cut("bored", "plate", "bore")
+            .fillet_selected("rim", "bored", edges().seam_of("bore"), 0.5)
+            .body()
+            .expect("native seam_of bore fillet");
+        assert!(cadio_kernel::mass::volume(&bored) > 0.0);
+    }
 }

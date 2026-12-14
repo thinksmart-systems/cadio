@@ -1315,8 +1315,7 @@ fn emit_part_feature(
                         ", continuity: Some(BlendContinuityMode::{variant})"
                     ));
                 }
-                w.push_line(", ..Default::default() }))");
-                w.push_line("        .expect(\"valid unique feature id\")");
+                selectors::finish_edge_fallback(w, imports, p.selector.as_ref());
             }
             let end_line = w.current_line() - 1;
             w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
@@ -1733,8 +1732,7 @@ fn emit_part_feature(
                     "distance",
                     bindings,
                 );
-                w.push_line(", ..Default::default() }))");
-                w.push_line("        .expect(\"valid unique feature id\")");
+                selectors::finish_edge_fallback(w, imports, p.selector.as_ref());
             }
             let end_line = w.current_line() - 1;
             w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);

@@ -633,6 +633,15 @@ fn classify_edge_dihedral(
     edge_id: EntityId,
 ) -> Result<EdgeDihedral, KernelError> {
     let face_ids = index.faces_of_edge(edge_id);
+    if face_ids.len() == 1
+        && let Some(face) = find_face_in(all_faces, face_ids[0])
+        && is_periodic_seam_edge(face, edge_id)
+    {
+        return Ok(EdgeDihedral {
+            kind: DihedralKind::Smooth,
+            turning_deg: 0.0,
+        });
+    }
     if face_ids.len() != 2 {
         return Err(KernelError::unsupported(
             Capability::FilletVerticalEdges,
@@ -745,6 +754,24 @@ fn ensure_analytic_for_dihedral(
 
 fn find_face_in<'a>(faces: &[&'a Face], id: EntityId) -> Option<&'a Face> {
     faces.iter().copied().find(|face| face.id == id)
+}
+
+/// Return `true` when `edge_id` is a periodic surface seam traversed both `Forward` and
+/// `Reversed` by `face` (for example the longitudinal seam of a full cylinder).
+fn is_periodic_seam_edge(face: &Face, edge_id: EntityId) -> bool {
+    let mut forward = false;
+    let mut reversed = false;
+    for loop_ in &face.loops {
+        for coedge in &loop_.coedges {
+            if coedge.edge == edge_id {
+                match coedge.sense {
+                    Sense::Forward => forward = true,
+                    Sense::Reversed => reversed = true,
+                }
+            }
+        }
+    }
+    forward && reversed
 }
 
 fn edge_tangent_at(curve: &CurveDef, t: f64) -> Option<Vector3> {
@@ -1107,6 +1134,14 @@ mod tests {
         let bores = select_faces(&cyl, None, &FaceSelector::Bore).expect("bore");
         assert_eq!(bosses.len(), 1);
         assert!(bores.is_empty());
+
+        // Periodic longitudinal seam on a cylinder is smooth (never fails dihedral classification);
+        // convex and sharp selectors cleanly return the two circular cap rims.
+        let convex = select_edges(&cyl, None, &EdgeSelector::Convex).expect("cylinder convex");
+        let sharp = select_edges(&cyl, None, &EdgeSelector::Sharp { min_deg: 80.0 })
+            .expect("cylinder sharp");
+        assert_eq!(convex.len(), 2, "top and bottom circular rims");
+        assert_eq!(sharp, convex);
     }
 
     #[test]

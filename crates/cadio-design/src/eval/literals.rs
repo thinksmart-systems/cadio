@@ -322,6 +322,21 @@ impl EvalCtx<'_> {
                     Some((val, fspan)) => expect_opt_blend_continuity(val, *fspan, self.source)?,
                     None => None,
                 };
+                let selector = match field_vals.get("selector") {
+                    Some((Value::Option(Some(inner)), fspan)) => {
+                        Some(expect_edge_selector(inner, *fspan, self.source)?)
+                    }
+                    Some((Value::Option(None), _)) | None => None,
+                    Some((other, fspan)) => {
+                        return Err(self.source.err(
+                            *fspan,
+                            format!(
+                                "expected Option<EdgeSelector>, found {}",
+                                value_kind_name(other)
+                            ),
+                        ));
+                    }
+                };
                 Ok(Value::Command(TrackedCommand {
                     command: Command::Fillet(FilletParams {
                         id,
@@ -333,6 +348,7 @@ impl EvalCtx<'_> {
                         radius: radius.value,
                         chordal_width,
                         continuity,
+                        selector,
                         ..Default::default()
                     }),
                     fields,
@@ -470,6 +486,21 @@ impl EvalCtx<'_> {
                             .err(*fspan, "`angle_tolerance` must be `Option<f64>`"));
                     }
                 };
+                let selector = match field_vals.get("selector") {
+                    Some((Value::Option(Some(inner)), fspan)) => {
+                        Some(expect_edge_selector(inner, *fspan, self.source)?)
+                    }
+                    Some((Value::Option(None), _)) | None => None,
+                    Some((other, fspan)) => {
+                        return Err(self.source.err(
+                            *fspan,
+                            format!(
+                                "expected Option<EdgeSelector>, found {}",
+                                value_kind_name(other)
+                            ),
+                        ));
+                    }
+                };
                 Ok(Value::Command(TrackedCommand {
                     command: Command::Chamfer(ChamferParams {
                         id,
@@ -479,6 +510,7 @@ impl EvalCtx<'_> {
                         tangent_chain,
                         angle_tolerance,
                         distance: distance.value,
+                        selector,
                         ..Default::default()
                     }),
                     fields,

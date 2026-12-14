@@ -10,6 +10,22 @@ use super::{
     push_plane_ref_expr, push_vec3_fields, rust_str, strip_part_prefix,
 };
 
+pub(super) fn finish_edge_fallback(
+    w: &mut SourceWriter,
+    imports: &mut UsedImports,
+    selector: Option<&cadio_model::EdgeSelector>,
+) {
+    if let Some(sel) = selector {
+        imports.selectors = true;
+        w.push_str(&format!(
+            ", selector: Some({}.into_selector())",
+            crate::selector::format_edge_selector(sel)
+        ));
+    }
+    w.push_line(", ..Default::default() }))");
+    w.push_line("        .expect(\"valid unique feature id\")");
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_lift_fillet_selector(
     w: &mut SourceWriter,
