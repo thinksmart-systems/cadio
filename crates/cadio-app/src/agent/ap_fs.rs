@@ -178,11 +178,14 @@ pub struct CadioApFs {
     last_plan_response: Vec<u8>,
     capture_width: u32,
     capture_height: u32,
+    state_generation: u32,
+    last_seen_revision: u64,
 }
 
 impl CadioApFs {
     /// Wrap a Cadio `Host` in an `aP` FileServer.
     pub fn new(host: Host) -> Self {
+        let initial_revision = host.session().revision();
         let mut fids = BTreeMap::new();
         fids.insert(Fid::ROOT, FidState::at(NodeId::Root));
         Self {
@@ -192,6 +195,8 @@ impl CadioApFs {
             last_plan_response: Vec::new(),
             capture_width: DEFAULT_CAPTURE_WIDTH,
             capture_height: DEFAULT_CAPTURE_HEIGHT,
+            state_generation: 0,
+            last_seen_revision: initial_revision,
         }
     }
 
@@ -213,6 +218,7 @@ impl CadioApFs {
 
     /// Execute one `aP` operation against this server.
     pub fn handle(&mut self, request: ApRequest) -> Result<ApResponse, ErrorCode> {
+        self.sync_external_revision();
         match request {
             ApRequest::Walk { fid, newfid, names } => self.walk(fid, newfid, &names),
             ApRequest::Open { fid, mode } => self.open(fid, mode),
@@ -224,16 +230,23 @@ impl CadioApFs {
         }
     }
 
+    fn sync_external_revision(&mut self) {
+        let current = self.host.session().revision();
+        if current != self.last_seen_revision {
+            self.state_generation = self.state_generation.wrapping_add(1);
+            self.last_seen_revision = current;
+        }
+    }
+
+    fn bump_state_generation(&mut self) {
+        self.state_generation = self.state_generation.wrapping_add(1);
+        self.last_seen_revision = self.host.session().revision();
+    }
+
     fn qid(&self, node: NodeId) -> Qid {
         let version = match node {
-            NodeId::DocRevision | NodeId::DocTree | NodeId::DocReport => {
-                self.host.session().revision() as u32
-            }
-            NodeId::ViewCapture => {
-                self.host
-                    .session()
-                    .revision()
-                    .wrapping_add(self.host.journal_sequence()) as u32
+            NodeId::DocRevision | NodeId::DocTree | NodeId::DocReport | NodeId::ViewCapture => {
+                self.state_generation
             }
             NodeId::Journal => self.host.journal_sequence() as u32,
             _ => 0,
@@ -499,6 +512,9 @@ impl CadioApFs {
                     if_revision: ctl.if_revision,
                     allow_paths: ctl.allow_paths,
                 });
+                if response.ok {
+                    self.bump_state_generation();
+                }
                 let mut bytes = serde_json::to_vec(&response).map_err(|_| ErrorCode::Io)?;
                 bytes.push(b'\n');
                 self.last_ctl_response = bytes.clone();
@@ -515,6 +531,9 @@ impl CadioApFs {
                     if_revision: None,
                     allow_paths: Vec::new(),
                 });
+                if response.ok {
+                    self.bump_state_generation();
+                }
                 let body = if response.ok {
                     response.result.unwrap_or(serde_json::Value::Null)
                 } else {
@@ -991,12 +1010,16 @@ mod tests {
         };
 
         // Change viewport display style without advancing document revision.
-        let _ = rw_file(
-            &mut fs,
-            &["ctl"],
-            br#"{"id":"view.style","params":{"display":"wireframe"}}"#,
+        let style_resp: serde_json::Value = serde_json::from_slice(
+            &rw_file(
+                &mut fs,
+                &["ctl"],
+                br#"{"id":"view.style","params":{"style":"wireframe"}}"#,
+            )
+            .expect("view.style"),
         )
-        .expect("view.style");
+        .expect("json");
+        assert_eq!(style_resp["ok"], true);
         assert_eq!(fs.host().session().revision(), 0);
 
         let ApResponse::Stat { stat: after } =
@@ -1009,5 +1032,94 @@ mod tests {
             "capture Qid version must advance on view changes"
         );
         fs.handle(ApRequest::Clunk { fid: cap_fid }).expect("clunk");
+    }
+
+    #[test]
+    fn qid_version_advances_monotonically_across_doc_new_reset_and_doc_save() {
+        let mut fs = CadioApFs::new(Host::new());
+        let cap_fid = Fid(35);
+        let tree_fid = Fid(36);
+        fs.handle(ApRequest::Walk {
+            fid: Fid::ROOT,
+            newfid: cap_fid,
+            names: vec!["view".to_owned(), "capture.png".to_owned()],
+        })
+        .expect("walk cap");
+        fs.handle(ApRequest::Walk {
+            fid: Fid::ROOT,
+            newfid: tree_fid,
+            names: vec!["doc".to_owned(), "tree.json".to_owned()],
+        })
+        .expect("walk tree");
+
+        // Create a body (revision -> 1).
+        let _ = rw_file(
+            &mut fs,
+            &["ctl"],
+            br#"{"id":"doc.create_body","params":{"width":10,"height":10,"below":5,"above":5}}"#,
+        )
+        .expect("create body");
+        let ApResponse::Stat {
+            stat: cap_after_create,
+        } = fs.handle(ApRequest::Stat { fid: cap_fid }).expect("stat")
+        else {
+            unreachable!();
+        };
+
+        // Save document (metadata changes without advancing revision).
+        let dir = std::env::temp_dir().join(format!("cadio-ap-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let save_path = dir.join("saved.cadio");
+        let ApResponse::Stat {
+            stat: tree_before_save,
+        } = fs.handle(ApRequest::Stat { fid: tree_fid }).expect("stat")
+        else {
+            unreachable!();
+        };
+        let save_req = serde_json::json!({
+            "id": "doc.save",
+            "params": { "path": save_path.display().to_string() },
+            "allow_paths": [dir.display().to_string()],
+        });
+        let save_resp: serde_json::Value = serde_json::from_slice(
+            &rw_file(&mut fs, &["ctl"], save_req.to_string().as_bytes()).expect("save"),
+        )
+        .expect("json");
+        assert_eq!(save_resp["ok"], true);
+        let ApResponse::Stat {
+            stat: tree_after_save,
+        } = fs.handle(ApRequest::Stat { fid: tree_fid }).expect("stat")
+        else {
+            unreachable!();
+        };
+        assert!(
+            tree_after_save.qid.version > tree_before_save.qid.version,
+            "tree Qid version must advance on doc.save metadata change"
+        );
+
+        // Reset document via doc.new (revision -> 0): capture Qid must still advance without collision.
+        let _ = rw_file(
+            &mut fs,
+            &["ctl"],
+            br#"{"id":"doc.new","params":{"discard":true}}"#,
+        )
+        .expect("doc.new");
+        assert_eq!(fs.host().session().revision(), 0);
+        let ApResponse::Stat {
+            stat: cap_after_new,
+        } = fs.handle(ApRequest::Stat { fid: cap_fid }).expect("stat")
+        else {
+            unreachable!();
+        };
+        assert!(
+            cap_after_new.qid.version > cap_after_create.qid.version,
+            "capture Qid version must not collide when revision resets to 0"
+        );
+
+        fs.handle(ApRequest::Clunk { fid: cap_fid }).expect("clunk");
+        fs.handle(ApRequest::Clunk { fid: tree_fid })
+            .expect("clunk");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
