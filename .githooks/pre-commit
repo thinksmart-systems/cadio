@@ -20,7 +20,7 @@ fi
 
 # 3. Fast static architectural and hygiene checks.
 if command -v just >/dev/null 2>&1; then
-    just deterministic-collections naming ui-tokens ui-type ui-layering test-layout source-size arch-check
+    just static-checks
 else
     echo "pre-commit: 'just' is not installed; install just to run static checks." >&2
     exit 1

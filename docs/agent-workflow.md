@@ -44,7 +44,7 @@ What each step answers, and what it means:
 | `observe.report` | `"volume": 1717.2567…` | the closed form: `2000 − 90π` |
 | `view.capture` | `{"data": "iVBOR…", "mime": "image/png", "width": 320, "height": 240}` | a base64 PNG of exactly the size asked for |
 | `doc.export_stl` | `{"ok": true, "path": "…/part.stl"}` | the file exists and is not empty |
-| `plan.run` | `{"ok": true, "rolled_back": false, "steps": [{"ok": true, …}]}` | a sequence whose steps are pinned to revisions; a step that fails undoes the ones before it and the report says `rolled_back: true`, so a broken script leaves the document it found |
+| `plan.run` | `{"ok": true, "rolled_back": false, "steps": [{"ok": true, …}]}` | a sequence whose steps are pinned to revisions; on failure, the runner undoes only frames above the rollback floor. Intervening human edits become that floor. `rolled_back: true` means at least one frame was undone, not that the original document was restored |
 | `doc.save` to `/etc/…` | `{"ok": false, "error": {"kind": "path_refused", …}}`, exit **1** | nothing was written; the document did not move |
 | `agent.journal` | entries with `command`, `digest`, `target`, `ok`, `elapsed_ms`, `revision_before`, `revision_after` | one entry per call before it, newest first — the journal cannot contain the read that asks for it |
 
