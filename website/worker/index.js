@@ -13,11 +13,15 @@ const ROOT_VARY = 'Accept-Language, Cookie, User-Agent'
 const ANSI_BANNER = `
   ${B}${W}C Λ D I O${X}  ${M}·${X}  ${S}3D CAD for people and agents.${X}
   ${D}Deterministic pure-Rust B-Rep CAD stack. Zero binary black boxes.${X}
-  ${M}确定性纯 Rust B-Rep 几何内核 · 实时双向 Rust DSL · MCP${X}
+  ${M}确定性纯 Rust B-Rep 几何内核 · 实时双向 Rust DSL · CLI${X}
 
   ${S}GET STARTED${X}
     git clone ${REPO_URL}.git
     cd cadio && cargo fetch --locked && just ui
+
+  ${S}DESIGN AS CODE${X}
+    ${REPO_URL}/tree/main/website/film
+    https://usecad.io/film
 
   ${S}MCP SERVER${X}
     claude mcp add cadio -- cadio mcp --headless --allow "$PWD"
@@ -107,6 +111,45 @@ function notFound() {
   })
 }
 
+// Some asset bindings return a full 200 even for the browser's byte probe.
+// Forward native 206 responses unchanged. Stream the requested window otherwise.
+function filmResponse(request, res, headers, path) {
+  const size = Number(headers.get('content-length')) || __FILM_BYTES__[path]
+  if (res.status !== 200 || !size || headers.has('content-encoding')) {
+    return new Response(res.body, { status: res.status, headers })
+  }
+  headers.set('accept-ranges', 'bytes')
+  const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') || '')
+  const validator = request.headers.get('if-range')
+  if (request.method !== 'GET' || !range || (!range[1] && !range[2]) ||
+      (validator && validator !== headers.get('etag'))) {
+    return new Response(res.body, { headers })
+  }
+  const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]))
+  const end = range[1] && range[2] ? Math.min(size - 1, Number(range[2])) : size - 1
+  if (start > end) {
+    res.body.cancel()
+    return new Response(null, { status: 416, headers: { 'content-range': 'bytes */' + size } })
+  }
+  headers.set('content-range', `bytes ${start}-${end}/${size}`)
+  const length = end - start + 1
+  if (length === size) return new Response(res.body, { status: 206, headers })
+  let offset = 0
+  const window = new TransformStream({
+    transform(chunk, controller) {
+      const left = Math.max(0, start - offset)
+      const right = Math.min(chunk.length, end + 1 - offset)
+      if (right > left) controller.enqueue(chunk.subarray(left, right))
+      offset += chunk.length
+      if (offset > end) controller.terminate()
+    },
+  })
+  const stream = new FixedLengthStream(length)
+  res.body.pipeThrough(window).pipeTo(stream.writable).catch(() => { /* Browser cancelled a seek. */ })
+  headers.set('content-length', String(length))
+  return new Response(stream.readable, { status: 206, headers })
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url)
@@ -138,9 +181,10 @@ export default {
       return new Response(request.method === 'HEAD' ? null : ANSI_BANNER, { status: 200, headers })
     }
 
-    if (isRoot) {
+    const film = url.pathname === '/film' || url.pathname === '/film/'
+    if (isRoot || film) {
       const lang = negotiateLocale(request)
-      const target = new URL(lang === 'zh' ? '/_i18n/zh' : '/', url)
+      const target = new URL(film ? '/_i18n/film-' + lang : lang === 'zh' ? '/_i18n/zh' : '/', url)
       const res = await env.ASSETS.fetch(new Request(target, { method: request.method, headers: request.headers }))
       const headers = withSecurityHeaders(new Headers(res.headers), true)
       headers.set('vary', ROOT_VARY)
@@ -155,6 +199,9 @@ export default {
 
     const res = await env.ASSETS.fetch(request)
     const headers = withSecurityHeaders(new Headers(res.headers), false)
+    if (url.pathname.startsWith('/films/') && url.pathname.endsWith('.mp4')) {
+      return filmResponse(request, res, headers, url.pathname)
+    }
     return new Response(request.method === 'HEAD' ? null : res.body, {
       status: res.status,
       statusText: res.statusText,

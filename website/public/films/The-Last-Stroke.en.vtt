@@ -1,0 +1,32 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:02.732
+[The pen hovers. The plate catches on the motor.]
+
+00:00:02.824 --> 00:00:04.884
+Make it fit. Allow 0.20 mm per side.
+
+00:00:05.046 --> 00:00:07.199
+A fixed 21 mm bore is 0.50 mm too tight on each side.
+
+00:00:07.268 --> 00:00:09.028
+The agent writes a rule in Rust.
+Bore = pilot diameter + twice the clearance.
+
+00:00:09.143 --> 00:00:10.417
+The CADIO CLI rebuilds the plate with a 22.40 mm bore.
+
+00:00:10.579 --> 00:00:11.597
+Test passed. Clearance is 0.20 mm per side.
+
+00:00:12.616 --> 00:00:13.750
+[The plate clicks into place.]
+
+00:00:13.889 --> 00:00:16.574
+[The motor turns and the belt drives the pen.]
+
+00:00:16.944 --> 00:00:23.056
+[The pen traces CADIO in ink.]
+
+00:00:23.843 --> 00:00:24.977
+[Three notes] CADIO. for people and agents.

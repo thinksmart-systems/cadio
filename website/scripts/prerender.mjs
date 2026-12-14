@@ -14,8 +14,8 @@ const { renderPage, hydrationScript } = await import(
 
 const ZH_HEAD = {
   title: 'CADIO — 为人与智能体设计的三维 CAD',
-  description: '用 Rust 写成的开源 CAD 内核：在代码里建模，在 Git 里评审，Agent 可以通过 MCP 调用同样的命令',
-  ogDescription: '用图形界面或 Rust 建模，让智能体通过 MCP 修改和测量同一个零件，在 Git 中审阅变更。',
+  description: '用 Rust 写成的开源 CAD 内核：在代码里建模，在 Git 里评审，智能体用 CADIO CLI 验证设计。',
+  ogDescription: '用图形界面或 Rust 建模，智能体修改 Rust 源码，用 CADIO CLI 验证结果，在 Git 中审阅变更。',
 }
 
 function replaceRequired(source, pattern, replacement, label) {
@@ -59,3 +59,19 @@ await fs.writeFile(zhHtmlPath, zhHtml, 'utf8')
 console.log(
   `[prerender] inlined ${cssMatch[1]}; wrote ${path.relative(root, enHtmlPath)} (${enHtml.length} B) + ${path.relative(root, zhHtmlPath)} (${zhHtml.length} B)`,
 )
+
+
+for (const lang of ['en','zh']) {
+  const title = lang === 'zh' ? '最后一笔 — CADIO' : 'The Last Stroke — CADIO'
+  const description = lang === 'zh'
+    ? '一块装不上的电机安装板。看智能体如何用 Rust 和 CADIO CLI 修改并验证设计，再亲手试试同款模型。'
+    : 'A motor plate won’t fit. Watch an agent fix and test it with Rust and the CADIO CLI, then try the same model.'
+  const page = (lang === 'zh' ? localizeHeadForZh(template) : template)
+    .replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`)
+    .replace(/(og:title" content=")[^"]+/, '$1' + title)
+    .replace(/(description" content=")[^"]+/g, '$1' + description)
+    .replaceAll('https://usecad.io/"', 'https://usecad.io/film"')
+    .replace('https://usecad.io/share.png', 'https://usecad.io/films/The-Last-Stroke.jpg')
+    .replace(ROOT_PLACEHOLDER, `<div id="root">${renderPage(lang,true)}</div>`)
+  await fs.writeFile(path.join(assetsDir, '_i18n', 'film-' + lang + '.html'), page)
+}

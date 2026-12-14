@@ -1,6 +1,6 @@
 import { SegmentedControl, SegmentedControlItem } from '@ui-sdk/solid/segmented-control'
 import { t } from '../i18n'
-import { diameter, gap, parameter, source, volume, volumes } from '../plate'
+import { diameter, gap, downloadPlate, source, volume } from '../plate'
 import { Arrow } from '../ui'
 import rustUrl from '../plate-224.rs?url'
 
@@ -20,12 +20,15 @@ export function Model(props: {
       t('The bore diameter drives the cut radius. Move the slider to see the Rust source CADIO reads back from the model.', '切孔半径由孔径决定。拖动滑块，查看 CADIO 从模型回读的 Rust 源码。')],
     diff: [t('Review the edit in Git.', '在 Git 中审阅变更。'),
       t('Compare the Rust source with the original 21 mm design. The cut still uses half the diameter.', '对比原始孔径为 21 mm 的设计。切孔半径仍取直径的一半。')],
-    agent: [t('Give the agent a dimension.', '把尺寸交给智能体。'),
-      t('An agent can set a named parameter over MCP and ask the kernel to measure the result. Here are the recorded inputs and selected results.', '智能体通过 MCP 修改命名参数，再向内核查询测量结果。以下是记录的调用参数和部分返回值。')],
+    agent: [t('Check the model from the CLI.', '用命令行复核模型。'),
+      t('An agent can rebuild the exported document and check its volume. Download this sample to repeat the measurement locally.', '智能体可从导出的文档重建零件，检查内核返回的体积。下载当前样本，在本地复核结果。')],
   })[props.mode]
   const example = () => {
     if (props.mode === 'agent') {
-      return parameter(key()) + '\n\nobserve.report\n' + JSON.stringify({source:'kernel',volume:volumes[key()],faces:7}, null, 2)
+      return '$ cadio run plate-' + diameter(key()) + '.cadio\n\n' +
+        '# ' + t('Recorded kernel volume', '内核体积记录') + '\n' + volume(key()) +
+        '\n\n# ' + t('Nominal radial clearance', '标称径向间隙') +
+        '\n(' + diameter(key()) + ' − 22.0) / 2 = ' + gap(key())
     }
     const lines = source(key()).trimEnd().split('\n')
     const index = lines.findIndex(line => line.includes('let bore:'))
@@ -70,7 +73,7 @@ export function Model(props: {
         <SegmentedControl class="tabs" aria-label={t('Source view','源码视图')} value={props.mode} onValueChange={v=>v && props.setMode(v)}>
           <SegmentedControlItem value="rust">Rust DSL</SegmentedControlItem>
           <SegmentedControlItem value="diff">Git diff</SegmentedControlItem>
-          <SegmentedControlItem value="agent">Agent · MCP</SegmentedControlItem>
+          <SegmentedControlItem value="agent">Agent · CLI</SegmentedControlItem>
         </SegmentedControl>
         <div class="inside"><h3>{copy()[0]}</h3><div id="description">{copy()[1]}</div>
           <pre tabindex="0" aria-label={copy()[0]}>{snippet()}</pre>
@@ -80,7 +83,9 @@ export function Model(props: {
       </div>
     </div>
     <div class="note"><span>{t('Local replay of 41 CADIO kernel measurements. Clearance uses nominal diameters.', '本地回放 41 组 CADIO 内核测量记录。间隙按标称直径计算。')}</span>
-      <a href={rustUrl} download="plate-224.rs">{t('Download the 22.4 mm Rust source','下载 22.4 mm 版本的 Rust 源码')} <Arrow down/></a>
+      {props.mode==='agent' ?
+        <button onClick={()=>downloadPlate(key())}>{t('Download','下载')} plate-{diameter(key())}.cadio <Arrow down/></button> :
+        <a href={rustUrl} download="plate-224.rs">{t('Download the 22.4 mm Rust source','下载 22.4 mm 版本的 Rust 源码')} <Arrow down/></a>}
     </div>
   </section>
 }

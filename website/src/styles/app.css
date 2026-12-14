@@ -17,8 +17,6 @@ button:disabled{opacity:.36;cursor:default}
 dialog{border:none;background:var(--ink);color:white;padding:0;max-width:92vw;width:1200px}
 dialog::backdrop{background:#121310cd}
 dialog video{display:block;width:100%;max-height:80vh}
-.film header{padding:14px 20px;display:flex;align-items:center;justify-content:space-between}
-.film button{font-size:22px}
 
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
@@ -132,7 +130,7 @@ mark {color:#ff906c; background:none}
 .result {margin-top:auto; border-top:1px solid #474845; justify-content:flex-start; gap:clamp(2rem,5vw,5rem); font-size:var(--small); color:#c3c4bd}
 .result b {font-size:clamp(1rem,1.45vw,1.625rem); line-height:1.35; display:block; margin-top:.4rem; color:var(--stock)}
 .note {margin-top:1.3rem; justify-content:space-between; align-items:baseline; font-size:var(--small); color:var(--dim)}
-.note a {color:var(--ink); font-weight:500; flex-shrink:0}
+.note :is(a,button) {color:var(--ink); font-weight:500; flex-shrink:0}
 .links {margin-top:clamp(2rem,3.8vw,4rem)}
 .links :is(a,button) {display:grid; grid-template-columns:26% 1fr auto; align-items:baseline; border-top:1px solid var(--nickel); padding:1.8rem 0; gap:1.25rem}
 .links strong {font-size:clamp(1.5rem,2vw,2rem); letter-spacing:-.025em; font-weight:500; line-height:1.25}
@@ -144,7 +142,7 @@ mark {color:#ff906c; background:none}
 .films .play {font-size:clamp(1.25rem,1.75vw,1.75rem); letter-spacing:-.02em}
 .films time {color:#cdcec7; font-size:var(--small)}
 .btn:hover,.films button:hover {opacity:.82}
-nav a:not(.logo,.btn):hover,nav button.language:hover,.play:hover,.links :is(a,button):hover b,footer a:hover,.bar a:hover,.note a:hover {text-decoration:underline; text-underline-offset:.28em}
+nav a:not(.logo,.btn):hover,nav button.language:hover,.play:hover,.links :is(a,button):hover b,footer a:hover,.bar a:hover,.note :is(a,button):hover {text-decoration:underline; text-underline-offset:.28em}
 @media(min-width:106.67rem) {
   .subject {right:calc(var(--pad) - 5.33rem)}
 }

@@ -5,5 +5,5 @@ import { App } from './App'
 
 const root = document.getElementById('root')
 if (root) {
-  hydrate(() => <App />, root)
+  hydrate(() => <App filmPage={location.pathname === '/film' || location.pathname === '/film/'}/>, root)
 }
