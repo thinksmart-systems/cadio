@@ -164,6 +164,9 @@ class Github:
         self.run("release", "edit", tag, "--repo", self.repo, "--draft=false",
                  *(["--prerelease", "--latest=false"] if channel == "beta" else []))
 
+    def retarget(self, tag, sha):
+        self.run("release", "edit", tag, "--repo", self.repo, "--target", sha)
+
     def notes(self, tag, text):
         self.run("release", "edit", tag, "--repo", self.repo, "--notes", text)
 
@@ -200,6 +203,11 @@ def publish(server, candidate, version, channel, sha):
     check_tag(channel == "stable" or (info and not info["isDraft"]))
     if not info:
         server.draft(tag, sha, channel)
+        info = release_info(server, tag, channel)
+    if (info["isDraft"] and info["targetCommitish"] != sha
+            and channel == "stable" and info["targetCommitish"] in ("", "main")
+            and not assets(info)):
+        server.retarget(tag, sha)
         info = release_info(server, tag, channel)
     if info["isDraft"] and info["targetCommitish"] != sha:
         raise ValueError(f"existing draft {tag} targets a different revision")

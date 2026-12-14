@@ -64,6 +64,10 @@ class FakeGithub:
         self.tags.setdefault(tag, live["targetCommitish"])
         live["isDraft"] = False
 
+    def retarget(self, tag, sha):
+        assert self.releases[tag]["isDraft"]
+        self.releases[tag]["targetCommitish"] = sha
+
     def notes(self, tag, text):
         self.releases[tag]["body"] = text
 
@@ -281,6 +285,39 @@ class ReleaseTest(unittest.TestCase):
                 self.assertIn("notarized=true\n", content)
                 self.assertIn("notary_status=Accepted\n", content)
                 self.assertIn("team_id=TEAM123456\n", content)
+
+    def test_stable_release_drafter_draft_on_main_is_adopted_and_retargeted(self):
+        v = "0.1.0"
+        self.server.tags["v" + v] = self.sha
+        self.server.releases["v" + v] = dict(
+            tagName="v" + v,
+            targetCommitish="main",
+            isDraft=True,
+            isPrerelease=False,
+            assets={},
+            body="## What's Changed\n- Drafted by Release Drafter",
+        )
+        self.publish(self.candidate(v, with_proofs=True))
+        live = self.server.releases["v" + v]
+        self.assertFalse(live["isDraft"])
+        self.assertEqual(live["targetCommitish"], self.sha)
+        self.assertEqual(live["body"], "## What's Changed\n- Drafted by Release Drafter")
+        self.assertIn(release.SIGNING_PROOF, live["assets"])
+
+        # A draft targeting a different commit SHA is still rejected.
+        v2 = "0.2.0"
+        self.server.tags["v" + v2] = self.sha
+        self.server.releases["v" + v2] = dict(
+            tagName="v" + v2,
+            targetCommitish="b" * 40,
+            isDraft=True,
+            isPrerelease=False,
+            assets={},
+            body="Other draft",
+        )
+        with self.assertRaisesRegex(ValueError, "different revision"):
+            self.publish(self.candidate(v2))
+        self.assertTrue(self.server.releases["v" + v2]["isDraft"])
 
 
 if __name__ == "__main__":
