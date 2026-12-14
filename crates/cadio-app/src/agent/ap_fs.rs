@@ -278,9 +278,13 @@ impl CadioApFs {
             if !matches!(state.mode, Some(OpenMode::Read | OpenMode::ReadWrite)) {
                 return Err(ErrorCode::NoAccess);
             }
+            if state.write_failed {
+                return Err(ErrorCode::BadRequest);
+            }
             let needs_commit = state.node.is_writable()
                 && matches!(state.mode, Some(OpenMode::ReadWrite))
                 && !state.committed
+                && !state.write_failed
                 && !state.write_buf.is_empty();
             let pending = if needs_commit {
                 state.write_buf.clone()
@@ -798,5 +802,48 @@ mod tests {
         assert_eq!(stale["ok"], false);
         assert_eq!(stale["rolled_back"], false);
         assert_eq!(stale["steps"][0]["error"]["kind"], "stale_revision");
+    }
+
+    #[test]
+    fn failed_write_transaction_cannot_commit_via_read() {
+        let mut fs = CadioApFs::new(Host::new());
+        let fid = Fid(30);
+        fs.handle(ApRequest::Walk {
+            fid: Fid::ROOT,
+            newfid: fid,
+            names: vec!["ctl".to_owned()],
+        })
+        .expect("walk");
+        fs.handle(ApRequest::Open {
+            fid,
+            mode: OpenMode::ReadWrite,
+        })
+        .expect("open");
+        fs.handle(ApRequest::Write {
+            fid,
+            offset: 0,
+            data: br#"{"id":"doc.create_body","params":{"width":10}}"#.to_vec(),
+        })
+        .expect("first write");
+        let err = fs
+            .handle(ApRequest::Write {
+                fid,
+                offset: MAX_WIRE_FRAME_BYTES as u64,
+                data: b"x".to_vec(),
+            })
+            .expect_err("overflow write must fail");
+        assert_eq!(err, ErrorCode::BadRequest);
+
+        let read_err = fs
+            .handle(ApRequest::Read {
+                fid,
+                offset: 0,
+                count: 4096,
+            })
+            .expect_err("read must not commit failed write");
+        assert_eq!(read_err, ErrorCode::BadRequest);
+        fs.handle(ApRequest::Clunk { fid }).expect("clunk");
+
+        assert_eq!(read_file(&mut fs, &["doc", "revision"]), b"0\n");
     }
 }

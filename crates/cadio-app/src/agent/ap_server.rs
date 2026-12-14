@@ -5,7 +5,7 @@
 //! inside a `0700` private directory, with zero `unsafe` code.
 
 use std::io::BufReader;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
@@ -48,15 +48,27 @@ impl ApServer {
         })?;
         ensure_private_dir(dir)?;
 
-        if let Ok(meta) = std::fs::symlink_metadata(socket)
-            && meta.file_type().is_symlink()
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "aP socket path must not be a symbolic link",
-            ));
+        if let Ok(meta) = std::fs::symlink_metadata(socket) {
+            if meta.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "aP socket path must not be a symbolic link",
+                ));
+            }
+            if !meta.file_type().is_socket() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "aP socket path already exists and is not a Unix domain socket",
+                ));
+            }
+            if UnixStream::connect(socket).is_ok() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AddrInUse,
+                    "aP socket path is already served by a live process",
+                ));
+            }
+            std::fs::remove_file(socket)?;
         }
-        let _ = std::fs::remove_file(socket);
         let listener = UnixListener::bind(socket)?;
         std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
         Ok(Self {
@@ -110,22 +122,33 @@ fn serve_stream(mut stream: UnixStream, fs: &mut CadioApFs) -> Result<(), WireEr
 }
 
 fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
-    if let Ok(meta) = std::fs::symlink_metadata(dir) {
-        if meta.file_type().is_symlink() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "aP socket directory must not be a symbolic link",
-            ));
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "aP socket directory must not be a symbolic link",
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "aP socket directory path must be a directory",
+                ));
+            }
+            if meta.mode() & 0o077 != 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "existing aP socket directory must have 0700 permissions",
+                ));
+            }
         }
-        if !meta.is_dir() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "aP socket directory path must be a directory",
-            ));
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(dir)?;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
         }
+        Err(err) => return Err(err),
     }
-    std::fs::create_dir_all(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     let dir_meta = std::fs::symlink_metadata(dir)?;
     if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
         return Err(std::io::Error::new(
@@ -335,5 +358,52 @@ impl ApClient {
         }
         let _ = self.call(ApRequest::Clunk { fid })?;
         Ok(Ok(out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_at_refuses_existing_regular_file_without_deleting_it() {
+        let dir = std::env::temp_dir().join(format!("cadio-ap-regfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        let existing = dir.join("important.cadio");
+        std::fs::write(&existing, b"keep me").expect("write");
+
+        let err = ApServer::open_at(&existing)
+            .err()
+            .expect("must refuse regular file");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            std::fs::read(&existing).expect("file preserved"),
+            b"keep me"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_at_refuses_existing_non_private_directory_without_changing_its_mode() {
+        let dir = std::env::temp_dir().join(format!("cadio-ap-shared-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let sock = dir.join("cadio.ap.sock");
+
+        let err = ApServer::open_at(&sock)
+            .err()
+            .expect("must refuse shared directory");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        let mode = std::fs::metadata(&dir).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o755,
+            "must not mutate existing directory permissions"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
