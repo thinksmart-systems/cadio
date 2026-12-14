@@ -72,6 +72,109 @@ const OBLIQUE: f64 = 0.017_453_292_506_438_72;
 /// the whole solve, which is what a thousand-sided prism spends its million rays on.
 const GRAZING: f64 = 1e-4;
 
+/// Exact minimum wall thickness plus area-weighted `p01` and `median` material-crossing
+/// thicknesses across all faces of `body`.
+pub(crate) fn wall_distribution(
+    body: &Body,
+    tolerance: Tolerance,
+) -> Result<(f64, f64, f64), KernelError> {
+    let min = min_wall(body, tolerance)?.thickness;
+    let faces: Vec<&Face> = body.shells.iter().flat_map(|shell| &shell.faces).collect();
+    if faces.is_empty() {
+        return Err(no_wall());
+    }
+    let surfaces: Vec<Option<&SurfaceDef>> = faces
+        .iter()
+        .map(|face| body.surface(face.surface))
+        .collect();
+    let all_planar = surfaces
+        .iter()
+        .all(|surface| matches!(surface, Some(SurfaceDef::Plane { .. })));
+    let bounds: Vec<Option<Aabb3>> = faces
+        .iter()
+        .zip(&surfaces)
+        .map(|(face, surface)| surface.map(|surface| face_box(body, face, surface, tolerance)))
+        .collect();
+    let boxes: Vec<(usize, Aabb3)> = bounds
+        .iter()
+        .enumerate()
+        .filter_map(|(index, bounds)| bounds.map(|bounds| (index, bounds)))
+        .collect();
+    let tree = Bvh::build(&boxes);
+    let ranges: Vec<ParameterBox> = faces
+        .iter()
+        .zip(&surfaces)
+        .map(|(face, surface)| {
+            surface
+                .map(|surface| parameter_box(body, face, surface, tolerance))
+                .unwrap_or(((0.0, 0.0), (0.0, 0.0)))
+        })
+        .collect();
+    let rays = Rays {
+        body,
+        faces: &faces,
+        bounds: &bounds,
+        ranges: &ranges,
+        tree: &tree,
+        tolerance,
+    };
+
+    let mut weighted: Vec<(f64, f64)> = Vec::new();
+    for (index, face) in faces.iter().enumerate() {
+        let Some(surface) = surfaces[index] else {
+            continue;
+        };
+        let area = crate::mass::face_area(body, face, surface).max(0.0);
+        if area <= 0.0 || !area.is_finite() {
+            continue;
+        }
+        let mut face_samples = Vec::new();
+        for (uv, point) in probes(
+            body,
+            face,
+            surface,
+            tolerance,
+            ranges[index],
+            all_planar,
+            false,
+        ) {
+            let Some((start, direction)) = ray_at(surface, face, uv, point) else {
+                continue;
+            };
+            if let Some((thickness, _)) = rays.thickness(start, direction, f64::INFINITY)
+                && thickness.is_finite()
+                && thickness > 0.0
+            {
+                face_samples.push(thickness);
+            }
+        }
+        if !face_samples.is_empty() {
+            let w = area / (face_samples.len() as f64);
+            for t in face_samples {
+                weighted.push((t, w));
+            }
+        }
+    }
+
+    if weighted.is_empty() {
+        return Ok((min, min, min));
+    }
+    weighted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let total_weight: f64 = weighted.iter().map(|(_, w)| *w).sum();
+    let quantile = |q: f64| -> f64 {
+        let target = total_weight * q;
+        let mut acc = 0.0;
+        for (t, w) in &weighted {
+            acc += *w;
+            if acc >= target {
+                return (*t).max(min);
+            }
+        }
+        weighted.last().map(|(t, _)| (*t).max(min)).unwrap_or(min)
+    };
+    Ok((min, quantile(0.01), quantile(0.50)))
+}
+
 pub fn min_wall(body: &Body, tolerance: Tolerance) -> Result<Wall, KernelError> {
     let faces: Vec<&Face> = body.shells.iter().flat_map(|shell| &shell.faces).collect();
     if faces.is_empty() {

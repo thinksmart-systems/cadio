@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::mass::face_area;
 use crate::spatial::Aabb3;
-use crate::wall::{face_box, min_wall, parameter_box, rim_points};
+use crate::wall::{face_box, parameter_box, rim_points, wall_distribution};
 
 /// Compact deterministic geometric fact sheet for one exact B-Rep [`Body`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -118,7 +118,7 @@ pub fn compile_body_facts(body: &Body, tolerance: Tolerance) -> BodyFacts {
     let planes = compile_planes(body, &faces, tolerance);
     let cylinders = compile_cylinders(body, &faces, tolerance);
     let symmetry = compute_symmetry(body, &bounds, &planes, &cylinders, tolerance);
-    let wall_thickness = compute_wall_summary(body, &planes, tolerance);
+    let wall_thickness = compute_wall_summary(body, tolerance);
 
     BodyFacts {
         bounds,
@@ -554,41 +554,15 @@ fn is_mirror_symmetric(
     true
 }
 
-fn compute_wall_summary(
-    body: &Body,
-    planes: &[PlaneFact],
-    tolerance: Tolerance,
-) -> Option<WallThicknessSummary> {
-    let min_res = min_wall(body, tolerance).ok()?;
-    let min_val = min_res.thickness;
+fn compute_wall_summary(body: &Body, tolerance: Tolerance) -> Option<WallThicknessSummary> {
+    let (min_val, p01, median) = wall_distribution(body, tolerance).ok()?;
     if !min_val.is_finite() || min_val <= 0.0 {
         return None;
     }
-
-    // Collect opposite-plane thickness samples alongside the exact global minimum wall.
-    let mut samples = vec![min_val];
-    for (i, a) in planes.iter().enumerate() {
-        for b in planes.iter().skip(i + 1) {
-            if dot3(a.normal, b.normal) < -1.0 + 1e-4 {
-                let d = (a.offset + b.offset).abs();
-                if d.is_finite() && d >= min_val - tolerance.linear {
-                    samples.push(d);
-                }
-            }
-        }
-    }
-    samples.sort_by(f64::total_cmp);
-    let n = samples.len();
-    let p01_idx = ((n.saturating_sub(1)) as f64 * 0.01).floor() as usize;
-    let med = if n % 2 == 1 {
-        samples[n / 2]
-    } else {
-        0.5 * (samples[n / 2 - 1] + samples[n / 2])
-    };
     Some(WallThicknessSummary {
         min: clean_scalar(min_val),
-        p01: clean_scalar(samples[p01_idx]),
-        median: clean_scalar(med),
+        p01: clean_scalar(p01),
+        median: clean_scalar(median),
     })
 }
 
@@ -835,6 +809,11 @@ mod tests {
             "min wall around r=3 bore in 10mm plate is 2.0, got {}",
             wall.min
         );
+        // Verify area-weighted median wall thickness on a 20x10x4 solid plate is 4.0 (not 7.0).
+        let plate_facts = compile_body_facts(&plate, tol);
+        let plate_wall = plate_facts.wall_thickness.expect("plate wall");
+        assert!((plate_wall.min - 4.0).abs() < 1e-6);
+        assert!((plate_wall.median - 4.0).abs() < 1e-6);
     }
 
     #[test]

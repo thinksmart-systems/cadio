@@ -810,20 +810,33 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
                 value: None,
             });
         }
-        if let Some(min_wall_limit) = params.min_wall
-            && let Ok(wall) = cadio_kernel::wall::min_wall(body.as_ref(), tolerance)
-            && wall.thickness < min_wall_limit
-        {
-            findings.push(LintFinding {
-                code: "thin_wall".to_owned(),
-                severity: "warning".to_owned(),
-                message: format!(
-                    "body `{id}` minimum wall {:.4} is below threshold {:.4}",
-                    wall.thickness, min_wall_limit
-                ),
-                bodies: vec![id.clone()],
-                value: Some(wall.thickness),
-            });
+        if let Some(min_wall_limit) = params.min_wall {
+            match cadio_kernel::wall::min_wall(body.as_ref(), tolerance) {
+                Ok(wall) if wall.thickness < min_wall_limit => {
+                    findings.push(LintFinding {
+                        code: "thin_wall".to_owned(),
+                        severity: "warning".to_owned(),
+                        message: format!(
+                            "body `{id}` minimum wall {:.4} is below threshold {:.4}",
+                            wall.thickness, min_wall_limit
+                        ),
+                        bodies: vec![id.clone()],
+                        value: Some(wall.thickness),
+                    });
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    findings.push(LintFinding {
+                        code: "wall_check_unsupported".to_owned(),
+                        severity: "warning".to_owned(),
+                        message: format!(
+                            "body `{id}` wall thickness could not be measured for min_wall check: {err}"
+                        ),
+                        bodies: vec![id.clone()],
+                        value: None,
+                    });
+                }
+            }
         }
     }
 
