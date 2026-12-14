@@ -247,6 +247,14 @@ impl ProfileError {
     }
 }
 
+/// The directed segment addressed by a sketch arc edit, including the closing edge.
+pub fn outline_segment(points: &[[f64; 2]], from: [f64; 2], to: [f64; 2]) -> Option<usize> {
+    let same =
+        |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() <= 1e-9 && (a[1] - b[1]).abs() <= 1e-9;
+    let count = points.len();
+    (0..count).find(|after| same(points[*after], from) && same(points[(after + 1) % count], to))
+}
+
 /// A closed region: one outer loop, and any number of holes inside it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Profile {
