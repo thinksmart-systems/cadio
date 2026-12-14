@@ -227,7 +227,7 @@ impl CadioApFs {
             NodeId::DocRevision | NodeId::DocTree | NodeId::DocReport | NodeId::ViewCapture => {
                 self.host.session().revision() as u32
             }
-            NodeId::Journal => self.host.core_journal_len() as u32,
+            NodeId::Journal => self.host.journal_sequence() as u32,
             _ => 0,
         };
         Qid {
@@ -886,5 +886,30 @@ mod tests {
             encoded.len(),
             MAX_WIRE_FRAME_BYTES
         );
+    }
+
+    #[test]
+    fn journal_qid_version_advances_past_ring_capacity() {
+        let mut fs = CadioApFs::new(Host::new());
+        for _ in 0..52 {
+            let _ = rw_file(
+                &mut fs,
+                &["ctl"],
+                br#"{"id":"observe.document","params":{}}"#,
+            )
+            .expect("ctl observe");
+        }
+        let fid = Fid(32);
+        fs.handle(ApRequest::Walk {
+            fid: Fid::ROOT,
+            newfid: fid,
+            names: vec!["journal".to_owned()],
+        })
+        .expect("walk");
+        let ApResponse::Stat { stat } = fs.handle(ApRequest::Stat { fid }).expect("stat") else {
+            unreachable!();
+        };
+        assert_eq!(stat.qid.version, 52);
+        fs.handle(ApRequest::Clunk { fid }).expect("clunk");
     }
 }

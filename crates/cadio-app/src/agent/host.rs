@@ -267,9 +267,9 @@ impl Host {
         entries
     }
 
-    /// Number of entries currently retained in the journal.
-    pub fn core_journal_len(&self) -> usize {
-        self.core.journal.len()
+    /// Monotonic total call sequence recorded by the journal (advances past ring capacity).
+    pub fn journal_sequence(&self) -> u64 {
+        self.core.calls
     }
 
     /// What a command sees of the interface. A headless host has no window, so this says so and
