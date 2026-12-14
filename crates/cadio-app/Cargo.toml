@@ -23,14 +23,14 @@ async-channel = { version = "2", optional = true }
 nsh-base = { version = "=0.9.0", default-features = false, features = ["editor"], optional = true }
 nsh-core = { version = "=0.9.0", features = ["shader", "svg"], optional = true }
 nsh-gpu = { version = "=0.9.0", optional = true }
-nsh-ui-sdk = { version = "0.12.0", default-features = false, optional = true }
+nsh-ui-sdk = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.13.0", default-features = false, optional = true }
 cadio-model.workspace = true
 cadio-kernel.workspace = true
 cadio-viewer.workspace = true
 cadio-exchange.workspace = true
 cadio-design.workspace = true
-nsh-ui-agent = { version = "0.12.0", features = ["mcp"] }
-nsh-agent-mcp = "0.12.0"
+nsh-ui-agent = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.13.0", features = ["mcp"] }
+nsh-agent-mcp = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.13.0" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"

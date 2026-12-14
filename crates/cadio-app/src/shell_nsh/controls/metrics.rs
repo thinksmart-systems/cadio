@@ -1,5 +1,6 @@
 //! Inspector summary with model metrics, unit-qualified values and source provenance.
 use super::*;
+use nsh_ui_sdk::{AccordionPartsConfig, use_accordion_parts};
 
 pub(super) fn card(w: Window, compact: bool) -> impl IntoElement {
     let identity = computed(move || {
@@ -40,6 +41,29 @@ pub(super) fn card(w: Window, compact: bool) -> impl IntoElement {
         w.changed.get();
         w.read(|s| !s.metrics_collapsed)
     });
+    let accordion = use_accordion_parts(
+        AccordionPartsConfig::new(
+            "cadio.inspector:metrics",
+            "Metrics",
+            move || {
+                if w.read(|s| !s.metrics_collapsed) {
+                    vec!["metrics".to_string()]
+                } else {
+                    Vec::new()
+                }
+            },
+            move |keys| {
+                let want_open = keys.iter().any(|k| k == "metrics");
+                let is_open = w.read(|s| !s.metrics_collapsed);
+                if want_open != is_open {
+                    w.run("ui.metrics_toggle", json!({}))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .collapsible(true),
+    );
     let t = w.colors();
     dynamic(move || {
         let (counts, volume, area, source, heading, unit, document, features) = match report.get() {
@@ -52,19 +76,16 @@ pub(super) fn card(w: Window, compact: bool) -> impl IntoElement {
             counts[0],
             if counts[0] == 1 { "body" } else { "bodies" }
         );
-        let parts = use_button_parts(ButtonPartsConfig::new(
-            "cadio.properties:metrics",
-            format!("Toggle {heading}"),
-            move || w.run("ui.metrics_toggle", json!({})),
-        ));
         let section = named(
             w,
             "properties:metrics".into(),
             Some("ui.metrics_toggle".into()),
             Some(json!({})),
-            parts.bind_trigger(
+            accordion.bind_trigger(
                 inspection::section(w, heading, &label, open)
                     .hover(move |v| v.bg(color!(t, hover))),
+                "metrics",
+                format!("Toggle {heading}"),
             ),
         );
         let reading = |v: f64| {
@@ -85,7 +106,8 @@ pub(super) fn card(w: Window, compact: bool) -> impl IntoElement {
             .gap(px(if compact { 2. } else { 3. }))
             .child(section);
         if open {
-            group = group
+            let mut body = col()
+                .gap(px(if compact { 2. } else { 3. }))
                 .child(data(
                     &t,
                     "Volume",
@@ -116,13 +138,18 @@ pub(super) fn card(w: Window, compact: bool) -> impl IntoElement {
                         .child(badge(&t, counts[3], "Vertices")),
                 );
             if !compact {
-                group = group
+                body = body
                     .child(data(&t, "Document", document))
                     .child(data(&t, "Source", source))
                     .child(data(&t, "Features", features.to_string()));
             }
+            group = group.child(accordion.bind_panel(body, "Metrics details"));
         }
-        pane(w, "inspector:metrics", group)
+        pane(
+            w,
+            "inspector:metrics",
+            accordion.bind_root(group, "Metrics"),
+        )
     })
 }
 

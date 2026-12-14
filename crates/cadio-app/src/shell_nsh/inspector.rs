@@ -17,6 +17,23 @@ pub(super) fn context(w: Window) -> View {
         w.changed.get();
         w.read(|s| s.menu.clone())
     });
+    let ctx_menu = nsh_ui_sdk::use_context_menu_parts(
+        nsh_ui_sdk::ContextMenuPartsConfig::new(
+            "cadio.context:menu",
+            "Context menu",
+            move || w.read(|s| s.menu.is_some()),
+            move |open| {
+                if !open {
+                    w.workbench_event(|s| {
+                        s.menu = None;
+                        Ok(())
+                    });
+                }
+            },
+        )
+        .close_on_escape(true)
+        .close_on_outside_click(true),
+    );
     view()
         .child(dynamic(move || {
             let Some(menu) = showing.get() else {
@@ -35,6 +52,15 @@ pub(super) fn context(w: Window) -> View {
                 let v = s.session().view().viewport();
                 (v.width, v.height)
             });
+            let pos = nsh_ui_sdk::clamp_context_menu_position(
+                f64::from(x),
+                f64::from(y),
+                145.0,
+                150.0,
+                f64::from(vw),
+                f64::from(vh),
+                0.0,
+            );
             let t = w.colors();
             let mut items = view()
                 .flex()
@@ -84,10 +110,10 @@ pub(super) fn context(w: Window) -> View {
                     json!({}),
                 ))
                 .child(button(w, "menu:fit", "Fit all", "view.fit", json!({})));
-            pane(w, name, items)
+            pane(w, name, ctx_menu.bind_menu(items))
                 .absolute()
-                .left(px(x.clamp(0., (vw - 150.).max(0.))))
-                .top(px(y.clamp(0., (vh - 150.).max(0.))))
+                .left(px(pos.x as f32))
+                .top(px(pos.y as f32))
         }))
         .absolute()
         .left(px(0.))

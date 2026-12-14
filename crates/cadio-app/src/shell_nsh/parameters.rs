@@ -42,14 +42,18 @@ pub(super) fn feature_button(
             json!({"entity":id,"additive":false}),
         )
     };
-    let parts = nsh_ui_sdk::use_button_parts(nsh_ui_sdk::ButtonPartsConfig::new(
-        format!("cadio.{name}"),
-        label.clone(),
-        {
+    let double_id = id.to_owned();
+    let parts = nsh_ui_sdk::use_button_parts(
+        nsh_ui_sdk::ButtonPartsConfig::new(format!("cadio.{name}"), label.clone(), {
             let args = args.clone();
             move || w.run(cmd, args.clone())
-        },
-    ));
+        })
+        .on_double_press(move || {
+            let tab = w.read(|s| s.active_tab_id());
+            open_feature_editor(w, &double_id, tab);
+            Ok(())
+        }),
+    );
     let id = id.to_owned();
     let control = body
         .accessible(true)
@@ -112,6 +116,10 @@ fn feature_press(
     if history == Some(rollback) && previous != rollback {
         let _ = w.run("doc.rollback", json!({"index":previous}));
     }
+    open_feature_editor(w, id, tab);
+}
+
+fn open_feature_editor(w: Window, id: &str, tab: u64) {
     if w.read(|s| {
         s.session()
             .document_feature(id)
@@ -267,12 +275,13 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
             }
 
             let current = r.value;
+            let row_label = r.label.clone();
             let stored_row = stored(r);
             let owner = stored(id.clone());
             let editable = stored_row.with(|row| edit(w, &id, row, current).is_ok());
-            let drag = signal(None::<(f32, f32)>);
+            let scrub_draft = signal(None::<f32>);
             let fraction = stored_row.with(|row| row.fraction());
-            let preview = move || drag.get().map_or(fraction, |(_, fraction)| fraction);
+            let preview = move || scrub_draft.get().unwrap_or(fraction);
             let change = move |value| {
                 let result = owner.with(|id| stored_row.with(|row| edit(w, id, row, value)));
                 match result {
@@ -284,6 +293,25 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     }
                 }
             };
+            let number_field = nsh_ui_sdk::use_number_field_parts(
+                nsh_ui_sdk::RangePartsConfig::new(
+                    format!("cadio.{key}"),
+                    row_label.clone(),
+                    move || f64::from(fraction),
+                    move |next| {
+                        change(stored_row.with(|row| row.value_at(next as f32)));
+                        Ok(())
+                    },
+                )
+                .bounds(0.0, 1.0, 0.0)
+                .scrub_config(
+                    nsh_ui_sdk::ScrubConfig::new()
+                        .range(0.0, 1.0)
+                        .sensitivity(1.0 / 160.0)
+                        .drag_threshold(0.0),
+                )
+                .disabled_fn(move || !editable),
+            );
             let mut label = view()
                 .flex()
                 .flex_row()
@@ -293,7 +321,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 .min_w_0()
                 .gap(px(4.))
                 .child(
-                    text(stored_row.with(|row| row.label.clone()))
+                    text(row_label)
                         .truncate()
                         .text_size(px(t.text_caption))
                         .text_color(color!(t, dim)),
@@ -316,30 +344,33 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 ));
             }
             if editable {
-                label = label
-                    .test_id(&format!("{key}:drag"))
-                    .cursor(Cursor::ColResize)
-                    .claim_touches(TouchClaim::on_start())
-                    .on_responder_grant(move |e: &ResponderEvent| {
-                        drag.set(Some((e.page.x.0, fraction)))
-                    })
-                    .on_responder_move(move |e: &ResponderEvent| {
-                        if let Some((x, _)) = drag.get_untracked() {
-                            drag.set(Some((
-                                x,
-                                (fraction + (e.page.x.0 - x) / 160.).clamp(0., 1.),
-                            )));
-                        }
-                    })
-                    .on_responder_release(move |_: &ResponderEvent| {
-                        if let Some((_, next)) = drag.get_untracked() {
-                            drag.set(None);
-                            if (next - fraction).abs() > f32::EPSILON {
-                                change(stored_row.with(|row| row.value_at(next)));
+                let nf_grant = number_field.clone();
+                let nf_move = number_field.clone();
+                let nf_release = number_field.clone();
+                let nf_cancel = number_field.clone();
+                label = number_field.bind_scrub_area(
+                    label
+                        .test_id(&format!("{key}:drag"))
+                        .cursor(Cursor::ColResize)
+                        .claim_touches(TouchClaim::on_start())
+                        .on_responder_grant(move |e: &ResponderEvent| {
+                            nf_grant.begin_scrub(f64::from(e.page.x.0));
+                            scrub_draft.set(Some(fraction));
+                        })
+                        .on_responder_move(move |e: &ResponderEvent| {
+                            if let Some(next) = nf_move.update_scrub(f64::from(e.page.x.0), false) {
+                                scrub_draft.set(Some(next as f32));
                             }
-                        }
-                    })
-                    .on_responder_terminate(move |_: &ResponderEvent| drag.set(None));
+                        })
+                        .on_responder_release(move |_: &ResponderEvent| {
+                            scrub_draft.set(None);
+                            let _ = nf_release.commit_scrub();
+                        })
+                        .on_responder_terminate(move |_: &ResponderEvent| {
+                            scrub_draft.set(None);
+                            let _ = nf_cancel.cancel_scrub();
+                        }),
+                );
             }
             let mut content = view()
                 .relative()
@@ -385,26 +416,28 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         );
                     }
                 }
-                let field = parameter_focus(w, &id, std::mem::take(&mut first_editable), input())
-                    .test_id(&format!("{key}:input"))
-                    .value(move || format!("{current:.2}"))
-                    .w(px(53.))
-                    .h(px(t.control_height - 2.))
-                    .px(px(0.))
-                    .text_size(px(t.text_caption))
-                    .text_color(color!(t, ink))
-                    .text_right()
-                    .bg(color!(t, status))
-                    .on_submit(move |text: &str| match text.trim().parse::<f32>() {
-                        Ok(value) => change(value),
-                        Err(_) => w.workbench_event(|_| {
-                            Err(crate::session::CommandError::Refused(
-                                "Enter a finite number".into(),
-                            ))
+                let field = number_field.bind_input(
+                    parameter_focus(w, &id, std::mem::take(&mut first_editable), input())
+                        .test_id(&format!("{key}:input"))
+                        .value(move || format!("{current:.2}"))
+                        .w(px(53.))
+                        .h(px(t.control_height - 2.))
+                        .px(px(0.))
+                        .text_size(px(t.text_caption))
+                        .text_color(color!(t, ink))
+                        .text_right()
+                        .bg(color!(t, status))
+                        .on_submit(move |text: &str| match text.trim().parse::<f32>() {
+                            Ok(value) => change(value),
+                            Err(_) => w.workbench_event(|_| {
+                                Err(crate::session::CommandError::Refused(
+                                    "Enter a finite number".into(),
+                                ))
+                            }),
                         }),
-                    });
+                );
                 content = content.child(view().relative().child(field).child(dynamic(move || {
-                    if drag.get().is_some() {
+                    if scrub_draft.get().is_some() {
                         text(format!(
                             "{:.2}",
                             stored_row.with(|row| row.value_at(preview()))
