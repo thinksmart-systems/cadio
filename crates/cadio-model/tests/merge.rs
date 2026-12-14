@@ -297,12 +297,9 @@ fn joint(kind: Value) -> Record {
 
 #[test]
 fn mate_scalar_edits_share_an_identity_with_the_declaration() {
-    for (kind, field) in [
-        ("distance", "value"),
-        ("angle", "degrees"),
-        ("revolute", "angle"),
-        ("slider", "offset"),
-    ] {
+    let linear = [("distance", "value"), ("slider", "offset")];
+    let angular = [("angle", "degrees"), ("revolute", "angle")];
+    for (kind, field) in linear.into_iter().chain(angular) {
         let mut base = plate();
         base.push(joint(json!({"kind":kind,(field):10})));
         let (mut a, mut b) = (base.clone(), base.clone());
@@ -352,12 +349,19 @@ fn offsets_compose_but_deletion_retires_edits_and_mate_anchors() {
 }
 
 #[test]
-fn finish_fields_merge_but_recipe_replacement_clears_unspecified_edges() {
-    for cmd in ["doc.fillet", "doc.fillet_four"] {
+fn machining_radii_belong_to_the_recipe_and_finish_radii_to_the_finish() {
+    let machining = ["doc.cut_hole", "doc.union_rod"];
+    let finishes = ["doc.fillet", "doc.fillet_four"];
+    for cmd in finishes.into_iter().chain(machining) {
         let mut base = plate();
         base.push(edit("h2", cmd, json!({"radius":1})));
         let (mut a, mut b) = (base.clone(), base.clone());
         a.program[1].params["radius"] = json!(2);
+        if machining.contains(&cmd) {
+            b.push(inspect("h3", json!({"radius":3})));
+            assert_eq!(conflict(&base, &a, &b), "feature.f1.radius");
+            continue;
+        }
         b.push(edit("h3", cmd, json!({"radius":3})));
         assert_eq!(conflict(&base, &a, &b), format!("feature.f1.{cmd}.radius"));
         if cmd == "doc.fillet_four" {

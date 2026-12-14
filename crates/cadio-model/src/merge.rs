@@ -72,15 +72,13 @@ fn statement(id: &str, [base, a, b]: Sides<'_, Record>) -> Result<Option<Record>
     let (Some(a), Some(b)) = (a, b) else {
         return Err(conflict(id, "deleted statement was edited"));
     };
-    // Two interactive edits can append the same next history id. Only combine
-    // assignments to the same existing feature, never two new feature identities.
-    if base.is_none() && (a.command != "doc.set_params" || a.params.get("id").is_none()) {
+    let target = a.params.get("id");
+    // Only assignments to an existing feature may share a new history id.
+    if base.is_none() && (a.command != "doc.set_params" || target.is_none()) {
         return Err(conflict(id, "different new statements share an id"));
     }
     let same_target = |r: &Record| {
-        r.command == a.command
-            && r.resolved == a.resolved
-            && r.params.get("id") == a.params.get("id")
+        r.command == a.command && r.resolved == a.resolved && r.params.get("id") == target
     };
     if !same_target(b) || base.is_some_and(|r| !same_target(r)) {
         return Err(conflict(id, "operation or target changed"));
@@ -93,10 +91,6 @@ fn statement(id: &str, [base, a, b]: Sides<'_, Record>) -> Result<Option<Record>
     result.params = fields(id, [before, Some(&a.params), Some(&b.params)])?
         .ok_or_else(|| conflict(id, "missing statement parameters"))?;
     Ok(Some(result))
-}
-
-fn order(doc: &Document) -> Vec<&str> {
-    doc.program.iter().map(|r| r.id.as_str()).collect()
 }
 
 // A saved record carries the last evaluated numbers. Compare the expressions
@@ -350,6 +344,7 @@ fn assignments<'a>(
                 }
             }
             "doc.set_suppressed" | "doc.set_constraints" | "doc.set_title_block" => {}
+            "doc.cut_hole" | "doc.union_rod" => {}
             _ if !metadata && created.is_none() => owner = format!("{owner}.{}", r.id),
             _ => {}
         }
@@ -414,14 +409,15 @@ pub fn merge(base: &Document, ours: &Document, theirs: &Document) -> Result<Docu
             return Err(conflict("! units", "unit conversion required"));
         }
     }
-    let sequence = choose("program.order", order(base), order(ours), order(theirs))?;
+    let docs = [base, ours, theirs];
+    let [before, a, b] = docs.map(|d| d.program.iter().map(|r| r.id.as_str()).collect::<Vec<_>>());
+    let sequence = choose("program.order", before, a, b)?;
     let original = authored_records(base)?;
     let left = authored_records(ours)?;
     let right = authored_records(theirs)?;
     let mut doc = base.clone();
     doc.name = choose("! name", &base.name, &ours.name, &theirs.name)?.clone();
     doc.layout = choose("! layout", base.layout, ours.layout, theirs.layout)?;
-    let docs = [base, ours, theirs];
     doc.parameters = entries("! param", docs.map(|d| &d.parameters))?;
     doc.bindings = entries("! bind", docs.map(|d| &d.bindings))?;
     doc.configurations = entries("! config", docs.map(|d| &d.configurations))?;
