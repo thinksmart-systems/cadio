@@ -508,7 +508,7 @@ fn independent_finish_fields_merge_but_replacement_clears_unspecified_edges() {
 }
 
 #[test]
-fn a_placement_replaces_free_motion_but_successive_drags_compose() {
+fn only_rebuilding_the_assembly_replaces_free_motion() {
     for target in ["f2", "joint"] {
         let mut base = plate();
         base.push(Record::new(
@@ -517,23 +517,32 @@ fn a_placement_replaces_free_motion_but_successive_drags_compose() {
             json!({"id":"joint","kind":{"kind":"concentric"},"child":{"entity":"f2"}}),
         ));
         let drag = |id, z| {
-            Record::new(
-                id,
-                "doc.drag_dof",
-                json!({"target":target,"commit":true,"delta":[0,0,z]}),
-            )
+            let params = json!({"target":target,"commit":true,"delta":[0,0,z]});
+            Record::new(id, "doc.drag_dof", params)
         };
         base.push(drag("h3", 10));
         let (mut a, mut b) = (base.clone(), base.clone());
         a.program[2] = drag("h3", 20);
-        b.push(Record::new("h4", "doc.place", json!({"id":"f2","z":30})));
-        assert_eq!(conflict(&base, &a, &b), "motion.f2.h3.delta");
-        b.program[3] = Record::new("h4", "doc.remove_mate", json!({"id":"joint"}));
-        assert_eq!(conflict(&base, &a, &b), "motion.f2.h3.delta");
-        b.program[3] = drag("h4", 5);
-        assert_eq!(
-            &merge(&base, &a, &b).unwrap().program[2..],
-            &[drag("h3", 20), drag("h4", 5)]
-        );
+        b.push(drag("h4", 5));
+        let merged = merge(&base, &a, &b).unwrap();
+        assert_eq!(&merged.program[2..], &[drag("h3", 20), drag("h4", 5)]);
+        for (command, params) in [
+            ("doc.place", json!({"id":"f2","z":30})),
+            ("doc.remove_mate", json!({"id":"joint"})),
+            ("doc.set_suppressed", json!({"id":"f3","suppressed":true})),
+            ("doc.place", json!({"id":"f3","x":15})),
+            ("doc.set_params", json!({"id":"f3","params":{"width":22}})),
+            ("doc.fillet", json!({"id":"f3","radius":1})),
+        ] {
+            b.program[3] = Record::new("h4", command, params);
+            assert_eq!(conflict(&base, &a, &b), "motion.f2.h3.delta", "{command}");
+        }
+        for (command, params) in [
+            ("doc.set_suppressed", json!({"id":"f3","suppressed":false})),
+            ("doc.set_hidden", json!({"id":"f3","hidden":true})),
+        ] {
+            b.program[3] = Record::new("h4", command, params);
+            assert_eq!(merge(&base, &a, &b).unwrap().program[2], a.program[2]);
+        }
     }
 }

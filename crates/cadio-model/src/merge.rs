@@ -32,9 +32,7 @@ fn choose<T: PartialEq>(target: &str, base: T, ours: T, theirs: T) -> Result<T, 
 
 fn entries<T: Clone + PartialEq>(
     path: &str,
-    base: &BTreeMap<String, T>,
-    ours: &BTreeMap<String, T>,
-    theirs: &BTreeMap<String, T>,
+    [base, ours, theirs]: [&BTreeMap<String, T>; 3],
 ) -> Result<BTreeMap<String, T>, Conflict> {
     let mut result = BTreeMap::new();
     for key in ours.keys().chain(theirs.keys()).collect::<BTreeSet<_>>() {
@@ -149,16 +147,17 @@ fn assignments<'a>(
 ) -> BTreeMap<String, Assignment<'a>> {
     let mut values = BTreeMap::<String, _>::new();
     let mut joints = BTreeMap::new();
+    let mut suppressed = BTreeMap::new();
     for r in records {
         let cmd = r.command.as_str();
+        let resolved = |role| r.resolved.get(role)?.first().map(String::as_str);
+        let target = r.params["id"]
+            .as_str()
+            .or_else(|| resolved("target"))
+            .or_else(|| r.params["target"].as_str());
+        let created = resolved("created")
+            .or_else(|| (r.at.is_some() && target.is_none()).then_some(r.id.as_str()));
         let mut retire = |owner: String| values.retain(|key, _| !key.starts_with(&owner));
-        // A fresh mate solve starts from base placements. Drags use the current pose.
-        if matches!(
-            cmd,
-            commands::MATE | commands::REMOVE_MATE | commands::SET_MATE_VALUE
-        ) {
-            retire("motion.".into());
-        }
         if matches!(cmd, "doc.delete_feature" | "doc.delete_features") {
             let ids = r.params["ids"].as_array().into_iter().flatten();
             let targets = r.params.get("id").into_iter().chain(ids);
@@ -168,11 +167,24 @@ fn assignments<'a>(
             }
             continue;
         }
-        let resolved = |role| r.resolved.get(role)?.first().map(String::as_str);
-        let target = r.params["id"].as_str().or_else(|| resolved("target"));
-        let created = resolved("created")
-            .or_else(|| (r.at.is_some() && target.is_none()).then_some(r.id.as_str()));
-        let Some(id) = created.or(target).or_else(|| r.params["target"].as_str()) else {
+        // In-place geometry and placement edits re-solve the entire assembly
+        // from base poses. Metadata and drags keep the current poses.
+        let rebuild = match cmd {
+            commands::MATE | commands::PARTITION => true,
+            commands::DRAG_DOF | "doc.set_hidden" | "doc.rename_feature" | "doc.set_feature" => {
+                false
+            }
+            "doc.set_suppressed" => {
+                let Some(id) = target else { continue };
+                let next = r.params["suppressed"].as_bool().unwrap_or(false);
+                suppressed.insert(id, next).unwrap_or(false) != next
+            }
+            _ => target.is_some() && created.is_none(),
+        };
+        if rebuild && (!joints.is_empty() || cmd == commands::MATE) {
+            retire("motion.".into());
+        }
+        let Some(id) = created.or(target) else {
             continue;
         };
         let mut owner = format!("feature.{id}");
@@ -324,19 +336,10 @@ pub fn merge(base: &Document, ours: &Document, theirs: &Document) -> Result<Docu
     let mut doc = base.clone();
     doc.name = choose("! name", &base.name, &ours.name, &theirs.name)?.clone();
     doc.layout = choose("! layout", base.layout, ours.layout, theirs.layout)?;
-    doc.parameters = entries(
-        "! param",
-        &base.parameters,
-        &ours.parameters,
-        &theirs.parameters,
-    )?;
-    doc.bindings = entries("! bind", &base.bindings, &ours.bindings, &theirs.bindings)?;
-    doc.configurations = entries(
-        "! config",
-        &base.configurations,
-        &ours.configurations,
-        &theirs.configurations,
-    )?;
+    let docs = [base, ours, theirs];
+    doc.parameters = entries("! param", docs.map(|d| &d.parameters))?;
+    doc.bindings = entries("! bind", docs.map(|d| &d.bindings))?;
+    doc.configurations = entries("! config", docs.map(|d| &d.configurations))?;
     doc.active_configuration = choose(
         "! active_config",
         &base.active_configuration,
