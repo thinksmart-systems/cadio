@@ -40,10 +40,12 @@ pub(super) fn app_bar(w: Window) -> View {
         .h(px(30.))
         .w(px(34.))
         .justify_center()
-        .bg(if auto {
-            color!(t, card)
-        } else {
-            color!(t, chip)
+        .bg(move || {
+            if auto {
+                crate::theme::nsh::card()
+            } else {
+                crate::theme::nsh::secondary()
+            }
         });
         return row()
             .w_full()
@@ -51,14 +53,14 @@ pub(super) fn app_bar(w: Window) -> View {
             .flex_shrink_0()
             .window_drag(true)
             .pr(px(28. + insets.right.0))
-            .bg(color!(t, card))
+            .bg(crate::theme::nsh::card)
             .child(view().flex_1().h_full().window_drag(true))
             .child(
                 row()
                     .border(px(1.))
-                    .border_color(color!(t, rule))
+                    .border_color(crate::theme::nsh::border)
                     .child(system)
-                    .child(view().h(px(30.)).w(px(1.)).bg(color!(t, rule)))
+                    .child(view().h(px(30.)).w(px(1.)).bg(crate::theme::nsh::border))
                     .child(toggle),
             );
     }
@@ -71,8 +73,8 @@ pub(super) fn app_bar(w: Window) -> View {
         .pr(px(6. + insets.right.0))
         .window_drag(true)
         .border_b(px(1.))
-        .border_color(color!(t, rule))
-        .bg(color!(t, app_bar))
+        .border_color(crate::theme::nsh::border)
+        .bg(crate::theme::nsh::card)
         .child(
             row()
                 .px(px(8.))
@@ -81,7 +83,7 @@ pub(super) fn app_bar(w: Window) -> View {
                 .child(wordmark(w, 92.)),
         );
     let theme = || button(w, "appbar:theme", "Theme", "ui.toggle_theme", json!({}));
-    bar = bar.child(view().w(px(1.)).h(px(14.)).bg(color!(t, rule)));
+    bar = bar.child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border));
     // Keep the workspaces anchored as tabs open, until the documents need
     // the space. The left group includes the host caption inset and wordmark.
     let tab_room = w.read(|s| s.window_width * 0.5) - 245. - insets.left.0;
@@ -219,7 +221,7 @@ fn document_tab(w: Window, tab: crate::session::builtin::TabSummaryInfo, cap: f3
                 .w(px(2.))
                 .h(px(10.))
                 .rounded(px(1.))
-                .bg(color!(t, accent))
+                .bg(crate::theme::nsh::accent)
                 .flex_shrink_0(),
         );
     }
@@ -227,10 +229,12 @@ fn document_tab(w: Window, tab: crate::session::builtin::TabSummaryInfo, cap: f3
         text(label)
             .text_size(px(t.text_caption))
             .truncate()
-            .text_color(if active {
-                color!(t, app_bar_ink)
-            } else {
-                color!(t, app_bar_dim)
+            .text_color(move || {
+                if active {
+                    crate::theme::nsh::foreground()
+                } else {
+                    crate::theme::nsh::dim()
+                }
             }),
     );
     row()
@@ -239,15 +243,19 @@ fn document_tab(w: Window, tab: crate::session::builtin::TabSummaryInfo, cap: f3
         .flex_shrink_0()
         .rounded(px(t.radius_control))
         .border(px(1.))
-        .border_color(if active {
-            color!(t, card_border)
-        } else {
-            color!(t, app_bar)
+        .border_color(move || {
+            if active {
+                crate::theme::nsh::border()
+            } else {
+                crate::theme::nsh::card()
+            }
         })
-        .bg(if active {
-            color!(t, app_bar_alt)
-        } else {
-            color!(t, app_bar)
+        .bg(move || {
+            if active {
+                crate::theme::nsh::secondary()
+            } else {
+                crate::theme::nsh::card()
+            }
         })
         .child(named(
             w,
@@ -265,10 +273,12 @@ fn document_tab(w: Window, tab: crate::session::builtin::TabSummaryInfo, cap: f3
                 json!({"index":index}),
             )
             .mr(px(3.))
-            .bg(if active {
-                color!(t, app_bar_alt)
-            } else {
-                color!(t, app_bar)
+            .bg(move || {
+                if active {
+                    crate::theme::nsh::secondary()
+                } else {
+                    crate::theme::nsh::card()
+                }
             }),
         )
 }
