@@ -66,6 +66,8 @@ jobs:
           test -f $out/assets/index.html
           test -f $out/assets/_i18n/zh.html
           test -f $out/assets/install.sh
+          test ! -L $out/assets/install.sh
+          cmp ../scripts/install.sh $out/assets/install.sh
           test -f $out/bundle/index.js
           grep -q 'lang="en"' $out/assets/index.html
           grep -q 'CADIO' $out/assets/index.html

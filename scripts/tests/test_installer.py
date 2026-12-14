@@ -7,13 +7,14 @@ import plistlib
 import subprocess
 import tempfile
 import unittest
-from installer_fixture import HELPER
+from installer_fixture import HELPER, forbid_interpreters
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class InstallTest(unittest.TestCase):
     def setUp(self):
+        forbid_interpreters(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
@@ -116,13 +117,14 @@ class InstallTest(unittest.TestCase):
 
     def test_one_line_bootstrap_reads_the_whole_stream_and_keeps_its_arguments(self):
         local = self.fixture("0.1.0")
+        (local / "Contents/MacOS/cadio-installer").symlink_to(HELPER)
         stream = (ROOT / "scripts/install.sh").read_bytes()
         result = subprocess.run(["sh", "-s", "--", "--channel", "beta", "--local", local,
                                  "--app-dir", self.apps, "--bin-dir", self.bin],
                                 input=stream, capture_output=True,
                                 env={**os.environ, "HOME": str(self.root/"home")})
         self.assertEqual(result.returncode, 0, result.stderr.decode())
-        # Read the old bootstrap receipt with the native updater.
+        # Reuse the recorded CLI path during the next update.
         self.run_installer("--local", self.fixture("0.1.1"), installed=True)
         self.assertEqual(self.run_installer("channel", installed=True).strip(), "beta")
         self.assertEqual(self.link.resolve(), self.bundle/"Contents/MacOS/cadio")

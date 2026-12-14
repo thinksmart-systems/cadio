@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
 
 const BASE: &str = "https://github.com/thinksmart-systems/cadio/releases";
-fn fetch(url: &str, dest: &Path, allow_file: bool) -> Result<()> {
+fn fetch(url: &str, dest: &Path, allow_file: bool, timeout_secs: u32) -> Result<()> {
     let parsed = Url::parse(url)?;
     if allow_file && parsed.scheme() == "file" {
         fs::copy(
@@ -19,7 +19,9 @@ fn fetch(url: &str, dest: &Path, allow_file: bool) -> Result<()> {
     run(Command::new("curl")
         .args(["-q", "-gfsSL", "--proto", "=https"])
         .args(["--proto-redir", "=https"])
-        .args(["--connect-timeout", "10", "--max-time", "180"])
+        .args(["--connect-timeout", "10", "--max-time"])
+        .arg(timeout_secs.to_string())
+        .args(["--speed-limit", "1024", "--speed-time", "60"])
         .args(["--retry", "1", "-o"])
         .arg(dest)
         .arg("--")
@@ -96,7 +98,7 @@ impl Install {
         if let Some(manifest) = &args.bootstrap_manifest {
             fs::copy(manifest, &path)?;
         } else {
-            fetch(url, &path, local)?;
+            fetch(url, &path, local, 180)?;
         }
         let manifest = read(&path)?;
         let raw = manifest["version"].as_str().context("missing version")?;
@@ -153,6 +155,7 @@ impl Install {
                 asset["url"].as_str().context("missing URL")?,
                 &download,
                 local,
+                1800,
             )?;
             &download
         };
