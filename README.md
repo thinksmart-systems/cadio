@@ -1,30 +1,40 @@
-# Cadio
+[![CADIO — 3D CAD for people and agents. A motor plate with a 22.4 mm bore.](docs/brand/github.jpg)](https://usecad.io/)
 
-**Cadio** is an independent, deterministic, Rust-native CAD stack uniting a pure-Rust B-Rep/NURBS geometric kernel, multi-format CAD exchange, live bidirectional Rust DSL + Document Program authoring, an agent-native command surface, and a nsh 0.9.0/wgpu desktop workbench.
+[Try the model](https://usecad.io/#try) · [Watch the film · 0:25](https://usecad.io/film) · [Quick start](#quick-start) · [Desktop setup](docs/native-desktop.md) · [Press kit](docs/brand/)
 
-The goal is functional independence from legacy C++ CAD stacks through exact mathematical invariants, exact topology-first modeling, and inspectable, diffable engineering artifacts—without vendor runtimes or opaque binary project files.
+**CADIO is an open-source 3D CAD system built in Rust.** Model a part in the desktop app or define it in Rust. An agent can edit the design source, rebuild the part with the CADIO CLI and run tests. You can review the change in Git.
 
-The [native desktop migration](docs/native-desktop.md) documents the nsh 0.9.0 build, macOS and Linux installation, update channels, and release qualification.
+## One part. Three ways in.
 
-[![The Last Stroke. Watch the 25-second CADIO film.](website/public/films/The-Last-Stroke.jpg)](https://usecad.io/film)
+A 22 mm motor pilot won't fit a 21 mm bore. To leave 0.20 mm of clearance on each side, the bore needs to be 22.4 mm. What happens when the motor changes?
 
-[Watch The Last Stroke · 0:25](https://usecad.io/film) · [Rebuild the plate in Rust and run the fit tests](website/film/)
+![The native CADIO Code workspace shows the selected bore beside its original 21 mm value in Rust.](docs/brand/code.png)
 
-## Verified Baseline (`main`)
+Replace the fixed diameter with a rule in the [Rust design](website/film/src/lib.rs).
 
-- **Pure safe Rust workspace (`unsafe_code = "deny"`)**: `~251k` source LOC across 6 crates (`cadio-model`, `cadio-kernel`, `cadio-exchange`, `cadio-viewer`, `cadio-design`, `cadio-app`) with `1,887` `#[test]` functions across the workspace.
-- **264 typed commands across 4 equivalent channels**: Every modeling, assembly, inspection, export, and UI action executes through one closed-schema command registry exposed identically over:
-  1. **Desktop UI** (`cadio` / `just ui`, nsh 0.9.0 + embedded `wgpu` viewport)
-  2. **Headless CLI** (`cadio run <plan.json | document.cadio> [--base <document.cadio>]`)
-  3. **Unix Socket** (`cadio agent serve` / `cadio agent call <id> '<json>'`)
-  4. **MCP** (`cadio mcp`, JSON-RPC over stdio)
-- **Deterministic B-Rep + NURBS kernel (`cadio-kernel` + `cadio-model`)**: Topology-first `Body → Shell → Face → Loop → Coedge → Edge → Vertex` representation preserving analytic surfaces (`Plane`, `Cylinder`, `Cone`, `Sphere`, `Torus`, `Revolution`, `Extrusion`) alongside `NurbsSurface`, `NurbsCurve`, and `PCurve` values, per-entity tolerances (`tol(V) ≥ tol(E) ≥ tol(F)`), BVH-accelerated planar booleans, cellular curved general fuse (`general_fuse` / `general_fuse_many`), edge-chain fillets & chamfers, variable/chordal/tritangent blends, face drafting, 3D RMF sweeps & multi-section NURBS lofts, direct face modeling, feature recognition/defeaturing, tolerance-driven healing, and 2D/3D constraint solvers (`SketchSystem2`, `AssemblySystem3`).
-- **Live bidirectional Rust DSL & `# cadio-document 2` Document Program**: Single-truth `Document Program` with `! param`, `! bind`, and `! config` multi-SKU variants, live in-pane Rust DSL editing with Strict AST Ownership (`Inspector | Rust DSL | Program`), live numeric scrubbing, 3D Patch Diff review, and rule-gated engineering checks (`MinWall`, `Mass`, `Fit`, interference).
-- **Pure-Rust Exchange & Exact HLR Drawings (`cadio-exchange` + `cadio-viewer`)**: Zero-vendor-runtime STEP AP214/AP242 (complex-instance rational NURBS, `PCURVE`s, torus/revolution/extrusion, CAx-IF colors, hierarchical assemblies), STL (ASCII/binary), 3MF, DXF R12, SVG 1.1, glTF 2.0 (`.glb`/`.gltf`), Vector PDF 1.4 sheets, and exact kernel Hidden Line Removal (HLR) orthographic/section views.
+```rust
+let clearance = 0.20;
+let bore = pilot + 2.0 * clearance;
+```
+
+The [fit tests](website/film/tests/fit.rs) rebuild the plate for 16, 22 and 30 mm pilots. They check the nominal clearance and compare the expected volume with the kernel result. [Run the example locally](website/film/).
+
+<details>
+<summary>See the original interference and the applied edit in the desktop app</summary>
+
+**Model** · The inspector reports −0.50 mm of radial clearance.
+
+![Motor plate with a selected 21 mm bore and a 22 mm reference pilot.](docs/brand/model.png)
+
+**Review** · The dashed outline marks the original bore. The wider cut removes 286.32 mm³ of material.
+
+![The Review workspace compares the original 21 mm bore with the applied 22.4 mm bore.](docs/brand/review.png)
+
+</details>
 
 ## Quick Start
 
-Use a Rust toolchain supporting **Edition 2024** (checked with Rust `1.96.0`) with `rustfmt` and `clippy`, plus [`just`](https://github.com/casey/just) and OpenSpec for specification checks. On a fresh clone, prefetch crates once from `crates.io` against the committed `Cargo.lock`, after which all `just` gates run strictly offline:
+Use a Rust toolchain supporting **Edition 2024** (see [rust-toolchain.toml](rust-toolchain.toml)) with `rustfmt` and `clippy`, plus [`just`](https://github.com/casey/just) and OpenSpec for specification checks. On a fresh clone, prefetch crates once from `crates.io` against the committed `Cargo.lock`, after which all `just` gates run strictly offline:
 
 ```sh
 # First-time dependency fetch (once on a fresh clone)
@@ -42,7 +52,7 @@ just test-fast
 
 # Domain integration suites
 just test-ui       # native shell layout, real-click parity, gallery, and GPU display
-just test-agent    # 264-command contract matrix, 4-channel equivalence, MCP, co-edit safety
+just test-agent    # command contracts, channel equivalence, MCP, co-edit safety
 just test-dsl      # cadio-design DSL matrix, compile-fail guards, round-trip, golden corpus
 
 # Full workspace check and live agent socket demo
@@ -52,16 +62,23 @@ just agent-demo
 
 See [examples/README.md](examples/README.md) for the interactive Start Surface gallery models (`examples/gallery/*.cadio`) and manufacturable assembly benchmarks (`examples/benchmarks/*.cadio`).
 
+## Verified Baseline (`main`)
+
+- **Geometry** · A deterministic, safe Rust B-Rep and NURBS kernel supports Boolean operations, blends, sweeps, lofts, feature recognition and constraint solving. See the [kernel roadmap](docs/kernel-roadmap.md) for limits and coverage.
+- **Design as code** · The Rust DSL and Document Program represent parameters, bindings and configurations. The source editor supports live numeric previews and patch review.
+- **Automation** · The desktop, headless CLI, Unix socket and MCP bridge share a typed command registry. Start with the [agent workflow](docs/agent-workflow.md). Use `cadio run` for a file, `cadio agent serve` for a local session, or `cadio mcp` for an MCP client.
+- **Exchange and drawings** · Import and export STEP, work with mesh formats including STL and 3MF, and generate projected drawings with hidden-line removal. See the [architecture](docs/architecture.md) for the responsibility of each crate.
+
 ## Workspace Architecture
 
-| Crate | `src/` LOC | Responsibility |
-| --- | ---: | --- |
-| [`cadio-model`](crates/cadio-model) | ~12.6k | Shared Engineering Model: topology, analytic/NURBS geometry, tolerances, Document Program, Drawing, capability & provenance records |
-| [`cadio-kernel`](crates/cadio-kernel) | ~94.6k | Pure-Rust B-Rep evaluation, validation, booleans (`general_fuse`), blends/fillets/chamfers, sweeps/lofts, shell, direct modeling, healing, HLR, solvers, mass/wall/gap queries |
-| [`cadio-exchange`](crates/cadio-exchange) | ~19.5k | Pure-Rust format codecs and diagnostics: STEP AP214/AP242, STL, 3MF, DXF R12, SVG 1.1, glTF 2.0, Vector PDF 1.4 |
-| [`cadio-viewer`](crates/cadio-viewer) | ~2.6k | Host-neutral display preparation, camera navigation, selection/picking, section/explode, HLR drawing sheets |
-| [`cadio-design`](crates/cadio-design) | ~25.6k | Typed Rust DSL front end, Document Program lifting/lowering, Strict AST Ownership, unit/rule checking, project builder |
-| [`cadio-app`](crates/cadio-app) | ~96.8k | Desktop host (`cadio` binary): nsh 0.9.0 with an embedded `wgpu` viewport, 264-command registry, headless CLI, Unix socket server, and MCP bridge |
+| Crate | Responsibility |
+| --- | --- |
+| [`cadio-model`](crates/cadio-model) | Shared Engineering Model: topology, analytic/NURBS geometry, tolerances, Document Program, Drawing, capability & provenance records |
+| [`cadio-kernel`](crates/cadio-kernel) | Pure-Rust B-Rep evaluation, validation, booleans (`general_fuse`), blends/fillets/chamfers, sweeps/lofts, shell, direct modeling, healing, HLR, solvers, mass/wall/gap queries |
+| [`cadio-exchange`](crates/cadio-exchange) | Pure-Rust format codecs and diagnostics: STEP AP214/AP242, STL, 3MF, DXF R12, SVG 1.1, glTF 2.0, Vector PDF 1.4 |
+| [`cadio-viewer`](crates/cadio-viewer) | Host-neutral display preparation, camera navigation, selection/picking, section/explode, HLR drawing sheets |
+| [`cadio-design`](crates/cadio-design) | Typed Rust DSL front end, Document Program lifting/lowering, Strict AST Ownership, unit/rule checking, project builder |
+| [`cadio-app`](crates/cadio-app) | Desktop host (`cadio` binary): nsh 0.9.0 with an embedded `wgpu` viewport, typed command registry, headless CLI, Unix socket server, and MCP bridge |
 
 Dependency direction flows strictly downward toward `cadio-model` (`cadio-model` has no workspace dependencies; core crates never depend on UI toolkits). See [docs/architecture.md](docs/architecture.md) for ownership boundaries and frame/performance measurements.
 
@@ -80,4 +97,4 @@ Dependency direction flows strictly downward toward `cadio-model` (`cadio-model`
 
 ## Independence and License
 
-Cadio is an independent Rust workspace licensed under the [Apache License, Version 2.0](LICENSE) (see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for embedded MIT/ISC UI icon notices). All kernel observation fixtures under [`fixtures/kernel/observations/`](fixtures/kernel/observations/README.md) are derived purely from closed-form analytic geometry (`analytic-closed-form`). Product accounts, cloud services, and consumer-specific integrations belong outside the core workspace. See [docs/provenance.md](docs/provenance.md) for provenance and contribution rules.
+CADIO is an independent Rust workspace licensed under the [Apache License, Version 2.0](LICENSE) (see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for embedded MIT/ISC UI icon notices). All kernel observation fixtures under [`fixtures/kernel/observations/`](fixtures/kernel/observations/README.md) are derived purely from closed-form analytic geometry (`analytic-closed-form`). Product accounts, cloud services, and consumer-specific integrations belong outside the core workspace. See [docs/provenance.md](docs/provenance.md) for provenance and contribution rules.

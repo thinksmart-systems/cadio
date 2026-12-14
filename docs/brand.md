@@ -10,6 +10,10 @@ A mechanical designer should be able to change a dimension without reading Rust.
 
 Use the [original wordmark](../website/public/cadio-wordmark.svg) as supplied. Preserve the 139 × 28 artboard, open A, spacing and strokes. Allow half the artboard height around it. Aim for at least 100 CSS pixels of width on the web. Use ink on light surfaces and the reversed mark on dark surfaces. Keep the app icon separate. Write **CADIO** in copy, accessible names and metadata. Review alternative lettering as a separate concept before replacing the artwork.
 
+### Application icon
+
+[Open A](../crates/cadio-app/assets/cadio-icon.svg) uses the open counter of the original A in stock on ink. Keep the 1024-unit square artboard, transparent perimeter and solid silhouette. Use this file for the Linux launcher and macOS icon set. Reserve the complete wordmark for signatures, including the native start page. See the [press kit](brand/) for official artwork and captions.
+
 ## Color and materials
 
 | Role | sRGB | Use |
