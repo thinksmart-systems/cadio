@@ -191,8 +191,7 @@ fn assignments<'a>(
             }
             continue;
         }
-        // In-place geometry and placement edits re-solve the entire assembly
-        // from base poses. Metadata and drags keep the current poses.
+        // In-place geometry and placement edits re-solve the assembly from base poses.
         let metadata = ["doc.set_hidden", "doc.rename_feature", "doc.set_feature"].contains(&cmd);
         let rebuild = match cmd {
             commands::MATE | commands::PARTITION => true,
@@ -239,9 +238,8 @@ fn assignments<'a>(
         }
         // Projected solves include the stored dimensions, free solves replace them.
         let projections = values.get(&format!("{owner}.projections"));
-        let free = projections
-            .and_then(|a| a.value.as_array())
-            .is_none_or(Vec::is_empty);
+        let links = projections.and_then(|a| a.value.as_array());
+        let free = links.is_none_or(Vec::is_empty);
         if free && (solving || cmd == commands::DIMENSION) {
             values.remove(&format!("{owner}.width"));
             values.remove(&format!("{owner}.height"));
@@ -272,17 +270,14 @@ fn assignments<'a>(
                 }
             }
             commands::SET_MATE_VALUE | commands::DRAG_DOF => {
-                let mut drivers = joints
-                    .iter()
-                    .filter(|(_, state)| **state == (Some(id), true));
+                let drives = (Some(id), true);
+                let mut drivers = joints.iter().filter(|(_, state)| **state == drives);
                 let joint = match (joints.get(id), drivers.next(), drivers.next()) {
                     (None, Some((joint, _)), None) => Some(*joint),
                     (Some(_), _, _) => Some(id),
                     _ => None,
                 };
-                if let Some(joint) = joint
-                    && !r.params["value"].is_null()
-                {
+                if let Some(joint) = joint.filter(|_| !r.params["value"].is_null()) {
                     let scalar = assignment("value", &r.params["value"]);
                     values.insert(format!("mate.{joint}.value"), scalar);
                     continue;
@@ -312,10 +307,9 @@ fn assignments<'a>(
             commands::DIMENSION => {
                 let points = format!("{owner}.points");
                 let vertices = values.get(&points).and_then(|a| a.value.as_array());
-                if let (Some(v), Some(i)) = (vertices, r.params["segment"].as_u64())
-                    && i < v.len() as u64
-                {
-                    let end = (i + 1) % v.len() as u64;
+                let count = vertices.map_or(0, Vec::len) as u64;
+                if let Some(i) = r.params["segment"].as_u64().filter(|&i| i < count) {
+                    let end = (i + 1) % count;
                     values.remove(&format!("{points}.{end}"));
                     if values.remove(&format!("{owner}.arcs.{i}")).is_some() {
                         values.remove(&format!("{points}.{i}"));
@@ -344,6 +338,9 @@ fn assignments<'a>(
             }
             "doc.set_params" => {
                 prefix = "params.";
+                if instances.contains_key(id) || params.get("quantity").is_some() {
+                    values.remove(&format!("{owner}.name"));
+                }
                 if constraints.is_array() {
                     let list = assignment("constraints", constraints);
                     values.insert(format!("{owner}.constraints"), list);
@@ -387,13 +384,10 @@ fn dependencies(doc: &Document, expressions: &[&str]) -> Result<BTreeSet<String>
     let mut names = BTreeSet::new();
     let mut pending = expressions.to_vec();
     while let Some(expression) = pending.pop() {
-        for name in crate::referenced_identifiers(expression)
-            .map_err(|e| conflict("inputs", &e.to_string()))?
-        {
-            if names.insert(name.clone())
-                && let Some(input) = doc.parameters.get(&name)
-            {
-                pending.push(input);
+        let refs = crate::referenced_identifiers(expression);
+        for name in refs.map_err(|e| conflict("inputs", &e.to_string()))? {
+            if names.insert(name.clone()) {
+                pending.extend(doc.parameters.get(&name).map(String::as_str));
             }
         }
     }

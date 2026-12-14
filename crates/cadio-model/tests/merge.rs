@@ -245,6 +245,15 @@ fn a_later_replacement_cannot_hide_an_edit_to_the_same_feature_state() {
             _ => continue,
         };
         assert_eq!(conflict(&base, &a, &b), format!("feature.f1.{field}"));
+        if field == "hidden" {
+            let rename = json!({"id":"f3","name":"A"});
+            b.push(Record::new("h4", "doc.rename_feature", rename));
+            let (base, mut a, mut b) = branches(b);
+            a.program[3].params["name"] = json!("B");
+            let update = json!({"id":"f3","params":{"quantity":2}});
+            b.push(Record::new("h5", "doc.set_params", update));
+            assert_eq!(conflict(&base, &a, &b), "feature.f3.name");
+        }
     }
 }
 
@@ -311,10 +320,8 @@ fn mate_scalar_edits_share_an_identity_with_the_declaration() {
 #[test]
 fn offsets_compose_but_deletion_retires_edits_and_mate_anchors() {
     let mut base = plate();
-    let offset = |id, distance: i32| {
-        let params = json!({"faces":[1],"distance":distance});
-        edit(id, "doc.offset_faces", params)
-    };
+    let cmd = "doc.offset_faces";
+    let offset = |id, d: i32| edit(id, cmd, json!({"faces":[1],"distance":d}));
     base.push(offset("h2", 1));
     let (mut a, mut b) = (base.clone(), base.clone());
     a.program[1] = offset("h2", 2);
