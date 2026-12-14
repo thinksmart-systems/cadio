@@ -4,7 +4,7 @@ set -eu
 fail() { echo "Cadio install: $*" >&2; exit 1; }
 fetch() {
     curl -q -gfsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 \
-        --max-time 180 --retry 1 -o "$2" -- "$1"
+        --max-time "${3:-180}" --speed-limit 1024 --speed-time 60 --retry 1 -o "$2" -- "$1"
 }
 options() {
     while [ "$#" -gt 0 ]; do
@@ -79,7 +79,7 @@ bootstrap() {
     fetch "$release/checksums.txt" "$tmp/checksums"
     expected=$(awk -v file="$name" '$2==file && NF==2 {print $1}' "$tmp/checksums")
     [ "${#expected}" -eq 64 ] || fail "no release for $arch-$os"
-    fetch "$release/$name" "$tmp/archive"
+    fetch "$release/$name" "$tmp/archive" 1800
     if [ "$ext" = zip ]; then
         actual=$(/usr/bin/shasum -a 256 "$tmp/archive")
     else
