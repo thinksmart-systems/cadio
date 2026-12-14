@@ -1,6 +1,6 @@
 # Cadio MCP Quickstart
 
-`cadio mcp` exposes Cadio's live command registry (`264` typed CAD modeling, inspection, viewport capture, and export tools) over **Model Context Protocol (MCP)** stdio JSON-RPC 2.0.
+`cadio mcp` exposes Cadio's live command registry (`266` typed CAD modeling, inspection, viewport capture, and export tools) over **Model Context Protocol (MCP)** stdio JSON-RPC 2.0.
 
 It supports two modes:
 
