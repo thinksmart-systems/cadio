@@ -25,8 +25,10 @@ pub struct BodyFacts {
     pub planes: Vec<PlaneFact>,
     /// Merged coaxial cylindrical faces (`bore` or `boss`), sorted by diameter descending.
     pub cylinders: Vec<CylinderFact>,
-    /// Mirror-symmetry flags about the body's bounding-box midplanes.
-    pub symmetry: SymmetryFacts,
+    /// Mirror-symmetry flags about the body's bounding-box midplanes (`None` when the body
+    /// contains surface types outside the analytic plane/cylinder/sphere symmetry checker).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symmetry: Option<SymmetryFacts>,
     /// Exact wall-thickness distribution summary, when measurable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wall_thickness: Option<WallThicknessSummary>,
@@ -432,9 +434,24 @@ fn compute_symmetry(
     planes: &[PlaneFact],
     cylinders: &[CylinderFact],
     tolerance: Tolerance,
-) -> SymmetryFacts {
-    if planes.is_empty() && cylinders.is_empty() {
-        return SymmetryFacts::default();
+) -> Option<SymmetryFacts> {
+    let mut has_faces = false;
+    let mut spheres: Vec<([f64; 3], f64)> = Vec::new();
+    for shell in &body.shells {
+        for face in &shell.faces {
+            has_faces = true;
+            let surface = body.surface(face.surface)?;
+            match surface {
+                SurfaceDef::Plane { .. } | SurfaceDef::Cylinder { .. } => {}
+                SurfaceDef::Sphere { centre, radius } => {
+                    spheres.push(([centre.x, centre.y, centre.z], *radius));
+                }
+                _ => return None,
+            }
+        }
+    }
+    if !has_faces {
+        return None;
     }
     let mid = [
         0.5 * (bounds[0][0] + bounds[1][0]),
@@ -447,11 +464,11 @@ fn compute_symmetry(
         .max(1.0);
     let tol = (tolerance.linear * 10.0).max(scale * 1e-4);
 
-    SymmetryFacts {
-        x: is_mirror_symmetric(body, 0, mid[0], planes, cylinders, tol),
-        y: is_mirror_symmetric(body, 1, mid[1], planes, cylinders, tol),
-        z: is_mirror_symmetric(body, 2, mid[2], planes, cylinders, tol),
-    }
+    Some(SymmetryFacts {
+        x: is_mirror_symmetric(body, 0, mid[0], planes, cylinders, &spheres, tol),
+        y: is_mirror_symmetric(body, 1, mid[1], planes, cylinders, &spheres, tol),
+        z: is_mirror_symmetric(body, 2, mid[2], planes, cylinders, &spheres, tol),
+    })
 }
 
 fn is_mirror_symmetric(
@@ -460,6 +477,7 @@ fn is_mirror_symmetric(
     mid: f64,
     planes: &[PlaneFact],
     cylinders: &[CylinderFact],
+    spheres: &[([f64; 3], f64)],
     tol: f64,
 ) -> bool {
     let mirror_pt = |p: [f64; 3]| -> [f64; 3] {
@@ -501,6 +519,16 @@ fn is_mirror_symmetric(
                 && dist3(q.center, mc) <= tol * 10.0
                 && (dot3(q.axis, ma).abs() > 1.0 - 1e-4)
         });
+        if !matched {
+            return false;
+        }
+    }
+
+    for (centre, radius) in spheres {
+        let mc = mirror_pt(*centre);
+        let matched = spheres
+            .iter()
+            .any(|(qc, qr)| (qr - radius).abs() <= tol && dist3(*qc, mc) <= tol * 10.0);
         if !matched {
             return false;
         }
@@ -802,7 +830,8 @@ mod tests {
         assert!((bore.diameter - 6.0).abs() < 1e-9);
         assert_eq!(bore.axis, [0.0, 0.0, 1.0]);
         assert!((bore.height - 4.0).abs() < 1e-9);
-        assert!(facts.symmetry.x && facts.symmetry.y && facts.symmetry.z);
+        let sym = facts.symmetry.expect("symmetry facts");
+        assert!(sym.x && sym.y && sym.z);
         let wall = facts.wall_thickness.expect("wall thickness summary");
         assert!(
             (wall.min - 2.0).abs() < 1e-6,
@@ -838,9 +867,10 @@ mod tests {
         .expect("cut off-center bore");
 
         let facts = compile_body_facts(&bored, tol);
-        assert!(!facts.symmetry.x, "off-center bore must break X symmetry");
-        assert!(facts.symmetry.y, "bore centered in Y preserves Y symmetry");
-        assert!(facts.symmetry.z, "through-bore preserves Z symmetry");
+        let sym = facts.symmetry.expect("symmetry facts");
+        assert!(!sym.x, "off-center bore must break X symmetry");
+        assert!(sym.y, "bore centered in Y preserves Y symmetry");
+        assert!(sym.z, "through-bore preserves Z symmetry");
         // Off-center bore at x=3, r=2 shifts top +z face area centroid to negative X:
         // (0 * 200 - 3 * pi * 4) / (200 - pi * 4).
         let top = facts
@@ -900,9 +930,10 @@ mod tests {
         let prism = extrude(&profile, Limit::offset(1.0), Limit::offset(1.0), tol)
             .expect("extrude z-shape");
         let facts = compile_body_facts(&prism, tol);
-        assert!(!facts.symmetry.x, "Z-shape is not X mirror symmetric");
-        assert!(!facts.symmetry.y, "Z-shape is not Y mirror symmetric");
-        assert!(facts.symmetry.z, "Z-shape extrusion is Z mirror symmetric");
+        let sym = facts.symmetry.expect("symmetry facts");
+        assert!(!sym.x, "Z-shape is not X mirror symmetric");
+        assert!(!sym.y, "Z-shape is not Y mirror symmetric");
+        assert!(sym.z, "Z-shape extrusion is Z mirror symmetric");
     }
 
     #[test]
@@ -926,10 +957,11 @@ mod tests {
             "cylinder bounds must be tight [[-1,-1,-1],[1,1,1]], got {:?}",
             facts.bounds
         );
+        let sym = facts.symmetry.expect("symmetry facts");
         assert!(
-            facts.symmetry.x && facts.symmetry.y && facts.symmetry.z,
+            sym.x && sym.y && sym.z,
             "centered cylinder must be symmetric on all axes despite axial seam, got {:?}",
-            facts.symmetry
+            sym
         );
     }
 }

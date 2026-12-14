@@ -611,7 +611,8 @@ pub struct BodyFactsInfo {
     pub bounds: [[f64; 3]; 2],
     pub planes: Vec<PlaneFactInfo>,
     pub cylinders: Vec<CylinderFactInfo>,
-    pub symmetry: SymmetryFactsInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symmetry: Option<SymmetryFactsInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_thickness: Option<WallThicknessInfo>,
 }
@@ -742,11 +743,11 @@ fn compile_session_facts(session: &Session, id: Option<&str>) -> Result<FactsRes
                     face_count: c.face_count,
                 })
                 .collect(),
-            symmetry: SymmetryFactsInfo {
-                x: facts.symmetry.x,
-                y: facts.symmetry.y,
-                z: facts.symmetry.z,
-            },
+            symmetry: facts.symmetry.map(|s| SymmetryFactsInfo {
+                x: s.x,
+                y: s.y,
+                z: s.z,
+            }),
             wall_thickness: facts.wall_thickness.map(|w| WallThicknessInfo {
                 min: w.min,
                 p01: w.p01,
