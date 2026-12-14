@@ -210,7 +210,13 @@ fn run_mcp_headless(dir: &Path) -> ChannelRun {
     let data_dir = dir.join("data");
     std::fs::create_dir_all(&data_dir).expect("data dir");
     let mut child = Command::new(env!("CARGO_BIN_EXE_cadio"))
-        .args(["mcp", "--headless", "--allow", &dir.display().to_string()])
+        .args([
+            "mcp",
+            "--headless",
+            "--raw-tools",
+            "--allow",
+            &dir.display().to_string(),
+        ])
         .current_dir(dir)
         .env("CADIO_DATA_HOME", &data_dir)
         .stdin(Stdio::piped())

@@ -266,3 +266,736 @@ fn a_kernel_refusal_reaches_the_client_in_its_own_words() {
         "the kernel's own sentence, not a paraphrase: {text}"
     );
 }
+
+/// Send messages to compact MCP facade mode, returning parsed JSON-RPC answers.
+fn exchange_compact(backend: &mut Backend, messages: &[Value], allow: &[PathBuf]) -> Vec<Value> {
+    let mut input = String::new();
+    for message in messages {
+        input.push_str(&serde_json::to_string(message).expect("a message"));
+        input.push('\n');
+    }
+    let mut output = Vec::new();
+    mcp::serve_with_mode(
+        Cursor::new(input.into_bytes()),
+        &mut output,
+        backend,
+        allow,
+        mcp::McpMode::Compact,
+    )
+    .expect("compact loop runs");
+    String::from_utf8(output)
+        .expect("answers are UTF-8")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("an answer is JSON"))
+        .collect()
+}
+
+fn temp_test_dir(tag: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "cadio-compact-mcp-{tag}-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+#[test]
+fn compact_tools_list_stays_within_8000_bytes_and_raw_tools_matches_registry_1to1() {
+    let registry = Registry::new(cadio_app::session::builtin());
+    let answers = exchange_compact(
+        &mut owned(),
+        &[
+            request(1, "initialize", json!({ "protocolVersion": "2025-03-26" })),
+            request(2, "tools/list", json!({})),
+            call_tool(3, "cmd_catalog", json!({})),
+            call_tool(
+                4,
+                "cmd_catalog",
+                json!({ "ids": ["doc.create_body", "doc.export_step"] }),
+            ),
+        ],
+        &[],
+    );
+
+    let list_result = &answers[1]["result"];
+    let bytes = serde_json::to_string(list_result)
+        .expect("serialize tools/list")
+        .len();
+    assert!(
+        bytes <= 8_000,
+        "compact tools/list exceeded 8,000-byte budget: {bytes} bytes"
+    );
+    let names: Vec<&str> = list_result["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .map(|t| t["name"].as_str().expect("tool name"))
+        .collect();
+    assert_eq!(
+        names,
+        vec!["cmd_catalog", "cmd_exec", "cadio_eval", "cadio_inspect"]
+    );
+
+    let overview: Value = serde_json::from_str(
+        answers[2]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("overview text"),
+    )
+    .expect("overview JSON");
+    assert_eq!(overview["total"], json!(registry.commands().len()));
+
+    let lookup: Value = serde_json::from_str(
+        answers[3]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("lookup text"),
+    )
+    .expect("lookup JSON");
+    let descriptors = lookup["descriptors"].as_array().expect("descriptors");
+    assert_eq!(descriptors.len(), 2);
+    let create_cmd = registry.get("doc.create_body").expect("doc.create_body");
+    assert_eq!(descriptors[0]["params_schema"], create_cmd.params_schema());
+    assert_eq!(descriptors[0]["result_schema"], create_cmd.result_schema());
+}
+
+#[test]
+fn cadio_eval_fused_build_export_and_inline_png_succeeds_in_one_turn() {
+    let dir = temp_test_dir("fused");
+    let step_path = dir.join("part.step");
+    let png_path = dir.join("preview.png");
+
+    let answers = exchange_compact(
+        &mut owned(),
+        &[call_tool(
+            1,
+            "cadio_eval",
+            json!({
+                "steps": [
+                    {
+                        "id": "doc.create_body",
+                        "params": { "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }
+                    }
+                ],
+                "out": [
+                    step_path.display().to_string(),
+                    png_path.display().to_string()
+                ],
+                "size": 128
+            }),
+        )],
+        std::slice::from_ref(&dir),
+    );
+
+    let result = &answers[0]["result"];
+    assert_eq!(result["isError"], json!(false), "{result}");
+    let content = result["content"].as_array().expect("content blocks");
+    let payload: Value =
+        serde_json::from_str(content[0]["text"].as_str().expect("text")).expect("payload JSON");
+    assert_eq!(payload["ok"], json!(true), "{payload}");
+    assert_eq!(payload["revision"], json!(1));
+    assert!(step_path.exists(), "STEP file was written");
+    assert!(png_path.exists(), "PNG file was written");
+    let png_on_disk = std::fs::read(&png_path).expect("read png");
+    assert!(
+        png_on_disk.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "disk file is a valid PNG"
+    );
+
+    let img_block = content
+        .iter()
+        .find(|b| b["type"] == json!("image"))
+        .expect("inline image block");
+    assert_eq!(img_block["mimeType"], json!("image/png"));
+    assert!(!img_block["data"].as_str().unwrap_or_default().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cadio_eval_refuses_out_of_scope_path_before_any_mutation() {
+    let dir = temp_test_dir("path-refused");
+    let forbidden = "/etc/cadio-compact-mcp-must-not-exist.step";
+    let mut backend = owned();
+
+    let answers = exchange_compact(
+        &mut backend,
+        &[
+            call_tool(
+                1,
+                "cadio_eval",
+                json!({
+                    "steps": [
+                        {
+                            "id": "doc.create_body",
+                            "params": { "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }
+                        }
+                    ],
+                    "out": [forbidden]
+                }),
+            ),
+            call_tool(2, "cadio_inspect", json!({ "mode": "full" })),
+        ],
+        std::slice::from_ref(&dir),
+    );
+
+    let eval_payload: Value = serde_json::from_str(
+        answers[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("eval text"),
+    )
+    .expect("eval JSON");
+    assert_eq!(eval_payload["ok"], json!(false));
+    assert_eq!(eval_payload["refusal"]["kind"], json!("path_refused"));
+    assert!(!std::path::Path::new(forbidden).exists());
+
+    let inspect_payload: Value = serde_json::from_str(
+        answers[1]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("inspect text"),
+    )
+    .expect("inspect JSON");
+    assert_eq!(
+        inspect_payload["revision"],
+        json!(0),
+        "out-of-scope path must refuse before mutating document"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cadio_eval_rolls_back_mid_batch_kernel_refusal_and_stale_revision_with_zero_writes() {
+    let dir = temp_test_dir("rollback");
+    let step_a = dir.join("should-not-write-kernel.step");
+    let step_b = dir.join("should-not-write-stale.step");
+    let mut backend = owned();
+
+    let answers = exchange_compact(
+        &mut backend,
+        &[
+            call_tool(
+                1,
+                "cadio_eval",
+                json!({
+                    "steps": [
+                        {
+                            "id": "doc.create_body",
+                            "params": { "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }
+                        },
+                        {
+                            "id": "doc.shell",
+                            "params": { "id": "f1", "wall": 6.0 }
+                        }
+                    ],
+                    "out": [step_a.display().to_string()]
+                }),
+            ),
+            call_tool(
+                2,
+                "cadio_eval",
+                json!({
+                    "if_revision": 99,
+                    "steps": [
+                        {
+                            "id": "doc.create_body",
+                            "params": { "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }
+                        }
+                    ],
+                    "out": [step_b.display().to_string()]
+                }),
+            ),
+            call_tool(3, "cadio_inspect", json!({ "mode": "full" })),
+        ],
+        std::slice::from_ref(&dir),
+    );
+
+    let kernel_refusal: Value = serde_json::from_str(
+        answers[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("kernel refusal text"),
+    )
+    .expect("kernel refusal JSON");
+    assert_eq!(kernel_refusal["ok"], json!(false));
+    assert_eq!(kernel_refusal["failed_step"], json!(1));
+    assert!(!step_a.exists(), "mid-batch refusal must write zero files");
+
+    let stale_refusal: Value = serde_json::from_str(
+        answers[1]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("stale refusal text"),
+    )
+    .expect("stale refusal JSON");
+    assert_eq!(stale_refusal["ok"], json!(false));
+    assert_eq!(stale_refusal["refusal"]["kind"], json!("stale_revision"));
+    assert!(!step_b.exists(), "stale revision must write zero files");
+
+    let inspect: Value = serde_json::from_str(
+        answers[2]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("inspect text"),
+    )
+    .expect("inspect JSON");
+    assert_eq!(
+        inspect["bodies"],
+        json!([]),
+        "document rolled back cleanly to zero bodies: {inspect}"
+    );
+    assert_eq!(inspect["report"]["bodies"], json!(0));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cadio_inspect_reports_delta_and_sync_staleness_and_clears_after_reexport() {
+    let dir = temp_test_dir("staleness");
+    let step_path = dir.join("part.step");
+    let step_str = step_path.display().to_string();
+    let mut backend = owned();
+
+    let answers = exchange_compact(
+        &mut backend,
+        &[
+            // 1. Build body f1 and export part.step at rev 1.
+            call_tool(
+                1,
+                "cadio_eval",
+                json!({
+                    "steps": [
+                        {
+                            "id": "doc.create_body",
+                            "params": { "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }
+                        }
+                    ],
+                    "out": [step_str]
+                }),
+            ),
+            // 2. Mutate document to rev 2 by adding a second body f2.
+            call_tool(
+                2,
+                "cmd_exec",
+                json!({
+                    "id": "doc.create_body",
+                    "params": { "width": 8.0, "height": 8.0, "below": 4.0, "above": 4.0 },
+                    "observe_mode": "none"
+                }),
+            ),
+            // 3. Inspect delta -> f1 is unchanged (collapsed), f2 is changed, part.step is stale.
+            call_tool(3, "cadio_inspect", json!({})),
+            // 4. Re-export part.step at rev 2.
+            call_tool(
+                4,
+                "cmd_exec",
+                json!({
+                    "id": "doc.export_step",
+                    "params": { "path": step_path.display().to_string() },
+                    "observe_mode": "none"
+                }),
+            ),
+            // 5. Inspect again -> sync staleness is cleared.
+            call_tool(5, "cadio_inspect", json!({})),
+        ],
+        std::slice::from_ref(&dir),
+    );
+
+    let stale_inspect: Value = serde_json::from_str(
+        answers[2]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("stale inspect text"),
+    )
+    .expect("stale inspect JSON");
+    assert_eq!(stale_inspect["revision"], json!(2));
+    assert_eq!(stale_inspect["unchanged_count"], json!(1));
+    assert_eq!(
+        stale_inspect["changed_bodies"]
+            .as_array()
+            .expect("changed_bodies")
+            .len(),
+        1
+    );
+    let sync_before = stale_inspect["sync"].as_array().expect("sync array");
+    assert_eq!(sync_before.len(), 1, "{stale_inspect}");
+    let marker = sync_before[0].as_str().expect("marker str");
+    assert!(
+        marker.contains("part.step") && marker.contains("rev1") && marker.contains("rev2"),
+        "marker should name artifact and both revisions: {marker}"
+    );
+
+    let fresh_inspect: Value = serde_json::from_str(
+        answers[4]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("fresh inspect text"),
+    )
+    .expect("fresh inspect JSON");
+    assert_eq!(
+        fresh_inspect["sync"],
+        json!([]),
+        "re-exporting at rev 2 must clear staleness: {fresh_inspect}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cadio_eval_dsl_preserves_record_identities_and_references() {
+    let dsl = r#"
+pub fn plate() -> Part {
+    Part::new("p")
+        .box_("b", 20.0, 10.0, 5.0, 5.0)
+        .cut_hole("h", "b", 3.0)
+}
+"#;
+    let answers = exchange_compact(
+        &mut owned(),
+        &[call_tool(1, "cadio_eval", json!({ "dsl": dsl }))],
+        &[],
+    );
+    let payload: Value = serde_json::from_str(
+        answers[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("dsl text"),
+    )
+    .expect("dsl JSON");
+    assert_eq!(payload["ok"], json!(true), "{payload}");
+    assert!(
+        payload["revision"].as_u64().expect("revision") > 0,
+        "DSL eval must advance revision monotonically rather than resetting to 0: {payload}"
+    );
+    let vol = payload["observation"]["report"]["volume"]
+        .as_f64()
+        .expect("volume");
+    let expected = 2000.0 - std::f64::consts::PI * 9.0 * 10.0;
+    assert!(
+        (vol - expected).abs() < 1e-2,
+        "expected bored plate volume ~{expected}, got {vol}"
+    );
+}
+
+#[test]
+fn cadio_eval_refuses_failing_dsl_rule_in_strict_mode_before_mutation() {
+    let dir = temp_test_dir("rule-fail");
+    let step_path = dir.join("should-not-write.step");
+    let dsl = r#"
+pub fn oversized() -> Part {
+    Part::new("p")
+        .box_("b", 20.0, 10.0, 5.0, 5.0)
+        .rule(Rule::envelope(mm(10.0), mm(200.0), mm(50.0)))
+}
+"#;
+    let mut backend = owned();
+    let answers = exchange_compact(
+        &mut backend,
+        &[
+            call_tool(
+                1,
+                "cadio_eval",
+                json!({
+                    "dsl": dsl,
+                    "strict": true,
+                    "out": [step_path.display().to_string()]
+                }),
+            ),
+            call_tool(2, "cadio_inspect", json!({ "mode": "full" })),
+        ],
+        std::slice::from_ref(&dir),
+    );
+    let eval_payload: Value = serde_json::from_str(
+        answers[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("eval text"),
+    )
+    .expect("eval JSON");
+    assert_eq!(eval_payload["ok"], json!(false), "{eval_payload}");
+    assert_eq!(eval_payload["refusal"]["kind"], json!("rule_failed"));
+    assert!(!step_path.exists(), "failing rule must write zero files");
+
+    let inspect: Value = serde_json::from_str(
+        answers[1]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("inspect text"),
+    )
+    .expect("inspect JSON");
+    assert_eq!(inspect["revision"], json!(0));
+    assert_eq!(inspect["bodies"], json!([]));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cadio_eval_preserves_existing_file_when_later_promotion_fails() {
+    let dir = temp_test_dir("promote-backup");
+    let existing_step = dir.join("existing.step");
+    std::fs::write(&existing_step, b"ORIGINAL-STEP-SENTINEL").expect("write sentinel");
+    // A directory at the second destination causes staging to succeed and promotion rename to fail.
+    let blocking_dir = dir.join("blocked.stl");
+    std::fs::create_dir_all(&blocking_dir).expect("create blocking dir");
+    let mut backend = owned();
+
+    let answers = exchange_compact(
+        &mut backend,
+        &[
+            call_tool(
+                1,
+                "cadio_eval",
+                json!({
+                    "steps": [
+                        {
+                            "id": "doc.create_body",
+                            "params": { "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }
+                        }
+                    ],
+                    "out": [
+                        existing_step.display().to_string(),
+                        blocking_dir.display().to_string()
+                    ]
+                }),
+            ),
+            call_tool(2, "cadio_inspect", json!({ "mode": "full" })),
+        ],
+        std::slice::from_ref(&dir),
+    );
+
+    let eval_payload: Value = serde_json::from_str(
+        answers[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("eval text"),
+    )
+    .expect("eval JSON");
+    assert_eq!(eval_payload["ok"], json!(false), "{eval_payload}");
+    assert_eq!(
+        std::fs::read(&existing_step).expect("sentinel still present"),
+        b"ORIGINAL-STEP-SENTINEL",
+        "pre-existing destination must be restored intact when a later promotion fails"
+    );
+    let inspect: Value = serde_json::from_str(
+        answers[1]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("inspect text"),
+    )
+    .expect("inspect JSON");
+    assert_eq!(inspect["bodies"], json!([]));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cadio_eval_rolls_back_geometry_and_staged_files_when_second_output_fails() {
+    let dir = temp_test_dir("stage-rollback");
+    let first_step = dir.join("first.step");
+    let missing_stl = dir.join("no-such-subdir").join("second.stl");
+    let mut backend = owned();
+
+    let answers = exchange_compact(
+        &mut backend,
+        &[
+            call_tool(
+                1,
+                "cadio_eval",
+                json!({
+                    "steps": [
+                        {
+                            "id": "doc.create_body",
+                            "params": { "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }
+                        }
+                    ],
+                    "out": [
+                        first_step.display().to_string(),
+                        missing_stl.display().to_string()
+                    ]
+                }),
+            ),
+            call_tool(2, "cadio_inspect", json!({ "mode": "full" })),
+        ],
+        std::slice::from_ref(&dir),
+    );
+
+    let eval_payload: Value = serde_json::from_str(
+        answers[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("eval text"),
+    )
+    .expect("eval JSON");
+    assert_eq!(eval_payload["ok"], json!(false), "{eval_payload}");
+    assert!(
+        !first_step.exists(),
+        "earlier output must not be left behind"
+    );
+    assert!(!missing_stl.exists());
+    // Ensure no `.cadio-stage-*` temp files remain in `dir`.
+    let leftover: Vec<_> = std::fs::read_dir(&dir)
+        .expect("read dir")
+        .filter_map(Result::ok)
+        .collect();
+    assert!(leftover.is_empty(), "leftover staged files: {leftover:?}");
+
+    let inspect: Value = serde_json::from_str(
+        answers[1]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("inspect text"),
+    )
+    .expect("inspect JSON");
+    assert_eq!(
+        inspect["bodies"],
+        json!([]),
+        "geometry must be rolled back when fused export fails: {inspect}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cadio_inspect_detects_in_place_geometry_edit_and_supports_part_drill_down() {
+    let mut backend = owned();
+    let answers = exchange_compact(
+        &mut backend,
+        &[
+            call_tool(
+                1,
+                "cmd_exec",
+                json!({
+                    "id": "doc.create_body",
+                    "params": { "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 },
+                    "observe_mode": "none"
+                }),
+            ),
+            // Baseline observation of f1 (volume = 2000).
+            call_tool(2, "cadio_inspect", json!({})),
+            // In-place geometry edit on f1 (cut through-hole).
+            call_tool(
+                3,
+                "cmd_exec",
+                json!({
+                    "id": "doc.cut_hole",
+                    "params": { "id": "f1", "radius": 3.0 },
+                    "observe_mode": "none"
+                }),
+            ),
+            // Delta inspection MUST report f1 in `changed_bodies` (not unchanged).
+            call_tool(4, "cadio_inspect", json!({})),
+            // Part drill-down by `id` must return exact feature metrics without invalid_params.
+            call_tool(5, "cadio_inspect", json!({ "id": "f1" })),
+        ],
+        &[],
+    );
+
+    let delta: Value = serde_json::from_str(
+        answers[3]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("delta text"),
+    )
+    .expect("delta JSON");
+    assert_eq!(delta["unchanged_count"], json!(0), "{delta}");
+    let changed = delta["changed_bodies"].as_array().expect("changed_bodies");
+    assert_eq!(changed.len(), 1, "{delta}");
+    assert_eq!(changed[0]["id"], json!("f1"));
+    assert!(
+        changed[0]["volume"].as_f64().expect("volume") < 1900.0,
+        "hole cut reduced f1 volume: {changed:?}"
+    );
+
+    let drill: Value = serde_json::from_str(
+        answers[4]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("drill text"),
+    )
+    .expect("drill JSON");
+    assert_eq!(drill["part"]["id"], json!("f1"), "{drill}");
+    assert!(drill["part"]["faces"].as_u64().is_some(), "{drill}");
+    assert!(drill["part"]["volume"].as_f64().is_some(), "{drill}");
+}
+
+#[test]
+fn cadio_eval_rejects_nested_plan_and_indirect_dispatch_before_mutation() {
+    let mut backend = owned();
+    let answers = exchange_compact(
+        &mut backend,
+        &[
+            call_tool(
+                1,
+                "cadio_eval",
+                json!({
+                    "steps": [
+                        {
+                            "id": "plan.run",
+                            "params": {
+                                "steps": [
+                                    { "id": "doc.create_body", "params": { "width": 10.0, "height": 10.0, "below": 5.0, "above": 5.0 } }
+                                ]
+                            }
+                        }
+                    ]
+                }),
+            ),
+            call_tool(
+                2,
+                "cadio_eval",
+                json!({
+                    "steps": [
+                        { "id": "ui.palette_run", "params": { "command": "doc.undo" } }
+                    ]
+                }),
+            ),
+            call_tool(
+                3,
+                "cadio_eval",
+                json!({
+                    "steps": [
+                        { "id": "system.press", "params": { "name": "undo" } }
+                    ]
+                }),
+            ),
+            call_tool(
+                4,
+                "cadio_eval",
+                json!({
+                    "steps": [
+                        { "id": "doc.create_body", "params": { "width": 10.0, "height": 10.0, "below": 5.0, "above": 5.0 } },
+                        { "id": "agent.close", "params": {} }
+                    ]
+                }),
+            ),
+            call_tool(
+                5,
+                "cadio_eval",
+                json!({
+                    "steps": [
+                        { "id": "doc.cancel_body", "params": {} }
+                    ]
+                }),
+            ),
+            call_tool(
+                6,
+                "cadio_eval",
+                json!({
+                    "steps": [
+                        { "id": "doc.begin_body", "params": {} }
+                    ]
+                }),
+            ),
+            call_tool(7, "cadio_inspect", json!({})),
+        ],
+        &[],
+    );
+
+    for idx in 0..6 {
+        let eval_resp: Value = serde_json::from_str(
+            answers[idx]["result"]["content"][0]["text"]
+                .as_str()
+                .expect("eval text"),
+        )
+        .expect("eval JSON");
+        assert_eq!(eval_resp["ok"], json!(false), "{eval_resp}");
+        assert_eq!(eval_resp["refusal"]["kind"], json!("invalid_params"));
+        assert_eq!(eval_resp["revision"], json!(0));
+    }
+
+    let inspect_resp: Value = serde_json::from_str(
+        answers[6]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("inspect text"),
+    )
+    .expect("inspect JSON");
+    assert_eq!(inspect_resp["revision"], json!(0), "{inspect_resp}");
+}

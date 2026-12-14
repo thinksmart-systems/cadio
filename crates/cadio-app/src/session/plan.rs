@@ -44,6 +44,9 @@ pub struct StepReport {
     pub error: Option<Value>,
     /// How long the step took, in milliseconds, measured once.
     pub elapsed_ms: f64,
+    /// Document revision immediately after this step ran, when executed against a live session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
 }
 
 /// The whole run.
@@ -243,6 +246,7 @@ fn rollback_comparison_failure(
             "message": reason,
         })),
         elapsed_ms: 0.0,
+        revision: None,
     });
     report.diff = None;
     report.patch = None;
@@ -287,6 +291,7 @@ where
                     ),
                 })),
                 elapsed_ms: 0.0,
+                revision: Some(start),
             }],
             rolled_back: false,
             document: Value::Null,
@@ -319,6 +324,7 @@ where
         );
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
         let ok = response.ok;
+        let step_revision = session.revision();
         steps.push(StepReport {
             index,
             id: step.id.clone(),
@@ -326,6 +332,7 @@ where
             result: response.result,
             error: response.error,
             elapsed_ms,
+            revision: Some(step_revision),
         });
         if !ok {
             failed_at = Some(index);
@@ -422,6 +429,7 @@ fn replay_document(
                     result: None,
                     error: Some(document_error_json(&error)),
                     elapsed_ms: parse_started.elapsed().as_secs_f64() * 1000.0,
+                    revision: None,
                 }],
                 rolled_back: false,
                 document: Value::Null,
@@ -447,6 +455,7 @@ fn replay_document(
                 result: Some(json!({"record":record.id,"resolved":record.resolved})),
                 error: None,
                 elapsed_ms: started.elapsed().as_secs_f64() * 1000.,
+                revision: None,
             });
             started = Instant::now();
         },
@@ -473,6 +482,7 @@ fn replay_document(
             result: None,
             error: Some(program_error_json(&error)),
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.,
+            revision: None,
         });
         Box::new(PlanReport {
             ok: false,

@@ -132,7 +132,7 @@ impl Policy {
         Ok(())
     }
 
-    fn check_paths(&self, paths: Vec<String>) -> Result<(), String> {
+    pub fn check_paths(&self, paths: Vec<String>) -> Result<(), String> {
         if paths.is_empty() {
             return Ok(());
         }

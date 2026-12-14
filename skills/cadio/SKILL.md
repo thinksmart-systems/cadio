@@ -15,18 +15,26 @@ and the exact sequence live in `docs/agent-workflow.md`.
 Two doors, the same verbs:
 
 - **MCP client** — `cadio mcp` speaks JSON-RPC on stdio and forwards to the running window; with
-  `--headless --document <path>` it serves a session of its own.
+  `--headless --document <path>` it serves a session of its own. By default, `cadio mcp` exposes
+  a compact O(1) progressive-disclosure facade (`cmd_catalog`, `cmd_exec`, `cadio_eval`,
+  `cadio_inspect`) backed directly by the authoritative command registry; pass `--raw-tools` to
+  enumerate every registered command 1:1 as an individual MCP tool.
 - **Shell** — `cadio agent serve` opens a channel for a headless session; `cadio agent call <id> '<json>'`
   sends one command, `cadio agent status` and `cadio agent journal` read the channel.
 
-**Done when** `agent.status` answers `listening: true` and the tool list answers with the registry's
-own count (266 today). A bridge that cannot find a window says so in one sentence and exits 2; read the
-socket path it names rather than starting a second session.
+**Done when** `agent.status` answers `listening: true` and `cmd_catalog` (or `tools/list` in
+`--raw-tools` mode) answers with the registry's own count (266 today). A bridge that cannot find a
+window says so in one sentence and exits 2; read the socket path it names rather than starting a
+second session.
 
 ## 2. Read the surface before planning
 
-`tools/list` (MCP) or `system.commands` is the registry: id, label and the parameter schema. Command
-ids are the vocabulary — `doc.create_body`, `doc.cut_hole`, `doc.fillet_four`, `doc.shell`,
+In default compact MCP mode, call `cmd_catalog {}` for domain counts, `cmd_catalog {query}` to
+search, and `cmd_catalog {ids: [...]}` to fetch exact parameter schemas on demand; execute steps via
+`cmd_exec`, fuse build + export + PNG preview in one turn via `cadio_eval`, and check delta
+observations + `sync:` artifact staleness via `cadio_inspect`. In `--raw-tools` mode or over the
+Unix socket, `tools/list` / `system.commands` enumerates the full registry 1:1. Command ids are the
+same authoritative vocabulary — `doc.create_body`, `doc.cut_hole`, `doc.fillet_four`, `doc.shell`,
 `observe.report`, `doc.export_stl`, `plan.run`, and the drawing pair `doc.create_drawing_sheet` +
 `doc.add_drawing_view`/`doc.add_drawing_annotation` beside `doc.export_drawing_sheet`.
 
