@@ -426,9 +426,12 @@ impl AlanWorker {
                     return;
                 };
                 rt.block_on(async move {
-                    let config = AlanRuntimeConfig::for_app("cadio")
+                    let mut config = AlanRuntimeConfig::for_app("cadio")
                         .with_mount("/mnt/cadio", &ap_socket, MountAccess::ReadWrite)
                         .with_ephemeral(true);
+                    if let Some(bundled) = bundled_alan_path() {
+                        config = config.with_bundled_alan(bundled);
+                    }
                     let runtime = match AlanRuntime::spawn(config).await {
                         Ok(rt) => rt,
                         Err(err) => {
@@ -1161,6 +1164,18 @@ pub(super) fn mount(
     });
 }
 
+fn bundled_alan_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let resolved = std::fs::canonicalize(&exe).unwrap_or(exe);
+    bundled_alan_path_for_exe(&resolved)
+}
+
+fn bundled_alan_path_for_exe(exe: &std::path::Path) -> Option<PathBuf> {
+    let macos_dir = exe.parent()?;
+    let contents_dir = macos_dir.parent()?;
+    Some(contents_dir.join("Resources").join("bin").join("alan"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1344,5 +1359,16 @@ mod tests {
         bar.apply_update(AlanBarUpdate::Connected, 0);
         assert!(!bar.request_submit("third prompt", 0, 0, origin_b));
         assert_eq!(bar.target_origin, Some(origin_a));
+    }
+
+    #[test]
+    fn bundled_alan_path_resolves_app_bundle_resources_bin() {
+        let exe = PathBuf::from("/Applications/Cadio.app/Contents/MacOS/cadio");
+        assert_eq!(
+            bundled_alan_path_for_exe(&exe),
+            Some(PathBuf::from(
+                "/Applications/Cadio.app/Contents/Resources/bin/alan"
+            ))
+        );
     }
 }

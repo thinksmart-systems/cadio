@@ -1,9 +1,13 @@
 """A disposable GitHub Release service. No network or credentials."""
 import copy
+import hashlib
 import importlib.util
+import io
 import json
+import os
 from pathlib import Path
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -285,6 +289,121 @@ class ReleaseTest(unittest.TestCase):
                 self.assertIn("notarized=true\n", content)
                 self.assertIn("notary_status=Accepted\n", content)
                 self.assertIn("team_id=TEAM123456\n", content)
+
+                # Codesign order must sign Contents/Resources/bin/alan BEFORE Cadio.app.
+                fake_app = self.root / "Cadio.app"
+                cmds = mod.codesign_commands(
+                    fake_app,
+                    ["--options", "runtime", "--timestamp", "--sign", "Developer ID Application: Test"],
+                )
+                signed_targets = [cmd[-1] for cmd in cmds[:-1]]
+                self.assertEqual(
+                    signed_targets,
+                    [
+                        str(fake_app / "Contents/Resources/bin/alan"),
+                        str(fake_app / "Contents/MacOS/cadio-installer"),
+                        str(fake_app / "Contents/MacOS/cadio"),
+                        str(fake_app),
+                    ],
+                )
+                self.assertEqual(cmds[-1][:4], ["/usr/bin/codesign", "--verify", "--deep", "--strict"])
+
+    def test_stage_bundled_alan_supports_local_bin_and_verified_release_archive(self):
+        scripts_dir = Path(__file__).resolve().parents[1]
+        sys.path.insert(0, str(scripts_dir))
+        self.addCleanup(lambda: sys.path.remove(str(scripts_dir)))
+        import native_resources
+
+        # 1. Fail closed when neither ALAN_BUNDLE_BIN nor ALAN_BUNDLE_VERSION is configured.
+        with self.assertRaisesRegex(ValueError, "ALAN_BUNDLE_BIN"):
+            native_resources.stage_bundled_alan(self.root / "res-empty", "aarch64-apple-darwin", env={})
+
+        # 2. Local ALAN_BUNDLE_BIN override copies executable to Resources/bin/alan with 0755.
+        local_bin = self.root / "alan-local"
+        local_bin.write_bytes(b"#!/bin/sh\necho alan-test\n")
+        local_bin.chmod(0o644)
+        res_local = self.root / "res-local"
+        staged = native_resources.stage_bundled_alan(
+            res_local,
+            "aarch64-apple-darwin",
+            env={"ALAN_BUNDLE_BIN": str(local_bin)},
+        )
+        self.assertEqual(staged, res_local / "bin" / "alan")
+        self.assertEqual(staged.read_bytes(), local_bin.read_bytes())
+        self.assertEqual(staged.stat().st_mode & 0o777, 0o755)
+
+        # 3. Verified archive download (file:// mirror) + SHA-256 sidecar + optional pinned SHA-256.
+        version = "0.1.12"
+        target = "aarch64-apple-darwin"
+        mirror = self.root / "releases"
+        tag_dir = mirror / f"v{version}"
+        tag_dir.mkdir(parents=True)
+        archive_name = f"alan-host-{version}-{target}.tar.gz"
+        archive_path = tag_dir / archive_name
+        payload = b"#!/bin/sh\necho alan-host-0.1.12\n"
+        with tarfile.open(archive_path, "w:gz") as tf:
+            info = tarfile.TarInfo(name="./alan")
+            info.size = len(payload)
+            info.mode = 0o755
+            tf.addfile(info, io.BytesIO(payload))
+            manifest = b'{"product":"alan-host","version":"0.1.12","target":"aarch64-apple-darwin","binaries":["alan"]}\n'
+            minfo = tarfile.TarInfo(name="./manifest.json")
+            minfo.size = len(manifest)
+            tf.addfile(minfo, io.BytesIO(manifest))
+        good_sha = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+        sidecar_path = tag_dir / f"{archive_name}.sha256"
+        sidecar_path.write_text(f"{good_sha}  {archive_name}\n", encoding="utf-8")
+
+        res_dl = self.root / "res-download"
+        staged_dl = native_resources.stage_bundled_alan(
+            res_dl,
+            target,
+            env={"ALAN_BUNDLE_VERSION": version, "ALAN_BUNDLE_SHA256": good_sha},
+            base_url=mirror.as_uri(),
+        )
+        self.assertEqual(staged_dl.read_bytes(), payload)
+        self.assertEqual(staged_dl.stat().st_mode & 0o777, 0o755)
+
+        # 4. Fail closed on pinned SHA-256 disagreement and archive tampering.
+        with self.assertRaisesRegex(ValueError, "disagrees with release sidecar"):
+            native_resources.stage_bundled_alan(
+                self.root / "res-pin-mismatch",
+                target,
+                env={"ALAN_BUNDLE_VERSION": version, "ALAN_BUNDLE_SHA256": "0" * 64},
+                base_url=mirror.as_uri(),
+            )
+        archive_path.write_bytes(b"corrupted-tar-gz")
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            native_resources.stage_bundled_alan(
+                self.root / "res-corrupt",
+                target,
+                env={"ALAN_BUNDLE_VERSION": version},
+                base_url=mirror.as_uri(),
+            )
+        self.assertFalse((self.root / "res-corrupt/bin/alan").exists())
+
+        # 5. Reject leading 'v' in ALAN_BUNDLE_VERSION and symlink members in archive.
+        with self.assertRaisesRegex(ValueError, "without leading 'v'"):
+            native_resources.stage_bundled_alan(
+                self.root / "res-bad-ver",
+                target,
+                env={"ALAN_BUNDLE_VERSION": f"v{version}"},
+                base_url=mirror.as_uri(),
+            )
+        with tarfile.open(archive_path, "w:gz") as tf:
+            sym = tarfile.TarInfo(name="./alan")
+            sym.type = tarfile.SYMTYPE
+            sym.linkname = "/bin/sh"
+            tf.addfile(sym)
+        sym_sha = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+        sidecar_path.write_text(f"{sym_sha}  {archive_name}\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "not a regular file"):
+            native_resources.stage_bundled_alan(
+                self.root / "res-symlink",
+                target,
+                env={"ALAN_BUNDLE_VERSION": version},
+                base_url=mirror.as_uri(),
+            )
 
     def test_stable_release_drafter_draft_on_main_is_adopted_and_retargeted(self):
         v = "0.1.0"

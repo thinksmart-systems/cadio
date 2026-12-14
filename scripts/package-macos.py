@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from native_resources import stage_resources, stage_installer
+from native_resources import stage_bundled_alan, stage_installer, stage_resources
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_ID = "systems.thinksmart.cadio"
@@ -53,6 +53,21 @@ def extract_team_id(app):
     )
     match = re.search(r"^TeamIdentifier=([A-Z0-9]{10})$", sig, re.M)
     return match.group(1) if match else os.getenv("APPLE_TEAM_ID", "")
+
+
+def codesign_commands(app, sign_args):
+    """Return codesign commands in Apple notarization order (nested binaries before .app)."""
+    app = Path(app)
+    alan = app / "Contents/Resources/bin/alan"
+    installer = app / "Contents/MacOS/cadio-installer"
+    cadio = app / "Contents/MacOS/cadio"
+    return [
+        ["/usr/bin/codesign", "--force", *sign_args, str(alan)],
+        ["/usr/bin/codesign", "--force", *sign_args, str(installer)],
+        ["/usr/bin/codesign", "--force", *sign_args, str(cadio)],
+        ["/usr/bin/codesign", "--force", *sign_args, str(app)],
+        ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)],
+    ]
 
 
 def write_signing_proof(path, *, version, target, signed, notarized, notary_status, team_id=""):
@@ -124,6 +139,9 @@ def main():
         res.mkdir()
         shutil.copy2(binary, macos / "cadio")
         stage_resources(res)
+        bundled_alan = stage_bundled_alan(res, target)
+        if not (bundled_alan.is_file() and os.access(bundled_alan, os.X_OK)):
+            raise ValueError(f"bundled alan binary is not executable: {bundled_alan}")
         stage_installer(macos)
         icons = stage / "Cadio.iconset"
         icons.mkdir()
@@ -149,10 +167,8 @@ def main():
         keychain = os.environ.get("CADIO_SIGN_KEYCHAIN")
         sign_extra = ["--keychain", keychain] if (a.public and keychain) else []
         sign = ["--options","runtime","--timestamp",*sign_extra,"--sign",identity] if a.public else ["--sign","-"]
-        run("/usr/bin/codesign","--force",*sign,str(macos/"cadio-installer"))
-        run("/usr/bin/codesign","--force",*sign,str(macos/"cadio"))
-        run("/usr/bin/codesign","--force",*sign,str(app))
-        run("/usr/bin/codesign","--verify","--deep","--strict",str(app))
+        for cmd in codesign_commands(app, sign):
+            run(*cmd)
         actual = subprocess.check_output([macos/"cadio","--version"],text=True).strip()
         if actual != "cadio " + version: raise ValueError(f"executable version mismatch: {actual}")
         def pack(output):

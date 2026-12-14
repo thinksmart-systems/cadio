@@ -34,6 +34,16 @@ on:
         type: boolean
         required: false
         default: false
+      alan_bundle_version:
+        description: "Optional Alan host bundle SemVer (without leading v); defaults to repo var ALAN_BUNDLE_VERSION"
+        type: string
+        required: false
+        default: ""
+      alan_bundle_sha256:
+        description: "Optional pinned SHA-256 for alan-host archive; defaults to repo var ALAN_BUNDLE_SHA256"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -133,6 +143,9 @@ jobs:
           VERSION: ${{ inputs.version }}
           CHANNEL: ${{ inputs.channel }}
           COMMIT_SHA: ${{ inputs.commit_sha }}
+          ALAN_BUNDLE_VERSION: ${{ inputs.alan_bundle_version || vars.ALAN_BUNDLE_VERSION }}
+          ALAN_BUNDLE_SHA256: ${{ inputs.alan_bundle_sha256 || vars.ALAN_BUNDLE_SHA256 }}
+          ALAN_BUNDLE_TARGET: aarch64-apple-darwin
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/cadio-signing"
@@ -204,6 +217,9 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
           COMMIT_SHA: ${{ inputs.commit_sha }}
           CADIO_SIGN_PROOF_OUT: ${{ github.workspace }}/dist/native/signing-proof-aarch64-apple-darwin.txt
+          ALAN_BUNDLE_VERSION: ${{ inputs.alan_bundle_version || vars.ALAN_BUNDLE_VERSION }}
+          ALAN_BUNDLE_SHA256: ${{ inputs.alan_bundle_sha256 || vars.ALAN_BUNDLE_SHA256 }}
+          ALAN_BUNDLE_TARGET: aarch64-apple-darwin
         run: |
           set -euo pipefail
           mkdir -p dist/native
@@ -219,6 +235,7 @@ jobs:
           cp scripts/install.sh dist/native/install.sh
           (cd dist/native && shasum -a 256 install.sh >> checksums.txt)
           python3 scripts/tests/test_installer.py
+          test -x dist/native/Cadio.app/Contents/Resources/bin/alan
           scripts/check-installed-cadio.sh dist/native/Cadio.app
 
       - name: Verify Developer ID, notarization, and packaged app (macOS)
@@ -243,6 +260,8 @@ jobs:
           unpacked="$(mktemp -d)"
           trap 'rm -rf "$unpacked"' EXIT
           ditto -x -k "dist/native/cadio-${VERSION}-aarch64-apple-darwin.zip" "$unpacked"
+          test -x "$unpacked/Cadio.app/Contents/Resources/bin/alan"
+          codesign --verify --strict --verbose=2 "$unpacked/Cadio.app/Contents/Resources/bin/alan"
           codesign --verify --deep --strict --verbose=2 "$unpacked/Cadio.app"
           xcrun stapler validate "$unpacked/Cadio.app"
           spctl --assess --type execute --verbose=4 "$unpacked/Cadio.app"
