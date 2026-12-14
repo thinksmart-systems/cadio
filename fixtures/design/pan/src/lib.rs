@@ -13,6 +13,7 @@ pub fn pan() -> Part {
                 id: "pan/outer".to_owned(),
                 wall: 2.0,
                 open: Some("top".to_owned()),
+                ..Default::default()
             }),
         )
         .expect("one distinct id")
