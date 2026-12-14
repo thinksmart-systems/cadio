@@ -1,14 +1,15 @@
 import { createEffect, createMemo, createSignal, For } from 'solid-js'
 import { t } from '../i18n'
-import { diameter, gap, source, volume } from '../plate'
+import { diameter, gap, volume } from '../plate'
+import { project } from './Film'
 import { Arrow } from '../ui'
 import { fps, keys, anchors } from '../track.json'
 
-const calls = ['observe.report', 'doc.set_parameter', 'observe.report', 'observe.rust_dsl']
-const results = [volume(210), '21.0 → 22.4 mm', volume(224), source(224).match(/let bore:.*?;/)?.[0]]
+const calls = ['cargo test --test fit pilot_22', 'bore = pilot + 2.0 * clearance', 'cadio run plate-22.cadio', 'cargo test --test fit']
+const results = [gap(210), 'Ø21.0 → Ø22.4 mm', volume(224), 'Ø16 / Ø22 / Ø30 · +0.20 mm']
 const titles = () => [
-  t('Inspect the original plate','检查原始安装板'), t('Widen the bore','增大孔径'),
-  t('Measure the revised plate','重新测量安装板'), t('Read back the Rust','回读 Rust 源码'),
+  t('Find the interference','定位干涉'), t('Write the rule in Rust','用 Rust 定义规则'),
+  t('Rebuild the plate','重建安装板'), t('Verify three pilot sizes','复核三种凸台尺寸'),
 ]
 
 export function Fit() {
@@ -109,7 +110,7 @@ export function Fit() {
   return <section id="fit" class="proof padded" aria-labelledby="fit-title">
     <div class="intro" id="mcp">
       <h2 id="fit-title">{t('Let the agent','让智能体')}<br/>{t('check its work.','复核修改结果。')}</h2>
-      <p>{t('Follow one edit through MCP. The agent changes the bore, measures the plate and reads the new dimension back in Rust.', '跟随一次 MCP 操作，看智能体如何修改孔径、重新测量安装板，再从 Rust 源码中读回新尺寸。')}</p>
+      <p>{t('The agent replaces a fixed diameter with a rule in Rust. The CADIO CLI rebuilds the plate. The same test now checks three motor sizes.', '智能体把固定孔径改写成 Rust 公式，用 CADIO CLI 重建安装板，再用同一套测试验证三种电机尺寸。')}</p>
     </div>
     <div class="fit-grid">
       <figure class="fit-player" ref={el=>{player=el}}>
@@ -142,8 +143,8 @@ export function Fit() {
         }</For>
       </div>
     </div>
-    <div class="note"><span>{t('Recorded MCP calls and kernel volumes. Radial clearance is calculated from the bore and Ø22 mm reference pilot.', '回放已记录的 MCP 调用和内核体积数据。径向间隙根据孔径和 Ø22 mm 参考凸台计算。')}</span>
-      <a href="/plate/Replay.zip" download>{t('Get the replay files','下载复现文件')} <Arrow down/></a>
+    <div class="note"><span>{t('Recorded test results. The animation shows the Ø22 mm pilot. Clearance uses nominal diameters.', '回放实际测试结果。动画展示 Ø22 mm 凸台，径向间隙按标称直径计算。')}</span>
+      <a href={project}>{t('Run the film project','复现影片工程')} <Arrow/></a>
     </div>
   </section>
 }

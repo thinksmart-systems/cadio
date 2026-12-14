@@ -27,7 +27,8 @@ export function Local() {
     <div class="links">
       <button onClick={()=>show(true)}><strong>{t('Desktop','桌面应用')}</strong><span>{t('Build the workbench and open a model.','构建工作台，打开第一个模型。')}</span><b>{t('Quick start','快速开始')} <Arrow/></b></button>
       <a href={REPO_URL+'/tree/main/crates/cadio-design'}><strong>Rust DSL</strong><span>{t('Define parts, features and rules in Rust.','用 Rust 定义零件、特征和规则。')}</span><b>{t('Explore the crate','查看源码')} <Arrow/></b></a>
-      <button onClick={()=>show(false)}><strong>{t('Agent tools','智能体工具')}</strong><span>{t('Connect over MCP or a Unix socket.','通过 MCP 或 Unix 套接字连接。')}</span><b>{t('Agent guide','接入指南')} <Arrow/></b></button>
+      <a href={REPO_URL+'/tree/main/website/film'}><strong>{t('Agent project','智能体示例')}</strong><span>{t('Rebuild and test the plate from the film.','重建并测试影片中的安装板。')}</span><b>Rust + CLI <Arrow/></b></a>
+      <button onClick={()=>show(false)}><strong>{t('Integrations','工具集成')}</strong><span>{t('Connect over MCP or a Unix socket.','通过 MCP 或 Unix 套接字连接。')}</span><b>{t('Agent guide','接入指南')} <Arrow/></b></button>
       <a href={REPO_URL+'/blob/main/docs/architecture.md'}><strong>{t('Open source','开源架构')}</strong><span>{t('Inspect the Rust B-Rep kernel, exchange and viewer.','查看 Rust B-Rep 内核、文件交换与查看器。')}</span><b>{t('Architecture','架构文档')} <Arrow/></b></a>
     </div>
     <dialog ref={el=>{setup=el}} aria-labelledby="setup-title">

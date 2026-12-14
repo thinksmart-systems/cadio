@@ -36,17 +36,33 @@ Use Helvetica Neue with Helvetica and Arial fallbacks, PingFang SC for Chinese w
 - Use straight edges for buttons, dimension labels and selectors. Reserve circles for real geometry and controls such as slider thumbs. Host window controls follow platform conventions.
 - Name the action and object. “Widen the bore” is specific. Explain why an operation stopped and what the user can change next.
 
-## Motion and evidence
+## Brand film
+
+[The Last Stroke](https://usecad.io/film) pairs the approved wordmark with the upright, lower-case sign-off **for people and agents.** Keep the full product descriptor **3D CAD for people and agents.** on the homepage. Use the [pen touching the final O](../website/public/films/The-Last-Stroke.jpg) as the share image. Preserve the negative space around the mark.
+
+Start with the engineer’s requirement. An agent changes a rule in the [Rust project](../website/film/), emits a document, runs the CLI and checks the result. Put MCP and socket examples with the integration instructions. Clarify which measurements are recorded and which tools the viewer can run.
+
+## Motion identity
 
 Keep the opening still. Motion should reveal contact, a change in geometry or its result. The [12-second section view](../website/public/fit/fit.mp4) moves from the assembly to the shoulder and back. Playback is intentional, seekable and silent. Reduced motion uses five stills. The [interaction](../website/src/sections/Fit.tsx) and [frame keys](../website/src/track.json) keep readings tied to the same edit.
 
 | Asset | Purpose |
 | --- | --- |
-| [Will it fit?](../website/public/films/Bore.mp4) · 24 s | Establish the mechanical question, show the obstruction, change one dimension and seat the plate. |
+| [The Last Stroke](../website/public/films/The-Last-Stroke.mp4) · 25 s | Follow a failed fit from the design rule to a working plotter. Invite the viewer to try the original Ø21 mm bore or inspect the source after the film ends. |
 | [Review a change](../website/public/films/Plate.mp4) · 36 s | Trace the parameter through the model, measurement and replay. |
 | [Social preview](../website/public/share.png) | Keep the relationship between the bore and the pilot readable at small sizes. |
 
-The campaign uses original procedural 3D renders, a schematic reference motor and synthesized audio. The films use English titles with optional Chinese subtitles. The three-note sign-off uses 392, 587.33 and 784 Hz, 150 ms apart. Keep repeated editing silent.
+- Anchor the eye on the contact surface. Keep orange on the active bore, transfer attention to the pulley index, then follow the belt to the pen. Let the camera anticipate the next letter.
+- The web edition plays all 1,080 frames of the 45-second master at a uniform 1.8× speed (25 seconds at 43.2 fps). Preserve the continuous shot from 11.67 to 23.61 seconds on the web. The pen draws the actual lettering. Align the drawn mark with the supplied SVG before the dissolve. Hold the final frame before revealing playback actions outside the picture.
+- Keep subtitles selectable. Reserve space around code, decimal places and units. The film uses original 3D renders and a conceptual motor and plotter. The product sequence compresses a real engineering exercise.
+
+## Sonic identity
+
+Use contact and movement as sound cues. Align the two seating transients with the plate at frame 545 and the pulley at frame 600 (zero-based, 24 fps on the master). Derive motor pitch from the velocity of each axis and gate paper friction with pen contact. Preserve the air after the pen lifts.
+
+The synthesized sign-off plays 392, 587.33 and 784 Hz in ascending order at 150 ms intervals. It starts at 42.98 seconds in the master. Scale all cue times and subtitle timestamps by 5/9 for the web edition, preserving audio pitch. Sound begins only on request. Keep routine editing silent.
+
+## Evidence
 
 Use the [replay package](../website/public/plate/Replay.zip) with a local CADIO binary to verify the two endpoint volumes. The [sample table](../website/src/volumes.json) records 41 plate volumes in mm³, keyed by tenths of a millimetre. At Ø21.0 and Ø22.4 the 46 × 46 × 6 mm plate measures 10,617.84 and 10,331.51 mm³. Nominal radial clearance is half the difference between the bore and a reference Ø22 mm pilot. The website calculates it separately. The illustration establishes neither a measured assembly collision nor manufacturing tolerances.
 

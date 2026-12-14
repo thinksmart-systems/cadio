@@ -10,7 +10,7 @@ export default defineConfig({
       ASSETS: bindings.assets(),
     },
     assets: {
-      runWorkerFirst: ['/', '/index.html', '/_i18n/*'],
+      runWorkerFirst: ['/', '/index.html', '/film', '/film/', '/films/*', '/_i18n/*'],
     },
     domains: ['usecad.io', 'www.usecad.io', 'cadio.thinksmart.systems'],
   },

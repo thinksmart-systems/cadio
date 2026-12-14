@@ -6,6 +6,10 @@ The goal is functional independence from legacy C++ CAD stacks through exact mat
 
 The [native desktop migration](docs/native-desktop.md) documents the nsh 0.9.0 build, macOS and Linux installation, update channels, and release qualification.
 
+[![The Last Stroke. Watch the 25-second CADIO film.](website/public/films/The-Last-Stroke.jpg)](https://usecad.io/film)
+
+[Watch The Last Stroke · 0:25](https://usecad.io/film) · [Rebuild the plate in Rust and run the fit tests](website/film/)
+
 ## Verified Baseline (`main`)
 
 - **Pure safe Rust workspace (`unsafe_code = "deny"`)**: `~251k` source LOC across 6 crates (`cadio-model`, `cadio-kernel`, `cadio-exchange`, `cadio-viewer`, `cadio-design`, `cadio-app`) with `1,887` `#[test]` functions across the workspace.

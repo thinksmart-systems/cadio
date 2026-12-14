@@ -51,7 +51,9 @@ export function setLocale(next: Locale) {
   if (typeof document !== 'undefined') {
     document.cookie = `${LANG_COOKIE}=${next}; Path=/; Max-Age=31536000; SameSite=Lax`
     document.documentElement.lang = next === 'zh' ? 'zh-CN' : 'en'
-    document.title = next === 'zh' ? 'CADIO — 为人与智能体设计的三维 CAD' : 'CADIO — 3D CAD for people and agents'
+    document.title = document.querySelector('main.cinema')
+      ? (next === 'zh' ? '最后一笔 — CADIO' : 'The Last Stroke — CADIO')
+      : next === 'zh' ? 'CADIO — 为人与智能体设计的三维 CAD' : 'CADIO — 3D CAD for people and agents'
   }
   setLocaleSignal(next)
 }
