@@ -659,6 +659,8 @@ pub struct ContactEdgeInfo {
     /// One of `"INTERSECTING"`, `"CONTACT"`, `"NEAR_GAP"`, `"DISJOINT"`.
     pub state: String,
     pub gap: f64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gap_is_lower_bound: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlap_volume: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -862,6 +864,7 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
             b: edge.b,
             state: state_str.to_owned(),
             gap: edge.gap,
+            gap_is_lower_bound: edge.gap_is_lower_bound,
             overlap_volume: edge.overlap_volume,
             overlap_depth: edge.overlap_depth,
         });

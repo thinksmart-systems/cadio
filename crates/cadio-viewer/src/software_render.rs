@@ -65,7 +65,7 @@ impl SoftwareView {
 }
 
 /// Configuration for [`render_scene`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoftwareRenderOptions {
     pub width: u32,
     pub height: u32,
@@ -75,6 +75,9 @@ pub struct SoftwareRenderOptions {
     pub draw_edges: bool,
     pub surface_color: [u8; 3],
     pub edge_color: [u8; 3],
+    /// Optional 3D section clip plane `[nx, ny, nz, d]`: points with `dot(p, n) + d > 0`
+    /// are clipped away (matching the GPU viewport convention). Disabled when `n == [0, 0, 0]`.
+    pub section_plane: [f32; 4],
 }
 
 impl Default for SoftwareRenderOptions {
@@ -88,6 +91,7 @@ impl Default for SoftwareRenderOptions {
             draw_edges: true,
             surface_color: [186, 194, 206],
             edge_color: [26, 30, 38],
+            section_plane: [0.0; 4],
         }
     }
 }
@@ -277,24 +281,49 @@ fn render_single(
     let base_linear = srgb_to_linear_rgb(options.surface_color);
     let is_ortho = camera.projection() == Projection::Orthographic;
 
+    let section_active = {
+        let sp = options.section_plane;
+        sp[0] * sp[0] + sp[1] * sp[1] + sp[2] * sp[2] > 1e-12
+    };
+
     if options.draw_faces {
         let mut triangles = Vec::new();
+        let mut clipped = Vec::new();
         for entity in scene.iter().filter(|e| e.visible) {
             triangles.clear();
             collect_entity_triangles(entity, camera, viewport, &mut triangles);
             for tri in &triangles {
-                rasterize_triangle(
-                    tri,
-                    entity.closed,
-                    camera,
-                    viewport,
-                    is_ortho,
-                    base_linear,
-                    &mut rgba,
-                    &mut zbuf,
-                    options.width,
-                    options.height,
-                );
+                if section_active {
+                    clipped.clear();
+                    clip_triangle_to_section(*tri, options.section_plane, &mut clipped);
+                    for ctri in &clipped {
+                        rasterize_triangle(
+                            ctri,
+                            entity.closed,
+                            camera,
+                            viewport,
+                            is_ortho,
+                            base_linear,
+                            &mut rgba,
+                            &mut zbuf,
+                            options.width,
+                            options.height,
+                        );
+                    }
+                } else {
+                    rasterize_triangle(
+                        tri,
+                        entity.closed,
+                        camera,
+                        viewport,
+                        is_ortho,
+                        base_linear,
+                        &mut rgba,
+                        &mut zbuf,
+                        options.width,
+                        options.height,
+                    );
+                }
             }
         }
     }
@@ -307,19 +336,26 @@ fn render_single(
             for curve in &entity.edges {
                 let points = curve.sampled(camera, viewport);
                 for pair in points.windows(2) {
-                    rasterize_edge(
-                        pair[0],
-                        pair[1],
-                        camera,
-                        viewport,
-                        is_ortho,
-                        depth_bias,
-                        options.edge_color,
-                        &mut rgba,
-                        &mut zbuf,
-                        options.width,
-                        options.height,
-                    );
+                    let seg = if section_active {
+                        clip_segment_to_section(pair[0], pair[1], options.section_plane)
+                    } else {
+                        Some((pair[0], pair[1]))
+                    };
+                    if let Some((a, b)) = seg {
+                        rasterize_edge(
+                            a,
+                            b,
+                            camera,
+                            viewport,
+                            is_ortho,
+                            depth_bias,
+                            options.edge_color,
+                            &mut rgba,
+                            &mut zbuf,
+                            options.width,
+                            options.height,
+                        );
+                    }
                 }
             }
         }
@@ -337,6 +373,78 @@ struct RenderTri {
     pos: [Vec3; 3],
     norm: [Vec3; 3],
     face_normal: Vec3,
+}
+
+#[inline]
+fn section_signed_distance(p: Vec3, plane: [f32; 4]) -> f32 {
+    p.x * plane[0] + p.y * plane[1] + p.z * plane[2] + plane[3]
+}
+
+/// Clip a triangle against the section half-space `dot(p, n) + d <= 0` (matching GPU shader).
+fn clip_triangle_to_section(tri: RenderTri, plane: [f32; 4], out: &mut Vec<RenderTri>) {
+    let mut poly_pos = [Vec3::ZERO; 4];
+    let mut poly_norm = [Vec3::ZERO; 4];
+    let mut count = 0usize;
+
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        let pi = tri.pos[i];
+        let pj = tri.pos[j];
+        let ni = tri.norm[i];
+        let nj = tri.norm[j];
+        let di = section_signed_distance(pi, plane);
+        let dj = section_signed_distance(pj, plane);
+        let in_i = di <= 0.0;
+        let in_j = dj <= 0.0;
+
+        if in_i {
+            poly_pos[count] = pi;
+            poly_norm[count] = ni;
+            count += 1;
+        }
+        if in_i != in_j {
+            let denom = di - dj;
+            if denom.abs() > 1e-12 {
+                let t = (di / denom).clamp(0.0, 1.0);
+                poly_pos[count] = pi + (pj - pi) * t;
+                poly_norm[count] = (ni + (nj - ni) * t).normalize().unwrap_or(tri.face_normal);
+                count += 1;
+            }
+        }
+    }
+
+    if count >= 3 {
+        out.push(RenderTri {
+            pos: [poly_pos[0], poly_pos[1], poly_pos[2]],
+            norm: [poly_norm[0], poly_norm[1], poly_norm[2]],
+            face_normal: tri.face_normal,
+        });
+    }
+    if count == 4 {
+        out.push(RenderTri {
+            pos: [poly_pos[0], poly_pos[2], poly_pos[3]],
+            norm: [poly_norm[0], poly_norm[2], poly_norm[3]],
+            face_normal: tri.face_normal,
+        });
+    }
+}
+
+/// Clip a 3D edge segment to the kept half-space `dot(p, n) + d <= 0`.
+fn clip_segment_to_section(a: Vec3, b: Vec3, plane: [f32; 4]) -> Option<(Vec3, Vec3)> {
+    let da = section_signed_distance(a, plane);
+    let db = section_signed_distance(b, plane);
+    match (da <= 0.0, db <= 0.0) {
+        (true, true) => Some((a, b)),
+        (false, false) => None,
+        (true, false) => {
+            let t = (da / (da - db)).clamp(0.0, 1.0);
+            Some((a, a + (b - a) * t))
+        }
+        (false, true) => {
+            let t = (da / (da - db)).clamp(0.0, 1.0);
+            Some((a + (b - a) * t, b))
+        }
+    }
 }
 
 fn collect_entity_triangles(
@@ -411,7 +519,8 @@ fn collect_band_triangles(
         return;
     }
     let segments = band.segments(camera, viewport).max(8);
-    let (u, v) = ortho_basis(band.normal);
+    // Reuse `frame::basis_of` so `band.start` matches the exact angular basis of scene caps and edges.
+    let (u, v) = crate::frame::basis_of(band.normal);
     let axis = (band.high - band.low).normalize().unwrap_or(band.normal);
     let slope_dr = band.high_radius - band.low_radius;
     let height = (band.high - band.low).length().max(1e-6);
@@ -1094,6 +1203,53 @@ mod tests {
         assert_eq!(
             marker_pixels, 0,
             "edge behind the solid front plate must be occluded"
+        );
+    }
+
+    #[test]
+    fn section_plane_clips_geometry_beyond_half_space() {
+        let entity = unit_box_entity(Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 10.0, 10.0));
+        let mut camera = CameraState::default();
+        camera.set_z_up(true);
+        // Clip away everything with x > -1.0 (plane: +x + 1 > 0 -> entire box x in [0,10] clipped).
+        let opts = SoftwareRenderOptions {
+            width: 128,
+            height: 128,
+            view: SoftwareView::Iso,
+            section_plane: [1.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        };
+        let clipped =
+            render_scene(std::slice::from_ref(&entity), &camera, opts).expect("render clipped box");
+        assert!(
+            non_bg_bbox(&clipped, opts.background).is_none(),
+            "entire box in x=[0,10] must be clipped by x + 1 > 0"
+        );
+    }
+
+    #[test]
+    fn partial_band_uses_frame_basis_matching_scene_quads() {
+        let band = SceneBand {
+            low: Vec3::new(0.0, 0.0, 0.0),
+            low_radius: 5.0,
+            high: Vec3::new(0.0, 0.0, 10.0),
+            high_radius: 5.0,
+            normal: Vec3::new(0.0, 0.0, 1.0),
+            start: 0.0,
+            span: FRAC_PI_2,
+            outward: true,
+        };
+        let mut camera = CameraState::default();
+        camera.set_z_up(true);
+        let vp = Viewport::new(128.0, 128.0);
+        let scene_quads = band.quads(&camera, vp);
+        let mut tris = Vec::new();
+        collect_band_triangles(&band, &camera, vp, &mut tris);
+        // First vertex of first triangle must match first vertex of SceneBand::quads.
+        let diff = (tris[0].pos[0] - scene_quads[0][0]).length();
+        assert!(
+            diff < 1e-5,
+            "band start vertex diverged from SceneBand::quads by {diff}"
         );
     }
 }

@@ -118,6 +118,7 @@ pub fn software_capture(
         view,
         draw_faces: style.display.paints_faces(),
         draw_edges: style.display.paints_edges(),
+        section_plane: style.section_plane,
         ..cadio_viewer::SoftwareRenderOptions::default()
     };
     let rendered = cadio_viewer::render_scene(scene, camera, options)?;

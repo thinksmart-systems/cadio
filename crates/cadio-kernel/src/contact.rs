@@ -51,8 +51,13 @@ pub struct ContactEdge {
     pub a: String,
     pub b: String,
     pub state: ContactState,
-    /// Exact minimum surface-to-surface gap (`0.0` when intersecting or touching).
+    /// Exact minimum surface-to-surface gap (`0.0` when intersecting or touching),
+    /// or a broad-phase AABB lower bound when `gap_is_lower_bound` is `true`.
     pub gap: f64,
+    /// `true` when `DISJOINT` was proven by AABB broad-phase and `gap` is a lower bound
+    /// rather than an exact surface-to-surface distance.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gap_is_lower_bound: bool,
     /// Shared volume when `state == ContactState::Intersecting`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overlap_volume: Option<f64>,
@@ -145,20 +150,23 @@ fn classify_pair(
     };
 
     // Broad-phase fast path: AABBs separated beyond near_tol cannot intersect or near-gap.
+    // Report explicitly that `gap` is an AABB lower bound rather than an exact surface distance.
     if aabb_gap > contact_tols.near_tol {
         return ContactEdge {
             a,
             b,
             state: ContactState::Disjoint,
             gap: clean_gap(aabb_gap),
+            gap_is_lower_bound: true,
             overlap_volume: None,
             overlap_depth: None,
         };
     }
 
-    let exact_gap = bodies_gap(body_a, body_b, tolerance)
-        .map(|g| g.distance)
-        .unwrap_or(aabb_gap);
+    let (exact_gap, gap_is_lower_bound) = match bodies_gap(body_a, body_b, tolerance) {
+        Ok(g) => (g.distance, false),
+        Err(_) => (aabb_gap, true),
+    };
 
     if exact_gap <= contact_tols.contact_tol {
         if let Ok(Some(hit)) = exact_interference(body_a, body_b, tolerance)
@@ -170,6 +178,7 @@ fn classify_pair(
                 b,
                 state: ContactState::Intersecting,
                 gap: 0.0,
+                gap_is_lower_bound: false,
                 overlap_volume: Some(hit.overlap_volume),
                 overlap_depth: depth,
             };
@@ -179,6 +188,7 @@ fn classify_pair(
             b,
             state: ContactState::Contact,
             gap: clean_gap(exact_gap),
+            gap_is_lower_bound,
             overlap_volume: None,
             overlap_depth: None,
         };
@@ -190,6 +200,7 @@ fn classify_pair(
             b,
             state: ContactState::NearGap,
             gap: clean_gap(exact_gap),
+            gap_is_lower_bound,
             overlap_volume: None,
             overlap_depth: None,
         };
@@ -200,6 +211,7 @@ fn classify_pair(
         b,
         state: ContactState::Disjoint,
         gap: clean_gap(exact_gap),
+        gap_is_lower_bound,
         overlap_volume: None,
         overlap_depth: None,
     }
@@ -305,5 +317,9 @@ mod tests {
         let far_edge = find("a_base", "e_far");
         assert_eq!(far_edge.state, ContactState::Disjoint);
         assert!((far_edge.gap - 40.0).abs() < 1e-6);
+        assert!(far_edge.gap_is_lower_bound);
+        assert!(!touch_edge.gap_is_lower_bound);
+        assert!(!near_edge.gap_is_lower_bound);
+        assert!(!overlap_edge.gap_is_lower_bound);
     }
 }

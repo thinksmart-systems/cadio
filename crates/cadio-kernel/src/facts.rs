@@ -9,7 +9,7 @@
 
 use std::f64::consts::TAU;
 
-use cadio_model::{Body, Face, Point3, Sense, SurfaceDef, Tolerance, Vector3};
+use cadio_model::{Body, CurveDef, Face, Point3, Sense, SurfaceDef, Tolerance, Vector3};
 use serde::{Deserialize, Serialize};
 
 use crate::mass::face_area;
@@ -167,7 +167,8 @@ fn compile_planes(body: &Body, faces: &[&Face], tolerance: Tolerance) -> Vec<Pla
         let offset = dot(Vector3::from(*origin), outward);
         let area = face_area(body, face, surface).max(0.0);
         let pts = rim_points(body, face, 8);
-        let centroid = average_point(&pts).unwrap_or(*origin);
+        let centroid = planar_face_area_centroid(body, face, *origin, outward)
+            .unwrap_or_else(|| average_point(&pts).unwrap_or(*origin));
 
         if let Some(group) = groups.iter_mut().find(|g| {
             dot(g.normal, outward) > 1.0 - angular_tol && (g.offset - offset).abs() <= linear_tol
@@ -532,6 +533,76 @@ fn average_point(points: &[Point3]) -> Option<Point3> {
     Some(Point3::new(sum[0] * inv, sum[1] * inv, sum[2] * inv))
 }
 
+/// Exact Green's-theorem area centroid for a planar face (outer loop minus inner hole loops).
+fn planar_face_area_centroid(
+    body: &Body,
+    face: &Face,
+    origin: Point3,
+    outward: Vector3,
+) -> Option<Point3> {
+    let (u, v) = ortho_basis(outward);
+    let origin_v = Vector3::from(origin);
+    let mut total_area = 0.0f64;
+    let mut total_mu = 0.0f64;
+    let mut total_mv = 0.0f64;
+
+    for (loop_idx, loop_) in face.loops.iter().enumerate() {
+        let mut ring: Vec<[f64; 2]> = Vec::new();
+        for coedge in &loop_.coedges {
+            let Some(edge) = body.edge(coedge.edge) else {
+                continue;
+            };
+            let Some(curve) = body.curve(edge.curve) else {
+                continue;
+            };
+            let steps = match curve {
+                CurveDef::Line { .. } => 1usize,
+                _ => 64usize,
+            };
+            for step in 0..steps {
+                let t = step as f64 / steps as f64;
+                let t = if coedge.sense == Sense::Reversed {
+                    1.0 - t
+                } else {
+                    t
+                };
+                let d = Vector3::from(curve.point_at(t)) - origin_v;
+                ring.push([dot(d, u), dot(d, v)]);
+            }
+        }
+        if ring.len() < 3 {
+            continue;
+        }
+        let mut a2 = 0.0f64;
+        let mut mu6 = 0.0f64;
+        let mut mv6 = 0.0f64;
+        for i in 0..ring.len() {
+            let p0 = ring[i];
+            let p1 = ring[(i + 1) % ring.len()];
+            let cross_term = p0[0] * p1[1] - p1[0] * p0[1];
+            a2 += cross_term;
+            mu6 += (p0[0] + p1[0]) * cross_term;
+            mv6 += (p0[1] + p1[1]) * cross_term;
+        }
+        if a2.abs() <= 1e-18 {
+            continue;
+        }
+        let orient = if a2 >= 0.0 { 1.0 } else { -1.0 };
+        let loop_sign = if loop_idx == 0 { 1.0 } else { -1.0 };
+        total_area += loop_sign * (0.5 * a2.abs());
+        total_mu += loop_sign * orient * (mu6 / 6.0);
+        total_mv += loop_sign * orient * (mv6 / 6.0);
+    }
+
+    if total_area.abs() <= 1e-12 {
+        return None;
+    }
+    let uc = total_mu / total_area;
+    let vc = total_mv / total_area;
+    let c = origin_v + u * uc + v * vc;
+    Some(Point3::new(c.x, c.y, c.z))
+}
+
 fn clean_scalar(v: f64) -> f64 {
     if v.abs() < 1e-12 { 0.0 } else { v }
 }
@@ -650,5 +721,45 @@ mod tests {
         assert!(!facts.symmetry.x, "off-center bore must break X symmetry");
         assert!(facts.symmetry.y, "bore centered in Y preserves Y symmetry");
         assert!(facts.symmetry.z, "through-bore preserves Z symmetry");
+        // Off-center bore at x=3, r=2 shifts top +z face area centroid to negative X:
+        // (0 * 200 - 3 * pi * 4) / (200 - pi * 4).
+        let top = facts
+            .planes
+            .iter()
+            .find(|p| p.orientation == "+z")
+            .expect("+z plane");
+        let hole_area = std::f64::consts::PI * 4.0;
+        let expected_x = (-3.0 * hole_area) / (200.0 - hole_area);
+        assert!(
+            (top.centroid[0] - expected_x).abs() < 1e-3,
+            "expected off-center bored cap centroid x={expected_x}, got {}",
+            top.centroid[0]
+        );
+    }
+
+    #[test]
+    fn trapezoid_planar_face_reports_exact_area_centroid() {
+        let tol = Tolerance::default();
+        let profile = Profile::polyline(&[
+            cadio_model::Point2::new(0.0, 0.0),
+            cadio_model::Point2::new(4.0, 0.0),
+            cadio_model::Point2::new(2.0, 2.0),
+            cadio_model::Point2::new(0.0, 2.0),
+        ])
+        .expect("trapezoid polyline");
+        let prism = extrude(&profile, Limit::offset(1.0), Limit::offset(1.0), tol)
+            .expect("extrude trapezoid");
+        let facts = compile_body_facts(&prism, tol);
+        let top = facts
+            .planes
+            .iter()
+            .find(|p| p.orientation == "+z")
+            .expect("+z cap");
+        assert!(
+            (top.centroid[0] - 14.0 / 9.0).abs() < 1e-9
+                && (top.centroid[1] - 8.0 / 9.0).abs() < 1e-9,
+            "expected trapezoid area centroid (14/9, 8/9), got {:?}",
+            top.centroid
+        );
     }
 }

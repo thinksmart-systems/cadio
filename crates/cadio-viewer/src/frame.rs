@@ -450,7 +450,7 @@ fn arc_segments(
 }
 
 /// Two unit vectors perpendicular to `normal` and to each other.
-fn basis_of(normal: Vec3) -> (Vec3, Vec3) {
+pub(crate) fn basis_of(normal: Vec3) -> (Vec3, Vec3) {
     let helper = if normal.x.abs() < 0.9 {
         Vec3::new(1.0, 0.0, 0.0)
     } else {
