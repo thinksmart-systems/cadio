@@ -290,9 +290,12 @@ enum WorkerCommand {
     Shutdown,
 }
 
-struct ApCall {
-    request: ApRequest,
-    reply: mpsc::Sender<Result<ApResponse, ErrorCode>>,
+enum ApMessage {
+    Call {
+        request: ApRequest,
+        reply: mpsc::Sender<Result<ApResponse, ErrorCode>>,
+    },
+    Reset,
 }
 
 struct WindowApListener {
@@ -303,10 +306,7 @@ struct WindowApListener {
 }
 
 impl WindowApListener {
-    fn open(
-        sender: async_channel::Sender<ApCall>,
-        reset_sender: async_channel::Sender<()>,
-    ) -> std::io::Result<Self> {
+    fn open(sender: async_channel::Sender<ApMessage>) -> std::io::Result<Self> {
         let dir = std::env::temp_dir().join(format!("cadio-ap-win-{}", std::process::id()));
         let server = ApServer::open_in(&dir)?;
         let socket = server.socket().to_path_buf();
@@ -339,7 +339,7 @@ impl WindowApListener {
                         };
                         let (reply_tx, reply_rx) = mpsc::channel();
                         if sender
-                            .send_blocking(ApCall {
+                            .send_blocking(ApMessage::Call {
                                 request: frame.request,
                                 reply: reply_tx,
                             })
@@ -366,7 +366,7 @@ impl WindowApListener {
                         }
                     }
                     *stream_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                    let _ = reset_sender.send_blocking(());
+                    let _ = sender.send_blocking(ApMessage::Reset);
                 }
                 server.close();
             })?;
@@ -406,11 +406,10 @@ struct AlanWorker {
 
 impl AlanWorker {
     fn spawn(
-        ap_tx: async_channel::Sender<ApCall>,
-        reset_tx: async_channel::Sender<()>,
+        ap_tx: async_channel::Sender<ApMessage>,
         update_tx: async_channel::Sender<AlanBarUpdate>,
     ) -> std::io::Result<Self> {
-        let ap_listener = WindowApListener::open(ap_tx, reset_tx)?;
+        let ap_listener = WindowApListener::open(ap_tx)?;
         let ap_socket = ap_listener.socket.clone();
         let (cmd_tx, cmd_rx) = async_channel::bounded::<WorkerCommand>(16);
         let thread = thread::Builder::new()
@@ -1064,29 +1063,27 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
 
 /// Mount the lazy `⌘K` Alan bridge onto the NSH workbench.
 pub(super) fn mount(workbench: Rc<RefCell<Workbench>>, changed: Signal<u64>) {
-    let (ap_tx, ap_rx) = async_channel::bounded::<ApCall>(32);
-    let (reset_tx, reset_rx) = async_channel::bounded::<()>(8);
+    let (ap_tx, ap_rx) = async_channel::bounded::<ApMessage>(32);
     let (update_tx, update_rx) = async_channel::bounded::<AlanBarUpdate>(64);
     let worker: Rc<RefCell<Option<AlanWorker>>> = Rc::new(RefCell::new(None));
     let ap_state = Rc::new(RefCell::new(WindowApState::new()));
 
-    // Pump /mnt/cadio aP requests on the UI thread for instant viewport updates.
+    // Pump /mnt/cadio aP requests and connection resets in strict FIFO order on the UI thread.
     let wb_ap = workbench.clone();
-    let ap_dispatch = ap_state.clone();
     let _ap_task = spawn(async move {
-        while let Ok(call) = ap_rx.recv().await {
-            let result = ap_dispatch
-                .borrow_mut()
-                .handle(&mut wb_ap.borrow_mut(), call.request);
-            let _ = call.reply.send(result);
-            changed.update(|v| *v = v.wrapping_add(1));
-        }
-    });
-
-    let ap_reset = ap_state;
-    let _reset_task = spawn(async move {
-        while reset_rx.recv().await.is_ok() {
-            ap_reset.borrow_mut().reset_fids();
+        while let Ok(msg) = ap_rx.recv().await {
+            match msg {
+                ApMessage::Call { request, reply } => {
+                    let result = ap_state
+                        .borrow_mut()
+                        .handle(&mut wb_ap.borrow_mut(), request);
+                    let _ = reply.send(result);
+                    changed.update(|v| *v = v.wrapping_add(1));
+                }
+                ApMessage::Reset => {
+                    ap_state.borrow_mut().reset_fids();
+                }
+            }
         }
     });
 
@@ -1124,7 +1121,7 @@ pub(super) fn mount(workbench: Rc<RefCell<Workbench>>, changed: Signal<u64>) {
                 *slot = None;
             }
             if slot.is_none() {
-                match AlanWorker::spawn(ap_tx.clone(), reset_tx.clone(), update_tx.clone()) {
+                match AlanWorker::spawn(ap_tx.clone(), update_tx.clone()) {
                     Ok(w) => *slot = Some(w),
                     Err(err) => {
                         let mut wb = workbench.borrow_mut();
