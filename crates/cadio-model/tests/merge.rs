@@ -501,3 +501,31 @@ fn a_feature_finish_is_independent_of_its_stock_and_edge_operations() {
         }
     }
 }
+
+#[test]
+fn independent_finish_fields_merge_but_replacement_clears_unspecified_edges() {
+    let mut base = plate();
+    base.push(Record::new(
+        "h2",
+        "doc.fillet",
+        json!({"id":"f1","radius":1,"edges":[0]}),
+    ));
+    let (mut a, mut b) = (base.clone(), base.clone());
+    a.program[1].params["radius"] = json!(2);
+    b.program[1].params["edges"] = json!([1]);
+    for (left, right) in [(&a, &b), (&b, &a)] {
+        assert_eq!(
+            merge(&base, left, right).unwrap().program[1].params,
+            json!({"id":"f1","radius":2,"edges":[1]})
+        );
+    }
+    a.push(Record::new(
+        "h3",
+        "doc.fillet",
+        json!({"id":"f1","radius":3}),
+    ));
+    assert_eq!(
+        merge(&base, &a, &b).unwrap_err().target,
+        "feature.f1.doc.fillet.edges"
+    );
+}

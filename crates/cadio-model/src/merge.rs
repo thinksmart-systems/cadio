@@ -187,6 +187,13 @@ fn assignments<'a>(
                 retire(format!("mate.{id}."));
                 continue;
             }
+            // A later recipe finish replaces all its fields, including omitted edges.
+            commands::FILLET | "doc.fillet_four"
+                if r.params["edge_ids"].is_null() && r.params["seed_edge"].is_null() =>
+            {
+                owner = format!("{owner}.{cmd}");
+                retire(format!("{owner}."));
+            }
             "doc.place" => {
                 for axis in ["x", "y", "z", "spin", "tilt", "roll"] {
                     values.remove(&format!("{owner}.{axis}"));
@@ -208,21 +215,12 @@ fn assignments<'a>(
                 let Some(tail) = key.strip_prefix(&path) else {
                     break;
                 };
-                if field.is_empty() || tail.is_empty() || tail.starts_with(['.', '[']) {
+                if tail.is_empty() || tail.starts_with(['.', '[']) {
                     expressions.push(expr.as_str());
                 }
             }
             values.insert(key, Assignment { value, expressions });
         };
-        // The recipe stores a single finish including its selected edges.
-        // Topology-addressed blends remain separate operations.
-        if matches!(cmd, commands::FILLET | "doc.fillet_four")
-            && r.params["edge_ids"].is_null()
-            && r.params["seed_edge"].is_null()
-        {
-            write(format!("feature.{id}.{cmd}"), "", &r.params);
-            continue;
-        }
         let (fields, prefix) = match cmd {
             commands::MATE => {
                 let kind = &r.params["kind"];
