@@ -14,8 +14,9 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
+use std::time::Duration;
 
 use alan_app_sdk::{AlanRuntime, AlanRuntimeConfig, AppEvent, MountAccess};
 use nsh_core::element::{Signal, cleanup, effect, spawn};
@@ -297,6 +298,7 @@ struct ApCall {
 struct WindowApListener {
     socket: PathBuf,
     active: Arc<AtomicBool>,
+    active_stream: Arc<Mutex<Option<UnixStream>>>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -309,7 +311,9 @@ impl WindowApListener {
         let server = ApServer::open_in(&dir)?;
         let socket = server.socket().to_path_buf();
         let active = Arc::new(AtomicBool::new(true));
+        let active_stream = Arc::new(Mutex::new(None::<UnixStream>));
         let running = active.clone();
+        let stream_slot = active_stream.clone();
         let thread = thread::Builder::new()
             .name("cadio-window-ap".into())
             .spawn(move || {
@@ -324,6 +328,10 @@ impl WindowApListener {
                     let Ok(clone) = stream.try_clone() else {
                         continue;
                     };
+                    if let Ok(shutdown_handle) = stream.try_clone() {
+                        *stream_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(shutdown_handle);
+                    }
                     let mut reader = BufReader::new(clone);
                     while running.load(Ordering::Acquire) {
                         let Ok(Some(frame)) = read_request_frame(&mut reader) else {
@@ -339,7 +347,17 @@ impl WindowApListener {
                         {
                             break;
                         }
-                        let Ok(result) = reply_rx.recv() else {
+                        let result = loop {
+                            if !running.load(Ordering::Acquire) {
+                                break None;
+                            }
+                            match reply_rx.recv_timeout(Duration::from_millis(25)) {
+                                Ok(res) => break Some(res),
+                                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+                            }
+                        };
+                        let Some(result) = result else {
                             break;
                         };
                         let response = WireResponseFrame::from_result(frame.tag, result);
@@ -347,6 +365,7 @@ impl WindowApListener {
                             break;
                         }
                     }
+                    *stream_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     let _ = reset_sender.send_blocking(());
                 }
                 server.close();
@@ -354,6 +373,7 @@ impl WindowApListener {
         Ok(Self {
             socket,
             active,
+            active_stream,
             thread: Some(thread),
         })
     }
@@ -362,6 +382,14 @@ impl WindowApListener {
 impl Drop for WindowApListener {
     fn drop(&mut self) {
         self.active.store(false, Ordering::Release);
+        if let Some(stream) = self
+            .active_stream
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
         let _ = UnixStream::connect(&self.socket);
         if let Some(worker) = self.thread.take() {
             let _ = worker.join();
@@ -718,7 +746,7 @@ impl WindowApState {
                 Ok(ApResponse::Open { qid })
             }
             ApRequest::Read { fid, offset, count } => {
-                let (node, needs_commit, pending) = {
+                let (node, mode, needs_commit, pending) = {
                     let s = self.fids.get(&fid).ok_or(ErrorCode::NotFound)?;
                     if !matches!(s.mode, Some(OpenMode::Read | OpenMode::ReadWrite)) {
                         return Err(ErrorCode::NoAccess);
@@ -735,13 +763,28 @@ impl WindowApState {
                     } else {
                         Vec::new()
                     };
-                    (s.node, commit, buf)
+                    (s.node, s.mode, commit, buf)
                 };
                 if needs_commit {
                     let out = self.commit_write(wb, node, &pending)?;
                     let s = self.fids.get_mut(&fid).ok_or(ErrorCode::NotFound)?;
                     s.read_buf = out;
                     s.committed = true;
+                } else if node.is_writable()
+                    && matches!(mode, Some(OpenMode::ReadWrite))
+                    && self
+                        .fids
+                        .get(&fid)
+                        .is_some_and(|s| s.read_buf.is_empty() && s.write_buf.is_empty())
+                {
+                    let last = match node {
+                        NodeId::Ctl => self.last_ctl.clone(),
+                        NodeId::PlanRun => self.last_plan.clone(),
+                        _ => Vec::new(),
+                    };
+                    if let Some(s) = self.fids.get_mut(&fid) {
+                        s.read_buf = last;
+                    }
                 }
                 let s = self.fids.get(&fid).ok_or(ErrorCode::NotFound)?;
                 let cap = (count as usize).min(MAX_READ_CHUNK_BYTES);
