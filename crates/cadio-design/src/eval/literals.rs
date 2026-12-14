@@ -324,7 +324,9 @@ impl EvalCtx<'_> {
                 };
                 let selector = match field_vals.get("selector") {
                     Some((Value::Option(Some(inner)), fspan)) => {
-                        Some(expect_edge_selector(inner, *fspan, self.source)?)
+                        let tq = expect_tracked_edge_query(inner, *fspan, self.source)?;
+                        tq.push_fields("selector", active_loop, &mut fields);
+                        Some(tq.query.into_selector())
                     }
                     Some((Value::Option(None), _)) | None => None,
                     Some((other, fspan)) => {
@@ -488,7 +490,9 @@ impl EvalCtx<'_> {
                 };
                 let selector = match field_vals.get("selector") {
                     Some((Value::Option(Some(inner)), fspan)) => {
-                        Some(expect_edge_selector(inner, *fspan, self.source)?)
+                        let tq = expect_tracked_edge_query(inner, *fspan, self.source)?;
+                        tq.push_fields("selector", active_loop, &mut fields);
+                        Some(tq.query.into_selector())
                     }
                     Some((Value::Option(None), _)) | None => None,
                     Some((other, fspan)) => {
@@ -935,9 +939,9 @@ impl EvalCtx<'_> {
                     Some((v, fspan)) => expect_opt_str(v, *fspan, self.source)?,
                     None => None,
                 };
-                let selector = match field_vals.get("selector") {
+                let tracked_selector = match field_vals.get("selector") {
                     Some((Value::Option(Some(inner)), fspan)) => {
-                        Some(expect_face_selector(inner, *fspan, self.source)?)
+                        Some(expect_tracked_face_query(inner, *fspan, self.source)?)
                     }
                     Some((Value::Option(None), _)) | None => None,
                     Some((other, fspan)) => {
@@ -954,6 +958,10 @@ impl EvalCtx<'_> {
                 neutral_plane.push_fields("neutral_plane", active_loop, &mut fields);
                 pull_direction.push_fields("pull_direction", active_loop, &mut fields);
                 push_scalar_field("angle_degrees", &angle_degrees, active_loop, &mut fields);
+                let selector = tracked_selector.map(|tq| {
+                    tq.push_fields("selector", active_loop, &mut fields);
+                    tq.query.into_selector()
+                });
                 Ok(Value::Command(TrackedCommand {
                     command: Command::Draft(DraftParams {
                         id,
@@ -1193,9 +1201,9 @@ impl EvalCtx<'_> {
                         ));
                     }
                 };
-                let selector = match field_vals.get("selector") {
+                let tracked_selector = match field_vals.get("selector") {
                     Some((Value::Option(Some(inner)), fspan)) => {
-                        Some(expect_face_selector(inner, *fspan, self.source)?)
+                        Some(expect_tracked_face_query(inner, *fspan, self.source)?)
                     }
                     Some((Value::Option(None), _)) | None => None,
                     Some((other, fspan)) => {
@@ -1208,7 +1216,11 @@ impl EvalCtx<'_> {
                         ));
                     }
                 };
-                let fields = self.scalar_fields(&[("wall", wall.clone())], active_loop);
+                let mut fields = self.scalar_fields(&[("wall", wall.clone())], active_loop);
+                let selector = tracked_selector.map(|tq| {
+                    tq.push_fields("selector", active_loop, &mut fields);
+                    tq.query.into_selector()
+                });
                 Ok(Value::Command(TrackedCommand {
                     command: Command::Shell(ShellParams {
                         id,

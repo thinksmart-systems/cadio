@@ -34,11 +34,11 @@ impl EvalCtx<'_> {
             }
             "faces" | "cadio_design::faces" | "cadio_design::selector::faces" => {
                 check_arity(&fn_name, &args, 0, span, self.source)?;
-                Ok(Value::FaceQuery(faces()))
+                Ok(Value::FaceQuery(TrackedFaceQuery::new(faces())))
             }
             "edges" | "cadio_design::edges" | "cadio_design::selector::edges" => {
                 check_arity(&fn_name, &args, 0, span, self.source)?;
-                Ok(Value::EdgeQuery(edges()))
+                Ok(Value::EdgeQuery(TrackedEdgeQuery::new(edges())))
             }
             "Assembly::new" | "cadio_design::Assembly::new" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;

@@ -4,11 +4,245 @@
 use cadio_model::Record;
 use cadio_model::commands::{ChamferParams, DraftParams, FilletParams, ShellParams};
 use cadio_model::commands::{DirectionRef, PlaneRef};
+use cadio_model::selector::{Axis, EdgeSelector, FaceSelector, SurfaceKindFilter};
 
 use super::{
     LiftContext, SourceWriter, UsedImports, opt_str_owned, push_direction_ref_expr,
     push_plane_ref_expr, push_vec3_fields, rust_str, strip_part_prefix,
 };
+
+fn axis_ident(axis: Axis) -> &'static str {
+    match axis {
+        Axis::X => "Axis::X",
+        Axis::Y => "Axis::Y",
+        Axis::Z => "Axis::Z",
+    }
+}
+
+fn surface_kind_ident(kind: SurfaceKindFilter) -> &'static str {
+    match kind {
+        SurfaceKindFilter::Plane => "SurfaceKindFilter::Plane",
+        SurfaceKindFilter::Cylinder => "SurfaceKindFilter::Cylinder",
+        SurfaceKindFilter::Cone => "SurfaceKindFilter::Cone",
+        SurfaceKindFilter::Sphere => "SurfaceKindFilter::Sphere",
+        SurfaceKindFilter::Torus => "SurfaceKindFilter::Torus",
+        SurfaceKindFilter::Nurbs => "SurfaceKindFilter::Nurbs",
+    }
+}
+
+fn push_face_leaf_suffix(
+    w: &mut SourceWriter,
+    selector: &FaceSelector,
+    path: &str,
+    record: &Record,
+    record_index: usize,
+    bindings: &LiftContext<'_>,
+) -> bool {
+    match selector {
+        FaceSelector::Top => w.push_str(".top()"),
+        FaceSelector::Bottom => w.push_str(".bottom()"),
+        FaceSelector::Front => w.push_str(".front()"),
+        FaceSelector::Back => w.push_str(".back()"),
+        FaceSelector::Left => w.push_str(".left()"),
+        FaceSelector::Right => w.push_str(".right()"),
+        FaceSelector::Sides => w.push_str(".sides()"),
+        FaceSelector::MaxAxis { axis } => w.push_str(&format!(".max_axis({})", axis_ident(*axis))),
+        FaceSelector::MinAxis { axis } => w.push_str(&format!(".min_axis({})", axis_ident(*axis))),
+        FaceSelector::CoordGt { axis, value } => {
+            w.push_str(&format!(".coord_gt({}, ", axis_ident(*axis)));
+            w.push_field(
+                *value,
+                record,
+                record_index,
+                &format!("{path}.value"),
+                "value",
+                bindings,
+            );
+            w.push_str(")");
+        }
+        FaceSelector::CoordLt { axis, value } => {
+            w.push_str(&format!(".coord_lt({}, ", axis_ident(*axis)));
+            w.push_field(
+                *value,
+                record,
+                record_index,
+                &format!("{path}.value"),
+                "value",
+                bindings,
+            );
+            w.push_str(")");
+        }
+        FaceSelector::SurfaceKind { surface } => {
+            w.push_str(&format!(".surface_kind({})", surface_kind_ident(*surface)))
+        }
+        FaceSelector::Bore => w.push_str(".bore()"),
+        FaceSelector::Boss => w.push_str(".boss()"),
+        FaceSelector::CreatedBy { feature } => w.push_str(&format!(".created_by({feature:?})")),
+        _ => return false,
+    }
+    true
+}
+
+fn push_face_selector_expr(
+    w: &mut SourceWriter,
+    selector: &FaceSelector,
+    path: &str,
+    record: &Record,
+    record_index: usize,
+    bindings: &LiftContext<'_>,
+) {
+    if matches!(selector, FaceSelector::All) {
+        w.push_str("faces()");
+        return;
+    }
+    match selector {
+        FaceSelector::And { selectors } => {
+            w.push_str("faces()");
+            for (idx, child) in selectors.iter().enumerate() {
+                let child_path = format!("{path}.selectors[{idx}]");
+                if !push_face_leaf_suffix(w, child, &child_path, record, record_index, bindings) {
+                    w.push_str(".and(");
+                    push_face_selector_expr(w, child, &child_path, record, record_index, bindings);
+                    w.push_str(")");
+                }
+            }
+        }
+        FaceSelector::Or { selectors } => {
+            for (idx, child) in selectors.iter().enumerate() {
+                if idx > 0 {
+                    w.push_str(".or(");
+                }
+                let child_path = format!("{path}.selectors[{idx}]");
+                push_face_selector_expr(w, child, &child_path, record, record_index, bindings);
+                if idx > 0 {
+                    w.push_str(")");
+                }
+            }
+        }
+        FaceSelector::Not { selector: inner } => {
+            push_face_selector_expr(
+                w,
+                inner,
+                &format!("{path}.selector"),
+                record,
+                record_index,
+                bindings,
+            );
+            w.push_str(".not()");
+        }
+        leaf => {
+            w.push_str("faces()");
+            let _ = push_face_leaf_suffix(w, leaf, path, record, record_index, bindings);
+        }
+    }
+}
+
+fn push_edge_leaf_suffix(
+    w: &mut SourceWriter,
+    selector: &EdgeSelector,
+    path: &str,
+    record: &Record,
+    record_index: usize,
+    bindings: &LiftContext<'_>,
+) -> bool {
+    match selector {
+        EdgeSelector::Vertical => w.push_str(".vertical()"),
+        EdgeSelector::Horizontal => w.push_str(".horizontal()"),
+        EdgeSelector::TopRim => w.push_str(".top_rim()"),
+        EdgeSelector::BottomRim => w.push_str(".bottom_rim()"),
+        EdgeSelector::OuterRim => w.push_str(".outer_rim()"),
+        EdgeSelector::Convex => w.push_str(".convex()"),
+        EdgeSelector::Concave => w.push_str(".concave()"),
+        EdgeSelector::Sharp { min_deg } => {
+            w.push_str(".sharp(");
+            w.push_field(
+                *min_deg,
+                record,
+                record_index,
+                &format!("{path}.min_deg"),
+                "min_deg",
+                bindings,
+            );
+            w.push_str(")");
+        }
+        EdgeSelector::SeamOf { feature } => w.push_str(&format!(".seam_of({feature:?})")),
+        EdgeSelector::OnFaces { faces } => {
+            w.push_str(".on_faces(");
+            push_face_selector_expr(
+                w,
+                faces,
+                &format!("{path}.faces"),
+                record,
+                record_index,
+                bindings,
+            );
+            w.push_str(")");
+        }
+        EdgeSelector::Between { a, b } => {
+            w.push_str(".between(");
+            push_face_selector_expr(w, a, &format!("{path}.a"), record, record_index, bindings);
+            w.push_str(", ");
+            push_face_selector_expr(w, b, &format!("{path}.b"), record, record_index, bindings);
+            w.push_str(")");
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn push_edge_selector_expr(
+    w: &mut SourceWriter,
+    selector: &EdgeSelector,
+    path: &str,
+    record: &Record,
+    record_index: usize,
+    bindings: &LiftContext<'_>,
+) {
+    if matches!(selector, EdgeSelector::All) {
+        w.push_str("edges()");
+        return;
+    }
+    match selector {
+        EdgeSelector::And { selectors } => {
+            w.push_str("edges()");
+            for (idx, child) in selectors.iter().enumerate() {
+                let child_path = format!("{path}.selectors[{idx}]");
+                if !push_edge_leaf_suffix(w, child, &child_path, record, record_index, bindings) {
+                    w.push_str(".and(");
+                    push_edge_selector_expr(w, child, &child_path, record, record_index, bindings);
+                    w.push_str(")");
+                }
+            }
+        }
+        EdgeSelector::Or { selectors } => {
+            for (idx, child) in selectors.iter().enumerate() {
+                if idx > 0 {
+                    w.push_str(".or(");
+                }
+                let child_path = format!("{path}.selectors[{idx}]");
+                push_edge_selector_expr(w, child, &child_path, record, record_index, bindings);
+                if idx > 0 {
+                    w.push_str(")");
+                }
+            }
+        }
+        EdgeSelector::Not { selector: inner } => {
+            push_edge_selector_expr(
+                w,
+                inner,
+                &format!("{path}.selector"),
+                record,
+                record_index,
+                bindings,
+            );
+            w.push_str(".not()");
+        }
+        leaf => {
+            w.push_str("edges()");
+            let _ = push_edge_leaf_suffix(w, leaf, path, record, record_index, bindings);
+        }
+    }
+}
 
 pub(super) fn finish_edge_fallback(
     w: &mut SourceWriter,
@@ -55,11 +289,12 @@ pub(super) fn try_lift_fillet_selector(
     }
     imports.selectors = true;
     w.push_str(&format!(
-        "        .fillet_selected({}, {}, {}, ",
+        "        .fillet_selected({}, {}, ",
         rust_str(feature_id),
         rust_str(target),
-        crate::selector::format_edge_selector(selector),
     ));
+    push_edge_selector_expr(w, selector, "selector", record, record_index, bindings);
+    w.push_str(", ");
     w.push_field(p.radius, record, record_index, "radius", "radius", bindings);
     w.push_line(")");
     true
@@ -88,10 +323,9 @@ pub(super) fn lift_shell_record(
             rust_str(target)
         ));
         w.push_field(p.wall, record, record_index, "wall", "wall", bindings);
-        w.push_line(&format!(
-            ", {})",
-            crate::selector::format_face_selector(selector)
-        ));
+        w.push_str(", ");
+        push_face_selector_expr(w, selector, "selector", record, record_index, bindings);
+        w.push_line(")");
     } else if let Some(face_ids) = &p.face_ids {
         imports.cmd_imports.insert("Command");
         imports.cmd_imports.insert("ShellParams");
@@ -152,11 +386,12 @@ pub(super) fn try_lift_chamfer_selector(
     }
     imports.selectors = true;
     w.push_str(&format!(
-        "        .chamfer_selected({}, {}, {}, ",
+        "        .chamfer_selected({}, {}, ",
         rust_str(feature_id),
         rust_str(target),
-        crate::selector::format_edge_selector(selector),
     ));
+    push_edge_selector_expr(w, selector, "selector", record, record_index, bindings);
+    w.push_str(", ");
     w.push_field(
         p.distance,
         record,
@@ -196,11 +431,12 @@ pub(super) fn lift_draft_record(
     {
         imports.selectors = true;
         w.push_str(&format!(
-            "        .draft_selected({}, {}, {}, ",
+            "        .draft_selected({}, {}, ",
             rust_str(feature_id),
             rust_str(target),
-            crate::selector::format_face_selector(selector),
         ));
+        push_face_selector_expr(w, selector, "selector", record, record_index, bindings);
+        w.push_str(", ");
         match &p.neutral_plane {
             PlaneRef::Named(name) => w.push_str(&rust_str(name)),
             PlaneRef::Explicit(_) => push_plane_ref_expr(
@@ -317,20 +553,20 @@ pub(super) fn lift_draft_record(
             "angle_degrees",
             bindings,
         );
-        let selector_expr = match &p.selector {
-            Some(sel) => {
-                imports.selectors = true;
-                format!(
-                    "Some({}.into_selector())",
-                    crate::selector::format_face_selector(sel)
-                )
-            }
-            None => "None".to_owned(),
-        };
-        w.push_line(&format!(
-            ", unit: {}, selector: {selector_expr} }}))",
+        w.push_str(&format!(
+            ", unit: {}, selector: ",
             opt_str_owned(p.unit.as_deref())
         ));
+        match &p.selector {
+            Some(sel) => {
+                imports.selectors = true;
+                w.push_str("Some(");
+                push_face_selector_expr(w, sel, "selector", record, record_index, bindings);
+                w.push_str(".into_selector())");
+            }
+            None => w.push_str("None"),
+        }
+        w.push_line(" }))");
         w.push_line("        .expect(\"valid unique feature id\")");
     }
     let end_line = w.current_line() - 1;

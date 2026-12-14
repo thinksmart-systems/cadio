@@ -992,13 +992,13 @@ pub(super) fn expect_surface_kind(
     }
 }
 
-pub(super) fn expect_face_selector(
+pub(super) fn expect_tracked_face_query(
     val: &Value,
     span: Span,
     source: &SourceIndex,
-) -> Result<cadio_model::FaceSelector, DslEvalError> {
+) -> Result<TrackedFaceQuery, DslEvalError> {
     match val {
-        Value::FaceQuery(q) => Ok(q.clone().into_selector()),
+        Value::FaceQuery(q) => Ok(q.clone()),
         other => Err(source.err(
             span,
             format!("expected FaceQuery, found {}", value_kind_name(other)),
@@ -1006,13 +1006,13 @@ pub(super) fn expect_face_selector(
     }
 }
 
-pub(super) fn expect_edge_selector(
+pub(super) fn expect_tracked_edge_query(
     val: &Value,
     span: Span,
     source: &SourceIndex,
-) -> Result<cadio_model::EdgeSelector, DslEvalError> {
+) -> Result<TrackedEdgeQuery, DslEvalError> {
     match val {
-        Value::EdgeQuery(q) => Ok(q.clone().into_selector()),
+        Value::EdgeQuery(q) => Ok(q.clone()),
         other => Err(source.err(
             span,
             format!("expected EdgeQuery, found {}", value_kind_name(other)),

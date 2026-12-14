@@ -32,24 +32,24 @@ impl NativeLineage {
         body: &Body,
     ) {
         let mut journal = TopologyJournal::default();
-        if let Some(target) = &feature.target
-            && let Some(parent_j) = self.journals.get(target)
-        {
-            journal.merge_from(parent_j);
-        }
         if matches!(feature.command.as_str(), CUT | BOOLEAN)
             && let Some((parent_id, tool_id)) =
                 boolean_operand_ids(&feature.command, &feature.params)
         {
-            if let Some(parent_j) = self.journals.get(&parent_id) {
-                journal.merge_from(parent_j);
-            }
             let parent_body = built.get(&parent_id).map(|(b, _)| b);
             let tool_body = built.get(&tool_id).map(|(b, _)| b);
+            if let Some(parent_j) = self.journals.get(&parent_id) {
+                propagate_ancestor_lineage(&mut journal, parent_j, parent_body, body);
+            }
             let tool_faces = detect_tool_faces(parent_body, tool_body, body);
             set_tagged_faces(&mut journal, &tool_id, &tool_faces);
             set_tagged_faces(&mut journal, identity, &tool_faces);
-        } else if feature.target.is_none() {
+        } else if let Some(target) = &feature.target {
+            let parent_body = built.get(target).map(|(b, _)| b);
+            if let Some(parent_j) = self.journals.get(target) {
+                propagate_ancestor_lineage(&mut journal, parent_j, parent_body, body);
+            }
+        } else {
             let all_faces = body_face_ids(body);
             set_tagged_faces(&mut journal, identity, &all_faces);
         }
@@ -169,6 +169,51 @@ fn boolean_operand_ids(command: &str, params: &serde_json::Value) -> Option<(Str
     serde_json::from_value::<BooleanParams>(params.clone())
         .ok()
         .map(|b| (b.a, b.b))
+}
+
+fn propagate_ancestor_lineage(
+    dst: &mut TopologyJournal,
+    parent_journal: &TopologyJournal,
+    parent_body: Option<&Body>,
+    result_body: &Body,
+) {
+    let tol = result_body.tolerance.linear.max(1e-4);
+    let result_ids: std::collections::BTreeSet<EntityId> =
+        body_face_ids(result_body).into_iter().collect();
+    for feature_id in parent_journal.feature_ids() {
+        let Some(prev_ids) = parent_journal.surviving_descendants(feature_id) else {
+            continue;
+        };
+        let mut next_ids: Vec<EntityId> = Vec::new();
+        if let Some(parent) = parent_body {
+            let prev_set: std::collections::BTreeSet<EntityId> = prev_ids.iter().copied().collect();
+            let ancestor_surfaces: Vec<&SurfaceDef> = parent
+                .shells
+                .iter()
+                .flat_map(|s| s.faces.iter())
+                .filter(|f| prev_set.contains(&f.id))
+                .filter_map(|f| parent.surface(f.surface))
+                .collect();
+            for face in result_body.shells.iter().flat_map(|s| s.faces.iter()) {
+                let matches_ancestor = prev_set.contains(&face.id)
+                    || result_body.surface(face.surface).is_some_and(|surf| {
+                        ancestor_surfaces
+                            .iter()
+                            .any(|anc| surfaces_coincide(surf, anc, tol))
+                    });
+                if matches_ancestor && !next_ids.contains(&face.id) {
+                    next_ids.push(face.id);
+                }
+            }
+        } else {
+            for id in prev_ids {
+                if result_ids.contains(&id) && !next_ids.contains(&id) {
+                    next_ids.push(id);
+                }
+            }
+        }
+        dst.set_feature_origins(feature_id, next_ids);
+    }
 }
 
 fn body_face_ids(body: &Body) -> Vec<EntityId> {

@@ -701,7 +701,7 @@ pub fn bracket() -> Part {
             .expect("native draft_selected");
         assert!(cadio_kernel::mass::volume(&drafted) > 0.0);
 
-        // 4. Native lineage-backed edges().seam_of("bore") fillets the bore rims cleanly.
+        // 4. Native lineage-backed edges().seam_of("bore") and ancestor created_by("plate").
         let bored = Part::new("flange")
             .box_("plate", 24.0, 16.0, 2.0, 2.0)
             .cylinder("bore", 3.0, 12.0)
@@ -710,5 +710,63 @@ pub fn bracket() -> Part {
             .body()
             .expect("native seam_of bore fillet");
         assert!(cadio_kernel::mass::volume(&bored) > 0.0);
+
+        let plate_draft = Part::new("flange_draft")
+            .box_("plate", 24.0, 16.0, 2.0, 2.0)
+            .cylinder("bore", 3.0, 12.0)
+            .cut("bored", "plate", "bore")
+            .draft_selected(
+                "taper",
+                "bored",
+                faces().created_by("plate").sides(),
+                "xy",
+                "z",
+                2.0,
+            )
+            .body()
+            .expect("native ancestor created_by(plate) survives boolean cut");
+        assert!(cadio_kernel::mass::volume(&plate_draft) > 0.0);
+    }
+
+    #[test]
+    fn parameterized_selector_thresholds_preserve_bindings_and_lift_back() {
+        let src = r#"
+use cadio_design::{Axis, Part, edges, faces, mm};
+
+pub fn param_part() -> Part {
+    let z_cut = 1.0;
+    let sharp_deg = 85.0;
+    Part::new("param_part")
+        .box_("base", 20.0, 10.0, 2.0, 2.0)
+        .fillet("round", "base", edges().vertical().sharp(sharp_deg), mm(1.5))
+        .shell("hollow", "base", mm(1.0), faces().top().coord_gt(Axis::Z, z_cut))
+}
+"#;
+        let eval = crate::eval_rust_dsl(src).expect("eval parameterized selectors");
+        assert!(
+            eval.document
+                .bindings
+                .contains_key("param_part/round.selector.selectors[1].min_deg"),
+            "bindings: {:?}",
+            eval.document.bindings
+        );
+        assert!(
+            eval.document
+                .bindings
+                .contains_key("param_part/hollow.selector.selectors[1].value"),
+            "bindings: {:?}",
+            eval.document.bindings
+        );
+        let lifted = crate::lift_document(&eval.document);
+        assert!(
+            lifted.source.contains(".sharp(sharp_deg)"),
+            "{}",
+            lifted.source
+        );
+        assert!(
+            lifted.source.contains(".coord_gt(Axis::Z, z_cut)"),
+            "{}",
+            lifted.source
+        );
     }
 }

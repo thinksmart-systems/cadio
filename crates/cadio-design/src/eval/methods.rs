@@ -589,7 +589,7 @@ impl EvalCtx<'_> {
 
     fn eval_face_query_method(
         &self,
-        q: FaceQuery,
+        tq: TrackedFaceQuery,
         method: &str,
         args: &[Value],
         arg_exprs: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
@@ -598,93 +598,108 @@ impl EvalCtx<'_> {
         let next = match method {
             "all" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.all()
+                TrackedFaceQuery::new(tq.query.all())
             }
             "top" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.top()
+                let q = tq.query.clone().top();
+                tq.refine(q, Vec::new())
             }
             "bottom" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.bottom()
+                let q = tq.query.clone().bottom();
+                tq.refine(q, Vec::new())
             }
             "front" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.front()
+                let q = tq.query.clone().front();
+                tq.refine(q, Vec::new())
             }
             "back" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.back()
+                let q = tq.query.clone().back();
+                tq.refine(q, Vec::new())
             }
             "left" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.left()
+                let q = tq.query.clone().left();
+                tq.refine(q, Vec::new())
             }
             "right" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.right()
+                let q = tq.query.clone().right();
+                tq.refine(q, Vec::new())
             }
             "sides" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.sides()
+                let q = tq.query.clone().sides();
+                tq.refine(q, Vec::new())
             }
             "bore" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.bore()
+                let q = tq.query.clone().bore();
+                tq.refine(q, Vec::new())
             }
             "boss" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.boss()
+                let q = tq.query.clone().boss();
+                tq.refine(q, Vec::new())
             }
             "not" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.not()
+                tq.negate()
             }
             "max_axis" => {
                 check_arity(method, args, 1, span, self.source)?;
                 let axis = expect_axis(&args[0], arg_exprs[0].span(), self.source)?;
-                q.max_axis(axis)
+                let q = tq.query.clone().max_axis(axis);
+                tq.refine(q, Vec::new())
             }
             "min_axis" => {
                 check_arity(method, args, 1, span, self.source)?;
                 let axis = expect_axis(&args[0], arg_exprs[0].span(), self.source)?;
-                q.min_axis(axis)
+                let q = tq.query.clone().min_axis(axis);
+                tq.refine(q, Vec::new())
             }
             "coord_gt" => {
                 check_arity(method, args, 2, span, self.source)?;
                 let axis = expect_axis(&args[0], arg_exprs[0].span(), self.source)?;
                 let val = expect_into_mm(&args[1], arg_exprs[1].span(), self.source)?;
-                q.coord_gt(axis, val.value)
+                let q = tq.query.clone().coord_gt(axis, val.value);
+                tq.refine(q, vec![("value".to_owned(), val)])
             }
             "coord_lt" => {
                 check_arity(method, args, 2, span, self.source)?;
                 let axis = expect_axis(&args[0], arg_exprs[0].span(), self.source)?;
                 let val = expect_into_mm(&args[1], arg_exprs[1].span(), self.source)?;
-                q.coord_lt(axis, val.value)
+                let q = tq.query.clone().coord_lt(axis, val.value);
+                tq.refine(q, vec![("value".to_owned(), val)])
             }
             "surface_kind" => {
                 check_arity(method, args, 1, span, self.source)?;
                 let kind = expect_surface_kind(&args[0], arg_exprs[0].span(), self.source)?;
-                q.surface_kind(kind)
+                let q = tq.query.clone().surface_kind(kind);
+                tq.refine(q, Vec::new())
             }
             "created_by" => {
                 check_arity(method, args, 1, span, self.source)?;
                 let feature = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
-                q.created_by(feature)
+                let q = tq.query.clone().created_by(feature);
+                tq.refine(q, Vec::new())
             }
             "and" => {
                 check_arity(method, args, 1, span, self.source)?;
-                let other = expect_face_selector(&args[0], arg_exprs[0].span(), self.source)?;
-                q.and(other)
+                let other = expect_tracked_face_query(&args[0], arg_exprs[0].span(), self.source)?;
+                tq.combine_and(other)
             }
             "or" => {
                 check_arity(method, args, 1, span, self.source)?;
-                let other = expect_face_selector(&args[0], arg_exprs[0].span(), self.source)?;
-                q.or(other)
+                let other = expect_tracked_face_query(&args[0], arg_exprs[0].span(), self.source)?;
+                tq.combine_or(other)
             }
             "into_selector" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q
+                tq
             }
             _ => {
                 return Err(self.source.err(
@@ -698,7 +713,7 @@ impl EvalCtx<'_> {
 
     fn eval_edge_query_method(
         &self,
-        q: EdgeQuery,
+        tq: TrackedEdgeQuery,
         method: &str,
         args: &[Value],
         arg_exprs: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
@@ -707,74 +722,99 @@ impl EvalCtx<'_> {
         let next = match method {
             "all" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.all()
+                TrackedEdgeQuery::new(tq.query.all())
             }
             "vertical" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.vertical()
+                let q = tq.query.clone().vertical();
+                tq.refine(q, Vec::new())
             }
             "horizontal" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.horizontal()
+                let q = tq.query.clone().horizontal();
+                tq.refine(q, Vec::new())
             }
             "top_rim" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.top_rim()
+                let q = tq.query.clone().top_rim();
+                tq.refine(q, Vec::new())
             }
             "bottom_rim" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.bottom_rim()
+                let q = tq.query.clone().bottom_rim();
+                tq.refine(q, Vec::new())
             }
             "outer_rim" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.outer_rim()
+                let q = tq.query.clone().outer_rim();
+                tq.refine(q, Vec::new())
             }
             "convex" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.convex()
+                let q = tq.query.clone().convex();
+                tq.refine(q, Vec::new())
             }
             "concave" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.concave()
+                let q = tq.query.clone().concave();
+                tq.refine(q, Vec::new())
             }
             "not" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q.not()
+                tq.negate()
             }
             "sharp" => {
                 check_arity(method, args, 1, span, self.source)?;
                 let min_deg = expect_scalar(&args[0], arg_exprs[0].span(), self.source)?;
-                q.sharp(min_deg.value)
+                let q = tq.query.clone().sharp(min_deg.value);
+                tq.refine(q, vec![("min_deg".to_owned(), min_deg)])
             }
             "seam_of" => {
                 check_arity(method, args, 1, span, self.source)?;
                 let feature = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
-                q.seam_of(feature)
+                let q = tq.query.clone().seam_of(feature);
+                tq.refine(q, Vec::new())
             }
             "on_faces" => {
                 check_arity(method, args, 1, span, self.source)?;
-                let faces = expect_face_selector(&args[0], arg_exprs[0].span(), self.source)?;
-                q.on_faces(faces)
+                let faces = expect_tracked_face_query(&args[0], arg_exprs[0].span(), self.source)?;
+                let q = tq.query.clone().on_faces(faces.query.into_selector());
+                let added = faces
+                    .fields
+                    .into_iter()
+                    .map(|(p, s)| (format!("faces.{p}"), s))
+                    .collect();
+                tq.refine(q, added)
             }
             "between" => {
                 check_arity(method, args, 2, span, self.source)?;
-                let a = expect_face_selector(&args[0], arg_exprs[0].span(), self.source)?;
-                let b = expect_face_selector(&args[1], arg_exprs[1].span(), self.source)?;
-                q.between(a, b)
+                let a = expect_tracked_face_query(&args[0], arg_exprs[0].span(), self.source)?;
+                let b = expect_tracked_face_query(&args[1], arg_exprs[1].span(), self.source)?;
+                let q = tq
+                    .query
+                    .clone()
+                    .between(a.query.into_selector(), b.query.into_selector());
+                let mut added: Vec<(String, TrackedScalar)> = a
+                    .fields
+                    .into_iter()
+                    .map(|(p, s)| (format!("a.{p}"), s))
+                    .collect();
+                added.extend(b.fields.into_iter().map(|(p, s)| (format!("b.{p}"), s)));
+                tq.refine(q, added)
             }
             "and" => {
                 check_arity(method, args, 1, span, self.source)?;
-                let other = expect_edge_selector(&args[0], arg_exprs[0].span(), self.source)?;
-                q.and(other)
+                let other = expect_tracked_edge_query(&args[0], arg_exprs[0].span(), self.source)?;
+                tq.combine_and(other)
             }
             "or" => {
                 check_arity(method, args, 1, span, self.source)?;
-                let other = expect_edge_selector(&args[0], arg_exprs[0].span(), self.source)?;
-                q.or(other)
+                let other = expect_tracked_edge_query(&args[0], arg_exprs[0].span(), self.source)?;
+                tq.combine_or(other)
             }
             "into_selector" => {
                 check_arity(method, args, 0, span, self.source)?;
-                q
+                tq
             }
             _ => {
                 return Err(self.source.err(
