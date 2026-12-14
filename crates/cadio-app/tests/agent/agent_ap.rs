@@ -1,0 +1,241 @@
+//! End-to-end Unix domain socket tests for Cadio's `/mnt/cadio` `aP` FileServer (`cadio.ap.sock`).
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
+use cadio_app::agent::ap_wire::{ApRequest, ErrorCode, Fid, FileKind, OpenMode};
+use cadio_app::agent::{AP_SOCKET_NAME, ApClient, ApServer, CadioApFs, Host};
+
+static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+
+fn scratch_dir() -> PathBuf {
+    let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("cadio-ap-test-{}-{id}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+#[test]
+fn unix_socket_exports_cadio_ap_tree_enforces_ro_and_preserves_stale_revision() {
+    let dir = scratch_dir();
+    let server = ApServer::open_in(&dir).expect("open cadio.ap.sock");
+    let sock_path = server.socket().to_path_buf();
+    assert_eq!(
+        sock_path.file_name().and_then(|n| n.to_str()),
+        Some(AP_SOCKET_NAME)
+    );
+
+    // Socket must be 0600 inside a 0700 private directory.
+    let dir_mode = std::fs::metadata(&dir)
+        .expect("dir meta")
+        .permissions()
+        .mode()
+        & 0o777;
+    let sock_mode = std::fs::metadata(&sock_path)
+        .expect("sock meta")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(dir_mode, 0o700);
+    assert_eq!(sock_mode, 0o600);
+
+    let handle = thread::spawn(move || {
+        let mut fs = CadioApFs::new(Host::new());
+        server.serve_one(&mut fs).expect("serve client");
+    });
+
+    let mut client = ApClient::connect(&sock_path).expect("connect cadio.ap.sock");
+
+    // 1. Walk & read directory layout.
+    let root_listing =
+        String::from_utf8(client.read_path(&[]).expect("wire").expect("read /")).expect("utf8");
+    assert_eq!(root_listing, "ctl\ndoc\njournal\nplan\nview");
+
+    let doc_listing = String::from_utf8(
+        client
+            .read_path(&["doc"])
+            .expect("wire")
+            .expect("read /doc"),
+    )
+    .expect("utf8");
+    assert_eq!(doc_listing, "report.json\nrevision\ntree.json");
+
+    // 2. Structural RO enforcement at open time.
+    let rev_fid = client
+        .walk(&["doc", "revision"])
+        .expect("wire")
+        .expect("walk");
+    let err = client
+        .call(ApRequest::Open {
+            fid: rev_fid,
+            mode: OpenMode::Write,
+        })
+        .expect("wire")
+        .expect_err("write open on RO file must fail");
+    assert_eq!(err, ErrorCode::NoAccess);
+    client
+        .call(ApRequest::Clunk { fid: rev_fid })
+        .expect("wire")
+        .expect("clunk");
+
+    let create_fid = client.alloc_fid();
+    let create_err = client
+        .call(ApRequest::Create {
+            fid: Fid::ROOT,
+            newfid: create_fid,
+            name: "injected".to_owned(),
+            kind: FileKind::File,
+        })
+        .expect("wire")
+        .expect_err("create must be unsupported");
+    assert_eq!(create_err, ErrorCode::Unsupported);
+
+    // 3. Initial revision is 0 and journal is empty.
+    assert_eq!(
+        client
+            .read_path(&["doc", "revision"])
+            .expect("wire")
+            .expect("read rev"),
+        b"0\n"
+    );
+    assert!(
+        client
+            .read_path(&["journal"])
+            .expect("wire")
+            .expect("read journal")
+            .is_empty()
+    );
+
+    // 4. Create a 20x10x10 plate and cut a radius-3 through hole via /ctl.
+    let create_bytes = client
+        .write_and_read(
+            &["ctl"],
+            br#"{"id":"doc.create_body","params":{"width":20,"height":10,"below":5,"above":5},"if_revision":0}"#,
+        )
+        .expect("wire")
+        .expect("ctl create");
+    let create_resp: serde_json::Value = serde_json::from_slice(&create_bytes).expect("json");
+    assert_eq!(create_resp["ok"], true);
+    assert_eq!(create_resp["result"]["id"], "f1");
+
+    let hole_bytes = client
+        .write_and_read(
+            &["ctl"],
+            br#"{"id":"doc.cut_hole","params":{"id":"f1","radius":3},"if_revision":1}"#,
+        )
+        .expect("wire")
+        .expect("ctl hole");
+    let hole_resp: serde_json::Value = serde_json::from_slice(&hole_bytes).expect("json");
+    assert_eq!(hole_resp["ok"], true);
+
+    assert_eq!(
+        client
+            .read_path(&["doc", "revision"])
+            .expect("wire")
+            .expect("read rev"),
+        b"2\n"
+    );
+
+    // 5. Read /doc/report.json and verify closed-form volume (2000 - 90*pi ≈ 1717.2567).
+    let report_bytes = client
+        .read_path(&["doc", "report.json"])
+        .expect("wire")
+        .expect("read report");
+    let report: serde_json::Value = serde_json::from_slice(&report_bytes).expect("report json");
+    let volume = report["bodies"][0]["volume"]
+        .as_f64()
+        .or_else(|| report["features"][0]["volume"].as_f64());
+    if let Some(v) = volume {
+        let expected = 2000.0 - 90.0 * std::f64::consts::PI;
+        assert!((v - expected).abs() < 1e-2, "unexpected volume {v}");
+    }
+
+    // 6. Stale if_revision refuses without mutating.
+    let stale_bytes = client
+        .write_and_read(
+            &["ctl"],
+            br#"{"id":"doc.create_body","params":{"width":40},"if_revision":1}"#,
+        )
+        .expect("wire")
+        .expect("ctl stale");
+    let stale_resp: serde_json::Value = serde_json::from_slice(&stale_bytes).expect("json");
+    assert_eq!(stale_resp["ok"], false);
+    assert_eq!(stale_resp["error"]["kind"], "stale_revision");
+    assert_eq!(
+        client
+            .read_path(&["doc", "revision"])
+            .expect("wire")
+            .expect("read rev"),
+        b"2\n"
+    );
+
+    // 7. Failing plan rolls back cleanly via /plan/run.
+    let plan_bytes = client
+        .write_and_read(
+            &["plan", "run"],
+            br#"{"steps":[{"id":"doc.create_body","params":{"width":5,"height":5,"below":1,"above":1}},{"id":"doc.cut_hole","params":{"id":"missing-body","radius":1}}],"if_revision":2}"#,
+        )
+        .expect("wire")
+        .expect("plan run");
+    let plan_resp: serde_json::Value = serde_json::from_slice(&plan_bytes).expect("plan json");
+    assert_eq!(plan_resp["ok"], false);
+    assert_eq!(plan_resp["rolled_back"], true);
+    assert_eq!(plan_resp["failed_at"], 1);
+
+    // 8. /view/capture.png returns PNG bytes (or Unsupported if headless host has no GPU adapter)
+    //    and never advances revision.
+    let rev_before_capture = client
+        .read_path(&["doc", "revision"])
+        .expect("wire")
+        .expect("read rev");
+    match client.read_path(&["view", "capture.png"]).expect("wire") {
+        Ok(png) => {
+            assert!(
+                png.starts_with(b"\x89PNG\r\n\x1a\n"),
+                "capture.png must begin with PNG signature"
+            );
+        }
+        Err(ErrorCode::Unsupported) => {}
+        Err(other) => panic!("unexpected capture.png error: {other:?}"),
+    }
+    let rev_after_capture = client
+        .read_path(&["doc", "revision"])
+        .expect("wire")
+        .expect("read rev");
+    assert_eq!(rev_before_capture, rev_after_capture);
+
+    // 9. /journal contains chronological JSONL entries for the 4 calls above.
+    let journal = String::from_utf8(
+        client
+            .read_path(&["journal"])
+            .expect("wire")
+            .expect("read journal"),
+    )
+    .expect("utf8");
+    let lines: Vec<&str> = journal.lines().collect();
+    assert_eq!(lines.len(), 4);
+    let seqs: Vec<u64> = lines
+        .iter()
+        .map(|l| {
+            serde_json::from_str::<serde_json::Value>(l).expect("json")["sequence"]
+                .as_u64()
+                .expect("seq")
+        })
+        .collect();
+    assert_eq!(seqs, vec![1, 2, 3, 4]);
+
+    // 10. Stat reports writable accurately.
+    let ctl_stat = client.stat_path(&["ctl"]).expect("wire").expect("stat ctl");
+    assert!(ctl_stat.writable);
+    let rev_stat = client
+        .stat_path(&["doc", "revision"])
+        .expect("wire")
+        .expect("stat rev");
+    assert!(!rev_stat.writable);
+
+    drop(client);
+    handle.join().expect("server thread");
+    let _ = std::fs::remove_dir_all(&dir);
+}

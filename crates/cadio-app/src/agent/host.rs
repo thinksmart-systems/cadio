@@ -251,6 +251,27 @@ impl Host {
             .answer(&mut self.session, &self.registry, ui, request)
     }
 
+    /// Observe a read-only registry command without recording a journal entry.
+    pub fn observe(&mut self, id: &str, params: serde_json::Value) -> Response {
+        let ui = self.snapshot();
+        match self.registry.call(id, params, &mut self.session, &ui) {
+            Ok(outcome) => Response::ok(outcome.result),
+            Err(error) => Response::error(error.to_json()),
+        }
+    }
+
+    /// Journal entries in chronological order (oldest first, ascending `sequence`).
+    pub fn journal_chronological(&self) -> Vec<Entry> {
+        let mut entries = self.core.journal();
+        entries.reverse();
+        entries
+    }
+
+    /// Monotonic total call sequence recorded by the journal (advances past ring capacity).
+    pub fn journal_sequence(&self) -> u64 {
+        self.core.calls
+    }
+
     /// What a command sees of the interface. A headless host has no window, so this says so and
     /// carries the channel's own state, which is what `agent.status` reads.
     fn snapshot(&self) -> UiSnapshot {
