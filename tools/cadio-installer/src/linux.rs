@@ -80,17 +80,19 @@ fn refresh(root: &Path) -> Result<()> {
         ("update-mime-database", "mime"),
         ("update-desktop-database", "applications"),
     ] {
-        match Command::new(tool)
-            .arg(root.join(dir))
-            .stdout(std::process::Stdio::null())
-            .status()
-        {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => eprintln!(
+        // Some emulators report a missing subprocess as an exit status.
+        let path = env::var_os("PATH").unwrap_or_default();
+        if !env::split_paths(&path).any(|dir| dir.join(tool).is_file()) {
+            eprintln!(
                 "Cadio install: {tool} unavailable; refresh {} manually",
                 root.join(dir).display()
-            ),
-            other => ensure!(other?.success(), "{tool} could not refresh desktop index"),
+            );
+            continue;
         }
+        run(Command::new(tool)
+            .arg(root.join(dir))
+            .stdout(std::process::Stdio::null()))
+        .with_context(|| format!("{tool} could not refresh desktop index"))?;
     }
     Ok(())
 }

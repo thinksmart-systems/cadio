@@ -38,7 +38,15 @@ CURL
 chmod +x mocks/*
 sh -s -- --channel beta --dry-run < "$bootstrap"
 test ! -e "$HOME/.local/bin/cadio"
-sh -s -- --channel beta < "$bootstrap"
+for tool in uname mktemp sed awk sha256sum cp tar gzip chmod rm; do
+    ln -s "$(command -v "$tool")" "mocks/$tool"
+done
+ln -s /bin/false mocks/update-mime-database
+if PATH="$root/mocks" /bin/sh -s -- --channel beta < "$bootstrap" 2>log; then exit 1; fi
+grep "could not refresh desktop index" log
+rm mocks/update-mime-database
+PATH="$root/mocks" /bin/sh -s -- --channel beta < "$bootstrap" 2>log
+grep 'update-mime-database unavailable' log
 test -x "$HOME/.local/bin/cadio"
 app="$HOME/.local/opt/cadio/Cadio"
 installed="$app/bin/cadio-installer"
