@@ -366,15 +366,15 @@ fn detect_boolean_tool_faces(
     if let Some(j) = journal {
         for change in j.changes() {
             match change {
-                cadio_model::TopologyChange::Split { from, into } => {
-                    if parent_descendants.contains(from) {
-                        parent_descendants.extend(into.iter().copied());
-                    }
+                cadio_model::TopologyChange::Split { from, into }
+                    if parent_descendants.contains(from) =>
+                {
+                    parent_descendants.extend(into.iter().copied());
                 }
-                cadio_model::TopologyChange::Merged { from, into } => {
-                    if from.iter().any(|id| parent_descendants.contains(id)) {
-                        parent_descendants.insert(*into);
-                    }
+                cadio_model::TopologyChange::Merged { from, into }
+                    if from.iter().any(|id| parent_descendants.contains(id)) =>
+                {
+                    parent_descendants.insert(*into);
                 }
                 _ => {}
             }
