@@ -248,14 +248,19 @@ fn a_later_replacement_cannot_hide_an_edit_to_the_same_feature_state() {
 }
 
 #[test]
-fn title_block_fields_have_document_identity() {
+fn drawing_replacements_use_document_and_sheet_identity() {
     let title = |id, rev: &str| Record::new(id, "doc.set_title_block", json!({"revision":rev}));
     let mut base = plate();
-    base.push(title("h2", "A"));
+    let cmd = "doc.create_drawing_sheet";
+    let sheet = |id, scale| Record::new(id, cmd, json!({"name":"S","scale":scale}));
+    base.push(title("h2", "A")).push(sheet("h3", 1));
     let (mut a, mut b) = (base.clone(), base.clone());
     a.program[1] = title("h2", "B");
-    b.push(title("h3", "C"));
+    a.program[2] = sheet("h3", 2);
+    b.push(title("h4", "C"));
     assert_eq!(conflict(&base, &a, &b), "document.title_block.revision");
+    b.program[3] = sheet("h4", 3);
+    assert_eq!(conflict(&base, &a, &b), "sheet.\"S\".scale");
 }
 
 #[test]
@@ -339,40 +344,36 @@ fn offsets_compose_but_deletion_retires_edits_and_mate_anchors() {
 }
 
 #[test]
-fn a_feature_finish_is_independent_of_its_stock_and_edge_operations() {
-    for command in ["doc.fillet", "doc.fillet_four"] {
+fn finish_fields_merge_but_recipe_replacement_clears_unspecified_edges() {
+    for cmd in ["doc.fillet", "doc.fillet_four"] {
         let mut base = plate();
-        base.push(edit("h2", command, json!({"radius":1})));
+        base.push(edit("h2", cmd, json!({"radius":1})));
         let (mut a, mut b) = (base.clone(), base.clone());
         a.program[1].params["radius"] = json!(2);
-        b.push(edit("h3", command, json!({"radius":3})));
-        let key = format!("feature.f1.{command}.radius");
-        assert_eq!(conflict(&base, &a, &b), key);
-        if command == "doc.fillet" {
-            let selector = json!({"kind":"vertical"});
-            for (key, value) in [("edge_ids", json!([7])), ("selector", selector)] {
-                b.program[2] = edit("h3", command, json!({"radius":3,(key):value}));
-                let result = merge(&base, &a, &b).unwrap();
-                assert_eq!(result.program[1].params["radius"], 2);
-                assert_eq!(result.program[2].params["radius"], 3);
-            }
+        b.push(edit("h3", cmd, json!({"radius":3})));
+        assert_eq!(conflict(&base, &a, &b), format!("feature.f1.{cmd}.radius"));
+        if cmd == "doc.fillet_four" {
+            continue;
         }
+        let selector = json!({"kind":"vertical"});
+        for (key, value) in [("edge_ids", json!([7])), ("selector", selector)] {
+            b.program[2] = edit("h3", cmd, json!({"radius":3,(key):value}));
+            let result = merge(&base, &a, &b).unwrap();
+            assert_eq!(result.program[1].params["radius"], 2);
+            assert_eq!(result.program[2].params["radius"], 3);
+        }
+        for doc in [&mut base, &mut a] {
+            doc.program[1].params["edges"] = json!([0]);
+        }
+        let mut b = base.clone();
+        b.program[1].params["edges"] = json!([1]);
+        let result = merge(&base, &a, &b).unwrap();
+        assert_eq!(result, merge(&base, &b, &a).unwrap());
+        let expected = json!({"id":"f1","radius":2,"edges":[1]});
+        assert_eq!(result.program[1].params, expected);
+        a.push(edit("h3", cmd, json!({"radius":3})));
+        assert_eq!(conflict(&base, &a, &b), "feature.f1.doc.fillet.edges");
     }
-}
-
-#[test]
-fn independent_finish_fields_merge_but_replacement_clears_unspecified_edges() {
-    let mut base = plate();
-    base.push(edit("h2", "doc.fillet", json!({"radius":1,"edges":[0]})));
-    let (mut a, mut b) = (base.clone(), base.clone());
-    a.program[1].params["radius"] = json!(2);
-    b.program[1].params["edges"] = json!([1]);
-    let result = merge(&base, &a, &b).unwrap();
-    assert_eq!(result, merge(&base, &b, &a).unwrap());
-    let expected = json!({"id":"f1","radius":2,"edges":[1]});
-    assert_eq!(result.program[1].params, expected);
-    a.push(edit("h3", "doc.fillet", json!({"radius":3})));
-    assert_eq!(conflict(&base, &a, &b), "feature.f1.doc.fillet.edges");
 }
 
 #[test]
@@ -462,4 +463,6 @@ fn dimensions_own_their_driven_vertices_until_the_outline_is_replaced() {
     assert_eq!(conflict(&base, &a, &b), "feature.f1.dimensions.0.value");
     b.program[2] = inspect("h3", json!({"above":6}));
     assert_eq!(merge(&base, &a, &b).unwrap().program[1], a.program[1]);
+    b.program[2].params["constraints"] = json!([{"kind":"fixed","vertex":1,"x":30,"y":0}]);
+    assert_eq!(conflict(&base, &a, &b), "feature.f1.dimensions.0.value");
 }

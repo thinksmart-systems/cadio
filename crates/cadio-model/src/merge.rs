@@ -42,11 +42,10 @@ fn entries<T: Clone + PartialEq>(
     Ok(result)
 }
 
+type Sides<'a, T> = [Option<&'a T>; 3];
+
 // Arrays are a single engineering value. Never splice vertices or selectors by index.
-fn fields(
-    path: &str,
-    [base, ours, theirs]: [Option<&Value>; 3],
-) -> Result<Option<Value>, Conflict> {
+fn fields(path: &str, [base, ours, theirs]: Sides<'_, Value>) -> Result<Option<Value>, Conflict> {
     if let Ok(value) = choose(path, base, ours, theirs) {
         return Ok(value.cloned());
     }
@@ -66,14 +65,11 @@ fn fields(
     Ok(Some(Value::Object(result)))
 }
 
-fn statement(
-    id: &str,
-    [base, ours, theirs]: [Option<&Record>; 3],
-) -> Result<Option<Record>, Conflict> {
-    if let Ok(value) = choose(id, base, ours, theirs) {
+fn statement(id: &str, [base, a, b]: Sides<'_, Record>) -> Result<Option<Record>, Conflict> {
+    if let Ok(value) = choose(id, base, a, b) {
         return Ok(value.cloned());
     }
-    let (Some(a), Some(b)) = (ours, theirs) else {
+    let (Some(a), Some(b)) = (a, b) else {
         return Err(conflict(id, "deleted statement was edited"));
     };
     // Two interactive edits can append the same next history id. Only combine
@@ -224,11 +220,34 @@ fn assignments<'a>(
             Assignment { value, expressions }
         };
         let mut prefix = "";
+        let name = |key| param(key).unwrap_or_default().trim();
         let (id, mut owner) = match (cmd, created.or(target)) {
             ("doc.set_title_block", _) => ("", "document.title_block".into()),
+            (commands::CREATE_DRAWING_SHEET, _) => ("", format!("sheet.{:?}", name("name"))),
+            (commands::ADD_DRAWING_VIEW, _) => {
+                ("", format!("view.{:?}.{:?}", name("sheet"), name("view")))
+            }
             (_, Some(id)) => (id, format!("feature.{id}")),
             _ => continue,
         };
+        let constraints = &r.params["constraints"];
+        let solving = constraints.as_array().is_some_and(|v| !v.is_empty());
+        if solving {
+            retire(&mut values, format!("{owner}.points"));
+            retire(&mut values, format!("{owner}.arcs."));
+        }
+        // Projected solves include the stored dimensions, free solves replace them.
+        let projections = values.get(&format!("{owner}.projections"));
+        let free = projections
+            .and_then(|a| a.value.as_array())
+            .is_none_or(Vec::is_empty);
+        if free && (solving || cmd == commands::DIMENSION) {
+            values.remove(&format!("{owner}.width"));
+            values.remove(&format!("{owner}.height"));
+        }
+        if free && solving {
+            retire(&mut values, format!("{owner}.dimensions."));
+        }
         let edge_keys = ["edge_ids", "seed_edge", "selector"];
         let recipe = || edge_keys.iter().all(|k| r.params[*k].is_null());
         // Replacements share a key. Relative operations keep their own identity
@@ -280,6 +299,9 @@ fn assignments<'a>(
                 owner = format!("{owner}.{cmd}");
                 retire(&mut values, format!("{owner}."));
             }
+            commands::CREATE_DRAWING_SHEET | commands::ADD_DRAWING_VIEW => {
+                retire(&mut values, format!("{owner}."))
+            }
             "doc.place" => {
                 retire(&mut values, format!("motion.{id}."));
                 for axis in ["x", "y", "z", "spin", "tilt", "roll"] {
@@ -287,13 +309,6 @@ fn assignments<'a>(
                 }
             }
             commands::DIMENSION => {
-                // Driving a free outline recomputes both scale factors from its new points.
-                let projections = values.get(&format!("{owner}.projections"));
-                let links = projections.and_then(|a| a.value.as_array());
-                if links.is_none_or(Vec::is_empty) {
-                    values.remove(&format!("{owner}.width"));
-                    values.remove(&format!("{owner}.height"));
-                }
                 let points = format!("{owner}.points");
                 let vertices = values.get(&points).and_then(|a| a.value.as_array());
                 if let (Some(v), Some(i)) = (vertices, r.params["segment"].as_u64())
@@ -330,6 +345,10 @@ fn assignments<'a>(
             }
             "doc.set_params" => {
                 prefix = "params.";
+                if constraints.is_array() {
+                    let list = assignment("constraints", constraints);
+                    values.insert(format!("{owner}.constraints"), list);
+                }
                 if params.get("points").is_some() || params.get("dimensions").is_some() {
                     retire(&mut values, format!("{owner}.dimensions."));
                 }
@@ -337,17 +356,6 @@ fn assignments<'a>(
             "doc.set_suppressed" | "doc.set_constraints" | "doc.set_title_block" => {}
             _ if !metadata && created.is_none() => owner = format!("{owner}.{}", r.id),
             _ => {}
-        }
-        let constraints = &r.params["constraints"];
-        if let Some(items) = constraints.as_array() {
-            let list = assignment("constraints", constraints);
-            values.insert(format!("{owner}.constraints"), list);
-            // Solving rewrites the outline as a unit. Depth stays independent.
-            if !items.is_empty() {
-                for key in ["points", "arcs", "width", "height"] {
-                    retire(&mut values, format!("{owner}.{key}"));
-                }
-            }
         }
         for (field, v) in params.as_object().into_iter().flatten() {
             let path = format!("{prefix}{field}");
@@ -366,7 +374,7 @@ fn assignments<'a>(
                 }
             }
             let omitted = cmd == "doc.set_title_block" && v.is_null();
-            if !matches!(field.as_str(), "id" | "arcs" | "constraints") && !omitted {
+            if !matches!(field.as_str(), "id" | "arcs") && !omitted {
                 values.insert(key, assignment(&path, v));
             }
         }
