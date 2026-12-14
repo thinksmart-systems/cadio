@@ -15,8 +15,10 @@ options() {
             --version=*) pin=${1#*=} ;;
             --local) bundle="${2:?missing bundle}"; shift ;;
             --local=*) bundle=${1#*=} ;;
-            --app-dir|--bin-dir|--install-dir) shift ;;
-            --dry-run|--check|--json|--app-dir=*|--bin-dir=*|--install-dir=*) ;;
+            --app-dir) appdir="${2:?missing app directory}"; shift ;;
+            --app-dir=*) appdir=${1#*=} ;;
+            --bin-dir|--install-dir) shift ;;
+            --dry-run|--check|--json|--bin-dir=*|--install-dir=*) ;;
             -h|--help)
                 echo 'Usage: install.sh [--channel stable|beta] [--version VERSION | --local BUNDLE] [--app-dir DIR] [--bin-dir DIR] [--dry-run | --check] [--json]'
                 exit 0 ;;
@@ -26,22 +28,32 @@ options() {
     done
 }
 bootstrap() {
-    channel=stable pin='' bundle=''
+    channel='' pin='' bundle='' appdir=''
     options "$@"
-    case "$channel" in
-        stable) feed=latest.json; source=latest/download ;;
-        beta) feed=beta.json; source=download/beta ;;
-        *) fail 'expected stable or beta' ;;
-    esac
     case "$(uname -s)" in
-        Darwin) helper=Contents/MacOS/cadio-installer; app=Cadio.app; ext=zip; os=apple-darwin ;;
-        Linux) helper=bin/cadio-installer; app=Cadio; ext=tar.gz; os=unknown-linux-gnu ;;
+        Darwin) default=/Applications; helper=Contents/MacOS/cadio-installer; app=Cadio.app; ext=zip; os=apple-darwin ;;
+        Linux) default="$HOME/.local/opt/cadio"; helper=bin/cadio-installer; app=Cadio; ext=tar.gz; os=unknown-linux-gnu ;;
         *) fail 'expected macOS or Linux' ;;
     esac
     if [ -n "$bundle" ]; then
         # --local explicitly trusts a developer-built bundle.
         exec "$bundle/$helper" "$@"
     fi
+    # Both generations of the installer write a flat channel field.
+    # This hint selects a feed only. The native helper validates the receipt.
+    if [ -z "$channel" ]; then
+        receipt=${appdir:-$default}/.cadio-install.json
+        channel=stable
+        if [ ! -L "$receipt" ] && [ -f "$receipt" ] &&
+            grep -Eq '"channel"[[:space:]]*:[[:space:]]*"beta"' <"$receipt"; then
+            channel=beta
+        fi
+    fi
+    case "$channel" in
+        stable) feed=latest.json; source=latest/download ;;
+        beta) feed=beta.json; source=download/beta ;;
+        *) fail 'expected stable or beta' ;;
+    esac
     case "$(uname -m)" in
         arm64|aarch64) arch=aarch64 ;;
         x86_64) arch=x86_64 ;;

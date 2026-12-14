@@ -51,6 +51,7 @@ test -x "$HOME/.local/bin/cadio"
 app="$HOME/.local/opt/cadio/Cadio"
 installed="$app/bin/cadio-installer"
 test "$("$installed" --installed-app "$app" channel)" = beta
+sh -s -- --check --json < "$bootstrap" | grep '"channel":"beta"'
 "$installed" --installed-app "$app" --check --json --manifest-url "file://$root/beta.json" | grep '"available":false'
 printf X >>"$file"
 if sh -s -- --channel beta < "$bootstrap" >log 2>&1;then exit 1;fi
