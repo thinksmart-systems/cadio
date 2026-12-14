@@ -905,3 +905,50 @@ fn cadio_inspect_detects_in_place_geometry_edit_and_supports_part_drill_down() {
     assert!(drill["part"]["faces"].as_u64().is_some(), "{drill}");
     assert!(drill["part"]["volume"].as_f64().is_some(), "{drill}");
 }
+
+#[test]
+fn cadio_eval_rejects_nested_plan_before_mutation() {
+    let mut backend = owned();
+    let answers = exchange_compact(
+        &mut backend,
+        &[
+            call_tool(
+                1,
+                "cadio_eval",
+                json!({
+                    "steps": [
+                        {
+                            "id": "plan.run",
+                            "params": {
+                                "steps": [
+                                    { "id": "doc.create_body", "params": { "width": 10.0, "height": 10.0, "below": 5.0, "above": 5.0 } },
+                                    { "id": "doc.create_body", "params": { "width": 10.0, "height": 10.0, "below": 5.0, "above": 5.0 } }
+                                ]
+                            }
+                        }
+                    ]
+                }),
+            ),
+            call_tool(2, "cadio_inspect", json!({})),
+        ],
+        &[],
+    );
+
+    let eval_resp: Value = serde_json::from_str(
+        answers[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("eval text"),
+    )
+    .expect("eval JSON");
+    assert_eq!(eval_resp["ok"], json!(false), "{eval_resp}");
+    assert_eq!(eval_resp["refusal"]["kind"], json!("invalid_params"));
+    assert_eq!(eval_resp["revision"], json!(0));
+
+    let inspect_resp: Value = serde_json::from_str(
+        answers[1]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("inspect text"),
+    )
+    .expect("inspect JSON");
+    assert_eq!(inspect_resp["revision"], json!(0), "{inspect_resp}");
+}

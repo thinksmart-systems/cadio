@@ -580,24 +580,28 @@ impl CustomToolHandler for CadioEvalTool {
             Vec::new()
         };
 
-        // Reject file-writing and history-replacing commands inside `cadio_eval.steps` before
-        // mutating so disk writes go through `out[]` atomic staging and rollback never loses
-        // prior document history.
+        // Reject file-writing, nested-plan, and history-replacing commands inside
+        // `cadio_eval.steps` before mutating so disk writes go through `out[]` atomic staging and
+        // rollback accurately undoes one checkpoint per applied step without losing prior history.
         if let Some((idx, step)) = steps.iter().enumerate().find(|(_, s)| {
             s.id.starts_with("doc.export_")
+                || s.id.starts_with("design.")
                 || matches!(
                     s.id.as_str(),
-                    "doc.save"
+                    "plan.run"
+                        | "doc.save"
                         | "doc.save_as"
                         | "doc.new"
                         | "doc.open"
+                        | "doc.load_text"
+                        | "doc.apply_rust_dsl"
+                        | "doc.recover"
+                        | "doc.discard_recovery"
                         | "doc.undo"
+                        | "doc.rollback"
                         | "doc.redo"
                         | "edit.undo"
                         | "edit.redo"
-                        | "design.open"
-                        | "design.fixture_project"
-                        | "design.undo"
                 )
         }) {
             let rev = self.backend.current_revision();
@@ -608,8 +612,8 @@ impl CustomToolHandler for CadioEvalTool {
                     "invalid_params",
                     format!(
                         "Command `{}` cannot run inside atomic `cadio_eval.steps` (file-writing \
-                         exports belong in `out[]`, and document-lifecycle/history commands must \
-                         be called via `cmd_exec`)",
+                         exports belong in `out[]`, and nested plans or document-lifecycle/\
+                         history commands must be called via `cmd_exec`)",
                         step.id
                     ),
                 ),
