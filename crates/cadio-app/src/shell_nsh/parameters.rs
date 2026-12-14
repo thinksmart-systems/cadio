@@ -276,12 +276,28 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
 
             let current = r.value;
             let row_label = r.label.clone();
+            let min = f64::from(r.min);
+            let max = f64::from(r.max);
+            let span = (max - min).max(0.0);
+            let step = if span > 0.0 {
+                (span * 0.025).max(0.01)
+            } else {
+                1.0
+            };
             let stored_row = stored(r);
             let owner = stored(id.clone());
             let editable = stored_row.with(|row| edit(w, &id, row, current).is_ok());
             let scrub_draft = signal(None::<f32>);
             let fraction = stored_row.with(|row| row.fraction());
-            let preview = move || scrub_draft.get().unwrap_or(fraction);
+            let preview_fraction = move || {
+                scrub_draft.get().map_or(fraction, |v| {
+                    stored_row.with(|row| {
+                        let mut probe = row.clone();
+                        probe.value = v;
+                        probe.fraction()
+                    })
+                })
+            };
             let change = move |value| {
                 let result = owner.with(|id| stored_row.with(|row| edit(w, id, row, value)));
                 match result {
@@ -297,17 +313,17 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 nsh_ui_sdk::RangePartsConfig::new(
                     format!("cadio.{key}"),
                     row_label.clone(),
-                    move || f64::from(fraction),
+                    move || f64::from(current),
                     move |next| {
-                        change(stored_row.with(|row| row.value_at(next as f32)));
+                        change(next as f32);
                         Ok(())
                     },
                 )
-                .bounds(0.0, 1.0, 0.0)
+                .bounds(min, max, step)
                 .scrub_config(
                     nsh_ui_sdk::ScrubConfig::new()
-                        .range(0.0, 1.0)
-                        .sensitivity(1.0 / 160.0)
+                        .range(min, max)
+                        .sensitivity(if span > 0.0 { span / 160.0 } else { 0.01 })
                         .drag_threshold(0.0),
                 )
                 .disabled_fn(move || !editable),
@@ -355,7 +371,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         .claim_touches(TouchClaim::on_start())
                         .on_responder_grant(move |e: &ResponderEvent| {
                             nf_grant.begin_scrub(f64::from(e.page.x.0));
-                            scrub_draft.set(Some(fraction));
+                            scrub_draft.set(Some(current));
                         })
                         .on_responder_move(move |e: &ResponderEvent| {
                             if let Some(next) = nf_move.update_scrub(f64::from(e.page.x.0), false) {
@@ -392,7 +408,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         .left(px(0.))
                         .top(px(0.))
                         .bottom(px(0.))
-                        .w(move || percentage(preview()))
+                        .w(move || percentage(preview_fraction()))
                         .pointer_events(nsh_core::PointerEvents::None)
                         .bg(if editable {
                             color!(t, accent_soft)
@@ -437,18 +453,15 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         }),
                 );
                 content = content.child(view().relative().child(field).child(dynamic(move || {
-                    if scrub_draft.get().is_some() {
-                        text(format!(
-                            "{:.2}",
-                            stored_row.with(|row| row.value_at(preview()))
-                        ))
-                        .absolute()
-                        .top(px(0.))
-                        .right(px(0.))
-                        .bg(color!(t, status))
-                        .text_size(px(t.text_caption))
-                        .text_color(color!(t, ink))
-                        .pointer_events(nsh_core::PointerEvents::None)
+                    if let Some(draft) = scrub_draft.get() {
+                        text(format!("{draft:.2}"))
+                            .absolute()
+                            .top(px(0.))
+                            .right(px(0.))
+                            .bg(color!(t, status))
+                            .text_size(px(t.text_caption))
+                            .text_color(color!(t, ink))
+                            .pointer_events(nsh_core::PointerEvents::None)
                     } else {
                         text("").hidden()
                     }

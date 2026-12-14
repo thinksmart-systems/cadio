@@ -11,9 +11,18 @@ pub(super) fn render(w: Window) -> View {
             "Command palette",
             move || w.read(|s| s.palette),
             move |open| {
-                if w.read(|s| s.palette) != open {
-                    w.run("ui.palette", json!({}))
+                if open {
+                    if !w.read(|s| s.palette) {
+                        w.run("ui.palette", json!({}))
+                    } else {
+                        Ok(())
+                    }
                 } else {
+                    w.workbench_event(|s| {
+                        s.palette = false;
+                        s.query.clear();
+                        Ok(())
+                    });
                     Ok(())
                 }
             },
