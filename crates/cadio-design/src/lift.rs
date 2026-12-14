@@ -14,13 +14,13 @@ use cadio_model::commands::{
     BOOLEAN, BlendContinuityMode, BooleanParams, CHAMFER, CREATE_BODY, CREATE_PROFILE, CUT,
     ChamferParams, CreateBodyParams, CreateProfileParams, CutBodiesParams, DATUM_AXIS, DATUM_PLANE,
     DEFEATURE, DELETE_FACES, DIMENSION, DRAFT, DatumAxisParams, DatumPlaneParams, DefeatureMode,
-    DefeatureParams, DeleteFacesParams, DimensionParams, DirectionRef, DraftParams, FILLET,
-    FILLET_VARIABLE, FIT, FilletParams, FilletRadiusLaw, FilletVariableParams, FitParams, HEAL,
-    HealParams, LOFT, LoftParams, MATE, MIRROR, MOVE_FACES, MateParams, MirrorParams,
-    MoveFacesParams, OCCURRENCE, OFFSET_FACES, OccurrenceParams, OffsetFacesParams, PARTITION,
-    PATTERN_CIRCULAR, PATTERN_LINEAR, PartitionKeepMode, PartitionParams, PatternCircularParams,
-    PatternLinearParams, PlaneRef, REPLACE_FACE, ReplaceFaceParams, ReplaceSurface, SHELL, SWEEP,
-    ShellParams, SweepCurve, SweepParams, SweepPath, boolean_word,
+    DefeatureParams, DeleteFacesParams, DimensionParams, DirectionRef, FILLET, FILLET_VARIABLE,
+    FIT, FilletParams, FilletRadiusLaw, FilletVariableParams, FitParams, HEAL, HealParams, LOFT,
+    LoftParams, MATE, MIRROR, MOVE_FACES, MateParams, MirrorParams, MoveFacesParams, OCCURRENCE,
+    OFFSET_FACES, OccurrenceParams, OffsetFacesParams, PARTITION, PATTERN_CIRCULAR, PATTERN_LINEAR,
+    PartitionKeepMode, PartitionParams, PatternCircularParams, PatternLinearParams, PlaneRef,
+    REPLACE_FACE, ReplaceFaceParams, ReplaceSurface, SHELL, SWEEP, SweepCurve, SweepParams,
+    SweepPath, boolean_word,
 };
 use cadio_model::{Document, MateKind, Record, Sense, TopologyAnchor};
 
@@ -137,6 +137,7 @@ struct UsedImports {
     direction_ref: bool,
     explicit_plane: bool,
     sense: bool,
+    selectors: bool,
     cmd_imports: BTreeSet<&'static str>,
 }
 
@@ -291,6 +292,12 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
     if imports.mm {
         design_imports.push("mm");
     }
+    if imports.selectors {
+        design_imports.push("Axis");
+        design_imports.push("SurfaceKindFilter");
+        design_imports.push("edges");
+        design_imports.push("faces");
+    }
     if design_imports.len() == 1 {
         header.push_line(&format!("use cadio_design::{};", design_imports[0]));
     } else {
@@ -361,6 +368,7 @@ mod identity;
 mod mounts;
 mod outline;
 mod project;
+mod selectors;
 
 fn emit_part_body(
     w: &mut SourceWriter,
@@ -1136,7 +1144,17 @@ fn emit_part_feature(
                 .map_err(|e| format!("invalid {FILLET} params: {e}"))?;
             let target = strip_part_prefix(part_name, &p.id);
             let start_line = w.current_line();
-            if let Some(seed) = p.seed_edge
+            if selectors::try_lift_fillet_selector(
+                w,
+                imports,
+                bindings,
+                record,
+                record_index,
+                feature_id,
+                target,
+                &p,
+            ) {
+            } else if let Some(seed) = p.seed_edge
                 && p.tangent_chain
                 && p.edges.is_none()
                 && p.edge_ids.is_none()
@@ -1275,30 +1293,7 @@ fn emit_part_feature(
                 }
                 w.push_str(", radius: ");
                 w.push_field(p.radius, record, record_index, "radius", "radius", bindings);
-                if let Some(chordal_width) = p.chordal_width {
-                    w.push_str(", chordal_width: Some(");
-                    w.push_field(
-                        chordal_width,
-                        record,
-                        record_index,
-                        "chordal_width",
-                        "chordal_width",
-                        bindings,
-                    );
-                    w.push_str(")");
-                }
-                if let Some(continuity) = p.continuity {
-                    imports.cmd_imports.insert("BlendContinuityMode");
-                    let variant = match continuity {
-                        BlendContinuityMode::G1 => "G1",
-                        BlendContinuityMode::G2 => "G2",
-                    };
-                    w.push_str(&format!(
-                        ", continuity: Some(BlendContinuityMode::{variant})"
-                    ));
-                }
-                w.push_line(", ..Default::default() }))");
-                w.push_line("        .expect(\"valid unique feature id\")");
+                selectors::finish_fillet_fallback(w, imports, bindings, record, record_index, &p);
             }
             let end_line = w.current_line() - 1;
             w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
@@ -1322,23 +1317,16 @@ fn emit_part_feature(
             w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
             Ok(None)
         }
-        SHELL => {
-            let p: ShellParams = serde_json::from_value(record.params.clone())
-                .map_err(|e| format!("invalid {SHELL} params: {e}"))?;
-            let target = strip_part_prefix(part_name, &p.id);
-            let open = p.open.as_deref().unwrap_or("top");
-            let start_line = w.current_line();
-            w.push_str(&format!(
-                "        .shell({}, {}, ",
-                rust_str(feature_id),
-                rust_str(target)
-            ));
-            w.push_field(p.wall, record, record_index, "wall", "wall", bindings);
-            w.push_line(&format!(", {})", rust_str(open)));
-            let end_line = w.current_line() - 1;
-            w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
-            Ok(Some(feature_id.to_owned()))
-        }
+        SHELL => selectors::lift_shell_record(
+            w,
+            imports,
+            bindings,
+            record,
+            record_index,
+            part_name,
+            feature_id,
+            entity_ids,
+        ),
         PLACE | OCCURRENCE => {
             if record.params.get("assembly_path").is_some() {
                 return Err("a projected mount cannot become a local occurrence".into());
@@ -1603,7 +1591,17 @@ fn emit_part_feature(
                 .map_err(|e| format!("invalid {CHAMFER} params: {e}"))?;
             let target = strip_part_prefix(part_name, &p.id);
             let start_line = w.current_line();
-            if let Some(seed_edge) = p.seed_edge
+            if selectors::try_lift_chamfer_selector(
+                w,
+                imports,
+                bindings,
+                record,
+                record_index,
+                feature_id,
+                target,
+                &p,
+            ) {
+            } else if let Some(seed_edge) = p.seed_edge
                 && p.tangent_chain
                 && p.edges.is_none()
                 && p.edge_ids.is_none()
@@ -1712,8 +1710,14 @@ fn emit_part_feature(
                     "distance",
                     bindings,
                 );
-                w.push_line(", ..Default::default() }))");
-                w.push_line("        .expect(\"valid unique feature id\")");
+                selectors::finish_edge_fallback(
+                    w,
+                    imports,
+                    bindings,
+                    record,
+                    record_index,
+                    p.selector.as_ref(),
+                );
             }
             let end_line = w.current_line() - 1;
             w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
@@ -1896,112 +1900,16 @@ fn emit_part_feature(
             w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
             Ok(None)
         }
-        DRAFT => {
-            let p: DraftParams = serde_json::from_value(record.params.clone())
-                .map_err(|e| format!("invalid {DRAFT} params: {e}"))?;
-            let target = strip_part_prefix(part_name, &p.id);
-            let start_line = w.current_line();
-            let faces = p
-                .faces
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
-            if p.unit.is_none() && p.face_ids.is_none() {
-                w.push_str(&format!(
-                    "        .draft({}, {}, [{faces}], ",
-                    rust_str(feature_id),
-                    rust_str(target),
-                ));
-                match &p.neutral_plane {
-                    PlaneRef::Named(name) => w.push_str(&rust_str(name)),
-                    PlaneRef::Explicit(_) => push_plane_ref_expr(
-                        w,
-                        imports,
-                        &p.neutral_plane,
-                        "neutral_plane",
-                        record,
-                        record_index,
-                        bindings,
-                    ),
-                }
-                w.push_str(", ");
-                match &p.pull_direction {
-                    DirectionRef::Named(name) => w.push_str(&rust_str(name)),
-                    DirectionRef::Vector(vec) => {
-                        w.push_str("[");
-                        push_vec3_fields(w, vec, "pull_direction", record, record_index, bindings);
-                        w.push_str("]");
-                    }
-                }
-                w.push_str(", ");
-                w.push_field(
-                    p.angle_degrees,
-                    record,
-                    record_index,
-                    "angle_degrees",
-                    "angle_degrees",
-                    bindings,
-                );
-                w.push_line(")");
-            } else {
-                imports.cmd_imports.insert("Command");
-                imports.cmd_imports.insert("DraftParams");
-                w.push_str(&format!(
-                    "        .feature({}, Command::Draft(DraftParams {{ id: {}.to_owned(), faces: vec![{faces}], face_ids: ",
-                    rust_str(feature_id),
-                    rust_str(&p.id),
-                ));
-                match &p.face_ids {
-                    None => w.push_str("None"),
-                    Some(face_ids) => {
-                        let items = face_ids
-                            .iter()
-                            .map(ToString::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        w.push_str(&format!("Some(vec![{items}])"));
-                    }
-                }
-                w.push_str(", neutral_plane: ");
-                push_plane_ref_expr(
-                    w,
-                    imports,
-                    &p.neutral_plane,
-                    "neutral_plane",
-                    record,
-                    record_index,
-                    bindings,
-                );
-                w.push_str(", pull_direction: ");
-                push_direction_ref_expr(
-                    w,
-                    imports,
-                    &p.pull_direction,
-                    "pull_direction",
-                    record,
-                    record_index,
-                    bindings,
-                );
-                w.push_str(", angle_degrees: ");
-                w.push_field(
-                    p.angle_degrees,
-                    record,
-                    record_index,
-                    "angle_degrees",
-                    "angle_degrees",
-                    bindings,
-                );
-                w.push_line(&format!(
-                    ", unit: {} }}))",
-                    opt_str_owned(p.unit.as_deref())
-                ));
-                w.push_line("        .expect(\"valid unique feature id\")");
-            }
-            let end_line = w.current_line() - 1;
-            w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
-            Ok(Some(feature_id.to_owned()))
-        }
+        DRAFT => selectors::lift_draft_record(
+            w,
+            imports,
+            bindings,
+            record,
+            record_index,
+            part_name,
+            feature_id,
+            entity_ids,
+        ),
         SWEEP => {
             let p: SweepParams = serde_json::from_value(record.params.clone())
                 .map_err(|e| format!("invalid {SWEEP} params: {e}"))?;

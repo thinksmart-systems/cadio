@@ -734,6 +734,18 @@ pub fn replay_record(
         }
         session.beside = Some(id.clone());
     }
+    let edit_target_before = if record.at.is_some()
+        && let Some(target_id) = record.resolved.get("target").and_then(|ids| ids.first())
+        && record.id != *target_id
+    {
+        let resolved_target = session.resolve_feature_alias(target_id).to_owned();
+        session
+            .document_feature(&resolved_target)
+            .and_then(|f| f.body.clone())
+            .map(|body| (resolved_target, body))
+    } else {
+        None
+    };
     session.set_statement_record(record.at.is_some());
     let outcome = registry.replay(&record.command, params, session, ui);
     session.expect_id(None);
@@ -762,6 +774,19 @@ pub fn replay_record(
             session.register_feature_alias(&record.id, &actual[0]);
         } else if actual.is_empty() && !session.features().iter().any(|f| f.id == record.id) {
             session.register_feature_alias(&record.id, target_id);
+            if let Some((resolved_target, before_body)) = edit_target_before
+                && let Some(after_body) = session
+                    .document_feature(&resolved_target)
+                    .and_then(|f| f.body.as_ref())
+                    .cloned()
+            {
+                session.brep_scope.record_edit_introduced_faces(
+                    &resolved_target,
+                    &record.id,
+                    &before_body,
+                    &after_body,
+                );
+            }
         }
     }
     Ok(())

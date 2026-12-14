@@ -28,6 +28,7 @@ use crate::design::FeatureId;
 use crate::part::{LoftSection, Part, SweepOptions};
 use crate::placement::Placement;
 use crate::rules::Rule;
+use crate::selector::{EdgeQuery, FaceQuery, edges, faces};
 use crate::sketch::{ArcTarget, ConstraintBuilder, ExtrudedSketch, Plane, Sketch};
 use crate::unit::mm;
 
@@ -39,22 +40,25 @@ mod literals;
 mod lowering;
 mod methods;
 mod part_methods;
+mod selector_methods;
 mod sketch_methods;
 mod tracked;
 use arguments::{
-    TrackedSweepSpine, check_arity, clean_zero, expect_arc_target, expect_bool,
+    TrackedSweepSpine, check_arity, clean_zero, expect_arc_target, expect_axis, expect_bool,
     expect_defeature_mode, expect_direction_ref, expect_f64_list, expect_f64_pair_list,
     expect_fillet_radius_law, expect_i64, expect_into_mm, expect_loft_section_list,
     expect_mm_length, expect_model_plane, expect_opt_blend_continuity, expect_opt_str,
     expect_opt_vec3, expect_partition_keep_mode, expect_plane, expect_plane_ref, expect_point2,
     expect_point2_list, expect_point3, expect_replace_surface, expect_scalar, expect_sense,
-    expect_str, expect_str_list, expect_struct_scalar, expect_sweep_curve, expect_sweep_path,
-    expect_sweep_spine_input, expect_u32, expect_u64, expect_u64_list, expect_usize,
+    expect_str, expect_str_list, expect_struct_scalar, expect_surface_kind, expect_sweep_curve,
+    expect_sweep_path, expect_sweep_spine_input, expect_tracked_edge_query,
+    expect_tracked_face_query, expect_u32, expect_u64, expect_u64_list, expect_usize,
     expect_usize_list, expect_vec3, expect_vec3_list, expect_vector3, format_value,
     join_model_binop, law_endpoint_radii, mark_value_from_loop, path_or_type_name, path_string,
     strip_mate_prefix, value_kind_name,
 };
 use lowering::{build_evaluated_design, locked_placement_meta};
+use selector_methods::{TrackedEdgeQuery, TrackedFaceQuery};
 use tracked::{
     TrackedArcTarget, TrackedCommand, TrackedConstraint, TrackedDirectionRef,
     TrackedExtrudedSketch, TrackedLoftSection, TrackedModelPlane, TrackedPlaneRef,
@@ -589,6 +593,10 @@ enum Value {
     PartitionKeepMode(PartitionKeepMode),
     BlendContinuityMode(BlendContinuityMode),
     FilletRadiusLaw(FilletRadiusLaw),
+    Axis(cadio_model::Axis),
+    SurfaceKindFilter(cadio_model::SurfaceKindFilter),
+    FaceQuery(TrackedFaceQuery),
+    EdgeQuery(TrackedEdgeQuery),
     Sense(Sense),
     ReplaceSurface(Box<TrackedReplaceSurface>),
     Point3([TrackedScalar; 3]),

@@ -295,6 +295,78 @@ impl Session {
         body.layout_width()
     }
 
+    /// Resolve a semantic edge selector against `body` using `target`'s accumulated lineage journal.
+    pub(super) fn select_edges_for_feature(
+        &self,
+        body: &cadio_model::Body,
+        target: &str,
+        selector: &cadio_model::EdgeSelector,
+    ) -> Result<Vec<cadio_model::EntityId>, String> {
+        let resolved_id = self.resolve_feature_alias(target);
+        cadio_kernel::selector::select_edges_required(
+            body,
+            self.brep_scope.feature_journal(resolved_id),
+            selector,
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    /// Resolve a semantic face selector against `body` using `target`'s accumulated lineage journal.
+    pub(super) fn select_faces_for_feature(
+        &self,
+        body: &cadio_model::Body,
+        target: &str,
+        selector: &cadio_model::FaceSelector,
+    ) -> Result<Vec<cadio_model::EntityId>, String> {
+        let resolved_id = self.resolve_feature_alias(target);
+        cadio_kernel::selector::select_faces_required(
+            body,
+            self.brep_scope.feature_journal(resolved_id),
+            selector,
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    /// Draft (taper) selected faces about a neutral plane along a pull direction in one undo step.
+    pub fn draft_feature(
+        &mut self,
+        params: &cadio_model::commands::DraftParams,
+    ) -> Result<Feature, String> {
+        let params_value = serde_json::to_value(params).map_err(|e| e.to_string())?;
+        cadio_model::commands::validate_record(cadio_model::commands::DRAFT, &params_value)?;
+        let (index, body) = self.feature_body_index(&params.id, "draft")?;
+        let mut rebinds = Vec::new();
+        let face_ids = match &params.selector {
+            Some(sel) => self.select_faces_for_feature(&body, &params.id, sel)?,
+            None => super::m4::resolve_face_list(
+                &body,
+                &params.faces,
+                params.face_ids.as_deref(),
+                &self.brep_scope,
+                &params.id,
+                cadio_model::commands::DRAFT,
+                &mut rebinds,
+            )?,
+        };
+        let neutral_plane =
+            self.resolve_plane_ref(&params.neutral_plane, params.unit.as_deref())?;
+        let pull_direction = self.resolve_direction_ref(&params.pull_direction)?;
+        let result = cadio_kernel::draft::draft_faces(
+            &body,
+            &face_ids,
+            neutral_plane,
+            pull_direction,
+            params.angle_degrees.to_radians(),
+            cadio_model::Tolerance::default(),
+        )
+        .map_err(|error| error.to_string())?;
+        let updated = self.apply_body_edit(index, result.body, None, Some(&result.journal))?;
+        for record in rebinds {
+            self.brep_scope.record_rebind(record);
+        }
+        Ok(updated)
+    }
+
     /// Hollow a body to a wall, leaving one face open.
     pub fn shell(
         &mut self,
@@ -306,21 +378,58 @@ impl Session {
             id: target.to_owned(),
             wall,
             open: open.map(str::to_owned),
+            ..Default::default()
         };
+        self.shell_with_params(&params)
+    }
+
+    /// Hollow a body to a wall using typed [`cadio_model::commands::ShellParams`], supporting
+    /// `open`, explicit `face_ids`, or a semantic `selector`.
+    pub fn shell_with_params(
+        &mut self,
+        params: &cadio_model::commands::ShellParams,
+    ) -> Result<&Feature, String> {
         cadio_model::commands::validate_record(
             cadio_model::commands::SHELL,
-            &serde_json::to_value(&params).map_err(|error| error.to_string())?,
+            &serde_json::to_value(params).map_err(|error| error.to_string())?,
         )?;
+        let target = params.id.as_str();
         let body = self.operand(target)?;
-        let (hollow, journal) = cadio_kernel::shell::shell_journalled(
-            &body,
-            &params,
-            cadio_model::Tolerance::default(),
-        )
-        .map_err(|error| error.to_string())?;
+        let (hollow, journal) = if let Some(selector) = &params.selector {
+            let resolved_id = self.resolve_feature_alias(target);
+            let open_faces = cadio_kernel::selector::select_faces_required(
+                &body,
+                self.brep_scope.feature_journal(resolved_id),
+                selector,
+            )
+            .map_err(|error| error.to_string())?;
+            cadio_kernel::shell::shell_faces_journalled(
+                &body,
+                &open_faces,
+                params.wall,
+                cadio_model::Tolerance::default(),
+            )
+            .map_err(|error| error.to_string())?
+        } else if let Some(face_ids) = &params.face_ids {
+            let open_faces: Vec<cadio_model::EntityId> = face_ids
+                .iter()
+                .copied()
+                .map(cadio_model::EntityId::new)
+                .collect();
+            cadio_kernel::shell::shell_faces_journalled(
+                &body,
+                &open_faces,
+                params.wall,
+                cadio_model::Tolerance::default(),
+            )
+            .map_err(|error| error.to_string())?
+        } else {
+            cadio_kernel::shell::shell_journalled(&body, params, cadio_model::Tolerance::default())
+                .map_err(|error| error.to_string())?
+        };
         let recipe = Recipe::new(
             cadio_model::commands::SHELL,
-            serde_json::to_value(&params).map_err(|error| error.to_string())?,
+            serde_json::to_value(params).map_err(|error| error.to_string())?,
         );
         self.checkpoint();
         let made = self.push_feature(recipe, hollow, Some(format!("{target} shelled")));

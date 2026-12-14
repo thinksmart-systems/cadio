@@ -51,6 +51,7 @@ pub mod pcurve;
 pub mod profiles;
 pub mod recognition;
 pub mod revolve;
+pub mod selector;
 pub mod shell;
 pub mod sketch_edit;
 pub mod solid_boolean;

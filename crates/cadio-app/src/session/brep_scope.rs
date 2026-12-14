@@ -71,6 +71,7 @@ pub struct RebindRecord {
 #[derive(Clone, Debug, Default)]
 struct FeatureScope {
     tracker: CellTracker,
+    journal: TopologyJournal,
     signatures: BTreeMap<u64, CellSignature>,
     prior_signatures: BTreeMap<u64, CellSignature>,
     deleted_cells: BTreeSet<u64>,
@@ -80,6 +81,7 @@ struct FeatureScope {
 impl PartialEq for FeatureScope {
     fn eq(&self, other: &Self) -> bool {
         if self.step_count != other.step_count
+            || self.journal != other.journal
             || self.signatures != other.signatures
             || self.prior_signatures != other.prior_signatures
             || self.deleted_cells != other.deleted_cells
@@ -221,6 +223,111 @@ impl BRepScope {
         if entry.signatures.is_empty() {
             record_signatures(&mut entry.signatures, body);
         }
+        let face_ids = cell_ids_for_category(body, EntityCategory::Face);
+        if !entry.journal.has_feature(feature_id) {
+            entry
+                .journal
+                .tag_feature(feature_id, face_ids.iter().copied());
+            if let Some((_, leaf)) = feature_id.rsplit_once('/')
+                && !leaf.is_empty()
+                && !entry.journal.has_feature(leaf)
+            {
+                entry.journal.tag_feature(leaf, face_ids);
+            }
+        }
+    }
+
+    /// Replace the origin face set for `source_feature` on `owner_feature`'s lineage journal.
+    pub fn set_feature_faces(
+        &mut self,
+        owner_feature: &str,
+        source_feature: &str,
+        face_ids: impl IntoIterator<Item = EntityId>,
+    ) {
+        let ids: Vec<EntityId> = face_ids.into_iter().collect();
+        let entry = self.features.entry(owner_feature.to_owned()).or_default();
+        entry
+            .journal
+            .set_feature_origins(source_feature, ids.iter().copied());
+        if let Some((_, leaf)) = source_feature.rsplit_once('/')
+            && !leaf.is_empty()
+        {
+            entry.journal.set_feature_origins(leaf, ids);
+        }
+    }
+
+    /// Detect faces newly introduced (or geometrically altered) by an in-place edit on
+    /// `owner_feature` and register them under `edit_feature` (and its leaf-name alias).
+    pub fn record_edit_introduced_faces(
+        &mut self,
+        owner_feature: &str,
+        edit_feature: &str,
+        before: &Body,
+        after: &Body,
+    ) {
+        let introduced = detect_introduced_faces(before, after);
+        self.set_feature_faces(owner_feature, edit_feature, introduced);
+    }
+
+    /// Propagate surviving ancestor lineage tags from a boolean tool operand's journal into
+    /// `owner_feature`'s journal by matching analytic carrier surfaces against `result_body`.
+    pub fn propagate_tool_lineage(
+        &mut self,
+        owner_feature: &str,
+        tool_feature: &str,
+        parent_body: &Body,
+        tool_body: &Body,
+        result_body: &Body,
+    ) {
+        let Some(tool_journal) = self.features.get(tool_feature).map(|s| s.journal.clone()) else {
+            return;
+        };
+        let tol = result_body.tolerance.linear.max(1e-4);
+        let parent_surfaces: Vec<&cadio_model::SurfaceDef> = parent_body
+            .shells
+            .iter()
+            .flat_map(|s| s.faces.iter())
+            .filter_map(|f| parent_body.surface(f.surface))
+            .collect();
+        let entry = self.features.entry(owner_feature.to_owned()).or_default();
+        let feature_ids: Vec<String> = tool_journal.feature_ids().map(str::to_owned).collect();
+        for feature_id in feature_ids {
+            let Some(prev_ids) = tool_journal.surviving_descendants(&feature_id) else {
+                continue;
+            };
+            let prev_set: BTreeSet<EntityId> = prev_ids.iter().copied().collect();
+            let ancestor_surfaces: Vec<&cadio_model::SurfaceDef> = tool_body
+                .shells
+                .iter()
+                .flat_map(|s| s.faces.iter())
+                .filter(|f| prev_set.contains(&f.id))
+                .filter_map(|f| tool_body.surface(f.surface))
+                .collect();
+            let mut merged: Vec<EntityId> = entry
+                .journal
+                .surviving_descendants(&feature_id)
+                .unwrap_or_default();
+            for face in result_body.shells.iter().flat_map(|s| s.faces.iter()) {
+                let Some(surf) = result_body.surface(face.surface) else {
+                    continue;
+                };
+                let on_ancestor = ancestor_surfaces
+                    .iter()
+                    .any(|anc| surfaces_coincide(surf, anc, tol));
+                let on_parent = parent_surfaces
+                    .iter()
+                    .any(|p| surfaces_coincide(surf, p, tol));
+                if on_ancestor && !on_parent && !merged.contains(&face.id) {
+                    merged.push(face.id);
+                }
+            }
+            entry.journal.set_feature_origins(&feature_id, merged);
+        }
+    }
+
+    /// Return the accumulated [`TopologyJournal`] for `feature_id`, if tracked.
+    pub fn feature_journal(&self, feature_id: &str) -> Option<&TopologyJournal> {
+        self.features.get(feature_id).map(|scope| &scope.journal)
     }
 
     /// Record one topology transition `(before -> after, journal)` for `feature_id`.
@@ -237,6 +344,7 @@ impl BRepScope {
         }
         if let Some(j) = journal {
             entry.tracker.push_journal_with_bodies(j, before, after);
+            entry.journal.merge_from(j);
             apply_journal_deletions(entry, j);
         }
         record_signatures(&mut entry.signatures, after);
@@ -303,8 +411,24 @@ impl BRepScope {
             })
             .unwrap_or_default();
 
+        let parent_journal = self
+            .features
+            .get(parent_feature)
+            .map(|scope| scope.journal.clone());
         {
             let child_entry = self.features.entry(child_feature.to_owned()).or_default();
+            if let Some(pj) = parent_journal {
+                if journal.is_some() {
+                    child_entry.journal.merge_from(&pj);
+                } else {
+                    propagate_parent_lineage_geometrically(
+                        &mut child_entry.journal,
+                        &pj,
+                        parent_body,
+                        child_body,
+                    );
+                }
+            }
             for (id, sig) in parent_priors {
                 child_entry.prior_signatures.entry(id).or_insert(sig);
             }
@@ -590,6 +714,164 @@ fn anchor_kind_to_cell(kind: AnchorKind) -> CellKind {
             AnchorCurveKind::FreeForm => CurveKind::FreeForm,
         }),
         AnchorKind::Vertex => CellKind::Vertex,
+    }
+}
+
+fn propagate_parent_lineage_geometrically(
+    dst: &mut TopologyJournal,
+    parent_journal: &TopologyJournal,
+    parent_body: &Body,
+    result_body: &Body,
+) {
+    let tol = result_body.tolerance.linear.max(1e-4);
+    let feature_ids: Vec<String> = parent_journal.feature_ids().map(str::to_owned).collect();
+    for feature_id in feature_ids {
+        let Some(prev_ids) = parent_journal.surviving_descendants(&feature_id) else {
+            continue;
+        };
+        let prev_set: BTreeSet<EntityId> = prev_ids.iter().copied().collect();
+        let ancestor_surfaces: Vec<&cadio_model::SurfaceDef> = parent_body
+            .shells
+            .iter()
+            .flat_map(|s| s.faces.iter())
+            .filter(|f| prev_set.contains(&f.id))
+            .filter_map(|f| parent_body.surface(f.surface))
+            .collect();
+        let mut next_ids: Vec<EntityId> = Vec::new();
+        for face in result_body.shells.iter().flat_map(|s| s.faces.iter()) {
+            let matches_ancestor = result_body.surface(face.surface).is_some_and(|surf| {
+                ancestor_surfaces
+                    .iter()
+                    .any(|anc| surfaces_coincide(surf, anc, tol))
+            });
+            if matches_ancestor && !next_ids.contains(&face.id) {
+                next_ids.push(face.id);
+            }
+        }
+        dst.set_feature_origins(&feature_id, next_ids);
+    }
+}
+
+fn detect_introduced_faces(before: &Body, after: &Body) -> Vec<EntityId> {
+    let tol = after.tolerance.linear.max(1e-4);
+    let before_ids: BTreeSet<EntityId> = cell_ids_for_category(before, EntityCategory::Face)
+        .into_iter()
+        .collect();
+    let before_surfaces: Vec<&cadio_model::SurfaceDef> = before
+        .shells
+        .iter()
+        .flat_map(|s| s.faces.iter())
+        .filter_map(|f| before.surface(f.surface))
+        .collect();
+    after
+        .shells
+        .iter()
+        .flat_map(|s| s.faces.iter())
+        .filter(|face| match after.surface(face.surface) {
+            Some(cadio_model::SurfaceDef::Nurbs(_)) | None => !before_ids.contains(&face.id),
+            Some(surf) => !before_surfaces
+                .iter()
+                .any(|p| surfaces_coincide(surf, p, tol)),
+        })
+        .map(|face| face.id)
+        .collect()
+}
+
+fn surfaces_coincide(a: &cadio_model::SurfaceDef, b: &cadio_model::SurfaceDef, tol: f64) -> bool {
+    use cadio_model::SurfaceDef;
+    match (a, b) {
+        (
+            SurfaceDef::Cylinder {
+                origin: oa,
+                axis: aa,
+                radius: ra,
+            },
+            SurfaceDef::Cylinder {
+                origin: ob,
+                axis: ab,
+                radius: rb,
+            },
+        ) => {
+            if (ra - rb).abs() > tol {
+                return false;
+            }
+            let (Some(na), Some(nb)) = (aa.normalized(), ab.normalized()) else {
+                return false;
+            };
+            if na.dot(nb).abs() < 1.0 - 1e-4 {
+                return false;
+            }
+            let delta = *ob - *oa;
+            (delta - na * delta.dot(na)).length() <= tol
+        }
+        (
+            SurfaceDef::Plane {
+                origin: oa,
+                normal: na,
+            },
+            SurfaceDef::Plane {
+                origin: ob,
+                normal: nb,
+            },
+        ) => {
+            let (Some(ua), Some(ub)) = (na.normalized(), nb.normalized()) else {
+                return false;
+            };
+            ua.dot(ub).abs() >= 1.0 - 1e-4 && ((*ob - *oa).dot(ua)).abs() <= tol
+        }
+        (
+            SurfaceDef::Sphere {
+                centre: ca,
+                radius: ra,
+            },
+            SurfaceDef::Sphere {
+                centre: cb,
+                radius: rb,
+            },
+        ) => (ra - rb).abs() <= tol && ca.distance(*cb) <= tol,
+        (
+            SurfaceDef::Cone {
+                apex: aa,
+                axis: axa,
+                slope: sa,
+            },
+            SurfaceDef::Cone {
+                apex: ab,
+                axis: axb,
+                slope: sb,
+            },
+        ) => {
+            if (sa - sb).abs() > 1e-4 || aa.distance(*ab) > tol {
+                return false;
+            }
+            let (Some(na), Some(nb)) = (axa.normalized(), axb.normalized()) else {
+                return false;
+            };
+            na.dot(nb).abs() >= 1.0 - 1e-4
+        }
+        (
+            SurfaceDef::Torus {
+                centre: ca,
+                axis: axa,
+                major_radius: ma,
+                minor_radius: mia,
+            },
+            SurfaceDef::Torus {
+                centre: cb,
+                axis: axb,
+                major_radius: mb,
+                minor_radius: mib,
+            },
+        ) => {
+            if (ma - mb).abs() > tol || (mia - mib).abs() > tol || ca.distance(*cb) > tol {
+                return false;
+            }
+            let (Some(na), Some(nb)) = (axa.normalized(), axb.normalized()) else {
+                return false;
+            };
+            na.dot(nb).abs() >= 1.0 - 1e-4
+        }
+        _ => false,
     }
 }
 

@@ -754,12 +754,12 @@ pub(super) fn projects(commands: &mut Vec<Command>) {
                     // A wall, open at the top; the rule the part declares says whether it is enough.
                     "shell" => format!(
                         "cadio_model::commands::Command::Shell(cadio_model::commands::ShellParams \
-                         {{ id: \"{target}\".to_owned(), wall: {amount}, open: Some(\"top\".to_owned()) }})"
+                         {{ id: \"{target}\".to_owned(), wall: {amount}, open: Some(\"top\".to_owned()), ..Default::default() }})"
                     ),
                     // The equal-radius fillet our closure has: every top edge, one radius.
                     "fillet" => format!(
                         "cadio_model::commands::Command::Fillet(cadio_model::commands::FilletParams \
-                         {{ id: \"{target}\".to_owned(), edges: None, radius: {amount} }})"
+                         {{ id: \"{target}\".to_owned(), edges: None, radius: {amount}, ..Default::default() }})"
                     ),
                     // A union of the part's last two bodies, which are the two the part leaves.
                     "join" => {

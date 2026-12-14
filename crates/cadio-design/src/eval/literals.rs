@@ -322,6 +322,23 @@ impl EvalCtx<'_> {
                     Some((val, fspan)) => expect_opt_blend_continuity(val, *fspan, self.source)?,
                     None => None,
                 };
+                let selector = match field_vals.get("selector") {
+                    Some((Value::Option(Some(inner)), fspan)) => {
+                        let tq = expect_tracked_edge_query(inner, *fspan, self.source)?;
+                        tq.push_fields("selector", active_loop, &mut fields);
+                        Some(tq.query.into_selector())
+                    }
+                    Some((Value::Option(None), _)) | None => None,
+                    Some((other, fspan)) => {
+                        return Err(self.source.err(
+                            *fspan,
+                            format!(
+                                "expected Option<EdgeSelector>, found {}",
+                                value_kind_name(other)
+                            ),
+                        ));
+                    }
+                };
                 Ok(Value::Command(TrackedCommand {
                     command: Command::Fillet(FilletParams {
                         id,
@@ -333,6 +350,7 @@ impl EvalCtx<'_> {
                         radius: radius.value,
                         chordal_width,
                         continuity,
+                        selector,
                         ..Default::default()
                     }),
                     fields,
@@ -470,6 +488,23 @@ impl EvalCtx<'_> {
                             .err(*fspan, "`angle_tolerance` must be `Option<f64>`"));
                     }
                 };
+                let selector = match field_vals.get("selector") {
+                    Some((Value::Option(Some(inner)), fspan)) => {
+                        let tq = expect_tracked_edge_query(inner, *fspan, self.source)?;
+                        tq.push_fields("selector", active_loop, &mut fields);
+                        Some(tq.query.into_selector())
+                    }
+                    Some((Value::Option(None), _)) | None => None,
+                    Some((other, fspan)) => {
+                        return Err(self.source.err(
+                            *fspan,
+                            format!(
+                                "expected Option<EdgeSelector>, found {}",
+                                value_kind_name(other)
+                            ),
+                        ));
+                    }
+                };
                 Ok(Value::Command(TrackedCommand {
                     command: Command::Chamfer(ChamferParams {
                         id,
@@ -479,6 +514,7 @@ impl EvalCtx<'_> {
                         tangent_chain,
                         angle_tolerance,
                         distance: distance.value,
+                        selector,
                         ..Default::default()
                     }),
                     fields,
@@ -903,10 +939,29 @@ impl EvalCtx<'_> {
                     Some((v, fspan)) => expect_opt_str(v, *fspan, self.source)?,
                     None => None,
                 };
+                let tracked_selector = match field_vals.get("selector") {
+                    Some((Value::Option(Some(inner)), fspan)) => {
+                        Some(expect_tracked_face_query(inner, *fspan, self.source)?)
+                    }
+                    Some((Value::Option(None), _)) | None => None,
+                    Some((other, fspan)) => {
+                        return Err(self.source.err(
+                            *fspan,
+                            format!(
+                                "expected Option<FaceSelector>, found {}",
+                                value_kind_name(other)
+                            ),
+                        ));
+                    }
+                };
                 let mut fields = Vec::new();
                 neutral_plane.push_fields("neutral_plane", active_loop, &mut fields);
                 pull_direction.push_fields("pull_direction", active_loop, &mut fields);
                 push_scalar_field("angle_degrees", &angle_degrees, active_loop, &mut fields);
+                let selector = tracked_selector.map(|tq| {
+                    tq.push_fields("selector", active_loop, &mut fields);
+                    tq.query.into_selector()
+                });
                 Ok(Value::Command(TrackedCommand {
                     command: Command::Draft(DraftParams {
                         id,
@@ -916,6 +971,7 @@ impl EvalCtx<'_> {
                         pull_direction: pull_direction.to_direction_ref(),
                         angle_degrees: angle_degrees.value,
                         unit,
+                        selector,
                     }),
                     fields,
                 }))
@@ -1130,12 +1186,48 @@ impl EvalCtx<'_> {
                     Some((v, fspan)) => expect_opt_str(v, *fspan, self.source)?,
                     None => None,
                 };
-                let fields = self.scalar_fields(&[("wall", wall.clone())], active_loop);
+                let face_ids = match field_vals.get("face_ids") {
+                    Some((Value::Option(Some(inner)), fspan)) => {
+                        Some(expect_u64_list(inner, *fspan, self.source)?)
+                    }
+                    Some((Value::Option(None), _)) | None => None,
+                    Some((other, fspan)) => {
+                        return Err(self.source.err(
+                            *fspan,
+                            format!(
+                                "expected Option<Vec<u64>>, found {}",
+                                value_kind_name(other)
+                            ),
+                        ));
+                    }
+                };
+                let tracked_selector = match field_vals.get("selector") {
+                    Some((Value::Option(Some(inner)), fspan)) => {
+                        Some(expect_tracked_face_query(inner, *fspan, self.source)?)
+                    }
+                    Some((Value::Option(None), _)) | None => None,
+                    Some((other, fspan)) => {
+                        return Err(self.source.err(
+                            *fspan,
+                            format!(
+                                "expected Option<FaceSelector>, found {}",
+                                value_kind_name(other)
+                            ),
+                        ));
+                    }
+                };
+                let mut fields = self.scalar_fields(&[("wall", wall.clone())], active_loop);
+                let selector = tracked_selector.map(|tq| {
+                    tq.push_fields("selector", active_loop, &mut fields);
+                    tq.query.into_selector()
+                });
                 Ok(Value::Command(TrackedCommand {
                     command: Command::Shell(ShellParams {
                         id,
                         wall: wall.value,
                         open,
+                        face_ids,
+                        selector,
                     }),
                     fields,
                 }))

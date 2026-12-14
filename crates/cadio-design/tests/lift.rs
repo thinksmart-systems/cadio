@@ -139,6 +139,7 @@ fn lifts_complete_typed_document_with_links_and_scaffolds_project() {
             id: "chassis/edge_round".to_owned(),
             wall: 2.0,
             open: Some("top".to_owned()),
+            ..Default::default()
         })
         .expect("json"),
     ));

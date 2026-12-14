@@ -175,6 +175,7 @@ fn cases() -> Vec<(&'static str, Part)> {
                         id: "shell_part/wall".to_owned(),
                         wall: 2.0,
                         open: Some("top".to_owned()),
+                        ..Default::default()
                     }),
                 )
                 .expect("a shell"),

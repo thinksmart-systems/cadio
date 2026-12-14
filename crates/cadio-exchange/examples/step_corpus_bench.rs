@@ -751,11 +751,7 @@ fn run_shell_probe(body: &Body) -> Result<(), String> {
 
     let mut first_err: Option<String> = None;
     for open in [Some("top".to_owned()), None] {
-        let params = ShellParams {
-            id: "bench_shell".to_owned(),
-            wall,
-            open,
-        };
+        let params = ShellParams::new("bench_shell", wall, open);
         match catch_unwind(AssertUnwindSafe(|| shell(body, &params, body.tolerance))) {
             Ok(Ok(shelled)) => {
                 if let Err(verr) = validate(&shelled) {
@@ -2749,11 +2745,7 @@ fn generate_synthetic_corpus(out_dir: &Path) -> Result<Vec<PathBuf>, String> {
         "42_shell_box_open_top.step",
         shell(
             &shell_src,
-            &ShellParams {
-                id: "open_top".to_owned(),
-                wall: 1.5,
-                open: Some("top".to_owned()),
-            },
+            &ShellParams::new("open_top", 1.5, Some("top".to_owned())),
             tol,
         )
         .map_err(|e| format!("shell open top: {e}"))?,
@@ -2762,11 +2754,7 @@ fn generate_synthetic_corpus(out_dir: &Path) -> Result<Vec<PathBuf>, String> {
         "43_shell_box_closed_hollow.step",
         shell(
             &shell_src,
-            &ShellParams {
-                id: "closed_hollow".to_owned(),
-                wall: 2.0,
-                open: None,
-            },
+            &ShellParams::new("closed_hollow", 2.0, None),
             tol,
         )
         .map_err(|e| format!("shell closed: {e}"))?,
@@ -2776,11 +2764,7 @@ fn generate_synthetic_corpus(out_dir: &Path) -> Result<Vec<PathBuf>, String> {
         "44_shell_cylinder_cup.step",
         shell(
             &cyl_src,
-            &ShellParams {
-                id: "cyl_cup".to_owned(),
-                wall: 1.5,
-                open: Some("top".to_owned()),
-            },
+            &ShellParams::new("cyl_cup", 1.5, Some("top".to_owned())),
             tol,
         )
         .map_err(|e| format!("shell cyl cup: {e}"))?,

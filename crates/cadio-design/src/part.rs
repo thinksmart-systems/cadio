@@ -8,6 +8,7 @@
 
 mod instance;
 mod outline;
+mod selectors;
 
 use std::collections::BTreeMap;
 use std::panic::Location;
@@ -1005,7 +1006,7 @@ impl Part {
     }
 
     #[track_caller]
-    fn push_command(self, id: &str, command: Command) -> Self {
+    pub(crate) fn push_command(self, id: &str, command: Command) -> Self {
         self.feature(id, command)
             .unwrap_or_else(|error| panic!("{error}"))
     }
@@ -1691,6 +1692,7 @@ impl Part {
                 pull_direction: pull_direction.into_direction_ref(),
                 angle_degrees,
                 unit: None,
+                selector: None,
             }),
         )
     }
@@ -1865,11 +1867,7 @@ impl Part {
         let qualified = self.resolve(target);
         self.push_command(
             id,
-            Command::Shell(ShellParams {
-                id: qualified,
-                wall,
-                open: Some(open.to_owned()),
-            }),
+            Command::Shell(ShellParams::new(qualified, wall, Some(open.to_owned()))),
         )
     }
 
@@ -2416,6 +2414,7 @@ impl Part {
             }
         }
         let mut built: BTreeMap<String, (Body, u64)> = BTreeMap::new();
+        let mut lineage = selectors::NativeLineage::default();
         // Absolute placements read the definition in local coordinates, including on cache hits.
         let mut instances = instance::Instances::default();
         let mut datum_planes: BTreeMap<String, cadio_model::Plane> = BTreeMap::new();
@@ -2546,8 +2545,10 @@ impl Part {
                 profile_keys.insert(identity.clone(), key);
             }
             let mut record_built = |built: &mut BTreeMap<String, (Body, u64)>,
+                                    lineage: &mut selectors::NativeLineage,
                                     current: &mut Option<Body>,
                                     mut body: Body| {
+                lineage.record_feature(feature, &identity, built, &body);
                 if let Some(target) = &feature.target {
                     let target = self.resolve(target);
                     if feature.command != PLACE {
@@ -2568,7 +2569,7 @@ impl Part {
             };
             if let Some(body) = cache.and_then(|cache| cache.get(key)) {
                 reused += 1;
-                record_built(&mut built, &mut current, body);
+                record_built(&mut built, &mut lineage, &mut current, body);
                 continue;
             }
             // Nobody else builds this key while this run does: a second process that missed the
@@ -2576,7 +2577,7 @@ impl Part {
             let _guard = cache.map(|cache| cache.guard(key));
             if let Some(body) = cache.and_then(|cache| cache.get(key)) {
                 reused += 1;
-                record_built(&mut built, &mut current, body);
+                record_built(&mut built, &mut lineage, &mut current, body);
                 continue;
             }
             let body = match feature.command.as_str() {
@@ -2795,9 +2796,8 @@ impl Part {
                             )
                         })?;
                     let target = self.built_body(&built, feature, &params.id)?;
-                    cadio_kernel::shell::shell(target, &params, Tolerance::default()).map_err(
-                        |error| self.refusal(&feature.command, feature, error.to_string()),
-                    )?
+                    selectors::eval_native_shell(target, lineage.journal(&params.id), &params)
+                        .map_err(|reason| self.refusal(&feature.command, feature, reason))?
                 }
                 FILLET => {
                     let params: FilletParams = serde_json::from_value(feature.params.clone())
@@ -2809,7 +2809,7 @@ impl Part {
                             )
                         })?;
                     let target = self.built_body(&built, feature, &params.id)?;
-                    self.eval_fillet(feature, target, &params)?
+                    self.eval_fillet(feature, target, lineage.journal(&params.id), &params)?
                 }
                 CHAMFER => {
                     cadio_model::commands::validate_record(CHAMFER, &feature.params)
@@ -2823,7 +2823,8 @@ impl Part {
                             )
                         })?;
                     let target = self.built_body(&built, feature, &params.id)?;
-                    self.eval_chamfer(feature, target, &params)?
+                    selectors::eval_native_chamfer(target, lineage.journal(&params.id), &params)
+                        .map_err(|reason| self.refusal(&feature.command, feature, reason))?
                 }
                 FILLET_TRITANGENT => {
                     cadio_model::commands::validate_record(FILLET_TRITANGENT, &feature.params)
@@ -2995,9 +2996,17 @@ impl Part {
                             )
                         })?;
                     let target = self.built_body(&built, feature, &params.id)?;
-                    let face_ids =
-                        resolve_face_list(target, &params.faces, params.face_ids.as_deref())
-                            .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+                    let face_ids = match &params.selector {
+                        Some(sel) => selectors::resolve_native_face_selector(
+                            target,
+                            lineage.journal(&params.id),
+                            sel,
+                        ),
+                        None => {
+                            resolve_face_list(target, &params.faces, params.face_ids.as_deref())
+                        }
+                    }
+                    .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
                     let neutral_plane = resolve_plane_ref(
                         &datum_planes,
                         &params.neutral_plane,
@@ -3360,7 +3369,7 @@ impl Part {
                 cache.put(key, &body);
             }
             rebuilt += 1;
-            record_built(&mut built, &mut current, body);
+            record_built(&mut built, &mut lineage, &mut current, body);
         }
         current
             .map(|body| crate::cache::Build {
@@ -3735,89 +3744,27 @@ impl Part {
         Ok(keys)
     }
 
-    fn eval_chamfer(
-        &self,
-        feature: &Feature,
-        target: &Body,
-        params: &ChamferParams,
-    ) -> Result<Body, crate::rules::Refusal> {
-        let edges = resolve_edge_list(
-            target,
-            params.edges.as_deref(),
-            params.edge_ids.as_deref(),
-            params.seed_edge,
-            params.tangent_chain,
-            params.angle_tolerance,
-        )
-        .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
-        let default_face_a = |edge_id: cadio_model::EntityId| {
-            target
-                .index()
-                .faces_of_edge(edge_id)
-                .iter()
-                .copied()
-                .min_by_key(|f| f.value())
-                .ok_or_else(|| {
-                    format!("edge {} has no adjacent face for `face_a`", edge_id.value())
-                })
-        };
-        let result = if let (Some(d_a), Some(d_b)) = (params.distance_a, params.distance_b) {
-            let face_a = match params.face_a {
-                Some(sel) => resolve_face_selector(target, sel),
-                None => default_face_a(edges[0]),
-            }
-            .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
-            cadio_kernel::blend::chamfer_edges_asymmetric(
-                target,
-                &edges,
-                face_a,
-                d_a,
-                d_b,
-                Tolerance::default(),
-            )
-        } else if let Some(angle_deg) = params.angle {
-            let face_a = match params.face_a {
-                Some(sel) => resolve_face_selector(target, sel),
-                None => default_face_a(edges[0]),
-            }
-            .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
-            cadio_kernel::blend::chamfer_edges_distance_angle(
-                target,
-                &edges,
-                face_a,
-                params.distance,
-                angle_deg.to_radians(),
-                Tolerance::default(),
-            )
-        } else {
-            cadio_kernel::blend::chamfer_edges(
-                target,
-                &edges,
-                params.distance,
-                Tolerance::default(),
-            )
-        };
-        result
-            .map(|res| res.body)
-            .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))
-    }
-
     fn eval_fillet(
         &self,
         feature: &Feature,
         target: &Body,
+        journal: Option<&cadio_model::TopologyJournal>,
         params: &FilletParams,
     ) -> Result<Body, crate::rules::Refusal> {
         let force_general = params.seed_edge.is_some()
             || params.tangent_chain
             || params.edge_ids.is_some()
+            || params.selector.is_some()
             || params.chordal_width.is_some()
             || params.overflow_mode.is_some()
             || params.keep_edges.is_some()
             || params.keep_edge_ids.is_some()
             || params.continuity == Some(BlendContinuityMode::G2);
         if force_general {
-            let edges = if params.edges.is_none()
+            let edges = if let Some(sel) = &params.selector {
+                selectors::resolve_native_edge_selector(target, journal, sel)
+                    .map_err(|reason| self.refusal(&feature.command, feature, reason))?
+            } else if params.edges.is_none()
                 && params.edge_ids.is_none()
                 && params.seed_edge.is_none()
             {
@@ -4287,7 +4234,7 @@ impl Part {
     }
 
     /// A feature name resolved within this part: `wall` and `frame/wall` name one body.
-    fn resolve(&self, name: &str) -> String {
+    pub(crate) fn resolve(&self, name: &str) -> String {
         if name.contains('/') {
             name.to_owned()
         } else {

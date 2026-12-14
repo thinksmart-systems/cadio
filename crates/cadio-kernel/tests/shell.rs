@@ -26,11 +26,7 @@ fn boxy(w: f64, h: f64, below: f64, above: f64) -> Body {
 }
 
 fn params(wall: f64, open: Option<&str>) -> ShellParams {
-    ShellParams {
-        id: "outer".to_owned(),
-        wall,
-        open: open.map(str::to_owned),
-    }
+    ShellParams::new("outer", wall, open.map(str::to_owned))
 }
 
 fn cylinder_body(radius: f64, height: f64) -> Body {

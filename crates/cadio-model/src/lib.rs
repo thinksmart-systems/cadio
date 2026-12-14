@@ -19,6 +19,7 @@ pub mod occurrence;
 pub mod orientation;
 pub mod pcurve;
 pub mod plane;
+pub mod selector;
 pub mod sketch;
 pub mod surface;
 pub mod tolerance;
@@ -59,6 +60,7 @@ pub use occurrence::{
 };
 pub use pcurve::{NurbsCurve2, PCurve};
 pub use plane::Plane;
+pub use selector::{EdgeSelector, FaceSelector, SurfaceKindFilter};
 pub use sketch::{Profile, ProfileError, ProjectedEdgeLink, Segment, SketchSpline, Turn};
 pub use surface::SurfaceDef;
 pub use tolerance::Tolerance;
