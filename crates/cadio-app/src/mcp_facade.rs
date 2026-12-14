@@ -429,7 +429,7 @@ impl CustomToolHandler for CadioEvalTool {
                     },
                     "view": {
                         "type": "string",
-                        "enum": ["quad", "front", "back", "left", "right", "top", "bottom", "iso"]
+                        "enum": ["front", "right", "top", "iso"]
                     },
                     "size": { "type": "integer", "minimum": 16, "maximum": 4096, "default": 512 },
                     "allow_paths": { "type": "array", "items": { "type": "string" } }
@@ -567,6 +567,22 @@ impl CustomToolHandler for CadioEvalTool {
             .map(|n| (n as u32).clamp(16, 4096))
             .unwrap_or(DEFAULT_PREVIEW_SIZE);
         let view = arguments.get("view").and_then(Value::as_str);
+        if let Some(view_name) = view
+            && !matches!(view_name, "front" | "right" | "top" | "iso")
+        {
+            let rev = self.backend.current_revision();
+            return Ok(McpToolResult::json(&ExecResponse::refused(
+                rev,
+                None,
+                ExecRefusal::new(
+                    "invalid_params",
+                    format!(
+                        "Unsupported preview view `{view_name}`; supported views are \
+                         `front`, `right`, `top`, `iso`"
+                    ),
+                ),
+            )));
+        }
 
         // Snapshot rollback state BEFORE mutating so any mid-DSL or fused-output failure rolls
         // back both disk outputs and document mutations atomically without touching saved-file
@@ -769,15 +785,17 @@ impl CustomToolHandler for CadioEvalTool {
                     staged_outputs.push((staged, dest, cmd_id));
                 }
                 OutKind::Png => {
-                    if let Some(view_name) = view
-                        && view_name != "quad"
-                    {
-                        let _ = self.backend.call(
+                    if let Some(view_name) = view {
+                        let view_resp = self.backend.call(
                             "view.named",
                             json!({ "name": view_name }),
                             None,
                             Vec::new(),
                         );
+                        if !view_resp.ok {
+                            output_failure = Some(response_to_refusal(&view_resp));
+                            break;
+                        }
                     }
                     let cap_resp = self.backend.call(
                         "view.capture",
