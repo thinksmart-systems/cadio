@@ -777,6 +777,10 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
             ));
         }
         contact_tols.near_tol = nt;
+    } else if contact_tols.near_tol < contact_tols.contact_tol {
+        // When `contact_tol` exceeds the default `near_tol` and `near_tol` was omitted,
+        // raise the effective `near_tol` so broad-phase pruning stays consistent.
+        contact_tols.near_tol = contact_tols.contact_tol;
     }
 
     let tolerance = cadio_model::Tolerance::default();

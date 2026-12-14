@@ -105,7 +105,7 @@ pub fn compile_body_facts(body: &Body, tolerance: Tolerance) -> BodyFacts {
 
     let planes = compile_planes(body, &faces, tolerance);
     let cylinders = compile_cylinders(body, &faces, tolerance);
-    let symmetry = compute_symmetry(&bounds, &planes, &cylinders, tolerance);
+    let symmetry = compute_symmetry(body, &bounds, &planes, &cylinders, tolerance);
     let wall_thickness = compute_wall_summary(body, &planes, tolerance);
 
     BodyFacts {
@@ -335,6 +335,7 @@ fn compile_cylinders(body: &Body, faces: &[&Face], tolerance: Tolerance) -> Vec<
 }
 
 fn compute_symmetry(
+    body: &Body,
     bounds: &[[f64; 3]; 2],
     planes: &[PlaneFact],
     cylinders: &[CylinderFact],
@@ -355,13 +356,14 @@ fn compute_symmetry(
     let tol = (tolerance.linear * 10.0).max(scale * 1e-4);
 
     SymmetryFacts {
-        x: is_mirror_symmetric(0, mid[0], planes, cylinders, tol),
-        y: is_mirror_symmetric(1, mid[1], planes, cylinders, tol),
-        z: is_mirror_symmetric(2, mid[2], planes, cylinders, tol),
+        x: is_mirror_symmetric(body, 0, mid[0], planes, cylinders, tol),
+        y: is_mirror_symmetric(body, 1, mid[1], planes, cylinders, tol),
+        z: is_mirror_symmetric(body, 2, mid[2], planes, cylinders, tol),
     }
 }
 
 fn is_mirror_symmetric(
+    body: &Body,
     axis_idx: usize,
     mid: f64,
     planes: &[PlaneFact],
@@ -381,6 +383,7 @@ fn is_mirror_symmetric(
 
     for p in planes {
         let mn = mirror_dir(p.normal);
+        let mc = mirror_pt(p.centroid);
         let mirrored_offset = p.offset - 2.0 * p.normal[axis_idx] * mid;
         let area_tol = (p.area * 1e-3).max(tol * tol);
         let matched = planes.iter().any(|q| {
@@ -389,6 +392,7 @@ fn is_mirror_symmetric(
                 && (q.normal[1] - mn[1]).abs() <= 1e-4
                 && (q.normal[2] - mn[2]).abs() <= 1e-4
                 && (q.offset - mirrored_offset).abs() <= tol * 10.0
+                && dist3(q.centroid, mc) <= tol * 10.0
         });
         if !matched {
             return false;
@@ -406,6 +410,40 @@ fn is_mirror_symmetric(
                 && (dot3(q.axis, ma).abs() > 1.0 - 1e-4)
         });
         if !matched {
+            return false;
+        }
+    }
+
+    // Verify reflected B-Rep vertices (excluding pure seam vertices on closed full circles)
+    // match existing vertices so sheared/Z-shaped trimmed regions cannot pass as symmetric.
+    let mut non_seam_vertices: Vec<[f64; 3]> = Vec::new();
+    for shell in &body.shells {
+        for face in &shell.faces {
+            for loop_ in &face.loops {
+                for coedge in &loop_.coedges {
+                    let Some(edge) = body.edge(coedge.edge) else {
+                        continue;
+                    };
+                    if let Some(CurveDef::Circle { span, .. }) = body.curve(edge.curve)
+                        && (span.abs() - TAU).abs() <= 1e-4
+                    {
+                        continue;
+                    }
+                    for vid in edge.vertices {
+                        if let Some(v) = body.vertex(vid) {
+                            non_seam_vertices.push([v.point.x, v.point.y, v.point.z]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for v in &non_seam_vertices {
+        let mv = mirror_pt(*v);
+        if !non_seam_vertices
+            .iter()
+            .any(|q| dist3(*q, mv) <= tol * 10.0)
+        {
             return false;
         }
     }
@@ -761,5 +799,27 @@ mod tests {
             "expected trapezoid area centroid (14/9, 8/9), got {:?}",
             top.centroid
         );
+    }
+
+    #[test]
+    fn z_shaped_extrusion_is_not_mirror_symmetric_in_x_or_y() {
+        let tol = Tolerance::default();
+        let profile = Profile::polyline(&[
+            cadio_model::Point2::new(0.0, 0.0),
+            cadio_model::Point2::new(2.0, 0.0),
+            cadio_model::Point2::new(2.0, 1.0),
+            cadio_model::Point2::new(3.0, 1.0),
+            cadio_model::Point2::new(3.0, 2.0),
+            cadio_model::Point2::new(1.0, 2.0),
+            cadio_model::Point2::new(1.0, 1.0),
+            cadio_model::Point2::new(0.0, 1.0),
+        ])
+        .expect("z-shape polyline");
+        let prism = extrude(&profile, Limit::offset(1.0), Limit::offset(1.0), tol)
+            .expect("extrude z-shape");
+        let facts = compile_body_facts(&prism, tol);
+        assert!(!facts.symmetry.x, "Z-shape is not X mirror symmetric");
+        assert!(!facts.symmetry.y, "Z-shape is not Y mirror symmetric");
+        assert!(facts.symmetry.z, "Z-shape extrusion is Z mirror symmetric");
     }
 }

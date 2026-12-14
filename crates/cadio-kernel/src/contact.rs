@@ -149,9 +149,10 @@ fn classify_pair(
         _ => 0.0,
     };
 
-    // Broad-phase fast path: AABBs separated beyond near_tol cannot intersect or near-gap.
+    // Broad-phase fast path: AABBs separated beyond max(near_tol, contact_tol) cannot intersect or near-gap.
     // Report explicitly that `gap` is an AABB lower bound rather than an exact surface distance.
-    if aabb_gap > contact_tols.near_tol {
+    let broad_tol = contact_tols.near_tol.max(contact_tols.contact_tol);
+    if aabb_gap > broad_tol {
         return ContactEdge {
             a,
             b,
