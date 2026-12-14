@@ -15,7 +15,7 @@ const { renderPage, hydrationScript } = await import(
 const ZH_HEAD = {
   title: 'CADIO — 为人与智能体设计的三维 CAD',
   description: '用 Rust 写成的开源 CAD 内核：在代码里建模，在 Git 里评审，智能体用 CADIO CLI 验证设计。',
-  ogDescription: '用图形界面或 Rust 建模，智能体修改 Rust 源码，用 CADIO CLI 验证结果，在 Git 中审阅变更。',
+  ogDescription: '用图形界面或 Rust 建模。智能体修改源码，用 CADIO CLI 验证结果。你可以在 Git 中审阅每次变更。',
 }
 
 function replaceRequired(source, pattern, replacement, label) {

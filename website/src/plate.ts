@@ -10,7 +10,6 @@ export const diameter = (key: number) => (key / 10).toFixed(1)
 export const volume = (key: number) => format.format(volumes[key]) + ' mm³'
 export const gap = (key: number) => (key > 220 ? '+' : '') + ((key - 220) / 20).toFixed(2) + ' mm'
 export const source = (key: number) => rust.replace('= 22.4;', '= ' + diameter(key) + ';')
-export const parameter = (key: number) => 'doc.set_parameter\n' + JSON.stringify({ name: 'bore', expr: diameter(key) }, null, 2)
 
 export function downloadPlate(key: number) {
   const documentText = blank.replace('! param bore = 21', '! param bore = ' + diameter(key))

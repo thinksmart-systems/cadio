@@ -71,6 +71,7 @@ nav {position: absolute; inset: 0 0 auto; z-index: 3}
 }
 .copy {position: relative}
 .copy p {width: min(36vw, 23.5em); margin: clamp(1.65rem, 2.25vw, 2.4rem) 0 clamp(2rem, 2.65vw, 3rem); text-wrap: balance}
+.copy p:lang(zh) {white-space:pre-line}
 .copy p span {white-space: nowrap}
 .subject {position: absolute; right: calc(var(--pad) - 5vw); width: min(95vw, 101.33rem); pointer-events: none}
 .subject img {
@@ -93,7 +94,10 @@ nav {position: absolute; inset: 0 0 auto; z-index: 3}
 .intro,.demo {display:grid; grid-template-columns: var(--split) minmax(0,1fr)}
 .intro {align-items: end; margin-bottom: clamp(2rem,3.8vw,4rem)}
 .intro p {text-wrap:balance; padding: 0 0 .27em var(--gutter); max-width: 48ch}
-.demo {border:1px solid var(--rule)}
+#model .intro {align-items:center}
+#model .intro p {padding-bottom:0}
+#model .intro strong {display:block; margin-bottom:.35em; color:var(--ink); font-weight:500}
+.demo {border:1px solid var(--rule); scroll-margin-top:1.5rem}
 .model-stage,.panel {display:flex; flex-direction:column; min-width:0}
 .bar,.control,.tabs,.result {padding: 1.25rem var(--gutter); min-height: 4.5rem; justify-content: space-between}
 .bar {border-bottom:1px solid var(--rule)}
