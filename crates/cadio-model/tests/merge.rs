@@ -40,12 +40,8 @@ fn independent_dimensions_on_one_record_merge_in_either_direction() {
 fn interactive_parameter_changes_share_a_target_but_new_features_cannot_share_an_id() {
     let base = plate();
     let (mut a, mut b) = (base.clone(), base.clone());
-    a.push(edit("h2", "doc.set_params", json!({"params":{"width":70}})));
-    b.push(edit(
-        "h2",
-        "doc.set_params",
-        json!({"params":{"height":40}}),
-    ));
+    append_width(&mut a, "h2", 70);
+    b.push(inspect("h2", json!({"height":40})));
     assert_eq!(
         merge(&base, &a, &b).unwrap().program[1].params["params"],
         json!({"width":70,"height":40})
@@ -146,9 +142,12 @@ fn edit(id: &str, cmd: &str, mut params: Value) -> Record {
     Record::new(id, cmd, params).resolving("target", ["f1".into()])
 }
 
+fn inspect(id: &str, params: Value) -> Record {
+    edit(id, "doc.set_params", json!({"params":params}))
+}
+
 fn append_width(doc: &mut Document, id: &str, width: i32) {
-    let params = json!({"params":{"width":width}});
-    doc.push(edit(id, "doc.set_params", params));
+    doc.push(inspect(id, json!({"width":width})));
 }
 
 #[test]
@@ -192,11 +191,8 @@ fn an_override_cannot_hide_a_change_to_a_named_dimension_input() {
 fn an_inactive_override_is_protected_but_a_retained_dependency_can_merge() {
     let base = configured_plate();
     let (mut a, mut b) = (base.clone(), base.clone());
-    a.configurations
-        .get_mut("wide")
-        .unwrap()
-        .parameters
-        .insert("span".into(), 72.);
+    let wide = a.configurations.get_mut("wide").unwrap();
+    wide.parameters.insert("span".into(), 72.);
     append_width(&mut b, "h2", 75);
     assert_eq!(conflict(&base, &a, &b), "feature.f1.width");
     b.bindings
@@ -218,10 +214,8 @@ fn keeping_a_binding_name_cannot_hide_a_disconnected_dependency() {
     }
     // Disconnecting and editing the input together is one author's decision.
     b.parameters.insert("pitch".into(), "35".into());
-    assert_eq!(
-        merge(&base, &b, &base).unwrap().program[0].params["width"],
-        70.
-    );
+    let result = merge(&base, &b, &base).unwrap();
+    assert_eq!(result.program[0].params["width"], 70.);
 }
 
 #[test]
@@ -229,8 +223,7 @@ fn inspector_replacements_cannot_hide_a_profile_edit_or_a_bound_coordinate() {
     let mut base = profile();
     let mut b = base.clone();
     let points = json!([[0, 0], [25, 0], [20, 10], [0, 10]]);
-    let params = json!({"params":{"points":points}});
-    b.push(edit("h2", "doc.set_params", params));
+    b.push(inspect("h2", json!({"points":points})));
     let mut a = base.clone();
     a.program[0].params["points"][2][0] = json!(24);
     for (left, right) in [(&a, &b), (&b, &a)] {
@@ -276,11 +269,8 @@ fn a_later_replacement_cannot_hide_an_edit_to_the_same_feature_state() {
 }
 
 fn offset(id: &str, distance: i32) -> Record {
-    edit(
-        id,
-        "doc.offset_faces",
-        json!({"faces":[1],"distance":distance}),
-    )
+    let params = json!({"faces":[1],"distance":distance});
+    edit(id, "doc.offset_faces", params)
 }
 
 #[test]
@@ -337,11 +327,8 @@ fn mate_scalar_edits_share_an_identity_with_the_declaration() {
         base.push(joint(json!({"kind":kind,(field):10})));
         let (mut a, mut b) = (base.clone(), base.clone());
         a.program[1].params["kind"][field] = json!(20);
-        b.push(Record::new(
-            "h3",
-            "doc.set_mate_value",
-            json!({"id":"joint","value":30}),
-        ));
+        let params = json!({"id":"joint","value":30});
+        b.push(Record::new("h3", "doc.set_mate_value", params));
         assert_eq!(conflict(&base, &a, &b), "mate.joint.value");
         assert_eq!(conflict(&base, &b, &a), "mate.joint.value");
         b.program[2].command = "doc.drag_dof".into();
@@ -401,10 +388,8 @@ fn a_feature_finish_is_independent_of_its_stock_and_edge_operations() {
         a.program[1].params["radius"] = json!(2);
         b.push(edit("h3", command, json!({"radius":3})));
         for (left, right) in [(&a, &b), (&b, &a)] {
-            assert_eq!(
-                conflict(&base, left, right),
-                format!("feature.f1.{command}.radius")
-            );
+            let key = format!("feature.f1.{command}.radius");
+            assert_eq!(conflict(&base, left, right), key);
         }
         if command == "doc.fillet" {
             b.program[2].params["edge_ids"] = json!([7]);
@@ -423,8 +408,9 @@ fn independent_finish_fields_merge_but_replacement_clears_unspecified_edges() {
     a.program[1].params["radius"] = json!(2);
     b.program[1].params["edges"] = json!([1]);
     for (left, right) in [(&a, &b), (&b, &a)] {
+        let result = merge(&base, left, right).unwrap();
         assert_eq!(
-            merge(&base, left, right).unwrap().program[1].params,
+            result.program[1].params,
             json!({"id":"f1","radius":2,"edges":[1]})
         );
     }
@@ -487,7 +473,7 @@ fn arcs_are_replaced_by_outline_segment() {
     a.program[1] = arc("h2", -3);
     b.push(arc("h3", -5));
     assert_eq!(conflict(&base, &a, &b), "feature.f1.arcs.0");
-    b.program[2] = edit("h3", "doc.set_params", json!({"params":{"arcs":[]}}));
+    b.program[2] = inspect("h3", json!({"arcs":[]}));
     assert_eq!(conflict(&base, &b, &a), "feature.f1.arcs.0");
     let other = json!({"from":[20,10],"to":[0,10],"through":[10,12]});
     b.program[2] = edit("h3", "doc.set_arc", other);
@@ -500,4 +486,18 @@ fn arcs_are_replaced_by_outline_segment() {
     a.program[0].params["arcs"][0]["through"][1] = json!(-3);
     b.push(arc("h2", -5));
     assert_eq!(conflict(&base, &a, &b), "feature.f1.arcs.0");
+}
+
+#[test]
+fn outline_replacement_retires_dimensions_but_depth_does_not() {
+    let mut base = profile();
+    let params = json!({"segment":0,"kind":"length","value":20});
+    base.push(edit("h2", "doc.dimension", params));
+    let (mut a, mut b) = (base.clone(), base.clone());
+    a.program[1].params["value"] = json!(25);
+    let outline = json!({"points":[[0,0],[30,0],[30,10],[0,10]]});
+    b.push(inspect("h3", outline));
+    assert_eq!(conflict(&base, &a, &b), "feature.f1.dimensions.0.value");
+    b.program[2] = inspect("h3", json!({"above":6}));
+    assert_eq!(merge(&base, &a, &b).unwrap().program[1], a.program[1]);
 }

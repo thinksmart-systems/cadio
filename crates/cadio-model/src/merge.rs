@@ -97,13 +97,8 @@ fn statement(
     }
     let mut result = a.clone();
     let source = base.and_then(|r| r.at.as_ref());
-    result.at = choose(
-        &format!("{id}.source"),
-        source,
-        a.at.as_ref(),
-        b.at.as_ref(),
-    )?
-    .cloned();
+    let path = format!("{id}.source");
+    result.at = choose(&path, source, a.at.as_ref(), b.at.as_ref())?.cloned();
     let before = base.map(|r| &r.params);
     result.params = fields(id, before, Some(&a.params), Some(&b.params))?
         .ok_or_else(|| Conflict::new(id, "missing statement parameters"))?;
@@ -171,17 +166,19 @@ fn assignments<'a>(
         }
         // In-place geometry and placement edits re-solve the entire assembly
         // from base poses. Metadata and drags keep the current poses.
+        let metadata = matches!(
+            cmd,
+            "doc.set_hidden" | "doc.rename_feature" | "doc.set_feature"
+        );
         let rebuild = match cmd {
             commands::MATE | commands::PARTITION => true,
-            commands::DRAG_DOF | "doc.set_hidden" | "doc.rename_feature" | "doc.set_feature" => {
-                false
-            }
+            commands::DRAG_DOF => false,
             "doc.set_suppressed" => {
                 let Some(id) = target else { continue };
                 let next = r.params["suppressed"].as_bool().unwrap_or(false);
                 suppressed.insert(id, next).unwrap_or(false) != next
             }
-            _ => target.is_some() && created.is_none(),
+            _ => !metadata && target.is_some() && created.is_none(),
         };
         if rebuild && (!joints.is_empty() || cmd == commands::MATE) {
             retire("motion.".into());
@@ -212,14 +209,25 @@ fn assignments<'a>(
                     values.remove(&format!("{owner}.{axis}"));
                 }
             }
-            "doc.set_params"
-            | "doc.rename_feature"
-            | "doc.set_feature"
-            | "doc.set_hidden"
-            | "doc.set_suppressed"
-            | "doc.set_arc"
-            | "doc.set_constraints" => {}
-            _ if created.is_none() => owner = format!("{owner}.{}", r.id),
+            commands::DIMENSION => {
+                // Driving a free outline recomputes both scale factors from its new points.
+                let projections = values
+                    .get(&format!("{owner}.projections"))
+                    .and_then(|a| a.value.as_array());
+                if projections.is_none_or(Vec::is_empty) {
+                    values.remove(&format!("{owner}.width"));
+                    values.remove(&format!("{owner}.height"));
+                }
+                owner = format!("{owner}.dimensions.{}", r.params["segment"]);
+            }
+            "doc.set_params" => {
+                let update = &r.params["params"];
+                if update.get("points").is_some() || update.get("dimensions").is_some() {
+                    retire(format!("{owner}.dimensions."));
+                }
+            }
+            "doc.set_suppressed" | "doc.set_arc" | "doc.set_constraints" => {}
+            _ if !metadata && created.is_none() => owner = format!("{owner}.{}", r.id),
             _ => {}
         }
         let assignment = |field: &str, value: &'a Value| {
