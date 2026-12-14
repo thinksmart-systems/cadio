@@ -27,6 +27,10 @@ use super::{Host, Request};
 pub const DEFAULT_CAPTURE_WIDTH: u32 = 640;
 pub const DEFAULT_CAPTURE_HEIGHT: u32 = 480;
 
+/// Maximum raw bytes returned per `Read` response so JSON byte-array encoding
+/// (`[255,...]`, up to 4x expansion plus envelope) always fits within `MAX_WIRE_FRAME_BYTES`.
+pub const MAX_READ_CHUNK_BYTES: usize = MAX_WIRE_FRAME_BYTES / 8;
+
 /// Control payload written to `/mnt/cadio/ctl`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -318,11 +322,9 @@ impl CadioApFs {
         }
 
         let state = self.fids.get(&fid).ok_or(ErrorCode::NotFound)?;
+        let capped_count = (count as usize).min(MAX_READ_CHUNK_BYTES);
         let start = (offset as usize).min(state.read_buf.len());
-        let end = state
-            .read_buf
-            .len()
-            .min(start.saturating_add(count as usize));
+        let end = state.read_buf.len().min(start.saturating_add(capped_count));
         Ok(ApResponse::Read {
             data: state.read_buf[start..end].to_vec(),
         })
@@ -845,5 +847,44 @@ mod tests {
         fs.handle(ApRequest::Clunk { fid }).expect("clunk");
 
         assert_eq!(read_file(&mut fs, &["doc", "revision"]), b"0\n");
+    }
+
+    #[test]
+    fn large_read_chunk_is_capped_to_fit_wire_frame_limit() {
+        let mut fs = CadioApFs::new(Host::new());
+        let fid = Fid(31);
+        let payload = vec![255u8; MAX_READ_CHUNK_BYTES + 1024];
+        fs.fids.insert(
+            fid,
+            FidState {
+                node: NodeId::DocTree,
+                mode: Some(OpenMode::Read),
+                read_buf: payload,
+                write_buf: Vec::new(),
+                committed: false,
+                write_failed: false,
+            },
+        );
+        let ApResponse::Read { data } = fs
+            .handle(ApRequest::Read {
+                fid,
+                offset: 0,
+                count: u32::MAX,
+            })
+            .expect("capped read")
+        else {
+            unreachable!();
+        };
+        assert_eq!(data.len(), MAX_READ_CHUNK_BYTES);
+        let frame =
+            super::super::ap_wire::WireResponseFrame::from_result(1, Ok(ApResponse::Read { data }));
+        let mut encoded = Vec::new();
+        super::super::ap_wire::write_response_frame(&mut encoded, &frame).expect("encode");
+        assert!(
+            encoded.len() <= MAX_WIRE_FRAME_BYTES,
+            "encoded frame {} exceeds limit {}",
+            encoded.len(),
+            MAX_WIRE_FRAME_BYTES
+        );
     }
 }
