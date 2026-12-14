@@ -11,14 +11,14 @@ APP_NAME = "Cadio.app" if MAC else "Cadio"
 EXE_PATH = "Contents/MacOS/cadio" if MAC else "bin/cadio"
 IDENTITY = "systems.thinksmart.cadio"
 RELEASES = "https://github.com/thinksmart-systems/cadio/releases"
-VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-beta\.(0|[1-9][0-9]*))?")
+VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-beta\.((?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?))?")
 
 def version_key(version):
     m = VERSION.fullmatch(version)
     if not m:
         raise ValueError(f"unsupported release version {version!r}")
     a, b, c, pre = m.groups()
-    return int(a), int(b), int(c), pre is None, int(pre or 0)
+    return int(a), int(b), int(c), pre is None, tuple(int(p) for p in pre.split(".")) if pre is not None else ()
 
 def fetch(url, dest, local=False):
     scheme = urllib.parse.urlsplit(url).scheme

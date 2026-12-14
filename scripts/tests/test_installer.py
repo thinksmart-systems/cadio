@@ -34,9 +34,12 @@ class InstallTest(unittest.TestCase):
         exe.parent.mkdir(parents=True)
         exe.write_text(f"#!/bin/sh\necho {version}\n")
         exe.chmod(0o755)
+        numeric = version.split("-")[0]
+        build = version.split("-beta.")[-1] if "-beta." in version else numeric
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
             "CFBundleIdentifier": "systems.thinksmart.cadio", "CFBundleExecutable": "cadio",
-            "CFBundleShortVersionString": version, "CFBundlePackageType": "APPL"}))
+            "CFBundleShortVersionString": numeric, "CFBundleVersion": build,
+            "CadioReleaseVersion": version, "CFBundlePackageType": "APPL"}))
         return app
 
     def test_local_install_update_uses_one_bundle_and_preserves_documents(self):
@@ -129,6 +132,28 @@ class InstallTest(unittest.TestCase):
         self.assertFalse(self.apps.exists())
         self.assertFalse(self.bin.exists())
         self.run_installer("--channel", "dev", "--local", self.fixture("0.2.1"), ok=False)
+
+    def test_dated_beta_semver_ordering_and_update_checks(self):
+        self.run_installer("--channel", "beta", "--local", self.fixture("0.1.0-beta.20261214.42"))
+        target = {"arm64":"aarch64", "x86_64":"x86_64"}[os.uname().machine] + "-apple-darwin"
+        manifest = self.root / "beta-feed.json"
+        def check(version, channel="beta"):
+            manifest.write_text(json.dumps({"product":"cadio", "schema_version":1,
+                "channel":channel, "version":version, "targets":{target:{
+                "url":"https://example.invalid/release.zip", "signed":True, "notarized":True, "sha256":"0"*64}}}))
+            return json.loads(self.run_installer("--check", "--json", "--channel", channel,
+                                                 "--manifest-url", manifest.as_uri(), installed=True))
+        self.assertFalse(check("0.1.0-beta.1")["available"])
+        self.assertFalse(check("0.1.0-beta.20261214.42")["available"])
+        nxt = check("0.1.0-beta.20261214.43")
+        self.assertTrue(nxt["available"])
+        self.assertEqual(nxt["version"], "0.1.0-beta.20261214.43")
+        next_patch = check("0.1.1-beta.20261214.44")
+        self.assertTrue(next_patch["available"])
+        self.assertEqual(next_patch["version"], "0.1.1-beta.20261214.44")
+        stable = check("0.1.0", channel="stable")
+        self.assertTrue(stable["available"])
+        self.assertEqual(stable["version"], "0.1.0")
 
 
 if __name__ == "__main__":

@@ -11,15 +11,23 @@ import sys
 import tempfile
 
 TARGETS = {"aarch64-apple-darwin": ".zip", "x86_64-unknown-linux-gnu": ".tar.gz"}
+SIGNING_PROOF = "signing-proof-aarch64-apple-darwin.txt"
+NOTARY_JSON = "notary-aarch64-apple-darwin.json"
+AUDIT_PROOFS = (SIGNING_PROOF, NOTARY_JSON)
 VERSION = r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+BETA_PRERELEASE = r"-beta\.((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?)"
 WATERMARK = "Cadio beta promotion: v"
 
 
 def version_key(version, channel):
-    match = re.fullmatch(VERSION + (r"-beta\.(0|[1-9]\d*)" if channel == "beta" else ""), version)
+    match = re.fullmatch(VERSION + (BETA_PRERELEASE if channel == "beta" else ""), version)
     if not match:
         raise ValueError(f"invalid {channel} release version {version!r}")
-    return tuple(map(int, match.groups()))
+    major, minor, patch = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    if channel == "beta":
+        pre = tuple(int(part) for part in match.group(4).split("."))
+        return (major, minor, patch, False, pre)
+    return (major, minor, patch, True, ())
 
 
 def digest(path):
@@ -34,9 +42,47 @@ def feed(channel):
     return "beta.json" if channel == "beta" else "latest.json"
 
 
-def names(version, channel):
-    return {feed(channel), "install.sh", "checksums.txt",
+def names(version, channel, include_proofs=False):
+    base = {feed(channel), "install.sh", "checksums.txt",
             *(f"cadio-{version}-{target}{ext}" for target, ext in TARGETS.items())}
+    if include_proofs:
+        base.update(AUDIT_PROOFS)
+    return base
+
+
+def verify_audit_proofs(folder, version):
+    present = {name for name in AUDIT_PROOFS if (folder / name).exists()}
+    if not present:
+        return False
+    if present != set(AUDIT_PROOFS):
+        raise ValueError("incomplete macOS audit proof set")
+    proof = {}
+    for line in (folder / SIGNING_PROOF).read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if "=" not in line:
+            raise ValueError("invalid macOS signing proof format")
+        key, value = line.split("=", 1)
+        proof[key.strip()] = value.strip()
+    if (proof.get("signed") != "true" or proof.get("notarized") != "true"
+            or proof.get("notary_status") != "Accepted"):
+        raise ValueError("macOS signing proof must confirm signed, notarized and Accepted status")
+    if "product" in proof and proof["product"] != "cadio":
+        raise ValueError("macOS signing proof product mismatch")
+    if "version" in proof and proof["version"] != version:
+        raise ValueError("macOS signing proof version mismatch")
+    if "target" in proof and proof["target"] != "aarch64-apple-darwin":
+        raise ValueError("macOS signing proof target mismatch")
+    raw_notary = (folder / NOTARY_JSON).read_text(encoding="utf-8")
+    raw_json = raw_notary[raw_notary.find("{"):] if "{" in raw_notary else raw_notary
+    try:
+        notary = json.loads(raw_json)
+    except json.JSONDecodeError as exc:
+        raise ValueError("invalid macOS notary JSON") from exc
+    if not isinstance(notary, dict) or notary.get("status") != "Accepted":
+        raise ValueError("macOS notarization proof status must be Accepted")
+    return True
 
 
 def verify(folder, version, channel, repo):
@@ -47,13 +93,16 @@ def verify(folder, version, channel, repo):
         raise ValueError("release manifest identity mismatch")
     if set(record["targets"]) != TARGETS.keys():
         raise ValueError("missing or unexpected desktop architecture")
+    has_proofs = verify_audit_proofs(folder, version)
     entries = {}
     for line in (folder/"checksums.txt").read_text().splitlines():
         match = re.fullmatch(r"([0-9a-f]{64})  (\S+)", line)
         if not match or match[2] in entries:
             raise ValueError("invalid release checksum list")
         entries[match[2]] = match[1]
-    if entries.keys() != names(version, channel) - {feed(channel), "checksums.txt"}:
+    base_checked = names(version, channel) - {feed(channel), "checksums.txt"}
+    valid_sets = [base_checked, base_checked | set(AUDIT_PROOFS)] if has_proofs else [base_checked]
+    if entries.keys() not in valid_sets:
         raise ValueError("release checksum list does not cover exactly both archives and the installer")
     for name, checksum in entries.items():
         if digest(folder/name) != checksum:
@@ -66,6 +115,7 @@ def verify(folder, version, channel, repo):
             raise ValueError(f"release manifest and archive differ for {target}")
         if ext == ".zip" and item.get("notarized") is not True:
             raise ValueError("macOS archive must be notarized")
+    return has_proofs
 
 
 class Github:
@@ -114,6 +164,9 @@ class Github:
         self.run("release", "edit", tag, "--repo", self.repo, "--draft=false",
                  *(["--prerelease", "--latest=false"] if channel == "beta" else []))
 
+    def retarget(self, tag, sha):
+        self.run("release", "edit", tag, "--repo", self.repo, "--target", sha)
+
     def notes(self, tag, text):
         self.run("release", "edit", tag, "--repo", self.repo, "--notes", text)
 
@@ -139,8 +192,8 @@ def verify_channel_files(server, tag, source, files, temp):
 
 def publish(server, candidate, version, channel, sha):
     tag = f"v{version}"
-    files = names(version, channel)
-    verify(candidate, version, channel, server.repo)
+    has_proofs = verify(candidate, version, channel, server.repo)
+    files = names(version, channel, include_proofs=has_proofs)
     info = release_info(server, tag, channel)
     def check_tag(required):
         existing = server.tag_commit(tag)
@@ -150,6 +203,11 @@ def publish(server, candidate, version, channel, sha):
     check_tag(channel == "stable" or (info and not info["isDraft"]))
     if not info:
         server.draft(tag, sha, channel)
+        info = release_info(server, tag, channel)
+    if (info["isDraft"] and info["targetCommitish"] != sha
+            and channel == "stable" and info["targetCommitish"] in ("", "main")
+            and not assets(info)):
+        server.retarget(tag, sha)
         info = release_info(server, tag, channel)
     if info["isDraft"] and info["targetCommitish"] != sha:
         raise ValueError(f"existing draft {tag} targets a different revision")
@@ -173,6 +231,10 @@ def publish(server, candidate, version, channel, sha):
         else:
             # Existing public bytes are authoritative, including their own manifest.
             # Repair a historical partial upload only when the union is self-consistent.
+            if present & set(AUDIT_PROOFS):
+                files = names(version, channel, include_proofs=True)
+            elif names(version, channel) <= present:
+                files = names(version, channel, include_proofs=False)
             for name in files:
                 if name in present:
                     server.download(tag, name, immutable)

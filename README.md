@@ -1,6 +1,6 @@
 [![CADIO — 3D CAD for people and agents. A motor plate with a 22.4 mm bore.](docs/brand/github.jpg)](https://usecad.io/)
 
-[Try the model](https://usecad.io/#try) · [Watch the film · 0:25](https://usecad.io/film) · [Quick start](#quick-start) · [Desktop setup](docs/native-desktop.md) · [Press kit](docs/brand/)
+[Try the model](https://usecad.io/#try) · [Watch the film · 0:25](https://usecad.io/film) · [Install](#install) · [Quick start](#quick-start) · [Desktop setup](docs/native-desktop.md) · [Press kit](docs/brand/)
 
 **CADIO is an open-source 3D CAD system built in Rust.** Model a part in the desktop app or define it in Rust. An agent can edit the design source, rebuild the part with the CADIO CLI and run tests. You can review the change in Git.
 
@@ -32,9 +32,26 @@ The [fit tests](website/film/tests/fit.rs) rebuild the plate for 16, 22 and 30 m
 
 </details>
 
+## Install
+
+Prebuilt native releases are available for **macOS (Apple Silicon, Developer ID signed & notarized)** and **Linux (`x86_64` GTK4)**, installing both the desktop app (`Cadio.app` / `~/.local/opt/cadio`) and the `cadio` CLI (`~/.local/bin/cadio`):
+
+```sh
+# Stable release (macOS Apple Silicon & Linux x86_64)
+curl -fsSL https://usecad.io/install.sh | sh
+
+# Beta channel
+curl -fsSL https://usecad.io/install.sh | sh -s -- --channel beta
+
+# Self-update or switch channels anytime
+cadio update
+```
+
+Release manifests are served at [`https://usecad.io/latest.json`](https://usecad.io/latest.json) and [`https://usecad.io/beta.json`](https://usecad.io/beta.json).
+
 ## Quick Start
 
-Use a Rust toolchain supporting **Edition 2024** (see [rust-toolchain.toml](rust-toolchain.toml)) with `rustfmt` and `clippy`, plus [`just`](https://github.com/casey/just) and OpenSpec for specification checks. On a fresh clone, prefetch crates once from `crates.io` against the committed `Cargo.lock`, after which all `just` gates run strictly offline:
+To build from source, use a Rust toolchain supporting **Edition 2024** (see [rust-toolchain.toml](rust-toolchain.toml)) with `rustfmt` and `clippy`, plus [`just`](https://github.com/casey/just) and OpenSpec for specification checks. On a fresh clone, prefetch crates once from `crates.io` against the committed `Cargo.lock`, after which all `just` gates run strictly offline:
 
 ```sh
 # First-time dependency fetch (once on a fresh clone)

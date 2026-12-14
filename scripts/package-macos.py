@@ -16,10 +16,58 @@ from native_resources import stage_resources
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_ID = "systems.thinksmart.cadio"
+VERSION_RE = re.compile(
+    r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?))?"
+)
 
 
 def run(*cmd, **kwargs):
     return subprocess.run(cmd, check=True, **kwargs)
+
+
+def allowed_beta_bases(pkg_version):
+    major, minor, patch = map(int, pkg_version.split("."))
+    return {pkg_version, f"{major}.{minor}.{patch + 1}"}
+
+
+def validate_version(version, pkg_version, channel):
+    match = VERSION_RE.fullmatch(version)
+    if not match:
+        raise ValueError("expected a semantic release version")
+    base = f"{match.group(1)}.{match.group(2)}.{match.group(3)}"
+    is_beta = match.group(4) is not None
+    if is_beta != (channel == "beta"):
+        raise ValueError("bundle version must match release channel")
+    if channel == "beta":
+        if base not in allowed_beta_bases(pkg_version):
+            raise ValueError("beta bundle version must match workspace version or next patch")
+    elif version != pkg_version:
+        raise ValueError("bundle version must match workspace version")
+
+
+def extract_team_id(app):
+    sig = subprocess.check_output(
+        ["/usr/bin/codesign", "-dv", "--verbose=4", str(app)],
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    match = re.search(r"^TeamIdentifier=([A-Z0-9]{10})$", sig, re.M)
+    return match.group(1) if match else os.getenv("APPLE_TEAM_ID", "")
+
+
+def write_signing_proof(path, *, version, target, signed, notarized, notary_status, team_id=""):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "product=cadio",
+        f"version={version}",
+        f"target={target}",
+        f"signed={'true' if signed else 'false'}",
+        f"notarized={'true' if notarized else 'false'}",
+        f"notary_status={notary_status}",
+    ]
+    if signed and team_id:
+        lines.append(f"team_id={team_id}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main():
@@ -28,20 +76,33 @@ def main():
     parser.add_argument("--profile", choices=["dev", "release"], default="release")
     parser.add_argument("--channel", choices=["stable", "beta"], default="stable")
     parser.add_argument("--version")
+    parser.add_argument("--commit", default="")
+    parser.add_argument("--sign-proof-out", type=Path)
+    parser.add_argument("--notary-json-out", type=Path)
     parser.add_argument("--public", action="store_true", help="sign and notarize with configured Apple credentials")
     a = parser.parse_args()
     if sys.platform != "darwin": parser.error("requires macOS")
     identity = os.getenv("CADIO_SIGN_IDENTITY")
     notary_profile = os.getenv("CADIO_NOTARY_PROFILE")
-    if a.public and (a.profile != "release" or not identity or not notary_profile):
-        parser.error("--public requires release profile, Developer ID identity and a notarytool keychain profile")
+    notary_key = os.getenv("CADIO_NOTARY_KEY")
+    notary_key_id = os.getenv("CADIO_NOTARY_KEY_ID")
+    notary_issuer = os.getenv("CADIO_NOTARY_ISSUER")
+    has_api_key = bool(notary_key and notary_key_id and notary_issuer)
+    if notary_key and not has_api_key:
+        parser.error("CADIO_NOTARY_KEY requires CADIO_NOTARY_KEY_ID and CADIO_NOTARY_ISSUER")
+    if a.public and (a.profile != "release" or not identity or not (has_api_key or notary_profile)):
+        parser.error("--public requires release profile, Developer ID identity and notarytool credentials")
+    proof_env = os.getenv("CADIO_SIGN_PROOF_OUT")
+    sign_proof_out = a.sign_proof_out or (Path(proof_env) if proof_env else None)
+    notary_env = os.getenv("CADIO_NOTARY_JSON_OUT")
+    notary_json_out = a.notary_json_out or (Path(notary_env) if notary_env else None)
     meta = json.loads(subprocess.check_output(["cargo","metadata","--format-version=1","--no-deps","--locked"],cwd=ROOT))
     package = next(p for p in meta["packages"] if p["name"] == "cadio-app")
     version = a.version or package["version"]
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?", version):
-        parser.error("expected a semantic release version")
-    if version.split("-")[0] != package["version"] or ("-" in version) != (a.channel == "beta"):
-        parser.error("bundle version must match workspace version and release channel")
+    try:
+        validate_version(version, package["version"], a.channel)
+    except ValueError as exc:
+        parser.error(str(exc))
     machine = {"arm64":"aarch64","x86_64":"x86_64"}[platform.machine()]
     target = machine + "-apple-darwin"
     if a.public and a.channel == "stable" and version != package["version"]: parser.error("unexpected stable version")
@@ -52,6 +113,8 @@ def main():
     out = a.out.resolve()
     out.mkdir(parents=True,exist_ok=True)
     archive = out / f"cadio-{version}-{target}.zip"
+    notary_status = "skipped"
+    team_id = ""
     with tempfile.TemporaryDirectory(dir=out, prefix=".package-") as tmp:
         stage = Path(tmp)
         app = stage / "Cadio.app"
@@ -82,7 +145,9 @@ def main():
                                                   "public.mime-type":"application/x-cadio"}}]}
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(plist))
         run("/usr/bin/plutil","-lint",str(app/"Contents/Info.plist"))
-        sign = ["--options","runtime","--timestamp","--sign",identity] if a.public else ["--sign","-"]
+        keychain = os.environ.get("CADIO_SIGN_KEYCHAIN")
+        sign_extra = ["--keychain", keychain] if (a.public and keychain) else []
+        sign = ["--options","runtime","--timestamp",*sign_extra,"--sign",identity] if a.public else ["--sign","-"]
         run("/usr/bin/codesign","--force",*sign,str(macos/"cadio"))
         run("/usr/bin/codesign","--force",*sign,str(app))
         run("/usr/bin/codesign","--verify","--deep","--strict",str(app))
@@ -91,13 +156,26 @@ def main():
         def pack(output):
             run("/usr/bin/ditto","-c","-k","--sequesterRsrc","--keepParent",str(app),str(output))
         if a.public:
+            team_id = extract_team_id(app)
             notary = stage / "notary.zip"
             pack(notary)
-            keychain = os.environ.get("CADIO_SIGN_KEYCHAIN")
-            extra = ["--keychain", keychain] if keychain else []
-            result = json.loads(subprocess.check_output(["xcrun","notarytool","submit",str(notary),*extra,
-                            "--keychain-profile",notary_profile,"--wait","--output-format","json"]))
-            if result.get("status") != "Accepted": raise ValueError("Apple did not accept the package")
+            if has_api_key:
+                notary_cmd = ["xcrun","notarytool","submit",str(notary),
+                              "--key",notary_key,"--key-id",notary_key_id,"--issuer",notary_issuer,
+                              "--wait","--output-format","json"]
+            else:
+                extra = ["--keychain", keychain] if keychain else []
+                notary_cmd = ["xcrun","notarytool","submit",str(notary),*extra,
+                              "--keychain-profile",notary_profile,"--wait","--output-format","json"]
+            raw_notary = subprocess.check_output(notary_cmd, text=True)
+            if notary_json_out:
+                notary_json_out.parent.mkdir(parents=True, exist_ok=True)
+                notary_json_out.write_text(raw_notary, encoding="utf-8")
+            raw_json = raw_notary[raw_notary.find("{"):] if "{" in raw_notary else raw_notary
+            result = json.loads(raw_json)
+            notary_status = result.get("status", "Unknown")
+            if notary_status != "Accepted":
+                raise ValueError(f"Apple did not accept the package (status={notary_status})")
             run("xcrun","stapler","staple",str(app))
             run("xcrun","stapler","validate",str(app))
             run("/usr/sbin/spctl","--assess","--type","execute",str(app))
@@ -110,12 +188,24 @@ def main():
             if local_app.exists():
                 raise ValueError("use a fresh --out directory; refusing to replace an existing app")
             app.rename(local_app)
+    if sign_proof_out:
+        write_signing_proof(
+            sign_proof_out,
+            version=version,
+            target=target,
+            signed=a.public,
+            notarized=a.public,
+            notary_status=notary_status,
+            team_id=team_id,
+        )
     sha = hashlib.sha256()
     with archive.open("rb") as f:
         for chunk in iter(lambda: f.read(1024*1024),b""): sha.update(chunk)
     url = f"https://github.com/thinksmart-systems/cadio/releases/download/v{version}/{archive.name}"
-    artifact = {"url":url,"sha256":sha.hexdigest(),"notarized":a.public}
+    artifact = {"url":url,"sha256":sha.hexdigest(),"signed":a.public,"notarized":a.public}
     manifest = {"schema_version":1,"product":"cadio","channel":a.channel,"version":version,"targets":{target:artifact}}
+    if a.commit:
+        manifest["commit"] = a.commit
     (out / ("latest.json" if a.channel=="stable" else "beta.json")).write_text(json.dumps(manifest,indent=2)+"\n")
     (out/"checksums.txt").write_text(f"{sha.hexdigest()}  {archive.name}\n")
     print(archive)

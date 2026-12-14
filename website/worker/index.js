@@ -7,6 +7,9 @@ const M = '\x1b[38;2;107;114;130m'
 const X = '\x1b[0m'
 
 const REPO_URL = 'https://github.com/thinksmart-systems/cadio'
+const LATEST_MANIFEST_UPSTREAM = `${REPO_URL}/releases/latest/download/latest.json`
+const BETA_MANIFEST_UPSTREAM = `${REPO_URL}/releases/download/beta/beta.json`
+const RELEASES_URL = `${REPO_URL}/releases`
 const LANG_COOKIE = 'cadio_lang'
 const ROOT_VARY = 'Accept-Language, Cookie, User-Agent'
 
@@ -15,9 +18,14 @@ const ANSI_BANNER = `
   ${D}Deterministic pure-Rust B-Rep CAD stack. Zero binary black boxes.${X}
   ${M}确定性纯 Rust B-Rep 几何内核 · 实时双向 Rust DSL · CLI${X}
 
-  ${S}GET STARTED${X}
-    git clone ${REPO_URL}.git
-    cd cadio && cargo fetch --locked && just ui
+  ${S}INSTALL (macOS / Linux)${X}
+    curl -fsSL https://usecad.io/install.sh | sh
+
+  ${S}BETA CHANNEL${X}
+    curl -fsSL https://usecad.io/install.sh | sh -s -- --channel beta
+
+  ${S}MANIFESTS${X}
+    https://usecad.io/latest.json · /beta.json
 
   ${S}DESIGN AS CODE${X}
     ${REPO_URL}/tree/main/website/film
@@ -101,6 +109,138 @@ function negotiateLocale(request) {
   )
 }
 
+function jsonResponse(payload, status = 200, cacheControl = 'no-store') {
+  const headers = withSecurityHeaders(
+    new Headers({
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': cacheControl,
+      'access-control-allow-origin': '*',
+    }),
+    false,
+  )
+  return new Response(JSON.stringify(payload, null, 2), { status, headers })
+}
+
+async function serveInstaller(request, env, url) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response('Method Not Allowed\n', {
+      status: 405,
+      headers: withSecurityHeaders(
+        new Headers({ allow: 'GET, HEAD', 'content-type': 'text/plain; charset=utf-8' }),
+        false,
+      ),
+    })
+  }
+
+  const assetUrl = new URL('/install.sh', url.origin)
+  const assetResponse = await env.ASSETS.fetch(
+    new Request(assetUrl.toString(), { method: request.method, headers: request.headers }),
+  )
+  if (!assetResponse.ok && assetResponse.status !== 304) {
+    return new Response('Installer script not found\n', {
+      status: assetResponse.status === 404 ? 404 : 502,
+      headers: withSecurityHeaders(
+        new Headers({ 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }),
+        false,
+      ),
+    })
+  }
+
+  const headers = withSecurityHeaders(new Headers(assetResponse.headers), false)
+  headers.set('content-type', 'text/x-shellscript; charset=utf-8')
+  headers.set('cache-control', 'public, max-age=300')
+  return new Response(request.method === 'HEAD' ? null : assetResponse.body, {
+    status: assetResponse.status,
+    headers,
+  })
+}
+
+async function serveManifest(request, upstreamUrl, cacheMaxAge) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return jsonResponse({ error: 'method_not_allowed', message: 'Use GET or HEAD.' }, 405)
+  }
+
+  let upstream
+  try {
+    upstream = await fetch(upstreamUrl, {
+      method: request.method,
+      headers: { 'user-agent': 'cadio-website-worker', accept: 'application/json' },
+      redirect: 'follow',
+    })
+  } catch {
+    return jsonResponse(
+      {
+        error: 'upstream_unavailable',
+        message: 'Unable to reach GitHub Releases for manifest.',
+        releases_url: RELEASES_URL,
+      },
+      502,
+    )
+  }
+
+  if (upstream.status === 404) {
+    return jsonResponse(
+      {
+        error: 'release_not_found',
+        message: 'No published Cadio release manifest found on this channel yet.',
+        releases_url: RELEASES_URL,
+      },
+      404,
+      'public, max-age=60',
+    )
+  }
+
+  if (!upstream.ok) {
+    return jsonResponse(
+      {
+        error: 'upstream_error',
+        message: 'GitHub Releases manifest fetch returned an unexpected status.',
+        upstream_status: upstream.status,
+        releases_url: RELEASES_URL,
+      },
+      502,
+    )
+  }
+
+  const cacheControl = `public, max-age=${cacheMaxAge}`
+  if (request.method === 'HEAD') {
+    const headers = withSecurityHeaders(
+      new Headers({
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': cacheControl,
+        'access-control-allow-origin': '*',
+      }),
+      false,
+    )
+    return new Response(null, { status: 200, headers })
+  }
+
+  let bodyText
+  try {
+    bodyText = await upstream.text()
+    JSON.parse(bodyText)
+  } catch {
+    return jsonResponse(
+      {
+        error: 'invalid_manifest',
+        message: 'Upstream release manifest was not valid JSON.',
+        releases_url: RELEASES_URL,
+      },
+      502,
+    )
+  }
+
+  const headers = withSecurityHeaders(
+    new Headers({
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': cacheControl,
+      'access-control-allow-origin': '*',
+    }),
+    false,
+  )
+  return new Response(bodyText, { status: 200, headers })
+}
+
 function notFound() {
   return new Response('Not Found\n', {
     status: 404,
@@ -171,6 +311,15 @@ export default {
 
     if (url.pathname === '/_i18n' || url.pathname.startsWith('/_i18n/')) {
       return notFound()
+    }
+    if (url.pathname === '/install' || url.pathname === '/install.sh') {
+      return serveInstaller(request, env, url)
+    }
+    if (url.pathname === '/latest.json') {
+      return serveManifest(request, LATEST_MANIFEST_UPSTREAM, 300)
+    }
+    if (url.pathname === '/beta.json') {
+      return serveManifest(request, BETA_MANIFEST_UPSTREAM, 60)
     }
 
     if (isRoot && (ua.includes('curl') || ua.includes('wget') || ua.includes('httpie'))) {

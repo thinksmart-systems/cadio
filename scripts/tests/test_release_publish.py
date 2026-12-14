@@ -3,6 +3,7 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 
@@ -52,10 +53,20 @@ class FakeGithub:
     def make_public(self, tag, channel):
         live = self.releases[tag]
         assert live["isDraft"]
-        assert (set(live["assets"]) == {"beta.json", "install.sh"} if tag == "beta"
-                else set(live["assets"]) == release.names(tag[1:], channel))
+        if tag == "beta":
+            assert set(live["assets"]) == {"beta.json", "install.sh"}
+        else:
+            expected = {
+                frozenset(release.names(tag[1:], channel)),
+                frozenset(release.names(tag[1:], channel, include_proofs=True)),
+            }
+            assert frozenset(live["assets"]) in expected
         self.tags.setdefault(tag, live["targetCommitish"])
         live["isDraft"] = False
+
+    def retarget(self, tag, sha):
+        assert self.releases[tag]["isDraft"]
+        self.releases[tag]["targetCommitish"] = sha
 
     def notes(self, tag, text):
         self.releases[tag]["body"] = text
@@ -69,7 +80,7 @@ class ReleaseTest(unittest.TestCase):
         self.server = FakeGithub()
         self.sha = "a"*40
 
-    def candidate(self, version, stamp="original"):
+    def candidate(self, version, stamp="original", with_proofs=False, checksum_proofs=False):
         channel = "beta" if "-beta." in version else "stable"
         folder = self.root/(version+stamp)
         folder.mkdir()
@@ -82,7 +93,17 @@ class ReleaseTest(unittest.TestCase):
             checks[name] = release.digest(folder/name)
             manifest["targets"][target] = {"url":f"https://github.com/{self.server.repo}/releases/download/v{version}/{name}", "sha256":checks[name]}
             if ext == ".zip":
+                manifest["targets"][target]["signed"] = True
                 manifest["targets"][target]["notarized"] = True
+        if with_proofs:
+            (folder/release.SIGNING_PROOF).write_text(
+                f"product=cadio\nversion={version}\ntarget=aarch64-apple-darwin\n"
+                "signed=true\nnotarized=true\nnotary_status=Accepted\nteam_id=ABCDE12345\n"
+            )
+            (folder/release.NOTARY_JSON).write_text(json.dumps({"id": "sub-1", "status": "Accepted"}) + "\n")
+            if checksum_proofs:
+                for proof in release.AUDIT_PROOFS:
+                    checks[proof] = release.digest(folder/proof)
         (folder/release.feed(channel)).write_text(json.dumps(manifest))
         (folder/"checksums.txt").write_text("".join(f"{digest}  {name}\n" for name,digest in checks.items()))
         return folder
@@ -178,6 +199,125 @@ class ReleaseTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.publish(package)
             self.assertFalse(self.server.releases)
+
+    def test_semver_dated_beta_ordering_and_watermark_promotion(self):
+        ordered = [
+            release.version_key("0.1.0-beta.1", "beta"),
+            release.version_key("0.1.0-beta.20261214.42", "beta"),
+            release.version_key("0.1.0-beta.20261214.43", "beta"),
+            release.version_key("0.1.0", "stable"),
+            release.version_key("0.1.1-beta.20261214.44", "beta"),
+        ]
+        self.assertEqual(ordered, sorted(ordered))
+        self.assertEqual(len(set(ordered)), len(ordered))
+        v1 = "0.1.0-beta.20261214.42"
+        v2 = "0.1.0-beta.20261214.43"
+        first = self.candidate(v1, with_proofs=True, checksum_proofs=True)
+        second = self.candidate(v2, with_proofs=True, checksum_proofs=False)
+        self.publish(first)
+        self.assertIn(release.SIGNING_PROOF, self.server.releases["v"+v1]["assets"])
+        self.assertIn(release.NOTARY_JSON, self.server.releases["v"+v1]["assets"])
+        self.assertEqual(set(self.server.releases["beta"]["assets"]), {"beta.json", "install.sh"})
+        self.publish(second)
+        self.assertEqual(
+            json.loads(self.server.releases["beta"]["assets"]["beta.json"])["version"],
+            v2,
+        )
+        self.server.uploads.clear()
+        self.publish(first)
+        self.assertFalse(self.server.uploads, "older dated beta must not overwrite newer rolling pointer")
+
+    def test_invalid_or_incomplete_audit_proofs_fail_before_creating_draft(self):
+        v = "0.1.0-beta.20261214.50"
+        partial = self.candidate(v, stamp="partial", with_proofs=True)
+        (partial / release.NOTARY_JSON).unlink()
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            self.publish(partial)
+        self.assertFalse(self.server.releases)
+
+        bad_sign = self.candidate(v, stamp="badsign", with_proofs=True)
+        (bad_sign / release.SIGNING_PROOF).write_text(
+            f"product=cadio\nversion={v}\ntarget=aarch64-apple-darwin\n"
+            "signed=false\nnotarized=false\nnotary_status=skipped\n"
+        )
+        with self.assertRaisesRegex(ValueError, "signing proof"):
+            self.publish(bad_sign)
+        self.assertFalse(self.server.releases)
+
+        bad_notary = self.candidate(v, stamp="badnotary", with_proofs=True)
+        (bad_notary / release.NOTARY_JSON).write_text(json.dumps({"status": "Invalid"}))
+        with self.assertRaisesRegex(ValueError, "Accepted"):
+            self.publish(bad_notary)
+        self.assertFalse(self.server.releases)
+
+    def test_packaging_scripts_validate_beta_bases_and_proof_writer(self):
+        scripts_dir = Path(__file__).resolve().parents[1]
+        sys.path.insert(0, str(scripts_dir))
+        self.addCleanup(lambda: sys.path.remove(str(scripts_dir)))
+        for mod_name, filename in [("pkg_macos", "package-macos.py"), ("pkg_linux", "package-linux.py")]:
+            spec = importlib.util.spec_from_file_location(mod_name, scripts_dir / filename)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            mod.validate_version("0.1.0", "0.1.0", "stable")
+            mod.validate_version("0.1.0-beta.42", "0.1.0", "beta")
+            mod.validate_version("0.1.0-beta.20261214.42", "0.1.0", "beta")
+            mod.validate_version("0.1.1-beta.20261214.44", "0.1.0", "beta")
+            with self.assertRaises(ValueError):
+                mod.validate_version("0.1.2-beta.20261214.44", "0.1.0", "beta")
+            with self.assertRaises(ValueError):
+                mod.validate_version("0.1.0-beta.20261214.42", "0.1.0", "stable")
+            with self.assertRaises(ValueError):
+                mod.validate_version("0.1.0", "0.1.0", "beta")
+            if mod_name == "pkg_macos":
+                proof_path = self.root / "proof.txt"
+                mod.write_signing_proof(
+                    proof_path,
+                    version="0.1.0-beta.20261214.42",
+                    target="aarch64-apple-darwin",
+                    signed=True,
+                    notarized=True,
+                    notary_status="Accepted",
+                    team_id="TEAM123456",
+                )
+                content = proof_path.read_text()
+                self.assertIn("product=cadio\n", content)
+                self.assertIn("signed=true\n", content)
+                self.assertIn("notarized=true\n", content)
+                self.assertIn("notary_status=Accepted\n", content)
+                self.assertIn("team_id=TEAM123456\n", content)
+
+    def test_stable_release_drafter_draft_on_main_is_adopted_and_retargeted(self):
+        v = "0.1.0"
+        self.server.tags["v" + v] = self.sha
+        self.server.releases["v" + v] = dict(
+            tagName="v" + v,
+            targetCommitish="main",
+            isDraft=True,
+            isPrerelease=False,
+            assets={},
+            body="## What's Changed\n- Drafted by Release Drafter",
+        )
+        self.publish(self.candidate(v, with_proofs=True))
+        live = self.server.releases["v" + v]
+        self.assertFalse(live["isDraft"])
+        self.assertEqual(live["targetCommitish"], self.sha)
+        self.assertEqual(live["body"], "## What's Changed\n- Drafted by Release Drafter")
+        self.assertIn(release.SIGNING_PROOF, live["assets"])
+
+        # A draft targeting a different commit SHA is still rejected.
+        v2 = "0.2.0"
+        self.server.tags["v" + v2] = self.sha
+        self.server.releases["v" + v2] = dict(
+            tagName="v" + v2,
+            targetCommitish="b" * 40,
+            isDraft=True,
+            isPrerelease=False,
+            assets={},
+            body="Other draft",
+        )
+        with self.assertRaisesRegex(ValueError, "different revision"):
+            self.publish(self.candidate(v2))
+        self.assertTrue(self.server.releases["v" + v2]["isDraft"])
 
 
 if __name__ == "__main__":
