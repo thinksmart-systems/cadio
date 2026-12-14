@@ -587,6 +587,24 @@ impl CustomToolHandler for CadioEvalTool {
         let mut step_outcomes = Vec::new();
         let mut applied_step_count = 0usize;
         if let Some(doc_program) = lowered_dsl_doc {
+            let dsl_unit = doc_program.units.as_str();
+            if let Some(session_unit) = pre_doc.get("unit").and_then(Value::as_str)
+                && session_unit != dsl_unit
+            {
+                let rev = self.backend.current_revision();
+                return Ok(McpToolResult::json(&ExecResponse::refused(
+                    rev,
+                    Some(0),
+                    ExecRefusal::new(
+                        "invalid_params",
+                        format!(
+                            "DSL evaluates in `{dsl_unit}` but the active document uses \
+                             `{session_unit}`; switch document units to `{dsl_unit}` before \
+                             evaluating DSL"
+                        ),
+                    ),
+                )));
+            }
             let mut expected_rev = if let Some(req_rev) = if_revision {
                 let current = self.backend.current_revision();
                 if current != req_rev {
@@ -615,17 +633,21 @@ impl CustomToolHandler for CadioEvalTool {
                     allow_paths.clone(),
                 );
                 if !resp.ok {
-                    rollback_eval_document(
+                    let mut refusal = response_to_refusal(&resp);
+                    if let Err(rb_err) = rollback_eval_document(
                         &self.backend,
                         pre_undo_depth,
                         applied_step_count,
                         expected_rev,
-                    );
+                    ) {
+                        refusal.message =
+                            format!("{} (rollback incomplete: {rb_err})", refusal.message);
+                    }
                     let rev = self.backend.current_revision();
                     return Ok(McpToolResult::json(&ExecResponse::refused(
                         rev,
                         Some(idx),
-                        response_to_refusal(&resp),
+                        refusal,
                     )));
                 }
                 applied_step_count += 1;
@@ -797,16 +819,18 @@ impl CustomToolHandler for CadioEvalTool {
             }
         }
 
-        if let Some(refusal) = output_failure {
+        if let Some(mut refusal) = output_failure {
             for (staged, _, _) in &staged_outputs {
                 let _ = std::fs::remove_file(staged);
             }
-            rollback_eval_document(
+            if let Err(rb_err) = rollback_eval_document(
                 &self.backend,
                 pre_undo_depth,
                 applied_step_count,
                 current_rev,
-            );
+            ) {
+                refusal.message = format!("{} (rollback incomplete: {rb_err})", refusal.message);
+            }
             let rev = self.backend.current_revision();
             return Ok(McpToolResult::json(&ExecResponse::refused(
                 rev, None, refusal,
@@ -823,20 +847,20 @@ impl CustomToolHandler for CadioEvalTool {
                 if let Some(bak) = sibling_backup_path(dest, idx) {
                     if let Err(err) = std::fs::rename(dest, &bak) {
                         restore_promoted_outputs(&promoted, &staged_outputs[idx..]);
-                        rollback_eval_document(
+                        let mut message = format!("Failed to back up `{}`: {err}", dest.display());
+                        if let Err(rb_err) = rollback_eval_document(
                             &self.backend,
                             pre_undo_depth,
                             applied_step_count,
                             current_rev,
-                        );
+                        ) {
+                            message = format!("{message} (rollback incomplete: {rb_err})");
+                        }
                         let rev = self.backend.current_revision();
                         return Ok(McpToolResult::json(&ExecResponse::refused(
                             rev,
                             None,
-                            ExecRefusal::new(
-                                "io_error",
-                                format!("Failed to back up `{}`: {err}", dest.display()),
-                            ),
+                            ExecRefusal::new("io_error", message),
                         )));
                     }
                     Some(bak)
@@ -852,20 +876,20 @@ impl CustomToolHandler for CadioEvalTool {
                     let _ = std::fs::rename(bak, dest);
                 }
                 restore_promoted_outputs(&promoted, &staged_outputs[idx..]);
-                rollback_eval_document(
+                let mut message = format!("Failed to finalize `{}`: {err}", dest.display());
+                if let Err(rb_err) = rollback_eval_document(
                     &self.backend,
                     pre_undo_depth,
                     applied_step_count,
                     current_rev,
-                );
+                ) {
+                    message = format!("{message} (rollback incomplete: {rb_err})");
+                }
                 let rev = self.backend.current_revision();
                 return Ok(McpToolResult::json(&ExecResponse::refused(
                     rev,
                     None,
-                    ExecRefusal::new(
-                        "io_error",
-                        format!("Failed to finalize `{}`: {err}", dest.display()),
-                    ),
+                    ExecRefusal::new("io_error", message),
                 )));
             }
             promoted.push((dest.clone(), backup));
@@ -1063,9 +1087,11 @@ fn rollback_eval_document(
     pre_undo_depth: u64,
     step_count: usize,
     mut expected_rev: u64,
-) {
-    // Guard every `edit.undo` with `if_revision: Some(expected_rev)` so an intervening
-    // human edit on `Backend::Live` immediately halts rollback instead of being undone.
+) -> Result<(), String> {
+    // Use document-only `doc.undo` (never source-aware `edit.undo`/`design.undo`) and guard
+    // every undo with `if_revision: Some(expected_rev)` so intervening human edits on
+    // `Backend::Live` halt rollback cleanly and report incomplete rollback instead of undoing
+    // unrelated work or silently swallowing a refusal.
     for _ in 0..step_count {
         let doc = backend
             .call("observe.document", json!({}), None, Vec::new())
@@ -1073,15 +1099,21 @@ fn rollback_eval_document(
             .unwrap_or(Value::Null);
         let depth = doc.get("undo_depth").and_then(Value::as_u64).unwrap_or(0);
         let cur_rev = doc.get("revision").and_then(Value::as_u64).unwrap_or(0);
-        if depth <= pre_undo_depth || cur_rev != expected_rev {
-            break;
+        if depth <= pre_undo_depth {
+            return Ok(());
         }
-        let undo_resp = backend.call("edit.undo", json!({}), Some(expected_rev), Vec::new());
+        if cur_rev != expected_rev {
+            return Err(format!(
+                "concurrent document edit detected (expected rev {expected_rev}, found rev {cur_rev})"
+            ));
+        }
+        let undo_resp = backend.call("doc.undo", json!({}), Some(expected_rev), Vec::new());
         if !undo_resp.ok {
-            break;
+            return Err(response_to_refusal(&undo_resp).message);
         }
         expected_rev = backend.current_revision();
     }
+    Ok(())
 }
 
 fn restore_promoted_outputs(
