@@ -68,16 +68,37 @@ impl Session {
             .clone();
         self.brep_scope
             .link_derived_feature(&params.a, &id, &first, &made_body, journal.as_ref());
-        // Derive faces introduced by the current tool operand (`params.b`) by comparing
-        // analytic carrier surfaces against `second` (excluding surfaces already on `first`),
-        // so sequential cuts (e.g. bore1 then bore2) keep distinct lineage without bleeding
-        // surviving parent bores into the second tool's tag.
-        let second_body = self.operand(&params.b).ok();
-        let tool_face_ids =
-            detect_boolean_tool_faces(&first, second_body.as_deref(), &made_body, journal.as_ref());
+        // Derive faces introduced by every tool operand (`params.b` plus `params.tools`) by
+        // comparing analytic carrier surfaces against each tool (excluding surfaces already on
+        // `first`), so sequential and multi-tool booleans keep distinct per-tool lineage while
+        // attributing their combined faces to the boolean feature itself.
+        let mut combined_tool_faces: std::collections::BTreeSet<cadio_model::EntityId> =
+            std::collections::BTreeSet::new();
+        let allow_per_tool_fallback = params.tools.is_empty();
+        for tool_id in
+            std::iter::once(params.b.as_str()).chain(params.tools.iter().map(String::as_str))
+        {
+            let tool_body = self.operand(tool_id).ok();
+            let tool_face_ids = detect_boolean_tool_faces(
+                &first,
+                tool_body.as_deref(),
+                &made_body,
+                journal.as_ref(),
+                allow_per_tool_fallback,
+            );
+            combined_tool_faces.extend(tool_face_ids.iter().copied());
+            self.brep_scope
+                .set_feature_faces(&id, tool_id, tool_face_ids);
+        }
+        if combined_tool_faces.is_empty() && !allow_per_tool_fallback {
+            combined_tool_faces.extend(non_parent_boolean_faces(
+                &first,
+                &made_body,
+                journal.as_ref(),
+            ));
+        }
         self.brep_scope
-            .set_feature_faces(&id, &params.b, tool_face_ids.iter().copied());
-        self.brep_scope.set_feature_faces(&id, &id, tool_face_ids);
+            .set_feature_faces(&id, &id, combined_tool_faces);
         for feature in &mut self.document.features {
             if inputs.contains(&feature.id.as_str()) {
                 feature.suppressed = true;
@@ -320,6 +341,7 @@ fn detect_boolean_tool_faces(
     tool: Option<&cadio_model::Body>,
     result: &cadio_model::Body,
     journal: Option<&cadio_model::TopologyJournal>,
+    allow_fallback: bool,
 ) -> Vec<cadio_model::EntityId> {
     let tol = result.tolerance.linear.max(1e-4);
     let parent_surfaces: Vec<&cadio_model::SurfaceDef> = parent
@@ -353,10 +375,21 @@ fn detect_boolean_tool_faces(
             })
             .map(|face| face.id)
             .collect();
-        if !matched.is_empty() {
+        if !matched.is_empty() || !allow_fallback {
             return matched;
         }
     }
+    if !allow_fallback {
+        return Vec::new();
+    }
+    non_parent_boolean_faces(parent, result, journal)
+}
+
+fn non_parent_boolean_faces(
+    parent: &cadio_model::Body,
+    result: &cadio_model::Body,
+    journal: Option<&cadio_model::TopologyJournal>,
+) -> Vec<cadio_model::EntityId> {
     // Fallback: faces in `result` not present in `parent` and not descended from `parent` in `journal`.
     let mut parent_descendants: std::collections::BTreeSet<cadio_model::EntityId> = parent
         .shells

@@ -33,17 +33,28 @@ impl NativeLineage {
     ) {
         let mut journal = TopologyJournal::default();
         if matches!(feature.command.as_str(), CUT | BOOLEAN)
-            && let Some((parent_id, tool_id)) =
+            && let Some((parent_id, tool_ids)) =
                 boolean_operand_ids(&feature.command, &feature.params)
         {
             let parent_body = built.get(&parent_id).map(|(b, _)| b);
-            let tool_body = built.get(&tool_id).map(|(b, _)| b);
             if let Some(parent_j) = self.journals.get(&parent_id) {
                 propagate_ancestor_lineage(&mut journal, parent_j, parent_body, body);
             }
-            let tool_faces = detect_tool_faces(parent_body, tool_body, body);
-            set_tagged_faces(&mut journal, &tool_id, &tool_faces);
-            set_tagged_faces(&mut journal, identity, &tool_faces);
+            let allow_fallback = tool_ids.len() == 1;
+            let mut combined: std::collections::BTreeSet<EntityId> =
+                std::collections::BTreeSet::new();
+            for tool_id in &tool_ids {
+                let tool_body = built.get(tool_id).map(|(b, _)| b);
+                let tool_faces = detect_tool_faces(parent_body, tool_body, body, allow_fallback);
+                combined.extend(tool_faces.iter().copied());
+                set_tagged_faces(&mut journal, tool_id, &tool_faces);
+            }
+            let combined_vec: Vec<EntityId> = if combined.is_empty() && !allow_fallback {
+                detect_tool_faces(parent_body, None, body, true)
+            } else {
+                combined.into_iter().collect()
+            };
+            set_tagged_faces(&mut journal, identity, &combined_vec);
         } else if let Some(target) = native_target_id(feature) {
             let parent_body = built.get(&target).map(|(b, _)| b);
             if let Some(parent_j) = self.journals.get(&target) {
@@ -176,15 +187,20 @@ pub(super) fn resolve_native_face_selector(
         .map_err(|e| e.to_string())
 }
 
-fn boolean_operand_ids(command: &str, params: &serde_json::Value) -> Option<(String, String)> {
+fn boolean_operand_ids(command: &str, params: &serde_json::Value) -> Option<(String, Vec<String>)> {
     if command == CUT
         && let Ok(cut) = serde_json::from_value::<CutBodiesParams>(params.clone())
     {
-        return Some((cut.target, cut.tool));
+        return Some((cut.target, vec![cut.tool]));
     }
     serde_json::from_value::<BooleanParams>(params.clone())
         .ok()
-        .map(|b| (b.a, b.b))
+        .map(|b| {
+            let mut tools = Vec::with_capacity(1 + b.tools.len());
+            tools.push(b.b);
+            tools.extend(b.tools);
+            (b.a, tools)
+        })
 }
 
 fn propagate_ancestor_lineage(
@@ -248,7 +264,12 @@ fn set_tagged_faces(journal: &mut TopologyJournal, feature_id: &str, ids: &[Enti
     }
 }
 
-fn detect_tool_faces(parent: Option<&Body>, tool: Option<&Body>, result: &Body) -> Vec<EntityId> {
+fn detect_tool_faces(
+    parent: Option<&Body>,
+    tool: Option<&Body>,
+    result: &Body,
+    allow_fallback: bool,
+) -> Vec<EntityId> {
     let tol = result.tolerance.linear.max(1e-4);
     let parent_surfaces: Vec<&SurfaceDef> = parent
         .map(|p| {
@@ -284,9 +305,12 @@ fn detect_tool_faces(parent: Option<&Body>, tool: Option<&Body>, result: &Body) 
             })
             .map(|face| face.id)
             .collect();
-        if !matched.is_empty() {
+        if !matched.is_empty() || !allow_fallback {
             return matched;
         }
+    }
+    if !allow_fallback {
+        return Vec::new();
     }
     let parent_ids: std::collections::BTreeSet<EntityId> = parent
         .map(|p| body_face_ids(p).into_iter().collect())

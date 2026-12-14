@@ -380,3 +380,96 @@ fn sequential_bores_keep_distinct_tool_and_cut_lineage() {
     assert_eq!(bore2_seam.len(), 2, "only second bore top+bottom rims");
     assert_eq!(cut2_seam, bore2_seam);
 }
+
+#[test]
+fn multi_tool_boolean_registers_every_tool_operand_lineage() {
+    let reg = strict_registry();
+    let mut session = Session::new();
+    let plate = call_session(
+        &reg,
+        &mut session,
+        "doc.create_body",
+        json!({ "width": 40.0, "height": 16.0, "below": 2.0, "above": 2.0 }),
+    )
+    .expect("create plate");
+    let plate_id = plate["id"].as_str().expect("plate id").to_owned();
+
+    let bore1 = call_session(
+        &reg,
+        &mut session,
+        "doc.create_cylinder",
+        json!({ "radius": 2.0, "height": 10.0 }),
+    )
+    .expect("bore1");
+    let bore1_id = bore1["id"].as_str().expect("bore1 id").to_owned();
+    call_session(
+        &reg,
+        &mut session,
+        "doc.place",
+        json!({ "id": bore1_id, "x": -8.0, "y": 0.0, "z": 0.0 }),
+    )
+    .expect("place bore1");
+
+    let bore2 = call_session(
+        &reg,
+        &mut session,
+        "doc.create_cylinder",
+        json!({ "radius": 2.0, "height": 10.0 }),
+    )
+    .expect("bore2");
+    let bore2_id = bore2["id"].as_str().expect("bore2 id").to_owned();
+    call_session(
+        &reg,
+        &mut session,
+        "doc.place",
+        json!({ "id": bore2_id, "x": 8.0, "y": 0.0, "z": 0.0 }),
+    )
+    .expect("place bore2");
+
+    let cut = call_session(
+        &reg,
+        &mut session,
+        "doc.boolean",
+        json!({
+            "a": plate_id,
+            "b": bore1_id,
+            "tools": [bore2_id],
+            "operation": "removal"
+        }),
+    )
+    .expect("multi-tool removal boolean");
+    let cut_id = cut["id"].as_str().expect("cut id").to_owned();
+
+    let body = session
+        .document_feature(&cut_id)
+        .and_then(|f| f.body.as_deref())
+        .expect("cut body");
+    let journal = session
+        .brep_scope()
+        .feature_journal(&cut_id)
+        .expect("cut journal");
+
+    let b1_faces = cadio_kernel::selector::select_faces(
+        body,
+        Some(journal),
+        &FaceSelector::CreatedBy { feature: bore1_id },
+    )
+    .expect("created_by bore1");
+    let b2_faces = cadio_kernel::selector::select_faces(
+        body,
+        Some(journal),
+        &FaceSelector::CreatedBy { feature: bore2_id },
+    )
+    .expect("created_by bore2");
+    let cut_faces = cadio_kernel::selector::select_faces(
+        body,
+        Some(journal),
+        &FaceSelector::CreatedBy { feature: cut_id },
+    )
+    .expect("created_by cut");
+
+    assert_eq!(b1_faces.len(), 1, "bore1 wall");
+    assert_eq!(b2_faces.len(), 1, "bore2 wall");
+    assert_ne!(b1_faces, b2_faces);
+    assert_eq!(cut_faces.len(), 2, "combined bore1 + bore2 walls");
+}
