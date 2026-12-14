@@ -1,0 +1,402 @@
+name: Release Build (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Pure SemVer release version (e.g. 0.1.0 or 0.1.1-beta.20261214.3)"
+        type: string
+        required: true
+      tag:
+        description: "Git release tag (e.g. v0.1.0 or beta)"
+        type: string
+        required: true
+      channel:
+        description: "Release channel (stable or beta)"
+        type: string
+        required: true
+      commit_sha:
+        description: "Optional short Git commit SHA embedded in build and manifest"
+        type: string
+        required: false
+        default: ""
+      target_sha:
+        description: "Full Git commit SHA to check out and tag"
+        type: string
+        required: false
+        default: ""
+      should_publish:
+        description: "Whether to publish assets to GitHub Releases"
+        type: boolean
+        required: true
+      require_sign_macos:
+        description: "Also require Apple Developer ID signing and notarization on dry runs"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  offline-checks:
+    name: Validate Inputs & Offline Publish Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.target_sha || github.sha }}
+
+      - name: Validate workflow inputs
+        env:
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          case "$RELEASE_CHANNEL" in
+            stable|beta) ;;
+            *) echo "invalid channel: $RELEASE_CHANNEL" >&2; exit 1 ;;
+          esac
+          test -n "$RELEASE_VERSION"
+          test -n "$RELEASE_TAG"
+
+      - name: Exercise publication and interrupted retries offline
+        run: python3 scripts/tests/test_release_publish.py
+
+  qualify:
+    uses: ./.github/workflows/native-desktop.yml
+
+  package-macos:
+    name: Build & Package (aarch64-apple-darwin)
+    needs: [offline-checks, qualify]
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.target_sha || github.sha }}
+
+      - name: Match the NSH macOS deployment target
+        run: echo 'MACOSX_DEPLOYMENT_TARGET=14.0' >> "$GITHUB_ENV"
+
+      - name: Detect Apple Developer ID signing availability
+        id: apple_sign
+        env:
+          REQUIRE_SIGN: ${{ inputs.should_publish || inputs.require_sign_macos }}
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_P12_PASSWORD: ${{ secrets.MACOS_CERT_P12_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          missing=""
+          for name in MACOS_CERT_P12_BASE64 MACOS_CERT_P12_PASSWORD APPLE_TEAM_ID ASC_API_KEY_P8 ASC_API_KEY_ID ASC_API_ISSUER_ID; do
+            eval "value=\${$name-}"
+            if [ -z "$value" ]; then
+              missing="$missing $name"
+            fi
+          done
+          if [ -z "$missing" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Apple Developer ID signing + notarization enabled"
+          elif [ "$REQUIRE_SIGN" = "true" ]; then
+            echo "error: Apple Developer ID signing and notarization required; missing secrets:$missing" >&2
+            exit 1
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Apple signing secrets not configured; using ad-hoc signing for dry-run only"
+          fi
+
+      - uses: dtolnay/rust-toolchain@1.99.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          env-vars: MACOSX_DEPLOYMENT_TARGET
+          key: release-aarch64-apple-darwin
+
+      - name: Build, Developer-ID sign, notarize, and package (macOS)
+        if: steps.apple_sign.outputs.enabled == 'true'
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_P12_PASSWORD: ${{ secrets.MACOS_CERT_P12_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/cadio-signing"
+          mkdir -p "$work" dist/native
+          keychain="$work/signing.keychain-db"
+          p12="$work/cert.p12"
+          p8="$work/AuthKey.p8"
+          pass="$(openssl rand -base64 32)"
+          cleanup() {
+            security delete-keychain "$keychain" >/dev/null 2>&1 || true
+            rm -f "$p12" "$p8"
+          }
+          trap cleanup EXIT
+
+          printf '%s' "$MACOS_CERT_P12_BASE64" | tr -d '[:space:]' | base64 --decode > "$p12"
+          if printf '%s' "$ASC_API_KEY_P8" | grep -q "BEGIN "; then
+            printf '%s\n' "$ASC_API_KEY_P8" > "$p8"
+          else
+            printf '%s' "$ASC_API_KEY_P8" | tr -d '[:space:]' | base64 --decode > "$p8"
+          fi
+          chmod 600 "$p12" "$p8"
+
+          security create-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          security import "$p12" -k "$keychain" -P "$MACOS_CERT_P12_PASSWORD" -f pkcs12 -T /usr/bin/codesign -T /usr/bin/security >/dev/null
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$keychain" >/dev/null
+
+          existing_keychains=()
+          while IFS= read -r kc; do
+            [ -n "$kc" ] && existing_keychains+=("$kc")
+          done < <(security list-keychains -d user | tr -d '"' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+          security list-keychains -d user -s "$keychain" "${existing_keychains[@]}"
+
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -n 1)"
+          if [ -z "$identity" ] || ! printf '%s' "$identity" | grep -q "($APPLE_TEAM_ID)"; then
+            echo "Developer ID Application identity missing or mismatched with APPLE_TEAM_ID" >&2
+            exit 1
+          fi
+
+          export CADIO_SIGN_IDENTITY="$identity"
+          export CADIO_SIGN_KEYCHAIN="$keychain"
+          export CADIO_NOTARY_KEY="$p8"
+          export CADIO_NOTARY_KEY_ID="$ASC_API_KEY_ID"
+          export CADIO_NOTARY_ISSUER="$ASC_API_ISSUER_ID"
+          export CADIO_SIGN_PROOF_OUT="$PWD/dist/native/signing-proof-aarch64-apple-darwin.txt"
+          export CADIO_NOTARY_JSON_OUT="$PWD/dist/native/notary-aarch64-apple-darwin.json"
+
+          extra_flags=()
+          if [ -n "${COMMIT_SHA:-}" ]; then
+            extra_flags+=(--commit "$COMMIT_SHA")
+          fi
+
+          python3 scripts/package-macos.py \
+            --out dist/native \
+            --version "$VERSION" \
+            --channel "$CHANNEL" \
+            "${extra_flags[@]}" \
+            --public
+
+          cp scripts/install.sh dist/native/install.sh
+          (cd dist/native && shasum -a 256 install.sh >> checksums.txt)
+          python3 scripts/tests/test_installer.py
+
+      - name: Build and package (ad-hoc signed macOS dry-run)
+        if: steps.apple_sign.outputs.enabled != 'true'
+        env:
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          CADIO_SIGN_PROOF_OUT: ${{ github.workspace }}/dist/native/signing-proof-aarch64-apple-darwin.txt
+        run: |
+          set -euo pipefail
+          mkdir -p dist/native
+          extra_flags=()
+          if [ -n "${COMMIT_SHA:-}" ]; then
+            extra_flags+=(--commit "$COMMIT_SHA")
+          fi
+          python3 scripts/package-macos.py \
+            --out dist/native \
+            --version "$VERSION" \
+            --channel "$CHANNEL" \
+            "${extra_flags[@]}"
+          cp scripts/install.sh dist/native/install.sh
+          (cd dist/native && shasum -a 256 install.sh >> checksums.txt)
+          python3 scripts/tests/test_installer.py
+          scripts/check-installed-cadio.sh dist/native/Cadio.app
+
+      - name: Verify Developer ID, notarization, and packaged app (macOS)
+        if: steps.apple_sign.outputs.enabled == 'true'
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          proof="dist/native/signing-proof-aarch64-apple-darwin.txt"
+          notary="dist/native/notary-aarch64-apple-darwin.json"
+          test -s "$proof"
+          test -s "$notary"
+          grep -Fxq "signed=true" "$proof"
+          grep -Fxq "notarized=true" "$proof"
+          grep -Fxq "notary_status=Accepted" "$proof"
+          python3 - "$notary" <<'PY'
+          import json, pathlib, sys
+          raw = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+          if json.loads(raw[raw.find("{"):]).get("status") != "Accepted":
+              raise SystemExit("Apple notarization report was not accepted")
+          PY
+          unpacked="$(mktemp -d)"
+          trap 'rm -rf "$unpacked"' EXIT
+          ditto -x -k "dist/native/cadio-${VERSION}-aarch64-apple-darwin.zip" "$unpacked"
+          codesign --verify --deep --strict --verbose=2 "$unpacked/Cadio.app"
+          xcrun stapler validate "$unpacked/Cadio.app"
+          spctl --assess --type execute --verbose=4 "$unpacked/Cadio.app"
+          scripts/check-installed-cadio.sh "$unpacked/Cadio.app"
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-macos-distribution
+          path: |
+            dist/native/*.json
+            dist/native/install.sh
+            dist/native/*.zip
+            dist/native/checksums.txt
+            dist/native/signing-proof-*.txt
+          if-no-files-found: error
+
+  package-linux:
+    name: Build & Package (x86_64-unknown-linux-gnu)
+    needs: [offline-checks, qualify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.target_sha || github.sha }}
+
+      - uses: dtolnay/rust-toolchain@1.99.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-x86_64-unknown-linux-gnu
+
+      - name: Install GTK development packages
+        run: |
+          bash scripts/tests/install-ubuntu-packages.sh desktop-file-utils shared-mime-info libgtk-4-dev libfontconfig1-dev
+
+      - name: Assemble and exercise the GTK package
+        env:
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          extra_flags=()
+          if [ -n "${COMMIT_SHA:-}" ]; then
+            extra_flags+=(--commit "$COMMIT_SHA")
+          fi
+          python3 scripts/package-linux.py \
+            --version "$VERSION" \
+            --channel "$CHANNEL" \
+            "${extra_flags[@]}" \
+            --out dist/native
+          python3 scripts/tests/test_linux_installer.py
+          python3 scripts/tests/test_linux_desktop.py
+          scripts/check-installed-cadio.sh dist/native/Cadio
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-linux-distribution
+          path: |
+            dist/native/*.json
+            dist/native/*.tar.gz
+            dist/native/checksums.txt
+          if-no-files-found: error
+
+  publish:
+    name: Merge Manifest & Publish Release
+    needs: [package-macos, package-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.target_sha || github.sha }}
+
+      - name: Download built target artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: native-*-distribution
+          path: inputs
+
+      - name: Verify checksums and merge release manifests
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          VERSION: ${{ inputs.version }}
+          REQUIRE_SIGN_MACOS: ${{ inputs.should_publish || inputs.require_sign_macos }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          file=latest.json
+          if [ "$CHANNEL" = "beta" ]; then
+            file=beta.json
+          fi
+
+          for os in linux macos; do
+            (cd "inputs/native-$os-distribution" && sha256sum -c checksums.txt)
+          done
+
+          mac=inputs/native-macos-distribution
+          linux=inputs/native-linux-distribution
+
+          jq -es \
+            --arg channel "$CHANNEL" \
+            --arg version "$VERSION" \
+            --argjson require_sign "$REQUIRE_SIGN_MACOS" '
+            if (length == 2
+                and all(.product == "cadio" and .schema_version == 1 and .channel == $channel and .version == $version)
+                and (.[0].targets | keys == ["aarch64-apple-darwin"])
+                and (.[1].targets | keys == ["x86_64-unknown-linux-gnu"])
+                and (if $require_sign then (.[0].targets["aarch64-apple-darwin"].notarized == true and .[0].targets["aarch64-apple-darwin"].signed == true) else true end))
+            then .[0] + {targets: (.[0].targets + .[1].targets)}
+            else error("Mismatching or unsigned release manifests") end
+          ' "$mac/$file" "$linux/$file" > "dist/$file"
+
+          cp "$mac"/*.zip "$mac/install.sh" "$linux"/*.tar.gz dist/
+          if [ -f "$mac/signing-proof-aarch64-apple-darwin.txt" ]; then
+            cp "$mac/signing-proof-aarch64-apple-darwin.txt" dist/
+          fi
+          if [ -f "$mac/notary-aarch64-apple-darwin.json" ]; then
+            cp "$mac/notary-aarch64-apple-darwin.json" dist/
+          fi
+
+          if [ "$REQUIRE_SIGN_MACOS" = "true" ]; then
+            proof="dist/signing-proof-aarch64-apple-darwin.txt"
+            notary="dist/notary-aarch64-apple-darwin.json"
+            test -s "$proof"
+            test -s "$notary"
+            grep -Fxq "signed=true" "$proof"
+            grep -Fxq "notarized=true" "$proof"
+            grep -Fxq "notary_status=Accepted" "$proof"
+            python3 -c 'import json, pathlib, sys; raw = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"); data = json.loads(raw[raw.find("{"):]); sys.exit(0 if data.get("status") == "Accepted" else "Apple notarization report was not accepted")' "$notary"
+          fi
+
+          cat "$mac/checksums.txt" "$linux/checksums.txt" > dist/checksums.txt
+          (cd dist && sha256sum -c checksums.txt)
+          cat "dist/$file"
+          cat dist/checksums.txt
+
+      - name: Upload combined release bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: cadio-${{ inputs.channel }}-${{ inputs.version }}-release-bundle
+          path: dist/
+          if-no-files-found: error
+
+      - name: Publish verified artifact and channel metadata
+        if: inputs.should_publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ inputs.channel }}
+          TARGET_SHA: ${{ inputs.target_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/publish-release.py dist --repo "$GITHUB_REPOSITORY" --channel "$CHANNEL" --sha "$TARGET_SHA"

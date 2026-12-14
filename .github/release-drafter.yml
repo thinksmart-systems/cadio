@@ -1,0 +1,58 @@
+name-template: "v$RESOLVED_VERSION"
+tag-template: "v$RESOLVED_VERSION"
+change-template: "- $TITLE (#$NUMBER) @$AUTHOR"
+
+version-resolver:
+  major:
+    labels:
+      - semver:major
+  minor:
+    labels:
+      - semver:minor
+  patch:
+    labels:
+      - semver:patch
+  default: patch
+
+categories:
+  - title: "Geometry Kernel"
+    labels:
+      - area/kernel
+      - area/geometry
+  - title: "Desktop Shell"
+    labels:
+      - area/desktop
+      - area/shell
+      - area/ui
+  - title: "Rust DSL & Program"
+    labels:
+      - area/dsl
+      - area/program
+  - title: "Agent & MCP"
+    labels:
+      - area/agent
+      - area/mcp
+  - title: "Exchange & Drawings"
+    labels:
+      - area/exchange
+      - area/drawings
+  - title: "Website"
+    labels:
+      - area/website
+  - title: "Docs"
+    labels:
+      - area/docs
+  - title: "CI"
+    labels:
+      - area/ci
+  - title: "Dependencies"
+    labels:
+      - dependencies
+
+exclude-labels:
+  - skip-changelog
+
+template: |
+  ## Changes
+
+  $CHANGES

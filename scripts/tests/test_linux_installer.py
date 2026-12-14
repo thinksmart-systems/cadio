@@ -54,6 +54,12 @@ class LinuxInstall(unittest.TestCase):
             self.assertIn("cannot replace",install("--installed-app",app,"--local",candidate,ok=False))
             result = install("--installed-app",app,"--manifest-url",feed.as_uri(),"--check","--json")
             self.assertFalse(json.loads(result)["available"])
+            beta_feed = root/"beta.json"
+            beta_feed.write_text(json.dumps({"product":"cadio","version":"0.1.2-beta.20261214.44","schema_version":1,
+                "channel":"beta","targets":{target:{"url":archive.as_uri(),"sha256":hashlib.sha256(archive.read_bytes()).hexdigest()}}}))
+            beta_check = json.loads(install("--installed-app",app,"--channel","beta","--manifest-url",beta_feed.as_uri(),"--check","--json"))
+            self.assertTrue(beta_check["available"])
+            self.assertEqual(beta_check["version"],"0.1.2-beta.20261214.44")
 
 
 if __name__ == "__main__":
