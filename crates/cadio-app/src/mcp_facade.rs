@@ -580,16 +580,19 @@ impl CustomToolHandler for CadioEvalTool {
             Vec::new()
         };
 
-        // Reject file-writing, nested-plan, and history-replacing commands inside
-        // `cadio_eval.steps` before mutating so disk writes go through `out[]` atomic staging and
-        // rollback accurately undoes one checkpoint per applied step without losing prior history.
+        // Reject file-writing, indirect-dispatch (`plan.*`, `ui.*`, `system.*`), `design.*`, and
+        // history-replacing commands inside `cadio_eval.steps` before mutating so disk writes go
+        // through `out[]` atomic staging and rollback accurately undoes one checkpoint per applied
+        // step without losing prior history.
         if let Some((idx, step)) = steps.iter().enumerate().find(|(_, s)| {
             s.id.starts_with("doc.export_")
                 || s.id.starts_with("design.")
+                || s.id.starts_with("plan.")
+                || s.id.starts_with("ui.")
+                || s.id.starts_with("system.")
                 || matches!(
                     s.id.as_str(),
-                    "plan.run"
-                        | "doc.save"
+                    "doc.save"
                         | "doc.save_as"
                         | "doc.new"
                         | "doc.open"
@@ -612,8 +615,8 @@ impl CustomToolHandler for CadioEvalTool {
                     "invalid_params",
                     format!(
                         "Command `{}` cannot run inside atomic `cadio_eval.steps` (file-writing \
-                         exports belong in `out[]`, and nested plans or document-lifecycle/\
-                         history commands must be called via `cmd_exec`)",
+                         exports belong in `out[]`, and indirect-dispatch, UI/system, or \
+                         document-lifecycle/history commands must be called via `cmd_exec`)",
                         step.id
                     ),
                 ),
