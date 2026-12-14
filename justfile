@@ -70,8 +70,11 @@ plan file:
 ui-check: ui-tokens ui-type ui-layering
     CADIO_DATA_HOME=$(mktemp -d) {{cargo}} test -p cadio-app --offline --locked -- --test-threads=1
 
+# Keep the pre-commit checks aligned with test-fast and CI.
+static-checks: deterministic-collections ui-tokens ui-type ui-layering test-layout source-size arch-check
+
 # Fast gate: static checks plus workspace library unit tests.
-test-fast: deterministic-collections ui-tokens ui-type ui-layering test-layout source-size arch-check governance-test spec-check
+test-fast: static-checks governance-test spec-check
     if command -v cargo-nextest >/dev/null 2>&1; then \
         {{cargo}} nextest run -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --lib --offline --locked; \
     else \
