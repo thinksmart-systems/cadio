@@ -149,6 +149,7 @@ impl NodeId {
 struct FidState {
     node: NodeId,
     mode: Option<OpenMode>,
+    snapshot_qid: Option<Qid>,
     read_buf: Vec<u8>,
     write_buf: Vec<u8>,
     committed: bool,
@@ -160,6 +161,7 @@ impl FidState {
         Self {
             node,
             mode: None,
+            snapshot_qid: None,
             read_buf: Vec::new(),
             write_buf: Vec::new(),
             committed: false,
@@ -224,8 +226,14 @@ impl CadioApFs {
 
     fn qid(&self, node: NodeId) -> Qid {
         let version = match node {
-            NodeId::DocRevision | NodeId::DocTree | NodeId::DocReport | NodeId::ViewCapture => {
+            NodeId::DocRevision | NodeId::DocTree | NodeId::DocReport => {
                 self.host.session().revision() as u32
+            }
+            NodeId::ViewCapture => {
+                self.host
+                    .session()
+                    .revision()
+                    .wrapping_add(self.host.journal_sequence()) as u32
             }
             NodeId::Journal => self.host.journal_sequence() as u32,
             _ => 0,
@@ -272,6 +280,7 @@ impl CadioApFs {
         let qid = self.qid(node);
         let state = self.fids.get_mut(&fid).ok_or(ErrorCode::NotFound)?;
         state.mode = Some(mode);
+        state.snapshot_qid = (!node.is_writable() && matches!(mode, OpenMode::Read)).then_some(qid);
         state.read_buf = read_buf;
         Ok(ApResponse::Open { qid })
     }
@@ -357,12 +366,13 @@ impl CadioApFs {
     }
 
     fn stat(&mut self, fid: Fid) -> Result<ApResponse, ErrorCode> {
-        let (node, opened_len, is_open) = {
+        let (node, opened_len, is_open, snapshot_qid) = {
             let state = self.fids.get(&fid).ok_or(ErrorCode::NotFound)?;
             (
                 state.node,
                 state.read_buf.len() as u64,
                 state.mode.is_some(),
+                state.snapshot_qid,
             )
         };
         let length = if is_open && !node.is_writable() {
@@ -384,7 +394,7 @@ impl CadioApFs {
         Ok(ApResponse::Stat {
             stat: Stat {
                 name: node.name().to_owned(),
-                qid: self.qid(node),
+                qid: snapshot_qid.unwrap_or_else(|| self.qid(node)),
                 length,
                 executable: false,
                 writable: node.is_writable(),
@@ -859,6 +869,7 @@ mod tests {
             FidState {
                 node: NodeId::DocTree,
                 mode: Some(OpenMode::Read),
+                snapshot_qid: None,
                 read_buf: payload,
                 write_buf: Vec::new(),
                 committed: false,
@@ -911,5 +922,92 @@ mod tests {
         };
         assert_eq!(stat.qid.version, 52);
         fs.handle(ApRequest::Clunk { fid }).expect("clunk");
+    }
+
+    #[test]
+    fn opened_snapshot_fid_preserves_qid_across_concurrent_mutation() {
+        let mut fs = CadioApFs::new(Host::new());
+        let rev_fid = Fid(33);
+        fs.handle(ApRequest::Walk {
+            fid: Fid::ROOT,
+            newfid: rev_fid,
+            names: vec!["doc".to_owned(), "revision".to_owned()],
+        })
+        .expect("walk");
+        let ApResponse::Open { qid: opened_qid } = fs
+            .handle(ApRequest::Open {
+                fid: rev_fid,
+                mode: OpenMode::Read,
+            })
+            .expect("open")
+        else {
+            unreachable!();
+        };
+        assert_eq!(opened_qid.version, 0);
+
+        // Mutate document on another fid while rev_fid remains open.
+        let _ = rw_file(
+            &mut fs,
+            &["ctl"],
+            br#"{"id":"doc.create_body","params":{"width":10,"height":10,"below":5,"above":5}}"#,
+        )
+        .expect("create body");
+
+        let ApResponse::Stat { stat } = fs
+            .handle(ApRequest::Stat { fid: rev_fid })
+            .expect("stat opened fid")
+        else {
+            unreachable!();
+        };
+        assert_eq!(stat.qid.version, 0);
+        let ApResponse::Read { data } = fs
+            .handle(ApRequest::Read {
+                fid: rev_fid,
+                offset: 0,
+                count: 64,
+            })
+            .expect("read opened fid")
+        else {
+            unreachable!();
+        };
+        assert_eq!(data, b"0\n");
+        fs.handle(ApRequest::Clunk { fid: rev_fid }).expect("clunk");
+    }
+
+    #[test]
+    fn capture_qid_version_advances_on_view_changes() {
+        let mut fs = CadioApFs::new(Host::new());
+        let cap_fid = Fid(34);
+        fs.handle(ApRequest::Walk {
+            fid: Fid::ROOT,
+            newfid: cap_fid,
+            names: vec!["view".to_owned(), "capture.png".to_owned()],
+        })
+        .expect("walk");
+        let ApResponse::Stat { stat: before } =
+            fs.handle(ApRequest::Stat { fid: cap_fid }).expect("stat")
+        else {
+            unreachable!();
+        };
+
+        // Change viewport display style without advancing document revision.
+        let _ = rw_file(
+            &mut fs,
+            &["ctl"],
+            br#"{"id":"view.style","params":{"display":"wireframe"}}"#,
+        )
+        .expect("view.style");
+        assert_eq!(fs.host().session().revision(), 0);
+
+        let ApResponse::Stat { stat: after } =
+            fs.handle(ApRequest::Stat { fid: cap_fid }).expect("stat")
+        else {
+            unreachable!();
+        };
+        assert!(
+            after.qid.version > before.qid.version,
+            "capture Qid version must advance on view changes"
+        );
+        fs.handle(ApRequest::Clunk { fid: cap_fid }).expect("clunk");
     }
 }
