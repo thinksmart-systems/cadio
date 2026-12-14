@@ -946,12 +946,22 @@ fn cadio_eval_rejects_nested_plan_and_indirect_dispatch_before_mutation() {
                     ]
                 }),
             ),
-            call_tool(4, "cadio_inspect", json!({})),
+            call_tool(
+                4,
+                "cadio_eval",
+                json!({
+                    "steps": [
+                        { "id": "doc.create_body", "params": { "width": 10.0, "height": 10.0, "below": 5.0, "above": 5.0 } },
+                        { "id": "agent.close", "params": {} }
+                    ]
+                }),
+            ),
+            call_tool(5, "cadio_inspect", json!({})),
         ],
         &[],
     );
 
-    for idx in 0..3 {
+    for idx in 0..4 {
         let eval_resp: Value = serde_json::from_str(
             answers[idx]["result"]["content"][0]["text"]
                 .as_str()
@@ -964,7 +974,7 @@ fn cadio_eval_rejects_nested_plan_and_indirect_dispatch_before_mutation() {
     }
 
     let inspect_resp: Value = serde_json::from_str(
-        answers[3]["result"]["content"][0]["text"]
+        answers[4]["result"]["content"][0]["text"]
             .as_str()
             .expect("inspect text"),
     )
