@@ -221,7 +221,7 @@ fn assignments<'a>(
         };
         let mut prefix = "";
         let name = |key| param(key).unwrap_or_default().trim();
-        let (id, mut owner) = match (cmd, created.or(target)) {
+        let (id, entity) = match (cmd, created.or(target)) {
             ("doc.set_title_block", _) => ("", "document.title_block".into()),
             (commands::CREATE_DRAWING_SHEET, _) => ("", format!("sheet.{:?}", name("name"))),
             (commands::ADD_DRAWING_VIEW, _) => {
@@ -230,6 +230,7 @@ fn assignments<'a>(
             (_, Some(id)) => (id, format!("feature.{id}")),
             _ => continue,
         };
+        let mut owner = entity.clone();
         let constraints = &r.params["constraints"];
         let solving = constraints.as_array().is_some_and(|v| !v.is_empty());
         if solving {
@@ -332,13 +333,11 @@ fn assignments<'a>(
                         Deserialize::deserialize(&r.params["to"]).ok()?,
                     )
                 };
-                let key = match segment() {
-                    Some(i) => format!("{arcs}{i}"),
-                    None => {
-                        // Without a proven segment, compare the whole arc edit conservatively.
-                        values.retain(|k, _| !k.starts_with(&arcs));
-                        format!("{arcs}unknown")
-                    }
+                let key = if let Some(i) = segment() {
+                    format!("{arcs}{i}")
+                } else {
+                    retire(&mut values, arcs.clone());
+                    format!("{arcs}unknown")
                 };
                 values.insert(key, assignment("through", &r.params["through"]));
                 continue;
@@ -359,7 +358,8 @@ fn assignments<'a>(
         }
         for (field, v) in params.as_object().into_iter().flatten() {
             let path = format!("{prefix}{field}");
-            let key = format!("{owner}.{field}");
+            let scope = if field == "name" { &entity } else { &owner };
+            let key = format!("{scope}.{field}");
             if field == "arcs" || field == "points" {
                 let stem = format!("{key}.");
                 values.retain(|k, _| !k.starts_with(&stem));
@@ -373,7 +373,7 @@ fn assignments<'a>(
                     }
                 }
             }
-            let omitted = cmd == "doc.set_title_block" && v.is_null();
+            let omitted = (field == "name" || cmd == "doc.set_title_block") && v.is_null();
             if !matches!(field.as_str(), "id" | "arcs") && !omitted {
                 values.insert(key, assignment(&path, v));
             }
@@ -382,9 +382,7 @@ fn assignments<'a>(
     values
 }
 
-// Follow authored dependencies, including overrides in inactive configurations.
-// Comparing just the evaluated number would confuse a configuration switch with
-// a source edit and reject independent changes to the operands of one formula.
+// Follow authored inputs so switching configurations is not mistaken for editing a formula.
 fn dependencies(doc: &Document, expressions: &[&str]) -> Result<BTreeSet<String>, Conflict> {
     let mut names = BTreeSet::new();
     let mut pending = expressions.to_vec();

@@ -231,18 +231,19 @@ fn a_later_replacement_cannot_hide_an_edit_to_the_same_feature_state() {
             assert_eq!(conflict(&base, &a, &b), "feature.f1.x");
             b.program[2] = b.program[2].clone().resolving("target", ["h2".into()]);
             assert_eq!(conflict(&base, &a, &b), "feature.f1.x");
-            // A y-only placement resets x. A size edit does not.
-            b.program[2].params = json!({"id":"f1","y":15});
+            b.program[2] = edit("h3", "doc.place", json!({"y":15}));
             assert_eq!(conflict(&base, &a, &b), "feature.f1.x");
             b.program[2] = inspect("h3", json!({"width":30}));
             assert_eq!(merge(&base, &a, &b).unwrap().program[1].params["x"], 20);
         }
-        let (cmd, params) = match field {
-            "hidden" => ("doc.occurrence", json!({"definition":"f1"})),
-            "suppressed" => ("doc.boolean", json!({"a":"f1","b":"f2"})),
+        let offset = json!({"faces":[1],"distance":1,"name":"C"});
+        let create = |cmd, p| Record::new("h3", cmd, p).resolving("created", ["f3".into()]);
+        b.program[2] = match field {
+            "name" => edit("h3", "doc.offset_faces", offset),
+            "hidden" => create("doc.occurrence", json!({"definition":"f1"})),
+            "suppressed" => create("doc.boolean", json!({"a":"f1","b":"f2"})),
             _ => continue,
         };
-        b.program[2] = Record::new("h3", cmd, params).resolving("created", ["f3".into()]);
         assert_eq!(conflict(&base, &a, &b), format!("feature.f1.{field}"));
     }
 }
