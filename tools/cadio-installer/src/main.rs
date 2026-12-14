@@ -112,6 +112,19 @@ fn inspect(bundle: &Path) -> Result<(String, String)> {
     Ok((raw, digest(&exe)?))
 }
 
+// Resolve aliases such as macOS /var even when the final directories do not exist.
+fn destination(path: PathBuf) -> Result<PathBuf> {
+    let full = std::path::absolute(path)?;
+    for dir in full.ancestors() {
+        if dir.try_exists()? {
+            let mut resolved = dir.canonicalize()?;
+            resolved.extend(full.strip_prefix(dir)?.components());
+            return Ok(resolved);
+        }
+    }
+    anyhow::bail!("no accessible parent directory")
+}
+
 struct Install {
     app: PathBuf,
     cli: PathBuf,
@@ -131,26 +144,24 @@ impl Install {
                 .context("missing app directory")?
                 .to_owned()
         } else {
-            std::path::absolute(
+            destination(
                 args.app_dir
                     .clone()
                     .unwrap_or_else(|| platform::default_dir(home)),
             )?
         };
-        let dir = dir.canonicalize().unwrap_or(dir);
         let receipt = dir.join(".cadio-install.json");
         let prior = Self::record(&receipt)?;
         ensure!(
             args.installed_app.is_none() || !prior.is_null(),
             "no managed installation here; use the installer"
         );
-        let bin = std::path::absolute(
+        let bin = destination(
             args.bin_dir
                 .clone()
                 .or_else(|| prior["bin_dir"].as_str().map(PathBuf::from))
                 .unwrap_or_else(|| home.join(".local/bin")),
         )?;
-        let bin = bin.canonicalize().unwrap_or(bin);
         ensure!(
             prior.is_null() || prior["bin_dir"] == bin.to_str().context("invalid CLI path")?,
             "installation already owns a different CLI entry"

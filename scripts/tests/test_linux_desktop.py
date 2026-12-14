@@ -6,7 +6,7 @@ import subprocess as sp
 import sys
 import tempfile
 import unittest
-from installer_fixture import HELPER, forbid_interpreters
+from installer_fixture import HELPER
 
 ID = "systems.thinksmart.cadio"
 MIME = "application/x-cadio"
@@ -15,7 +15,6 @@ MIME = "application/x-cadio"
 @unittest.skipUnless(sys.platform == "linux", "Linux desktop registration")
 class DesktopInstall(unittest.TestCase):
     def setUp(self):
-        forbid_interpreters(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)

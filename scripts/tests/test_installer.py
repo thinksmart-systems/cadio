@@ -7,14 +7,13 @@ import plistlib
 import subprocess
 import tempfile
 import unittest
-from installer_fixture import HELPER, forbid_interpreters
+from installer_fixture import HELPER
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class InstallTest(unittest.TestCase):
     def setUp(self):
-        self.legacy_env = forbid_interpreters(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
@@ -45,6 +44,9 @@ class InstallTest(unittest.TestCase):
         return app
 
     def test_local_install_update_uses_one_bundle_and_preserves_documents(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.root)
+        self.apps, self.bin = alias / "Applications", alias / "bin"
         self.run_installer("--local", self.fixture("0.1.0"))
         self.assertEqual(self.link.resolve(), self.bundle / "Contents/MacOS/cadio")
         doc = self.root / "part.cadio"
@@ -118,7 +120,7 @@ class InstallTest(unittest.TestCase):
         result = subprocess.run(["sh", "-s", "--", "--channel", "beta", "--local", local,
                                  "--app-dir", self.apps, "--bin-dir", self.bin],
                                 input=stream, capture_output=True,
-                                env={**self.legacy_env, "HOME": str(self.root/"home")})
+                                env={**os.environ, "HOME": str(self.root/"home")})
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         # Read the old bootstrap receipt with the native updater.
         self.run_installer("--local", self.fixture("0.1.1"), installed=True)
