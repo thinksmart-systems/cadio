@@ -11,12 +11,10 @@ pub struct Conflict {
     pub reason: String,
 }
 
-impl Conflict {
-    fn new(target: &str, reason: &str) -> Self {
-        Self {
-            target: target.into(),
-            reason: reason.into(),
-        }
+fn conflict(target: &str, reason: &str) -> Conflict {
+    Conflict {
+        target: target.into(),
+        reason: reason.into(),
     }
 }
 
@@ -26,7 +24,7 @@ fn choose<T: PartialEq>(target: &str, base: T, ours: T, theirs: T) -> Result<T, 
     } else if ours == base {
         Ok(theirs)
     } else {
-        Err(Conflict::new(target, "both sides changed this value"))
+        Err(conflict(target, "both sides changed this value"))
     }
 }
 
@@ -47,23 +45,21 @@ fn entries<T: Clone + PartialEq>(
 // Arrays are a single engineering value. Never splice vertices or selectors by index.
 fn fields(
     path: &str,
-    base: Option<&Value>,
-    ours: Option<&Value>,
-    theirs: Option<&Value>,
+    [base, ours, theirs]: [Option<&Value>; 3],
 ) -> Result<Option<Value>, Conflict> {
     if let Ok(value) = choose(path, base, ours, theirs) {
         return Ok(value.cloned());
     }
     let (Some(Value::Object(a)), Some(Value::Object(b))) = (ours, theirs) else {
-        return Err(Conflict::new(path, "competing values or deletion"));
+        return Err(conflict(path, "competing values or deletion"));
     };
     if base.is_some_and(|v| !v.is_object()) {
-        return Err(Conflict::new(path, "the type of this value changed"));
+        return Err(conflict(path, "the type of this value changed"));
     }
     let mut result = serde_json::Map::new();
     for key in a.keys().chain(b.keys()).collect::<BTreeSet<_>>() {
         let before = base.and_then(|v| v.get(key));
-        if let Some(v) = fields(&format!("{path}.{key}"), before, a.get(key), b.get(key))? {
+        if let Some(v) = fields(&format!("{path}.{key}"), [before, a.get(key), b.get(key)])? {
             result.insert(key.clone(), v);
         }
     }
@@ -72,20 +68,18 @@ fn fields(
 
 fn statement(
     id: &str,
-    base: Option<&Record>,
-    ours: Option<&Record>,
-    theirs: Option<&Record>,
+    [base, ours, theirs]: [Option<&Record>; 3],
 ) -> Result<Option<Record>, Conflict> {
     if let Ok(value) = choose(id, base, ours, theirs) {
         return Ok(value.cloned());
     }
     let (Some(a), Some(b)) = (ours, theirs) else {
-        return Err(Conflict::new(id, "deleted statement was edited"));
+        return Err(conflict(id, "deleted statement was edited"));
     };
     // Two interactive edits can append the same next history id. Only combine
     // assignments to the same existing feature, never two new feature identities.
     if base.is_none() && (a.command != "doc.set_params" || a.params.get("id").is_none()) {
-        return Err(Conflict::new(id, "different new statements share an id"));
+        return Err(conflict(id, "different new statements share an id"));
     }
     let same_target = |r: &Record| {
         r.command == a.command
@@ -93,15 +87,15 @@ fn statement(
             && r.params.get("id") == a.params.get("id")
     };
     if !same_target(b) || base.is_some_and(|r| !same_target(r)) {
-        return Err(Conflict::new(id, "operation or target changed"));
+        return Err(conflict(id, "operation or target changed"));
     }
     let mut result = a.clone();
     let source = base.and_then(|r| r.at.as_ref());
     let path = format!("{id}.source");
     result.at = choose(&path, source, a.at.as_ref(), b.at.as_ref())?.cloned();
     let before = base.map(|r| &r.params);
-    result.params = fields(id, before, Some(&a.params), Some(&b.params))?
-        .ok_or_else(|| Conflict::new(id, "missing statement parameters"))?;
+    result.params = fields(id, [before, Some(&a.params), Some(&b.params)])?
+        .ok_or_else(|| conflict(id, "missing statement parameters"))?;
     Ok(Some(result))
 }
 
@@ -116,12 +110,12 @@ fn authored_records(doc: &Document) -> Result<BTreeMap<&str, Record>, Conflict> 
     let mut records = BTreeMap::from_iter(records);
     for (target, expr) in &doc.bindings {
         let (id, path) = crate::parse_binding_target(target)
-            .ok_or_else(|| Conflict::new(target, "invalid binding target"))?;
+            .ok_or_else(|| conflict(target, "invalid binding target"))?;
         let record = records
             .get_mut(id)
-            .ok_or_else(|| Conflict::new(target, "missing bound statement"))?;
+            .ok_or_else(|| conflict(target, "missing bound statement"))?;
         let slot = crate::expression::binding_slot(record, path)
-            .map_err(|e| Conflict::new(target, &e.to_string()))?;
+            .map_err(|e| conflict(target, &e.to_string()))?;
         *slot = Value::String(expr.clone());
     }
     Ok(records)
@@ -217,16 +211,65 @@ fn assignments<'a>(
         if rebuild && (!joints.is_empty() || cmd == commands::MATE) {
             retire(&mut values, "motion.".into());
         }
-        let Some(id) = created.or(target) else {
-            continue;
+        let assignment = |field: &str, value: &'a Value| {
+            let path = format!("{}.{field}", r.id);
+            let bindings = doc.bindings.range(path.clone()..);
+            let expressions = bindings
+                .take_while(|(k, _)| k.starts_with(&path))
+                .filter_map(|(k, v)| {
+                    let tail = &k[path.len()..];
+                    (tail.is_empty() || tail.starts_with(['.', '['])).then_some(v.as_str())
+                })
+                .collect();
+            Assignment { value, expressions }
         };
-        let mut owner = format!("feature.{id}");
+        let mut prefix = "";
+        let (id, mut owner) = match (cmd, created.or(target)) {
+            ("doc.set_title_block", _) => ("", "document.title_block".into()),
+            (_, Some(id)) => (id, format!("feature.{id}")),
+            _ => continue,
+        };
         let edge_keys = ["edge_ids", "seed_edge", "selector"];
         let recipe = || edge_keys.iter().all(|k| r.params[*k].is_null());
         // Replacements share a key. Relative operations keep their own identity
         // under the same owner, so deletion retires those operations too.
         match cmd {
-            commands::MATE => owner = format!("mate.{id}"),
+            commands::MATE => {
+                owner = format!("mate.{id}");
+                let kind = &r.params["kind"];
+                let field = match kind["kind"].as_str() {
+                    Some("distance") => Some("value"),
+                    Some("angle") => Some("degrees"),
+                    Some("slider") => Some("offset"),
+                    Some("revolute") => Some("angle"),
+                    _ => None,
+                };
+                let child = r.params["child"]["entity"].as_str().map(canonical);
+                joints.insert(id, (child, field.is_some()));
+                if let Some(field) = field {
+                    let path = format!("kind.{field}");
+                    values.insert(format!("{owner}.value"), assignment(&path, &kind[field]));
+                }
+            }
+            commands::SET_MATE_VALUE | commands::DRAG_DOF => {
+                let mut drivers = joints
+                    .iter()
+                    .filter(|(_, state)| **state == (Some(id), true));
+                let joint = match (joints.get(id), drivers.next(), drivers.next()) {
+                    (None, Some((joint, _)), None) => Some(*joint),
+                    (Some(_), _, _) => Some(id),
+                    _ => None,
+                };
+                if let Some(joint) = joint
+                    && !r.params["value"].is_null()
+                {
+                    let scalar = assignment("value", &r.params["value"]);
+                    values.insert(format!("mate.{joint}.value"), scalar);
+                    continue;
+                }
+                let child = joints.get(id).and_then(|j| j.0).unwrap_or(id);
+                owner = format!("motion.{child}.{}", r.id);
+            }
             commands::REMOVE_MATE => {
                 joints.remove(id);
                 retire(&mut values, format!("mate.{id}."));
@@ -264,98 +307,49 @@ fn assignments<'a>(
                 }
                 owner = format!("{owner}.dimensions.{}", r.params["segment"]);
             }
+            "doc.set_arc" => {
+                let arcs = format!("{owner}.arcs.");
+                let segment = || {
+                    let points = values.get(&format!("{owner}.points"))?.value;
+                    crate::sketch::outline_segment(
+                        &Vec::deserialize(points).ok()?,
+                        Deserialize::deserialize(&r.params["from"]).ok()?,
+                        Deserialize::deserialize(&r.params["to"]).ok()?,
+                    )
+                };
+                let key = match segment() {
+                    Some(i) => format!("{arcs}{i}"),
+                    None => {
+                        // Without a proven segment, compare the whole arc edit conservatively.
+                        values.retain(|k, _| !k.starts_with(&arcs));
+                        format!("{arcs}unknown")
+                    }
+                };
+                values.insert(key, assignment("through", &r.params["through"]));
+                continue;
+            }
             "doc.set_params" => {
-                let update = &r.params["params"];
-                if update.get("points").is_some() || update.get("dimensions").is_some() {
+                prefix = "params.";
+                if params.get("points").is_some() || params.get("dimensions").is_some() {
                     retire(&mut values, format!("{owner}.dimensions."));
                 }
             }
-            "doc.set_suppressed" | "doc.set_arc" | "doc.set_constraints" => {}
+            "doc.set_suppressed" | "doc.set_constraints" | "doc.set_title_block" => {}
             _ if !metadata && created.is_none() => owner = format!("{owner}.{}", r.id),
             _ => {}
         }
-        let assignment = |field: &str, value: &'a Value| {
-            let path = format!("{}.{field}", r.id);
-            let mut expressions = Vec::new();
-            for (key, expr) in doc.bindings.range(path.clone()..) {
-                let Some(tail) = key.strip_prefix(&path) else {
-                    break;
-                };
-                if tail.is_empty() || tail.starts_with(['.', '[']) {
-                    expressions.push(expr.as_str());
+        let constraints = &r.params["constraints"];
+        if let Some(items) = constraints.as_array() {
+            let list = assignment("constraints", constraints);
+            values.insert(format!("{owner}.constraints"), list);
+            // Solving rewrites the outline as a unit. Depth stays independent.
+            if !items.is_empty() {
+                for key in ["points", "arcs", "width", "height"] {
+                    retire(&mut values, format!("{owner}.{key}"));
                 }
             }
-            Assignment { value, expressions }
-        };
-        if cmd == "doc.set_arc" {
-            let arcs = format!("{owner}.arcs.");
-            let segment = || {
-                let points = values.get(&format!("{owner}.points"))?.value;
-                crate::sketch::outline_segment(
-                    &Vec::deserialize(points).ok()?,
-                    Deserialize::deserialize(&r.params["from"]).ok()?,
-                    Deserialize::deserialize(&r.params["to"]).ok()?,
-                )
-            };
-            let key = match segment() {
-                Some(i) => format!("{arcs}{i}"),
-                None => {
-                    // Without a proven segment, compare the whole arc edit conservatively.
-                    values.retain(|k, _| !k.starts_with(&arcs));
-                    format!("{arcs}unknown")
-                }
-            };
-            values.insert(key, assignment("through", &r.params["through"]));
-            continue;
         }
-        let (fields, prefix) = match cmd {
-            commands::MATE => {
-                let kind = &r.params["kind"];
-                let field = match kind["kind"].as_str() {
-                    Some("distance") => Some("value"),
-                    Some("angle") => Some("degrees"),
-                    Some("slider") => Some("offset"),
-                    Some("revolute") => Some("angle"),
-                    _ => None,
-                };
-                let child = r.params["child"]["entity"].as_str().map(canonical);
-                joints.insert(id, (child, field.is_some()));
-                if let Some(field) = field {
-                    let path = format!("kind.{field}");
-                    values.insert(format!("{owner}.value"), assignment(&path, &kind[field]));
-                }
-                (&r.params, "")
-            }
-            commands::SET_MATE_VALUE | commands::DRAG_DOF => {
-                let mut drivers = joints
-                    .iter()
-                    .filter(|(_, state)| **state == (Some(id), true));
-                let joint = match (joints.get(id), drivers.next(), drivers.next()) {
-                    (None, Some((joint, _)), None) => Some(*joint),
-                    (Some(_), _, _) => Some(id),
-                    _ => None,
-                };
-                if let Some(joint) = joint
-                    && !r.params["value"].is_null()
-                {
-                    let scalar = assignment("value", &r.params["value"]);
-                    values.insert(format!("mate.{joint}.value"), scalar);
-                    continue;
-                }
-                let child = joints.get(id).and_then(|j| j.0).unwrap_or(id);
-                owner = format!("motion.{child}.{}", r.id);
-                (&r.params, "")
-            }
-            "doc.set_params" => {
-                if let Some(list) = r.params.get("constraints").filter(|v| !v.is_null()) {
-                    let constraints = assignment("constraints", list);
-                    values.insert(format!("{owner}.constraints"), constraints);
-                }
-                (&r.params["params"], "params.")
-            }
-            _ => (&r.params, ""),
-        };
-        for (field, v) in fields.as_object().into_iter().flatten() {
+        for (field, v) in params.as_object().into_iter().flatten() {
             let path = format!("{prefix}{field}");
             let key = format!("{owner}.{field}");
             if field == "arcs" || field == "points" {
@@ -371,7 +365,8 @@ fn assignments<'a>(
                     }
                 }
             }
-            if field != "id" && field != "arcs" {
+            let omitted = cmd == "doc.set_title_block" && v.is_null();
+            if !matches!(field.as_str(), "id" | "arcs" | "constraints") && !omitted {
                 values.insert(key, assignment(&path, v));
             }
         }
@@ -387,7 +382,7 @@ fn dependencies(doc: &Document, expressions: &[&str]) -> Result<BTreeSet<String>
     let mut pending = expressions.to_vec();
     while let Some(expression) = pending.pop() {
         for name in crate::referenced_identifiers(expression)
-            .map_err(|e| Conflict::new("inputs", &e.to_string()))?
+            .map_err(|e| conflict("inputs", &e.to_string()))?
         {
             if names.insert(name.clone())
                 && let Some(input) = doc.parameters.get(&name)
@@ -413,10 +408,10 @@ fn changed_input(base: &Document, side: &Document, name: &str) -> bool {
 pub fn merge(base: &Document, ours: &Document, theirs: &Document) -> Result<Document, Conflict> {
     for doc in [ours, theirs] {
         if doc.id != base.id {
-            return Err(Conflict::new("! id", "different document identities"));
+            return Err(conflict("! id", "different document identities"));
         }
         if doc.units != base.units {
-            return Err(Conflict::new("! units", "unit conversion required"));
+            return Err(conflict("! units", "unit conversion required"));
         }
     }
     let sequence = choose("program.order", order(base), order(ours), order(theirs))?;
@@ -435,19 +430,16 @@ pub fn merge(base: &Document, ours: &Document, theirs: &Document) -> Result<Docu
     doc.links = choose("! link", &base.links, &ours.links, &theirs.links)?.clone();
     doc.anchors = choose("! anchor", &base.anchors, &ours.anchors, &theirs.anchors)?.clone();
 
-    let mut merged = BTreeMap::new();
-    let ids = left.keys().chain(right.keys()).copied();
-    for id in ids.collect::<BTreeSet<_>>() {
-        if let Some(r) = statement(id, original.get(id), left.get(id), right.get(id))? {
-            merged.insert(id, r);
-        }
+    let record = |id| statement(id, [original.get(id), left.get(id), right.get(id)]);
+    // Check deletions too, even though they are absent from the chosen order.
+    let mut removed: BTreeSet<_> = original.keys().copied().collect();
+    doc.program.clear();
+    for id in sequence {
+        removed.remove(id);
+        doc.program.extend(record(id)?);
     }
-    doc.program = sequence
-        .into_iter()
-        .filter_map(|id| merged.remove(id))
-        .collect();
-    if !merged.is_empty() {
-        return Err(Conflict::new("program.order", "no agreed position"));
+    for id in removed {
+        record(id)?;
     }
     let original = assignments(base, base.program.iter().map(|r| &original[r.id.as_str()]));
     let left = assignments(ours, ours.program.iter().map(|r| &left[r.id.as_str()]));
@@ -457,7 +449,7 @@ pub fn merge(base: &Document, ours: &Document, theirs: &Document) -> Result<Docu
     for key in keys.collect::<BTreeSet<_>>() {
         let expected = choose(key, original.get(key), left.get(key), right.get(key))?;
         if actual.get(key) != expected {
-            return Err(Conflict::new(key, "a later assignment would hide an edit"));
+            return Err(conflict(key, "a later assignment would hide an edit"));
         }
         // A binding can keep its name while another formula drops an input.
         let retained = dependencies(&doc, expected.map_or(&[], |a| a.expressions.as_slice()))?;
@@ -465,12 +457,12 @@ pub fn merge(base: &Document, ours: &Document, theirs: &Document) -> Result<Docu
             let Some(a) = writes.get(key) else { continue };
             for name in dependencies(side, &a.expressions)?.difference(&retained) {
                 if changed_input(base, side, name) {
-                    return Err(Conflict::new(key, &format!("hidden edit to {name}")));
+                    return Err(conflict(key, &format!("hidden edit to {name}")));
                 }
             }
         }
     }
     doc.resolve_bindings()
-        .map_err(|e| Conflict::new("inputs", &e.to_string()))?;
+        .map_err(|e| conflict("inputs", &e.to_string()))?;
     Ok(doc)
 }
