@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from native_resources import stage_resources
+from native_resources import stage_resources, stage_installer
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_ID = "systems.thinksmart.cadio"
@@ -124,6 +124,7 @@ def main():
         res.mkdir()
         shutil.copy2(binary, macos / "cadio")
         stage_resources(res)
+        stage_installer(macos)
         icons = stage / "Cadio.iconset"
         icons.mkdir()
         for logical in (16,32,128,256,512):
@@ -148,6 +149,7 @@ def main():
         keychain = os.environ.get("CADIO_SIGN_KEYCHAIN")
         sign_extra = ["--keychain", keychain] if (a.public and keychain) else []
         sign = ["--options","runtime","--timestamp",*sign_extra,"--sign",identity] if a.public else ["--sign","-"]
+        run("/usr/bin/codesign","--force",*sign,str(macos/"cadio-installer"))
         run("/usr/bin/codesign","--force",*sign,str(macos/"cadio"))
         run("/usr/bin/codesign","--force",*sign,str(app))
         run("/usr/bin/codesign","--verify","--deep","--strict",str(app))

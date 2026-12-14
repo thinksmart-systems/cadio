@@ -6,8 +6,8 @@ import subprocess as sp
 import sys
 import tempfile
 import unittest
+from installer_fixture import HELPER
 
-INSTALL = Path(__file__).resolve().parents[1] / "install.sh"
 ID = "systems.thinksmart.cadio"
 MIME = "application/x-cadio"
 
@@ -49,7 +49,7 @@ class DesktopInstall(unittest.TestCase):
         (self.stage/"share/cadio/release.json").write_text(json.dumps({"product":"cadio","version":version}))
 
     def install(self,*args,ok=True,extra=None):
-        result = sp.run(["sh",INSTALL,"--local",self.stage,"--app-dir",self.apps,"--bin-dir",self.bin,*args],
+        result = sp.run([HELPER,"--local",self.stage,"--app-dir",self.apps,"--bin-dir",self.bin,*args],
                         text=True,capture_output=True,env={**self.env,**(extra or {})})
         self.assertEqual(result.returncode==0,ok,result.stdout+result.stderr)
         return result
@@ -98,13 +98,13 @@ class DesktopInstall(unittest.TestCase):
         self.assertEqual(self.record.read_bytes(),saved)
 
     def test_receipt_failure_rolls_back_association_and_app(self):
-        hook = self.root/"pyhook"
-        hook.mkdir()
-        (hook/"sitecustomize.py").write_text("import os\nfrom pathlib import Path\nsaved=os.replace\n"
-            "def fail(a,b,*args,**kwargs):\n"
-            " if Path(b).name=='.cadio-install.json': raise OSError('test receipt failure')\n"
-            " return saved(a,b,*args,**kwargs)\nos.replace=fail\n")
-        self.assertIn("test receipt failure",self.install(ok=False,extra={"PYTHONPATH":str(hook)}).stderr)
+        # A competing directory at the receipt path prevents its atomic rename.
+        tool = self.root / "update-desktop-database"
+        tool.write_text('#!/bin/sh\nmkdir -p "$BLOCK_RECEIPT"\n')
+        tool.chmod(0o755)
+        self.assertIn("receipt write failed", self.install(ok=False,extra={
+            "PATH":f"{self.root}:{self.env['PATH']}", "BLOCK_RECEIPT":str(self.record)}).stderr)
+        self.record.rmdir()
         for path in (self.desktop,self.mime,self.app,self.bin/"cadio",self.record):
             self.assertFalse(os.path.lexists(path),path)
         self.assertEqual(self.profile.read_bytes(),self.profile_bytes)

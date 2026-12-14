@@ -42,10 +42,15 @@ pub fn update(args: impl Iterator<Item = String>) -> i32 {
         );
         return 1;
     };
-    let app = resources.join("../..");
-    let script = resources.join("install.sh");
-    match std::process::Command::new("/bin/sh")
-        .arg(script)
+    let Ok(app) = resources.join("../..").canonicalize() else {
+        return 1;
+    };
+    let helper = if cfg!(target_os = "macos") {
+        app.join("Contents/MacOS/cadio-installer")
+    } else {
+        app.join("bin/cadio-installer")
+    };
+    match std::process::Command::new(helper)
         .arg("--installed-app")
         .arg(app)
         .args(args)

@@ -12,7 +12,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from native_resources import ROOT, stage_resources
+from native_resources import ROOT, stage_resources, stage_installer
 
 
 VERSION_RE = re.compile(
@@ -70,6 +70,7 @@ def main():
         res = bundle/"share/cadio"
         res.mkdir(parents=True)
         stage_resources(res)
+        stage_installer(bundle / "bin")
         (res/"release.json").write_text(json.dumps({"product":"cadio","version":version,"target":triple}))
         if subprocess.check_output([bundle/"bin/cadio","--version"],text=True).strip() != "cadio "+version:
             raise ValueError("wrong executable version")
