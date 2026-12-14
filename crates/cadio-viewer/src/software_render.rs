@@ -78,6 +78,8 @@ pub struct SoftwareRenderOptions {
     /// Optional 3D section clip plane `[nx, ny, nz, d]`: points with `dot(p, n) + d > 0`
     /// are clipped away (matching the GPU viewport convention). Disabled when `n == [0, 0, 0]`.
     pub section_plane: [f32; 4],
+    /// Ghosted translucent face rendering that keeps internal/back edges visible.
+    pub see_through: bool,
 }
 
 impl Default for SoftwareRenderOptions {
@@ -92,6 +94,7 @@ impl Default for SoftwareRenderOptions {
             surface_color: [186, 194, 206],
             edge_color: [26, 30, 38],
             section_plane: [0.0; 4],
+            see_through: false,
         }
     }
 }
@@ -289,17 +292,37 @@ fn render_single(
     if options.draw_faces {
         let mut triangles = Vec::new();
         let mut clipped = Vec::new();
+        let mut cap_winding = if section_active {
+            vec![0i32; w * h]
+        } else {
+            Vec::new()
+        };
         for entity in scene.iter().filter(|e| e.visible) {
             triangles.clear();
             collect_entity_triangles(entity, camera, viewport, &mut triangles);
+            if section_active && entity.closed {
+                cap_winding.fill(0);
+            }
             for tri in &triangles {
                 if section_active {
                     clipped.clear();
                     clip_triangle_to_section(*tri, options.section_plane, &mut clipped);
                     for ctri in &clipped {
+                        if entity.closed {
+                            accumulate_section_winding(
+                                ctri,
+                                camera,
+                                viewport,
+                                is_ortho,
+                                &mut cap_winding,
+                                options.width,
+                                options.height,
+                            );
+                        }
                         rasterize_triangle(
                             ctri,
                             entity.closed,
+                            options.see_through,
                             camera,
                             viewport,
                             is_ortho,
@@ -314,6 +337,7 @@ fn render_single(
                     rasterize_triangle(
                         tri,
                         entity.closed,
+                        options.see_through,
                         camera,
                         viewport,
                         is_ortho,
@@ -324,6 +348,20 @@ fn render_single(
                         options.height,
                     );
                 }
+            }
+            if section_active && entity.closed {
+                fill_section_cap(
+                    &cap_winding,
+                    options.section_plane,
+                    options.see_through,
+                    camera,
+                    viewport,
+                    base_linear,
+                    &mut rgba,
+                    &mut zbuf,
+                    options.width,
+                    options.height,
+                );
             }
         }
     }
@@ -661,6 +699,7 @@ fn point_in_tri_2d(p: [f32; 2], a: [f32; 2], b: [f32; 2], c: [f32; 2], ccw: bool
 fn rasterize_triangle(
     tri: &RenderTri,
     closed: bool,
+    see_through: bool,
     camera: &CameraState,
     viewport: Viewport,
     is_ortho: bool,
@@ -794,13 +833,187 @@ fn rasterize_triangle(
             };
 
             let idx = (py as usize) * w_usize + (px as usize);
-            if depth < zbuf[idx] {
+            if see_through {
+                let color = shade_pixel(n, eye_dir, key_dir, rim_dir, cam_up, base_linear);
+                let base = idx * 4;
+                const ALPHA: f32 = 0.35;
+                rgba[base] = (f32::from(color[0]) * ALPHA + f32::from(rgba[base]) * (1.0 - ALPHA))
+                    .round() as u8;
+                rgba[base + 1] = (f32::from(color[1]) * ALPHA
+                    + f32::from(rgba[base + 1]) * (1.0 - ALPHA))
+                    .round() as u8;
+                rgba[base + 2] = (f32::from(color[2]) * ALPHA
+                    + f32::from(rgba[base + 2]) * (1.0 - ALPHA))
+                    .round() as u8;
+                rgba[base + 3] = 255;
+            } else if depth < zbuf[idx] {
                 zbuf[idx] = depth;
                 let color = shade_pixel(n, eye_dir, key_dir, rim_dir, cam_up, base_linear);
                 let base = idx * 4;
                 rgba[base] = color[0];
                 rgba[base + 1] = color[1];
                 rgba[base + 2] = color[2];
+                rgba[base + 3] = 255;
+            }
+        }
+    }
+}
+
+/// Accumulate back-face (+1) minus front-face (-1) coverage for a clipped closed solid
+/// so pixels where the section plane lies inside the solid can be capped.
+fn accumulate_section_winding(
+    tri: &RenderTri,
+    camera: &CameraState,
+    viewport: Viewport,
+    is_ortho: bool,
+    winding: &mut [i32],
+    width: u32,
+    height: u32,
+) {
+    let center = (tri.pos[0] + tri.pos[1] + tri.pos[2]) * (1.0 / 3.0);
+    let view_dir = camera.view_from(center);
+    let facing = tri.face_normal.dot(view_dir);
+    if facing.abs() < 1e-6 {
+        return;
+    }
+    let delta: i32 = if facing < 0.0 { 1 } else { -1 };
+
+    let (Some(p0), Some(p1), Some(p2)) = (
+        camera.project(tri.pos[0], viewport),
+        camera.project(tri.pos[1], viewport),
+        camera.project(tri.pos[2], viewport),
+    ) else {
+        return;
+    };
+    if !is_ortho && (p0.depth <= 1e-5 || p1.depth <= 1e-5 || p2.depth <= 1e-5) {
+        return;
+    }
+
+    let mut s = [
+        [
+            (p0.screen.x * SUBPIXEL_SCALE).round() as i64,
+            (p0.screen.y * SUBPIXEL_SCALE).round() as i64,
+        ],
+        [
+            (p1.screen.x * SUBPIXEL_SCALE).round() as i64,
+            (p1.screen.y * SUBPIXEL_SCALE).round() as i64,
+        ],
+        [
+            (p2.screen.x * SUBPIXEL_SCALE).round() as i64,
+            (p2.screen.y * SUBPIXEL_SCALE).round() as i64,
+        ],
+    ];
+    let area = edge_fn(s[0], s[1], s[2]);
+    if area == 0 {
+        return;
+    }
+    if area < 0 {
+        s.swap(1, 2);
+    }
+
+    let min_x = (s[0][0].min(s[1][0]).min(s[2][0]) >> 4).max(0) as u32;
+    let max_x = ((s[0][0].max(s[1][0]).max(s[2][0]) + 15) >> 4).min(width as i64 - 1);
+    let min_y = (s[0][1].min(s[1][1]).min(s[2][1]) >> 4).max(0) as u32;
+    let max_y = ((s[0][1].max(s[1][1]).max(s[2][1]) + 15) >> 4).min(height as i64 - 1);
+    if max_x < min_x as i64 || max_y < min_y as i64 {
+        return;
+    }
+
+    let bias0 = if is_top_left(s[1], s[2]) { 0 } else { -1 };
+    let bias1 = if is_top_left(s[2], s[0]) { 0 } else { -1 };
+    let bias2 = if is_top_left(s[0], s[1]) { 0 } else { -1 };
+    let w_usize = width as usize;
+
+    for py in min_y..=(max_y as u32) {
+        let sy = (py as i64) * 16 + SUBPIXEL_HALF;
+        for px in min_x..=(max_x as u32) {
+            let sx = (px as i64) * 16 + SUBPIXEL_HALF;
+            let p = [sx, sy];
+            if edge_fn(s[1], s[2], p) + bias0 >= 0
+                && edge_fn(s[2], s[0], p) + bias1 >= 0
+                && edge_fn(s[0], s[1], p) + bias2 >= 0
+            {
+                winding[(py as usize) * w_usize + (px as usize)] += delta;
+            }
+        }
+    }
+}
+
+/// Shade exposed solid section-cap pixels where the clip plane lies inside a closed solid.
+#[allow(clippy::too_many_arguments)]
+fn fill_section_cap(
+    winding: &[i32],
+    plane: [f32; 4],
+    see_through: bool,
+    camera: &CameraState,
+    viewport: Viewport,
+    base_linear: [f32; 3],
+    rgba: &mut [u8],
+    zbuf: &mut [f32],
+    width: u32,
+    height: u32,
+) {
+    let Some(cap_n) = Vec3::new(plane[0], plane[1], plane[2]).normalize() else {
+        return;
+    };
+    let eye_dir = camera
+        .view_from(camera.target())
+        .normalize()
+        .unwrap_or(Vec3::new(0.0, 0.0, 1.0));
+    if cap_n.dot(eye_dir) <= 1e-6 {
+        return;
+    }
+    let (cam_right, cam_up) = camera_light_basis(camera, eye_dir);
+    let key_dir = (eye_dir * 0.72 + cam_right * 0.45 + cam_up * 0.52)
+        .normalize()
+        .unwrap_or(eye_dir);
+    let rim_dir = (eye_dir * -0.25 - cam_right * 0.65 + cam_up * 0.70)
+        .normalize()
+        .unwrap_or(cam_up);
+    let cap_color = shade_pixel(cap_n, eye_dir, key_dir, rim_dir, cam_up, base_linear);
+    let w_usize = width as usize;
+
+    for py in 0..height {
+        for px in 0..width {
+            let idx = (py as usize) * w_usize + (px as usize);
+            if winding[idx] <= 0 {
+                continue;
+            }
+            let Some((ray_o, ray_d)) = camera.ray(
+                crate::maths::Point2::new(px as f32 + 0.5, py as f32 + 0.5),
+                viewport,
+            ) else {
+                continue;
+            };
+            let denom = ray_d.x * plane[0] + ray_d.y * plane[1] + ray_d.z * plane[2];
+            if denom.abs() <= 1e-6 {
+                continue;
+            }
+            let t =
+                -(ray_o.x * plane[0] + ray_o.y * plane[1] + ray_o.z * plane[2] + plane[3]) / denom;
+            let hit = ray_o + ray_d * t;
+            let Some(proj) = camera.project(hit, viewport) else {
+                continue;
+            };
+            if see_through {
+                let base = idx * 4;
+                const ALPHA: f32 = 0.35;
+                rgba[base] = (f32::from(cap_color[0]) * ALPHA
+                    + f32::from(rgba[base]) * (1.0 - ALPHA))
+                    .round() as u8;
+                rgba[base + 1] = (f32::from(cap_color[1]) * ALPHA
+                    + f32::from(rgba[base + 1]) * (1.0 - ALPHA))
+                    .round() as u8;
+                rgba[base + 2] = (f32::from(cap_color[2]) * ALPHA
+                    + f32::from(rgba[base + 2]) * (1.0 - ALPHA))
+                    .round() as u8;
+                rgba[base + 3] = 255;
+            } else if proj.depth < zbuf[idx] {
+                zbuf[idx] = proj.depth;
+                let base = idx * 4;
+                rgba[base] = cap_color[0];
+                rgba[base + 1] = cap_color[1];
+                rgba[base + 2] = cap_color[2];
                 rgba[base + 3] = 255;
             }
         }
@@ -1005,251 +1218,5 @@ fn blit(dst: &mut [u8], dst_width: u32, src: &SoftwareImage, ox: u32, oy: u32) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::EntityId;
-    use crate::frame::{Emphasis, SceneCurve, wound_outward};
-
-    fn unit_box_entity(min: Vec3, max: Vec3) -> SceneEntity {
-        let p000 = Vec3::new(min.x, min.y, min.z);
-        let p100 = Vec3::new(max.x, min.y, min.z);
-        let p110 = Vec3::new(max.x, max.y, min.z);
-        let p010 = Vec3::new(min.x, max.y, min.z);
-        let p001 = Vec3::new(min.x, min.y, max.z);
-        let p101 = Vec3::new(max.x, min.y, max.z);
-        let p111 = Vec3::new(max.x, max.y, max.z);
-        let p011 = Vec3::new(min.x, max.y, max.z);
-
-        let raw_faces = [
-            (vec![p000, p010, p110, p100], Vec3::new(0.0, 0.0, -1.0)),
-            (vec![p001, p101, p111, p011], Vec3::new(0.0, 0.0, 1.0)),
-            (vec![p000, p100, p101, p001], Vec3::new(0.0, -1.0, 0.0)),
-            (vec![p010, p011, p111, p110], Vec3::new(0.0, 1.0, 0.0)),
-            (vec![p000, p001, p011, p010], Vec3::new(-1.0, 0.0, 0.0)),
-            (vec![p100, p110, p111, p101], Vec3::new(1.0, 0.0, 0.0)),
-        ];
-        let faces: Vec<Vec<Vec3>> = raw_faces
-            .iter()
-            .map(|(ring, n)| wound_outward(ring.clone(), *n))
-            .collect();
-        let face_normals: Vec<Vec3> = raw_faces.iter().map(|(_, n)| *n).collect();
-        let line = |from: Vec3, to: Vec3| SceneCurve::Line { from, to };
-        let edges = vec![
-            line(p000, p100),
-            line(p100, p110),
-            line(p110, p010),
-            line(p010, p000),
-            line(p001, p101),
-            line(p101, p111),
-            line(p111, p011),
-            line(p011, p001),
-            line(p000, p001),
-            line(p100, p101),
-            line(p110, p111),
-            line(p010, p011),
-        ];
-
-        SceneEntity {
-            id: EntityId::new("box"),
-            visible: true,
-            emphasis: Emphasis::Normal,
-            closed: true,
-            faces,
-            face_owners: (0..6).collect(),
-            face_normals,
-            face_axes: Vec::new(),
-            edges,
-            bands: Vec::new(),
-            band_owners: Vec::new(),
-            edge_owners: vec![0; 12],
-        }
-    }
-
-    fn non_bg_bbox(img: &SoftwareImage, bg: [u8; 3]) -> Option<(u32, u32, u32, u32)> {
-        let mut min_x = img.width;
-        let mut min_y = img.height;
-        let mut max_x = 0;
-        let mut max_y = 0;
-        let mut found = false;
-        for y in 0..img.height {
-            for x in 0..img.width {
-                let px = img.pixel(x, y).expect("in bounds");
-                if [px[0], px[1], px[2]] != bg {
-                    found = true;
-                    min_x = min_x.min(x);
-                    min_y = min_y.min(y);
-                    max_x = max_x.max(x);
-                    max_y = max_y.max(y);
-                }
-            }
-        }
-        found.then_some((min_x, min_y, max_x, max_y))
-    }
-
-    #[test]
-    fn quad_and_single_views_are_deterministic_and_framed() {
-        let entity = unit_box_entity(Vec3::new(0.0, 0.0, 0.0), Vec3::new(20.0, 10.0, 4.0));
-        let mut camera = CameraState::default();
-        camera.set_z_up(true);
-        let opts = SoftwareRenderOptions {
-            width: 256,
-            height: 256,
-            view: SoftwareView::Quad,
-            ..Default::default()
-        };
-
-        let first =
-            render_scene(std::slice::from_ref(&entity), &camera, opts).expect("render quad");
-        let second =
-            render_scene(std::slice::from_ref(&entity), &camera, opts).expect("render quad again");
-        assert_eq!(first.width, 256);
-        assert_eq!(first.height, 256);
-        assert_eq!(first.rgba.len(), 256 * 256 * 4);
-        assert_eq!(
-            first.rgba, second.rgba,
-            "repeated renders must be byte-identical"
-        );
-
-        // Every quadrant of the 2x2 contact sheet must contain non-background silhouette pixels.
-        for (qx, qy) in [(0, 0), (128, 0), (0, 128), (128, 128)] {
-            let mut lit = 0usize;
-            for y in (qy + 4)..(qy + 124) {
-                for x in (qx + 4)..(qx + 124) {
-                    let px = first.pixel(x, y).expect("pixel");
-                    if [px[0], px[1], px[2]] != opts.background {
-                        lit += 1;
-                    }
-                }
-            }
-            assert!(
-                lit > 100,
-                "quadrant ({qx},{qy}) had too few silhouette pixels ({lit})"
-            );
-        }
-
-        for view in [
-            SoftwareView::Front,
-            SoftwareView::Back,
-            SoftwareView::Right,
-            SoftwareView::Left,
-            SoftwareView::Top,
-            SoftwareView::Iso,
-        ] {
-            let img = render_scene(
-                std::slice::from_ref(&entity),
-                &camera,
-                SoftwareRenderOptions {
-                    width: 128,
-                    height: 128,
-                    view,
-                    ..Default::default()
-                },
-            )
-            .expect("render single view");
-            let bbox = non_bg_bbox(&img, opts.background).expect("non-empty silhouette");
-            assert!(bbox.2 > bbox.0 + 10 && bbox.3 > bbox.1 + 10);
-        }
-    }
-
-    #[test]
-    fn hidden_back_edge_is_occluded_by_front_face() {
-        // Place a solid plate in front and a bright red edge strictly behind it.
-        let mut front = unit_box_entity(Vec3::new(-10.0, -1.0, -10.0), Vec3::new(10.0, 1.0, 10.0));
-        front.edges.clear();
-        let hidden_edge_entity = SceneEntity {
-            id: EntityId::new("hidden-edge"),
-            visible: true,
-            emphasis: Emphasis::Normal,
-            closed: false,
-            faces: Vec::new(),
-            face_owners: Vec::new(),
-            face_normals: Vec::new(),
-            face_axes: Vec::new(),
-            // Front camera with z_up=true looks from -Y toward +Y; y=+8 is strictly behind y=-1..+1.
-            edges: vec![SceneCurve::Line {
-                from: Vec3::new(-5.0, 8.0, 0.0),
-                to: Vec3::new(5.0, 8.0, 0.0),
-            }],
-            bands: Vec::new(),
-            band_owners: Vec::new(),
-            edge_owners: vec![0],
-        };
-
-        let mut camera = CameraState::default();
-        camera.set_z_up(true);
-        let marker = [255, 0, 128];
-        let img = render_scene(
-            &[front, hidden_edge_entity],
-            &camera,
-            SoftwareRenderOptions {
-                width: 128,
-                height: 128,
-                view: SoftwareView::Front,
-                edge_color: marker,
-                ..Default::default()
-            },
-        )
-        .expect("render occlusion scene");
-
-        let mut marker_pixels = 0usize;
-        for y in 0..img.height {
-            for x in 0..img.width {
-                let px = img.pixel(x, y).expect("pixel");
-                if [px[0], px[1], px[2]] == marker {
-                    marker_pixels += 1;
-                }
-            }
-        }
-        assert_eq!(
-            marker_pixels, 0,
-            "edge behind the solid front plate must be occluded"
-        );
-    }
-
-    #[test]
-    fn section_plane_clips_geometry_beyond_half_space() {
-        let entity = unit_box_entity(Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 10.0, 10.0));
-        let mut camera = CameraState::default();
-        camera.set_z_up(true);
-        // Clip away everything with x > -1.0 (plane: +x + 1 > 0 -> entire box x in [0,10] clipped).
-        let opts = SoftwareRenderOptions {
-            width: 128,
-            height: 128,
-            view: SoftwareView::Iso,
-            section_plane: [1.0, 0.0, 0.0, 1.0],
-            ..Default::default()
-        };
-        let clipped =
-            render_scene(std::slice::from_ref(&entity), &camera, opts).expect("render clipped box");
-        assert!(
-            non_bg_bbox(&clipped, opts.background).is_none(),
-            "entire box in x=[0,10] must be clipped by x + 1 > 0"
-        );
-    }
-
-    #[test]
-    fn partial_band_uses_frame_basis_matching_scene_quads() {
-        let band = SceneBand {
-            low: Vec3::new(0.0, 0.0, 0.0),
-            low_radius: 5.0,
-            high: Vec3::new(0.0, 0.0, 10.0),
-            high_radius: 5.0,
-            normal: Vec3::new(0.0, 0.0, 1.0),
-            start: 0.0,
-            span: FRAC_PI_2,
-            outward: true,
-        };
-        let mut camera = CameraState::default();
-        camera.set_z_up(true);
-        let vp = Viewport::new(128.0, 128.0);
-        let scene_quads = band.quads(&camera, vp);
-        let mut tris = Vec::new();
-        collect_band_triangles(&band, &camera, vp, &mut tris);
-        // First vertex of first triangle must match first vertex of SceneBand::quads.
-        let diff = (tris[0].pos[0] - scene_quads[0][0]).length();
-        assert!(
-            diff < 1e-5,
-            "band start vertex diverged from SceneBand::quads by {diff}"
-        );
-    }
-}
+#[path = "software_render_tests.rs"]
+mod tests;
