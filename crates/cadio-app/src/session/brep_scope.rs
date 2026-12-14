@@ -256,6 +256,19 @@ impl BRepScope {
         }
     }
 
+    /// Detect faces newly introduced (or geometrically altered) by an in-place edit on
+    /// `owner_feature` and register them under `edit_feature` (and its leaf-name alias).
+    pub fn record_edit_introduced_faces(
+        &mut self,
+        owner_feature: &str,
+        edit_feature: &str,
+        before: &Body,
+        after: &Body,
+    ) {
+        let introduced = detect_introduced_faces(before, after);
+        self.set_feature_faces(owner_feature, edit_feature, introduced);
+    }
+
     /// Return the accumulated [`TopologyJournal`] for `feature_id`, if tracked.
     pub fn feature_journal(&self, feature_id: &str) -> Option<&TopologyJournal> {
         self.features.get(feature_id).map(|scope| &scope.journal)
@@ -636,6 +649,129 @@ fn anchor_kind_to_cell(kind: AnchorKind) -> CellKind {
             AnchorCurveKind::FreeForm => CurveKind::FreeForm,
         }),
         AnchorKind::Vertex => CellKind::Vertex,
+    }
+}
+
+fn detect_introduced_faces(before: &Body, after: &Body) -> Vec<EntityId> {
+    let tol = after.tolerance.linear.max(1e-4);
+    let before_ids: BTreeSet<EntityId> = cell_ids_for_category(before, EntityCategory::Face)
+        .into_iter()
+        .collect();
+    let before_surfaces: Vec<&cadio_model::SurfaceDef> = before
+        .shells
+        .iter()
+        .flat_map(|s| s.faces.iter())
+        .filter_map(|f| before.surface(f.surface))
+        .collect();
+    after
+        .shells
+        .iter()
+        .flat_map(|s| s.faces.iter())
+        .filter(|face| match after.surface(face.surface) {
+            Some(cadio_model::SurfaceDef::Nurbs(_)) | None => !before_ids.contains(&face.id),
+            Some(surf) => !before_surfaces
+                .iter()
+                .any(|p| surfaces_coincide(surf, p, tol)),
+        })
+        .map(|face| face.id)
+        .collect()
+}
+
+fn surfaces_coincide(a: &cadio_model::SurfaceDef, b: &cadio_model::SurfaceDef, tol: f64) -> bool {
+    use cadio_model::SurfaceDef;
+    match (a, b) {
+        (
+            SurfaceDef::Cylinder {
+                origin: oa,
+                axis: aa,
+                radius: ra,
+            },
+            SurfaceDef::Cylinder {
+                origin: ob,
+                axis: ab,
+                radius: rb,
+            },
+        ) => {
+            if (ra - rb).abs() > tol {
+                return false;
+            }
+            let (Some(na), Some(nb)) = (aa.normalized(), ab.normalized()) else {
+                return false;
+            };
+            if na.dot(nb).abs() < 1.0 - 1e-4 {
+                return false;
+            }
+            let delta = *ob - *oa;
+            (delta - na * delta.dot(na)).length() <= tol
+        }
+        (
+            SurfaceDef::Plane {
+                origin: oa,
+                normal: na,
+            },
+            SurfaceDef::Plane {
+                origin: ob,
+                normal: nb,
+            },
+        ) => {
+            let (Some(ua), Some(ub)) = (na.normalized(), nb.normalized()) else {
+                return false;
+            };
+            ua.dot(ub).abs() >= 1.0 - 1e-4 && ((*ob - *oa).dot(ua)).abs() <= tol
+        }
+        (
+            SurfaceDef::Sphere {
+                centre: ca,
+                radius: ra,
+            },
+            SurfaceDef::Sphere {
+                centre: cb,
+                radius: rb,
+            },
+        ) => (ra - rb).abs() <= tol && ca.distance(*cb) <= tol,
+        (
+            SurfaceDef::Cone {
+                apex: aa,
+                axis: axa,
+                slope: sa,
+            },
+            SurfaceDef::Cone {
+                apex: ab,
+                axis: axb,
+                slope: sb,
+            },
+        ) => {
+            if (sa - sb).abs() > 1e-4 || aa.distance(*ab) > tol {
+                return false;
+            }
+            let (Some(na), Some(nb)) = (axa.normalized(), axb.normalized()) else {
+                return false;
+            };
+            na.dot(nb).abs() >= 1.0 - 1e-4
+        }
+        (
+            SurfaceDef::Torus {
+                centre: ca,
+                axis: axa,
+                major_radius: ma,
+                minor_radius: mia,
+            },
+            SurfaceDef::Torus {
+                centre: cb,
+                axis: axb,
+                major_radius: mb,
+                minor_radius: mib,
+            },
+        ) => {
+            if (ma - mb).abs() > tol || (mia - mib).abs() > tol || ca.distance(*cb) > tol {
+                return false;
+            }
+            let (Some(na), Some(nb)) = (axa.normalized(), axb.normalized()) else {
+                return false;
+            };
+            na.dot(nb).abs() >= 1.0 - 1e-4
+        }
+        _ => false,
     }
 }
 

@@ -95,3 +95,25 @@ pub fn flange() -> Part {{
         "expected volume delta 640.0 after +10mm resize, got {delta} (v24={vol_24}, v34={vol_34})"
     );
 }
+
+#[test]
+fn session_replay_registers_named_edit_origins_for_downstream_created_by() {
+    let source = r#"
+use cadio_design::{Part, edges, faces, mm};
+
+pub fn bevel_part() -> Part {
+    Part::new("bevel_part")
+        .box_("plate", 24.0, 16.0, 2.0, 2.0)
+        .chamfer("bevel", "plate", edges().vertical(), mm(1.5))
+        .draft("taper", "plate", faces().created_by("bevel"), "xy", "z", 1.0)
+}
+"#;
+    let session = replay_dsl(source);
+    let body = session
+        .features()
+        .iter()
+        .find(|f| !f.suppressed && f.body.is_some())
+        .and_then(|f| f.body.as_ref())
+        .expect("replayed beveled and drafted plate");
+    assert!(cadio_kernel::mass::volume(body) > 0.0);
+}
