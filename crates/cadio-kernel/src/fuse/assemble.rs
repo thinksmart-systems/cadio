@@ -393,6 +393,13 @@ pub(super) fn assemble_cells(
     if micro_tol.is_finite() && micro_tol > 0.0 {
         collapse_micro_edges(&mut body, micro_tol);
     }
+    for face in body.shells.iter_mut().flat_map(|s| &mut s.faces) {
+        if matches!(body.surfaces[face.surface.0], SurfaceDef::Cylinder { .. })
+            && let [ring] = face.loops.as_mut_slice()
+        {
+            mark_band_turn(ring, tolerance.angular);
+        }
+    }
     // Simplification can replace several arcs with one shared closed rim.
     // Keep only curves that still support an edge of the final solid.
     let curves = std::mem::take(&mut body.curves);
@@ -416,6 +423,48 @@ pub(super) fn assemble_cells(
         &body,
     );
     Ok(FuseResult { body, journal })
+}
+
+/// A lobe walks one monotone angular rim and returns along the other.
+/// Recover the turn from the oriented parameter curves after welding and
+/// simplification, when the final coedge order and indices are known.
+fn mark_band_turn(ring: &mut Loop, angular: f64) -> Option<()> {
+    let mut turns = Vec::new();
+    let mut previous = None;
+    let mut winding = 0.;
+    for (i, c) in ring.coedges.iter().enumerate() {
+        let PCurve::Nurbs2(pc) = c.pcurve.as_ref()? else {
+            return None;
+        };
+        let delta = c.pcurve_at(1.)?.x - c.pcurve_at(0.)?.x;
+        let forward = delta > 0.;
+        if delta.abs() <= angular
+            || pc
+                .control
+                .windows(2)
+                .any(|p| (p[1].x - p[0].x) * c.sense.sign() * delta.signum() < -angular)
+        {
+            return None;
+        }
+        winding += delta;
+        if previous != Some(forward) {
+            turns.push(i);
+            previous = Some(forward);
+        }
+    }
+    if winding.abs() > angular * ring.coedges.len() as f64 {
+        return None;
+    }
+    // If the loop starts mid-rim, the first and last runs are one run.
+    if turns.len() == 3 {
+        turns.remove(0);
+    }
+    let [start, other] = turns.as_slice() else {
+        return None;
+    };
+    ring.coedges.rotate_left(*start);
+    ring.split = Some(other - start);
+    Some(())
 }
 
 pub(super) fn record_face_lineage(
