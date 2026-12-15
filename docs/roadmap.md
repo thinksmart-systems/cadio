@@ -379,16 +379,13 @@ A design is authored as a Rust crate and lowers to the document program
   solids, and the result says so: one shell per connected piece, so the volume is the whole minus
   the cut (3600 mm³ for a slab through a 40 × 20 × 6 box), the mesh closes over both pieces, and
   `validate` counts a shell's Euler characteristic rather than a body's. Two disjoint solids unioned
-  are two shells for the same reason. What stays outside the closure is named where it is refused:
-  coincident and tangent faces, a curve the cell decomposition cannot classify, and an oblique axis
-  for a round feature — the general boolean remains two slices (`docs/adr/0030`).
-- **A coincident face is decided, a tangent one is named.** A cell on the other body's surface is a
-  union's to keep or drop: kept when both surfaces face the same way — the outer boundary there —
-  and dropped when they face each other, because the seam is inside. Two boxes sharing a face union
-  to their summed volume (2000 mm³) and read as six faces after the join. A cut or an intersection
-  meeting the kept body face to face has no side to keep and is refused in those words; a tangent
-  contact is refused naming the edge that does not close, which is the diagnostic a person needs
-  (`docs/adr/0030`), and `fixtures/design/refused` now states the cut case.
+  are two shells for the same reason.
+- **Coincident faces use the same material classification as other cells.** A union keeps one
+  copy of a shared exterior face and drops interior seams. Two boxes sharing a face join into
+  a six-face solid of 2000 mm³. Removing an overlapping box with coplanar sides leaves a
+  six-face half of 500 mm³. A union touching only along an edge fails with the edge identified
+  (`cadio-kernel/tests/solid_boolean.rs`). The disjoint intersection in `fixtures/design/refused`
+  has no solid to build.
 - **A sampled volume difference converges, and says what it is worth.** `cadio_kernel::compare::
   difference_volumes` differences two bodies by the boolean where the closure can, and otherwise
   cuts the box they share into a grid and counts the cells only one of them holds — with the grid

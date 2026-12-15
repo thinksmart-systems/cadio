@@ -580,10 +580,7 @@ fn cylinder_section(
     level_circle(wall, height)
 }
 
-pub(crate) fn check_operands(
-    bodies: &[&Body],
-    operation: BooleanOperation,
-) -> Result<(), KernelError> {
+fn check_operands(bodies: &[&Body], operation: BooleanOperation) -> Result<(), KernelError> {
     for body in bodies.iter().filter(|body| body.kind == BodyKind::Solid) {
         if body.shells.iter().all(|shell| shell.faces.is_empty()) {
             return Err(KernelError::unsupported(

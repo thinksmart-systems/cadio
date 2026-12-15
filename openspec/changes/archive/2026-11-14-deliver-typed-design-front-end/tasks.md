@@ -312,14 +312,13 @@ work around.
 - [x] 11.25 A coincident face is decided, a tangent one is named: `classify` reports the side of a
   cell as inside, outside, or *on* the other body's surface with that surface's normal; a union keeps
   an on-cell when the two faces point the same way and drops it when they face each other, so two
-  boxes sharing a face union to 2000 mm³ and six faces after the join. A cut or an intersection
-  meeting the kept body face to face is refused with the policy in its words, and a tangent contact
-  is refused naming the edge that does not close (the kernel's reason is now an owned sentence, not
-  only a literal). Evidence: `cadio-kernel/tests/solid_boolean.rs`
+  boxes sharing a face union to 2000 mm³ and six faces after the join. The original implementation
+  refused coplanar cuts. The cellular implementation now retains the unshared half of the box and
+  still rejects a non-manifold edge contact. Current evidence in `cadio-kernel/tests/solid_boolean.rs`
   (`boxes_that_share_a_face_union_into_one_solid`,
-  `a_cut_whose_tool_meets_the_kept_body_face_to_face_is_refused_by_name`,
-  `boxes_that_touch_along_an_edge_are_refused_naming_the_edge`), `fixtures/design/refused` (now a
-  cut).
+  `coplanar_side_faces_keep_only_the_unshared_material`,
+  `boxes_that_touch_along_an_edge_are_refused_naming_the_edge`). The disjoint intersection in
+  `fixtures/design/refused` exercises the empty result.
 - [x] 11.24 A reader gets faces, not cells: `solid_boolean::merge_faces` joins two cells that lie on
   one surface and share one seam — the seam stops being an edge, the rings become one, inner loops
   come along — and each join is kept only if the body still meshes closed. A plate with a rectangular

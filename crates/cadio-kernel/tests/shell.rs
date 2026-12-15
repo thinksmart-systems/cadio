@@ -387,20 +387,13 @@ fn a_triangular_prism_shells_to_its_own_inset() {
     assert!((mesh_volume(&mesh) - volume).abs() <= 1e-6);
 }
 
-/// The pan the fixture checks is a boolean of two boxes, so it is cells: joining them is what a
-/// reader (the design check, the window, an exporter) shows, and the count drops.
+/// Four outside walls, four inside walls, the floor, the base and one rim.
 #[test]
-fn a_pan_reads_as_faces_not_cells() {
-    use cadio_kernel::solid_boolean::merge_faces;
+fn a_pan_has_one_face_per_material_boundary() {
     let outer = boxy(80.0, 60.0, 10.0, 10.0);
     let pan = shell(&outer, &params(2.0, Some("top")), Tolerance::default()).expect("a pan");
-    let cells = pan.face_count();
-    let faces = merge_faces(&pan, Tolerance::default()).face_count();
-    assert!(
-        faces < cells,
-        "the pan joins its cells: {cells} cells, {faces} faces"
-    );
-    assert!((mass::volume(&merge_faces(&pan, Tolerance::default())) - 19_392.0).abs() < 1e-9);
+    assert_eq!(pan.face_count(), 11);
+    assert!((mass::volume(&pan) - 19_392.0).abs() < 1e-9);
 }
 
 /// A profile swept from `z = 0` to `z = height`.
