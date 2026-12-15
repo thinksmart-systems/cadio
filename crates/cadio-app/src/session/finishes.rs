@@ -1,5 +1,27 @@
 use super::*;
 
+impl Fillet {
+    /// Implicit selection rounds convex corners. Explicit indices address all
+    /// longitudinal edges in the original sweep, before edits replace its IDs.
+    pub(super) fn longitudinal_edges(
+        &self,
+        stock: &cadio_model::Body,
+    ) -> Result<Vec<cadio_model::EntityId>, String> {
+        let Some(indices) = &self.edges else {
+            return Ok(cadio_kernel::fillet::convex_vertical_edges(stock));
+        };
+        let corners = cadio_kernel::fillet::vertical_edges(stock);
+        indices
+            .iter()
+            .map(|&index| {
+                corners.get(index).copied().ok_or_else(|| {
+                    format!("this body has no edge {index} to fillet any more: the shape changed")
+                })
+            })
+            .collect()
+    }
+}
+
 impl Session {
     /// Round one convex top edge of a drawn prism.
     ///
@@ -165,26 +187,7 @@ impl Session {
         let Some(fillet) = fillet else {
             return Ok(body);
         };
-        // No edges named means "round the body": that is its convex vertical edges. A
-        // concave corner is a notch, and filling one in is a different operation, so it is
-        // left sharp here. Naming an index addresses *every* vertical edge, so picking a
-        // concave one is the refusal the kernel states rather than a silent skip.
-        let all = cadio_kernel::fillet::vertical_edges(&body);
-        let chosen: Vec<cadio_model::EntityId> = match &fillet.edges {
-            None => cadio_kernel::fillet::convex_vertical_edges(&body),
-            Some(indices) => {
-                let mut picked = Vec::with_capacity(indices.len());
-                for index in indices {
-                    let edge = all.get(*index).ok_or_else(|| {
-                        format!(
-                            "this body has no edge {index} to fillet any more: the shape changed"
-                        )
-                    })?;
-                    picked.push(*edge);
-                }
-                picked
-            }
-        };
+        let chosen = fillet.longitudinal_edges(&body)?;
         cadio_kernel::fillet::fillet_vertical_edges(&body, &chosen, fillet.radius)
             .map_err(|error| error.to_string())
     }

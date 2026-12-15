@@ -8,6 +8,7 @@ use cadio_model::{
 
 use crate::capability::{BooleanOperation, Capability};
 use crate::error::KernelError;
+use crate::fuse::FuseResult;
 use crate::intersect::{IntersectError, surface_intersection};
 
 /// A cylindrical tool, given by where it stands and how wide it is.
@@ -52,11 +53,15 @@ impl Rod {
 /// both of the rod's ends outside it.
 pub fn union_through_rod(target: &Body, rod: Rod) -> Result<Body, KernelError> {
     let bounds = plate_of(target, BooleanOperation::Union, target.tolerance.linear)?;
-    union_rod(target, bounds, rod)
+    union_rod(target, bounds, rod).map(|result| result.body)
 }
 
 /// Extend a Z-parallel rod past both stock faces, independent of the sketch axis.
-pub fn union_rod_with_reach(target: &Body, hole: Hole, reach: f64) -> Result<Body, KernelError> {
+pub fn union_rod_with_reach(
+    target: &Body,
+    hole: Hole,
+    reach: f64,
+) -> Result<FuseResult, KernelError> {
     let bounds = plate_of(target, BooleanOperation::Union, target.tolerance.linear)?;
     let rod = Rod::new(hole, bounds.4 - reach, bounds.5 + reach);
     union_rod(target, bounds, rod)
@@ -66,7 +71,7 @@ fn union_rod(
     target: &Body,
     bounds: (f64, f64, f64, f64, f64, f64),
     rod: Rod,
-) -> Result<Body, KernelError> {
+) -> Result<FuseResult, KernelError> {
     let operation = BooleanOperation::Union;
     let Hole {
         centre_x,
@@ -102,7 +107,11 @@ fn union_rod(
     combine_rod(target, rod, operation)
 }
 
-fn combine_rod(target: &Body, rod: Rod, operation: BooleanOperation) -> Result<Body, KernelError> {
+fn combine_rod(
+    target: &Body,
+    rod: Rod,
+    operation: BooleanOperation,
+) -> Result<FuseResult, KernelError> {
     let half = (rod.to_z - rod.from_z) * 0.5;
     let plane = Plane {
         origin: Point3::new(rod.hole.centre_x, rod.hole.centre_y, rod.from_z + half),
@@ -115,11 +124,16 @@ fn combine_rod(target: &Body, rod: Rod, operation: BooleanOperation) -> Result<B
         crate::Limit::offset(half),
         target.tolerance,
     )?;
-    crate::fuse::general_fuse(target, &tool, operation, target.tolerance).map(|result| result.body)
+    crate::fuse::general_fuse(target, &tool, operation, target.tolerance)
 }
 
 /// Remove a cylindrical hole that passes entirely through an axis-aligned box.
 pub fn cut_through_hole(target: &Body, hole: Hole) -> Result<Body, KernelError> {
+    cut_through_hole_journalled(target, hole).map(|result| result.body)
+}
+
+/// Drill the stock and retain the lineage of its boundary for later edits.
+pub fn cut_through_hole_journalled(target: &Body, hole: Hole) -> Result<FuseResult, KernelError> {
     let bounds = plate_of(target, BooleanOperation::Removal, target.tolerance.linear)?;
     if !(hole.radius.is_finite() && hole.radius > 0.0) {
         return Err(KernelError::Degenerate {

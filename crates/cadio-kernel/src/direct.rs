@@ -21,7 +21,7 @@ use crate::ssi::{self, SsiOutcome};
 use crate::surface_eval::SurfaceEval;
 mod change;
 pub use change::{FaceChange, support_planes};
-pub mod prism;
+pub mod lineage;
 mod rounds;
 mod validation;
 use validation::validate_body;

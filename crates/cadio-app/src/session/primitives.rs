@@ -13,13 +13,13 @@ impl Session {
         // A named plane can have new geometry under the same name. Projected
         // sketches likewise depend on edges outside the creation parameters.
         if recipe.params["plane"].is_string() || projection::has_projections(recipe) {
-            return self.build_recipe(recipe).map(Arc::new);
+            return self.build_recipe(recipe, None).map(Arc::new);
         }
         let key = serde_json::to_string(recipe).map_err(|err| err.to_string())?;
         if let Some(body) = self.primitives.get(&key).and_then(Weak::upgrade) {
             return Ok(body);
         }
-        let body = Arc::new(self.build_recipe(recipe)?);
+        let body = Arc::new(self.build_recipe(recipe, None)?);
         let entries = &mut self.primitives;
         if entries.len() < cadio_design::cache::DEFAULT_ENTRIES {
             entries.insert(key, Arc::downgrade(&body));
