@@ -756,6 +756,8 @@ struct Document {
     solved_mates: Option<cadio_model::mate::SolvedMateTree>,
     base_placements: std::collections::BTreeMap<String, cadio_model::OccurrencePlacement>,
     subassemblies: Vec<cadio_model::SubassemblyRef>,
+    /// Source snapshots per import or link, retained with the geometry across undo.
+    imports: std::collections::BTreeMap<String, Vec<imports::Input>>,
     title_block: cadio_kernel::hlr::TitleBlock,
     /// Production drawing sheets this document states, by name. Part of the undo snapshot: a
     /// sheet a person authored is document state, not interface state.
@@ -784,6 +786,7 @@ impl Default for Document {
             solved_mates: None,
             base_placements: std::collections::BTreeMap::new(),
             subassemblies: Vec::new(),
+            imports: Default::default(),
             title_block: cadio_kernel::hlr::TitleBlock::default(),
             drawing_sheets: std::collections::BTreeMap::new(),
         }

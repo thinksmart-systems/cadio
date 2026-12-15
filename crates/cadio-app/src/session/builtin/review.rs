@@ -89,7 +89,7 @@ pub struct PatchChange {
 pub struct PatchReview {
     /// The text the document would contain.
     pub text: String,
-    /// The digest that names that text.
+    /// The review identity of that text and the inputs it consumed.
     pub digest: String,
     /// The digest of the open base document when this review was created.
     pub base_digest: String,
@@ -187,7 +187,6 @@ pub(in crate::session) fn replay_patch_document(
 /// Build a [`PatchReview`] comparing `base_doc` / `base_session` against `proposed`.
 pub(in crate::session) fn build_patch_review(
     base_doc: &cadio_model::Document,
-    base_digest: String,
     base_session: &Session,
     proposed: &cadio_model::Document,
     after_session: Option<&Session>,
@@ -247,10 +246,17 @@ pub(in crate::session) fn build_patch_review(
         .map(product_metrics)
         .transpose()?
         .unwrap_or((None, 0, 0));
+    base_session.check_imports()?;
+    if let Some(after) = after_session {
+        after.check_imports()?;
+    }
     Ok(PatchReview {
         text: proposed.to_text(),
-        digest: proposed.digest().to_string(),
-        base_digest,
+        digest: after_session.map_or_else(
+            || proposed.digest().to_string(),
+            |s| s.review_digest(proposed),
+        ),
+        base_digest: base_session.review_digest(base_doc),
         base_revision: base_session.revision(),
         unit: base_session.unit().as_str().to_owned(),
         volume_before,
@@ -295,15 +301,8 @@ pub(super) fn review_patch_inner(
         replay_patch_document(ctx.registry, &proposed, ReplayLocation::file(path))
             .map_err(|other| CommandError::Refused(format!("{path} cannot be applied: {other}")))?;
     let current = crate::session::program::save(ctx.session);
-    let review = build_patch_review(
-        &current,
-        current.digest().to_string(),
-        ctx.session,
-        &proposed,
-        replayed.as_ref(),
-        drift,
-    )
-    .map_err(CommandError::Refused)?;
+    let review = build_patch_review(&current, ctx.session, &proposed, replayed.as_ref(), drift)
+        .map_err(CommandError::Refused)?;
     Ok((review, replayed))
 }
 

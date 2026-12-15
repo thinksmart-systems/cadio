@@ -171,6 +171,7 @@ pub(super) fn placement_of(feature: &Feature) -> Option<LinkPlacement> {
 
 /// What one linked file states.
 pub(super) struct LoadedFile {
+    pub inputs: Vec<super::imports::Input>,
     pub definitions: Vec<LinkedDefinition>,
     pub parts: Vec<LinkedPart>,
 }
@@ -209,7 +210,13 @@ impl LoadedFile {
         }
     }
     pub(super) fn unchanged(&self, session: &Session, anchor: &Feature) -> bool {
-        parts_of(anchor).as_deref() == Some(self.parts.as_slice())
+        session
+            .document
+            .imports
+            .get(&anchor.id)
+            .map_or(&[][..], Vec::as_slice)
+            == self.inputs
+            && parts_of(anchor).as_deref() == Some(self.parts.as_slice())
             && self.definitions.iter().all(|definition| {
                 session
                     .document_feature(&definition.id)
@@ -553,7 +560,11 @@ pub(super) fn document_parts(child: &Session, prefix: &str) -> Result<LoadedFile
             });
         }
     }
-    Ok(LoadedFile { definitions, parts })
+    Ok(LoadedFile {
+        definitions,
+        parts,
+        inputs: child.import_inputs().cloned().collect(),
+    })
 }
 
 fn read_step(
@@ -634,7 +645,11 @@ fn read_step(
     if parts.is_empty() {
         return Err(format!("{} states no part to link", declared.as_str()));
     }
-    Ok(LoadedFile { definitions, parts })
+    Ok(LoadedFile {
+        definitions,
+        parts,
+        inputs: Vec::new(),
+    })
 }
 
 fn unit_refusal(path: &SourcePath, stated: Unit, document: Unit) -> String {
@@ -746,6 +761,14 @@ pub(super) fn apply_loaded(
     mount: Option<LinkPlacement>,
     placed: &[LinkedPart],
 ) -> (Vec<String>, Vec<String>) {
+    if loaded.inputs.is_empty() {
+        session.document.imports.remove(link_id);
+    } else {
+        session
+            .document
+            .imports
+            .insert(link_id.to_owned(), loaded.inputs.clone());
+    }
     let mut created = Vec::new();
     for definition in &loaded.definitions {
         let existing = session

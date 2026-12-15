@@ -129,3 +129,48 @@ fn the_mounted_review_panel_accepts_one_change_and_returns_to_saved_comparison()
         assert!(label(&mut h, "Review patch…"));
     });
 }
+
+#[test]
+fn native_accept_rechecks_the_import_behind_the_preview() {
+    let tmp = super::tab_contract::TempDirGuard::new("native-import");
+    cadio_app::session::program::with_data_dir(&tmp.0, || {
+        let source = tmp.0.join("part.step");
+        let proposal = tmp.0.join("part.cadio");
+        let mut author = Workbench::new();
+        author
+            .call(
+                "doc.create_body",
+                json!({"width":40,"height":30,"above":4,"below":4}),
+            )
+            .unwrap();
+        author
+            .call("doc.export_step", json!({"path":source}))
+            .unwrap();
+        let mut offer = Workbench::new();
+        offer
+            .call("doc.import_step", json!({"path":source}))
+            .unwrap();
+        std::fs::write(&proposal, save(offer.session()).to_text()).unwrap();
+        let mut b = Workbench::new();
+        let review = b
+            .call("doc.patch", json!({"path":proposal}))
+            .unwrap()
+            .result;
+        assert_eq!(review["volume_after"], 9600.);
+        author.call("doc.cut_hole", json!({"radius":3})).unwrap();
+        author
+            .call("doc.export_step", json!({"path":source}))
+            .unwrap();
+        assert!(b.call("ui.patch_accept", json!({})).is_err());
+        assert!(b.session().features().is_empty());
+        assert_eq!(b.session().undo_depth(), 0);
+        let next = b
+            .call("doc.patch", json!({"path":proposal}))
+            .unwrap()
+            .result;
+        assert_ne!(review["digest"], next["digest"]);
+        assert!(next["volume_after"].as_f64().unwrap() < 9600.);
+        b.call("ui.patch_accept", json!({})).unwrap();
+        assert_eq!(b.session().undo_depth(), 1);
+    });
+}

@@ -229,11 +229,13 @@ impl Session {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("subassembly")
             .to_owned();
-        let (parts, default_name) = match ext.as_str() {
+        let (parts, default_name, inputs) = match ext.as_str() {
             "cadio" => {
-                let text = std::fs::read_to_string(path_obj)
+                let (input, bytes) = imports::Input::read(&params.path)?;
+                let mut inputs = vec![input];
+                let text = std::str::from_utf8(&bytes)
                     .map_err(|error| format!("{}: {error}", params.path))?;
-                let doc = cadio_model::Document::parse(&text)
+                let doc = cadio_model::Document::parse(text)
                     .map_err(|error| format!("{}: {error}", params.path))?;
                 if doc.units != self.unit() {
                     return Err(format!(
@@ -244,9 +246,12 @@ impl Session {
                         self.unit().as_str()
                     ));
                 }
-                let sub_session = program::replay_at(registry, &doc, path_obj.parent())
+                let mut location = program::ReplayLocation::file(&params.path);
+                location.pinned = self.location.pinned;
+                let sub_session = program::replay_in_project(registry, &doc, location)
                     .map_err(|error| format!("{}: {error}", params.path))?;
                 let model = links::document_parts(&sub_session, "")?;
+                inputs.extend(model.inputs);
                 let definitions: std::collections::BTreeMap<_, _> = model
                     .definitions
                     .into_iter()
@@ -277,11 +282,14 @@ impl Session {
                 } else {
                     doc.name
                 };
-                (extracted, doc_name)
+                (extracted, doc_name, inputs)
             }
             "step" | "stp" => {
-                let (assembly, report) = cadio_exchange::read_assembly_with_report(path_obj)
-                    .map_err(|error| format!("{}: {error}", params.path))?;
+                let (input, bytes) = imports::Input::read(&params.path)?;
+                let (assembly, report) = cadio_exchange::step::parse_assembly_with_report(
+                    &String::from_utf8_lossy(&bytes),
+                )
+                .map_err(|error| format!("{}: {error}", params.path))?;
                 if !report.diagnostic.closed {
                     return Err(format!(
                         "{} rebuilds an assembly body that is not closed: {}",
@@ -316,7 +324,7 @@ impl Session {
                         )
                     })
                     .collect();
-                (extracted, default_name)
+                (extracted, default_name, vec![input])
             }
             other => {
                 return Err(format!(
@@ -396,6 +404,7 @@ impl Session {
 
         let sub_ref =
             cadio_model::SubassemblyRef::new(sub_name, &params.path, count, self.unit().as_str())?;
+        self.document.imports.insert(occurrences[0].clone(), inputs);
         self.document.subassemblies.push(sub_ref.clone());
         self.invalidate_caches();
 

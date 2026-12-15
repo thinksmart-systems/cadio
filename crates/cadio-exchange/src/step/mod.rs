@@ -62,11 +62,12 @@ use syntax::*;
 pub use assembly::{
     Assembly, DatumReference, GeometricToleranceKind, Instance, PmiTarget, StepAssemblyChild,
     StepAssemblyNode, StepDatum, StepExportAssembly, StepGeometricTolerance, StepNestedAssembly,
-    StepPartSpec, StepPmiData, read_assembly, read_assembly_as, read_assembly_with_pmi,
-    read_assembly_with_pmi_as, read_assembly_with_report, read_assembly_with_report_as,
-    step_assembly_text, step_assembly_text_in_unit, step_nested_assembly_text,
-    step_nested_assembly_text_in_unit, step_nested_assembly_with_pmi, write_step_assembly,
-    write_step_assembly_in_unit, write_step_nested_assembly, write_step_nested_assembly_in_unit,
+    StepPartSpec, StepPmiData, parse_assembly, parse_assembly_with_report, read_assembly,
+    read_assembly_as, read_assembly_with_pmi, read_assembly_with_pmi_as, read_assembly_with_report,
+    read_assembly_with_report_as, step_assembly_text, step_assembly_text_in_unit,
+    step_nested_assembly_text, step_nested_assembly_text_in_unit, step_nested_assembly_with_pmi,
+    write_step_assembly, write_step_assembly_in_unit, write_step_nested_assembly,
+    write_step_nested_assembly_in_unit,
 };
 pub use products::{StepOccurrence, StepProducts, step_products};
 
@@ -180,8 +181,12 @@ pub fn read_step_as(path: &Path, target_unit: Unit) -> Result<(Body, Unit), Step
 /// silently healed or rejected.
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn read_step_with_report(path: &Path) -> Result<(Body, StepImportReport), StepError> {
-    let text = read_step_text(path)?;
-    let part = Part21::parse(&text)?;
+    parse_step_with_report(&read_step_text(path)?)
+}
+
+/// Parse the same STEP data a caller has already read and identified.
+pub fn parse_step_with_report(text: &str) -> Result<(Body, StepImportReport), StepError> {
+    let part = Part21::parse(text)?;
     let unit = part.unit.unwrap_or(Unit::Millimetre);
     let (body, diagnostic) = part.build_with_diagnostic(unit)?;
     let part_name = part.primary_part_name();
