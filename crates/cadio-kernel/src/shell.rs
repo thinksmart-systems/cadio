@@ -11,14 +11,17 @@
 //! - [`thicken_sheet`] turns an open `BodyKind::Sheet` into a watertight `BodyKind::Solid`
 //!   bounded by base face(s), offset face(s), and ruled/analytic side walls sharing exact topology.
 
+mod rim;
+use rim::closed_rim;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadio_model::commands::ShellParams;
 use cadio_model::nurbs::NurbsSurface;
 use cadio_model::{
     Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Domain, Edge, EntityId, Face, Loop,
-    PCurve, Point2, Point3, Profile, Sense, Shell, SurfaceDef, SurfaceRef, Tolerance,
-    TopologyJournal, Vector3, Vertex,
+    PCurve, Point2, Point3, Profile, Sense, Shell, SolidBoundary, SurfaceDef, SurfaceRef,
+    Tolerance, TopologyJournal, Vector3, Vertex,
 };
 
 use crate::capability::{BooleanOperation, Capability};
@@ -139,6 +142,14 @@ fn shell_multi_shell_body(
     tolerance: Tolerance,
     refuse: &impl Fn(String) -> KernelError,
 ) -> Result<Body, KernelError> {
+    if shells
+        .iter()
+        .any(|s| matches!(s.boundary, Some(SolidBoundary::Void(_))))
+    {
+        return Err(refuse(
+            "a cavity cannot be shelled as independent material".into(),
+        ));
+    }
     let mut combined = SolidAssembler::new(tolerance);
     for shell_item in shells {
         let mut sub_open = BTreeSet::new();
@@ -154,7 +165,7 @@ fn shell_multi_shell_body(
         }
         let sub_body = extract_shell_subbody(body, shell_item);
         let sub_out = shell_single_shell_body(&sub_body, &sub_open, wall, tolerance, refuse)?;
-        combined.append_body_shell(&sub_out, false)?;
+        combined.append_body_shell(&sub_out, None)?;
     }
     let mut out = combined.finish(BodyKind::Solid);
     pcurve::fill_pcurves(&mut out);
@@ -563,7 +574,14 @@ pub fn thicken_sheet(
     let adj = Adjacency::build(sheet);
     let mut new_vertex_pts: BTreeMap<EntityId, Point3> = BTreeMap::new();
     for vertex in &sheet.vertices {
-        let pt = compute_offset_vertex(sheet, vertex, &base_offsets, thickness, tolerance)?;
+        let pt = compute_offset_vertex(
+            sheet,
+            vertex,
+            &base_offsets,
+            &BTreeSet::new(),
+            thickness,
+            tolerance,
+        )?;
         new_vertex_pts.insert(vertex.id, pt);
     }
 
@@ -573,6 +591,7 @@ pub fn thicken_sheet(
             sheet,
             edge,
             &base_offsets,
+            &BTreeSet::new(),
             &new_vertex_pts,
             thickness,
             tolerance,
@@ -693,28 +712,12 @@ pub fn thicken_sheet(
         if is_closed_edge {
             // Closed circular rim (e.g. spherical cap or cylinder rim).
             let orig_curve = req_curve(sheet, orig_edge.curve)?;
-            let wall_surf =
-                build_closed_rim_surface(orig_curve, &off_curves[edge_id], thickness, tolerance)?;
-            let loops = vec![
-                Loop {
-                    internal: false,
-                    split: None,
-                    coedges: vec![Coedge {
-                        edge: base_e,
-                        sense: base_sense,
-                        pcurve: None,
-                    }],
-                },
-                Loop {
-                    internal: false,
-                    split: None,
-                    coedges: vec![Coedge {
-                        edge: off_e,
-                        sense: off_sense,
-                        pcurve: None,
-                    }],
-                },
-            ];
+            let (wall_surf, loops) = closed_rim(
+                orig_curve,
+                &off_curves[edge_id],
+                [(base_e, base_sense), (off_e, off_sense)],
+                tolerance,
+            )?;
             let wall_sense = orient_rim_wall_sense(
                 &wall_surf,
                 orig_curve,
@@ -999,21 +1002,21 @@ fn closed_hollow_shell(
     tolerance: Tolerance,
     refuse: &impl Fn(String) -> KernelError,
 ) -> Result<Body, KernelError> {
-    if is_pure_planar(body) && is_convex_planar(body, tolerance) {
-        let half_spaces = planar_half_spaces(body)?;
-        let shifted: Vec<(Point3, Vector3)> = half_spaces
+    let convex = is_pure_planar(body) && is_convex_planar(body, tolerance);
+    let inner = if convex {
+        let shifted: Vec<_> = planar_half_spaces(body)?
             .into_iter()
             .map(|(origin, outward)| (origin + outward * (-wall), outward))
             .collect();
-        let inner = convex_body(&shifted, tolerance, refuse)?;
-        return combine_bodies(body, &inner, BooleanOperation::Removal, tolerance);
-    }
-
-    let (inner, _) = offset_solid_mapped(body, -wall, tolerance)?;
-    if inner_stays_inside_body(body, &inner, &BTreeSet::new(), tolerance) {
+        convex_body(&shifted, tolerance, refuse)?
+    } else {
+        offset_solid_mapped(body, -wall, tolerance)?.0
+    };
+    if convex || inner_stays_inside_body(body, &inner, &BTreeSet::new(), tolerance) {
         let mut b = SolidAssembler::new(tolerance);
-        b.append_body_shell(body, false)?;
-        b.append_body_shell(&inner, true)?;
+        let owner = b.builder.id();
+        b.append_body_shell(body, Some(SolidBoundary::Outer(owner)))?;
+        b.append_body_shell(&inner, Some(SolidBoundary::Void(owner)))?;
         let mut out = b.finish(BodyKind::Solid);
         pcurve::fill_pcurves(&mut out);
         if validate(&out).is_ok() {
@@ -1171,7 +1174,7 @@ fn concave_planar_shell(
 
     let mut new_vertex_pts: BTreeMap<EntityId, Point3> = BTreeMap::new();
     for vertex in &body.vertices {
-        let pt = compute_offset_vertex(body, vertex, &edits, -wall, tolerance)?;
+        let pt = compute_offset_vertex(body, vertex, &edits, &BTreeSet::new(), -wall, tolerance)?;
         new_vertex_pts.insert(vertex.id, pt);
     }
 
@@ -1233,15 +1236,9 @@ fn curved_shell_faces(
         .filter_map(|id| map.face_map.get(id).copied())
         .collect();
 
-    if let Ok(sewn) = assemble_curved_shell(
-        body,
-        &inner,
-        &map,
-        open_set,
-        &inner_open_set,
-        wall,
-        tolerance,
-    ) {
+    if let Ok(sewn) =
+        assemble_curved_shell(body, &inner, &map, open_set, &inner_open_set, tolerance)
+    {
         return Ok(sewn);
     }
 
@@ -1260,25 +1257,15 @@ fn curved_shell_faces(
         return Ok(res.body);
     }
 
-    assemble_curved_shell(
-        body,
-        &inner,
-        &map,
-        open_set,
-        &inner_open_set,
-        wall,
-        tolerance,
-    )
+    assemble_curved_shell(body, &inner, &map, open_set, &inner_open_set, tolerance)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn assemble_curved_shell(
     body: &Body,
     inner: &Body,
     map: &OffsetMap,
     open_set: &BTreeSet<EntityId>,
     inner_open_set: &BTreeSet<EntityId>,
-    wall: f64,
     tolerance: Tolerance,
 ) -> Result<Body, KernelError> {
     let outer_faces: Vec<&Face> = body.shells.iter().flat_map(|s| &s.faces).collect();
@@ -1560,27 +1547,12 @@ fn assemble_curved_shell(
                     })?;
 
                 if v0 == v1 {
-                    let wall_surf = build_closed_rim_surface(c0, c1, -wall, tolerance)?;
-                    let loops = vec![
-                        Loop {
-                            internal: false,
-                            split: None,
-                            coedges: vec![Coedge {
-                                edge: out_e,
-                                sense: coedge.sense,
-                                pcurve: None,
-                            }],
-                        },
-                        Loop {
-                            internal: false,
-                            split: None,
-                            coedges: vec![Coedge {
-                                edge: in_e,
-                                sense: flip_sense(coedge.sense),
-                                pcurve: None,
-                            }],
-                        },
-                    ];
+                    let (wall_surf, loops) = closed_rim(
+                        c0,
+                        c1,
+                        [(out_e, coedge.sense), (in_e, flip_sense(coedge.sense))],
+                        tolerance,
+                    )?;
                     let wall_sense =
                         orient_rim_wall_sense(&wall_surf, c0, c1, kept_face, kept_sense, body)?;
                     b.add_face(wall_surf, wall_sense, loops, None);
@@ -1707,10 +1679,14 @@ fn offset_solid_mapped_with_open_step(
         face_offsets.push((face.id, off_surf, face.sense, off_dom));
     }
 
+    let released = match (open_set, open_plane_step) {
+        (Some(open), None) => rim::tangent_contacts(body, open, tolerance)?,
+        _ => BTreeSet::new(),
+    };
     let mut new_vertex_pts: BTreeMap<EntityId, Point3> = BTreeMap::new();
     let mut vertex_err: Option<KernelError> = None;
     for vertex in &body.vertices {
-        match compute_offset_vertex(body, vertex, &face_offsets, distance, tolerance) {
+        match compute_offset_vertex(body, vertex, &face_offsets, &released, distance, tolerance) {
             Ok(pt) => {
                 new_vertex_pts.insert(vertex.id, pt);
             }
@@ -1739,7 +1715,14 @@ fn offset_solid_mapped_with_open_step(
         }
         new_vertex_pts.clear();
         for vertex in &body.vertices {
-            let pt = compute_offset_vertex(body, vertex, &extended_offsets, distance, tolerance)?;
+            let pt = compute_offset_vertex(
+                body,
+                vertex,
+                &extended_offsets,
+                &released,
+                distance,
+                tolerance,
+            )?;
             new_vertex_pts.insert(vertex.id, pt);
         }
         // Only retain tangent extension on faces whose solved vertices actually fall outside
@@ -1850,6 +1833,7 @@ fn offset_solid_mapped_with_open_step(
             body,
             edge,
             &face_offsets,
+            &released,
             &new_vertex_pts,
             distance,
             tolerance,
@@ -1894,6 +1878,19 @@ fn offset_solid_mapped_with_open_step(
         .zip(out.shells.iter().flat_map(|s| &s.faces))
         .map(|(old_f, new_f)| (old_f.id, new_f.id))
         .collect();
+    if !released.is_empty()
+        && let Some(openings) = open_set
+    {
+        // Only the retained sheet is real. A tangent rim has left the cap plane.
+        let caps: BTreeSet<_> = openings
+            .iter()
+            .filter_map(|id| face_map.get(id).copied())
+            .collect();
+        for shell in &mut out.shells {
+            shell.faces.retain(|f| !caps.contains(&f.id));
+        }
+        out.kind = BodyKind::Sheet;
+    }
     pcurve::fill_pcurves(&mut out);
     fill_nurbs_trim_pcurves(&mut out);
     map_validation(validate(&out))?;
@@ -2577,6 +2574,7 @@ fn compute_offset_vertex(
     body: &Body,
     vertex: &Vertex,
     face_offsets: &[(EntityId, SurfaceDef, Sense, Option<Domain>)],
+    released: &BTreeSet<(EntityId, EntityId)>,
     distance: f64,
     tolerance: Tolerance,
 ) -> Result<Point3, KernelError> {
@@ -2584,8 +2582,10 @@ fn compute_offset_vertex(
     for (idx, face) in body.shells.iter().flat_map(|s| &s.faces).enumerate() {
         let uses_v = face.loops.iter().any(|l| {
             l.coedges.iter().any(|c| {
-                body.edge(c.edge)
-                    .is_some_and(|e| e.vertices[0] == vertex.id || e.vertices[1] == vertex.id)
+                !released.contains(&(face.id, c.edge))
+                    && body
+                        .edge(c.edge)
+                        .is_some_and(|e| e.vertices[0] == vertex.id || e.vertices[1] == vertex.id)
             })
         });
         if uses_v {
@@ -2884,6 +2884,7 @@ fn compute_offset_edge_curve(
     body: &Body,
     edge: &Edge,
     face_offsets: &[(EntityId, SurfaceDef, Sense, Option<Domain>)],
+    released: &BTreeSet<(EntityId, EntityId)>,
     new_vertex_pts: &BTreeMap<EntityId, Point3>,
     distance: f64,
     tolerance: Tolerance,
@@ -2925,7 +2926,7 @@ fn compute_offset_edge_curve(
             }
             // Open arc: offset midpoint onto adjacent offset surfaces and fit circle through 3 pts.
             let old_mid = old_curve.point_at(0.5);
-            let adj_surfs = edge_adjacent_offset_surfaces(body, edge.id, face_offsets);
+            let adj_surfs = edge_adjacent_offset_surfaces(body, edge.id, face_offsets, released);
             let mid_pt = project_point_onto_surfaces(old_mid, &adj_surfs, distance, tolerance)?;
             if let Some(circ) = circle_through_three_points(p0, mid_pt, p1, *normal, *span) {
                 let q1 = circ.point_at(0.25);
@@ -2946,7 +2947,7 @@ fn compute_offset_edge_curve(
             fit_offset_nurbs_curve(old_curve, &adj_surfs, p0, p1, distance, tolerance)
         }
         _ => {
-            let adj_surfs = edge_adjacent_offset_surfaces(body, edge.id, face_offsets);
+            let adj_surfs = edge_adjacent_offset_surfaces(body, edge.id, face_offsets, released);
             fit_offset_nurbs_curve(old_curve, &adj_surfs, p0, p1, distance, tolerance)
         }
     }
@@ -2956,6 +2957,7 @@ fn edge_adjacent_offset_surfaces<'a>(
     body: &'a Body,
     edge_id: EntityId,
     face_offsets: &'a [(EntityId, SurfaceDef, Sense, Option<Domain>)],
+    released: &BTreeSet<(EntityId, EntityId)>,
 ) -> Vec<(Sense, &'a SurfaceDef, &'a SurfaceDef)> {
     let mut out = Vec::new();
     for (idx, face) in body.shells.iter().flat_map(|s| &s.faces).enumerate() {
@@ -2963,7 +2965,10 @@ fn edge_adjacent_offset_surfaces<'a>(
             .loops
             .iter()
             .any(|l| l.coedges.iter().any(|c| c.edge == edge_id));
-        if has_edge && let Some(surf) = body.surface(face.surface) {
+        if has_edge
+            && !released.contains(&(face.id, edge_id))
+            && let Some(surf) = body.surface(face.surface)
+        {
             out.push((face.sense, surf, &face_offsets[idx].1));
         }
     }
@@ -3255,46 +3260,6 @@ fn fit_chord_length_bspline(pts: &[Point3]) -> Result<CurveDef, KernelError> {
 // -------------------------------------------------------------------------------------------------
 // Rim-wall surface builders (for thicken_sheet and open curved shelling)
 // -------------------------------------------------------------------------------------------------
-
-fn build_closed_rim_surface(
-    c0: &CurveDef,
-    c1: &CurveDef,
-    thickness: f64,
-    tolerance: Tolerance,
-) -> Result<SurfaceDef, KernelError> {
-    let _ = (thickness, tolerance);
-    if let (
-        CurveDef::Circle {
-            centre: cen0,
-            normal: n0,
-            radius: r0,
-            ..
-        },
-        CurveDef::Circle {
-            centre: cen1,
-            normal: n1,
-            radius: r1,
-            ..
-        },
-    ) = (c0, c1)
-    {
-        let ax = n0.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0));
-        let axial = (*cen1 - *cen0).dot(ax);
-        if axial.abs() <= 1e-7 && n0.dot(*n1).abs() > 1.0 - 1e-6 {
-            return Ok(SurfaceDef::plane(*cen0, ax));
-        }
-        if (r0 - r1).abs() <= 1e-7 {
-            return Ok(SurfaceDef::cylinder(*cen0, ax, *r0));
-        }
-        let slope = (r1 - r0) / axial;
-        let apex = *cen0 + ax * (-*r0 / slope);
-        return Ok(SurfaceDef::cone(apex, ax, slope));
-    }
-    Err(KernelError::unsupported(
-        Capability::Boolean(BooleanOperation::Removal),
-        "closed rim curve is not a circle",
-    ))
-}
 
 fn build_open_rim_surface(
     c0: &CurveDef,
@@ -3647,7 +3612,15 @@ impl SolidAssembler {
         });
     }
 
-    fn append_body_shell(&mut self, body: &Body, flip_faces: bool) -> Result<(), KernelError> {
+    fn append_body_shell(
+        &mut self,
+        body: &Body,
+        role: Option<SolidBoundary>,
+    ) -> Result<(), KernelError> {
+        let flip_faces = matches!(role, Some(SolidBoundary::Void(_)));
+        let mut owners = BTreeMap::new();
+        let mut remap =
+            |id, builder: &mut Builder| *owners.entry(id).or_insert_with(|| builder.id());
         let mut v_map = BTreeMap::new();
         for v in &body.vertices {
             v_map.insert(v.id, self.add_vertex(v.point));
@@ -3681,7 +3654,21 @@ impl SolidAssembler {
                 });
             }
             if !shell_faces.is_empty() {
-                self.shells.push(Shell::new(shell_faces));
+                // Each independently shelled component has its own local ID space.
+                let boundary = role.or_else(|| {
+                    shell.boundary.map(|boundary| match boundary {
+                        SolidBoundary::Outer(id) => {
+                            SolidBoundary::Outer(remap(id, &mut self.builder))
+                        }
+                        SolidBoundary::Void(id) => {
+                            SolidBoundary::Void(remap(id, &mut self.builder))
+                        }
+                    })
+                });
+                self.shells.push(Shell {
+                    faces: shell_faces,
+                    boundary,
+                });
             }
         }
         Ok(())
