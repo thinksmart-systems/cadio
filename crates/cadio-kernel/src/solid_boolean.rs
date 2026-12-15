@@ -24,8 +24,8 @@ use crate::spatial::{Aabb3, Bvh, orient2d};
 /// two of them across the edge they share is the decomposition run backwards: the seam stops being
 /// an edge, the two loops become one, and each face's inner loops come along.
 ///
-/// Consecutive shared edges form one seam. Disconnected seams or a
-/// pinched boundary keep the faces separate.
+/// Separate seams can enclose holes. A pinched or ambiguous boundary
+/// keeps the faces separate.
 pub fn merge_faces(body: &Body, tolerance: Tolerance) -> Body {
     let mut body = merged(
         body.clone(),
@@ -82,6 +82,9 @@ fn merged(
         if merge_pair(&mut body, &pair) {
             // The two faces became one: the journal says which, and the survivor is the id the result carries.
             journal.merged(vec![ids.0, ids.1], ids.0);
+            // A former pinch can disappear when another cell fills the gap.
+            // Only refusals between unchanged faces still apply.
+            refused.retain(|&(a, b)| a != ids.0 && b != ids.0);
             continue;
         }
         refused.insert(refused_pair(ids.0, ids.1));
