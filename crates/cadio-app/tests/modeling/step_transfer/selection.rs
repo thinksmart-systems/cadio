@@ -144,3 +144,32 @@ fn only_an_explicit_plate_can_disambiguate_a_multi_selection() {
         assert_eq!(d.session().features()[1], before[1]);
     }
 }
+
+#[test]
+fn intersecting_placed_cylinders_respects_their_caps_after_reopening() {
+    let tmp = TempDirGuard::new("short-crossing");
+    let save = tmp.path("intersection.cadio");
+    let step = tmp.path("intersection.step");
+    let mut d = Driver::new();
+    for _ in 0..2 {
+        d.call("doc.create_cylinder", json!({"radius":5,"height":2}))
+            .unwrap();
+    }
+    let intersect = json!({"a":"f1","b":"f2","operation":"intersection"});
+    d.call("doc.place", json!({"id":"f2","roll":90,"x":20}))
+        .unwrap();
+    let before = d.session().undo_depth();
+    assert!(d.call("doc.boolean", intersect.clone()).is_err());
+    assert_eq!(d.session().undo_depth(), before);
+    d.call("doc.place", json!({"id":"f2","roll":90})).unwrap();
+    d.call("doc.boolean", intersect).unwrap();
+    d.call("doc.save", json!({"path":save})).unwrap();
+    let mut opened = Driver::new();
+    opened.call("doc.open", json!({"path":save})).unwrap();
+    opened
+        .call("doc.export_step", json!({"path":step}))
+        .unwrap();
+    // Integrate 2 sqrt(25 - max(x²,z²)) over the square bounded by the four caps.
+    let expected = 16. / 3. * (125. - 24_f64.powf(1.5));
+    checked_step_solid(&step, 12, expected, 0.);
+}

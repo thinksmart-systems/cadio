@@ -207,7 +207,15 @@ pub(super) fn cylinder_domain_strip(
             // other rim. Guessing the turn from the points was wrong for one of the two cylinders — its
             // farthest point sits mid-arc, not at the crossing — which is why the topology carries the
             // index.
-            let turn = face.loops.first().and_then(|loop_| loop_.split)?;
+            let ring = face.loops.first()?;
+            let turn = ring.split?;
+            // This grid joins vertices by straight chords. A curved rim
+            // needs the cached interior samples shared with its neighbour.
+            for c in &ring.coedges {
+                if matches!(body.curve(body.edge(c.edge)?.curve)?, CurveDef::Nurbs(_)) {
+                    return None;
+                }
+            }
             if turn == 0 || turn + 1 >= only.len() {
                 return None;
             }

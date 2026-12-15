@@ -5,22 +5,37 @@ use super::*;
 /// vertices coincide in space but must stay separate during cycle tracing.
 pub(super) fn place_boundary(face: &Face, boundary: &mut [Source], chart: &Chart) -> bool {
     let (low, high, _, _) = chart.window;
-    let seam = chart
+    let period = chart
         .period
         .0
-        .is_some_and(|period| (high - low - period).abs() <= chart.u_tol)
-        && face.loops.iter().any(|ring| {
-            let mut uses = BTreeMap::new();
-            ring.coedges.iter().any(|c| {
+        .filter(|p| (high - low - p).abs() <= chart.u_tol);
+    let mut seam = false;
+    let mut start = 0;
+    for ring in &face.loops {
+        let end = start + ring.coedges.len();
+        let sources = &mut boundary[start..end];
+        start = end;
+        let mut uses = BTreeMap::new();
+        if let Some(period) = period
+            && ring.coedges.iter().any(|c| {
                 uses.insert(c.edge, c.sense)
                     .is_some_and(|sense| sense != c.sense)
             })
-        });
-    for source in boundary {
-        if !seam
-            || !(low - chart.u_tol..=high + chart.u_tol).contains(&source.pcurve.point_at(0.5).x)
+            && let Some((left, right, _, _)) = chart_extent(sources, chart)
         {
-            shift_into_window(&mut source.pcurve, chart);
+            // The ring was unwrapped continuously. Move it as a unit: an
+            // independently rounded half-turn can swap the two seam uses.
+            let turns = ((low + high - left - right) / (2. * period)).round();
+            if turns != 0. {
+                for source in sources {
+                    source.pcurve = shift_u(&source.pcurve, turns * period);
+                }
+            }
+            seam = true;
+        } else {
+            for source in sources {
+                shift_into_window(&mut source.pcurve, chart);
+            }
         }
     }
     seam
