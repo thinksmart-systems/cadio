@@ -50,24 +50,11 @@ fn two_overlapping_boxes_give_the_three_volumes() {
     let union =
         combine_bodies(&a, &b, BooleanOperation::Union, Tolerance::default()).expect("a union");
     cadio_kernel::validate::validate(&union).expect("the union is a solid");
-    // Cells on one surface that share an edge become one face: the decomposition splits them and
-    // the result joins them back, so the count is the count a person reading the body expects.
+    assert_eq!(union.face_count(), 12);
     assert_eq!(
-        union.face_count(),
-        24,
-        "one face per cell: the cells are not merged"
-    );
-    let joined = merge_faces(&union, Tolerance::default());
-    cadio_kernel::validate::validate(&joined).expect("the joined union is a solid");
-    assert!(
-        joined.face_count() < union.face_count(),
-        "the cells on one surface are joined: {} against {}",
-        joined.face_count(),
-        union.face_count()
-    );
-    assert!(
-        (mass::volume(&joined) - mass::volume(&union)).abs() <= 1e-9,
-        "joining faces does not move a volume"
+        merge_faces(&union, Tolerance::default()),
+        union,
+        "already simplified"
     );
     assert!(
         (mass::volume(&union) - 1812.5).abs() <= 1e-9,
@@ -78,11 +65,7 @@ fn two_overlapping_boxes_give_the_three_volumes() {
     let difference = combine_bodies(&a, &b, BooleanOperation::Removal, Tolerance::default())
         .expect("a difference");
     cadio_kernel::validate::validate(&difference).expect("the difference is a solid");
-    assert_eq!(
-        difference.face_count(),
-        15,
-        "one face per cell: the cells are not merged"
-    );
+    assert_eq!(difference.face_count(), 9);
     assert!(
         (mass::volume(&difference) - 812.5).abs() <= 1e-9,
         "the difference is {:.17}",
@@ -119,19 +102,15 @@ fn boxes_that_share_a_face_union_into_one_solid() {
     assert_eq!(joined.face_count(), 6, "a 20 x 10 x 10 box: six faces");
 }
 
-/// The same coincidence in a cut has no side to keep, and the refusal says which operation and
-/// which case: a coincident face is a union's to drop, not a cut's.
 #[test]
-fn a_cut_whose_tool_meets_the_kept_body_face_to_face_is_refused_by_name() {
+fn coplanar_side_faces_keep_only_the_unshared_material() {
     let a = box_at(0.0);
     let b = shifted_only_in_x();
-    match combine_bodies(&a, &b, BooleanOperation::Removal, Tolerance::default()) {
-        Err(cadio_kernel::KernelError::Unsupported { reason, .. }) => {
-            assert!(reason.contains("coincident"), "{reason}");
-            assert!(reason.contains("union's to drop"), "{reason}");
-        }
-        other => panic!("expected the coincident-face refusal, got {other:?}"),
-    }
+    let result = combine_bodies(&a, &b, BooleanOperation::Removal, Tolerance::default())
+        .expect("half the box remains");
+    cadio_kernel::validate::validate(&result).expect("closed half");
+    assert_eq!(result.face_count(), 6);
+    assert!((mass::volume(&result) - 500.).abs() < 1e-9);
 }
 
 /// Two boxes that meet along an edge share no material, and the refusal names the edge that does
@@ -280,7 +259,7 @@ fn disjoint_boxes_are_refused_and_an_empty_intersection_says_so() {
         Tolerance::default(),
     ) {
         Err(cadio_kernel::KernelError::Unsupported { reason, .. }) => {
-            assert!(reason.contains("nothing"), "{reason}");
+            assert!(reason.contains("no boundary"), "{reason}");
         }
         other => panic!("expected the empty-intersection refusal, got {other:?}"),
     }
@@ -660,8 +639,9 @@ fn a_plate_with_many_holes_merges_every_coplanar_neighbour() {
             .unwrap_or_else(|error| panic!("the hole at {x} was refused: {error:?}"));
         cadio_kernel::validate::validate(&body).expect("the plate with its holes");
     }
-    let cells = body.face_count();
     let (joined, journal) = cadio_kernel::solid_boolean::merge_faces_journalled(&body, tolerance);
+    assert_eq!(body.face_count(), 18);
+    assert!(journal.changes().is_empty());
     cadio_kernel::validate::validate(&joined).expect("the joined plate is a solid");
     let expected = 30.0 * 20.0 * 4.0 - 3.0 * 4.0 * 4.0 * 4.0;
     assert!(
@@ -669,42 +649,12 @@ fn a_plate_with_many_holes_merges_every_coplanar_neighbour() {
         "the plate with three holes is {:.17}",
         mass::volume(&joined)
     );
-    assert!(
-        joined.face_count() < cells,
-        "the coplanar cells are joined: {} against {cells}",
-        joined.face_count()
-    );
-    assert_eq!(
-        joined.face_count(),
-        18,
-        "six plate faces and twelve hole walls"
-    );
-    assert_eq!(
-        merge_faces(&joined, tolerance),
-        joined,
-        "one pass is complete"
-    );
-    let merges: Vec<_> = journal
-        .changes()
-        .iter()
-        .filter(|change| matches!(change, cadio_model::TopologyChange::Merged { .. }))
-        .collect();
-    assert_eq!(
-        merges.len(),
-        cells - joined.face_count(),
-        "each merge removes exactly one face"
-    );
-    for change in merges {
-        let cadio_model::TopologyChange::Merged { from, into } = change else {
-            continue;
-        };
-        assert_eq!(from.len(), 2, "a merge joins a pair");
-        assert!(
-            from.contains(into),
-            "the survivor is one of the pair that became one"
-        );
+    assert_eq!(joined, body, "the operation already joined every seam");
+    let caps = joined.shells[0].faces.iter().filter(|f| f.loops.len() == 4);
+    assert_eq!(caps.clone().count(), 2);
+    for cap in caps {
+        assert_eq!(cap.loops.iter().filter(|rim| rim.internal).count(), 3);
     }
-    // A second run is the same run: the merge is deterministic.
     let (again, _) = cadio_kernel::solid_boolean::merge_faces_journalled(&body, tolerance);
     assert_eq!(
         serde_json::to_string(&joined).expect("a body is JSON"),

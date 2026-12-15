@@ -1214,14 +1214,7 @@ fn concave_planar_shell(
     let mut inner = b.finish(BodyKind::Solid);
     pcurve::fill_pcurves(&mut inner);
     map_validation(validate(&inner))?;
-    match combine_bodies(body, &inner, BooleanOperation::Removal, tolerance) {
-        Ok(res) => Ok(res),
-        Err(KernelError::Unsupported { .. }) => {
-            crate::fuse::general_fuse(body, &inner, BooleanOperation::Removal, tolerance)
-                .map(|res| res.body)
-        }
-        Err(other) => Err(other),
-    }
+    combine_bodies(body, &inner, BooleanOperation::Removal, tolerance)
 }
 
 // -------------------------------------------------------------------------------------------------
