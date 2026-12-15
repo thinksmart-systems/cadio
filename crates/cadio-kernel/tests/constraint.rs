@@ -564,3 +564,29 @@ fn repeated_solves_are_bit_identical() {
         }
     }
 }
+
+#[test]
+fn rank_and_row_selection_match_full_qr_with_dependent_and_tied_columns() {
+    use cadio_kernel::constraint::{DenseMatrix, RowIndependence, matrix_rank, qr_column_pivoted};
+
+    let rows = DenseMatrix::from_rows(&[
+        vec![0., 1., 0.],
+        vec![1., 0., 0.],
+        vec![0., -1., 0.],
+        vec![0., 0., 1e-8],
+    ]);
+    for matrix in [rows.transpose(), rows, DenseMatrix::zeros(4, 3)] {
+        for tol in [1e-6, 1e-12] {
+            assert_eq!(
+                matrix_rank(&matrix, tol),
+                qr_column_pivoted(&matrix, tol).rank
+            );
+            let selected = RowIndependence::of(&matrix, tol);
+            let qr = qr_column_pivoted(&matrix.transpose(), tol);
+            let mut expected = qr.pivot[..qr.rank].to_vec();
+            expected.sort_unstable();
+            assert_eq!(selected.rank, qr.rank);
+            assert_eq!(selected.independent, expected);
+        }
+    }
+}

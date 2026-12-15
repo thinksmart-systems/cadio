@@ -362,101 +362,13 @@ pub(crate) fn rank_threshold(tolerance: f64) -> f64 {
     }
 }
 
+mod qr;
+
 /// Factor `matrix` by Householder reflections, choosing the largest remaining column at each step.
 pub fn qr_column_pivoted(matrix: &DenseMatrix, tolerance: f64) -> QrFactorization {
-    let rows = matrix.rows();
-    let cols = matrix.cols();
+    let mut q = DenseMatrix::identity(matrix.rows());
     let mut r = matrix.clone();
-    let mut q = DenseMatrix::identity(rows);
-    let mut pivot: Vec<usize> = (0..cols).collect();
-    let steps = rows.min(cols);
-    let mut diagonal = vec![0.0; steps];
-
-    for (step, current_diagonal) in diagonal.iter_mut().enumerate() {
-        let mut best = step;
-        let mut best_norm = f64::NEG_INFINITY;
-        for col in step..cols {
-            let squared: f64 = (step..rows).map(|row| r.get(row, col).powi(2)).sum();
-            let length = squared.sqrt();
-            if length > best_norm {
-                best_norm = length;
-                best = col;
-            }
-        }
-        if best != step {
-            r.swap_columns(step, best);
-            pivot.swap(step, best);
-        }
-
-        let column: Vec<f64> = (step..rows).map(|row| r.get(row, step)).collect();
-        let length = norm(&column);
-        if length == 0.0 || !length.is_finite() {
-            *current_diagonal = 0.0;
-            continue;
-        }
-        let alpha = if column[0] >= 0.0 { -length } else { length };
-
-        if step + 1 == rows {
-            // The remaining block is one entry: its Householder reflection is a sign change.
-            let factor = alpha / column[0];
-            for col in step..cols {
-                r.set(step, col, r.get(step, col) * factor);
-            }
-            for row in 0..rows {
-                q.set(row, step, q.get(row, step) * factor);
-            }
-            *current_diagonal = alpha;
-            continue;
-        }
-
-        let mut reflector = column;
-        reflector[0] -= alpha;
-        let squared = dot(&reflector, &reflector);
-        if squared == 0.0 || !squared.is_finite() {
-            *current_diagonal = 0.0;
-            continue;
-        }
-        let beta = 2.0 / squared;
-
-        // R := H R.
-        for col in step..cols {
-            let projection: f64 = (0..reflector.len())
-                .map(|offset| reflector[offset] * r.get(step + offset, col))
-                .sum();
-            let coefficient = beta * projection;
-            for (offset, value) in reflector.iter().enumerate() {
-                let row = step + offset;
-                r.set(row, col, r.get(row, col) - coefficient * value);
-            }
-        }
-
-        // Q := Q H, so that A P = Q R.
-        for row in 0..rows {
-            let projection: f64 = (0..reflector.len())
-                .map(|offset| reflector[offset] * q.get(row, step + offset))
-                .sum();
-            let coefficient = beta * projection;
-            for (offset, value) in reflector.iter().enumerate() {
-                let col = step + offset;
-                q.set(row, col, q.get(row, col) - coefficient * value);
-            }
-        }
-
-        for row in (step + 1)..rows {
-            r.set(row, step, 0.0);
-        }
-        *current_diagonal = alpha;
-    }
-
-    let largest = diagonal
-        .iter()
-        .fold(0.0_f64, |max, value| max.max(value.abs()));
-    let threshold = rank_threshold(tolerance) * largest;
-    let rank = diagonal
-        .iter()
-        .filter(|value| value.abs() > threshold)
-        .count();
-
+    let (pivot, rank) = qr::reduce(&mut r, Some(&mut q), tolerance);
     QrFactorization { q, r, pivot, rank }
 }
 
@@ -471,16 +383,14 @@ pub struct RowIndependence {
 impl RowIndependence {
     /// Factor the transpose so column pivoting names the rows.
     pub fn of(matrix: &DenseMatrix, tolerance: f64) -> Self {
-        let transposed = matrix.transpose();
-        let factorization = qr_column_pivoted(&transposed, tolerance);
-        let mut independent: Vec<usize> =
-            factorization.pivot[..factorization.rank.min(factorization.pivot.len())].to_vec();
+        let (mut independent, rank) = qr::reduce(&mut matrix.transpose(), None, tolerance);
+        independent.truncate(rank);
         independent.sort_unstable();
         let dependent = (0..matrix.rows())
             .filter(|row| independent.binary_search(row).is_err())
             .collect();
         Self {
-            rank: factorization.rank,
+            rank,
             independent,
             dependent,
         }
@@ -489,7 +399,7 @@ impl RowIndependence {
 
 /// The numerical rank of a matrix at a relative threshold.
 pub fn matrix_rank(matrix: &DenseMatrix, tolerance: f64) -> usize {
-    qr_column_pivoted(matrix, tolerance).rank
+    qr::reduce(&mut matrix.clone(), None, tolerance).1
 }
 
 /// A state the solver can move by a local increment.
