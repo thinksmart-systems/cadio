@@ -192,76 +192,150 @@ pub(super) fn nurbs_region(
     )
 }
 
-/// True when `face` shares at least one boundary edge with an adjacent face whose mesh uses
-/// `edge_cache` vertices (i.e. anything other than an untrimmed `patch_grid` NURBS face).
-pub(super) fn face_shares_cached_boundary(
+/// A complete patch next to a trimmed face conforms its perimeter to the
+/// edge cache. At the other side of that patch the neighbour can still be
+/// using a regular grid. Carry its actual rows into the shared perimeter.
+pub(super) fn conforming_faces(
     body: &Body,
-    face: &cadio_model::Face,
-    edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
+    cache: &mut BTreeMap<EntityId, Vec<Point3>>,
     tolerance: Tolerance,
-) -> bool {
-    let face_edges: BTreeSet<EntityId> = face
-        .loops
+) -> BTreeSet<EntityId> {
+    if !body
+        .surfaces
         .iter()
-        .flat_map(|loop_| loop_.coedges.iter().map(|coedge| coedge.edge))
-        .collect();
-    if face_edges.is_empty() {
-        return false;
+        .any(|s| matches!(s, SurfaceDef::Nurbs(_)))
+    {
+        return BTreeSet::new();
     }
-    body.shells.iter().any(|shell| {
-        shell.faces.iter().any(|other| {
-            if other.id == face.id {
-                return false;
-            }
-            let shares = other.loops.iter().any(|loop_| {
-                loop_
-                    .coedges
+    let mut cached = BTreeSet::new();
+    let mut grids = Vec::new();
+    for face in body.shells.iter().flat_map(|s| &s.faces) {
+        if let Some(SurfaceDef::Nurbs(patch)) = body.surface(face.surface)
+            && face.loops.len() == 1
+            && !crate::nurbs::folds(patch)
+            && matches!(
+                nurbs_region(
+                    body,
+                    face,
+                    patch,
+                    &rings_of_cached(body, face, cache, tolerance),
+                    tolerance
+                ),
+                Region::Full
+            )
+        {
+            grids.push((face, patch));
+        } else {
+            cached.extend(
+                face.loops
                     .iter()
-                    .any(|coedge| face_edges.contains(&coedge.edge))
-            });
-            if !shares {
+                    .flat_map(|l| l.coedges.iter().map(|c| c.edge)),
+            );
+        }
+    }
+    let mut conforming = BTreeSet::new();
+    let mut perimeter = BTreeSet::new();
+    for &(face, patch) in &grids {
+        // Wrapped grids and fans keep their own boundary rows. They
+        // supply those samples to their neighbours, never the reverse.
+        if crate::nurbs_intersect::closes_along(patch.as_ref(), true)
+            || crate::nurbs_intersect::closes_along(patch.as_ref(), false)
+            || has_pole(patch)
+        {
+            continue;
+        }
+        let edges = &face.loops[0].coedges;
+        // A grid whose support misses a topological corner must follow
+        // the shared boundary too. Otherwise even its intermediate samples
+        // can pull a neighbouring wall away from the edge.
+        let shifted = |coedge: &cadio_model::Coedge| {
+            let Some(trim) = &coedge.pcurve else {
                 return false;
+            };
+            let Some(rim) = cache.get(&coedge.edge) else {
+                return false;
+            };
+            [(0., rim.first()), (1., rim.last())]
+                .into_iter()
+                .any(|(t, p)| {
+                    let uv = trim.point_at(t);
+                    let corner = crate::nurbs::evaluate(patch, uv.x, uv.y).0;
+                    p.is_some_and(|point| {
+                        *point != corner
+                            && point.distance(corner)
+                                <= face.tolerance.linear.max(body.tolerance.linear)
+                    })
+                })
+        };
+        if edges.iter().any(|c| cached.contains(&c.edge)) || edges.iter().any(shifted) {
+            conforming.insert(face.id);
+            perimeter.extend(edges.iter().map(|c| c.edge));
+        }
+    }
+    for (face, patch) in grids {
+        if conforming.contains(&face.id) {
+            continue;
+        }
+        let mut positions = None;
+        for coedge in &face.loops[0].coedges {
+            if !perimeter.contains(&coedge.edge) {
+                continue;
             }
-            match body.surface(other.surface) {
-                Some(SurfaceDef::Nurbs(other_surf)) => {
-                    if other.loops.len() > 1 || crate::nurbs::folds(other_surf) {
-                        return true;
+            let Some(trim) = coedge.pcurve.as_ref() else {
+                continue;
+            };
+            let (from, to) = (trim.point_at(0.), trim.point_at(1.));
+            let (us, vs) = positions.get_or_insert_with(|| grid_positions(patch, tolerance));
+            let (du, dv) = patch.domain();
+            let (axis, start, end, along_u) = if (from.y - to.y).abs() <= 1e-12 * (dv[1] - dv[0]) {
+                (us, from.x, to.x, true)
+            } else if (from.x - to.x).abs() <= 1e-12 * (du[1] - du[0]) {
+                (vs, from.y, to.y, false)
+            } else {
+                continue;
+            };
+            let Some(points) = cache.get_mut(&coedge.edge) else {
+                continue;
+            };
+            if points.len() < 2 {
+                continue;
+            }
+            let mut samples: Vec<_> = axis
+                .iter()
+                .copied()
+                .filter(|&t| {
+                    (t - start.min(end)).min(start.max(end) - t) > 1e-12 * (end - start).abs()
+                })
+                .map(|t| {
+                    if along_u {
+                        crate::nurbs::evaluate(patch, t, from.y).0
+                    } else {
+                        crate::nurbs::evaluate(patch, from.x, t).0
                     }
-                    let other_rings = rings_of_cached(body, other, edge_cache, tolerance);
-                    !other_rings.is_empty()
-                        && !matches!(
-                            nurbs_region(body, other, other_surf, &other_rings, tolerance),
-                            Region::Full
-                        )
-                }
-                _ => true,
+                })
+                .collect();
+            if start > end {
+                samples.reverse();
             }
-        })
-    })
+            points.splice(1..points.len() - 1, samples);
+        }
+    }
+    conforming
 }
 
-/// A grid over a whole free-form patch, at a step count that depends only on the patch's own
-/// size and the tolerance — so two faces sharing a boundary sample it the same way, which is
-/// what keeps the mesh watertight — plus a few layers near each edge where the boundary
-/// curve's own bow asks for them.
-#[allow(dead_code)]
-fn patch_grid(
-    surface: &cadio_model::NurbsSurface,
-    sense: Sense,
-    tolerance: Tolerance,
-) -> Vec<Triangle> {
-    patch_grid_with_ring(surface, sense, tolerance, None)
+fn has_pole(surface: &cadio_model::NurbsSurface) -> bool {
+    let last = surface.control[0].len() - 1;
+    let apex = surface.control[0][last];
+    surface
+        .control
+        .iter()
+        .all(|row| row[last].distance(apex) <= 1e-9)
 }
 
-/// Triangulate an untrimmed NURBS patch using `ChordalPatchSampler` for the interior grid,
-/// optionally conforming the outer boundary strip to `outer_ring` so shared `edge_cache` vertices
-/// stay bit-identical with adjacent faces.
-pub(super) fn patch_grid_with_ring(
+fn grid_positions(
     surface: &cadio_model::NurbsSurface,
-    sense: Sense,
     tolerance: Tolerance,
-    outer_ring: Option<&[Point3]>,
-) -> Vec<Triangle> {
+) -> (Vec<f64>, Vec<f64>) {
     let (domain_u, domain_v) = surface.domain();
     let (steps_u, steps_v) = ChordalPatchSampler::new(tolerance).iso_steps(surface);
 
@@ -320,6 +394,23 @@ pub(super) fn patch_grid_with_ring(
         vs.retain(|v| (domain_v[1] - *v).abs() > 1e-12);
     }
 
+    (us, vs)
+}
+
+/// Triangulate an untrimmed NURBS patch using `ChordalPatchSampler` for the interior grid,
+/// optionally conforming the outer boundary strip to `outer_ring` so shared `edge_cache` vertices
+/// stay bit-identical with adjacent faces.
+pub(super) fn patch_grid_with_ring(
+    surface: &cadio_model::NurbsSurface,
+    sense: Sense,
+    tolerance: Tolerance,
+    outer_ring: Option<&[Point3]>,
+    corner_tolerance: f64,
+) -> Vec<Triangle> {
+    let (domain_u, domain_v) = surface.domain();
+    let closed_u = crate::nurbs_intersect::closes_along(surface, true);
+    let closed_v = crate::nurbs_intersect::closes_along(surface, false);
+    let (mut us, mut vs) = grid_positions(surface, tolerance);
     // When conforming the boundary strip to an outer ring, ensure any non-3x3 patch has a
     // non-degenerate interior rectangle `[1..columns-2] x [1..rows-2]` (at least 4x4).
     if outer_ring.is_some() && !closed_u && !closed_v {
@@ -371,7 +462,7 @@ pub(super) fn patch_grid_with_ring(
         && columns >= 3
         && rows >= 3
         && let Some(conformed) =
-            conformed_patch_grid(surface, sense, tolerance, &us, &vs, &grid, outer)
+            conformed_patch_grid(surface, sense, corner_tolerance, &us, &vs, &grid, outer)
     {
         return conformed;
     }
@@ -482,7 +573,7 @@ fn emit_patch_quad(
 fn conformed_patch_grid(
     surface: &cadio_model::NurbsSurface,
     sense: Sense,
-    tolerance: Tolerance,
+    corner_tolerance: f64,
     us: &[f64],
     vs: &[f64],
     grid: &[Point3],
@@ -490,46 +581,35 @@ fn conformed_patch_grid(
 ) -> Option<Vec<Triangle>> {
     let (columns, rows) = (us.len(), vs.len());
     let at = |i: usize, j: usize| grid[i * rows + j];
-    let max_gap = tolerance.linear.max(0.05 * patch_extent(surface)).max(1e-2);
-    let outer_uv = project_ring_to_patch_boundary(surface, us, vs, grid, outer, max_gap)?;
-
-    let mut originals: BTreeMap<(i64, i64), Point3> = BTreeMap::new();
-    for (uv, &pt) in outer_uv.iter().zip(outer.iter()) {
-        originals.insert(parameter_key(uv.x, uv.y), pt);
+    let max_gap = corner_tolerance.max(0.05 * patch_extent(surface)).max(1e-2);
+    let mut outer_uv = project_ring_to_patch_boundary(surface, us, vs, grid, outer, max_gap)?;
+    // Give the closest cached sample both side coordinates. A point that
+    // projects slightly inside one strip is also the adjoining strip's end.
+    // Keep the original 3D point and every other sample on its own side.
+    // A chart seam can use the same physical corner twice. Assign
+    // each occurrence once, so neither end loses its adjoining strip.
+    let mut assigned = Vec::with_capacity(4);
+    for (i, j) in [
+        (0, 0),
+        (columns - 1, 0),
+        (columns - 1, rows - 1),
+        (0, rows - 1),
+    ] {
+        let corner = at(i, j);
+        if let Some((index, gap)) = outer
+            .iter()
+            .map(|p| p.distance(corner))
+            .enumerate()
+            .filter(|(index, _)| !assigned.contains(index))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            && gap <= corner_tolerance
+        {
+            assigned.push(index);
+            outer_uv[index] = Point3::new(us[i], vs[j], 0.);
+        }
     }
 
     let mut triangles = Vec::with_capacity(columns * rows * 2 + outer.len() * 2);
-
-    if columns == 3 && rows == 3 {
-        let center_uv = Point3::new(us[1], vs[1], 0.0);
-        let center_pt = at(1, 1);
-        for k in 0..outer_uv.len() {
-            let next = (k + 1) % outer_uv.len();
-            let (a, b, c) = (center_pt, outer[k], outer[next]);
-            if (b - a).cross(c - a).length() <= 1e-18 {
-                continue;
-            }
-            let (ua, va) = (center_uv.x, center_uv.y);
-            let (ub, vb) = (outer_uv[k].x, outer_uv[k].y);
-            let (uc, vc) = (outer_uv[next].x, outer_uv[next].y);
-            let u_min = ua.min(ub).min(uc);
-            let u_max = ua.max(ub).max(uc);
-            let v_min = va.min(vb).min(vc);
-            let v_max = va.max(vb).max(vc);
-            let facing =
-                cell_facing(surface, u_min, u_max, v_min, v_max, sense).unwrap_or_else(|| {
-                    let fallback = (b - a).cross(c - a);
-                    if sense == Sense::Reversed {
-                        fallback * -1.0
-                    } else {
-                        fallback
-                    }
-                });
-            triangles.push(oriented(a, b, c, facing));
-        }
-        return Some(triangles);
-    }
-
     // Interior quads `[1..columns-2] x [1..rows-2]`.
     for i in 1..columns - 2 {
         for j in 1..rows - 2 {
@@ -547,62 +627,60 @@ fn conformed_patch_grid(
         }
     }
 
-    // Inner boundary polygon (strictly inside `[u0, u1] x [v0, v1]`) + point lookup.
-    let mut inner_uv = Vec::new();
-    let mut inner_points: BTreeMap<(i64, i64), Point3> = BTreeMap::new();
-    let mut push_inner = |i: usize, j: usize| {
-        let uv = Point3::new(us[i], vs[j], 0.0);
-        inner_points.insert(parameter_key(uv.x, uv.y), at(i, j));
-        inner_uv.push(uv);
-    };
-    for i in 1..columns - 1 {
-        push_inner(i, 1);
-    }
-    for j in 2..rows - 1 {
-        push_inner(columns - 2, j);
-    }
-    for i in (1..columns - 2).rev() {
-        push_inner(i, rows - 2);
-    }
-    for j in (2..rows - 2).rev() {
-        push_inner(1, j);
-    }
-
-    let strip = triangulate_rings(&[outer_uv, inner_uv], Vector3::new(0.0, 0.0, 1.0)).ok()?;
-    if strip.is_empty() {
-        return None;
-    }
-
-    for tri in strip {
-        let mut pts = [Point3::new(0.0, 0.0, 0.0); 3];
-        let uvs = [tri.a, tri.b, tri.c];
-        for (slot, uv) in uvs.iter().enumerate() {
-            let key = parameter_key(uv.x, uv.y);
-            pts[slot] = originals
-                .get(&key)
-                .copied()
-                .or_else(|| inner_points.get(&key).copied())
-                .unwrap_or_else(|| crate::nurbs::evaluate(surface, uv.x, uv.y).0);
+    // Join each side to its first interior row in parameter order.
+    // A polygon triangulator can span an entire curved side with a single
+    // chord, even when the grid and every rim sample follow the surface.
+    for (along_u, high) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (axis, across) = if along_u { (us, vs) } else { (vs, us) };
+        let boundary = if high {
+            across[across.len() - 1]
+        } else {
+            across[0]
+        };
+        let row = if high { across.len() - 2 } else { 1 };
+        let inner = |k: usize| {
+            let (i, j) = if along_u { (k, row) } else { (row, k) };
+            (axis[k], at(i, j))
+        };
+        let mut side: Vec<_> = outer_uv
+            .iter()
+            .zip(outer)
+            .filter_map(|(uv, &point)| {
+                let (t, r) = if along_u { (uv.x, uv.y) } else { (uv.y, uv.x) };
+                ((r - boundary).abs() <= 1e-12 * (across[across.len() - 1] - across[0]))
+                    .then_some((t, point))
+            })
+            .collect();
+        if side.len() < 2 {
+            return None;
         }
-        let (a, b, c) = (pts[0], pts[1], pts[2]);
-        if (b - a).cross(c - a).length() <= 1e-18 {
-            continue;
-        }
-        let u_min = tri.a.x.min(tri.b.x).min(tri.c.x);
-        let u_max = tri.a.x.max(tri.b.x).max(tri.c.x);
-        let v_min = tri.a.y.min(tri.b.y).min(tri.c.y);
-        let v_max = tri.a.y.max(tri.b.y).max(tri.c.y);
-        let facing = cell_facing(surface, u_min, u_max, v_min, v_max, sense).unwrap_or_else(|| {
-            let fallback = (b - a).cross(c - a);
-            if sense == Sense::Reversed {
-                fallback * -1.0
+        side.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut i, mut j) = (0, 1);
+        while i + 1 < side.len() || j + 2 < axis.len() {
+            let (t0, a) = side[i];
+            let (t1, b) = inner(j);
+            // Take the shorter next diagonal in the parameter chart.
+            let (t2, c) = if j + 2 == axis.len()
+                || (i + 1 < side.len() && (side[i + 1].0 - t1).abs() <= (axis[j + 1] - t0).abs())
+            {
+                i += 1;
+                side[i]
             } else {
-                fallback
-            }
-        });
-        triangles.push(oriented(a, b, c, facing));
+                j += 1;
+                inner(j)
+            };
+            let low = t0.min(t1).min(t2);
+            let high = t0.max(t1).max(t2);
+            let near = boundary.min(across[row]);
+            let far = boundary.max(across[row]);
+            let facing = if along_u {
+                cell_facing(surface, low, high, near, far, sense)
+            } else {
+                cell_facing(surface, near, far, low, high, sense)
+            }?;
+            triangles.push(oriented(a, b, c, facing));
+        }
     }
-
     Some(triangles)
 }
 

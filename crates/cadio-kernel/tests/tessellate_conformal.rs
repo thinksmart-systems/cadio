@@ -1167,3 +1167,134 @@ fn cylinder_with_nurbs_side_hole_loop_marked_non_internal_meshes_hole_conformall
         "cylinder wall must cut out the internal=false NURBS side-bore hole"
     );
 }
+
+#[test]
+fn a_regular_patch_meets_an_edge_sampled_neighbour_without_a_t_junction() {
+    use cadio_model::{NurbsSurface, PCurve};
+    let tol = Tolerance::default();
+    let mut body = extrude(
+        &Profile::rectangle(8., 4.),
+        Limit::offset(1.),
+        Limit::offset(1.),
+        tol,
+    )
+    .expect("valid box geometry");
+    // Leave one planar face. Its neighbours use edge samples, while the
+    // opposite face uses a regular grid with a midpoint on each side.
+    for i in 1..body.shells[0].faces.len() {
+        let mut face = body.shells[0].faces[i].clone();
+        let corners = [
+            Point2::new(0., 0.),
+            Point2::new(1., 0.),
+            Point2::new(1., 1.),
+            Point2::new(0., 1.),
+        ];
+        let mut points = Vec::new();
+        for (j, c) in face.loops[0].coedges.iter_mut().enumerate() {
+            let e = body.edge(c.edge).expect("valid box geometry");
+            let backwards = c.sense == Sense::Reversed;
+            points.push(
+                body.vertex(e.vertices[usize::from(backwards)])
+                    .unwrap()
+                    .point,
+            );
+            let (mut from, mut to) = (corners[j], corners[(j + 1) % 4]);
+            if c.sense != body.edge_curve_sense(e) {
+                std::mem::swap(&mut from, &mut to);
+            }
+            c.pcurve = Some(PCurve::Line2 { from, to });
+        }
+        // The extrusion's wires run clockwise from outside the material.
+        face.sense = Sense::Reversed;
+        face.domain = Some(Domain::new(0., 1., 0., 1.));
+        body.surfaces[face.surface.0] = SurfaceDef::nurbs(NurbsSurface {
+            degree_u: 1,
+            degree_v: 1,
+            knots_u: vec![0., 0., 1., 1.],
+            knots_v: vec![0., 0., 1., 1.],
+            control: vec![vec![points[0], points[3]], vec![points[1], points[2]]],
+            weights: vec![vec![1.; 2]; 2],
+        });
+        body.shells[0].faces[i] = face;
+    }
+    let check = |body: &cadio_model::Body| {
+        cadio_kernel::validate::validate(body).expect("valid box geometry");
+        for linear in [tol.linear * 0.01, tol.linear, 0.01] {
+            let mesh = tessellate(body, Tolerance { linear, ..tol }).expect("valid box geometry");
+            assert!(is_closed(&mesh));
+            assert!((mesh_volume(&mesh) - 64.).abs() < 1e-9);
+        }
+    };
+    check(&body);
+    // A shared vertex may lie just inside one side of a support. Both
+    // strips still need the exact cached corner, including at a T-junction.
+    for face in &body.shells[0].faces[1..] {
+        let mut shifted = body.clone();
+        let SurfaceDef::Nurbs(patch) = &mut shifted.surfaces[face.surface.0] else {
+            unreachable!()
+        };
+        let direction = (patch.control[0][0] - patch.control[1][0])
+            .normalized()
+            .unwrap();
+        patch.control[0][0] = patch.control[0][0] + direction * (tol.linear * 0.1);
+        check(&shifted);
+    }
+}
+
+#[test]
+fn curved_sides_are_sampled_across_the_entire_boundary_strip() {
+    use cadio_model::{NurbsCurve, NurbsSurface};
+    // A box 4 x 2 x 2 with the wall x(z) = 2 + 1.5 (1-z²).
+    let tol = Tolerance::default();
+    let mut body = extrude(
+        &Profile::rectangle(4., 2.),
+        Limit::offset(1.),
+        Limit::offset(1.),
+        tol,
+    )
+    .expect("box");
+    let knots = vec![0., 0., 0., 1., 1., 1.];
+    let side = |y: f64| {
+        vec![
+            Point3::new(2., y, -1.),
+            Point3::new(5., y, 0.),
+            Point3::new(2., y, 1.),
+        ]
+    };
+    for c in &mut body.curves {
+        let (a, b) = (c.point_at(0.), c.point_at(1.));
+        if a.x == 2. && b.x == 2. && a.z != b.z {
+            let mut control = side(a.y);
+            if a.z > b.z {
+                control.reverse();
+            }
+            *c = CurveDef::Nurbs(
+                NurbsCurve::new(2, control, vec![1.; 3], knots.clone()).expect("curved edge"),
+            );
+        }
+    }
+    for face in &mut body.shells[0].faces {
+        for c in &mut face.loops[0].coedges {
+            c.pcurve = None;
+        }
+        if matches!(body.surfaces[face.surface.0],SurfaceDef::Plane{normal,origin} if origin.x==2. && normal.x.abs()==1.)
+        {
+            body.surfaces[face.surface.0] = SurfaceDef::nurbs(NurbsSurface {
+                degree_u: 1,
+                degree_v: 2,
+                knots_u: vec![0., 0., 1., 1.],
+                knots_v: knots.clone(),
+                control: vec![side(-1.), side(1.)],
+                weights: vec![vec![1.; 3]; 2],
+            });
+            face.sense = Sense::Forward;
+            face.domain = Some(Domain::new(0., 1., 0., 1.));
+        }
+    }
+    cadio_kernel::pcurve::fill_pcurves(&mut body);
+    cadio_kernel::validate::validate(&body).expect("solid with a curved wall");
+    let mesh = tessellate(&body, tol).expect("conforming mesh");
+    assert!(is_closed(&mesh));
+    let volume = mesh_volume(&mesh);
+    assert!((volume - 20.).abs() < 0.002, "mesh {volume}");
+}
