@@ -73,29 +73,15 @@ fn a_corner_piece_is_the_radius_squared() {
 }
 
 #[test]
-fn the_bodys_mass_agrees_for_the_pieces_whose_seams_are_right() {
+fn all_eight_corner_pieces_have_their_analytic_area() {
     let (w, d, h, r) = (20.0, 10.0, 10.0, 2.0);
     let body = body(w, d, h, r).expect("a body");
-    let mut areas = Vec::new();
     for index in 10..18 {
         let mut one = body.clone();
         one.shells[0].faces = vec![body.shells[0].faces[index].clone()];
-        areas.push(mass::area(&one));
+        let area = mass::area(&one);
+        assert!((area - r * r).abs() < 1e-6, "corner face {index}: {area}");
     }
-    println!("PIECES {areas:?} against r² = {}", r * r);
-    let wrong: Vec<usize> = areas
-        .iter()
-        .enumerate()
-        .filter(|(_, area)| (**area - r * r).abs() >= 0.01)
-        .map(|(index, _)| index + 10)
-        .collect();
-    // Five of the eight weigh `r²` exactly. The three that do not are the two y-running pieces
-    // at the high corners and one x-running piece there — their `(θ, x)` loops still double back,
-    // which is a fault in those loops and not in this area. Recorded rather than asserted away,
-    // so that a fix shows up as the list shrinking.
-    let right = areas.len() - wrong.len();
-    println!("PIECES right {right} of 8, wrong at faces {wrong:?}");
-    assert!(right >= 5, "at least five pieces weigh r²: {areas:?}");
 }
 
 #[test]
@@ -146,4 +132,83 @@ fn separate_periodic_rims_have_no_connecting_edge() {
     cylinder.shells[0].faces[0].loops = rims;
     let area = mass::patch_area_with_steps(&cylinder, 0, 32).unwrap();
     assert!((area - 24. * std::f64::consts::PI).abs() < 1e-9, "{area}");
+}
+
+#[test]
+fn the_cylindrical_rim_is_independent_of_knot_spacing_and_weight_ratios() {
+    check_rim(1e-5, 1.);
+    check_rim(0.25, 100.);
+}
+
+fn check_rim(step: f64, ratio: f64) {
+    use cadio_kernel::{Limit, extrude};
+    use cadio_model::{CurveDef, NurbsCurve, Profile, Tolerance};
+    use std::f64::consts::{FRAC_1_SQRT_2, PI};
+    let half = Limit::offset(3.);
+    let mut cylinder = extrude(&Profile::circle(2.), half, half, Tolerance::default())
+        .expect("extrude cylinder")
+        .translated([7., -5., 37.]);
+    cylinder.sweep = None;
+    // The first three quadrants can fit before one uniform sample.
+    // Alternatively, concentrate the turn at alternating span ends by
+    // multiplying each quadratic weight by a geometric progression.
+    let top = cylinder
+        .curves
+        .iter_mut()
+        .find(|c| matches!(c,CurveDef::Circle{centre,..} if centre.z>37.))
+        .expect("top rim");
+    let CurveDef::Circle { centre, .. } = *top else {
+        unreachable!()
+    };
+    let x = top.point_at(0.) - centre;
+    let y = top.point_at(0.25) - centre;
+    let control = [
+        x,
+        x + y,
+        y,
+        y - x,
+        x * -1.,
+        (x + y) * -1.,
+        y * -1.,
+        x - y,
+        x,
+    ]
+    .map(|v| centre + v);
+    let w = FRAC_1_SQRT_2 * ratio;
+    let r = ratio * ratio;
+    *top = CurveDef::Nurbs(
+        NurbsCurve::new(
+            2,
+            control.to_vec(),
+            vec![1., w, r, w, 1., w, r, w, 1.],
+            vec![
+                0.,
+                0.,
+                0.,
+                step,
+                step,
+                2. * step,
+                2. * step,
+                3. * step,
+                3. * step,
+                1.,
+                1.,
+                1.,
+            ],
+        )
+        .expect("rational circle"),
+    );
+    for coedge in cylinder
+        .shells
+        .iter_mut()
+        .flat_map(|s| &mut s.faces)
+        .flat_map(|f| &mut f.loops)
+        .flat_map(|r| &mut r.coedges)
+    {
+        coedge.pcurve = None;
+    }
+    let area = mass::try_area(&cylinder).expect("cylinder area");
+    let volume = mass::try_volume(&cylinder).expect("cylinder volume");
+    assert!((area - 32. * PI).abs() < 1e-8, "area {area}");
+    assert!((volume - 24. * PI).abs() < 1e-8, "volume {volume}");
 }
