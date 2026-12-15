@@ -201,3 +201,30 @@ fn a_second_drill_preserves_the_first_bore_and_both_openings() {
     let expected = 1600. - PI * 16. * (1. + 1. / 15_f64.to_radians().cos());
     assert!((mass::volume(&second) - expected).abs() < 1e-8);
 }
+
+#[test]
+fn a_cut_needs_material_even_after_the_first_bore() {
+    use cadio_kernel::capability::BooleanOperation;
+    use cadio_kernel::fuse::general_fuse;
+    let first = cut(&plate(), &tool_at(0., 0., 8.)).expect("first bore");
+    let drill = extrude(
+        &Profile::circle(1.),
+        Limit::offset(5.),
+        Limit::offset(5.),
+        Tolerance::default(),
+    )
+    .expect("smaller drill");
+    for x in [0., 11., 16.] {
+        let tool = drill.translated([x, 0., 0.]);
+        let error = cut(&first, &tool).expect_err("air, tangency and empty space remove nothing");
+        assert!(error.to_string().contains("removes nothing"), "{error}");
+        let difference = general_fuse(
+            &first,
+            &tool,
+            BooleanOperation::Removal,
+            Tolerance::default(),
+        )
+        .expect("a set difference can preserve the stock");
+        assert!((mass::volume(&difference.body) - mass::volume(&first)).abs() < 1e-9);
+    }
+}

@@ -153,3 +153,37 @@ fn adjacent_bodies_keep_their_spacing_in_rust_and_the_document() {
     d.call("edit.undo", json!({})).unwrap();
     assert_eq!(positions(&d), original);
 }
+
+#[test]
+fn a_second_cut_must_remove_material_on_creation_and_rebuild() {
+    let dir = TempDirGuard::new("cut-material");
+    let mut d = super::cut_stock(-2.);
+    d.call("doc.create_cylinder", json!({"radius":1,"height":24}))
+        .unwrap();
+    d.call("doc.place", json!({"id":"f4","x":-2})).unwrap();
+    let snapshot = |d: &mut Driver| d.call("observe.document", json!({})).unwrap().result;
+    let before = snapshot(&mut d);
+    d.call("doc.cut", json!({"target":"f3","tool":"f4"}))
+        .expect_err("the smaller drill lies inside the existing bore");
+    assert_eq!(snapshot(&mut d), before);
+
+    d.call("doc.place", json!({"id":"f4","x":8})).unwrap();
+    d.call("doc.cut", json!({"target":"f3","tool":"f4"}))
+        .unwrap();
+    let drilled = snapshot(&mut d);
+    for x in [-2, 11, 16] {
+        d.call("doc.place", json!({"id":"f4","x":x}))
+            .expect_err("a failed cut cannot erase the second bore");
+        assert_eq!(snapshot(&mut d), drilled);
+    }
+    let file = dir.path("plate.cadio");
+    d.call("doc.save", json!({"path":file})).unwrap();
+    let mut reopened = Driver::new();
+    reopened.call("doc.open", json!({"path":file})).unwrap();
+    let out = dir.path("plate.step");
+    reopened
+        .call("doc.export_step", json!({"path":out,"id":"f5"}))
+        .unwrap();
+    // The bores' first moments cancel: 4 × (-2) + 1 × 8 = 0.
+    checked_step_solid(&out, 8, 2000. - 50. * std::f64::consts::PI, 0.);
+}
