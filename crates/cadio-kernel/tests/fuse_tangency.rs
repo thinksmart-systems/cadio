@@ -418,3 +418,43 @@ fn common_sweeps_survive_cellular_booleans_and_round_on_their_original_axis() {
     let cut = cadio_kernel::fuse::general_fuse(&a, &pocket, Removal, t).unwrap();
     assert!(cut.body.sweep.is_none());
 }
+
+#[test]
+fn a_short_diagonal_does_not_hide_an_unrelated_fillet_corner() {
+    use cadio_kernel::fillet::{fillet_vertical_edges, vertical_edges};
+    use cadio_model::Point2;
+
+    let tolerance = Tolerance::default();
+    // The diagonal fits into the tolerance box but exceeds its linear radius.
+    let d = 5e-6;
+    let profile = Profile::polyline(&[
+        Point2::new(0., 0.),
+        Point2::new(20., 0.),
+        Point2::new(20., 20. - d),
+        Point2::new(20. - d, 20.),
+        Point2::new(0., 20.),
+    ])
+    .expect("clipped corner");
+    let body = extrude_on(
+        &profile,
+        Plane::xy(),
+        Limit::offset(2.),
+        Limit::offset(2.),
+        tolerance,
+    )
+    .expect("valid diagonal");
+    validate(&body).expect("the chamfer exceeds linear resolution");
+    assert!(d < body.tolerance.linear && d.hypot(d) > body.tolerance.linear);
+    let edge = vertical_edges(&body)
+        .into_iter()
+        .find(|id| {
+            let vertex = body.edge(*id).expect("edge").vertices[0];
+            let point = body.vertex(vertex).expect("corner").point;
+            point.x == 0. && point.y == 0.
+        })
+        .expect("opposite corner");
+    let rounded = fillet_vertical_edges(&body, &[edge], 1.).expect("unrelated fillet");
+    validate(&rounded).expect("rounded solid");
+    let expected = 4. * (400. - d * d / 2. - (1. - std::f64::consts::FRAC_PI_4));
+    assert!((mass::volume(&rounded) - expected).abs() < 1e-8);
+}

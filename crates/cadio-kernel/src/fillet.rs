@@ -254,10 +254,20 @@ fn same_vertices(a: &Body, b: &Body) -> bool {
     let mut used = vec![false; vertices.len()];
     b.vertices.iter().all(|v| {
         let bounds = Aabb3::new(v.point, v.point).expanded(tolerance);
-        let [i] = index.query_aabb(bounds)[..] else {
+        // The box is a broad phase. A short diagonal can put both
+        // endpoints in the box while only one is within linear tolerance.
+        let closest = index
+            .query_aabb(bounds)
+            .into_iter()
+            .filter(|&i| !used[i])
+            .map(|i| (i, a.vertices[i].point.distance(v.point)))
+            .filter(|&(_, distance)| distance <= tolerance)
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        let Some((i, _)) = closest else {
             return false;
         };
-        !std::mem::replace(&mut used[i], true)
+        used[i] = true;
+        true
     })
 }
 
@@ -552,6 +562,13 @@ mod tests {
             Tolerance::default(),
         )
         .expect("a box")
+    }
+
+    #[test]
+    fn a_box_hit_outside_the_linear_radius_cannot_certify_a_sweep() {
+        let one = boxed(20., 4., 6.);
+        let shift = 0.8 * one.tolerance.linear;
+        assert!(!same_vertices(&one, &one.translated([shift, shift, 0.])));
     }
 
     #[test]
