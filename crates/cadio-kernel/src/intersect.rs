@@ -270,26 +270,16 @@ pub fn surface_intersection(
             let cone_axis = unit(cone_axis, "a cone needs a non-zero axis")?;
             cylinder_cone(centre, axis, radius, apex, cone_axis, slope, tolerance)
         }
-        // A sphere and a plane meet in a circle, and so do two spheres: both are conics from
-        // the same centres and radii, exact and sampled the way a cylinder's circle is.
-        (SurfaceDef::Sphere { centre, radius }, SurfaceDef::Plane { origin, normal }) => {
-            let normal = unit(normal, "a plane needs a non-zero normal")?;
-            sphere_plane(centre, radius, origin, normal, tolerance)
+        (SurfaceDef::Sphere { .. }, SurfaceDef::Plane { .. } | SurfaceDef::Sphere { .. })
+        | (SurfaceDef::Plane { .. }, SurfaceDef::Sphere { .. }) => {
+            Ok(sphere_section(a, b, tolerance)?
+                .into_iter()
+                .map(|section| {
+                    let (u, v) = frame(section.normal);
+                    circle(section.centre, u, v, section.radius)
+                })
+                .collect())
         }
-        (SurfaceDef::Plane { origin, normal }, SurfaceDef::Sphere { centre, radius }) => {
-            let normal = unit(normal, "a plane needs a non-zero normal")?;
-            sphere_plane(centre, radius, origin, normal, tolerance)
-        }
-        (
-            SurfaceDef::Sphere {
-                centre: first,
-                radius: first_radius,
-            },
-            SurfaceDef::Sphere {
-                centre: second,
-                radius: second_radius,
-            },
-        ) => sphere_sphere(first, first_radius, second, second_radius, tolerance),
         // Two free-form surfaces are the march's: the analytic arms above are exact sections, and
         // a spline pair is answered where the shared direction is followed rather than solved.
         (SurfaceDef::Nurbs(one), SurfaceDef::Nurbs(two)) => {
@@ -731,6 +721,43 @@ fn frame(normal: Vector3) -> (Vector3, Vector3) {
     )
 }
 
+/// Retain the analytic support for consumers that need a trimmed arc.
+pub(crate) struct SectionCircle {
+    pub centre: Point3,
+    pub normal: Vector3,
+    pub radius: f64,
+}
+
+pub(crate) fn sphere_section(
+    a: &SurfaceDef,
+    b: &SurfaceDef,
+    tolerance: f64,
+) -> Result<Option<SectionCircle>, IntersectError> {
+    match (a, b) {
+        (SurfaceDef::Sphere { centre, radius }, SurfaceDef::Plane { origin, normal })
+        | (SurfaceDef::Plane { origin, normal }, SurfaceDef::Sphere { centre, radius }) => {
+            sphere_plane(
+                *centre,
+                *radius,
+                *origin,
+                unit(*normal, "a plane needs a non-zero normal")?,
+                tolerance,
+            )
+        }
+        (
+            SurfaceDef::Sphere {
+                centre: first,
+                radius: r1,
+            },
+            SurfaceDef::Sphere {
+                centre: second,
+                radius: r2,
+            },
+        ) => sphere_sphere(*first, *r1, *second, *r2, tolerance),
+        _ => Ok(None),
+    }
+}
+
 /// Where a plane cuts a sphere: a circle of radius `sqrt(r² - d²)` about the foot of the
 /// perpendicular from the centre, or nothing when the plane is clear of it.
 fn sphere_plane(
@@ -739,7 +766,7 @@ fn sphere_plane(
     origin: Point3,
     normal: Vector3,
     tolerance: f64,
-) -> Result<Vec<IntersectionCurve>, IntersectError> {
+) -> Result<Option<SectionCircle>, IntersectError> {
     if !radius.is_finite() || radius <= 0.0 {
         return Err(IntersectError::Degenerate(
             "a sphere needs a positive radius",
@@ -749,16 +776,19 @@ fn sphere_plane(
     let origin = finite(origin, "the plane has no finite origin")?;
     let distance = (centre - origin).dot(normal).abs();
     if distance > radius + tolerance {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let ring_radius = (radius * radius - distance * distance).max(0.0).sqrt();
     if ring_radius <= tolerance {
         // Tangent: the "circle" is the point of contact, which is not a curve.
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let ring_centre = centre + normal * (-(centre - origin).dot(normal));
-    let (u, v) = frame(normal);
-    Ok(vec![circle(ring_centre, u, v, ring_radius)])
+    Ok(Some(SectionCircle {
+        centre: ring_centre,
+        normal,
+        radius: ring_radius,
+    }))
 }
 
 /// Where two spheres meet: a circle in the plane that separates them, found from the radical
@@ -769,7 +799,7 @@ fn sphere_sphere(
     second: Point3,
     second_radius: f64,
     tolerance: f64,
-) -> Result<Vec<IntersectionCurve>, IntersectError> {
+) -> Result<Option<SectionCircle>, IntersectError> {
     if !first_radius.is_finite()
         || first_radius <= 0.0
         || !second_radius.is_finite()
@@ -785,12 +815,12 @@ fn sphere_sphere(
     let distance = between.length();
     if distance <= ANGULAR {
         // Concentric: either the same sphere or two that never meet.
-        return Ok(Vec::new());
+        return Ok(None);
     }
     if distance > first_radius + second_radius + tolerance
         || distance < (first_radius - second_radius).abs() - tolerance
     {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let axis = between.normalized().expect("two distinct centres");
     let along = (distance * distance + first_radius * first_radius - second_radius * second_radius)
@@ -799,11 +829,14 @@ fn sphere_sphere(
         .max(0.0)
         .sqrt();
     if ring_radius <= tolerance {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let ring_centre = first + axis * along;
-    let (u, v) = frame(axis);
-    Ok(vec![circle(ring_centre, u, v, ring_radius)])
+    Ok(Some(SectionCircle {
+        centre: ring_centre,
+        normal: axis,
+        radius: ring_radius,
+    }))
 }
 
 /// Two surfaces share an axis line when their directions are parallel and the offset between

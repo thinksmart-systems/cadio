@@ -639,12 +639,24 @@ pub(super) fn circle_restatement(cut: &SplitCurve, tolerance: Tolerance) -> Opti
     if matches!(cut.curve_3d, CurveDef::Circle { .. }) {
         return Some(cut.curve_3d.clone());
     }
+    circular_arc(cut, tolerance, None)
+}
+
+/// Use the march to delimit the arc. When the supports determine its circle
+/// exactly, avoid fitting another circle through three interpolated points.
+pub(super) fn circular_arc(
+    cut: &SplitCurve,
+    tolerance: Tolerance,
+    section: Option<crate::intersect::SectionCircle>,
+) -> Option<CurveDef> {
     const STEPS: usize = 24;
     let samples: Vec<Point3> = (0..=STEPS)
         .map(|step| cut.curve_3d.point_at(step as f64 / STEPS as f64))
         .collect();
-    let (centre, normal, radius) =
-        circumcircle(samples[0], samples[STEPS / 3], samples[2 * STEPS / 3])?;
+    let (centre, normal, radius) = match section {
+        Some(s) => (s.centre, s.normal, s.radius),
+        None => circumcircle(samples[0], samples[STEPS / 3], samples[2 * STEPS / 3])?,
+    };
     // Three points that are nearly in line name a circle of absurd radius, and a check admitted to
     // `radius * 1e-6` then admits everything. A cut is a circle only when the circle is the size of
     // the cut: one much wider than the samples' own extent is a straight line wearing a centre.
