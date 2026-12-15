@@ -15,6 +15,9 @@ use cadio_model::{
     Profile, Sense, Shell, SurfaceDef, SurfaceRef, Tolerance, Vector3, Vertex,
 };
 
+#[path = "fuse/polar.rs"]
+mod polar;
+
 fn vector(x: f64, y: f64, z: f64) -> Vector3 {
     Vector3::new(x, y, z)
 }
@@ -53,6 +56,7 @@ fn sphere_ball(centre: Point3, r: f64) -> Body {
         start: 0.0,
         span: TAU,
     });
+    body.vertices[0].point = body.curves[0].point_at(0.);
     let edge = id(3);
     body.edges.push(Edge {
         id: edge,

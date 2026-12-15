@@ -955,7 +955,7 @@ pub(super) fn split_far_caps(cells: Vec<CellData>, tolerance: Tolerance) -> Vec<
             let two = Vector3::from(ring[(index + 1) % ring.len()]) - Vector3::from(centre);
             area = area + one.cross(two);
         }
-        if area.dot(axis) >= 0.0 {
+        if area.dot(axis) * cell.sense.sign() >= 0.0 {
             out.push(cell);
             continue;
         }
@@ -1078,19 +1078,22 @@ pub(super) fn dome_cell_probe(body: &Body, face: EntityId, tolerance: Tolerance)
         .clone();
     let surface = body.surface(face.surface)?.clone();
     if face.loops.len() == 1 && face.loops[0].coedges.len() == 2 {
-        let period = surface_period_u(&surface, tolerance);
-        let one = face.loops[0].coedges[0].pcurve.as_ref()?.point_at(0.5);
-        let mut two = face.loops[0].coedges[1].pcurve.as_ref()?.point_at(0.5);
-        if let Some(period) = period {
-            while two.x - one.x > period * 0.5 {
-                two.x -= period;
-            }
-            while one.x - two.x > period * 0.5 {
-                two.x += period;
-            }
-        }
-        let middle = Point2::new((one.x + two.x) * 0.5, (one.y + two.y) * 0.5);
-        return Some(surface.eval(middle.x, middle.y).point);
+        // A trim can pass over a pole. Averaging its longitude with
+        // the rim's then selects a different cell on either side of the
+        // seam. Interpolate between the spatial arcs and project back.
+        let midpoint = |coedge: &Coedge| {
+            let edge = body.edge(coedge.edge)?;
+            Some(body.curve(edge.curve)?.point_at(0.5))
+        };
+        let edges = &face.loops[0].coedges;
+        let one = midpoint(&edges[0])?;
+        let two = midpoint(&edges[1])?;
+        let middle = one + (two - one) * 0.5;
+        return Some(
+            surface
+                .closest_point(middle, face.domain, tolerance.linear)?
+                .point,
+        );
     }
     // Polar-wrapping loops on a sphere or closed-azimuth NURBS dome enclose a pole or equatorial belt
     // whose 2D loop is open in `u`. Check before `sheet_face_probe` so a small chord deviation along

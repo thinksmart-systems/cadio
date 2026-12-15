@@ -595,15 +595,14 @@ pub(super) fn patch_band(
     if radiate.abs() <= 1e-12 || across <= 0.0 {
         return None;
     }
-    // Which boundary the band runs to is the **face's sense**, not the rim's direction: the march may hand
-    // the same rim clockwise or anticlockwise, and a band that followed that turned a cap into the band
-    // below it — the same cut meshed to `z = 0` in one assembly mode and to `z = 1` in the other. The sense
-    // is the model's own statement of which side of the surface the material is on, so it decides.
-    let far = if sense == Sense::Forward {
-        vs[1]
-    } else {
-        vs[0]
-    };
+    // The retained region is on the left in the oriented chart. Turning
+    // a carrier over reverses the radial direction as well as its normal.
+    let side = usize::from(turn * sense.sign() > 0.);
+    let far = vs[side];
+    // The last row of a polar band is one vertex. Evaluating it at
+    // different longitudes can produce a sliver triangle at every spoke.
+    let pole = (crate::nurbs::polar_axis(surface) == Some((true, side)))
+        .then(|| crate::nurbs::evaluate(surface, us[0], far).0);
 
     // The band's chord error is what sets the rows: a step of `across / ROWS` of the parameter is what
     // the mass term reads as a few parts in a thousand.
@@ -623,10 +622,16 @@ pub(super) fn patch_band(
         // Each triangle is oriented by the surface's own normal at its own parameters: one `facing` for
         // the whole band is a normal at one point, and where that point's normal is degenerate the
         // fallback leaves the band half one way and half the other, cancelling the mass term.
-        let (u, v) = (
-            (parameters[0].0 + parameters[1].0 + parameters[2].0) / 3.0,
-            (parameters[0].1 + parameters[1].1 + parameters[2].1) / 3.0,
-        );
+        // Average inside one chart period. A chord crossing the seam
+        // otherwise samples the normal on the opposite side of the patch.
+        let u0 = parameters[0].0;
+        let offset = |u: f64| {
+            let delta = u - u0;
+            delta - period * (delta / period).round()
+        };
+        let middle = u0 + (offset(parameters[1].0) + offset(parameters[2].0)) / 3.;
+        let u = us[0] + (middle - us[0]).rem_euclid(period);
+        let v = (parameters[0].1 + parameters[1].1 + parameters[2].1) / 3.;
         let mut facing = crate::nurbs::normal(surface, u, v).unwrap_or(Vector3::new(0.0, 0.0, 1.0));
         if sense == Sense::Reversed {
             facing = facing * -1.0;
@@ -645,6 +650,12 @@ pub(super) fn patch_band(
             let share = row as f64 / rows as f64;
             let a = (u0, v0 + (far - v0) * share);
             let b = (u1, v1 + (far - v1) * share);
+            if row == rows
+                && let Some(pole) = pole
+            {
+                push([one_point, two_point, pole], [one, two, b], &mut triangles);
+                break;
+            }
             let a_point = point_at(a.0, a.1);
             let b_point = point_at(b.0, b.1);
             push(

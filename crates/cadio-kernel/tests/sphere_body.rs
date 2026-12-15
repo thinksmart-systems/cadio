@@ -3,96 +3,11 @@
 use cadio_kernel::interference::interference;
 use cadio_kernel::tessellate::{is_closed, tessellate};
 use cadio_kernel::{Limit, extrude_on};
-use cadio_model::{
-    Body, Coedge, CurveDef, CurveRef, Edge, EntityId, Face, Loop, Plane, Point3, Profile, Sense,
-    Shell, SurfaceDef, SurfaceRef, Tolerance, Vector3, Vertex,
-};
+use cadio_model::{Body, Plane, Point3, Profile, Tolerance, Vector3};
 
-fn id(value: u64) -> EntityId {
-    EntityId::new(value)
-}
-
-/// The seam at `z = 0` on a circle of `radius`, drawn as four quarter arcs.
-fn seam(radius: f64) -> (Vec<CurveDef>, Vec<Edge>, Vec<Vertex>) {
-    let quarter = std::f64::consts::FRAC_PI_2;
-    let curves = (0..4usize)
-        .map(|step| CurveDef::Circle {
-            centre: Point3::new(0.0, 0.0, 0.0),
-            normal: Vector3::new(0.0, 0.0, 1.0),
-            radius,
-            start: step as f64 * quarter,
-            span: quarter,
-        })
-        .collect();
-    let edges = (0..4usize)
-        .map(|step| Edge {
-            id: id(20 + step as u64),
-            curve: CurveRef(step),
-            vertices: [id(10 + step as u64), id(10 + ((step + 1) % 4) as u64)],
-            tolerance: cadio_model::Tolerance::default(),
-        })
-        .collect();
-    let vertices = (0..4usize)
-        .map(|step| Vertex {
-            id: id(10 + step as u64),
-            point: Point3::new(
-                radius * (step as f64 * quarter).cos(),
-                radius * (step as f64 * quarter).sin(),
-                0.0,
-            ),
-            tolerance: cadio_model::Tolerance::default(),
-        })
-        .collect();
-    (curves, edges, vertices)
-}
-
-/// A ball: two hemispheres that share the seam's own edges, the northern one facing out and the
-/// southern one facing in, which is what makes their poles point opposite.
-fn ball(radius: f64) -> Body {
-    let (curves, edges, vertices) = seam(radius);
-    let walk = |sense: Sense| Loop {
-        internal: false,
-        split: None,
-        coedges: (0..4)
-            .map(|step| Coedge {
-                pcurve: None,
-                edge: id(20 + step as u64),
-                sense,
-            })
-            .collect(),
-    };
-    Body {
-        kind: cadio_model::BodyKind::Solid,
-        id: id(5),
-        sweep: None,
-        shells: vec![Shell {
-            boundary: None,
-            faces: vec![
-                Face {
-                    domain: None,
-                    id: id(3),
-                    surface: SurfaceRef(0),
-                    sense: Sense::Forward,
-                    loops: vec![walk(Sense::Forward)],
-                    tolerance: cadio_model::Tolerance::default(),
-                },
-                Face {
-                    domain: None,
-                    id: id(4),
-                    surface: SurfaceRef(0),
-                    sense: Sense::Reversed,
-                    loops: vec![walk(Sense::Forward)],
-                    tolerance: cadio_model::Tolerance::default(),
-                },
-            ],
-        }],
-        edges,
-        vertices,
-        surfaces: vec![SurfaceDef::sphere(Point3::new(0.0, 0.0, 0.0), radius)],
-        curves,
-        tolerance: Tolerance::default(),
-    }
-}
+#[path = "fixtures/segmented_ball.rs"]
+mod segmented_ball;
+use segmented_ball::ball;
 
 /// A bore of `radius` through the ball, from `z = -height` to `z = +height`.
 fn bore(bore_radius: f64, height: f64) -> Body {
@@ -128,6 +43,11 @@ fn a_ball_of_two_hemispheres_closes_on_its_seam() {
     assert!(
         (from_faces - sphere).abs() <= sphere * 1e-6,
         "the ball's faces weigh {from_faces} against {sphere}"
+    );
+    let meshed = cadio_kernel::tessellate::mesh_volume(&mesh);
+    assert!(
+        (meshed - sphere).abs() < sphere * 0.02,
+        "{meshed} vs {sphere}"
     );
     let area: f64 = mesh
         .iter()

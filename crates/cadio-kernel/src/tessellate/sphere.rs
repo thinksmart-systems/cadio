@@ -139,9 +139,7 @@ pub(crate) fn sphere_cap(
     // surface's outward direction only for a forward face.
     // The cap's own outside is the way its pole points when the face is forward, and the
     // opposite direction when the face is a true reversed sphere (cavity/shell/planar-rim).
-    let outward = if face.sense == cadio_model::Sense::Forward
-        || !crate::mass::is_true_reversed_sphere(body, face)
-    {
+    let outward = if face.sense == cadio_model::Sense::Forward {
         axis
     } else {
         axis * -1.0

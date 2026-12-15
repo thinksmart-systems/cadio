@@ -8,7 +8,7 @@
 mod region;
 use cadio_model::nurbs::NurbsSurface;
 use cadio_model::{Point3, Vector3};
-pub(crate) use region::{PolarRim, Region, region};
+pub(crate) use region::{PolarRim, Region, polar_axis, region};
 
 /// The point at `(u, v)` and its two partial derivatives.
 pub fn evaluate(surface: &NurbsSurface, u: f64, v: f64) -> (Point3, Vector3, Vector3) {

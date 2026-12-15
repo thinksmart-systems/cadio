@@ -1181,7 +1181,7 @@ pub(super) fn orient_loops(body: &mut Body, probes: &BTreeMap<EntityId, Point3>)
                     else {
                         continue;
                     };
-                    axis
+                    axis * face_.sense.sign()
                 }
                 _ => continue,
             };

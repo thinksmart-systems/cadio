@@ -127,7 +127,7 @@ pub(super) fn split_side(
         let (sheet, subfaces) = if let Some((sheet, faces)) = band {
             (sheet, faces)
         } else if dome {
-            match split_dome(body, stated, &exact, sheet_tolerance)? {
+            match split_dome(body, stated, &exact, operation, sheet_tolerance)? {
                 Some((sheet, faces)) => (sheet, faces),
                 None => {
                     // Every cut the face received lies on its own rim: it splits nothing.
@@ -246,11 +246,12 @@ pub(super) fn split_dome(
     body: &Body,
     face: &Face,
     cuts: &[SplitCurve],
+    operation: BooleanOperation,
     tolerance: Tolerance,
 ) -> Result<Option<(Body, Vec<EntityId>)>, KernelError> {
     let refuse = |reason: &str| {
         KernelError::unsupported(
-            Capability::Boolean(BooleanOperation::Union),
+            Capability::Boolean(operation),
             format!(
                 "the dome face {} could not be split: {reason}",
                 face.id.value()
@@ -275,22 +276,7 @@ pub(super) fn split_dome(
         else {
             return Ok(None);
         };
-        let Some(rim_pcurve) = coedge
-            .pcurve
-            .clone()
-            .or_else(|| pcurve::for_coedge(body, face.surface, coedge.edge))
-        else {
-            return Ok(None);
-        };
-        Some((
-            centre,
-            normal,
-            radius,
-            start,
-            span,
-            coedge.sense,
-            rim_pcurve,
-        ))
+        Some((centre, normal, radius, start, span, coedge.sense))
     } else {
         None
     };
@@ -351,7 +337,9 @@ pub(super) fn split_dome(
     let closed_cut = cut.closed
         || (p1.distance(p2) <= admitted && !on_circle(p1, centre, normal, radius, admitted));
     if closed_cut {
-        return Ok(Some(closed_dome(body, &surface, face, cut, tolerance)?));
+        return Ok(Some(closed_dome(
+            body, &surface, face, cut, operation, tolerance,
+        )?));
     }
     if !on_circle(p1, centre, normal, radius, admitted)
         || !on_circle(p2, centre, normal, radius, admitted)
@@ -360,8 +348,11 @@ pub(super) fn split_dome(
             "an open cut ends off the rim, which is not a dome split",
         ));
     }
-    let Some((centre, normal, radius, start, span, rim_sense, rim_pcurve)) = single_rim else {
-        return split_multi_arc_open_dome(body, &surface, face, cut, admitted, tolerance).map(Some);
+    let Some((centre, normal, radius, start, span, rim_sense)) = single_rim else {
+        return split_multi_arc_open_dome(
+            body, &surface, face, cut, admitted, operation, tolerance,
+        )
+        .map(Some);
     };
     // The direction the face walks its rim, so both cells keep the material on the same side.
     let (d_start, d_span) = if rim_sense == Sense::Forward {
@@ -378,15 +369,8 @@ pub(super) fn split_dome(
     if delta <= 1e-9 || delta >= 1.0 - 1e-9 {
         return Err(refuse("the cut's two ends are one point of the rim"));
     }
-    let rim_direction = if rim_sense == Sense::Forward {
-        rim_pcurve
-    } else {
-        pcurve_reversed(&rim_pcurve)
-    };
-    let Some((arc_a, arc_b)) = rim_arc(&rim_direction, t2, t1, t1, 1.0 - delta) else {
-        return Err(refuse("the rim's chart is not a line this closure can cut"));
-    };
-
+    // Split the shared 3D rim first. A coedge may have no pcurve or
+    // use a nonlinear chart. Assembly derives each new arc's own trim.
     let mut sheet = SheetParts::new(surface, None, face.sense, face.tolerance, tolerance);
     let v1 = sheet.vertex(p1);
     let v2 = sheet.vertex(p2);
@@ -402,7 +386,6 @@ pub(super) fn split_dome(
         },
         [v2, v1],
     );
-    sheet.pcurves.insert(edge_a, arc_a);
     let edge_b = sheet.edge(
         CurveDef::Circle {
             centre,
@@ -413,7 +396,6 @@ pub(super) fn split_dome(
         },
         [v1, v2],
     );
-    sheet.pcurves.insert(edge_b, arc_b);
     let first = sheet.face(vec![(
         vec![(edge_a, Sense::Forward), (cut_edge, Sense::Forward)],
         false,
@@ -524,20 +506,64 @@ pub(super) fn join_dome_cuts(
     Some(SplitCurve::new(curve, pcurve, false))
 }
 
+/// The winding of a trim about a collapsed boundary distinguishes a
+/// polar cap from a small interior loop with zero net turn.
+fn polar_cut_reversed(
+    patch: &cadio_model::NurbsSurface,
+    cut: &PCurve,
+    sense: Sense,
+) -> Option<bool> {
+    let (along_u, side) = crate::nurbs::polar_axis(patch)?;
+    let (us, vs) = patch.domain();
+    let angles = if along_u { us } else { vs };
+    let period = angles[1] - angles[0];
+    let angle = |t| {
+        let uv = cut.point_at(t);
+        if along_u { uv.x } else { uv.y }
+    };
+    let mut turn = 0.;
+    let mut previous = angle(0.);
+    for i in 1..=16 {
+        let next = angle(f64::from(i) / 16.);
+        let step = (next - previous) / period;
+        turn += step - step.round();
+        previous = next;
+    }
+    if turn.abs() < 0.5 {
+        return None;
+    }
+    let positive = (side == 1) == along_u;
+    Some((turn * sense.sign() > 0.) != positive)
+}
+
 /// A dome cut by one closed curve: the cap inside it and the annulus around it.
 pub(super) fn closed_dome(
     body: &Body,
     surface: &SurfaceDef,
     face: &Face,
     cut: &SplitCurve,
+    operation: BooleanOperation,
     tolerance: Tolerance,
 ) -> Result<(Body, Vec<EntityId>), KernelError> {
     let mut curve = cut.curve_3d.clone();
     let mut pcurve = cut.pcurve.clone();
-    // The cap's loop runs counter-clockwise in the chart, so its interior is the cap itself.
-    if pcurve_area(&pcurve) < 0.0
-        && let Some(flipped) = curve_reversed(&curve)
-    {
+    // A closed latitude wraps around the chart. Its signed UV area depends
+    // on the seam, while the oriented circle points at the enclosed pole.
+    let reverse = match (surface, &curve) {
+        (
+            SurfaceDef::Sphere { centre, .. },
+            CurveDef::Circle {
+                centre: origin,
+                normal,
+                span,
+                ..
+            },
+        ) => (*origin - *centre).dot(*normal) * span * face.sense.sign() < 0.,
+        (SurfaceDef::Nurbs(patch), _) => polar_cut_reversed(patch, &pcurve, face.sense)
+            .unwrap_or_else(|| pcurve_area(&pcurve) < 0.),
+        _ => pcurve_area(&pcurve) < 0.,
+    };
+    if reverse && let Some(flipped) = curve_reversed(&curve) {
         curve = flipped;
         pcurve = pcurve_reversed(&pcurve);
     }
@@ -557,13 +583,13 @@ pub(super) fn closed_dome(
     for coedge in chain_coedges(body, &face.loops[0].coedges) {
         let Some(rim_edge) = body.edge(coedge.edge) else {
             return Err(KernelError::unsupported(
-                Capability::Boolean(BooleanOperation::Union),
+                Capability::Boolean(operation),
                 format!("the dome face {} rim edge is missing", face.id.value()),
             ));
         };
         let Some(rim_curve) = body.curve(rim_edge.curve).cloned() else {
             return Err(KernelError::unsupported(
-                Capability::Boolean(BooleanOperation::Union),
+                Capability::Boolean(operation),
                 format!("the dome face {} rim curve is missing", face.id.value()),
             ));
         };
@@ -581,12 +607,13 @@ pub(super) fn closed_dome(
         } else {
             sheet.vertex(v1)
         };
-        let edge_id = sheet.edge(rim_curve, [start_vertex, end_vertex]);
-        if let Some(rim_pcurve) = coedge
+        let rim_pcurve = coedge
             .pcurve
             .clone()
             .or_else(|| pcurve::for_coedge(body, face.surface, coedge.edge))
-        {
+            .or_else(|| sampled_pcurve(surface, &rim_curve, tolerance));
+        let edge_id = sheet.edge(rim_curve, [start_vertex, end_vertex]);
+        if let Some(rim_pcurve) = rim_pcurve {
             sheet.pcurves.insert(edge_id, rim_pcurve);
         }
         outer_coedges.push((edge_id, coedge.sense));
@@ -610,11 +637,12 @@ pub(super) fn split_multi_arc_open_dome(
     face: &Face,
     cut: &SplitCurve,
     admitted: f64,
+    operation: BooleanOperation,
     tolerance: Tolerance,
 ) -> Result<(Body, Vec<EntityId>), KernelError> {
     let refuse = |reason: &str| {
         KernelError::unsupported(
-            Capability::Boolean(BooleanOperation::Union),
+            Capability::Boolean(operation),
             format!(
                 "the dome face {} could not be split: {reason}",
                 face.id.value()
