@@ -55,6 +55,7 @@ pub mod selector;
 pub mod shell;
 pub mod sketch_edit;
 pub mod solid_boolean;
+mod solid_boundary;
 pub mod spatial;
 pub mod sphere;
 pub mod ssi;

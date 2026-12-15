@@ -724,6 +724,7 @@ pub(super) fn merge_disjoint_results(results: &[FuseResult]) -> FuseResult {
         }
 
         let mut fid_map: BTreeMap<EntityId, EntityId> = BTreeMap::new();
+        let mut owners = BTreeMap::new();
         for shell in &res.body.shells {
             let mut faces = Vec::with_capacity(shell.faces.len());
             for face in &shell.faces {
@@ -756,7 +757,10 @@ pub(super) fn merge_disjoint_results(results: &[FuseResult]) -> FuseResult {
                     tolerance: face.tolerance,
                 });
             }
-            shells.push(Shell::new(faces));
+            shells.push(Shell {
+                faces,
+                boundary: crate::solid_boundary::copy_boundary(shell, &mut owners, &mut builder),
+            });
         }
 
         if res.journal.changes().is_empty() {

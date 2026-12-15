@@ -671,3 +671,87 @@ fn shelling_records_which_material_each_cavity_removes() {
         "an existing void is not independent stock"
     );
 }
+
+#[test]
+fn internal_cuts_keep_their_owner_across_reassembly_and_reordered_transfer() {
+    use cadio_exchange::write_step;
+    use cadio_kernel::{
+        Limit,
+        capability::BooleanOperation::{Removal, Union},
+        extrude,
+        fuse::{FuseOptions, general_fuse, general_fuse_many},
+    };
+    use cadio_model::{Profile, SolidBoundary, Tolerance, Unit};
+    use std::f64::consts::PI;
+
+    let tol = Tolerance::default();
+    let solid = |profile, z| extrude(&profile, Limit::offset(z), Limit::offset(z), tol).unwrap();
+    let stock = solid(Profile::rectangle(20., 12.), 5.);
+    let tool = solid(Profile::circle(2.), 3.);
+    let first = general_fuse(&stock, &tool.translated([-5., 0., 0.]), Removal, tol)
+        .unwrap()
+        .body;
+    let second = general_fuse(
+        &first,
+        &solid(Profile::circle(1.), 3.).translated([5., 0., 0.]),
+        Removal,
+        tol,
+    )
+    .unwrap()
+    .body;
+    let pair = general_fuse(&stock.translated([35., 0., 0.]), &second, Union, tol)
+        .unwrap()
+        .body;
+    let many = general_fuse_many(
+        &[
+            &first,
+            &second.translated([35., 0., 0.]),
+            &stock.translated([70., 0., 0.]),
+        ],
+        Union,
+        FuseOptions::default(),
+        tol,
+    )
+    .unwrap()
+    .body;
+    for (mut body, expected) in [
+        (first, vec![2400. - 24. * PI]),
+        (second, vec![2400. - 30. * PI]),
+        (pair, vec![2400. - 30. * PI, 2400.]),
+        (many, vec![2400. - 24. * PI, 2400. - 30. * PI, 2400.]),
+    ] {
+        body.shells.reverse();
+        validate::validate(&body).unwrap();
+        let path = write_temp_step("internal-cuts.step", "");
+        write_step(&path, &body, Unit::Millimetre).unwrap();
+        let restored = read_step(&path).unwrap().0;
+        std::fs::remove_file(path).unwrap();
+        validate::validate(&restored).unwrap();
+        let mut totals = std::collections::BTreeMap::new();
+        for (shell, vol) in restored
+            .shells
+            .iter()
+            .zip(mass::try_shell_volumes(&restored).unwrap())
+        {
+            let Some(SolidBoundary::Outer(owner) | SolidBoundary::Void(owner)) = shell.boundary
+            else {
+                panic!("missing solid owner")
+            };
+            // Each outer and all of its voids must be in the same stock.
+            let edge = restored
+                .edge(shell.faces[0].loops[0].coedges[0].edge)
+                .unwrap();
+            let x = restored.vertex(edge.vertices[0]).unwrap().point.x;
+            let index = (x / 35.).round() as usize;
+            let (part, volume) = totals.entry(owner).or_insert((index, 0.));
+            assert_eq!(*part, index, "cavity assigned to a different part");
+            *volume += vol;
+        }
+        let actual: std::collections::BTreeMap<_, _> = totals.into_values().collect();
+        assert_eq!(actual.len(), expected.len());
+        for (index, e) in expected.into_iter().enumerate() {
+            let a = actual[&index];
+            assert!((a - e).abs() < 1e-7, "{a} vs {e}");
+        }
+    }
+}

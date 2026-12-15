@@ -330,6 +330,15 @@ pub fn classify_point(
 ) -> Result<PointLocation, KernelError> {
     refuse_unless_solid(body)?;
     let faces: Vec<&Face> = body.shells.iter().flat_map(|shell| &shell.faces).collect();
+    classify_faces(body, &faces, point, tolerance)
+}
+
+pub(crate) fn classify_faces(
+    body: &Body,
+    faces: &[&Face],
+    point: Point3,
+    tolerance: Tolerance,
+) -> Result<PointLocation, KernelError> {
     if faces.is_empty() {
         return Ok(PointLocation::Outside);
     }
@@ -373,7 +382,7 @@ pub fn classify_point(
 
     // Which smooth surface each face is drawn on, for telling a seam from an edge.
     let mut surfaces: BTreeMap<EntityId, usize> = BTreeMap::new();
-    for face in &faces {
+    for face in faces {
         surfaces.insert(face.id, face.surface.0);
     }
 
@@ -386,7 +395,7 @@ pub fn classify_point(
             continue;
         };
         let mut found: Vec<RayFaceHit> = Vec::new();
-        for face in &faces {
+        for face in faces {
             found.extend(ray_face_hits(body, face, point, direction, tolerance));
         }
         found.sort_by(|a, b| a.t.total_cmp(&b.t));
