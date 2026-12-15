@@ -488,6 +488,25 @@ pub(super) fn create(commands: &mut Vec<Command>) {
     ]);
 }
 
+/// Selection belongs to this invocation. The returned feature identifies the
+/// plate in the saved record, even when the caller did not supply an id.
+fn plate_target(session: &Session, named: Option<String>) -> Result<String, CommandError> {
+    if let Some(id) = named {
+        return Ok(session.resolve_feature_alias(&id).to_owned());
+    }
+    match session.selected_feature_ids().as_slice() {
+        [id] => Ok(id.clone()),
+        [] => session
+            .features()
+            .last()
+            .map(|f| f.id.clone())
+            .ok_or_else(|| CommandError::Refused("there is no body to edit".to_owned())),
+        _ => Err(CommandError::Refused(
+            "several bodies are selected: name the one to act on".to_owned(),
+        )),
+    }
+}
+
 pub(super) fn tools(commands: &mut Vec<Command>) {
     commands.extend([
         command::<CutParams, FeatureInfo>(
@@ -497,29 +516,7 @@ pub(super) fn tools(commands: &mut Vec<Command>) {
             Group::Modify,
             Some("h"),
             |ctx, params| {
-                // Several selected and none named: "the last feature" is not the body a person
-                // picked, so refuse rather than act on the wrong one.
-                if params.id.is_none() && ctx.session.selected_feature_ids().len() > 1 {
-                    return Err(CommandError::Refused(
-                        "several bodies are selected: name the one to act on".to_owned(),
-                    ));
-                }
-                let id = match params.id {
-                    Some(id) => id,
-                    None => ctx
-                        .session
-                        .selected_feature_id()
-                        .map(str::to_owned)
-                        .or_else(|| {
-                            ctx.session
-                                .features()
-                                .last()
-                                .map(|feature| feature.id.clone())
-                        })
-                        .ok_or_else(|| {
-                            CommandError::Refused("there is no body to cut through".to_owned())
-                        })?,
-                };
+                let id = plate_target(ctx.session, params.id)?;
                 let feature = ctx
                     .session
                     .cut_hole_at(
@@ -541,29 +538,7 @@ pub(super) fn tools(commands: &mut Vec<Command>) {
             Group::Modify,
             Some("r"),
             |ctx, params| {
-                // Several selected and none named: "the last feature" is not the body a person
-                // picked, so refuse rather than act on the wrong one.
-                if params.id.is_none() && ctx.session.selected_feature_ids().len() > 1 {
-                    return Err(CommandError::Refused(
-                        "several bodies are selected: name the one to act on".to_owned(),
-                    ));
-                }
-                let id = match params.id {
-                    Some(id) => id,
-                    None => ctx
-                        .session
-                        .selected_feature_id()
-                        .map(str::to_owned)
-                        .or_else(|| {
-                            ctx.session
-                                .features()
-                                .last()
-                                .map(|feature| feature.id.clone())
-                        })
-                        .ok_or_else(|| {
-                            CommandError::Refused("there is no body to merge with".to_owned())
-                        })?,
-                };
+                let id = plate_target(ctx.session, params.id)?;
                 let feature = ctx
                     .session
                     .union_rod(&id, params.radius, params.reach)
