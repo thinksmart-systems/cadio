@@ -1,0 +1,4 @@
+- [x] Add an opt-in Git driver and document per-repository configuration.
+- [x] Merge independent dimensions, preserve all three stages of a real conflict and review its resolution.
+- [x] Check the selected model and every named configuration, including combinations that break only an inactive row.
+- [x] Resolve linked parts beside the document and refuse changed pinned content without altering Git's current file.

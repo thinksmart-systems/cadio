@@ -17,6 +17,7 @@ pub mod drawing;
 
 #[cfg(feature = "nsh-workbench")]
 pub(crate) mod gallery;
+pub mod git_merge;
 pub mod gpu;
 #[cfg(feature = "nsh-workbench")]
 pub mod icons;
