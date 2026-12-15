@@ -654,6 +654,15 @@ fn a_clockwise_arc_states_its_trim_on_the_clockwise_side() {
 
 #[test]
 fn a_rational_pcurve_keeps_its_weights_through_the_file() {
+    check_linear_trim([0., 0., 1., 1.], "rational-pcurve.step");
+}
+
+#[test]
+fn an_unclamped_trim_uses_only_its_active_spans() {
+    check_linear_trim([-1., 2., 5., 8.], "unclamped-pcurve.step");
+}
+
+fn check_linear_trim(knots: [f64; 4], file: &str) {
     let mut body = box_body();
     let mut stated = false;
     'outer: for face in body.shells.iter_mut().flat_map(|shell| &mut shell.faces) {
@@ -663,9 +672,8 @@ fn a_rational_pcurve_keeps_its_weights_through_the_file() {
             };
             // Equal weights are the same run in the same parameter, so this is still the box's rim;
             // the file must state a rational curve and the weights must come back with it.
-            let spline =
-                NurbsCurve2::new(1, vec![from, to], vec![2.0, 2.0], vec![0.0, 0.0, 1.0, 1.0])
-                    .expect("a degree-one rational line");
+            let spline = NurbsCurve2::new(1, vec![from, to], vec![2.0, 2.0], knots.to_vec())
+                .expect("a degree-one rational line");
             coedge.pcurve = Some(PCurve::Nurbs2(spline));
             stated = true;
             break 'outer;
@@ -674,23 +682,21 @@ fn a_rational_pcurve_keeps_its_weights_through_the_file() {
     assert!(stated, "the box states a line to rewrite");
     validate(&body).expect("the rational line is the same rim");
 
-    let back = round_trip(&body, Unit::Millimetre, "rational-pcurve.step");
-    let weights: Vec<Vec<f64>> = back
+    let back = round_trip(&body, Unit::Millimetre, file);
+    let trims: Vec<_> = back
         .shells
         .iter()
         .flat_map(|shell| &shell.faces)
         .flat_map(|face| &face.loops)
         .flat_map(|loop_| &loop_.coedges)
         .filter_map(|coedge| match &coedge.pcurve {
-            Some(PCurve::Nurbs2(spline)) => Some(spline.weights.clone()),
+            Some(PCurve::Nurbs2(spline)) => Some((&spline.knots, &spline.weights)),
             _ => None,
         })
         .collect();
-    assert_eq!(
-        weights,
-        vec![vec![2.0, 2.0]],
-        "the weights travel with the 2D curve's own knots"
-    );
+    assert_eq!(trims.len(), 1, "the exact trim survives transfer");
+    assert_eq!(trims[0].0, &knots);
+    assert_eq!(trims[0].1, &[2., 2.]);
 }
 
 /// How many arguments an entity states, counting only the commas outside nested lists.

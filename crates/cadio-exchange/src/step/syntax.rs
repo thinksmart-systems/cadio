@@ -747,12 +747,17 @@ fn follows_edge(surface: &SurfaceDef, curve: &CurveDef, trim: &PCurve, tolerance
         return true;
     }
     let [lo, hi] = spline.domain();
-    spline.knots.windows(2).filter(|k| k[0] < k[1]).all(|k| {
-        let t = (0.5 * (k[0] + k[1]) - lo) / (hi - lo);
-        let uv = trim.point_at(t);
-        cadio_kernel::pcurve::point_at(surface, (uv.x, uv.y))
-            .is_some_and(|p| p.distance(curve.point_at(t)) <= tolerance)
-    })
+    // Unclamped splines also carry knots outside their parameter domain.
+    spline
+        .knots
+        .windows(2)
+        .filter(|k| lo <= k[0] && k[0] < k[1] && k[1] <= hi)
+        .all(|k| {
+            let t = (0.5 * (k[0] + k[1]) - lo) / (hi - lo);
+            let uv = trim.point_at(t);
+            cadio_kernel::pcurve::point_at(surface, (uv.x, uv.y))
+                .is_some_and(|p| p.distance(curve.point_at(t)) <= tolerance)
+        })
 }
 
 /// The geometry an `EDGE_CURVE` names: the curve in space, wrapped in a `SURFACE_CURVE` (or
