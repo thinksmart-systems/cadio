@@ -29,7 +29,7 @@ crates/cadio-kernel/src/hlr.rs 5847
 crates/cadio-kernel/src/loft.rs 1740
 crates/cadio-kernel/src/mass.rs 2546
 crates/cadio-kernel/src/nurbs_ops.rs 2483
-crates/cadio-kernel/src/shell.rs 4417
+crates/cadio-kernel/src/shell.rs 4408
 crates/cadio-kernel/src/ssi.rs 2647
 crates/cadio-kernel/tests/blend.rs 1655
 crates/cadio-kernel/tests/blend_l5.rs 1880

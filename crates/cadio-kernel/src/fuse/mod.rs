@@ -1035,22 +1035,8 @@ fn classify_side_of_sheet(sheet: &Body, point: Point3, tolerance: Tolerance) -> 
 }
 
 fn combine_disjoint_solids(first: &Body, second: &Body, tolerance: Tolerance) -> Body {
-    let highest = first
-        .vertices
-        .iter()
-        .map(|v| v.id.value())
-        .chain(first.edges.iter().map(|e| e.id.value()))
-        .chain(
-            first
-                .shells
-                .iter()
-                .flat_map(|s| s.faces.iter())
-                .map(|f| f.id.value()),
-        )
-        .chain(std::iter::once(first.id.value()))
-        .max()
-        .unwrap_or(0);
-    let mut builder = Builder::starting_at(highest + 1);
+    let mut builder = Builder::starting_at(max_entity_id(first) + 1);
+    let mut owners = BTreeMap::new();
     let mut surfaces = first.surfaces.clone();
     let mut curves = first.curves.clone();
     let mut vertices = first.vertices.clone();
@@ -1112,7 +1098,10 @@ fn combine_disjoint_solids(first: &Body, second: &Body, tolerance: Tolerance) ->
                 tolerance: f.tolerance,
             });
         }
-        shells.push(Shell::new(faces));
+        shells.push(Shell {
+            faces,
+            boundary: crate::solid_boundary::copy_boundary(shell, &mut owners, &mut builder),
+        });
     }
     vertices.sort_by_key(|v| v.id.value());
     edges.sort_by_key(|e| e.id.value());

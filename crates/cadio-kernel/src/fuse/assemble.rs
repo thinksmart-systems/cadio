@@ -47,6 +47,14 @@ pub(super) fn max_entity_id(body: &Body) -> u64 {
                 .flat_map(|shell| shell.faces.iter())
                 .map(|face| face.id.value()),
         )
+        .chain(
+            body.shells
+                .iter()
+                .filter_map(|shell| match shell.boundary? {
+                    cadio_model::SolidBoundary::Outer(id)
+                    | cadio_model::SolidBoundary::Void(id) => Some(id.value()),
+                }),
+        )
         .chain(std::iter::once(body.id.value()))
         .max()
         .unwrap_or(0)
@@ -397,6 +405,7 @@ pub(super) fn assemble_cells(
         });
     }
     normalize_tolerances(&mut body);
+    crate::solid_boundary::assign_cavities(&mut body, &mut builder)?;
     let mut journal = builder.take_journal().unwrap_or_default();
     record_face_lineage(
         &mut journal,

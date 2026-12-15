@@ -3619,8 +3619,6 @@ impl SolidAssembler {
     ) -> Result<(), KernelError> {
         let flip_faces = matches!(role, Some(SolidBoundary::Void(_)));
         let mut owners = BTreeMap::new();
-        let mut remap =
-            |id, builder: &mut Builder| *owners.entry(id).or_insert_with(|| builder.id());
         let mut v_map = BTreeMap::new();
         for v in &body.vertices {
             v_map.insert(v.id, self.add_vertex(v.point));
@@ -3656,14 +3654,7 @@ impl SolidAssembler {
             if !shell_faces.is_empty() {
                 // Each independently shelled component has its own local ID space.
                 let boundary = role.or_else(|| {
-                    shell.boundary.map(|boundary| match boundary {
-                        SolidBoundary::Outer(id) => {
-                            SolidBoundary::Outer(remap(id, &mut self.builder))
-                        }
-                        SolidBoundary::Void(id) => {
-                            SolidBoundary::Void(remap(id, &mut self.builder))
-                        }
-                    })
+                    crate::solid_boundary::copy_boundary(shell, &mut owners, &mut self.builder)
                 });
                 self.shells.push(Shell {
                     faces: shell_faces,
