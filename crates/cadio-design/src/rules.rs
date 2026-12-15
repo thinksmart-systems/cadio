@@ -455,94 +455,94 @@ fn findings(
         BTreeMap::new();
     let mut refused_members: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
-    for i in 0..members.len() {
-        for j in (i + 1)..members.len() {
-            let (name_a, body_a) = &members[i];
-            let (name_b, body_b) = &members[j];
-            let pair = format!("{name_a} ↔ {name_b}");
-            pairs += 1;
-            match cadio_kernel::interference::exact_interference(body_a, body_b, context.tolerance)
-            {
-                Ok(Some(hit)) => {
-                    hits += 1;
-                    let detail = if hit.fallback_used {
-                        format!(
-                            "{:.1} mm³ at resolution {:.2} (fallback_used)",
-                            hit.overlap_volume,
-                            hit.resolution.unwrap_or(0.0)
-                        )
-                    } else {
-                        format!("{:.1} mm³ (exact)", hit.overlap_volume)
-                    };
-                    findings.push(Finding::new(
-                        "hit",
-                        "interference",
-                        pair,
-                        detail,
-                        Outcome::Failed,
-                    ));
-                }
-                Ok(None) => {}
-                Err(_) => {
-                    let prep_a = prepared_cache
-                        .entry(name_a.clone())
-                        .or_insert_with(|| {
-                            cadio_kernel::interference::Prepared::of(body_a, context.tolerance)
-                                .map_err(|e| e.to_string())
-                        })
-                        .clone();
-                    let prep_b = prepared_cache
-                        .entry(name_b.clone())
-                        .or_insert_with(|| {
-                            cadio_kernel::interference::Prepared::of(body_b, context.tolerance)
-                                .map_err(|e| e.to_string())
-                        })
-                        .clone();
-                    match (prep_a, prep_b) {
-                        (Ok(one), Ok(other)) => {
-                            if let Some(hit) = cadio_kernel::interference::interference_between(
-                                &one,
-                                &other,
-                                context.tolerance,
-                            ) {
-                                hits += 1;
-                                findings.push(Finding::new(
-                                    "hit",
-                                    "interference",
-                                    pair,
-                                    format!(
-                                        "{:.1} mm³ at resolution {:.2} (fallback_used)",
-                                        hit.overlap, hit.resolution
-                                    ),
-                                    Outcome::Failed,
-                                ));
-                            }
+    for (i, j, measurement) in cadio_kernel::interference::exact_interferences(
+        members.iter().map(|(_, body)| body),
+        context.tolerance,
+    ) {
+        let (name_a, body_a) = &members[i];
+        let (name_b, body_b) = &members[j];
+        let pair = format!("{name_a} ↔ {name_b}");
+        pairs += 1;
+        match measurement {
+            Ok(Some(hit)) => {
+                hits += 1;
+                let detail = if hit.fallback_used {
+                    format!(
+                        "{:.1} mm³ at resolution {:.2} (fallback_used)",
+                        hit.overlap_volume,
+                        hit.resolution.unwrap_or(0.0)
+                    )
+                } else {
+                    format!("{:.1} mm³ (exact)", hit.overlap_volume)
+                };
+                findings.push(Finding::new(
+                    "hit",
+                    "interference",
+                    pair,
+                    detail,
+                    Outcome::Failed,
+                ));
+            }
+            Ok(None) => {}
+            Err(_) => {
+                let prep_a = prepared_cache
+                    .entry(name_a.clone())
+                    .or_insert_with(|| {
+                        cadio_kernel::interference::Prepared::of(body_a, context.tolerance)
+                            .map_err(|e| e.to_string())
+                    })
+                    .clone();
+                let prep_b = prepared_cache
+                    .entry(name_b.clone())
+                    .or_insert_with(|| {
+                        cadio_kernel::interference::Prepared::of(body_b, context.tolerance)
+                            .map_err(|e| e.to_string())
+                    })
+                    .clone();
+                match (prep_a, prep_b) {
+                    (Ok(one), Ok(other)) => {
+                        if let Some(hit) = cadio_kernel::interference::interference_between(
+                            &one,
+                            &other,
+                            context.tolerance,
+                        ) {
+                            hits += 1;
+                            findings.push(Finding::new(
+                                "hit",
+                                "interference",
+                                pair,
+                                format!(
+                                    "{:.1} mm³ at resolution {:.2} (fallback_used)",
+                                    hit.overlap, hit.resolution
+                                ),
+                                Outcome::Failed,
+                            ));
                         }
-                        (res_a, res_b) => {
-                            if let Err(err) = res_a
-                                && refused_members.insert(name_a.clone())
-                            {
-                                findings.push(Finding::new(
-                                    "hit",
-                                    "interference",
-                                    name_a.clone(),
-                                    err,
-                                    Outcome::Refused,
-                                ));
-                            }
-                            if let Err(err) = res_b
-                                && refused_members.insert(name_b.clone())
-                            {
-                                findings.push(Finding::new(
-                                    "hit",
-                                    "interference",
-                                    name_b.clone(),
-                                    err,
-                                    Outcome::Refused,
-                                ));
-                            }
-                            refused += 1;
+                    }
+                    (res_a, res_b) => {
+                        if let Err(err) = res_a
+                            && refused_members.insert(name_a.clone())
+                        {
+                            findings.push(Finding::new(
+                                "hit",
+                                "interference",
+                                name_a.clone(),
+                                err,
+                                Outcome::Refused,
+                            ));
                         }
+                        if let Err(err) = res_b
+                            && refused_members.insert(name_b.clone())
+                        {
+                            findings.push(Finding::new(
+                                "hit",
+                                "interference",
+                                name_b.clone(),
+                                err,
+                                Outcome::Refused,
+                            ));
+                        }
+                        refused += 1;
                     }
                 }
             }

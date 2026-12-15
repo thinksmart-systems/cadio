@@ -526,12 +526,51 @@ pub fn exact_interference(
     b: &Body,
     tolerance: Tolerance,
 ) -> Result<Option<ExactHit>, KernelError> {
-    Ok(exact_interference_inner(a, b, tolerance)?.map(|(exact, _)| exact))
+    Ok(
+        exact_interference_inner(&IndexedBody::new(a), &IndexedBody::new(b), tolerance)?
+            .map(|(exact, _)| exact),
+    )
+}
+
+/// Measure each unordered pair in input order. A placed solid keeps
+/// its face index for this pass only. A refusal belongs to its pair.
+pub fn exact_interferences<'a>(
+    bodies: impl IntoIterator<Item = &'a Body>,
+    tolerance: Tolerance,
+) -> impl Iterator<Item = (usize, usize, Result<Option<ExactHit>, KernelError>)> + 'a {
+    let bodies: Vec<_> = bodies.into_iter().map(IndexedBody::new).collect();
+    let count = bodies.len();
+    (0..count)
+        .flat_map(move |i| (i + 1..count).map(move |j| (i, j)))
+        .map(move |(i, j)| {
+            let hit = exact_interference_inner(&bodies[i], &bodies[j], tolerance);
+            (i, j, hit.map(|hit| hit.map(|(exact, _)| exact)))
+        })
+}
+
+struct IndexedBody<'a> {
+    body: &'a Body,
+    bounds: std::cell::OnceCell<Option<(Aabb3, Bvh)>>,
+}
+
+impl<'a> IndexedBody<'a> {
+    fn new(body: &'a Body) -> Self {
+        Self {
+            body,
+            bounds: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn bounds(&self, tolerance: Tolerance) -> Option<&(Aabb3, Bvh)> {
+        self.bounds
+            .get_or_init(|| body_bounds_and_bvh(self.body, tolerance))
+            .as_ref()
+    }
 }
 
 fn exact_interference_inner(
-    a: &Body,
-    b: &Body,
+    a: &IndexedBody<'_>,
+    b: &IndexedBody<'_>,
     tolerance: Tolerance,
 ) -> Result<Option<(ExactHit, Option<Hit>)>, KernelError> {
     if !(tolerance.linear.is_finite()
@@ -546,21 +585,20 @@ fn exact_interference_inner(
     }
 
     // Stage 1: AABB + BVH broad-phase + exact surface gap.
-    let (Some((box_a, bvh_a)), Some((box_b, bvh_b))) = (
-        body_bounds_and_bvh(a, tolerance),
-        body_bounds_and_bvh(b, tolerance),
-    ) else {
+    let (Some((box_a, bvh_a)), Some((box_b, bvh_b))) = (a.bounds(tolerance), b.bounds(tolerance))
+    else {
         return Err(KernelError::Degenerate {
             what: "a body with no faces has no interference with another",
         });
     };
 
-    if !box_a.expanded(tolerance.linear).intersects(&box_b) {
+    let (a, b) = (a.body, b.body);
+    if !box_a.expanded(tolerance.linear).intersects(box_b) {
         return Ok(None);
     }
-    if bvh_a.overlap_pairs(&bvh_b).is_empty()
-        && !aabb_contains(&box_a, &box_b, tolerance.linear)
-        && !aabb_contains(&box_b, &box_a, tolerance.linear)
+    if bvh_a.overlap_pairs(bvh_b).is_empty()
+        && !aabb_contains(box_a, box_b, tolerance.linear)
+        && !aabb_contains(box_b, box_a, tolerance.linear)
     {
         return Ok(None);
     }
@@ -594,7 +632,7 @@ fn exact_interference_inner(
         }
         Err(_) => {
             // Stage 3: Only fall back when interior point sampling detects genuine overlap.
-            if !has_interior_overlap(a, b, box_a, box_b, tolerance) {
+            if !has_interior_overlap(a, b, *box_a, *box_b, tolerance) {
                 return Ok(None);
             }
             let Some(hit) = interference_with(a, b, tolerance, FALLBACK_STEPS)? else {
@@ -735,17 +773,19 @@ fn has_interior_overlap(
 /// the ray-grid estimate only when `general_fuse` refuses a singular pair with genuine overlap.
 pub fn interference(a: &Body, b: &Body, tolerance: Tolerance) -> Result<Option<Hit>, KernelError> {
     Ok(
-        exact_interference_inner(a, b, tolerance)?.map(|(exact, fallback_hit)| {
-            if let Some(hit) = fallback_hit {
-                hit
-            } else {
-                Hit {
-                    overlap: exact.overlap_volume,
-                    resolution: tolerance.linear,
-                    samples: 1,
+        exact_interference_inner(&IndexedBody::new(a), &IndexedBody::new(b), tolerance)?.map(
+            |(exact, fallback_hit)| {
+                if let Some(hit) = fallback_hit {
+                    hit
+                } else {
+                    Hit {
+                        overlap: exact.overlap_volume,
+                        resolution: tolerance.linear,
+                        samples: 1,
+                    }
                 }
-            }
-        }),
+            },
+        ),
     )
 }
 
