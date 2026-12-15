@@ -266,3 +266,58 @@ fn revolve_angle_refuses_zero_overturn_self_intersecting_and_invalid_inputs() {
         Err(KernelError::Unsupported { .. })
     ));
 }
+
+#[test]
+fn a_shallow_cone_does_not_amplify_rim_fit_error_by_the_distance_to_its_apex() {
+    use cadio_model::{CurveDef, NurbsCurve};
+    // A quarter turn. The apex is 40 metres below a 40 mm radius rim.
+    let profile = polygon(&[(10., 0.), (40., 0.), (40.004, 4.), (10., 4.)]);
+    let tol = Tolerance::stated(0.0001, 1e-9, 0.001).unwrap();
+    let mut body = revolve_angle(&profile, plane_for(Axis::Z), Axis::Z, FRAC_PI_2, tol).unwrap();
+    let expected = PI * ((40. * 40. + 40. * 40.004 + 40.004 * 40.004) / 3. - 100.);
+    assert!((mass::volume(&body) - expected).abs() < 1e-5);
+    let area = mass::area(&body);
+    let rim = body
+        .curves
+        .iter_mut()
+        .find(|c| matches!(c,CurveDef::Circle{radius,..} if (*radius-40.).abs()<1e-8))
+        .unwrap();
+    let CurveDef::Circle { centre, .. } = *rim else {
+        unreachable!()
+    };
+    let mid = rim.point_at(0.5) - centre;
+    let w = 0.5_f64.sqrt();
+    // A rational arc fitted to the same endpoints, with a small radial residual.
+    *rim = CurveDef::Nurbs(NurbsCurve {
+        degree: 2,
+        control: vec![
+            rim.point_at(0.),
+            centre + mid * ((1. + 1e-6) / w),
+            rim.point_at(1.),
+        ],
+        weights: vec![1., w, 1.],
+        knots: vec![2., 2., 2., 7., 7., 7.],
+    });
+    // A STEP edge can carry just the spatial curve. Its rational parameter
+    // does not advance at the angular speed of the former analytic arc.
+    let edge = body
+        .edges
+        .iter()
+        .find(|e| matches!(body.curve(e.curve), Some(CurveDef::Nurbs(_))))
+        .unwrap()
+        .id;
+    for c in body.shells[0]
+        .faces
+        .iter_mut()
+        .flat_map(|f| &mut f.loops)
+        .flat_map(|l| &mut l.coedges)
+    {
+        if c.edge == edge {
+            c.pcurve = None;
+        }
+    }
+    validate(&body).unwrap();
+    let volume = mass::try_volume(&body).unwrap();
+    assert!((volume - expected).abs() < 0.01, "{volume} vs {expected}");
+    assert!((mass::try_area(&body).unwrap() - area).abs() < 0.01);
+}

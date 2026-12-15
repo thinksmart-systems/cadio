@@ -1,0 +1,3 @@
+- [x] Integrate regular linear walls from their spatial boundary and verify analytical volumes and areas.
+- [x] Check equivalent and invalid swept walls through the STEP assembly, BOM and report paths.
+- [x] Compare source and transferred measurements on a complex trimmed part.

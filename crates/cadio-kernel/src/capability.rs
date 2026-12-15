@@ -284,7 +284,8 @@ impl Capability {
                  past a half turn are refused"
             }
             Capability::MassProperties => {
-                "volume and area of closed shells of planes, cylinders and cones, exactly; a \
+                "volume and area of closed shells of planes, cylinders and cones, including quadrature \
+                 on fitted trims and regular linear sweeps; a \
                  centroid and an inertia tensor that are **closed forms** for a prism and a ball — a \
                  circular or elliptical section swept a stated distance answers to 0e0 relative — and \
                  are measured otherwise on the planar faces a body is decomposed into, and on the mesh \

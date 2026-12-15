@@ -43,6 +43,7 @@ fn local_frame(body: &Body) -> Option<Body> {
                 surface,
                 SurfaceDef::Nurbs(_)
                     | SurfaceDef::Torus { .. }
+                    | SurfaceDef::Extrusion { .. }
                     | SurfaceDef::Revolution { .. }
                     | SurfaceDef::Offset { .. }
             )

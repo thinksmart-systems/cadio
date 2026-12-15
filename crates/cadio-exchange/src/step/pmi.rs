@@ -569,6 +569,7 @@ pub(super) fn widen_import_tolerances(
                                 (pt.distance(*centre) - radius).abs()
                             }
                             SurfaceDef::Torus { .. }
+                            | SurfaceDef::Extrusion { .. }
                             | SurfaceDef::Revolution { .. }
                             | SurfaceDef::Offset { .. } => {
                                 cadio_kernel::surface_eval::SurfaceEval::closest_point(

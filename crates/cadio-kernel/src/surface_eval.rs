@@ -421,7 +421,7 @@ fn rodrigues(offset: Vector3, axis: Vector3, angle: f64) -> Vector3 {
 /// rational spline through the same homogeneous de Boor the curve's own point uses. Only a
 /// `CylinderSeam` — a solved quartic with no stated derivative — is read by a difference, and it
 /// says so where it is read.
-fn generator_derivatives(generator: &CurveDef, v: f64) -> (Vector3, Vector3) {
+pub(crate) fn generator_derivatives(generator: &CurveDef, v: f64) -> (Vector3, Vector3) {
     match generator {
         CurveDef::Line {
             direction, length, ..

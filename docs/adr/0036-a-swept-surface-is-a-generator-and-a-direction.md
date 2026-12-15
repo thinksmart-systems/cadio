@@ -41,7 +41,7 @@ wrong number.
 | Consumer | Position |
 | --- | --- |
 | `tessellate` | **Answer.** Sample the generator at display tolerance and join samples across the sweep; a wall's triangles close the region between two trims. |
-| `mass` | **Answer for a wall of a prism**: its own face contributes nothing to the volume when the direction is perpendicular to the generator's plane, and its area is the generator's length times the sweep. Anything else — a skew sweep, a non-planar generator, a revolution — is refused by name, because the exact integral is not written yet. |
+| `mass` | Integrate a regular linear sweep over its spatial trims. Reject an inconsistent support before computing mass, including closed-form moments. |
 | `intersect` | **Refuse by name** to begin with. A sampled generator meeting an analytic surface is the `nurbs_intersect` mechanism, and that module belongs to another lane; the refusal says which surface and which operation. |
 | `boolean`, `solid_boolean`, `assemble`, `fillet*` | **Refuse by name** where a cell decomposition needs the surface's own parameterisation. |
 | `display`, `capability` | **Report it.** A capability the matrix does not name is a capability nobody can trust; the row says `invariant-only` until a reference measurement exists. |
@@ -73,10 +73,9 @@ closure, and the matrix updated in the same commit.
 ## Supplement — mass properties need a refusal channel before a new surface can enter
 
 The first attempt at this ADR stopped at `mass.rs`: `volume` and `area` return `f64`, so a surface a
-consumer cannot answer for has nowhere to say so. The only arm available there is a number, and the one
-number available — `0.0` for a wall's own contribution to the volume — is true only for a prism whose
-sweep is perpendicular to the generator's plane. Writing it unconditionally is exactly the silent-wrong
-answer this ADR rules out.
+consumer cannot answer for has nowhere to say so. Returning zero for a wall loses flux, even on a perpendicular sweep. With a
+circular section, the two caps together supply only one third of the closed volume.
+The remaining two thirds come from the wall.
 
 **Decision.** Two names, one guarantee each:
 
@@ -88,9 +87,11 @@ answer this ADR rules out.
   internals and **panic rather than answer** when the internals refuse: a body the kernel itself built
   never contains an unanswerable surface, so the panic is unreachable from kernel-built geometry and
   loudly reachable from anything else.
-- The sweep rule is stated where the integrator is: a wall's own volume contribution is zero **only when
-  `direction · generator_normal = ±1`**, and a skew sweep is refused by name instead of being integrated
-  with the perpendicular formula.
+- Use projected arc length and height along the ruling for area. Integrate the
+  signed flux over the spatial boundary, using the same direction and the actual
+  trims. Both heights can vary along the generator. For a cone with a fitted
+  edge, integrate height from the vicinity of the rim so the distance to the
+  apex cannot amplify a small fit residual.
 
 **What would prove this wrong.** If a caller can obtain a body with an unanswerable surface and reach
 `volume`/`area` without a panic — for instance through a command that returns a body without routing its
