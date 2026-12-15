@@ -1222,3 +1222,61 @@ fn a_regular_patch_meets_an_edge_sampled_neighbour_without_a_t_junction() {
     assert!(is_closed(&mesh));
     assert!((mesh_volume(&mesh) - 64.).abs() < 1e-9);
 }
+
+#[test]
+fn curved_sides_are_sampled_across_the_entire_boundary_strip() {
+    use cadio_model::{NurbsCurve, NurbsSurface};
+    // A box 4 x 2 x 2 with the wall x(z) = 2 + 1.5 (1-z²).
+    let tol = Tolerance::default();
+    let mut body = extrude(
+        &Profile::rectangle(4., 2.),
+        Limit::offset(1.),
+        Limit::offset(1.),
+        tol,
+    )
+    .expect("box");
+    let knots = vec![0., 0., 0., 1., 1., 1.];
+    let side = |y: f64| {
+        vec![
+            Point3::new(2., y, -1.),
+            Point3::new(5., y, 0.),
+            Point3::new(2., y, 1.),
+        ]
+    };
+    for c in &mut body.curves {
+        let (a, b) = (c.point_at(0.), c.point_at(1.));
+        if a.x == 2. && b.x == 2. && a.z != b.z {
+            let mut control = side(a.y);
+            if a.z > b.z {
+                control.reverse();
+            }
+            *c = CurveDef::Nurbs(
+                NurbsCurve::new(2, control, vec![1.; 3], knots.clone()).expect("curved edge"),
+            );
+        }
+    }
+    for face in &mut body.shells[0].faces {
+        for c in &mut face.loops[0].coedges {
+            c.pcurve = None;
+        }
+        if matches!(body.surfaces[face.surface.0],SurfaceDef::Plane{normal,origin} if origin.x==2. && normal.x.abs()==1.)
+        {
+            body.surfaces[face.surface.0] = SurfaceDef::nurbs(NurbsSurface {
+                degree_u: 1,
+                degree_v: 2,
+                knots_u: vec![0., 0., 1., 1.],
+                knots_v: knots.clone(),
+                control: vec![side(-1.), side(1.)],
+                weights: vec![vec![1.; 3]; 2],
+            });
+            face.sense = Sense::Forward;
+            face.domain = Some(Domain::new(0., 1., 0., 1.));
+        }
+    }
+    cadio_kernel::pcurve::fill_pcurves(&mut body);
+    cadio_kernel::validate::validate(&body).expect("solid with a curved wall");
+    let mesh = tessellate(&body, tol).expect("conforming mesh");
+    assert!(is_closed(&mesh));
+    let volume = mesh_volume(&mesh);
+    assert!((volume - 20.).abs() < 0.002, "mesh {volume}");
+}

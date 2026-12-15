@@ -251,13 +251,15 @@ pub(super) fn conforming_faces(
             if !perimeter.contains(&coedge.edge) {
                 continue;
             }
-            let Some(cadio_model::PCurve::Line2 { from, to }) = &coedge.pcurve else {
+            let Some(trim) = coedge.pcurve.as_ref() else {
                 continue;
             };
+            let (from, to) = (trim.point_at(0.), trim.point_at(1.));
             let (us, vs) = positions.get_or_insert_with(|| grid_positions(patch, tolerance));
-            let (axis, start, end, along_u) = if from.y == to.y {
+            let (du, dv) = patch.domain();
+            let (axis, start, end, along_u) = if (from.y - to.y).abs() <= 1e-12 * (dv[1] - dv[0]) {
                 (us, from.x, to.x, true)
-            } else if from.x == to.x {
+            } else if (from.x - to.x).abs() <= 1e-12 * (du[1] - du[0]) {
                 (vs, from.y, to.y, false)
             } else {
                 continue;
@@ -271,7 +273,9 @@ pub(super) fn conforming_faces(
             let mut samples: Vec<_> = axis
                 .iter()
                 .copied()
-                .filter(|&t| start.min(end) < t && t < start.max(end))
+                .filter(|&t| {
+                    (t - start.min(end)).min(start.max(end) - t) > 1e-12 * (end - start).abs()
+                })
                 .map(|t| {
                     if along_u {
                         crate::nurbs::evaluate(patch, t, from.y).0
@@ -553,43 +557,7 @@ fn conformed_patch_grid(
     let max_gap = tolerance.linear.max(0.05 * patch_extent(surface)).max(1e-2);
     let outer_uv = project_ring_to_patch_boundary(surface, us, vs, grid, outer, max_gap)?;
 
-    let mut originals: BTreeMap<(i64, i64), Point3> = BTreeMap::new();
-    for (uv, &pt) in outer_uv.iter().zip(outer.iter()) {
-        originals.insert(parameter_key(uv.x, uv.y), pt);
-    }
-
     let mut triangles = Vec::with_capacity(columns * rows * 2 + outer.len() * 2);
-
-    if columns == 3 && rows == 3 {
-        let center_uv = Point3::new(us[1], vs[1], 0.0);
-        let center_pt = at(1, 1);
-        for k in 0..outer_uv.len() {
-            let next = (k + 1) % outer_uv.len();
-            let (a, b, c) = (center_pt, outer[k], outer[next]);
-            if (b - a).cross(c - a).length() <= 1e-18 {
-                continue;
-            }
-            let (ua, va) = (center_uv.x, center_uv.y);
-            let (ub, vb) = (outer_uv[k].x, outer_uv[k].y);
-            let (uc, vc) = (outer_uv[next].x, outer_uv[next].y);
-            let u_min = ua.min(ub).min(uc);
-            let u_max = ua.max(ub).max(uc);
-            let v_min = va.min(vb).min(vc);
-            let v_max = va.max(vb).max(vc);
-            let facing =
-                cell_facing(surface, u_min, u_max, v_min, v_max, sense).unwrap_or_else(|| {
-                    let fallback = (b - a).cross(c - a);
-                    if sense == Sense::Reversed {
-                        fallback * -1.0
-                    } else {
-                        fallback
-                    }
-                });
-            triangles.push(oriented(a, b, c, facing));
-        }
-        return Some(triangles);
-    }
-
     // Interior quads `[1..columns-2] x [1..rows-2]`.
     for i in 1..columns - 2 {
         for j in 1..rows - 2 {
@@ -607,62 +575,60 @@ fn conformed_patch_grid(
         }
     }
 
-    // Inner boundary polygon (strictly inside `[u0, u1] x [v0, v1]`) + point lookup.
-    let mut inner_uv = Vec::new();
-    let mut inner_points: BTreeMap<(i64, i64), Point3> = BTreeMap::new();
-    let mut push_inner = |i: usize, j: usize| {
-        let uv = Point3::new(us[i], vs[j], 0.0);
-        inner_points.insert(parameter_key(uv.x, uv.y), at(i, j));
-        inner_uv.push(uv);
-    };
-    for i in 1..columns - 1 {
-        push_inner(i, 1);
-    }
-    for j in 2..rows - 1 {
-        push_inner(columns - 2, j);
-    }
-    for i in (1..columns - 2).rev() {
-        push_inner(i, rows - 2);
-    }
-    for j in (2..rows - 2).rev() {
-        push_inner(1, j);
-    }
-
-    let strip = triangulate_rings(&[outer_uv, inner_uv], Vector3::new(0.0, 0.0, 1.0)).ok()?;
-    if strip.is_empty() {
-        return None;
-    }
-
-    for tri in strip {
-        let mut pts = [Point3::new(0.0, 0.0, 0.0); 3];
-        let uvs = [tri.a, tri.b, tri.c];
-        for (slot, uv) in uvs.iter().enumerate() {
-            let key = parameter_key(uv.x, uv.y);
-            pts[slot] = originals
-                .get(&key)
-                .copied()
-                .or_else(|| inner_points.get(&key).copied())
-                .unwrap_or_else(|| crate::nurbs::evaluate(surface, uv.x, uv.y).0);
+    // Join each side to its first interior row in parameter order.
+    // A polygon triangulator can span an entire curved side with a single
+    // chord, even when the grid and every rim sample follow the surface.
+    for (along_u, high) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (axis, across) = if along_u { (us, vs) } else { (vs, us) };
+        let boundary = if high {
+            across[across.len() - 1]
+        } else {
+            across[0]
+        };
+        let row = if high { across.len() - 2 } else { 1 };
+        let inner = |k: usize| {
+            let (i, j) = if along_u { (k, row) } else { (row, k) };
+            (axis[k], at(i, j))
+        };
+        let mut side: Vec<_> = outer_uv
+            .iter()
+            .zip(outer)
+            .filter_map(|(uv, &point)| {
+                let (t, r) = if along_u { (uv.x, uv.y) } else { (uv.y, uv.x) };
+                ((r - boundary).abs() <= 1e-12 * (across[across.len() - 1] - across[0]))
+                    .then_some((t, point))
+            })
+            .collect();
+        if side.len() < 2 {
+            return None;
         }
-        let (a, b, c) = (pts[0], pts[1], pts[2]);
-        if (b - a).cross(c - a).length() <= 1e-18 {
-            continue;
-        }
-        let u_min = tri.a.x.min(tri.b.x).min(tri.c.x);
-        let u_max = tri.a.x.max(tri.b.x).max(tri.c.x);
-        let v_min = tri.a.y.min(tri.b.y).min(tri.c.y);
-        let v_max = tri.a.y.max(tri.b.y).max(tri.c.y);
-        let facing = cell_facing(surface, u_min, u_max, v_min, v_max, sense).unwrap_or_else(|| {
-            let fallback = (b - a).cross(c - a);
-            if sense == Sense::Reversed {
-                fallback * -1.0
+        side.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut i, mut j) = (0, 1);
+        while i + 1 < side.len() || j + 2 < axis.len() {
+            let (t0, a) = side[i];
+            let (t1, b) = inner(j);
+            // Take the shorter next diagonal in the parameter chart.
+            let (t2, c) = if j + 2 == axis.len()
+                || (i + 1 < side.len() && (side[i + 1].0 - t1).abs() <= (axis[j + 1] - t0).abs())
+            {
+                i += 1;
+                side[i]
             } else {
-                fallback
-            }
-        });
-        triangles.push(oriented(a, b, c, facing));
+                j += 1;
+                inner(j)
+            };
+            let low = t0.min(t1).min(t2);
+            let high = t0.max(t1).max(t2);
+            let near = boundary.min(across[row]);
+            let far = boundary.max(across[row]);
+            let facing = if along_u {
+                cell_facing(surface, low, high, near, far, sense)
+            } else {
+                cell_facing(surface, near, far, low, high, sense)
+            }?;
+            triangles.push(oriented(a, b, c, facing));
+        }
     }
-
     Some(triangles)
 }
 
