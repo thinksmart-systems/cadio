@@ -61,3 +61,30 @@ incompatible edits to a single configuration row and conflicting new feature
 identities for manual resolution. Git may take a one-sided change without
 running a merge driver. Run project checks on the final checkout even after
 a clean merge. Rust source and project manifests use their own Git rules.
+
+## Reviewing a manual resolution
+
+Open the current side, then run `doc.patch` on the proposed resolution. Keep
+the returned `base_digest` and `digest`. A reviewer can commit the following
+request as JSON in the project or attach it to the review. Replace the two
+digest values with the returned pair and use the record and parameter from
+the change list.
+
+```json
+{
+  "path": "mount.cadio",
+  "annotations": {
+    "base_digest": "<base_digest>",
+    "expected_digest": "<digest>",
+    "comments": [
+      {"entity": "h1", "parameter": "width", "text": "Check clearance at 38 mm"}
+    ]
+  }
+}
+```
+
+Pass the request to `doc.patch`. Each comment appears on its change in the
+command result and in the native review panel. Omit `parameter` for an added
+or removed record. The document and its undo history remain unchanged. The
+request owns the discussion. If either version or a reviewed input changes,
+review the new comparison and decide which comments still apply.
