@@ -1319,3 +1319,30 @@ fn an_analytic_and_a_nurbs_ball_intersect_in_either_order() {
         assert!((v - 5. * PI / 12.).abs() < 1e-4, "{v}");
     }
 }
+
+#[test]
+fn short_sections_cut_through_both_caps_of_a_large_face() {
+    let plate = boxed(Point3::new(0., 0., 0.), vector(20., 20., 4.));
+    let tol = Tolerance::default();
+    for width in [0.01, 0.1, 1.] {
+        let tool = boxed(Point3::new(0., 0., 2.), vector(width, width, 10.));
+        let area = width * width;
+        for (operation, expected) in [
+            (BooleanOperation::Removal, 1600. - 4. * area),
+            (BooleanOperation::Union, 1600. + 6. * area),
+            (BooleanOperation::Intersection, 4. * area),
+        ] {
+            let result = general_fuse(&plate, &tool, operation, tol)
+                .expect("transverse walls")
+                .body;
+            validate(&result).expect("solid boundary");
+            assert!(is_closed(
+                &tessellate(&result, tol).expect("closed triangles")
+            ));
+            assert!(
+                (mass::volume(&result) - expected).abs() < 1e-9,
+                "{operation:?} at {width}"
+            );
+        }
+    }
+}
