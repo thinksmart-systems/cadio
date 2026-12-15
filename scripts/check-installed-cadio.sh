@@ -20,6 +20,8 @@ test -L "$cli"
 case "$(uname -s)" in
     Darwin)
         res="$source_app/Contents/Resources"
+        test -x "$source_app/Contents/Resources/bin/alan"
+        test -x "$appdir/Cadio.app/Contents/Resources/bin/alan"
         env -u CADIO_AGENT_DIR -u XDG_RUNTIME_DIR -u XDG_CACHE_HOME HOME="$testdir/home" "$cli" agent status > "$testdir/status.json"
         grep -F '/Library/Caches/Cadio/run' "$testdir/status.json" >/dev/null ;;
     Linux) res="$source_app/share/cadio" ;;

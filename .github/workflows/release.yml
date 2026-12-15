@@ -21,6 +21,16 @@ on:
         type: boolean
         required: false
         default: false
+      alan_bundle_version:
+        description: "Optional Alan host bundle SemVer (without leading v)"
+        type: string
+        required: false
+        default: ""
+      alan_bundle_sha256:
+        description: "Optional pinned SHA-256 for alan-host archive"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -106,3 +116,5 @@ jobs:
       target_sha: ${{ needs.prepare.outputs.target_sha }}
       should_publish: ${{ needs.prepare.outputs.should_publish == 'true' }}
       require_sign_macos: ${{ needs.prepare.outputs.require_sign_macos == 'true' }}
+      alan_bundle_version: ${{ inputs.alan_bundle_version }}
+      alan_bundle_sha256: ${{ inputs.alan_bundle_sha256 }}
