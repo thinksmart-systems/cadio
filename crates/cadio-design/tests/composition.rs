@@ -3,8 +3,10 @@
 use std::collections::BTreeMap;
 
 use cadio_design::rules::{Refusal, check};
-use cadio_design::{Context, Part, Rule, Status, mm};
+use cadio_design::{Context, Part, Placement, Rule, Status, mm};
 use cadio_kernel::mass::volume;
+use cadio_kernel::validate::validate;
+use cadio_kernel::{is_closed, tessellate};
 use cadio_model::commands::{BooleanParams, Command, CreateBodyParams, FilletParams};
 use cadio_model::{Tolerance, Unit};
 
@@ -313,4 +315,21 @@ fn a_nested_placement_is_the_leaf_inside_its_parent() {
             );
         }
     }
+}
+
+#[test]
+fn aligned_faces_do_not_bound_an_intersection() {
+    let intersect = |tolerance| {
+        Part::new("thin")
+            .box_("a", 10.0, 10.0, 5.0, 5.0)
+            .box_("stock", 5.0, 6.0, 3.0, 3.0)
+            .place_feature("b", "stock", Placement::at(mm(7.4995), mm(0.0), mm(0.0)))
+            .intersect_fuzzy("overlap", "a", "b", tolerance)
+            .body()
+    };
+    assert!(intersect(0.001).is_err());
+    let thin = intersect(0.0001).unwrap();
+    validate(&thin).unwrap();
+    assert!(is_closed(&tessellate(&thin, thin.tolerance).unwrap()));
+    assert!((volume(&thin) - 0.018).abs() < 1e-9);
 }

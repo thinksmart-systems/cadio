@@ -2729,25 +2729,13 @@ impl Part {
                         fuzzy_tolerance: params.fuzzy_tolerance,
                         ..Default::default()
                     };
-                    if !params.tools.is_empty() {
+                    if !params.tools.is_empty() || params.fuzzy_tolerance.is_some() {
                         let mut bodies = vec![a, b];
                         for tool_name in &params.tools {
                             bodies.push(self.built_body(&built, feature, tool_name)?);
                         }
                         cadio_kernel::fuse::general_fuse_many(
                             &bodies,
-                            operation,
-                            fuse_options,
-                            Tolerance::default(),
-                        )
-                        .map(|result| result.body)
-                        .map_err(|error| {
-                            self.refusal(&feature.command, feature, error.to_string())
-                        })?
-                    } else if params.fuzzy_tolerance.is_some() {
-                        cadio_kernel::fuse::general_fuse_with_options(
-                            a,
-                            b,
                             operation,
                             fuse_options,
                             Tolerance::default(),
