@@ -86,6 +86,10 @@ jobs:
     needs: [offline-checks, qualify]
     runs-on: macos-latest
     timeout-minutes: 90
+    env:
+      ALAN_BUNDLE_VERSION: ${{ inputs.alan_bundle_version || vars.ALAN_BUNDLE_VERSION }}
+      ALAN_BUNDLE_SHA256: ${{ inputs.alan_bundle_sha256 || vars.ALAN_BUNDLE_SHA256 }}
+      ALAN_BUNDLE_TARGET: aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v7
         with:
@@ -131,6 +135,22 @@ jobs:
           env-vars: MACOSX_DEPLOYMENT_TARGET
           key: release-aarch64-apple-darwin
 
+      # Use the upstream host variant when no release archive was requested.
+      # Build before importing Apple credentials, outside the Cadio workspace.
+      - name: Build pinned Alan Host
+        if: env.ALAN_BUNDLE_VERSION == ''
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$ALAN_BUNDLE_SHA256" ]]; then
+            echo "::error::ALAN_BUNDLE_SHA256 requires ALAN_BUNDLE_VERSION"
+            exit 1
+          fi
+          cargo install --git https://github.com/thinksmart-systems/alan.git \
+            --rev bdbb7183885e95461cae66e34de1610b43c84685 \
+            --locked --no-default-features --bin alan --root "$RUNNER_TEMP/alan-host" alan
+          echo "ALAN_BUNDLE_BIN=$RUNNER_TEMP/alan-host/bin/alan" >> "$GITHUB_ENV"
+
       - name: Build, Developer-ID sign, notarize, and package (macOS)
         if: steps.apple_sign.outputs.enabled == 'true'
         env:
@@ -143,9 +163,6 @@ jobs:
           VERSION: ${{ inputs.version }}
           CHANNEL: ${{ inputs.channel }}
           COMMIT_SHA: ${{ inputs.commit_sha }}
-          ALAN_BUNDLE_VERSION: ${{ inputs.alan_bundle_version || vars.ALAN_BUNDLE_VERSION }}
-          ALAN_BUNDLE_SHA256: ${{ inputs.alan_bundle_sha256 || vars.ALAN_BUNDLE_SHA256 }}
-          ALAN_BUNDLE_TARGET: aarch64-apple-darwin
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/cadio-signing"
@@ -161,7 +178,7 @@ jobs:
           trap cleanup EXIT
 
           printf '%s' "$MACOS_CERT_P12_BASE64" | tr -d '[:space:]' | base64 --decode > "$p12"
-          if printf '%s' "$ASC_API_KEY_P8" | grep -q "BEGIN "; then
+          if [[ "$ASC_API_KEY_P8" == *"BEGIN "* ]]; then
             printf '%s\n' "$ASC_API_KEY_P8" > "$p8"
           else
             printf '%s' "$ASC_API_KEY_P8" | tr -d '[:space:]' | base64 --decode > "$p8"
@@ -181,7 +198,7 @@ jobs:
           security list-keychains -d user -s "$keychain" "${existing_keychains[@]}"
 
           identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -n 1)"
-          if [ -z "$identity" ] || ! printf '%s' "$identity" | grep -q "($APPLE_TEAM_ID)"; then
+          if [[ "$identity" != *"($APPLE_TEAM_ID)"* ]]; then
             echo "Developer ID Application identity missing or mismatched with APPLE_TEAM_ID" >&2
             exit 1
           fi
@@ -217,9 +234,6 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
           COMMIT_SHA: ${{ inputs.commit_sha }}
           CADIO_SIGN_PROOF_OUT: ${{ github.workspace }}/dist/native/signing-proof-aarch64-apple-darwin.txt
-          ALAN_BUNDLE_VERSION: ${{ inputs.alan_bundle_version || vars.ALAN_BUNDLE_VERSION }}
-          ALAN_BUNDLE_SHA256: ${{ inputs.alan_bundle_sha256 || vars.ALAN_BUNDLE_SHA256 }}
-          ALAN_BUNDLE_TARGET: aarch64-apple-darwin
         run: |
           set -euo pipefail
           mkdir -p dist/native
