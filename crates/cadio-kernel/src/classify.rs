@@ -171,7 +171,7 @@ pub fn sample_interior_point(
             ),
         );
     }
-    let (uv, _) = best?;
+    let uv = best.map(|(uv, _)| uv).or_else(|| chart.scan_interior())?;
     Some((surface.eval(uv.0, uv.1).point, uv))
 }
 

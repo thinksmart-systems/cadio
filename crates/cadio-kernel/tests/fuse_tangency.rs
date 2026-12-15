@@ -337,3 +337,34 @@ fn general_fuse_many_union_intersection_and_removal() {
         "removal vol = {rem_vol}, expected 600.0"
     );
 }
+
+#[test]
+fn narrow_overlaps_larger_than_resolution_survive_on_either_side_of_the_rim() {
+    use BooleanOperation::{Intersection, Removal, Union};
+    let tol = Tolerance::default();
+    let a = box_body(0., 0., 0., 10., 10., 10.);
+    // An overlap thinner than 0.1% of the support face still has two distinct rims.
+    for (b, added, shared) in [
+        (box_body(9.999, 0., 0., 10., 10., 10.), 1000., 0.1),
+        (
+            box_body(0.005, 0.005, 5., 9.995, 9.995, 10.),
+            9.995 * 9.995 * 10.,
+            9.995 * 9.995 * 5.,
+        ),
+    ] {
+        for (op, expected) in [
+            (Union, 1000. + added - shared),
+            (Intersection, shared),
+            (Removal, 1000. - shared),
+        ] {
+            let result = cadio_kernel::fuse::general_fuse(&a, &b, op, tol).unwrap();
+            validate(&result.body).unwrap();
+            assert!(is_closed(&tessellate(&result.body, tol).unwrap()));
+            let volume = mass::volume(&result.body);
+            assert!(
+                (volume - expected).abs() < 1e-7,
+                "{op:?} {volume} expected {expected}"
+            );
+        }
+    }
+}

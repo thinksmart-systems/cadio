@@ -5,6 +5,33 @@ use cadio_model::{Body, CurveDef, Face, Point3, SurfaceDef, Tolerance};
 use super::{Chart, chart_of, covers_uv, linear};
 use crate::surface_eval::SurfaceEval;
 
+impl Chart {
+    /// A thin or concave region can miss every grid sample. Slice across a
+    /// non-horizontal rim segment and test the intervals between crossings,
+    /// including the boundaries of holes, against the actual trimmed region.
+    pub(super) fn scan_interior(&self) -> Option<(f64, f64)> {
+        let edges = || self.rims.iter().flat_map(|rim| rim.uv.windows(2));
+        let span = |edge: &[(f64, f64)]| (edge[1].1 - edge[0].1).abs();
+        let edge = edges().max_by(|a, b| span(a).total_cmp(&span(b)))?;
+        let v = (edge[0].1 + edge[1].1) * 0.5;
+        let mut cuts = Vec::new();
+        for segment in edges() {
+            let ((x, y), (u, w)) = (segment[0], segment[1]);
+            if (y > v) != (w > v) {
+                cuts.push(x + (u - x) * ((v - y) / (w - y)));
+            }
+        }
+        cuts.sort_by(f64::total_cmp);
+        cuts.windows(2)
+            .map(|pair| ((pair[0] + pair[1]) * 0.5, v))
+            .filter(|&uv| covers_uv(self, uv))
+            .map(|uv| (uv, self.clearance(uv)))
+            .filter(|&(_, room)| room > 0.0)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(uv, _)| uv)
+    }
+}
+
 /// The trim chart for repeated containment queries against the same face.
 pub(crate) struct PreparedFaceTrim<'a> {
     pub(super) surface: &'a SurfaceDef,
@@ -19,6 +46,23 @@ impl<'a> PreparedFaceTrim<'a> {
             chart: chart_of(body, face, tolerance)?,
             bound: linear(tolerance),
         })
+    }
+
+    /// Bound a two-sided probe by the local chart clearance. A sample on the
+    /// actual rim must not acquire two inside neighbours by shrinking into
+    /// the boundary tolerance, even if the sampled chords leave a small gap.
+    pub(crate) fn probe_step(&self, uv: (f64, f64), step: f64) -> f64 {
+        let local = self.chart.clearance(uv) * 0.5;
+        if local > 0.0
+            && local < step
+            && !self
+                .chart
+                .rim_within(self.surface.eval(uv.0, uv.1).point, self.bound)
+        {
+            local
+        } else {
+            step
+        }
     }
 
     pub(crate) fn contains_uv(&self, uv: (f64, f64)) -> bool {

@@ -1197,8 +1197,10 @@ pub(super) fn cut_through_face(
     // A face whose chart is read as a box — a torus, a surface of revolution, a whole patch — has
     // no rim to be inside of: its region is the box it states, and the loops are the seam it closes
     // through. Every other face is its trim, and the box only says how far the chart reaches.
+    let trim = crate::classify::PreparedFaceTrim::new(body, face, tolerance);
     let inside = |point: Point2| {
-        crate::classify::point_in_face_uv(body, face, (point.x, point.y), tolerance)
+        trim.as_ref()
+            .is_some_and(|t| t.contains_uv((point.x, point.y)))
             || face.domain.is_some_and(|domain| {
                 let admitted = (domain.u1 - domain.u0).max(domain.v1 - domain.v0) * 1e-6;
                 (domain.u0 - admitted..=domain.u1 + admitted).contains(&point.x)
@@ -1216,6 +1218,9 @@ pub(super) fn cut_through_face(
         if length <= f64::MIN_POSITIVE {
             continue;
         }
+        let step = trim
+            .as_ref()
+            .map_or(step, |t| t.probe_step((point.x, point.y), step));
         let normal = Point2::new(-dy / length * step, dx / length * step);
         if inside(Point2::new(point.x + normal.x, point.y + normal.y))
             && inside(Point2::new(point.x - normal.x, point.y - normal.y))
