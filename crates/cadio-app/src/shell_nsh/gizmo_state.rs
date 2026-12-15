@@ -246,16 +246,16 @@ impl Workbench {
                     .session
                     .pending()
                     .ok_or_else(|| refusal("preview closed during drag"))?;
-                let mut values = pending.params.clone();
+                let mut values = pending.values();
                 crate::session::params::set_task_param(
                     &self.registry,
-                    &pending.command,
+                    pending.label(),
                     &mut values,
                     &h.row.key,
                     json!(next),
                 );
                 scratch
-                    .begin_command(&pending.command, values)
+                    .begin_command(pending.label(), values)
                     .map_err(refusal)?;
                 if let Some(e) = scratch.pending().and_then(|p| p.error.as_ref()) {
                     return Err(refusal(e.clone()));

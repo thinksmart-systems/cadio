@@ -17,7 +17,7 @@ impl Session {
         self.clash_model_key_into(&mut hasher);
         self.pending
             .as_ref()
-            .map(|pending| pending.params.to_string())
+            .map(|pending| pending.recipe.params.to_string())
             .hash(&mut hasher);
         self.view.isolated.hash(&mut hasher);
         let explode = if self.view.explode == 0.0 {

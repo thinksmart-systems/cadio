@@ -34,16 +34,11 @@ impl Session {
         Self::build_with_datums(recipe, &datum_planes, &datum_axes, &unavailable)
     }
 
-    pub fn build(recipe: &Recipe) -> Result<cadio_model::Body, String> {
+    pub fn build(recipe: &mut Recipe) -> Result<cadio_model::Body, String> {
         let empty_planes = std::collections::BTreeMap::new();
         let empty_axes = std::collections::BTreeMap::new();
         let empty_unavailable = std::collections::BTreeMap::new();
-        Self::build_with_datums(
-            &mut recipe.clone(),
-            &empty_planes,
-            &empty_axes,
-            &empty_unavailable,
-        )
+        Self::build_with_datums(recipe, &empty_planes, &empty_axes, &empty_unavailable)
     }
 
     fn build_with_datums(

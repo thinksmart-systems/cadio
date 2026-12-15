@@ -502,7 +502,13 @@ fn a_dimension_can_be_typed_instead_of_dragged() {
             view.borrow()
                 .session()
                 .pending()
-                .and_then(|pending| pending.params.get("width").and_then(|value| value.as_f64()))
+                .and_then(|pending| {
+                    pending
+                        .recipe
+                        .params
+                        .get("width")
+                        .and_then(|value| value.as_f64())
+                })
                 .expect("still building")
         }
     };
@@ -535,7 +541,13 @@ fn a_typed_value_outside_the_range_is_refused_in_words() {
         view.borrow()
             .session()
             .pending()
-            .and_then(|pending| pending.params.get("width").and_then(|value| value.as_f64()))
+            .and_then(|pending| {
+                pending
+                    .recipe
+                    .params
+                    .get("width")
+                    .and_then(|value| value.as_f64())
+            })
             .expect("still building")
     };
     assert_eq!(width, 20.0, "a refused value leaves the row as it was");

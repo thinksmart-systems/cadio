@@ -687,10 +687,8 @@ impl Feature {
 /// what lets a person change their mind for free.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pending {
-    /// The command that will build the feature when it is committed.
-    pub command: String,
-    /// Its parameters, which the panel edits.
-    pub params: serde_json::Value,
+    /// The evaluated recipe, including the sources used to build this preview.
+    pub recipe: Recipe,
     /// The body built from those parameters, if the last build succeeded.
     pub body: Option<std::sync::Arc<cadio_model::Body>>,
     /// Why the last build failed, if it did. The preview keeps the last body it
@@ -701,20 +699,21 @@ pub struct Pending {
 impl Pending {
     /// The pending feature's numbers, keyed as the command's parameters are.
     pub fn values(&self) -> serde_json::Value {
-        self.params.clone()
+        self.recipe.params.clone()
     }
 
     /// What a panel calls this operation.
     pub fn label(&self) -> &str {
-        &self.command
+        &self.recipe.command
     }
 
     /// The length a panel shows for this preview: how far the body runs along the
     /// profile normal. One number, because a panel row needs one number.
     pub fn size(&self) -> f32 {
-        self.params
+        self.recipe
+            .params
             .get("above")
-            .or_else(|| self.params.get("height"))
+            .or_else(|| self.recipe.params.get("height"))
             .and_then(serde_json::Value::as_f64)
             .unwrap_or(0.0) as f32
     }

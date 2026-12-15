@@ -148,7 +148,7 @@ pub fn pending_rows(registry: &Registry, pending: Option<&Pending>) -> Vec<Param
     let Some(command) = registry
         .commands()
         .iter()
-        .find(|command| command.id == pending.command)
+        .find(|command| command.id == pending.label())
     else {
         return Vec::new();
     };
@@ -166,11 +166,7 @@ pub fn pending_rows(registry: &Registry, pending: Option<&Pending>) -> Vec<Param
         ) else {
             continue;
         };
-        let current = pending
-            .params
-            .get(key)
-            .and_then(Value::as_f64)
-            .unwrap_or(min);
+        let current = pending.recipe.params[key].as_f64().unwrap_or(min);
         rows.push(ParamRow {
             command: "doc.set_pending_param",
             key: key.clone(),

@@ -1394,6 +1394,43 @@ fn plan_and_review_bind_imports_on_both_sides_of_a_patch() {
         assert_eq!(review[key], patch[key]);
     }
     let accept = json!({"path":offer,"base_digest":patch["base_digest"],"expected_digest":patch["digest"],"discard":true});
+    // A committed preview and a replay of its authored program have one review identity.
+    for edit_path in [false, true] {
+        let mut preview = Driver::new();
+        preview
+            .call(
+                "doc.begin",
+                json!({"command":"doc.import_step","params":{"path":step}}),
+            )
+            .unwrap();
+        if edit_path {
+            preview
+                .call(
+                    "doc.set_pending_param",
+                    json!({"key":"path","value":dir.path().join("missing.step")}),
+                )
+                .unwrap();
+            assert!(preview.call("doc.commit_body", json!({})).is_err());
+            preview
+                .call("doc.set_pending_param", json!({"key":"path","value":step}))
+                .unwrap();
+        }
+        preview.call("doc.commit_body", json!({})).unwrap();
+        let saved = program::save(preview.session()).to_text();
+        let change = plan::run_against_document(&saved, &edit, Default::default())
+            .patch
+            .unwrap();
+        let file = dir.path().join("preview.cadio");
+        std::fs::write(&file, change["text"].as_str().unwrap()).unwrap();
+        preview
+            .call(
+                "doc.apply_patch",
+                json!({"path":file,"base_digest":change["base_digest"],
+            "expected_digest":change["digest"],"discard":true}),
+            )
+            .unwrap();
+        assert_eq!(preview.session().features().len(), 2);
+    }
     // A different base session can have identical authored text and a different solid.
     make_stock(50);
     let mut other = Driver::new();

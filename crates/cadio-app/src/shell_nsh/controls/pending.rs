@@ -99,7 +99,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
             s.session()
                 .pending()
                 .filter(|_| !s.task_owns_pending())
-                .map(|p| p.command.clone())
+                .map(|p| p.label().to_owned())
         })
     });
     dynamic(move || {

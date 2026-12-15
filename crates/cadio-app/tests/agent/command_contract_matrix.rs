@@ -216,7 +216,7 @@ impl SessionSnapshot {
                 session.title_block().author,
                 session.title_block().revision
             ),
-            pending_cmd: session.pending().map(|p| p.command.clone()),
+            pending_cmd: session.pending().map(|p| p.label().to_owned()),
         }
     }
 
