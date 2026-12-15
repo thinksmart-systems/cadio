@@ -1129,6 +1129,23 @@ fn patch_pins_each_link_including_the_parts_inside_a_subassembly() {
             target.call("observe.report", json!({})).unwrap().result["volume"],
             3000.
         );
+
+        // A patch can remove the entire assembly. Its base still includes the reviewed leaf.
+        let empty = dir.path().join("empty.cadio");
+        std::fs::write(&empty, program::save(Driver::new().session()).to_text()).unwrap();
+        let removal = target
+            .call("doc.patch", json!({"path":empty}))
+            .unwrap()
+            .result;
+        let remove = json!({"path":empty, "base_digest":removal["base_digest"],
+            "expected_digest":removal["digest"], "discard":true});
+        let before = target.session().revision();
+        std::fs::write(&leaf, edited.to_text()).unwrap();
+        assert!(target.call("doc.apply_patch", remove.clone()).is_err());
+        assert_eq!(target.session().revision(), before);
+        std::fs::write(&leaf, &original).unwrap();
+        target.call("doc.apply_patch", remove).unwrap();
+        assert!(target.session().features().is_empty());
         target = Driver::new();
     }
 }
@@ -1194,6 +1211,18 @@ fn patch_review_names_the_component_even_when_only_its_contents_changed() {
     assert_ne!(
         changes[0]["before"]["digest"],
         changes[0]["after"]["digest"]
+    );
+    let accept =
+        json!({"path":root,"base_digest":review["base_digest"],"expected_digest":review["digest"]});
+    let before = d.session().revision();
+    std::fs::write(&leaf, build_saved_box_document()).unwrap();
+    assert!(d.call("doc.apply_patch", accept.clone()).is_err());
+    assert_eq!(d.session().revision(), before);
+    std::fs::write(&leaf, plate.to_text()).unwrap();
+    d.call("doc.apply_patch", accept).unwrap();
+    assert_eq!(
+        d.call("observe.report", json!({})).unwrap().result["volume"],
+        4500.
     );
 }
 

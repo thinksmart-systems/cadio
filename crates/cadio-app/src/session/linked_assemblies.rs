@@ -31,10 +31,9 @@ impl Session {
                 "`{link_id}` already names a feature; choose an unused link definition"
             ));
         }
-        let source = cadio_model::ExternalLink::new(declared.clone())
-            .with_configuration(params.configuration.as_deref())
-            .with_digest(links::file_digest(&absolute).as_deref());
-        let loaded = links::read_file(registry, &link_id, &source, &absolute, self)?;
+        let mut source = cadio_model::ExternalLink::new(declared.clone())
+            .with_configuration(params.configuration.as_deref());
+        let loaded = links::read_file(registry, &link_id, &mut source, &absolute, self)?;
         let mount = links::LinkPlacement::from_params(params);
         let placed = loaded.placed_parts(mount)?;
         if let Some(occupied) = loaded
@@ -109,7 +108,7 @@ impl Session {
             else {
                 continue;
             };
-            let Some(link) = links::link_of(feature) else {
+            let Some(mut link) = links::link_of(feature) else {
                 continue;
             };
             let absolute = match links::resolve(&root, &project, &link.path) {
@@ -123,21 +122,24 @@ impl Session {
                     continue;
                 }
             };
-            let digest = links::file_digest(&absolute);
-            let same_bytes = link.digest.is_some() && link.digest == digest;
             // Only a STEP file is self-contained. A saved sub-assembly may have
             // different leaf placements or geometry even when its own bytes have not changed.
-            if same_bytes && matches!(link.file_kind(), Ok(cadio_model::SourceFileKind::Step)) {
+            if matches!(link.file_kind(), Ok(cadio_model::SourceFileKind::Step))
+                && link.digest.is_some()
+                && link.digest == links::file_digest(&absolute)
+            {
                 unchanged.push(link_id.clone());
                 continue;
             }
             let mount = links::placement_of(feature);
-            let (loaded, placed) = match links::read_file(registry, link_id, &link, &absolute, self)
-                .and_then(|loaded| {
-                    loaded.check_members(self, feature)?;
-                    let placed = loaded.placed_parts(mount)?;
-                    Ok((loaded, placed))
-                }) {
+            let (loaded, placed) = match links::read_file(
+                registry, link_id, &mut link, &absolute, self,
+            )
+            .and_then(|loaded| {
+                loaded.check_members(self, feature)?;
+                let placed = loaded.placed_parts(mount)?;
+                Ok((loaded, placed))
+            }) {
                 Ok(result) => result,
                 Err(reason) => {
                     failures.push(LinkReloadFailure {
@@ -148,25 +150,18 @@ impl Session {
                     continue;
                 }
             };
-            if same_bytes && loaded.unchanged(self, feature) {
+            if loaded.unchanged(self, feature) {
                 unchanged.push(link_id.clone());
                 continue;
             }
             let staged = pending.get_or_insert_with(|| self.clone_document());
             let definitions_before = links::definition_faces(staged, link_id);
-            links::apply_loaded(
-                staged,
-                link_id,
-                &link.clone().with_digest(digest.as_deref()),
-                &loaded,
-                mount,
-                &placed,
-            );
+            links::apply_loaded(staged, link_id, &link, &loaded, mount, &placed);
             links::rebind_mates(staged, &definitions_before);
             reloaded.push(LinkReloaded {
                 definition: link_id.clone(),
                 path: link.path.as_str().to_owned(),
-                digest,
+                digest: link.digest,
             });
         }
         if !failures.is_empty() {

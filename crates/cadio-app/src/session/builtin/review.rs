@@ -246,10 +246,7 @@ pub(in crate::session) fn build_patch_review(
         .map(product_metrics)
         .transpose()?
         .unwrap_or((None, 0, 0));
-    base_session.check_imports()?;
-    if let Some(after) = after_session {
-        after.check_imports()?;
-    }
+    base_session.check_imports(after_session)?;
     Ok(PatchReview {
         text: proposed.to_text(),
         digest: after_session.map_or_else(

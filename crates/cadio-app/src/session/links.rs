@@ -338,22 +338,38 @@ pub(super) fn stem_of(path: &SourcePath) -> String {
 pub(super) fn read_file(
     registry: &Registry,
     link_id: &str,
-    link: &ExternalLink,
+    link: &mut ExternalLink,
     absolute: &Path,
     owner: &Session,
 ) -> Result<LoadedFile, String> {
     let (declared, configuration) = (&link.path, link.configuration.as_deref());
     let kind = link.file_kind().map_err(|error| error.to_string())?;
     let _guard = LoadingGuard::enter(absolute).map_err(|error| error.to_string())?;
-    let loaded = match kind {
+    let (input, bytes) = super::imports::Input::read(absolute)?;
+    let mut loaded = match kind {
         SourceFileKind::Cadio => {
-            read_cadio(registry, link_id, declared, absolute, configuration, owner)
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|error| format!("{}: {error}", declared.as_str()))?;
+            read_cadio(
+                registry,
+                link_id,
+                declared,
+                absolute,
+                text,
+                configuration,
+                owner,
+            )
         }
-        SourceFileKind::Step => read_step(link_id, declared, absolute, configuration, owner.unit()),
+        SourceFileKind::Step => read_step(
+            link_id,
+            declared,
+            &String::from_utf8_lossy(&bytes),
+            configuration,
+            owner.unit(),
+        ),
     }?;
-    if owner.location.pinned && link.digest != file_digest(absolute) {
-        return Err(format!("{} changed during review", declared.as_str()));
-    }
+    link.digest = Some(input.digest.clone());
+    loaded.inputs.push(input);
     Ok(loaded)
 }
 
@@ -362,14 +378,13 @@ fn read_cadio(
     link_id: &str,
     declared: &SourcePath,
     absolute: &Path,
+    text: &str,
     configuration: Option<&str>,
     owner: &Session,
 ) -> Result<LoadedFile, String> {
     let unit = owner.unit();
-    let text = std::fs::read_to_string(absolute)
-        .map_err(|error| format!("{}: {error}", declared.as_str()))?;
     let mut document =
-        Document::parse(&text).map_err(|error| format!("{}: {error}", declared.as_str()))?;
+        Document::parse(text).map_err(|error| format!("{}: {error}", declared.as_str()))?;
     if document.units != unit {
         return Err(unit_refusal(declared, document.units, unit));
     }
@@ -570,7 +585,7 @@ pub(super) fn document_parts(child: &Session, prefix: &str) -> Result<LoadedFile
 fn read_step(
     link_id: &str,
     declared: &SourcePath,
-    absolute: &Path,
+    text: &str,
     configuration: Option<&str>,
     unit: Unit,
 ) -> Result<LoadedFile, String> {
@@ -583,7 +598,7 @@ fn read_step(
     }
     let mut definitions = Vec::new();
     let mut parts = Vec::new();
-    let report = match cadio_exchange::read_assembly_with_report(absolute) {
+    let report = match cadio_exchange::step::parse_assembly_with_report(text) {
         Ok((assembly, report)) => {
             let mut products = std::collections::BTreeSet::new();
             for instance in assembly.instances {
@@ -611,7 +626,7 @@ fn read_step(
             report
         }
         Err(cadio_exchange::StepError::NoAssembly) => {
-            let (body, report) = cadio_exchange::read_step_with_report(absolute)
+            let (body, report) = cadio_exchange::step::parse_step_with_report(text)
                 .map_err(|error| format!("{}: {error}", declared.as_str()))?;
             definitions.push(LinkedDefinition {
                 id: link_id.to_owned(),
@@ -761,14 +776,10 @@ pub(super) fn apply_loaded(
     mount: Option<LinkPlacement>,
     placed: &[LinkedPart],
 ) -> (Vec<String>, Vec<String>) {
-    if loaded.inputs.is_empty() {
-        session.document.imports.remove(link_id);
-    } else {
-        session
-            .document
-            .imports
-            .insert(link_id.to_owned(), loaded.inputs.clone());
-    }
+    session
+        .document
+        .imports
+        .insert(link_id.to_owned(), loaded.inputs.clone());
     let mut created = Vec::new();
     for definition in &loaded.definitions {
         let existing = session

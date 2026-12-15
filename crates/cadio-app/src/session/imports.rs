@@ -2,14 +2,15 @@ use super::*;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Input {
-    path: String,
-    digest: String,
+    path: std::path::PathBuf,
+    pub(super) digest: String,
 }
 
 impl Input {
     /// Identify the original bytes, even for STEP names decoded lossily.
-    pub(super) fn read(path: &str) -> Result<(Self, Vec<u8>), String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    pub(super) fn read(path: impl AsRef<std::path::Path>) -> Result<(Self, Vec<u8>), String> {
+        let path = path.as_ref();
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let input = Self {
             path: path.to_owned(),
             digest: cadio_model::content_digest(&bytes),
@@ -19,7 +20,7 @@ impl Input {
 }
 
 impl Session {
-    pub(super) fn import_inputs(&self) -> impl Iterator<Item = &Input> {
+    pub(super) fn import_inputs(&self) -> impl Iterator<Item = &Input> + Clone {
         self.document.imports.values().flatten()
     }
 
@@ -36,13 +37,20 @@ impl Session {
         cadio_model::content_digest(key.as_bytes())
     }
 
-    pub(super) fn check_imports(&self) -> Result<(), String> {
-        for input in self.import_inputs() {
-            if links::file_digest(std::path::Path::new(&input.path)).as_ref() != Some(&input.digest)
-            {
+    /// A reviewed update can intentionally replace an input. Check the new
+    /// bytes in that case, plus every input used only by the open document.
+    pub(super) fn check_imports(&self, proposal: Option<&Session>) -> Result<(), String> {
+        let proposed = proposal.into_iter().flat_map(Session::import_inputs);
+        let paths: std::collections::BTreeSet<_> =
+            proposed.clone().map(|input| &input.path).collect();
+        let base_only = self
+            .import_inputs()
+            .filter(|input| !paths.contains(&input.path));
+        for input in proposed.chain(base_only) {
+            if links::file_digest(&input.path).as_ref() != Some(&input.digest) {
                 return Err(format!(
                     "import {} changed or is missing. Reload and review again",
-                    input.path
+                    input.path.display()
                 ));
             }
         }
