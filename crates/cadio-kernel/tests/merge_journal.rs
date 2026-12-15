@@ -3,7 +3,7 @@
 use cadio_kernel::Limit;
 use cadio_kernel::capability::BooleanOperation;
 use cadio_kernel::extrude::extrude_on;
-use cadio_kernel::solid_boolean::{combine_bodies, merge_faces, merge_faces_journalled};
+use cadio_kernel::solid_boolean::{merge_faces, merge_faces_journalled};
 use cadio_model::{Plane, Profile, Tolerance, TopologyChange};
 
 fn box_at(x: f64, y: f64) -> cadio_model::Body {
@@ -25,13 +25,18 @@ fn box_at(x: f64, y: f64) -> cadio_model::Body {
 fn a_merge_journals_what_it_joined_and_changes_nothing_else() {
     // Two boxes sharing a face become one solid; the merge joins the coplanar faces and the journal says which
     // identities became which.
-    let union = combine_bodies(
+    let union = cadio_kernel::fuse::general_fuse_with_options(
         &box_at(0.0, 0.0),
         &box_at(10.0, 0.0),
         BooleanOperation::Union,
+        cadio_kernel::fuse::FuseOptions {
+            simplify_faces: false,
+            ..Default::default()
+        },
         Tolerance::default(),
     )
-    .expect("a union");
+    .expect("a union")
+    .body;
     let plain = merge_faces(&union, Tolerance::default());
     let (journalled, journal) = merge_faces_journalled(&union, Tolerance::default());
 

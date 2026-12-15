@@ -501,38 +501,15 @@ pub fn combine_bodies(
                 Capability::Boolean(operation),
                 format!(
                     "a solid boolean takes two solids, and this body is a {}",
-                    match body.kind {
-                        cadio_model::BodyKind::Solid => "solid",
-                        cadio_model::BodyKind::Sheet => "sheet",
-                        cadio_model::BodyKind::Wire => "wire",
-                        cadio_model::BodyKind::NonManifold => "non-manifold",
-                    }
+                    crate::fuse::body_kind_name(body.kind)
                 ),
-            ));
-        }
-        if body.shells.iter().all(|shell| shell.faces.is_empty()) {
-            return Err(KernelError::unsupported(
-                Capability::Boolean(operation),
-                "a solid with no face bounds nothing",
             ));
         }
     }
     if !(is_planar_linear_body(a) && is_planar_linear_body(b)) {
-        for body in [a, b] {
-            if !is_closed_manifold(body) {
-                return Err(KernelError::unsupported(
-                    Capability::Boolean(operation),
-                    "an operand has an open boundary or degenerate topology and cannot bound a closed solid",
-                ));
-            }
-        }
         return crate::fuse::general_fuse(a, b, operation, tolerance).map(|res| res.body);
     }
-    // Cells that lie on one surface and share an edge are one face: the decomposition splits
-    // them, and a caller reading a face count wants the faces a person sees.
-    // The decomposition's cells are the model; a reader that wants the faces a person sees asks
-    // `merge::faces` for them (display, measurement, export), so a later boolean still sees the
-    // cells it was built from.
+    crate::fuse::check_operands(&[a, b], operation)?;
     let mut body = split_shells(assemble(a, b, operation, tolerance)?);
     crate::pcurve::fill_pcurves(&mut body);
     if body

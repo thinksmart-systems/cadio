@@ -303,16 +303,18 @@ pub fn general_fuse_many(
             "general_fuse_many requires at least one body".to_owned(),
         ));
     }
+    if bodies.len() == 2 {
+        return general_fuse_with_options(bodies[0], bodies[1], operation, options, tolerance);
+    }
+
+    // Disjoint tools may never reach a pairwise operation.
+    check_operands(bodies, operation)?;
     if bodies.len() == 1 {
         return Ok(FuseResult {
             body: bodies[0].clone(),
             journal: TopologyJournal::default(),
         });
     }
-    if bodies.len() == 2 {
-        return general_fuse_with_options(bodies[0], bodies[1], operation, options, tolerance);
-    }
-
     let expand = options.fuzzy_tolerance.unwrap_or(tolerance.linear).max(0.0);
     let aabbs: Vec<Aabb3> = bodies
         .iter()

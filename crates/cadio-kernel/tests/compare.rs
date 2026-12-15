@@ -16,68 +16,32 @@ fn boxy(w: f64, h: f64, below: f64, above: f64) -> cadio_model::Body {
     .expect("a box")
 }
 
-/// A boss standing on a plate adds 96 mm³. The pair shares the plate's top face, so the boolean
-/// cannot difference it; the sample says how much, and a finer sample says it better.
+/// Sharing a cap or cutting a through hole leaves one material difference empty.
 #[test]
-fn a_boss_is_measured_by_sampling_and_the_estimate_converges() {
+fn coplanar_changes_have_exact_directional_volumes_at_every_resolution() {
     let plate = boxy(20.0, 20.0, 2.0, 2.0);
     let boss = boxy(4.0, 4.0, 3.0, 3.0).translated([0.0, 0.0, 5.0]);
-    let after = combine_bodies(&plate, &boss, BooleanOperation::Union, Tolerance::default())
-        .expect("a boss on a plate");
-    let grown = mass::volume(&after) - mass::volume(&plate);
-    assert!((grown - 96.0).abs() < 1e-9, "the boss adds {grown}");
-
-    let mut errors = Vec::new();
-    for steps in [16, 32, 64, 128] {
-        let change = difference_volumes_at(&plate, &after, Tolerance::default(), steps)
-            .expect("a difference");
-        assert_eq!(change.samples, steps * steps * steps);
-        assert!(
-            change.resolution > 0.0,
-            "a sampled answer states its resolution"
-        );
-        errors.push((change.added - grown).abs());
-    }
-    // Refinement improves the estimate, and the finest sample is within two per cent.
-    assert!(
-        errors[3] < errors[0] && errors[3] < errors[1],
-        "finer samples are better: {errors:?} against {grown}"
-    );
-    assert!(
-        errors[3] <= grown * 0.05,
-        "the estimate is within five per cent at 128: {errors:?} against {grown}"
-    );
-    assert!(
-        errors[3] > 0.0,
-        "a sample is an estimate: the resolution says so"
-    );
-}
-
-/// A hole through the plate removes the plate's material and adds nothing.
-#[test]
-fn a_hole_is_measured_by_sampling_and_nothing_is_added() {
-    let plate = boxy(20.0, 20.0, 2.0, 2.0);
     let tool = boxy(4.0, 4.0, 10.0, 10.0);
-    let after = combine_bodies(
-        &plate,
-        &tool,
-        BooleanOperation::Removal,
-        Tolerance::default(),
-    )
-    .expect("a plate with a hole");
-    let lost = mass::volume(&plate) - mass::volume(&after);
-    let change = difference_volumes(&plate, &after, Tolerance::default()).expect("a difference");
-    assert!(
-        (change.removed - lost).abs() <= lost * 0.05,
-        "removed {} against {lost} at resolution {}",
-        change.removed,
-        change.resolution
-    );
-    assert!(
-        change.added <= lost * 0.05,
-        "nothing was added: {}",
-        change.added
-    );
+    for (op, other, added, removed) in [
+        (BooleanOperation::Union, boss, 96., 0.),
+        (BooleanOperation::Removal, tool, 0., 64.),
+    ] {
+        let after = combine_bodies(&plate, &other, op, Tolerance::default()).expect("a solid");
+        assert!((mass::volume(&after) - 1600. - added + removed).abs() < 1e-9);
+        for (a, b, gain, loss) in [
+            (&plate, &after, added, removed),
+            (&after, &plate, removed, added),
+        ] {
+            for steps in [16, 128] {
+                let change =
+                    difference_volumes_at(a, b, Tolerance::default(), steps).expect("a difference");
+                assert!((change.added - gain).abs() < 1e-9, "{change:?}");
+                assert!((change.removed - loss).abs() < 1e-9, "{change:?}");
+                assert_eq!(change.resolution, 0.);
+                assert_eq!(change.samples, 0);
+            }
+        }
+    }
 }
 
 /// Two versions with no shared face are differenced exactly, and the answer says so by carrying no
@@ -116,12 +80,8 @@ fn a_body_that_does_not_close_is_refused() {
     }
 }
 
-/// A change smaller than one sampling cell is refused by name rather than reported as a
-/// measurement: a
-/// 0.1 mm³ boss on a 20 x 20 x 4 plate is invisible to any grid this closure builds, and "added
-/// nothing" would be a guess dressed as a measurement.
 #[test]
-fn a_change_finer_than_a_cell_is_refused_rather_than_reported_as_zero() {
+fn a_boss_finer_than_the_grid_is_measured_by_its_boundary() {
     let plate = boxy(20.0, 20.0, 2.0, 2.0);
     let boss = boxy(0.1, 0.1, 5.0, 5.0).translated([0.0, 0.0, 2.0]);
     let after = combine_bodies(&plate, &boss, BooleanOperation::Union, Tolerance::default())
@@ -129,17 +89,14 @@ fn a_change_finer_than_a_cell_is_refused_rather_than_reported_as_zero() {
     let grown = mass::volume(&after) - mass::volume(&plate);
     assert!(grown > 0.0 && grown < 0.1, "the boss adds {grown} mm³");
 
-    let refusal = difference_volumes(&plate, &after, Tolerance::default())
-        .expect_err("a change this small cannot be sampled");
-    let words = refusal.to_string().to_lowercase();
-    assert!(
-        words.contains("finer than the sampling can see"),
-        "the refusal says why: {words}"
-    );
-    assert!(
-        words.contains("mm³"),
-        "and names the cell it could not see past: {words}"
-    );
+    for (before, after, added, removed) in [(&plate, &after, 0.06, 0.), (&after, &plate, 0., 0.06)]
+    {
+        let change =
+            difference_volumes(before, after, Tolerance::default()).expect("the exact boss");
+        assert!((change.added - added).abs() < 1e-9);
+        assert!((change.removed - removed).abs() < 1e-9);
+        assert_eq!(change.samples, 0);
+    }
 }
 
 /// A pair that really is one body is zero exactly, and says so with no resolution: nothing was
@@ -161,54 +118,14 @@ fn a_pair_that_is_one_body_is_zero_with_no_resolution() {
 /// resolution moves the estimate, and the movement is what the number is worth.
 #[test]
 fn a_sampled_answer_reports_what_it_moved_between_two_resolutions() {
-    let plate = boxy(20.0, 20.0, 2.0, 2.0);
-    let tool = boxy(4.0, 4.0, 10.0, 10.0);
-    let after = combine_bodies(
-        &plate,
-        &tool,
-        BooleanOperation::Removal,
-        Tolerance::default(),
-    )
-    .expect("a plate with a hole");
-    let lost = mass::volume(&plate) - mass::volume(&after);
-    let change = difference_volumes(&plate, &after, Tolerance::default()).expect("a difference");
-    assert!(
-        change.uncertainty > 0.0,
-        "a sampled answer says how far a second sample put it"
-    );
-    assert!(
-        change.uncertainty < change.removed,
-        "and the movement does not swallow the answer: {change:?}"
-    );
-    assert!(
-        (change.removed - lost).abs() <= change.uncertainty + lost * 0.01,
-        "removed {} against {lost}, within the stated {}",
-        change.removed,
-        change.uncertainty
-    );
-}
-
-/// The user path accepts a change a grid can see: a 96 mm³ boss is answered with a number, and that
-/// number carries the movement a second grid measured, so "accepted" never means "exact".
-#[test]
-fn a_change_a_grid_can_see_is_answered_with_its_own_error() {
-    let plate = boxy(20.0, 20.0, 2.0, 2.0);
-    let boss = boxy(4.0, 4.0, 3.0, 3.0).translated([0.0, 0.0, 5.0]);
-    let after = combine_bodies(&plate, &boss, BooleanOperation::Union, Tolerance::default())
-        .expect("a boss on a plate");
-    let grown = mass::volume(&after) - mass::volume(&plate);
-    let change = difference_volumes(&plate, &after, Tolerance::default()).expect("a difference");
-    assert!(change.resolution > 0.0, "a sample states its grid");
-    assert!(
-        change.uncertainty > 0.0 && change.uncertainty < change.added * 0.2,
-        "the error is measured and does not swallow the answer: {change:?}"
-    );
-    assert!(
-        (change.added - grown).abs() <= change.uncertainty + grown * 0.01,
-        "added {} against {grown}, within the stated {}",
-        change.added,
-        change.uncertainty
-    );
+    let small = tube(10.);
+    let large = tube(10.2);
+    let growth = mass::volume(&large) - mass::volume(&small);
+    let measured = difference_volumes(&small, &large, Tolerance::default()).expect("a change");
+    assert!(measured.resolution > 0.);
+    assert!(measured.uncertainty > 0. && measured.uncertainty < growth * 0.2);
+    assert!((measured.added - growth).abs() <= measured.uncertainty + growth * 0.01);
+    assert_eq!(measured.removed, 0.);
 }
 
 /// A curved pair the boolean cannot difference: a tube and the same tube grown by 0.2.

@@ -1,7 +1,7 @@
 //! How much material two versions of a body gained and lost.
 //!
-//! The exact answer is a boolean difference. Where the closure cannot difference the pair — the
-//! common case, because a boss stands on a face the older version also has — the answer is a sample:
+//! The exact answer is a pair of boolean differences. Where fusion cannot establish
+//! one of the two regions, the unknown volume is estimated by sampling:
 //! the box both bodies live in is cut into cells, each cell's centre is classified against both
 //! meshes, and the cells only one of them holds are counted. The resolution is part of the answer,
 //! and it is what the caller states.
@@ -109,13 +109,36 @@ pub fn difference_volumes_at(
     }
     // Where the boolean closure applies it is exact, and only the side it cannot build is sampled.
     let exact = |one: &Body, other: &Body| -> Option<f64> {
-        match crate::solid_boolean::combine_bodies(one, other, BooleanOperation::Removal, tolerance)
+        match crate::fuse::fuse_region(
+            one,
+            other,
+            BooleanOperation::Removal,
+            Default::default(),
+            tolerance,
+        )
+        .ok()?
         {
-            Ok(body) => crate::mass::try_volume(&body).ok(),
-            Err(error) => error.to_string().contains("leaves nothing").then_some(0.0),
+            Some(result) => crate::mass::try_volume(&result.body).ok(),
+            None => Some(0.),
         }
     };
     let (added_exact, removed_exact) = (exact(after, before), exact(before, after));
+    if let (Some(added), Some(removed)) = (added_exact, removed_exact)
+        && (added > 0. || removed > 0. || before == after)
+    {
+        return Ok(VolumeChange {
+            added,
+            removed,
+            uncertainty: 0.,
+            cell: 0.,
+            resolution: 0.,
+            samples: 0,
+        });
+    }
+    // Empty selections alone cannot distinguish equal bodies from a change
+    // below the predicate margin. Keep the sampling refusal for that case.
+    let added_exact = added_exact.filter(|v| *v > 0.);
+    let removed_exact = removed_exact.filter(|v| *v > 0.);
     let older = Prepared::of(before, tolerance)?;
     let newer = Prepared::of(after, tolerance)?;
     // The box is the one the meshes fill, not the one their vertices name: a cylinder's vertices
@@ -180,19 +203,8 @@ pub fn difference_volumes_at(
         added: added_exact.unwrap_or(cell * added as f64),
         removed: removed_exact.unwrap_or(cell * removed as f64),
         uncertainty: 0.0,
-        cell: if added_exact.is_some() && removed_exact.is_some() {
-            0.0
-        } else {
-            cell
-        },
-        // An exact answer, or a pair that is one mesh, states no resolution: nothing was sampled.
-        resolution: if (added_exact.is_some() && removed_exact.is_some())
-            || same_mesh(&older, &newer)
-        {
-            0.0
-        } else {
-            resolution
-        },
+        cell,
+        resolution: if identical { 0. } else { resolution },
         samples: steps * steps * steps,
     })
 }
