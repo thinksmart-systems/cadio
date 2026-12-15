@@ -5,6 +5,7 @@
 //! `(A' − S·W')/W`. A finite difference would give a normal that is only as good as its step,
 //! and the tests hold the analytic cases to 1e-9.
 
+pub(crate) mod fit;
 mod region;
 use cadio_model::nurbs::NurbsSurface;
 use cadio_model::{Point3, Vector3};

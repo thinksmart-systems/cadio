@@ -261,29 +261,6 @@ pub(super) fn split_periodic_cyl_face(
         } else {
             face_sense.flipped()
         };
-        let theta = da.abs() * 0.25;
-        let tan_half_theta = (theta * 0.5).tan().max(1e-12);
-        let a_mid = a0 + 0.5 * da;
-        let uv_of = |p: Point3| -> Point2 {
-            let rel = p - origin;
-            let v = ((rel.dot(axis_u) - z0) / (z1 - z0)).clamp(0.0, 1.0);
-            let ang = rel.dot(up).atan2(rel.dot(right));
-            let mut d_ang = (ang - a_mid).rem_euclid(TAU);
-            if d_ang > std::f64::consts::PI {
-                d_ang -= TAU;
-            }
-            let f = (0.5 + d_ang / da).clamp(0.0, 1.0);
-            let u = if f <= 0.5 {
-                let a = 2.0 * theta * (2.0 * f);
-                let s = 0.5 * (1.0 + ((a - theta) * 0.5).tan() / tan_half_theta);
-                0.5 * s
-            } else {
-                let a = 2.0 * theta * (2.0 * f - 1.0);
-                let s = 0.5 * (1.0 + ((a - theta) * 0.5).tan() / tan_half_theta);
-                0.5 + 0.5 * s
-            };
-            Point2::new(u.clamp(0.0, 1.0), v)
-        };
         let line_pc = |eid: EntityId, u_const: f64| -> Option<cadio_model::PCurve> {
             let e = sink.edges.iter().find(|e| e.id == eid)?;
             let cv = sink.curves.get(e.curve.0)?;
@@ -297,33 +274,11 @@ pub(super) fn split_periodic_cyl_face(
         let curve_pc = |eid: EntityId| -> Option<cadio_model::PCurve> {
             let e = sink.edges.iter().find(|e| e.id == eid)?;
             let cv = sink.curves.get(e.curve.0)?;
-            let n_pc = 96usize;
-            let pts_uv: Vec<Point2> = (0..=n_pc)
-                .map(|i| uv_of(cv.point_at(i as f64 / n_pc as f64)))
-                .collect();
-            let sp_pc = 48usize;
-            let n_u_pc = sp_pc + 3;
-            let ctrl_3d = fit_uniform_cubic(
-                |t| {
-                    let s = (t.clamp(0.0, 1.0) * n_pc as f64).min(n_pc as f64);
-                    let idx = (s.floor() as usize).min(n_pc - 1);
-                    let frac = s - idx as f64;
-                    let x = pts_uv[idx].x + (pts_uv[idx + 1].x - pts_uv[idx].x) * frac;
-                    let y = pts_uv[idx].y + (pts_uv[idx + 1].y - pts_uv[idx].y) * frac;
-                    Point3::new(x, y, 0.0)
-                },
-                sp_pc,
-            )
-            .ok()?;
-            let ctrl_2d: Vec<Point2> = ctrl_3d.into_iter().map(|p| Point2::new(p.x, p.y)).collect();
-            let knots_pc = uniform_cubic_knots(sp_pc);
-            let nc2 =
-                cadio_model::NurbsCurve2::new(3, ctrl_2d, vec![1.0; n_u_pc], knots_pc).ok()?;
-            Some(cadio_model::PCurve::Nurbs2(nc2))
+            crate::nurbs::fit::on_surface(&sdef, cv, tolerance.linear)
         };
-        let pc_eb = curve_pc(eb);
+        let pc_eb = Some(curve_pc(eb)?);
         let pc_sb = line_pc(sw_b, 1.0);
-        let pc_ea = curve_pc(ea);
+        let pc_ea = Some(curve_pc(ea)?);
         let pc_sa = line_pc(sw_a, 0.0);
         let sref = sink.push_surface(sdef);
         let coedges = if edge_sense_in_ribbon == Sense::Forward {

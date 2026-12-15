@@ -11,7 +11,9 @@
 //! - [`thicken_sheet`] turns an open `BodyKind::Sheet` into a watertight `BodyKind::Solid`
 //!   bounded by base face(s), offset face(s), and ruled/analytic side walls sharing exact topology.
 
-mod fit;
+use crate::nurbs::fit::{
+    bspline_basis_row, clamped_uniform_knots, greville_abscissae, solve_linear_system,
+};
 mod rim;
 use rim::closed_rim;
 
@@ -1906,7 +1908,8 @@ fn fill_nurbs_trim_pcurves(body: &mut Body) {
                     if coedge.pcurve.is_none()
                         && let Some(edge) = body.edge(coedge.edge)
                         && let Some(curve) = body.curve(edge.curve)
-                        && let Some(trim) = fit::on_surface(surf, curve, edge.tolerance.linear)
+                        && let Some(trim) =
+                            crate::nurbs::fit::on_surface(surf, curve, edge.tolerance.linear)
                     {
                         updates.push((s_idx, f_idx, l_idx, c_idx, trim));
                     }
@@ -2402,132 +2405,6 @@ fn offset_nurbs_surface_or_exact(
         n_u = (n_u + 4).min(24);
         n_v = (n_v + 4).min(24);
     }
-}
-
-fn clamped_uniform_knots(low: f64, high: f64, degree: usize, count: usize) -> Vec<f64> {
-    let interior = count.saturating_sub(degree + 1);
-    let mut knots = Vec::with_capacity(count + degree + 1);
-    knots.extend(std::iter::repeat_n(low, degree + 1));
-    for i in 1..=interior {
-        knots.push(low + (high - low) * i as f64 / (interior + 1) as f64);
-    }
-    knots.extend(std::iter::repeat_n(high, degree + 1));
-    knots
-}
-
-fn greville_abscissae(knots: &[f64], degree: usize) -> Vec<f64> {
-    let count = knots.len() - degree - 1;
-    (0..count)
-        .map(|i| knots[i + 1..i + 1 + degree].iter().sum::<f64>() / degree as f64)
-        .collect()
-}
-
-fn bspline_basis_row(knots: &[f64], degree: usize, count: usize, t: f64) -> Vec<f64> {
-    let mut row = vec![0.0; count];
-    let n = count - 1;
-    if (t - knots[n + 1]).abs() <= 1e-14 || t >= knots[n + 1] {
-        row[n] = 1.0;
-        return row;
-    }
-    if (t - knots[degree]).abs() <= 1e-14 || t <= knots[degree] {
-        row[0] = 1.0;
-        return row;
-    }
-    let mut span = degree;
-    for i in degree..=n {
-        if t >= knots[i] && t < knots[i + 1] {
-            span = i;
-            break;
-        }
-    }
-    let mut basis = vec![0.0; degree + 1];
-    basis[0] = 1.0;
-    let mut left = vec![0.0; degree + 1];
-    let mut right = vec![0.0; degree + 1];
-    for j in 1..=degree {
-        left[j] = t - knots[span + 1 - j];
-        right[j] = knots[span + j] - t;
-        let mut saved = 0.0;
-        for r in 0..j {
-            let denom = right[r + 1] + left[j - r];
-            let temp = if denom.abs() > 1e-30 {
-                basis[r] / denom
-            } else {
-                0.0
-            };
-            basis[r] = saved + right[r + 1] * temp;
-            saved = left[j - r] * temp;
-        }
-        basis[j] = saved;
-    }
-    for (r, val) in basis.into_iter().enumerate() {
-        row[span - degree + r] = val;
-    }
-    row
-}
-
-fn solve_linear_system<const K: usize>(
-    matrix: &[Vec<f64>],
-    rhs: &[[f64; K]],
-) -> Option<Vec<[f64; K]>> {
-    let n = matrix.len();
-    if n == 0 || rhs.len() != n {
-        return None;
-    }
-    let mut a: Vec<Vec<f64>> = matrix.to_vec();
-    let mut b: Vec<[f64; K]> = rhs.to_vec();
-    for col in 0..n {
-        let mut pivot = col;
-        let mut best = a[col][col].abs();
-        for (row, r_vals) in a.iter().enumerate().skip(col + 1) {
-            if r_vals[col].abs() > best {
-                best = r_vals[col].abs();
-                pivot = row;
-            }
-        }
-        if best <= 1e-14 {
-            return None;
-        }
-        a.swap(col, pivot);
-        b.swap(col, pivot);
-        let inv = 1.0 / a[col][col];
-        for val in a[col].iter_mut().skip(col) {
-            *val *= inv;
-        }
-        for val in &mut b[col] {
-            *val *= inv;
-        }
-        for row in 0..n {
-            if row == col {
-                continue;
-            }
-            let factor = a[row][col];
-            if factor.abs() <= 1e-18 {
-                continue;
-            }
-            let (pivot_row, target_row) = if row < col {
-                let (head, tail) = a.split_at_mut(col);
-                (&tail[0], &mut head[row])
-            } else {
-                let (head, tail) = a.split_at_mut(row);
-                (&head[col], &mut tail[0])
-            };
-            for (t, p) in target_row.iter_mut().zip(pivot_row.iter()).skip(col) {
-                *t -= factor * *p;
-            }
-            let (b_pivot, b_target) = if row < col {
-                let (head, tail) = b.split_at_mut(col);
-                (&tail[0], &mut head[row])
-            } else {
-                let (head, tail) = b.split_at_mut(row);
-                (&head[col], &mut tail[0])
-            };
-            for (t, p) in b_target.iter_mut().zip(b_pivot.iter()) {
-                *t -= factor * *p;
-            }
-        }
-    }
-    Some(b)
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -3082,7 +2959,8 @@ fn fit_offset_nurbs_curve(
 ) -> Result<CurveDef, KernelError> {
     let start = p0 - old_curve.point_at(0.);
     let end = p1 - old_curve.point_at(1.);
-    fit::cubic(
+    crate::nurbs::fit::cubic(
+        6,
         |t| {
             let p = if t == 0. {
                 p0
