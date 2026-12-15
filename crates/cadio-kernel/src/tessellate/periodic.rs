@@ -45,7 +45,7 @@ pub(super) fn trimmed_parameter_surface(
     tolerance: Tolerance,
     unwrap_v: bool,
 ) -> Result<Option<Vec<Triangle>>, KernelError> {
-    let rings = rings_of_cached(body, face, edge_cache, tolerance);
+    let mut rings = rings_of_cached(body, face, edge_cache, tolerance);
     if rings.is_empty() {
         return Ok(None);
     }
@@ -130,6 +130,9 @@ pub(super) fn trimmed_parameter_surface(
     {
         return Ok(Some(band_tris));
     }
+    if let Some(period) = period_u {
+        open_perforated_band(&mut rings, &mut parameter, period);
+    }
     if parameter.len() == 1 && signed_parameter_area(&parameter[0]).abs() <= 1e-12 {
         return Ok(None);
     }
@@ -184,9 +187,15 @@ pub(super) fn trimmed_parameter_surface(
         .then(|| {
             ring_fill(
                 &parameter[0],
-                RingRows::AreaTarget {
-                    target,
-                    small_dense_cap: max_ring_rows,
+                // Dense trims constrain the boundary, not the sag between
+                // that rim and the interior. Size the rows by the angle.
+                if matches!(surface, SurfaceDef::Cylinder { .. }) {
+                    RingRows::Chordal(u_steps.div_ceil(2))
+                } else {
+                    RingRows::AreaTarget {
+                        target,
+                        small_dense_cap: max_ring_rows,
+                    }
                 },
             )
         })
@@ -599,4 +608,88 @@ fn stitch_periodic_rings(
             j += 1;
         }
     }
+}
+
+/// Cut a periodic band along a generator clear of all its holes. In the
+/// unwrapped chart each winding rim is an open chain, not a polygon. Walk both
+/// chains and both copies of the seam as one outer wire. Keep every 3D sample
+/// so the adjoining caps and hole walls use exactly the same chords.
+fn open_perforated_band(rings: &mut Vec<Vec<Point3>>, uv: &mut Vec<Vec<Point3>>, period: f64) {
+    if uv.len() < 3 {
+        return;
+    }
+    let mut rims = Vec::new();
+    let mut holes = Vec::new();
+    for (i, ring) in uv.iter().enumerate() {
+        let (Some(first), Some(last)) = (ring.first(), ring.last()) else {
+            return;
+        };
+        let turns = ((last.x - first.x) / period).round();
+        if turns.abs() == 1. {
+            rims.push((i, turns));
+        } else if turns == 0. {
+            let min = ring.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+            let max = ring.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+            holes.push((i, min, max));
+        } else {
+            return;
+        }
+    }
+    let [(first, _), (second, _)] = rims.as_slice() else {
+        return;
+    };
+    // Choose an existing pair of vertices. A new seam sample would create
+    // a T junction on the adjacent face.
+    let angle = |x: f64, seam: f64| {
+        let a = (x - seam).rem_euclid(period);
+        if a.min(period - a) < period * 1e-12 {
+            0.
+        } else {
+            a
+        }
+    };
+    let Some((seam, starts)) = uv[*first].iter().enumerate().find_map(|(start, p)| {
+        let x = p.x;
+        if holes
+            .iter()
+            .any(|&(_, lo, hi)| (x - lo).rem_euclid(period) <= hi - lo)
+        {
+            return None;
+        }
+        let other = uv[*second].iter().position(|q| angle(q.x, x) == 0.)?;
+        Some((x, [start, other]))
+    }) else {
+        return;
+    };
+    let mut outer = Vec::new();
+    let mut points = Vec::new();
+    for (side, ((i, turn), start)) in rims.into_iter().zip(starts).enumerate() {
+        let n = uv[i].len();
+        let reverse = (turn < 0.) != (side == 1);
+        for k in 0..=n {
+            let j = (start + if reverse { n - k } else { k }) % n;
+            let u = if k == n * (1 - side) {
+                period
+            } else {
+                angle(uv[i][j].x, seam)
+            };
+            outer.push(Point3::new(u, uv[i][j].y, 0.));
+            points.push(rings[i][j]);
+        }
+    }
+    let mut parameters = vec![outer];
+    let mut spatial = vec![points];
+    for (i, _, _) in holes {
+        let mut hole = std::mem::take(&mut uv[i]);
+        for p in &mut hole {
+            p.x = (p.x - seam).rem_euclid(period);
+        }
+        parameters.push(hole);
+        spatial.push(std::mem::take(&mut rings[i]));
+    }
+    for p in parameters.iter_mut().flatten() {
+        p.x += seam;
+    }
+    *rings = spatial;
+    *uv = parameters;
 }

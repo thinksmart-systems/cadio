@@ -1,4 +1,5 @@
 use super::*;
+mod periodic;
 
 // ---------------------------------------------------------------------------------------------
 // Imprinting
@@ -116,6 +117,19 @@ pub(super) fn split_side(
         exact.dedup_by(|one, other| {
             curve_direction(&one.curve_3d, &other.curve_3d, tolerance).is_some()
         });
+        if let Some((sheet, cells)) = periodic::partition(body, stated, &exact, tolerance) {
+            let slot = sheets.len();
+            for (face, probe) in cells {
+                work.push(WorkFace {
+                    origin: index,
+                    sheet: Some(slot),
+                    face,
+                    probe: probe.or_else(|| sheet_face_probe(&sheet, face, tolerance)),
+                });
+            }
+            sheets.push(sheet);
+            continue;
+        }
         let band = if matches!(
             body.surface(stated.surface),
             Some(SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. })
