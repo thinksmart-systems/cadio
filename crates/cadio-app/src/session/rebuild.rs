@@ -91,6 +91,7 @@ pub struct EvaluatedDocument {
     /// Production drawing sheets the document states, which a background rebuild carries over
     /// unchanged: a drawing is not derived from the program, it is authored beside it.
     pub drawing_sheets: std::collections::BTreeMap<String, cadio_model::drawing::DrawingSheet>,
+    pub custom_features: Vec<cadio_model::CustomFeatureInstance>,
 }
 
 impl EvaluatedDocument {
@@ -108,6 +109,7 @@ impl EvaluatedDocument {
             && self.configurations == live.configurations
             && self.active_configuration == live.active_configuration
             && self.drawing_sheets == live.drawing_sheets
+            && self.custom_features == live.custom_features
             && self.features == live.features
     }
 
@@ -135,6 +137,7 @@ impl EvaluatedDocument {
             }),
             brep_scope: Box::new(session.brep_scope),
             drawing_sheets: session.document.drawing_sheets,
+            custom_features: session.document.custom_features,
         }
     }
 }

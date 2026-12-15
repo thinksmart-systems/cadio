@@ -479,3 +479,91 @@ fn transverse_planes_keep_linear_edges_across_successive_cuts() {
     assert!((mass::volume(&plate) - 2208.).abs() < 1e-9);
     assert!(is_closed(&tessellate(&plate, tolerance).unwrap()));
 }
+
+#[test]
+fn coplanar_hollow_boss_union_keeps_plate_top_and_inner_cap() {
+    use std::f64::consts::PI;
+
+    let tol = Tolerance::default();
+    let cyl = |cx: f64, cy: f64, cz: f64, r: f64, h: f64| {
+        let plane = Plane::new(
+            Point3::new(cx, cy, cz),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        );
+        extrude_on(
+            &Profile::circle(r),
+            plane,
+            Limit::offset(h * 0.5),
+            Limit::offset(h * 0.5),
+            tol,
+        )
+        .unwrap()
+    };
+
+    let plate = box_body(-30., -20., -6., 60., 40., 12.);
+    let through = cyl(-15.0, 0.0, 0.0, 3.3, 16.0);
+    let bore_left = cyl(-15.0, 0.0, 4.0, 5.5, 8.0);
+    let plate = cadio_kernel::fuse::general_fuse(&plate, &through, BooleanOperation::Removal, tol)
+        .expect("left through")
+        .body;
+    let plate =
+        cadio_kernel::fuse::general_fuse(&plate, &bore_left, BooleanOperation::Removal, tol)
+            .expect("left bore")
+            .body;
+
+    let outer = cyl(15.0, 0.0, 13.0, 6.0, 14.0);
+    let bore = cyl(15.0, 0.0, 13.0, 2.5, 16.0);
+    let boss = cadio_kernel::fuse::general_fuse(&outer, &bore, BooleanOperation::Removal, tol)
+        .expect("hollow boss")
+        .body;
+
+    let expected = 60.0 * 40.0 * 12.0 - PI * 3.3 * 3.3 * 6.0 - PI * 5.5 * 5.5 * 6.0
+        + PI * (36.0 - 6.25) * 14.0;
+    let expected_z6_area = 60.0 * 40.0 - PI * 5.5 * 5.5 - PI * (36.0 - 6.25);
+    let expected_inner_cap = PI * 6.25;
+
+    let check_body = |label: &str, body: &Body| {
+        validate(body).expect("valid brep");
+        let vol = mass::volume(body);
+        assert!(
+            (vol - expected).abs() < 1e-2,
+            "{label} vol {vol} != {expected}"
+        );
+        let mesh = tessellate(body, tol).expect("tessellate");
+        assert!(is_closed(&mesh), "{label} mesh must be closed");
+        let mut z6_tri_area = 0.0;
+        let mut inner_cap_area = 0.0;
+        for tri in &mesh {
+            let [p0, p1, p2] = [tri.a, tri.b, tri.c];
+            if (p0.z - 6.0).abs() < 1e-4 && (p1.z - 6.0).abs() < 1e-4 && (p2.z - 6.0).abs() < 1e-4 {
+                let e1 = Vector3::new(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
+                let e2 = Vector3::new(p2.x - p0.x, p2.y - p0.y, p2.z - p0.z);
+                let a = 0.5 * e1.cross(e2).length();
+                z6_tri_area += a;
+                let cx = (p0.x + p1.x + p2.x) / 3.0;
+                let cy = (p0.y + p1.y + p2.y) / 3.0;
+                if ((cx - 15.0).powi(2) + cy.powi(2)).sqrt() < 2.5 {
+                    inner_cap_area += a;
+                }
+            }
+        }
+        assert!(
+            (z6_tri_area - expected_z6_area).abs() < 1.0,
+            "{label} z=6 area {z6_tri_area} != {expected_z6_area}"
+        );
+        assert!(
+            (inner_cap_area - expected_inner_cap).abs() < 0.5,
+            "{label} inner cap {inner_cap_area} != {expected_inner_cap}"
+        );
+    };
+
+    let sb_body =
+        cadio_kernel::solid_boolean::combine_bodies(&plate, &boss, BooleanOperation::Union, tol)
+            .expect("solid_boolean coplanar hollow boss union");
+    check_body("solid_boolean", &sb_body);
+
+    let fused = cadio_kernel::fuse::general_fuse(&plate, &boss, BooleanOperation::Union, tol)
+        .expect("fuse coplanar hollow boss union");
+    check_body("fuse", &fused.body);
+}

@@ -230,32 +230,60 @@ pub(super) fn history(w: Window) -> impl IntoElement {
         w.command_context.get();
         w.read(|s| {
             let doc = s.session();
-            (
-                doc.rollback(),
-                doc.features()
+            let instances = doc.custom_features();
+            let mut items = Vec::new();
+            for (raw_idx, f) in doc.features().iter().enumerate() {
+                let entity = cadio_viewer::EntityId::new(&f.id);
+                let picked = doc
+                    .view()
+                    .selection()
+                    .picks()
                     .iter()
-                    .map(|f| {
-                        let icon = f.recipe.as_ref().map_or(CadioIcon::ExtrudeBody, |r| {
-                            ribbon_tile_icon(&r.command, &r.params)
-                        });
-                        let entity = cadio_viewer::EntityId::new(&f.id);
-                        let picked = doc
-                            .view()
-                            .selection()
-                            .picks()
+                    .any(|pick| pick.entity == entity);
+                if let Some(owner) = instances
+                    .iter()
+                    .find(|inst| inst.member_records.iter().any(|m| m == &f.id))
+                {
+                    let last_member_idx = doc
+                        .features()
+                        .iter()
+                        .rposition(|cand| owner.member_records.iter().any(|m| m == &cand.id));
+                    if last_member_idx != Some(raw_idx) {
+                        continue;
+                    }
+                    let any_picked = doc.view().selection().picks().iter().any(|pick| {
+                        owner
+                            .member_records
                             .iter()
-                            .any(|pick| pick.entity == entity);
-                        (
-                            f.id.clone(),
-                            f.name.clone(),
-                            icon,
-                            picked,
-                            super::state::studio::bore_face(f),
-                            picked && s.bore_selected(),
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            )
+                            .any(|m| cadio_viewer::EntityId::new(m) == pick.entity)
+                    });
+                    items.push((
+                        raw_idx,
+                        f.id.clone(),
+                        owner.display_name.clone(),
+                        owner.id.clone(),
+                        CadioIcon::DisplayLayers,
+                        any_picked,
+                        None,
+                        false,
+                    ));
+                } else {
+                    let icon = f.recipe.as_ref().map_or(CadioIcon::ExtrudeBody, |r| {
+                        ribbon_tile_icon(&r.command, &r.params)
+                    });
+                    items.push((
+                        raw_idx,
+                        f.id.clone(),
+                        f.name.clone(),
+                        f.id.clone(),
+                        icon,
+                        picked,
+                        super::state::studio::bore_face(f),
+                        picked && s.bore_selected(),
+                    ));
+                }
+            }
+            (doc.rollback(), doc.features().len(), items)
         })
     });
     let dark = computed(move || {
@@ -264,7 +292,8 @@ pub(super) fn history(w: Window) -> impl IntoElement {
     });
     dynamic(move || {
         let t = crate::theme::tokens(dark.get());
-        let (at, features) = state.get();
+        let (at, total_raw, features) = state.get();
+        let logical_at = features.iter().filter(|item| item.0 < at).count();
         let item = |id: &str, label: &str, command: &str, params| {
             button(w, format!("history:{id}"), label, command, params)
         };
@@ -302,7 +331,8 @@ pub(super) fn history(w: Window) -> impl IntoElement {
         if at == 0 {
             chips = chips.child(rollback_marker());
         }
-        for (i, (id, name, icon, selected, bore, bore_active)) in features.iter().enumerate() {
+        for (raw_idx, id, name, badge, icon, selected, bore, bore_active) in features.iter() {
+            let i = *raw_idx;
             let picked = &(*selected && !*bore_active);
             let rolled_back = i >= at;
             let (background, ink, border) = if rolled_back {
@@ -325,6 +355,7 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                 .h(px(t.history_chip_height))
                 .min_w(px(t.history_chip_min))
                 .max_w(px(t.history_chip_max))
+                .overflow_hidden()
                 .px(px(8.))
                 .rounded(px(t.radius_control))
                 .border(px(1.))
@@ -334,14 +365,16 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                 .child(glyph(&t, *icon, *picked, 13.))
                 .child(
                     text(name.clone())
+                        .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_color(ink)
                         .text_size(px(t.text_caption)),
                 )
                 .child(
-                    text(id.clone())
-                        .flex_shrink_0()
+                    text(badge.clone())
+                        .max_w(px(56.))
+                        .truncate()
                         .text_size(px(t.text_micro))
                         .text_color(if *picked {
                             color!(t, accent_ink)
@@ -402,7 +435,7 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                 "finish",
                 "Go to end",
                 "doc.rollback",
-                json!({"index":features.len()}),
+                json!({"index":total_raw}),
             ));
         pane(
             w,
@@ -424,7 +457,7 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                     text(if features.is_empty() {
                         "0".into()
                     } else {
-                        format!("{at}/{}", features.len())
+                        format!("{logical_at}/{}", features.len())
                     })
                     .text_size(px(t.text_micro))
                     .text_color(color!(t, chip_ink))

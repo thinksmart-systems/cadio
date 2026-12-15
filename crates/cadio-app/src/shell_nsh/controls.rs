@@ -1,6 +1,7 @@
 //! Native workbench chrome. Buttons expose the same command and arguments to NSH
 //! accessibility, to pointer input and to Cadio's existing control protocol.
 pub(super) mod context;
+mod custom_features;
 mod document_metadata;
 mod inspection;
 mod kinematics;
@@ -504,9 +505,12 @@ fn browser(w: Window) -> View {
                         .flex_1(),
                 )
                 .child(
-                    text(move || match rows.get().1.len() {
-                        1 => "1 body".to_owned(),
-                        count => format!("{count} bodies"),
+                    text(move || {
+                        w.command_context.get();
+                        match w.read(custom_features::logical_item_count) {
+                            1 => "1 item".to_owned(),
+                            count => format!("{count} items"),
+                        }
                     })
                     .text_size(px(t.text_micro))
                     .text_color(crate::theme::nsh::secondary_foreground)
@@ -574,18 +578,11 @@ fn browser(w: Window) -> View {
                 }
             }
             if show_bodies {
-                let mut rail = col()
-                    .ml(px(15.))
-                    .pl(px(5.))
-                    .border_l(px(1.))
-                    .border_color(crate::theme::nsh::border);
-                for feature in rows {
-                    rail = rail.child(assembly_browser::feature(w, feature));
-                }
-                list = list.child(rail);
+                list = list.child(custom_features::tree_entries(w, rows, tree_expanded));
             }
             tree.bind_root(
-                list.child(inspection::tree(w))
+                list.child(custom_features::insert_panel(w))
+                    .child(inspection::tree(w))
                     .child(document_metadata::tree_mates(w))
                     .child(catalog::panel(w, "tree")),
                 "Feature browser",
@@ -720,6 +717,7 @@ fn properties(w: Window) -> View {
                 .pt(px(if compact { 4. } else { 0. }))
                 .gap(px(if compact { 1. } else { 4. }))
                 .child(sketch::inspection(w))
+                .child(custom_features::inspector_panel(w))
                 .child(inspection::panel(w))
                 .child(dynamic(move || {
                     let value = report.get();
@@ -1235,7 +1233,20 @@ pub fn workbench(
         .child(dynamic(move || {
             if recovery_open.get() {
                 row()
-                    .child(text("Unsaved work is available for recovery"))
+                    .w_full()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .py(px(5.))
+                    .bg(crate::theme::nsh::secondary)
+                    .border_b(px(1.))
+                    .border_color(crate::theme::nsh::border)
+                    .child(
+                        text("Unsaved work is available for recovery")
+                            .flex_1()
+                            .text_size(px(t.text_caption))
+                            .text_color(crate::theme::nsh::foreground),
+                    )
                     .child(button(
                         w,
                         "recovery:recover",

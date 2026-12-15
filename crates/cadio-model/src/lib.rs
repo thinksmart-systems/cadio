@@ -8,6 +8,7 @@
 
 pub mod commands;
 pub mod curve;
+pub mod custom_feature;
 pub mod diff;
 pub mod document;
 pub mod drawing;
@@ -33,6 +34,10 @@ pub mod index;
 mod kani_proofs;
 
 pub use curve::CurveDef;
+pub use custom_feature::{
+    CustomFeatureInstance, CustomFeatureParam, CustomFeatureParamError, CustomFeatureParamKind,
+    CustomFeatureSchema, is_valid_custom_feature_id, is_valid_custom_feature_type_id,
+};
 pub use diff::{DiffError, DocumentDiff, ParameterChange, diff};
 pub use document::{
     AnchorCurveKind, AnchorKind, AnchorSurfaceKind, Configuration, Digest, Document, DocumentError,

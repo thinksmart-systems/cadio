@@ -22,10 +22,11 @@ pub(super) fn action(w: Window, name: &'static str, label: &'static str, selecte
     );
     let v = row()
         .flex_shrink_0()
+        .items_center()
         .justify_center()
         .min_w(px(28.))
         .px(px(6.))
-        .style_when(tab, |v| v.w(px(65.)).pt(px(3.)))
+        .style_when(tab, |v| v.w(px(65.)).pt(px(2.)).border_b(px(2.)))
         .h(px(if tab { t.app_bar_height - 1. } else { 25. }))
         .bg(move || {
             if selected && !tab {
@@ -34,7 +35,6 @@ pub(super) fn action(w: Window, name: &'static str, label: &'static str, selecte
                 crate::theme::nsh::card()
             }
         })
-        .border_b(px(2.))
         .border_color(move || {
             if selected && tab {
                 crate::theme::nsh::accent()

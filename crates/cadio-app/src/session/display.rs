@@ -451,6 +451,8 @@ fn bands_of(body: &Body, face: &cadio_model::Face) -> Vec<cadio_viewer::SceneBan
         radius: f64,
         start: f64,
         span: f64,
+        arc_count: usize,
+        total_span: f64,
         normal: cadio_model::Vector3,
         /// How the face's loop traverses this rim: the direction the boundary runs, which is what
         /// `band_outward` reads.
@@ -473,7 +475,12 @@ fn bands_of(body: &Body, face: &cadio_model::Face) -> Vec<cadio_viewer::SceneBan
                 continue;
             };
             let height = cadio_model::Vector3::from(*centre).dot(axis);
-            if rims.iter().any(|rim| (rim.height - height).abs() < 1e-9) {
+            if let Some(existing) = rims
+                .iter_mut()
+                .find(|rim| (rim.height - height).abs() < 1e-9)
+            {
+                existing.arc_count += 1;
+                existing.total_span += span.abs();
                 continue;
             }
             rims.push(Rim {
@@ -482,9 +489,22 @@ fn bands_of(body: &Body, face: &cadio_model::Face) -> Vec<cadio_viewer::SceneBan
                 radius: *radius,
                 start: *start,
                 span: *span,
+                arc_count: 1,
+                total_span: span.abs(),
                 normal: *normal,
                 sense: coedge.sense,
             });
+        }
+    }
+    for rim in &mut rims {
+        if rim.arc_count > 1 {
+            if rim.total_span >= std::f64::consts::TAU - 1e-4 {
+                rim.start = 0.0;
+                rim.span = std::f64::consts::TAU;
+            } else {
+                // Multi-arc partial rim: defer to exact kernel triangulation.
+                return Vec::new();
+            }
         }
     }
     rims.sort_by(|a, b| a.height.total_cmp(&b.height));
@@ -492,6 +512,9 @@ fn bands_of(body: &Body, face: &cadio_model::Face) -> Vec<cadio_viewer::SceneBan
     let mut bands = Vec::new();
     for pair in rims.windows(2) {
         let (low, high) = (&pair[0], &pair[1]);
+        if (low.span.abs() - high.span.abs()).abs() > 1e-3 {
+            return Vec::new();
+        }
         let to_viewer =
             |point: cadio_model::Point3| Vec3::new(point.x as f32, point.y as f32, point.z as f32);
         // Which side the material is on, by the one rule both the viewport and the mesher read
@@ -581,10 +604,12 @@ fn push_rings(
     };
     let before = faces.len();
     push_rings_inner(body, face, faces, triangulated);
-    let outward = face_outward(body, face);
+    let plane_outward = matches!(body.surface(face.surface), Some(SurfaceDef::Plane { .. }))
+        .then(|| face_outward(body, face))
+        .flatten();
     for ring in &faces[before..] {
         face_axes.push(axis);
-        let normal = outward.unwrap_or_else(|| {
+        let normal = plane_outward.unwrap_or_else(|| {
             if ring.len() >= 3 {
                 (ring[1] - ring[0])
                     .cross(ring[2] - ring[0])
@@ -653,8 +678,12 @@ fn push_rings_inner(
                     | SurfaceDef::Sphere { .. }
                     | SurfaceDef::Extrusion { .. }
             )
-        ) || (matches!(body.surface(face.surface), Some(SurfaceDef::Plane { .. }))
-            && !(rings.len() == 1 && convex(&rings[0]))) =>
+        ) || (matches!(
+            body.surface(face.surface),
+            Some(SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. })
+        ) && rings.len() == 1)
+            || (matches!(body.surface(face.surface), Some(SurfaceDef::Plane { .. }))
+                && !(rings.len() == 1 && convex(&rings[0]))) =>
         {
             let _tessellation =
                 crate::trace::Guard::new(crate::trace::start(), "cap triangulation");
@@ -664,12 +693,36 @@ fn push_rings_inner(
                     .unwrap_or_default()
             });
             let triangles = meshes.get(&face.id).cloned().unwrap_or_default();
-            let outward = face_outward(body, face);
+            let surface = body.surface(face.surface);
+            let plane_outward = matches!(surface, Some(SurfaceDef::Plane { .. }))
+                .then(|| face_outward(body, face))
+                .flatten();
+            let reversed = face.sense == cadio_model::Sense::Reversed;
             for triangle in triangles {
                 let mut piece = vec![triangle.a, triangle.b, triangle.c]
                     .into_iter()
                     .map(|point| Vec3::new(point.x as f32, point.y as f32, point.z as f32))
                     .collect::<Vec<Vec3>>();
+                let outward = plane_outward.or_else(|| {
+                    let (origin, axis) = match surface {
+                        Some(SurfaceDef::Cylinder { origin, axis, .. }) => (*origin, *axis),
+                        Some(SurfaceDef::Cone { apex, axis, .. }) => (*apex, *axis),
+                        _ => return None,
+                    };
+                    let c = cadio_model::Point3::new(
+                        (triangle.a.x + triangle.b.x + triangle.c.x) / 3.0,
+                        (triangle.a.y + triangle.b.y + triangle.c.y) / 3.0,
+                        (triangle.a.z + triangle.b.z + triangle.c.z) / 3.0,
+                    );
+                    let rel = c - origin;
+                    let radial = (rel - axis * rel.dot(axis)).normalized()?;
+                    let v = Vec3::new(radial.x as f32, radial.y as f32, radial.z as f32);
+                    Some(if reversed {
+                        Vec3::new(-v.x, -v.y, -v.z)
+                    } else {
+                        v
+                    })
+                });
                 if let Some(outward) = outward {
                     let (one, two, three) = (piece[0], piece[1], piece[2]);
                     let normal = (two - one).cross(three - one);

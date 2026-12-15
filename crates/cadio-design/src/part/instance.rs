@@ -3,6 +3,32 @@ use std::sync::Arc;
 
 use super::*;
 
+impl CylinderParams {
+    pub(crate) fn from_json(value: &Value) -> Result<Self, String> {
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "expected object for doc.create_cylinder".to_owned())?;
+        Ok(Self {
+            radius: obj.get("radius").and_then(Value::as_f64).unwrap_or(10.0),
+            height: obj.get("height").and_then(Value::as_f64).unwrap_or(20.0),
+            name: obj
+                .get("name")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+        })
+    }
+
+    pub(crate) fn to_json(&self) -> Value {
+        let mut map = serde_json::Map::new();
+        map.insert("radius".to_owned(), json!(self.radius));
+        map.insert("height".to_owned(), json!(self.height));
+        if let Some(name) = &self.name {
+            map.insert("name".to_owned(), json!(name));
+        }
+        Value::Object(map)
+    }
+}
+
 impl PlaceParams {
     pub(crate) fn from_json(value: &Value) -> Result<Self, String> {
         let obj = value

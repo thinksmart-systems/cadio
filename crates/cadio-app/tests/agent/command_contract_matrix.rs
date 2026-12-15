@@ -19,7 +19,7 @@ use cadio_model::{Profile, Tolerance, Unit};
 use super::TempDirGuard;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SeedKind {
+pub(super) enum SeedKind {
     Empty,
     ExtrudedBox,
     HoledBox,
@@ -42,10 +42,11 @@ enum SeedKind {
     WithDesignProject,
     WithUiHandles,
     WithRecoveredAutosave,
+    WithCustomFeature,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UndoContract {
+pub(super) enum UndoContract {
     /// Pushes a document undo frame; `doc.undo` restores prior document/feature/param state.
     DocUndo,
     /// Design source file edit; `design.undo` restores the source file and project.
@@ -63,18 +64,18 @@ enum UndoContract {
 }
 
 #[derive(Clone)]
-struct ContractSpec {
-    id: &'static str,
-    seed: SeedKind,
-    undo: UndoContract,
-    valid_params: fn(&SeedContext) -> Value,
-    invalid_params: fn(&SeedContext) -> Value,
-    expect_result_keys: &'static [&'static str],
-    result_check: Option<fn(&Value) -> bool>,
-    needs_allow_paths: bool,
+pub(super) struct ContractSpec {
+    pub(super) id: &'static str,
+    pub(super) seed: SeedKind,
+    pub(super) undo: UndoContract,
+    pub(super) valid_params: fn(&SeedContext) -> Value,
+    pub(super) invalid_params: fn(&SeedContext) -> Value,
+    pub(super) expect_result_keys: &'static [&'static str],
+    pub(super) result_check: Option<fn(&Value) -> bool>,
+    pub(super) needs_allow_paths: bool,
 }
 
-struct SeedContext {
+pub(super) struct SeedContext {
     tmp: TempDirGuard,
     saved_doc: PathBuf,
     patched_doc: PathBuf,
@@ -718,8 +719,11 @@ pub fn plate() -> Part {
                 json!({}),
                 allow.clone(),
             );
-            let doc_text = program::save(&tmp_sess).to_text();
-            std::fs::write(&ctx.autosave_file, doc_text).expect("write autosave file");
+            std::fs::write(&ctx.autosave_file, program::save(&tmp_sess).to_text())
+                .expect("write autosave file");
+        }
+        SeedKind::WithCustomFeature => {
+            super::custom_feature_contracts::seed(registry, &mut session)
         }
     }
 
@@ -928,20 +932,14 @@ fn flat_patch_spec() -> Value {
     })
 }
 
-/// A straight NURBS curve between two points, as the command schema states it.
 fn line_curve_spec(from: [f64; 3], to: [f64; 3]) -> Value {
-    json!({
-        "degree": 1,
-        "control": [from, to],
-        "weights": [1.0, 1.0],
-        "knots": [0.0, 0.0, 1.0, 1.0],
-    })
+    json!({ "degree": 1, "control": [from, to], "weights": [1.0, 1.0], "knots": [0.0, 0.0, 1.0, 1.0] })
 }
 
 fn contract_matrix() -> Vec<ContractSpec> {
     use SeedKind::*;
     use UndoContract::*;
-    vec![
+    let mut specs = vec![
         // ---- System & Observe ----
         ContractSpec {
             id: "system.press",
@@ -3995,7 +3993,9 @@ fn contract_matrix() -> Vec<ContractSpec> {
             result_check: Some(|r| r["active"] == json!(true) && r["step"] == json!(2)),
             needs_allow_paths: false,
         },
-    ]
+    ];
+    specs.extend(super::custom_feature_contracts::specs());
+    specs
 }
 
 fn validate_schema_and_metadata(cmd: &Value) {

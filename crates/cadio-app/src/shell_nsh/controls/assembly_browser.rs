@@ -48,12 +48,12 @@ pub(super) fn tree_parts(
 
 #[derive(Clone, PartialEq)]
 pub(super) struct FeatureRow {
-    id: String,
+    pub(super) id: String,
     title: String,
     detail: String,
     icon: CadioIcon,
     status: Option<&'static str>,
-    selected: bool,
+    pub(super) selected: bool,
     sketch: bool,
     hidden: bool,
 }

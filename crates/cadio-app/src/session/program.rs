@@ -119,6 +119,7 @@ pub(super) fn inputs(session: &Session) -> Document {
     document.parameters = session.parameters().clone();
     document.bindings = session.bindings().clone();
     document.links = component_links(session);
+    document.custom_features = session.custom_features().to_vec();
     copy_configurations(session, &mut document);
     document
 }
@@ -665,6 +666,7 @@ pub(super) fn prepare_replay_session(document: &Document) -> Session {
         document.configurations.clone(),
         document.active_configuration.clone(),
     );
+    session.set_custom_features(document.custom_features.clone());
     session
 }
 
