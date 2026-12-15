@@ -121,10 +121,18 @@ pub fn sample_interior_point(
 ) -> Option<(Point3, (f64, f64))> {
     let surface = body.surface(face.surface)?;
     let chart = chart_of(body, face, tolerance)?;
-    if chart.rims.is_empty() {
-        // No trim at all: the face is the whole patch, and its middle is its most interior point.
-        let ((u0, u1), (v0, v1)) = chart.range;
-        let uv = ((u0 + u1) * 0.5, (v0 + v1) * 0.5);
+    let ((u0, u1), (v0, v1)) = chart.range;
+    let uv = ((u0 + u1) * 0.5, (v0 + v1) * 0.5);
+    // An inscribed disc cannot be wider than the parameter box.
+    // If its centre attains this bound there is nothing left to refine.
+    let radius = 0.5 * (u1 - u0).min(v1 - v0);
+    if chart.rims.is_empty()
+        || (chart.period_u.is_none()
+            && chart.period_v.is_none()
+            && radius > 0.
+            && covers_uv(&chart, uv)
+            && chart.clearance(uv) >= radius)
+    {
         return Some((surface.eval(uv.0, uv.1).point, uv));
     }
     let mut cell = chart.range;
@@ -833,24 +841,16 @@ impl Chart {
             for index in 0..segments {
                 let point = rim.uv[index];
                 let next = rim.uv[(index + 1) % rim.uv.len()];
-                for shift in self.uv_shifts(point.0, uv.0) {
-                    let distance = segment_distance(point, next, (shift, 0.0), uv);
-                    best = best.min(distance);
+                best = best.min(segment_distance(point, next, (0., 0.), uv));
+                if let Some(period) = self.period_u.filter(|p| *p > 0.) {
+                    let shift = ((uv.0 - point.0) / period).round() * period;
+                    if shift != 0. {
+                        best = best.min(segment_distance(point, next, (shift, 0.), uv));
+                    }
                 }
             }
         }
         best
-    }
-
-    /// The whole periods `u` is moved by before a chart distance is taken, so a seam is not a wall.
-    fn uv_shifts(&self, rim_u: f64, query_u: f64) -> Vec<f64> {
-        match self.period_u {
-            Some(period) if period > 0.0 => {
-                let k = ((query_u - rim_u) / period).round();
-                vec![0.0, k * period]
-            }
-            _ => vec![0.0],
-        }
     }
 }
 

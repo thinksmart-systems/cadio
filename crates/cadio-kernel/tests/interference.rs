@@ -368,3 +368,29 @@ fn stage3_fallback_measures_overlapping_freeform_nurbs_and_skips_touching_or_sep
             .is_none()
     );
 }
+
+#[test]
+fn a_batch_preserves_pair_order_containment_and_local_refusals() {
+    use cadio_kernel::interference::exact_interferences;
+
+    let mut missing = box_at(0.);
+    missing.shells.clear();
+    let members = [
+        box_at(0.),
+        missing,
+        box_at(8.),
+        box_at(36.),
+        box_of(2., 2., 2.),
+    ];
+    let tol = Tolerance::default();
+    let mut batch = exact_interferences(&members, tol);
+    for (i, one) in members.iter().enumerate() {
+        for (j, other) in members.iter().enumerate().skip(i + 1) {
+            assert_eq!(
+                batch.next(),
+                Some((i, j, exact_interference(one, other, tol)))
+            );
+        }
+    }
+    assert!(batch.next().is_none());
+}
