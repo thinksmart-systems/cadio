@@ -147,7 +147,7 @@ jobs:
             exit 1
           fi
           cargo install --git https://github.com/thinksmart-systems/alan.git \
-            --rev 74d0c2fea7a72a3775236ffd991f28e6afa1d3a7 \
+            --rev bdbb7183885e95461cae66e34de1610b43c84685 \
             --locked --no-default-features --bin alan --root "$RUNNER_TEMP/alan-host" alan
           echo "ALAN_BUNDLE_BIN=$RUNNER_TEMP/alan-host/bin/alan" >> "$GITHUB_ENV"
 
