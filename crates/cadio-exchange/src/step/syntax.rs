@@ -736,6 +736,25 @@ pub(super) fn emit_edge_curves(
     Ok(edge_refs)
 }
 
+/// A degree-one trim may only agree with the spatial edge at its stations.
+/// STEP consumers also interpolate between those points, including across
+/// seams. Only advertise that interpolation when it follows the edge.
+fn follows_edge(surface: &SurfaceDef, curve: &CurveDef, trim: &PCurve, tolerance: f64) -> bool {
+    let PCurve::Nurbs2(spline) = trim else {
+        return true;
+    };
+    if spline.degree != 1 {
+        return true;
+    }
+    let [lo, hi] = spline.domain();
+    spline.knots.windows(2).filter(|k| k[0] < k[1]).all(|k| {
+        let t = (0.5 * (k[0] + k[1]) - lo) / (hi - lo);
+        let uv = trim.point_at(t);
+        cadio_kernel::pcurve::point_at(surface, (uv.x, uv.y))
+            .is_some_and(|p| p.distance(curve.point_at(t)) <= tolerance)
+    })
+}
+
 /// The geometry an `EDGE_CURVE` names: the curve in space, wrapped in a `SURFACE_CURVE` (or
 /// `SEAM_CURVE` when an edge carries two seam pcurves on one surface) when coedges state pcurves.
 pub(super) fn edge_geometry(
@@ -759,9 +778,6 @@ pub(super) fn edge_geometry(
     let mut pcurve_refs = Vec::with_capacity(stated.values().map(Vec::len).sum());
     let mut is_seam = false;
     for (index, pcurves) in stated {
-        if pcurves.len() > 1 {
-            is_seam = true;
-        }
         let definition = write.body.surfaces.get(*index).ok_or_else(|| {
             StepError::Unsupported(format!(
                 "PCURVE: edge {} states a pcurve on surface {index}, and the body has no such \
@@ -776,7 +792,16 @@ pub(super) fn edge_geometry(
                 edge.id
             ))
         })?;
+        let before = pcurve_refs.len();
         for pcurve in pcurves {
+            if !follows_edge(
+                definition,
+                &write.body.curves[edge.curve.0],
+                pcurve,
+                edge.tolerance.linear,
+            ) {
+                continue;
+            }
             let curve2d = pcurve_reference(entities, definition, pcurve, write.scale)?;
             let representation = entities.add(
                 "DEFINITIONAL_REPRESENTATION",
@@ -784,6 +809,10 @@ pub(super) fn edge_geometry(
             );
             pcurve_refs.push(entities.add("PCURVE", format!("'',#{surface},#{representation}")));
         }
+        is_seam |= pcurve_refs.len() - before > 1;
+    }
+    if pcurve_refs.is_empty() {
+        return Ok(curve);
     }
     // ISO 10303-42's four arguments: the curve in space, the set of pcurves, and which is master.
     let entity_type = if is_seam {

@@ -1003,3 +1003,53 @@ fn a_revolution_and_a_torus_are_read_as_the_surfaces_they_state() {
     assert!((centre - Point3::new(0.0, 0.0, 0.0)).length() < 1e-12);
     assert_eq!((major_radius, minor_radius), (3.0, 1.0));
 }
+
+#[test]
+fn a_sampled_trim_cannot_replace_the_arc_between_its_stations() {
+    let mut body = extrude(
+        &Profile::circle(5.),
+        Limit::offset(10.),
+        Limit::offset(10.),
+        Tolerance::default(),
+    )
+    .unwrap();
+    // The projected stations agree exactly, but the chords form a square.
+    let mut sampled = 0;
+    for coedge in body
+        .shells
+        .iter_mut()
+        .flat_map(|s| &mut s.faces)
+        .flat_map(|f| &mut f.loops)
+        .flat_map(|l| &mut l.coedges)
+    {
+        if let Some(arc @ PCurve::Circle2 { .. }) = &coedge.pcurve {
+            let points = (0..=4).map(|i| arc.point_at(f64::from(i) / 4.)).collect();
+            coedge.pcurve = Some(PCurve::Nurbs2(
+                NurbsCurve2::new(
+                    1,
+                    points,
+                    vec![1.; 5],
+                    vec![0., 0., 0.25, 0.5, 0.75, 1., 1.],
+                )
+                .unwrap(),
+            ));
+            sampled += 1;
+        }
+    }
+    assert!(sampled > 0);
+    validate(&body).unwrap();
+    let back = round_trip(&body, Unit::Millimetre, "sampled-rim.step");
+    assert!((mass::volume(&back) - 500. * PI).abs() < 1e-8);
+    let mut rims = back
+        .shells
+        .iter()
+        .flat_map(|s| &s.faces)
+        .flat_map(|f| &f.loops)
+        .flat_map(|l| &l.coedges);
+    assert!(
+        !rims
+            .clone()
+            .any(|c| matches!(c.pcurve, Some(PCurve::Nurbs2(_))))
+    );
+    assert!(rims.any(|c| matches!(c.pcurve, Some(PCurve::Line2 { .. }))));
+}
