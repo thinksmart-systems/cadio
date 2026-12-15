@@ -360,14 +360,19 @@ fn a_plate_with_a_rectangular_hole_has_one_face_per_surface() {
     .expect("a plate with a hole");
     let body = merge_faces(&body, Tolerance::default());
     cadio_kernel::validate::validate(&body).expect("a solid");
-    // The top and bottom rings, the four sides of the plate and the four walls of the hole: ten
-    // when every cell pair joins, and the two pairs that share a second edge as well stay apart,
-    // because a ring here is simple and their join would walk that edge twice.
     assert_eq!(
         body.face_count(),
-        12,
-        "cells joined except where the seam would pinch"
+        10,
+        "two caps, four sides and four hole walls"
     );
+    let caps = body.shells[0]
+        .faces
+        .iter()
+        .filter(|face| face.loops.len() == 2);
+    assert_eq!(caps.clone().count(), 2);
+    for cap in caps {
+        assert_eq!(cap.loops.iter().filter(|rim| rim.internal).count(), 1);
+    }
     assert!(
         (mass::volume(&body) - 840.0).abs() <= 1e-9,
         "{}",
@@ -412,23 +417,11 @@ fn a_boolean_result_has_no_two_neighbouring_faces_on_one_surface() {
             .iter()
             .flat_map(|shell| shell.faces.iter())
             .collect();
-        // How many edges two faces share: one is a mergeable seam, two is a pinch that stays.
-        let shared = |one: usize, other: usize| -> usize {
-            let edges = |index: usize| -> std::collections::BTreeSet<cadio_model::EntityId> {
-                faces[index]
-                    .loops
-                    .iter()
-                    .flat_map(|loop_| loop_.coedges.iter())
-                    .map(|coedge| coedge.edge)
-                    .collect()
-            };
-            edges(one).intersection(&edges(other)).count()
-        };
         for (edge, indices) in users {
             let [one, other] = indices[..] else {
                 continue;
             };
-            if one == other || shared(one, other) != 1 {
+            if one == other {
                 continue;
             }
             let (Some(first), Some(second)) = (
@@ -680,6 +673,16 @@ fn a_plate_with_many_holes_merges_every_coplanar_neighbour() {
         joined.face_count() < cells,
         "the coplanar cells are joined: {} against {cells}",
         joined.face_count()
+    );
+    assert_eq!(
+        joined.face_count(),
+        18,
+        "six plate faces and twelve hole walls"
+    );
+    assert_eq!(
+        merge_faces(&joined, tolerance),
+        joined,
+        "one pass is complete"
     );
     let merges: Vec<_> = journal
         .changes()

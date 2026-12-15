@@ -172,8 +172,8 @@ pub fn combine_matching_prisms(
     operation: BooleanOperation,
     tolerance: Tolerance,
 ) -> Option<Body> {
-    let (a, first) = crate::fillet::verified_sweep_profile(first).ok()?;
-    let (b, second) = crate::fillet::verified_sweep_profile(second).ok()?;
+    let (a, first) = crate::fillet::verified_sweep_profile(first, first.sweep).ok()?;
+    let (b, second) = crate::fillet::verified_sweep_profile(second, second.sweep).ok()?;
     let plane = first.plane;
     let offset = plane.offset_of(second.plane.origin);
     if (plane.normal - second.plane.normal).length() > tolerance.angular

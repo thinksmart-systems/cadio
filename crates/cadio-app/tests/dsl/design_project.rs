@@ -2500,7 +2500,7 @@ fn a_source_edit_can_be_taken_back_by_the_window() {
 }
 
 /// A fixture whose part is a plate cut three times reads as the faces a person sees, not as the
-/// cells the boolean left: `panel` merges coplanar boolean cells down to 20 faces in the window,
+/// cells the boolean left: the notched prism has eight faces and each pocket adds five,
 /// and its volume and closure are the same either way.
 #[test]
 fn a_fixture_part_reads_as_faces_not_cells() {
@@ -2519,21 +2519,19 @@ fn a_fixture_part_reads_as_faces_not_cells() {
             &ui,
         )
         .expect("the project opens");
-    // The composed body is what the last body-building statement leaves, not the plate it started
-    // from: the check measures that one too.
-    let feature = session
+    let body = session
         .features()
         .iter()
         .rev()
-        .find(|feature| feature.body.is_some())
-        .expect("the part has a body");
-    let body = feature.body.as_ref().expect("a body");
-    let faces = body.face_count();
-    assert_eq!(
-        faces, 20,
-        "the panel reads as {faces} faces: the boolean's cells are joined before the window reads \
-         them"
-    );
+        .find_map(|feature| feature.body.as_ref())
+        .expect("the composed panel");
+    assert_eq!(body.face_count(), 18, "panel with two pockets");
+    let top = body.shells[0]
+        .faces
+        .iter()
+        .find(|f| f.loops.len() == 3)
+        .expect("both ports share a cap");
+    assert_eq!(top.loops.iter().filter(|l| l.internal).count(), 2);
     let volume = cadio_kernel::mass::volume(body);
     assert!(
         (volume - 22_850.0).abs() < 0.5,

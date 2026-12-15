@@ -24,10 +24,8 @@ use crate::spatial::{Aabb3, Bvh, orient2d};
 /// two of them across the edge they share is the decomposition run backwards: the seam stops being
 /// an edge, the two loops become one, and each face's inner loops come along.
 ///
-/// Only a pair that shares **one** edge is joined. A pair that shares a second edge as well would
-/// have to become one face whose boundary walks that second edge twice — a pinch — and a loop here
-/// is a simple ring, so those two stay two faces. That is the one case this keeps undone, and the
-/// face count says so rather than a shape nobody can read.
+/// Separate seams can enclose holes. A pinched or ambiguous boundary
+/// keeps the faces separate.
 pub fn merge_faces(body: &Body, tolerance: Tolerance) -> Body {
     let mut body = merged(
         body.clone(),
@@ -84,6 +82,9 @@ fn merged(
         if merge_pair(&mut body, &pair) {
             // The two faces became one: the journal says which, and the survivor is the id the result carries.
             journal.merged(vec![ids.0, ids.1], ids.0);
+            // A former pinch can disappear when another cell fills the gap.
+            // Only refusals between unchanged faces still apply.
+            refused.retain(|&(a, b)| a != ids.0 && b != ids.0);
             continue;
         }
         refused.insert(refused_pair(ids.0, ids.1));
@@ -196,14 +197,6 @@ fn mergeable(
                 users.entry(coedge.edge).or_default().push(face_index);
             }
         }
-        let edges_of = |index: usize| -> std::collections::BTreeSet<EntityId> {
-            shell.faces[index]
-                .loops
-                .iter()
-                .flat_map(|loop_| loop_.coedges.iter())
-                .map(|coedge| coedge.edge)
-                .collect()
-        };
         for (edge, faces) in users {
             // An edge shared by exactly two faces is interior; one used once is a boundary, and
             // one used three times is not a manifold.
@@ -236,10 +229,6 @@ fn mergeable(
             if one_way.dot(other_way) <= 0.0 {
                 continue;
             }
-            // One shared edge joins into one ring; two would pinch the ring.
-            if edges_of(one).intersection(&edges_of(other)).count() != 1 {
-                continue;
-            }
             return Some(Mergeable {
                 shell: shell_index,
                 one,
@@ -251,128 +240,16 @@ fn mergeable(
     None
 }
 
-/// Join the pair across the edge they share.
+mod seam;
+
 fn merge_pair(body: &mut Body, pair: &Mergeable) -> bool {
-    let (one_loop, other_loop) = {
-        let shell = &body.shells[pair.shell];
-        let one = shell
-            .faces
-            .get(pair.one)
-            .and_then(|face| face.loops.first());
-        let other = shell
-            .faces
-            .get(pair.other)
-            .and_then(|face| face.loops.first());
-        match (one, other) {
-            (Some(one), Some(other)) => (one.coedges.clone(), other.coedges.clone()),
-            _ => return false,
-        }
-    };
-    let (Some(one_at), Some(other_at)) = (
-        one_loop.iter().position(|coedge| coedge.edge == pair.edge),
-        other_loop
-            .iter()
-            .position(|coedge| coedge.edge == pair.edge),
-    ) else {
+    let faces = &body.shells[pair.shell].faces;
+    let Some(loops) = seam::join(body, &faces[pair.one], &faces[pair.other], pair.edge) else {
         return false;
     };
-    // The seam must run opposite ways on the two faces: the same way would walk it as a fold.
-    if one_loop[one_at].sense == other_loop[other_at].sense {
-        return false;
-    }
-    // Walk the second face from the far side of the seam all the way round, then the first the
-    // same way: the seam is the only coedge left out, and it is what the two loops shared.
-    let mut joined = Vec::with_capacity(one_loop.len() + other_loop.len() - 2);
-    let count = other_loop.len();
-    for step in 1..count {
-        joined.push(other_loop[(other_at + step) % count].clone());
-    }
-    let count = one_loop.len();
-    for step in 1..count {
-        joined.push(one_loop[(one_at + step) % count].clone());
-    }
-    // A ring states each edge once; a walk that repeats one is not a face.
-    let mut seen: std::collections::BTreeSet<EntityId> = std::collections::BTreeSet::new();
-    if !joined.iter().all(|coedge| seen.insert(coedge.edge)) {
-        return false;
-    }
-    // A joined face names no vertex twice: a repeat is a pinch, and the join is judged locally
-    // rather than by meshing the whole body.
-    let mut corners: Vec<EntityId> = Vec::with_capacity(joined.len());
-    let mut points: Vec<Point3> = Vec::with_capacity(joined.len());
-    for coedge in &joined {
-        let Some(edge) = body.edge(coedge.edge) else {
-            return false;
-        };
-        let corner = match coedge.sense {
-            Sense::Forward => edge.vertices[0],
-            Sense::Reversed => edge.vertices[1],
-        };
-        let Some(vertex) = body.vertex(corner) else {
-            return false;
-        };
-        corners.push(corner);
-        points.push(vertex.point);
-    }
-    let mut seen_corners: std::collections::BTreeSet<EntityId> = std::collections::BTreeSet::new();
-    if !corners.iter().all(|corner| seen_corners.insert(*corner)) {
-        return false;
-    }
-    // A joined planar face must also be one simple ring that keeps the face's outward winding.
-    // A cylindrical rim is not planar — and a circular edge is a curve whose planar chart footprint
-    // is a point — so there the topological checks above are the local check: two faces of a valid
-    // body are disjoint, so gluing them along one seam cannot cross the ring. Neither path meshes
-    // the body.
-    let accepted = {
-        let face = &body.shells[pair.shell].faces[pair.one];
-        match body.surface(face.surface) {
-            Some(SurfaceDef::Plane { normal, .. }) => {
-                let outward = match face.sense {
-                    Sense::Forward => *normal,
-                    Sense::Reversed => *normal * -1.0,
-                };
-                let ring = Polygon {
-                    points: points.clone(),
-                };
-                let facing = csg::orientation(&ring, outward);
-                simple_ring(&ring, outward) && facing.is_finite() && facing > 0.0
-            }
-            Some(SurfaceDef::Cylinder { .. }) => true,
-            _ => false,
-        }
-    };
-    if !accepted {
-        return false;
-    }
-    let shell = &mut body.shells[pair.shell];
-    let mut faces = std::mem::take(&mut shell.faces);
-    let second = faces.remove(pair.other);
-    let one = if pair.one > pair.other {
-        pair.one - 1
-    } else {
-        pair.one
-    };
-    let same_param_frame =
-        body.surfaces.get(faces[one].surface.0) == body.surfaces.get(second.surface.0);
-    let transferred_count = other_loop.len() - 1;
-    if !same_param_frame {
-        for coedge in joined.iter_mut().take(transferred_count) {
-            coedge.pcurve = None;
-        }
-    }
-    faces[one].loops[0].coedges = joined;
-    // The second face's inner loops are holes of the joined face, not holes of nothing.
-    faces[one]
-        .loops
-        .extend(second.loops.into_iter().skip(1).map(|mut loop_| {
-            if !same_param_frame {
-                for coedge in &mut loop_.coedges {
-                    coedge.pcurve = None;
-                }
-            }
-            loop_
-        }));
-    shell.faces = faces;
+    let faces = &mut body.shells[pair.shell].faces;
+    faces[pair.one].loops = loops;
+    faces.remove(pair.other);
     let still_used: std::collections::BTreeSet<EntityId> = body
         .shells
         .iter()
