@@ -39,6 +39,8 @@ pub enum SsiError {
     InvalidDomain,
     /// A surface does not describe one: a zero radius, axis, slope or normal, or a degenerate patch.
     DegenerateSurface(&'static str),
+    /// An incomplete trail cannot serve as a trim.
+    TraceLimit,
     /// A branch was traced, but no cubic could represent it within the fitting budget.
     Fitting(&'static str),
 }
@@ -53,6 +55,7 @@ impl std::fmt::Display for SsiError {
                 write!(f, "the parameter domain is not a positive finite rectangle")
             }
             SsiError::DegenerateSurface(what) => write!(f, "degenerate surface: {what}"),
+            SsiError::TraceLimit => write!(f, "surface intersection exceeded the tracing budget"),
             SsiError::Fitting(what) => write!(f, "fitting failed: {what}"),
         }
     }
@@ -364,11 +367,7 @@ fn transverse_or_tangent(
                 }
             };
         for initial in initial_directions {
-            let Some(trace) =
-                trace_branch(a, domain_a, b, domain_b, *seed, initial, tolerance, scale)
-            else {
-                continue;
-            };
+            let trace = trace_branch(a, domain_a, b, domain_b, *seed, initial, tolerance, scale)?;
             if trace.samples.len() < 3 {
                 continue;
             }
@@ -1034,42 +1033,31 @@ fn trace_branch(
     initial_tangent: Option<Vector3>,
     tolerance: Tolerance,
     scale: f64,
-) -> Option<Trace> {
+) -> Result<Trace, SsiError> {
     let seed = clamp_into(seed, a, domain_a, b, domain_b);
     let start = sample_at(a, b, seed);
-    let (forward, closed) = walk(
-        a,
-        domain_a,
-        b,
-        domain_b,
-        seed,
-        &start,
-        1.0,
-        initial_tangent,
-        tolerance,
-        scale,
-    );
+    let march = |sense| {
+        walk(
+            a,
+            domain_a,
+            b,
+            domain_b,
+            seed,
+            &start,
+            sense,
+            initial_tangent,
+            tolerance,
+            scale,
+        )
+    };
+    let (forward, closed) = march(1.)?;
     if closed {
         let mut samples = Vec::with_capacity(forward.len() + 1);
         samples.push(start);
         samples.extend(forward);
-        return Some(Trace {
-            samples,
-            closed: true,
-        });
+        return Ok(Trace { samples, closed });
     }
-    let (mut backward, _) = walk(
-        a,
-        domain_a,
-        b,
-        domain_b,
-        seed,
-        &start,
-        -1.0,
-        initial_tangent,
-        tolerance,
-        scale,
-    );
+    let (mut backward, _) = march(-1.)?;
     backward.reverse();
     backward.push(start);
     backward.extend(forward);
@@ -1087,18 +1075,13 @@ fn trace_branch(
         }
         deduped.push(*sample);
     }
-    Some(Trace {
+    Ok(Trace {
         samples: deduped,
         closed: false,
     })
 }
 
 /// One walk from the seed in the given sense, excluding the seed itself.
-///
-/// shortcut: the walk is bounded at [`MAX_STEPS`] steps and never samples finer than one two
-/// thousandth of the model scale (its fold floor is 256 times finer again), so a branch longer than
-/// that budget is reported as far as it got rather than as far as it goes. Upgrade when a branch of
-/// a thousand turns is a case anyone draws.
 #[allow(clippy::too_many_arguments)]
 fn walk(
     a: &SurfaceDef,
@@ -1111,14 +1094,16 @@ fn walk(
     initial_tangent: Option<Vector3>,
     tolerance: Tolerance,
     scale: f64,
-) -> (Vec<Sample>, bool) {
+) -> Result<(Vec<Sample>, bool), SsiError> {
     // The step a branch is *sampled* at, and the smallest it may fall back to: a branch that turns
     // folds back on itself, and the step that crosses a fold is as short as the fold is sharp, so
     // the floor is far below the sampling step rather than equal to it.
     let base_step = scale / 2048.0;
     let floor = base_step / 256.0;
     let max_step = scale / 24.0;
-    let mut step = curvature_step(a, b, seed, tolerance).clamp(base_step, max_step);
+    // A trace seeds the cubic fit. The fit checks metric accuracy separately.
+    // Reserve sub-sampling steps for tight bends and failed corrections.
+    let mut step = base_step;
     let mut params = seed;
     let mut point = start.point;
     let mut samples = Vec::new();
@@ -1128,7 +1113,10 @@ fn walk(
     let mut start_tangent: Option<Vector3> = initial_tangent;
     let mut history: Option<(Params, f64)> = None;
 
-    while samples.len() < MAX_STEPS {
+    loop {
+        if samples.len() == MAX_STEPS {
+            return Err(SsiError::TraceLimit);
+        }
         // Where two branches cross, the two normals coincide and their cross product has no
         // direction: the branch does not stop there, it continues along the tangent it arrived
         // with (or the asymptotic direction closest to it), and the corrector then lands on the
@@ -1155,7 +1143,8 @@ fn walk(
             start_tangent = Some(tangent);
         }
         let tangent = tangent * sense;
-        let limit = curvature_step(a, b, params, tolerance).clamp(floor, max_step);
+        let limit =
+            curvature_step(a, b, params, tangent, tolerance, base_step).clamp(floor, max_step);
         let reach = step.min(limit).max(floor);
         match advance(
             a, domain_a, b, domain_b, params, point, tangent, reach, history, tolerance,
@@ -1205,7 +1194,7 @@ fn walk(
             }
         }
     }
-    (samples, closed)
+    Ok((samples, closed))
 }
 
 /// Whether a closing sample already stands past where the branch started.
@@ -1344,21 +1333,30 @@ fn intersection_tangent(
     cross.normalized()
 }
 
-/// The step at which the tighter of the two surfaces turns by a chord error worth the tolerance.
-fn curvature_step(a: &SurfaceDef, b: &SurfaceDef, params: Params, tolerance: Tolerance) -> f64 {
-    let mut curvature: f64 = 0.0;
-    for (surface, u, v) in [
-        (a, params.get(U_A), params.get(V_A)),
-        (b, params.get(U_B), params.get(V_B)),
-    ] {
-        for principal in surface.curvature(u, v).principal {
-            if principal.is_finite() {
-                curvature = curvature.max(principal.abs());
-            }
-        }
-    }
+/// Sample in the direction of travel. A section around a torus follows its
+/// large radius, while a section across the same wall follows its small one.
+fn curvature_step(
+    a: &SurfaceDef,
+    b: &SurfaceDef,
+    params: Params,
+    tangent: Vector3,
+    tolerance: Tolerance,
+    base_step: f64,
+) -> f64 {
+    let normal_curvature = |surface: &SurfaceDef, u, v| {
+        let d = evaluate_d2(surface, u, v);
+        let (du, dv) = surface_rates(d.du, d.dv, tangent);
+        let acceleration = d.duu * (du * du) + d.duv * (2. * du * dv) + d.dvv * (dv * dv);
+        acceleration.dot(d.normal).abs()
+    };
+    let curvature = normal_curvature(a, params.get(U_A), params.get(V_A)).max(normal_curvature(
+        b,
+        params.get(U_B),
+        params.get(V_B),
+    ));
     if curvature > 0.0 {
-        (8.0 * tolerance.linear / curvature).sqrt()
+        let chord = (8.0 * tolerance.linear / curvature).sqrt();
+        chord.max(base_step.min(1.0 / (256.0 * curvature)))
     } else {
         f64::INFINITY
     }

@@ -276,11 +276,8 @@ pub(crate) fn fuse_region(
         ) else {
             continue;
         };
-        let outcome = match intersect_surfaces(surface_a, domain_a, surface_b, domain_b, tolerance)
-        {
-            Ok(outcome) => outcome,
-            Err(_) => continue,
-        };
+        let outcome = intersect_surfaces(surface_a, domain_a, surface_b, domain_b, tolerance)
+            .map_err(|error| refuse(error.to_string()))?;
         let coincident_sense = match &outcome {
             SsiOutcome::Coincident { same_sense } => Some(*same_sense),
             SsiOutcome::Disjoint => flat_nurbs_coincident(
@@ -344,17 +341,7 @@ pub(crate) fn fuse_region(
                     {
                         continue;
                     }
-                    let mut cut_a = SplitCurve::from_ssi_a(branch);
-                    let mut cut_b = SplitCurve::from_ssi_b(branch);
-                    if let Some(section) = cylinder_section(surface_a, surface_b, &cut_a, tolerance)
-                    {
-                        if let Some(pc_a) = sampled_pcurve(surface_a, &section, tolerance) {
-                            cut_a = SplitCurve::new(section.clone(), pc_a, true);
-                        }
-                        if let Some(pc_b) = sampled_pcurve(surface_b, &section, tolerance) {
-                            cut_b = SplitCurve::new(section, pc_b, true);
-                        }
-                    }
+                    let (cut_a, cut_b) = section_cuts(surface_a, surface_b, branch, tolerance);
                     push_unique_cut(&mut cuts_a[index_a], cut_a, tolerance);
                     push_unique_cut(&mut cuts_b[index_b], cut_b, tolerance);
                 }
@@ -528,6 +515,35 @@ pub(crate) fn fuse_region(
             .map(|(_, sweep)| sweep);
     }
     Ok(Some(built))
+}
+
+/// Keep the same section on both charts. An analytic support never extends
+/// the traced branch beyond the trimmed parameter boxes.
+fn section_cuts(
+    a: &SurfaceDef,
+    b: &SurfaceDef,
+    branch: &crate::ssi::SsiBranch,
+    tolerance: Tolerance,
+) -> (SplitCurve, SplitCurve) {
+    let first = SplitCurve::from_ssi_a(branch);
+    let section = cylinder_section(a, b, &first, tolerance).or_else(|| {
+        let support = crate::intersect::sphere_section(a, b, tolerance.linear).ok()??;
+        circular_arc(&first, tolerance, Some(support))
+    });
+    if let Some(curve) = section
+        && let Some(pc_a) = sampled_pcurve(a, &curve, tolerance)
+        && let Some(pc_b) = sampled_pcurve(b, &curve, tolerance)
+    {
+        let closed = match &curve {
+            CurveDef::Circle { span, .. } => span.abs() == std::f64::consts::TAU,
+            _ => first.closed,
+        };
+        return (
+            SplitCurve::new(curve.clone(), pc_a, closed),
+            SplitCurve::new(curve, pc_b, closed),
+        );
+    }
+    (first, SplitCurve::from_ssi_b(branch))
 }
 
 /// The same conic trims both faces. Use the cylinder's own radius, since
@@ -782,15 +798,14 @@ fn split_solid_by_sheet_with_options(
         ) else {
             continue;
         };
-        let Ok(outcome) = intersect_surfaces(
+        let outcome = intersect_surfaces(
             surface_solid,
             domain_solid,
             surface_sheet,
             domain_sheet,
             tolerance,
-        ) else {
-            continue;
-        };
+        )
+        .map_err(|error| refuse(error.to_string()))?;
         match outcome {
             SsiOutcome::Transverse { branches } => {
                 for branch in &branches {
@@ -809,16 +824,10 @@ fn split_solid_by_sheet_with_options(
                     ) {
                         continue;
                     }
-                    push_unique_cut(
-                        &mut cuts_solid[index_solid],
-                        SplitCurve::from_ssi_a(branch),
-                        tolerance,
-                    );
-                    push_unique_cut(
-                        &mut cuts_sheet[index_sheet],
-                        SplitCurve::from_ssi_b(branch),
-                        tolerance,
-                    );
+                    let (solid, sheet) =
+                        section_cuts(surface_solid, surface_sheet, branch, tolerance);
+                    push_unique_cut(&mut cuts_solid[index_solid], solid, tolerance);
+                    push_unique_cut(&mut cuts_sheet[index_sheet], sheet, tolerance);
                 }
             }
             SsiOutcome::Coincident { .. } => {

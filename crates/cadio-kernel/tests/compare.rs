@@ -114,26 +114,6 @@ fn a_pair_that_is_one_body_is_zero_with_no_resolution() {
     assert_eq!(change.uncertainty, 0.0);
 }
 
-/// A sampled answer carries the error its own resolution gives it: the same change at half the
-/// resolution moves the estimate, and the movement is what the number is worth.
-#[test]
-fn a_sampled_answer_reports_what_it_moved_between_two_resolutions() {
-    let small = tube(10.);
-    let large = tube(10.2);
-    let growth = mass::volume(&large) - mass::volume(&small);
-    let measured = difference_volumes(&small, &large, Tolerance::default()).expect("a change");
-    assert!(measured.resolution > 0.);
-    assert!(measured.uncertainty > 0. && measured.uncertainty < growth * 0.2);
-    assert!((measured.added - growth).abs() <= measured.uncertainty + growth * 0.01);
-    assert_eq!(measured.removed, 0.);
-}
-
-/// A curved pair the boolean cannot difference: a tube and the same tube grown by 0.2.
-///
-/// The answers are the ones the exhaustive sample gave before the meshes were indexed, to the
-/// last digit: indexing changes how a cell finds its triangles, not which cells hold material. The
-/// 128-step answer measured `added = 127.50996093749998`, `removed = 0` with the grid in place and
-/// without it.
 fn tube(radius: f64) -> cadio_model::Body {
     let plane = cadio_model::Plane::new(
         cadio_model::Point3::new(0.0, 0.0, 5.0),
@@ -150,23 +130,29 @@ fn tube(radius: f64) -> cadio_model::Body {
     .expect("a tube")
 }
 
+/// Concentric cylinders now close in the cellular operation. An exact
+/// annular difference must not change with the comparison grid.
 #[test]
-fn a_curved_pair_is_measured_cell_for_cell_as_before_it_was_indexed() {
-    let before = tube(10.0);
-    let after = tube(10.2);
-    // The 128-step answer is the one the objective asks for: this pair took about 4½ minutes there
-    // before the meshes were indexed, and 9.5 s after, with the count it gave then.
-    for (steps, added) in [
-        (32usize, 125.98593749999998),
-        (64, 135.13007812499998),
-        (128, 127.50996093749998),
-    ] {
-        let change = difference_volumes_at(&before, &after, Tolerance::default(), steps)
-            .expect("a difference");
-        assert_eq!(change.added, added, "added at {steps} steps");
-        assert_eq!(change.removed, 0.0, "removed at {steps} steps");
-        assert_eq!(change.samples, steps * steps * steps);
-        assert!(change.resolution > 0.0);
+fn cylinder_growth_is_measured_by_its_boundary_in_both_directions() {
+    let small = tube(10.);
+    let large = tube(10.2);
+    let growth = std::f64::consts::PI * 10. * (10.2_f64.powi(2) - 10_f64.powi(2));
+    let tol = Tolerance::default();
+    for (before, after, added, removed) in
+        [(&small, &large, growth, 0.), (&large, &small, 0., growth)]
+    {
+        let measured = difference_volumes(before, after, tol).expect("annular change");
+        assert!((measured.added - added).abs() < 1e-9);
+        assert!((measured.removed - removed).abs() < 1e-9);
+        assert_eq!(measured.samples, 0);
+        assert_eq!(measured.uncertainty, 0.);
+        assert_eq!(measured.resolution, 0.);
+        for steps in [32, 64, 128] {
+            assert_eq!(
+                difference_volumes_at(before, after, tol, steps).unwrap(),
+                measured
+            );
+        }
     }
 }
 

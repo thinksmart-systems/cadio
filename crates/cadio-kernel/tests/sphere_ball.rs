@@ -157,8 +157,8 @@ fn a_ball_drawn_as_two_hemispheres_weighs_its_volume() {
 
 /// Two spheres of unequal radius, one inside the other's reach: the lens is the pair's own intersection.
 ///
-/// This is the case with **no planar sibling** — both faces are spheres — so the side is chosen by the other
-/// sphere's centre, which is where the material of an intersection lies.
+/// The two supports determine the radical plane. The traced and clipped
+/// branches must retain that exact plane when they are assembled.
 #[test]
 fn a_lens_of_unequal_spheres_weighs_its_closed_form() {
     let (small, large, apart) = (2.0, 5.0, 4.0);
@@ -175,6 +175,12 @@ fn a_lens_of_unequal_spheres_weighs_its_closed_form() {
         * (r1 + r2 - apart).powi(2)
         * (apart * apart + 2.0 * apart * (r1 + r2) - 3.0 * (r1 - r2).powi(2))
         / (12.0 * apart);
+    let [CurveDef::Circle { centre, radius, .. }] = lens.curves.as_slice() else {
+        panic!("one circular section");
+    };
+    let x = (apart * apart + small * small - large * large) / (2. * apart);
+    assert!(centre.distance(Point3::new(x, 0., 0.)) < 1e-12);
+    assert!((radius - (small * small - x * x).sqrt()).abs() < 1e-12);
     let weighed = mass::volume(&lens);
     let mesh = tessellate(&lens, Tolerance::default()).expect("a mesh");
     eprintln!(
