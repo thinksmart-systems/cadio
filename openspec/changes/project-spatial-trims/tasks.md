@@ -1,0 +1,3 @@
+- [x] Recover spatial trims inside short knot spans and measure the projected region.
+- [x] Verify that an unrelated support cannot contribute its full area.
+- [x] Check a complex assembly at part and product level against independent readings.

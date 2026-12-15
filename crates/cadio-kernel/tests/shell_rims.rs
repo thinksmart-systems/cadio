@@ -169,6 +169,7 @@ fn creased_loft_opens_the_whole_cap_and_keeps_its_curved_walls() {
     // to 20 gives 2040.718083 mm³ of air in the ideal offset.
     assert!((top_area - 19.72626738).abs() < 1e-4, "top area {top_area}");
     assert!((measured - 561.948583).abs() < 0.3, "mesh {measured}");
+    assert!((volume - 561.948583).abs() < 0.01, "flux {volume}");
     assert!(
         (measured - volume).abs() < 0.001 * volume,
         "mesh {measured}, flux {volume}"

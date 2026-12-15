@@ -6,9 +6,11 @@
 //! and the tests hold the analytic cases to 1e-9.
 
 pub(crate) mod fit;
+mod projection;
 mod region;
 use cadio_model::nurbs::NurbsSurface;
 use cadio_model::{Point3, Vector3};
+pub use projection::TrimProjection;
 pub(crate) use region::{PolarRim, Region, polar_axis, region};
 
 /// The knot spans a patch is smooth over.

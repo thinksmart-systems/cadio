@@ -1,0 +1,85 @@
+//! A measured face can use a small part of an unbounded support.
+use cadio_kernel::{Limit, extrude, mass};
+use cadio_model::{NurbsSurface, Point3, Profile, SurfaceDef, Tolerance};
+
+fn box_with_support(z: f64) -> cadio_model::Body {
+    let limit = Limit::offset(1.);
+    let mut body = extrude(
+        &Profile::rectangle(8., 4.),
+        limit,
+        limit,
+        Tolerance::default(),
+    )
+    .expect("a rectangular solid");
+    // The top is carried on a larger sheet. The small separation is within
+    // its stated fit, though the trim is not an exact curve on that sheet.
+    let face = body.shells[0]
+        .faces
+        .iter_mut()
+        .find(
+            |f| matches!(&body.surfaces[f.surface.0],SurfaceDef::Plane{origin,..} if origin.z>0.99),
+        )
+        .expect("the upper plane");
+    for edge in &mut face.loops[0].coedges {
+        edge.pcurve = None;
+    }
+    let tol = Tolerance::stated(0.001, 1e-9, 0.01).expect("a stated fit");
+    body.tolerance = tol;
+    face.tolerance = tol;
+    for edge in &mut body.edges {
+        edge.tolerance = tol;
+    }
+    for vertex in &mut body.vertices {
+        vertex.tolerance = tol;
+    }
+    body.surfaces[face.surface.0] = SurfaceDef::Nurbs(Box::new(NurbsSurface {
+        degree_u: 1,
+        degree_v: 1,
+        control: [-9., -8., 8., 9.]
+            .into_iter()
+            .map(|x| vec![Point3::new(x, -4., z), Point3::new(x, 4., z)])
+            .collect(),
+        weights: vec![vec![1.; 2]; 4],
+        knots_u: vec![2., 2., 2.131, 2.132, 6., 6.],
+        knots_v: vec![3., 3., 9., 9.],
+    }));
+    body
+}
+
+#[test]
+fn a_fitted_boundary_uses_only_the_covered_part_of_a_regular_patch() {
+    let body = box_with_support(1.0002);
+    let area = mass::try_area(&body).unwrap();
+    assert!((area - 112.).abs() < 1e-6, "{area}");
+    let volume = mass::try_volume(&body).unwrap();
+    assert!((volume - 64.).abs() < 0.01, "{volume}");
+}
+
+#[test]
+fn a_failed_projection_does_not_count_the_whole_support() {
+    let body = box_with_support(2.);
+    assert!(mass::try_volume(&body).is_err());
+    assert!(mass::try_area(&body).is_err());
+}
+
+#[test]
+fn a_strip_crossing_a_short_knot_interval_uses_each_local_jacobian() {
+    let mut body = box_with_support(1.);
+    for surface in &mut body.surfaces {
+        let SurfaceDef::Nurbs(patch) = surface else {
+            continue;
+        };
+        patch.knots_v = vec![3., 3., 4., 4.001, 9., 9.];
+        for (row, weights) in patch.control.iter_mut().zip(&mut patch.weights) {
+            let x = row[0].x;
+            *row = [-4., -0.02, 0.01, 4.]
+                .map(|y| Point3::new(x, y, 1.))
+                .to_vec();
+            *weights = vec![1.; 4];
+        }
+    }
+    let area = mass::try_area(&body).unwrap();
+    assert!((area - 112.).abs() < 1e-6, "{area}");
+    let volume = mass::try_volume(&body).unwrap();
+    assert!((volume - 64.).abs() < 1e-6, "{volume}");
+}

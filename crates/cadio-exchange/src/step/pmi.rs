@@ -530,6 +530,7 @@ pub(super) fn widen_import_tolerances(
             let Some(surface) = body.surfaces.get(face.surface.0) else {
                 continue;
             };
+            let mut projection = None;
             let mut max_surf_res = 0.0_f64;
             for loop_ in &face.loops {
                 for coedge in &loop_.coedges {
@@ -539,6 +540,14 @@ pub(super) fn widen_import_tolerances(
                     let Some(curve) = body.curves.get(body.edges[e_idx].curve.0) else {
                         continue;
                     };
+                    if let SurfaceDef::Nurbs(patch) = surface {
+                        let projector = projection
+                            .get_or_insert_with(|| cadio_kernel::nurbs::TrimProjection::new(patch));
+                        if let Some((distance, _)) = projector.curve(curve) {
+                            max_surf_res = max_surf_res.max(distance);
+                        }
+                        continue;
+                    }
                     for step in 0..=4 {
                         let pt = curve.point_at(step as f64 / 4.0);
                         let dist = match surface {

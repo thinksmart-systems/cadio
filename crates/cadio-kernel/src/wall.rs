@@ -124,7 +124,9 @@ pub(crate) fn wall_distribution(
         let Some(surface) = surfaces[index] else {
             continue;
         };
-        let area = crate::mass::face_area(body, face, surface).max(0.0);
+        let Ok(area) = crate::mass::try_face_area(body, face, surface) else {
+            continue;
+        };
         if area <= 0.0 || !area.is_finite() {
             continue;
         }

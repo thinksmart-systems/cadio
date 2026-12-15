@@ -1,0 +1,92 @@
+//! Signed strips inside a regular NURBS chart.
+use super::{Capability, GAUSS, KernelError, spans};
+use crate::nurbs::{TrimProjection, evaluate};
+use cadio_model::{Body, Face, NurbsSurface, Vector3};
+
+// Green's theorem with a primitive integrated from u_min to the edge.
+// The two partials include the Jacobian.
+pub(super) fn terms(
+    body: &Body,
+    face: &Face,
+    surface: &cadio_model::SurfaceDef,
+) -> Result<Option<(f64, f64)>, KernelError> {
+    let cadio_model::SurfaceDef::Nurbs(surface) = surface else {
+        return Ok(None);
+    };
+    let [ring] = face.loops.as_slice() else {
+        return Ok(None);
+    };
+    if ring.coedges.is_empty()
+        || ring.coedges.iter().all(
+            |c| matches!(c.pcurve,Some(ref trim) if !matches!(trim,cadio_model::PCurve::Nurbs2(_))),
+        )
+        || crate::nurbs_intersect::closes_along(surface.as_ref(), true)
+        || crate::nurbs_intersect::closes_along(surface.as_ref(), false)
+    {
+        return Ok(None);
+    }
+    integrate(
+        body,
+        ring,
+        surface,
+        face.tolerance.linear.max(body.tolerance.linear),
+    )
+    .map(Some)
+    .ok_or_else(|| {
+        KernelError::unsupported(
+            Capability::MassProperties,
+            "a spatial trim could not be projected onto its spline patch within tolerance",
+        )
+    })
+}
+
+fn integrate(
+    body: &Body,
+    ring: &cadio_model::Loop,
+    surface: &NurbsSurface,
+    tolerance: f64,
+) -> Option<(f64, f64)> {
+    let projection = TrimProjection::new(surface);
+    let mut area = 0.;
+    let mut term = 0.;
+    let ([start, _], _) = surface.domain();
+    let mut integrate = |end: f64, v: f64, delta: f64| {
+        for (a, b) in spans(&surface.knots_u, start, end) {
+            let half = (b - a) * 0.5;
+            for (node, w) in GAUSS {
+                let u = a + half * (1. + node);
+                let (p, du, dv) = evaluate(surface, u, v);
+                let normal = du.cross(dv);
+                let weight = delta * w * half;
+                area += weight * normal.length();
+                term += weight * Vector3::from(p).dot(normal) / 3.;
+            }
+        }
+    };
+    for c in &ring.coedges {
+        let edge = body.edge(c.edge)?;
+        let curve = body.curve(edge.curve)?;
+        let (gap, mut points) = projection.curve(curve)?;
+        if gap > tolerance {
+            return None;
+        }
+        if c.sense != body.edge_curve_sense(edge) {
+            points.reverse();
+        }
+        for pair in points.windows(2) {
+            let (u0, v0) = pair[0];
+            let (u1, v1) = pair[1];
+            if v0 == v1 {
+                continue;
+            }
+            // The Jacobian can jump at a knot in either direction.
+            // Keep the sign of the walk even for a descending segment.
+            for (a, b) in spans(&surface.knots_v, v0.min(v1), v0.max(v1)) {
+                let v = (a + b) * 0.5;
+                let u = u0 + (u1 - u0) * ((v - v0) / (v1 - v0));
+                integrate(u, v, (b - a).copysign(v1 - v0));
+            }
+        }
+    }
+    (area.abs() > 0.).then_some((area.abs(), term * area.signum()))
+}

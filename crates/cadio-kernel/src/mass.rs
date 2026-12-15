@@ -4,6 +4,7 @@ mod cylinder;
 use cylinder::cylinder_patch;
 pub use cylinder::patch_area_with_steps;
 mod polar;
+mod regular;
 mod shells;
 pub use shells::try_shell_volumes;
 
@@ -267,7 +268,7 @@ pub fn try_area(body: &Body) -> Result<f64, KernelError> {
             let Some(surface) = body.surface(face.surface) else {
                 continue;
             };
-            total += face_area(body, face, surface);
+            total += try_face_area(body, face, surface)?;
         }
     }
     Ok(total)
@@ -334,7 +335,7 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
             let Some(point) = any_boundary_point(body, face) else {
                 return 0.0;
             };
-            (normal.dot(Vector3::from(point)) * face_area(body, face, surface)) / 3.0
+            (normal.dot(Vector3::from(point)) * surface_area(body, face, surface)) / 3.0
         }
         SurfaceDef::Sphere { radius, .. } if face.is_pure_seam_loop() => {
             4. * std::f64::consts::PI * radius.powi(3) / 3.
@@ -435,7 +436,18 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
     }
 }
 
-pub(crate) fn face_area(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
+pub(crate) fn try_face_area(
+    body: &Body,
+    face: &Face,
+    surface: &SurfaceDef,
+) -> Result<f64, KernelError> {
+    if let Some((area, _)) = regular::terms(body, face, surface)? {
+        return Ok(area);
+    }
+    Ok(surface_area(body, face, surface))
+}
+
+fn surface_area(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
     match surface {
         SurfaceDef::Extrusion {
             generator,
