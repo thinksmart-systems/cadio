@@ -1406,3 +1406,5 @@ fn a_tool_splitting_a_selected_edge_cannot_redirect_a_round_to_one_fragment() {
         .count();
     assert_eq!(rejected, 1);
 }
+#[path = "fuse/crossing.rs"]
+mod crossing;

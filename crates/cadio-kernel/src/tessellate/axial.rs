@@ -379,6 +379,20 @@ pub(super) fn cylinder_strip(
     edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
     tolerance: Tolerance,
 ) -> Option<Vec<Triangle>> {
+    // A strip between two arcs is open at their common endpoints. Separate
+    // complete rims must stitch the last sample to the first on both loops.
+    // Leave those to the periodic triangulator, which preserves shared nodes.
+    if face.loops.len() == 2
+        && face.loops.iter().all(|ring| {
+            let [coedge] = ring.coedges.as_slice() else {
+                return false;
+            };
+            body.edge(coedge.edge)
+                .is_some_and(|e| e.vertices[0] == e.vertices[1])
+        })
+    {
+        return None;
+    }
     let rings = rings_of_cached(body, face, edge_cache, tolerance);
     if rings.len() != 2 || rings[0].len() < 2 || rings[1].len() < 2 {
         return None;
