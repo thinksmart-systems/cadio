@@ -235,9 +235,31 @@ pub(super) fn conforming_faces(
     }
     let mut conforming = BTreeSet::new();
     let mut perimeter = BTreeSet::new();
-    for &(face, _) in &grids {
+    for &(face, patch) in &grids {
         let edges = &face.loops[0].coedges;
-        if edges.iter().any(|c| cached.contains(&c.edge)) {
+        // A grid whose support misses a topological corner must follow
+        // the shared boundary too. Otherwise even its intermediate samples
+        // can pull a neighbouring wall away from the edge.
+        let shifted = |coedge: &cadio_model::Coedge| {
+            let Some(trim) = &coedge.pcurve else {
+                return false;
+            };
+            let Some(rim) = cache.get(&coedge.edge) else {
+                return false;
+            };
+            [(0., rim.first()), (1., rim.last())]
+                .into_iter()
+                .any(|(t, p)| {
+                    let uv = trim.point_at(t);
+                    let corner = crate::nurbs::evaluate(patch, uv.x, uv.y).0;
+                    p.is_some_and(|point| {
+                        *point != corner
+                            && point.distance(corner)
+                                <= face.tolerance.linear.max(body.tolerance.linear)
+                    })
+                })
+        };
+        if edges.iter().any(|c| cached.contains(&c.edge)) || edges.iter().any(shifted) {
             conforming.insert(face.id);
             perimeter.extend(edges.iter().map(|c| c.edge));
         }
@@ -291,19 +313,6 @@ pub(super) fn conforming_faces(
         }
     }
     conforming
-}
-
-/// A grid over a whole free-form patch, at a step count that depends only on the patch's own
-/// size and the tolerance — so two faces sharing a boundary sample it the same way, which is
-/// what keeps the mesh watertight — plus a few layers near each edge where the boundary
-/// curve's own bow asks for them.
-#[allow(dead_code)]
-fn patch_grid(
-    surface: &cadio_model::NurbsSurface,
-    sense: Sense,
-    tolerance: Tolerance,
-) -> Vec<Triangle> {
-    patch_grid_with_ring(surface, sense, tolerance, None)
 }
 
 fn grid_positions(
@@ -379,6 +388,7 @@ pub(super) fn patch_grid_with_ring(
     sense: Sense,
     tolerance: Tolerance,
     outer_ring: Option<&[Point3]>,
+    corner_tolerance: f64,
 ) -> Vec<Triangle> {
     let (domain_u, domain_v) = surface.domain();
     let closed_u = crate::nurbs_intersect::closes_along(surface, true);
@@ -435,7 +445,7 @@ pub(super) fn patch_grid_with_ring(
         && columns >= 3
         && rows >= 3
         && let Some(conformed) =
-            conformed_patch_grid(surface, sense, tolerance, &us, &vs, &grid, outer)
+            conformed_patch_grid(surface, sense, corner_tolerance, &us, &vs, &grid, outer)
     {
         return conformed;
     }
@@ -546,7 +556,7 @@ fn emit_patch_quad(
 fn conformed_patch_grid(
     surface: &cadio_model::NurbsSurface,
     sense: Sense,
-    tolerance: Tolerance,
+    corner_tolerance: f64,
     us: &[f64],
     vs: &[f64],
     grid: &[Point3],
@@ -554,8 +564,28 @@ fn conformed_patch_grid(
 ) -> Option<Vec<Triangle>> {
     let (columns, rows) = (us.len(), vs.len());
     let at = |i: usize, j: usize| grid[i * rows + j];
-    let max_gap = tolerance.linear.max(0.05 * patch_extent(surface)).max(1e-2);
-    let outer_uv = project_ring_to_patch_boundary(surface, us, vs, grid, outer, max_gap)?;
+    let max_gap = corner_tolerance.max(0.05 * patch_extent(surface)).max(1e-2);
+    let mut outer_uv = project_ring_to_patch_boundary(surface, us, vs, grid, outer, max_gap)?;
+    // Give the closest cached sample both side coordinates. A point that
+    // projects slightly inside one strip is also the adjoining strip's end.
+    // Keep the original 3D point and every other sample on its own side.
+    for (i, j) in [
+        (0, 0),
+        (columns - 1, 0),
+        (columns - 1, rows - 1),
+        (0, rows - 1),
+    ] {
+        let corner = at(i, j);
+        if let Some((index, gap)) = outer
+            .iter()
+            .map(|p| p.distance(corner))
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            && gap <= corner_tolerance
+        {
+            outer_uv[index] = Point3::new(us[i], vs[j], 0.);
+        }
+    }
 
     let mut triangles = Vec::with_capacity(columns * rows * 2 + outer.len() * 2);
     // Interior quads `[1..columns-2] x [1..rows-2]`.

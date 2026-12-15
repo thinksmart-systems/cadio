@@ -1217,10 +1217,28 @@ fn a_regular_patch_meets_an_edge_sampled_neighbour_without_a_t_junction() {
         });
         body.shells[0].faces[i] = face;
     }
-    cadio_kernel::validate::validate(&body).expect("valid box geometry");
-    let mesh = tessellate(&body, tol).expect("valid box geometry");
-    assert!(is_closed(&mesh));
-    assert!((mesh_volume(&mesh) - 64.).abs() < 1e-9);
+    let check = |body: &cadio_model::Body| {
+        cadio_kernel::validate::validate(body).expect("valid box geometry");
+        for linear in [tol.linear * 0.01, tol.linear, 0.01] {
+            let mesh = tessellate(body, Tolerance { linear, ..tol }).expect("valid box geometry");
+            assert!(is_closed(&mesh));
+            assert!((mesh_volume(&mesh) - 64.).abs() < 1e-9);
+        }
+    };
+    check(&body);
+    // A shared vertex may lie just inside one side of a support. Both
+    // strips still need the exact cached corner, including at a T-junction.
+    for face in &body.shells[0].faces[1..] {
+        let mut shifted = body.clone();
+        let SurfaceDef::Nurbs(patch) = &mut shifted.surfaces[face.surface.0] else {
+            unreachable!()
+        };
+        let direction = (patch.control[0][0] - patch.control[1][0])
+            .normalized()
+            .unwrap();
+        patch.control[0][0] = patch.control[0][0] + direction * (tol.linear * 0.1);
+        check(&shifted);
+    }
 }
 
 #[test]

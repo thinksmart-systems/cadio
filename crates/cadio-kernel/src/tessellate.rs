@@ -519,7 +519,11 @@ fn face_triangles(
             }
             let outer_ring = (rings.len() == 1 && conforming).then(|| rings[0].as_slice());
             triangles.extend(patch_grid_with_ring(
-                surface, face.sense, tolerance, outer_ring,
+                surface,
+                face.sense,
+                tolerance,
+                outer_ring,
+                face.tolerance.linear.max(body.tolerance.linear),
             ));
         }
         SurfaceDef::Offset { .. } => {
