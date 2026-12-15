@@ -12,7 +12,7 @@
 //! properties come for free, and nothing is tessellated.
 
 use cadio_model::{
-    Body, CurveDef, EntityId, Point2, Point3, Profile, Segment, Sense, Sweep, Turn, Vector3,
+    Body, CurveDef, EntityId, Point2, Profile, Segment, Sense, Sweep, Turn, Vector3,
 };
 
 use crate::capability::{Capability, Limit};
@@ -42,7 +42,7 @@ pub fn fillet_vertical_edges(
             what: "a fillet needs a positive radius",
         });
     }
-    let (profile, sweep) = verified_sweep_profile(body)?;
+    let (profile, sweep) = verified_sweep_profile(body, body.sweep)?;
     let corners = corners_of(&profile)?;
 
     // Which corner each selected edge names: the seam at corner i stands at the point
@@ -114,8 +114,11 @@ pub fn fillet_vertical_edges(
 }
 
 /// Recover a straight-edged profile only when its sweep reproduces the evaluated body.
-pub(crate) fn verified_sweep_profile(body: &Body) -> Result<(Profile, Sweep), KernelError> {
-    let (profile, sweep) = profile_of(body)?;
+pub(crate) fn verified_sweep_profile(
+    body: &Body,
+    candidate: Option<Sweep>,
+) -> Result<(Profile, Sweep), KernelError> {
+    let (profile, sweep) = profile_of(body, candidate)?;
     // The reconstruction must be the *same* body, or the profile was read from the wrong
     // faces. Counts alone are not enough — a four-sided prism has a box's 6 / 12 / 8 — so
     // the vertices are compared too.
@@ -141,10 +144,9 @@ pub(crate) fn verified_sweep_profile(body: &Body) -> Result<(Profile, Sweep), Ke
 }
 
 /// The profile a prism was swept from, and how far it runs below and above the plane.
-fn profile_of(body: &Body) -> Result<(Profile, Sweep), KernelError> {
-    // The body says how it was swept. Guessing from face normals is what let a slot on xz
-    // be rebuilt as a box, so a body without a record is refused rather than interpreted.
-    let Some(sweep) = body.sweep else {
+fn profile_of(body: &Body, candidate: Option<Sweep>) -> Result<(Profile, Sweep), KernelError> {
+    // Use the recorded plane. Guessing from face normals can turn a slot into a box.
+    let Some(sweep) = candidate else {
         return Err(KernelError::unsupported(
             Capability::FilletVerticalEdges,
             "this body was not swept from a profile — a boolean rebuilt it — so it has no \
@@ -210,8 +212,24 @@ fn profile_of(body: &Body) -> Result<(Profile, Sweep), KernelError> {
     // The sweep takes a positive distance each way from the profile's plane.
     let below = -bottom_offset;
     let above = top_offset;
+    // The lower cap of a cellular solid is oriented outwards. A profile
+    // winds counter-clockwise when viewed along the positive sweep axis.
+    let mut profile = Profile::from_segments(segments);
+    if profile.signed_area() < 0.0 {
+        profile = Profile::from_segments(
+            profile
+                .segments()
+                .iter()
+                .rev()
+                .map(|s| Segment::Line {
+                    from: s.end(),
+                    to: s.start(),
+                })
+                .collect(),
+        );
+    }
     Ok((
-        Profile::from_segments(segments),
+        profile,
         Sweep {
             plane: sweep.plane,
             below,
@@ -220,31 +238,27 @@ fn profile_of(body: &Body) -> Result<(Profile, Sweep), KernelError> {
     ))
 }
 
-/// Whether two bodies stand on the same vertices, compared as sets and within the body's
-/// own linear tolerance. The rebuilt body comes from the same sweep code as the input, so a
-/// genuine prism matches to the last ulp and a misread one does not match at all.
+/// Match vertices one-to-one within the model tolerance. Sorting by x, y,
+/// z pairs unrelated corners as soon as a trimmed edge shifts by an ulp.
 fn same_vertices(a: &Body, b: &Body) -> bool {
-    let key = |body: &Body| {
-        let mut points: Vec<[f64; 3]> = body
-            .vertices
-            .iter()
-            .map(|vertex| [vertex.point.x, vertex.point.y, vertex.point.z])
-            .collect();
-        points.sort_by(|left, right| {
-            left[0]
-                .total_cmp(&right[0])
-                .then(left[1].total_cmp(&right[1]))
-                .then(left[2].total_cmp(&right[2]))
-        });
-        points
-    };
-    let (left, right) = (key(a), key(b));
+    use crate::spatial::{Aabb3, Bvh};
+
     let tolerance = a.tolerance.linear.max(b.tolerance.linear);
-    left.len() == right.len()
-        && left
-            .iter()
-            .zip(&right)
-            .all(|(one, other)| (0..3).all(|axis| (one[axis] - other[axis]).abs() <= tolerance))
+    let vertices: Vec<_> = a
+        .vertices
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (i, Aabb3::new(v.point, v.point)))
+        .collect();
+    let index = Bvh::build(&vertices);
+    let mut used = vec![false; vertices.len()];
+    b.vertices.iter().all(|v| {
+        let bounds = Aabb3::new(v.point, v.point).expanded(tolerance);
+        let [i] = index.query_aabb(bounds)[..] else {
+            return false;
+        };
+        !std::mem::replace(&mut used[i], true)
+    })
 }
 
 /// One cap's boundary as profile segments, in loop order.
@@ -266,26 +280,21 @@ fn cap_segments(
             let Some(edge) = body.edge(coedge.edge) else {
                 continue;
             };
-            let Some(CurveDef::Line {
-                origin,
-                direction,
-                length,
-            }) = body.curve(edge.curve)
-            else {
+            if !matches!(body.curve(edge.curve), Some(CurveDef::Line { .. })) {
                 return Err(KernelError::unsupported(
                     Capability::FilletVerticalEdges,
                     "a cap with a curved boundary is outside this closure",
                 ));
+            }
+            // The edge is trimmed. Its carrier can run past either vertex.
+            let [Some(a), Some(b)] = edge.vertices.map(|id| body.vertex(id)) else {
+                return Err(KernelError::Degenerate {
+                    what: "a cap edge has no endpoints",
+                });
             };
-            let end = Point3::new(
-                origin.x + direction.x * length,
-                origin.y + direction.y * length,
-                origin.z + direction.z * length,
-            );
-            // The coedge's sense says which way this loop travels along the edge.
             let (from, to) = match coedge.sense {
-                Sense::Forward => (*origin, end),
-                Sense::Reversed => (end, *origin),
+                Sense::Forward => (a.point, b.point),
+                Sense::Reversed => (b.point, a.point),
             };
             segments.push(Segment::Line {
                 from: plane.to_2d(from),
@@ -469,7 +478,7 @@ fn round(
 /// material in rather than taking it away, which is a different operation with its own
 /// closed form. Picking a concave edge by hand is still refused by name.
 pub fn convex_vertical_edges(body: &Body) -> Vec<EntityId> {
-    let Ok((profile, sweep)) = profile_of(body) else {
+    let Ok((profile, sweep)) = profile_of(body, body.sweep) else {
         return Vec::new();
     };
     let Ok(corners) = corners_of(&profile) else {

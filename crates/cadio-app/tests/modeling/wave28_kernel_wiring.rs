@@ -709,3 +709,47 @@ fn wave28_inspector_reads_structured_diagnostics() {
         assert!(visual.has(&format!("inspector:heal:rule:{rule}")));
     }
 }
+
+#[test]
+fn a_cellular_union_can_be_rounded_and_replayed() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    for _ in 0..2 {
+        dispatch(
+            &registry,
+            &mut session,
+            "doc.create_body",
+            json!({"width":20,"height":20,"below":2,"above":2}),
+        )
+        .unwrap();
+    }
+    dispatch(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({"id":"f2","x":5,"y":5,"z":0}),
+    )
+    .unwrap();
+    dispatch(
+        &registry,
+        &mut session,
+        "doc.boolean",
+        json!({"a":"f1","b":"f2","operation":"union","fuzzy_tolerance":0.001}),
+    )
+    .unwrap();
+    dispatch(
+        &registry,
+        &mut session,
+        "doc.fillet",
+        json!({"id":"f3","radius":0.5}),
+    )
+    .unwrap();
+    let saved = cadio_model::Document::parse(&program::save(&session).to_text()).unwrap();
+    let reopened = program::replay(&registry, &saved).unwrap();
+    // Six convex corners each lose a square less a quarter circle.
+    let expected = 2300.0 - 6.0 * (1.0 - std::f64::consts::FRAC_PI_4);
+    for doc in [&session, &reopened] {
+        assert!((feature_volume(doc, "f3") - expected).abs() < 1e-6);
+        cadio_kernel::validate::validate(&feature_body(doc, "f3")).unwrap();
+    }
+}

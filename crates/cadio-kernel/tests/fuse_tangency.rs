@@ -368,3 +368,53 @@ fn narrow_overlaps_larger_than_resolution_survive_on_either_side_of_the_rim() {
         }
     }
 }
+
+#[test]
+fn common_sweeps_survive_cellular_booleans_and_round_on_their_original_axis() {
+    use BooleanOperation::{Intersection, Removal, Union};
+    use cadio_kernel::fillet::{convex_vertical_edges, fillet_vertical_edges};
+    let t = Tolerance::default();
+    let a = box_body(-10., -10., -2., 20., 20., 4.);
+    let b = box_body(-5., -5., -2., 20., 20., 4.);
+    for angle in [0.0, 37.0] {
+        let a = a.rotated_about(cadio_model::Axis::X, angle);
+        let b = b.rotated_about(cadio_model::Axis::X, angle);
+        for (op, expected, convex) in [
+            (Removal, 700.0, 5),
+            (Intersection, 900.0, 4),
+            (Union, 2300.0, 6),
+        ] {
+            let fused = cadio_kernel::fuse::general_fuse(&a, &b, op, t).unwrap();
+            assert!(!fused.journal.is_empty());
+            assert_eq!(
+                fused.body.sweep.unwrap().plane,
+                a.sweep.unwrap().plane,
+                "{op:?}"
+            );
+            validate(&fused.body).unwrap();
+            let edges = convex_vertical_edges(&fused.body);
+            assert_eq!(edges.len(), convex);
+            let rounded = fillet_vertical_edges(&fused.body, &edges, 0.5).unwrap();
+            validate(&rounded).unwrap();
+            assert!(is_closed(&tessellate(&rounded, t).unwrap()));
+            let loss = convex as f64 * (1.0 - std::f64::consts::FRAC_PI_4);
+            assert!((mass::volume(&rounded) - (expected - loss)).abs() < 1e-6);
+        }
+    }
+    // A whole cap fills an inner loop in either operand order. Removing the
+    // same tool instead must preserve that hole.
+    let inner = box_body(-3., -3., -2., 6., 6., 4.);
+    for (first, second) in [(&a, &inner), (&inner, &a)] {
+        let joined = cadio_kernel::fuse::general_fuse(first, second, Union, t).unwrap();
+        assert_eq!(joined.body.face_count(), 6);
+        assert!(joined.body.sweep.is_some());
+        assert!((mass::volume(&joined.body) - 1600.0).abs() < 1e-6);
+    }
+    let holed = cadio_kernel::fuse::general_fuse(&a, &inner, Removal, t).unwrap();
+    assert!(holed.body.sweep.is_none());
+    assert!((mass::volume(&holed.body) - 1456.0).abs() < 1e-6);
+    // A pocket has no single sweep and must never borrow the stock's profile.
+    let pocket = box_body(-3., -3., 0., 6., 6., 4.);
+    let cut = cadio_kernel::fuse::general_fuse(&a, &pocket, Removal, t).unwrap();
+    assert!(cut.body.sweep.is_none());
+}

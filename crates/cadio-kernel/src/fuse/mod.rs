@@ -440,7 +440,7 @@ pub fn general_fuse_with_options(
     };
     let kept = upright_frames(kept);
     let next_id = max_entity_id(a).max(max_entity_id(b)) + 1;
-    let built = assemble_cells(
+    let mut built = assemble_cells(
         &kept,
         &faces_a,
         &faces_b,
@@ -454,6 +454,15 @@ pub fn general_fuse_with_options(
             error.check()
         ))
     })?;
+    // A planar cell result may still be the same extrusion of a different
+    // outline. Keep the input axis only after reproducing the actual solid.
+    if let (Some(first), Some(second)) = (a.sweep, b.sweep)
+        && (first.plane.normal - second.plane.normal).length() <= tolerance.angular
+    {
+        built.body.sweep = crate::fillet::verified_sweep_profile(&built.body, Some(first))
+            .ok()
+            .map(|(_, sweep)| sweep);
+    }
     Ok(built)
 }
 

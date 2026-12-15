@@ -1199,13 +1199,14 @@ pub(super) fn cut_through_face(
     // through. Every other face is its trim, and the box only says how far the chart reaches.
     let trim = crate::classify::PreparedFaceTrim::new(body, face, tolerance);
     let inside = |point: Point2| {
-        trim.as_ref()
-            .is_some_and(|t| t.contains_uv((point.x, point.y)))
-            || face.domain.is_some_and(|domain| {
-                let admitted = (domain.u1 - domain.u0).max(domain.v1 - domain.v0) * 1e-6;
-                (domain.u0 - admitted..=domain.u1 + admitted).contains(&point.x)
-                    && (domain.v0 - admitted..=domain.v1 + admitted).contains(&point.y)
-            })
+        if let Some(trim) = &trim {
+            return trim.contains_uv((point.x, point.y));
+        }
+        face.domain.is_some_and(|domain| {
+            let admitted = (domain.u1 - domain.u0).max(domain.v1 - domain.v0) * 1e-6;
+            (domain.u0 - admitted..=domain.u1 + admitted).contains(&point.x)
+                && (domain.v0 - admitted..=domain.v1 + admitted).contains(&point.y)
+        })
     };
     // Anywhere along it is enough: a cut that crosses one piece of a chart crosses the whole chart,
     // and the piece it was handed is only the part of it this face states.
