@@ -345,10 +345,6 @@ pub fn replay_document_cancellable_with_prior_scope(
     if sink.is_cancelled() {
         return Err(RebuildError::Cancelled { generation });
     }
-    session.merge_display_faces();
-    if sink.is_cancelled() {
-        return Err(RebuildError::Cancelled { generation });
-    }
     session.set_recording(true);
     session.set_program(resolved_doc.program);
     Ok(session)

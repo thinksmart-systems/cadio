@@ -268,23 +268,6 @@ impl Session {
         }
     }
 
-    /// Join the cells of every body into the faces a person reads.
-    ///
-    /// A boolean returns its cell decomposition, which is what a later boolean is built on; a
-    /// window shows faces, so the join happens once, when a document has finished replaying.
-    pub fn merge_display_faces(&mut self) {
-        let tolerance = cadio_model::Tolerance::default();
-        for feature in &mut self.document.features {
-            let Some(body) = feature.body.as_ref() else {
-                continue;
-            };
-            let joined = cadio_kernel::solid_boolean::merge_faces(body, tolerance);
-            if joined.face_count() != body.face_count() {
-                feature.body = Some(std::sync::Arc::new(joined));
-            }
-        }
-    }
-
     pub fn selected_feature_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self
             .view
