@@ -21,9 +21,8 @@ mod trimmed;
 
 use axial::{axial_domain, cone_apex_fan, cylinder_domain_strip, cylinder_strip};
 use grid::{
-    ChordalPatchSampler, c0_interior_knots, face_shares_cached_boundary, max_normal_turn,
-    normal_angle, nurbs_region, oriented, patch_grid_with_ring, patch_steps_of,
-    point_to_segment_distance, unit_normal,
+    ChordalPatchSampler, c0_interior_knots, max_normal_turn, normal_angle, nurbs_region, oriented,
+    patch_grid_with_ring, patch_steps_of, point_to_segment_distance, unit_normal,
 };
 pub(crate) use grid::{patch_steps, uniform_positions};
 use periodic::{
@@ -101,11 +100,21 @@ pub fn tessellate_faces(
     body: &Body,
     tolerance: Tolerance,
 ) -> Result<Vec<(EntityId, Vec<Triangle>)>, KernelError> {
-    let edge_cache = discretize_edges(body, tolerance);
+    let mut edge_cache = discretize_edges(body, tolerance);
+    let conforming = grid::conforming_faces(body, &mut edge_cache, tolerance);
     let mut meshes = Vec::new();
     for shell in &body.shells {
         for face in &shell.faces {
-            meshes.push((face.id, face_triangles(body, face, &edge_cache, tolerance)?));
+            meshes.push((
+                face.id,
+                face_triangles(
+                    body,
+                    face,
+                    &edge_cache,
+                    tolerance,
+                    conforming.contains(&face.id),
+                )?,
+            ));
         }
     }
     Ok(meshes)
@@ -231,6 +240,7 @@ fn face_triangles(
     face: &Face,
     edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
     tolerance: Tolerance,
+    conforming: bool,
 ) -> Result<Vec<Triangle>, KernelError> {
     let mut triangles = Vec::new();
     let Some(surface) = body.surface(face.surface) else {
@@ -507,9 +517,7 @@ fn face_triangles(
                      build",
                 ));
             }
-            let outer_ring = (rings.len() == 1
-                && face_shares_cached_boundary(body, face, edge_cache, tolerance))
-            .then(|| rings[0].as_slice());
+            let outer_ring = (rings.len() == 1 && conforming).then(|| rings[0].as_slice());
             triangles.extend(patch_grid_with_ring(
                 surface, face.sense, tolerance, outer_ring,
             ));

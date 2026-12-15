@@ -192,52 +192,101 @@ pub(super) fn nurbs_region(
     )
 }
 
-/// True when `face` shares at least one boundary edge with an adjacent face whose mesh uses
-/// `edge_cache` vertices (i.e. anything other than an untrimmed `patch_grid` NURBS face).
-pub(super) fn face_shares_cached_boundary(
+/// A complete patch next to a trimmed face conforms its perimeter to the
+/// edge cache. At the other side of that patch the neighbour can still be
+/// using a regular grid. Carry its actual rows into the shared perimeter.
+pub(super) fn conforming_faces(
     body: &Body,
-    face: &cadio_model::Face,
-    edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
+    cache: &mut BTreeMap<EntityId, Vec<Point3>>,
     tolerance: Tolerance,
-) -> bool {
-    let face_edges: BTreeSet<EntityId> = face
-        .loops
+) -> BTreeSet<EntityId> {
+    if !body
+        .surfaces
         .iter()
-        .flat_map(|loop_| loop_.coedges.iter().map(|coedge| coedge.edge))
-        .collect();
-    if face_edges.is_empty() {
-        return false;
+        .any(|s| matches!(s, SurfaceDef::Nurbs(_)))
+    {
+        return BTreeSet::new();
     }
-    body.shells.iter().any(|shell| {
-        shell.faces.iter().any(|other| {
-            if other.id == face.id {
-                return false;
-            }
-            let shares = other.loops.iter().any(|loop_| {
-                loop_
-                    .coedges
+    let mut cached = BTreeSet::new();
+    let mut grids = Vec::new();
+    for face in body.shells.iter().flat_map(|s| &s.faces) {
+        if let Some(SurfaceDef::Nurbs(patch)) = body.surface(face.surface)
+            && face.loops.len() == 1
+            && !crate::nurbs::folds(patch)
+            && matches!(
+                nurbs_region(
+                    body,
+                    face,
+                    patch,
+                    &rings_of_cached(body, face, cache, tolerance),
+                    tolerance
+                ),
+                Region::Full
+            )
+        {
+            grids.push((face, patch));
+        } else {
+            cached.extend(
+                face.loops
                     .iter()
-                    .any(|coedge| face_edges.contains(&coedge.edge))
-            });
-            if !shares {
-                return false;
+                    .flat_map(|l| l.coedges.iter().map(|c| c.edge)),
+            );
+        }
+    }
+    let mut conforming = BTreeSet::new();
+    let mut perimeter = BTreeSet::new();
+    for &(face, _) in &grids {
+        let edges = &face.loops[0].coedges;
+        if edges.iter().any(|c| cached.contains(&c.edge)) {
+            conforming.insert(face.id);
+            perimeter.extend(edges.iter().map(|c| c.edge));
+        }
+    }
+    for (face, patch) in grids {
+        if conforming.contains(&face.id) {
+            continue;
+        }
+        let mut positions = None;
+        for coedge in &face.loops[0].coedges {
+            if !perimeter.contains(&coedge.edge) {
+                continue;
             }
-            match body.surface(other.surface) {
-                Some(SurfaceDef::Nurbs(other_surf)) => {
-                    if other.loops.len() > 1 || crate::nurbs::folds(other_surf) {
-                        return true;
+            let Some(cadio_model::PCurve::Line2 { from, to }) = &coedge.pcurve else {
+                continue;
+            };
+            let (us, vs) = positions.get_or_insert_with(|| grid_positions(patch, tolerance));
+            let (axis, start, end, along_u) = if from.y == to.y {
+                (us, from.x, to.x, true)
+            } else if from.x == to.x {
+                (vs, from.y, to.y, false)
+            } else {
+                continue;
+            };
+            let Some(points) = cache.get_mut(&coedge.edge) else {
+                continue;
+            };
+            if points.len() < 2 {
+                continue;
+            }
+            let mut samples: Vec<_> = axis
+                .iter()
+                .copied()
+                .filter(|&t| start.min(end) < t && t < start.max(end))
+                .map(|t| {
+                    if along_u {
+                        crate::nurbs::evaluate(patch, t, from.y).0
+                    } else {
+                        crate::nurbs::evaluate(patch, from.x, t).0
                     }
-                    let other_rings = rings_of_cached(body, other, edge_cache, tolerance);
-                    !other_rings.is_empty()
-                        && !matches!(
-                            nurbs_region(body, other, other_surf, &other_rings, tolerance),
-                            Region::Full
-                        )
-                }
-                _ => true,
+                })
+                .collect();
+            if start > end {
+                samples.reverse();
             }
-        })
-    })
+            points.splice(1..points.len() - 1, samples);
+        }
+    }
+    conforming
 }
 
 /// A grid over a whole free-form patch, at a step count that depends only on the patch's own
@@ -253,15 +302,10 @@ fn patch_grid(
     patch_grid_with_ring(surface, sense, tolerance, None)
 }
 
-/// Triangulate an untrimmed NURBS patch using `ChordalPatchSampler` for the interior grid,
-/// optionally conforming the outer boundary strip to `outer_ring` so shared `edge_cache` vertices
-/// stay bit-identical with adjacent faces.
-pub(super) fn patch_grid_with_ring(
+fn grid_positions(
     surface: &cadio_model::NurbsSurface,
-    sense: Sense,
     tolerance: Tolerance,
-    outer_ring: Option<&[Point3]>,
-) -> Vec<Triangle> {
+) -> (Vec<f64>, Vec<f64>) {
     let (domain_u, domain_v) = surface.domain();
     let (steps_u, steps_v) = ChordalPatchSampler::new(tolerance).iso_steps(surface);
 
@@ -320,6 +364,22 @@ pub(super) fn patch_grid_with_ring(
         vs.retain(|v| (domain_v[1] - *v).abs() > 1e-12);
     }
 
+    (us, vs)
+}
+
+/// Triangulate an untrimmed NURBS patch using `ChordalPatchSampler` for the interior grid,
+/// optionally conforming the outer boundary strip to `outer_ring` so shared `edge_cache` vertices
+/// stay bit-identical with adjacent faces.
+pub(super) fn patch_grid_with_ring(
+    surface: &cadio_model::NurbsSurface,
+    sense: Sense,
+    tolerance: Tolerance,
+    outer_ring: Option<&[Point3]>,
+) -> Vec<Triangle> {
+    let (domain_u, domain_v) = surface.domain();
+    let closed_u = crate::nurbs_intersect::closes_along(surface, true);
+    let closed_v = crate::nurbs_intersect::closes_along(surface, false);
+    let (mut us, mut vs) = grid_positions(surface, tolerance);
     // When conforming the boundary strip to an outer ring, ensure any non-3x3 patch has a
     // non-degenerate interior rectangle `[1..columns-2] x [1..rows-2]` (at least 4x4).
     if outer_ring.is_some() && !closed_u && !closed_v {

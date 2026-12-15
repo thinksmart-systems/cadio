@@ -1167,3 +1167,58 @@ fn cylinder_with_nurbs_side_hole_loop_marked_non_internal_meshes_hole_conformall
         "cylinder wall must cut out the internal=false NURBS side-bore hole"
     );
 }
+
+#[test]
+fn a_regular_patch_meets_an_edge_sampled_neighbour_without_a_t_junction() {
+    use cadio_model::{NurbsSurface, PCurve};
+    let tol = Tolerance::default();
+    let mut body = extrude(
+        &Profile::rectangle(8., 4.),
+        Limit::offset(1.),
+        Limit::offset(1.),
+        tol,
+    )
+    .expect("valid box geometry");
+    // Leave one planar face. Its neighbours use edge samples, while the
+    // opposite face uses a regular grid with a midpoint on each side.
+    for i in 1..body.shells[0].faces.len() {
+        let mut face = body.shells[0].faces[i].clone();
+        let corners = [
+            Point2::new(0., 0.),
+            Point2::new(1., 0.),
+            Point2::new(1., 1.),
+            Point2::new(0., 1.),
+        ];
+        let mut points = Vec::new();
+        for (j, c) in face.loops[0].coedges.iter_mut().enumerate() {
+            let e = body.edge(c.edge).expect("valid box geometry");
+            let backwards = c.sense == Sense::Reversed;
+            points.push(
+                body.vertex(e.vertices[usize::from(backwards)])
+                    .unwrap()
+                    .point,
+            );
+            let (mut from, mut to) = (corners[j], corners[(j + 1) % 4]);
+            if c.sense != body.edge_curve_sense(e) {
+                std::mem::swap(&mut from, &mut to);
+            }
+            c.pcurve = Some(PCurve::Line2 { from, to });
+        }
+        // The extrusion's wires run clockwise from outside the material.
+        face.sense = Sense::Reversed;
+        face.domain = Some(Domain::new(0., 1., 0., 1.));
+        body.surfaces[face.surface.0] = SurfaceDef::nurbs(NurbsSurface {
+            degree_u: 1,
+            degree_v: 1,
+            knots_u: vec![0., 0., 1., 1.],
+            knots_v: vec![0., 0., 1., 1.],
+            control: vec![vec![points[0], points[3]], vec![points[1], points[2]]],
+            weights: vec![vec![1.; 2]; 2],
+        });
+        body.shells[0].faces[i] = face;
+    }
+    cadio_kernel::validate::validate(&body).expect("valid box geometry");
+    let mesh = tessellate(&body, tol).expect("valid box geometry");
+    assert!(is_closed(&mesh));
+    assert!((mesh_volume(&mesh) - 64.).abs() < 1e-9);
+}
