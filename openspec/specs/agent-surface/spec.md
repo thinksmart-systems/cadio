@@ -9,22 +9,25 @@ call, from where, touching which files) and the ordering rule when a person and 
 
 ### Requirement: The agent's verbs are the registry
 
-The channel SHALL expose exactly the registered commands as its tools, one tool per command id, with
-that command's declared parameter schema, and SHALL NOT carry a second vocabulary, a hand-written
-wrapper or a curated subset.
+The channel SHALL derive every exposed verb and parameter schema exclusively from the authoritative command registry without a second vocabulary. The Unix socket (`system.commands`) and `cadio mcp --raw-tools` SHALL enumerate every command 1:1; default `cadio mcp` compact mode SHALL expose the same registry through an O(1) progressive-disclosure facade (`cmd_catalog`, `cmd_exec`, `cadio_eval`, `cadio_inspect`).
 
 #### Scenario: A command registered today is a tool today
 
-- **WHEN** the tool list is requested
-- **THEN** every id the command registry reports appears exactly once, with the parameter schema the
-  command declared
+- **WHEN** the tool list is requested via `system.commands` or `cadio mcp --raw-tools`
+- **THEN** every id the command registry reports appears exactly once, with the parameter schema the command declared
 - **AND** every listed tool names an id the registry has
 
 #### Scenario: A tool call runs the command a person's click runs
 
-- **WHEN** a tool is called with parameters
+- **WHEN** a tool is called with parameters (directly in raw mode or via `cmd_exec` in compact mode)
 - **THEN** the same registry entry runs with those parameters
 - **AND** the tool's result is that command's result, field for field
+
+#### Scenario: Compact MCP mode keeps `tools/list` O(1) without losing registry access
+
+- **WHEN** `tools/list` is requested from `cadio mcp` in default compact mode
+- **THEN** `tools/list` returns `cmd_catalog`, `cmd_exec`, `cadio_eval`, and `cadio_inspect` within `<= 8,000` serialized JSON bytes
+- **AND** calling `cmd_catalog` with any registered command id returns that command's exact parameter and result schema from the registry
 
 ### Requirement: A refusal is an outcome, not a protocol error
 
@@ -161,3 +164,105 @@ running window or a session with no window.
 - **WHEN** the same tool is called in the window and headless
 - **THEN** both answer with the same result shape and the same refusals
 - **AND** a capture works in both, with no window in the second
+
+### Requirement: Single-turn fused evaluation (`cadio_eval`) is atomic and path-scoped
+
+`cadio_eval` SHALL evaluate a Rust DSL source or typed step batch and execute any requested `out[]` exports or captures within one transactional turn, validating every `out[]` path against `allow_paths` before mutating the document and returning `.png` captures inline as MCP image blocks.
+
+#### Scenario: Fused build, export, and inline PNG preview succeed in one turn
+
+- **WHEN** `cadio_eval` is called with valid geometry steps and `out: ["<allowed>/part.step", "<allowed>/preview.png"]`
+- **THEN** the document advances once, both files are written inside `allow_paths`, and the tool response includes a compact delta summary plus an inline `image/png` block
+
+#### Scenario: Out-of-scope output path refuses before any mutation
+
+- **WHEN** `cadio_eval` is called with valid geometry steps and an `out[]` path outside `allow_paths`
+- **THEN** it refuses with `path_refused`, writes no files, and leaves the document revision unchanged
+
+### Requirement: Compact inspection reports delta-first observations and `sync:` staleness
+
+`cadio_inspect` SHALL return delta-first summaries that collapse unchanged healthy bodies on multi-body edits and SHALL report `sync:` staleness markers whenever the document revision exceeds the revision of a previously exported or captured artifact in the session.
+
+#### Scenario: Editing a body after export flags the prior artifact as stale
+
+- **WHEN** a session exports `part.step` at revision `r` and subsequently mutates the document to revision `r + 1`
+- **THEN** `cadio_inspect` reports `sync:` staleness naming `part.step` and both revisions
+- **AND** re-exporting `part.step` at revision `r + 1` clears that staleness marker
+
+### Requirement: Cadio exports its live session as an aP FileServer at `/mnt/cadio`
+
+Cadio SHALL expose an `aP` v1 wire-compatible `FileServer` over a same-user Unix domain socket (`cadio.ap.sock`, mode `0600` in a `0700` private directory) with the fixed tree `/doc/{revision,tree.json,report.json}`, `/view/capture.png`, `/plan/run`, `/ctl`, and `/journal`. All read-only observation files and all directories SHALL reject write opens at dial time with `ErrorCode::NoAccess`, and `create` and `remove` SHALL return `ErrorCode::Unsupported`.
+
+#### Scenario: Walking and reading the `/mnt/cadio` tree
+
+- **WHEN** an `aP` client walks from `Fid::ROOT` and reads `/`, `/doc`, `/view`, and `/plan`
+- **THEN** `/` lists `ctl`, `doc`, `journal`, `plan`, and `view` in deterministic sorted order
+- **AND** `/doc` lists `report.json`, `revision`, and `tree.json`
+- **AND** `/view` lists `capture.png` and `/plan` lists `run`
+
+#### Scenario: Read-only files reject writes structurally at open time
+
+- **WHEN** an `aP` client attempts `open` with `Write`, `WriteExclusive`, or `ReadWrite` on `/doc/revision`, `/doc/tree.json`, `/doc/report.json`, `/view/capture.png`, `/journal`, or any directory
+- **THEN** the server returns `ErrorCode::NoAccess`
+- **AND** the document revision and state remain unchanged
+
+#### Scenario: Observations do not mutate the document or pollute the journal
+
+- **WHEN** an `aP` client reads `/doc/revision`, `/doc/tree.json`, `/doc/report.json`, and `/journal`
+- **THEN** `/doc/revision` returns the decimal revision string, `/doc/tree.json` returns the `observe.document` payload, and `/doc/report.json` returns the `observe.report` Model Report
+- **AND** the document revision does not advance and no journal entry is recorded for those reads
+
+### Requirement: Control (`/ctl`) and plan (`/plan/run`) preserve optimistic concurrency, path confinement, and rollback
+
+Writing a JSON command request to `/ctl` or a JSON plan to `/plan/run` SHALL dispatch through Cadio's `AgentCore` and `Registry::call`, preserving `if_revision` optimistic concurrency ("a person's edit wins"), `allow_paths` confinement with no unscoped default, transactional `plan.run` rollback on step failure, and refusal-as-outcome JSON responses. Malformed JSON payloads SHALL fail with `ErrorCode::BadRequest`.
+
+#### Scenario: A single command through `/ctl` advances revision and journals the call
+
+- **WHEN** an `aP` client opens `/ctl` with `ReadWrite`, writes `{"id":"doc.create_body","params":{"width":20,"height":10,"below":5,"above":5},"if_revision":0}`, and reads the response
+- **THEN** the response JSON has `"ok": true` and names the created body id
+- **AND** `/doc/revision` advances from `0` to `1`
+- **AND** `/journal` contains a corresponding chronological JSONL entry with `revision_before: 0` and `revision_after: 1`
+
+#### Scenario: Stale `if_revision` refuses without mutating the document
+
+- **WHEN** the document is at revision `1` and an `aP` client writes a mutating command to `/ctl` or a plan to `/plan/run` with `"if_revision": 0`
+- **THEN** the response JSON reports `"ok": false` with refusal kind `"stale_revision"` naming the current revision
+- **AND** the document remains at revision `1` with no partial mutation applied
+
+#### Scenario: A failing plan step rolls back earlier steps
+
+- **WHEN** an `aP` client writes a two-step plan to `/plan/run` where step 0 creates a body and step 1 refuses
+- **THEN** the response JSON reports `"ok": false` and `"rolled_back": true`
+- **AND** the document contains no body from step 0
+
+#### Scenario: File commands without `allow_paths` are refused
+
+- **WHEN** an `aP` client writes `{"id":"doc.save","params":{"path":"/etc/cadio-ap-escape.cadio"}}` to `/ctl` without `allow_paths`
+- **THEN** the response JSON reports `"ok": false` with refusal kind `"path_refused"`
+- **AND** no file is written and the document revision is unchanged
+
+#### Scenario: Malformed JSON is rejected as `BadRequest`
+
+- **WHEN** an `aP` client writes invalid JSON to `/ctl` or `/plan/run`
+- **THEN** the server returns `ErrorCode::BadRequest`
+- **AND** the document revision is unchanged
+
+### Requirement: Viewport capture (`/view/capture.png`) serves deterministic rendered PNG bytes
+
+Reading `/view/capture.png` SHALL render the current session through Cadio's deterministic `view.capture` renderer without capturing the desktop screen and without advancing the document revision, returning raw PNG bytes (starting with the 8-byte PNG signature) when a rendering adapter is available or `ErrorCode::Unsupported` when no adapter can render.
+
+#### Scenario: Reading `/view/capture.png` returns a valid PNG without mutating revision
+
+- **WHEN** a document contains a body and an `aP` client opens and reads `/view/capture.png` on a host with a rendering adapter
+- **THEN** the returned bytes begin with the PNG magic header `\x89PNG\r\n\x1a\n`
+- **AND** the document revision is unchanged
+
+### Requirement: Phase 2 in-app Alan attach uses a thin `⌘K` command bar without heavy Alan dependencies
+
+When Phase 2 is implemented after `alan-app-sdk` lands, Cadio's desktop shell SHALL expose a lightweight `⌘K` floating command bar backed by `alan-app-sdk` spawning a lifecycle-bound `alan host serve` child process mounting `cadio.ap.sock` at `/mnt/cadio:rw`, and SHALL NOT link `alan-kernel`, `alan-agent-engine`, `alan-llm`, `alan-os-host`, or `alan-service-manager` into any Cadio crate.
+
+#### Scenario: Phase 2 dependency boundary remains thin
+
+- **WHEN** Phase 2 integrates `alan-app-sdk` into `cadio-app`
+- **THEN** core crates (`cadio-model`, `cadio-kernel`, `cadio-exchange`, `cadio-viewer`, `cadio-design`) remain free of Alan and windowing dependencies
+- **AND** `cadio-app` links only `alan-app-sdk` (never `alan-kernel`, `alan-agent-engine`, `alan-llm`, `alan-os-host`, or `alan-service-manager`)
