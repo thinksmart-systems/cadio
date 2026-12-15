@@ -214,14 +214,7 @@ fn display_entity(
                 ));
                 edge_owners.push(owner);
             }
-            Some(CurveDef::Nurbs(spline)) if spline.degree == 1 && spline.control.len() == 2 => {
-                edges.push(cadio_viewer::SceneCurve::line(
-                    move_to(start.point),
-                    move_to(end.point),
-                ));
-                edge_owners.push(owner);
-            }
-            Some(curve @ (CurveDef::Nurbs(_) | CurveDef::CylinderSeam { .. })) => {
+            Some(curve) if !straight(curve) => {
                 let mut points = sample_curve(curve);
                 if points.is_empty() {
                     points.push(to_viewer(start.point));
@@ -755,6 +748,26 @@ fn loop_centre(body: &Body, face: &cadio_model::Face) -> cadio_model::Point3 {
     cadio_model::Point3::new(centre.x, centre.y, centre.z)
 }
 
+// Degree elevation does not bend a segment. A rational spline with
+// positive weights and a collinear, ordered control polygon stays on
+// that segment. Keep turns and reversals in the sampled path.
+fn straight(curve: &CurveDef) -> bool {
+    let CurveDef::Nurbs(spline) = curve else {
+        return matches!(curve, CurveDef::Line { .. });
+    };
+    let [start, .., end] = spline.control.as_slice() else {
+        return false;
+    };
+    let Some(direction) = (*end - *start).normalized() else {
+        return false;
+    };
+    spline.control.windows(2).all(|pair| {
+        let step = pair[1] - pair[0];
+        step.dot(direction) >= 0.
+            && step.cross(direction).length() <= 32. * f64::EPSILON * step.length()
+    })
+}
+
 fn sample_loop(body: &Body, loop_: &cadio_model::Loop) -> Vec<Vec3> {
     // The loop follows its coedges, which is CCW about the *surface* normal; which side the material
     // is on is the face's business, and `push_rings_inner` winds the finished ring for it.
@@ -764,17 +777,7 @@ fn sample_loop(body: &Body, loop_: &cadio_model::Loop) -> Vec<Vec3> {
             continue;
         };
         let mut points = match body.curve(edge.curve) {
-            Some(curve)
-                if matches!(
-                    curve,
-                    CurveDef::Circle { .. }
-                        | CurveDef::Ellipse { .. }
-                        | CurveDef::CylinderSeam { .. }
-                ) || matches!(
-                    curve,
-                    CurveDef::Nurbs(spline) if !(spline.degree == 1 && spline.control.len() == 2)
-                ) =>
-            {
+            Some(curve) if !straight(curve) => {
                 let mut pts = sample_curve(curve);
                 if !curve.is_closed()
                     && let Some(end) = body.vertex(edge.vertices[1])
@@ -1036,13 +1039,7 @@ fn sample_curve(curve: &CurveDef) -> Vec<Vec3> {
     let count = match curve {
         // A spline's knot span is not measured in radians; sample curved splines densely
         // regardless of domain length so short-domain trims never collapse to a chord.
-        CurveDef::Nurbs(spline) => {
-            if spline.degree == 1 && spline.control.len() == 2 {
-                1
-            } else {
-                (spline.control.len().max(4) * 8).clamp(24, 128)
-            }
-        }
+        CurveDef::Nurbs(spline) => (spline.control.len().max(4) * 8).clamp(24, 128),
         CurveDef::Circle { span, .. }
         | CurveDef::Ellipse { span, .. }
         | CurveDef::CylinderSeam { span, .. } => {
