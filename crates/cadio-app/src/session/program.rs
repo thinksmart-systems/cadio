@@ -694,30 +694,15 @@ pub fn replay_record(
     // report; one written by a design source names its own identity, marked by the source
     // location it carries, and that identity is honoured; an edit creates nothing, so
     // there is nothing to name or compare.
-    let is_mate_record = matches!(
-        record.command.as_str(),
-        cadio_model::commands::MATE
-            | cadio_model::commands::REMOVE_MATE
-            | cadio_model::commands::SET_MATE_VALUE
-            | cadio_model::commands::DRAG_DOF
-    );
     let expected: Vec<String> = match record.resolved.get("created") {
         Some(created) if !created.is_empty() => {
             session.expect_id(None);
             created.clone()
         }
-        // Mate records manage assembly mate state rather than pushing new `Feature` entries.
-        _ if is_mate_record => {
-            session.expect_id(None);
-            Vec::new()
-        }
-        // A source-authored record that names a target edits that entity and creates
-        // nothing; one that names none creates the entity its id states.
-        _ if record.at.is_some() && record.resolved.contains_key("target") => {
-            session.expect_id(None);
-            Vec::new()
-        }
-        _ if record.at.is_some() => {
+        _ if record.at.is_some()
+            && record.may_create_feature()
+            && !record.resolved.contains_key("target") =>
+        {
             session.expect_id(Some(record.id.clone()));
             vec![record.id.clone()]
         }

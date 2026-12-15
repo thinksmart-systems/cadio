@@ -558,3 +558,29 @@ fn unresolved_or_contradictory_recipe_targets_are_conflicts() {
     right.push(inspect("h5", json!({"radius":4})));
     assert_eq!(conflict(&base, &left, &right), "feature.f1.radius");
 }
+
+#[test]
+fn an_implicit_edit_survives_deletions_and_document_metadata() {
+    for record in [
+        Record::new("h3", "doc.delete_features", json!({"ids":["f2"]})),
+        Record::new("h3", "doc.delete_feature", json!({"id":"f2"})),
+        Record::new("h3", "doc.set_title_block", json!({"title":"Plate"})),
+        Record::new("h3", "doc.create_drawing_sheet", json!({"name":"Front"})),
+    ] {
+        let mut doc = plate();
+        let delete = record.command.starts_with("doc.delete");
+        if delete {
+            doc.push(
+                Record::new("h2", "doc.create_body", json!({"width":45}))
+                    .resolving("created", ["f2".into()]),
+            );
+        }
+        doc.push(record);
+        doc.push(Record::new("h4", "doc.cut_hole", json!({"radius":2})));
+        assert_eq!(merge(&doc, &doc, &doc).unwrap(), doc);
+        let (base, mut left, mut right) = branches(doc);
+        left.program.last_mut().unwrap().params["radius"] = json!(3);
+        right.push(inspect("h5", json!({"radius":4})));
+        assert_eq!(conflict(&base, &left, &right), "feature.f1.radius");
+    }
+}

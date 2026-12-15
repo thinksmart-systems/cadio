@@ -153,14 +153,16 @@ fn assignments<'a>(
             .map_err(|why| conflict(&r.id, &why))?;
         let target =
             recipe_target.or_else(|| literal.or_else(|| resolved("target")).map(canonical));
-        let created = resolved("created")
-            .or_else(|| (r.at.is_some() && target.is_none()).then_some(r.id.as_str()));
+        let may_create = r.may_create_feature();
+        let created = resolved("created").or_else(|| {
+            (may_create && r.at.is_some() && target.is_none()).then_some(r.id.as_str())
+        });
         if let Some(ids) = r.resolved.get("created") {
             features.extend(ids.iter().map(String::as_str));
         } else if let Some(id) = created {
             features.push(id);
-        } else if target.is_none() {
-            // No creation identity for this prefix. A subsequent implicit edit needs replay.
+        } else if may_create && target.is_none() {
+            // An unreported creation makes the next implicit target unknown.
             features.clear();
         }
         // Placing a definition hides it once. Later instances respect an explicit Show.
@@ -189,7 +191,7 @@ fn assignments<'a>(
         }
         let retire =
             |map: &mut BTreeMap<String, _>, key: String| map.retain(|k, _| !k.starts_with(&key));
-        if matches!(cmd, "doc.delete_feature" | "doc.delete_features") {
+        if r.deletes_features() {
             let deleted = ids(&r.params["id"]).chain(ids(&r.params["ids"])).chain(
                 r.resolved
                     .get("deleted")
