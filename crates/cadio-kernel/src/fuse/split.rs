@@ -234,7 +234,10 @@ pub(super) fn split_side(
 
 /// Whether a face's whole boundary is one closing circular rim on a dome whose chart has no stated height.
 pub(super) fn is_dome(body: &Body, face: &Face) -> bool {
-    if face.loops.len() != 1 || face.loops[0].internal {
+    if matches!(body.surface(face.surface), Some(SurfaceDef::Plane { .. }))
+        || face.loops.len() != 1
+        || face.loops[0].internal
+    {
         return false;
     }
     let coedges = &face.loops[0].coedges;

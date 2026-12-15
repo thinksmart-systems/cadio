@@ -33,6 +33,8 @@ use cadio_model::{
     Tolerance, TopologyJournal, Vertex,
 };
 
+mod window;
+
 use crate::nurbs_ops;
 use crate::pcurve;
 use crate::spatial::{Aabb3, Bvh, orient2d};
@@ -193,11 +195,7 @@ pub fn split_face(
         .or_else(|| chart_extent(&boundary, &chart).filter(bounded))
         .ok_or(FaceSplitError::MissingDomain { face: face_id })?;
     chart.window = (u_lo, u_hi, v_lo, v_hi);
-    // Every curve is brought into that window: a rim or a cut stated a whole turn away is the same
-    // curve, and the arrangement can only meet the curves it holds in one chart.
-    for source in boundary.iter_mut() {
-        shift_into_window(&mut source.pcurve, &chart);
-    }
+    let seam = window::place_boundary(&face, &mut boundary, &chart);
     let mut region = region_polygons(&boundary, &loops, &chart);
     let mut chart_area = region_area(&region);
     if chart_area.abs() <= chart.area_epsilon()
@@ -219,7 +217,10 @@ pub fn split_face(
     // built here is emitted the way round the face stated it.
     let turned = chart_area < 0.0;
 
-    let mut cuts = cut_sources(splits, surface, &chart, tolerance)?;
+    let mut cuts = window::cut_sources(splits, surface, &chart, tolerance)?;
+    if seam {
+        chart.period.0 = None;
+    }
     imprint(&mut cuts, &mut boundary, &chart);
 
     let mut nodes = Nodes::default();
@@ -512,179 +513,6 @@ fn boundary_sources(
         loops.push(members);
     }
     Ok((sources, loops))
-}
-
-/// The cuts, verified on the surface, split across periodic seams, and moved into the chart's window.
-fn cut_sources(
-    splits: &[SplitCurve],
-    surface: &SurfaceDef,
-    chart: &Chart,
-    tolerance: Tolerance,
-) -> Result<Vec<Source>, FaceSplitError> {
-    let mut sources = Vec::with_capacity(splits.len());
-    for (index, split) in splits.iter().enumerate() {
-        if !pcurve::agrees(surface, &split.curve_3d, &split.pcurve, tolerance.linear) {
-            return Err(FaceSplitError::SplitCurveOffSurface { index });
-        }
-        let crossings = seam_crossings(&split.pcurve, chart);
-        if crossings.is_empty() {
-            let mut pcurve = split.pcurve.clone();
-            shift_into_window(&mut pcurve, chart);
-            sources.push(Source {
-                curve: split.curve_3d.clone(),
-                pcurve,
-                closed: split.closed,
-                forward: true,
-                params: Vec::new(),
-            });
-        } else {
-            let mut params = Vec::with_capacity(crossings.len() + 2);
-            params.push(0.0);
-            params.extend(crossings);
-            params.push(1.0);
-            for pair in params.windows(2) {
-                let (from, to) = (pair[0], pair[1]);
-                if to - from <= 1e-9 {
-                    continue;
-                }
-                let mut pcurve = sub_pcurve(&split.pcurve, from, to)?;
-                let curve = sub_curve(&split.curve_3d, from, to)?;
-                shift_into_window(&mut pcurve, chart);
-                sources.push(Source {
-                    curve,
-                    pcurve,
-                    closed: false,
-                    forward: true,
-                    params: Vec::new(),
-                });
-            }
-        }
-    }
-    Ok(sources)
-}
-
-/// Interior parameters in `(0, 1)` where `pcurve` crosses any periodic seam `u_lo + k * period_u`
-/// or `v_lo + k * period_v`.
-fn seam_crossings(pcurve: &PCurve, chart: &Chart) -> Vec<f64> {
-    let mut crossings = Vec::new();
-    if chart.period.0.is_none() && chart.period.1.is_none() {
-        return crossings;
-    }
-    let sampled = samples(pcurve, chart);
-    if sampled.len() < 2 {
-        return crossings;
-    }
-    let mut collect_axis = |period: f64, base: f64, coord: fn(Point2) -> f64| {
-        if !(period.is_finite() && period > 0.0) {
-            return;
-        }
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
-        for (_, pt) in &sampled {
-            let c = coord(*pt);
-            lo = lo.min(c);
-            hi = hi.max(c);
-        }
-        let k_min = ((lo - base) / period).floor() as i64 - 1;
-        let k_max = ((hi - base) / period).ceil() as i64 + 1;
-        for k in k_min..=k_max {
-            let seam = base + (k as f64) * period;
-            for (idx, &(t, pt)) in sampled.iter().enumerate() {
-                if idx == 0 || idx + 1 == sampled.len() {
-                    continue;
-                }
-                let d = coord(pt) - seam;
-                if d.abs() <= 1e-12 && t > 1e-9 && t < 1.0 - 1e-9 {
-                    let prev_sign = sampled[..idx]
-                        .iter()
-                        .rev()
-                        .map(|(_, p)| coord(*p) - seam)
-                        .find(|v| v.abs() > 1e-12);
-                    let next_sign = sampled[idx + 1..]
-                        .iter()
-                        .map(|(_, p)| coord(*p) - seam)
-                        .find(|v| v.abs() > 1e-12);
-                    if let (Some(p), Some(n)) = (prev_sign, next_sign)
-                        && ((p < 0.0 && n > 0.0) || (p > 0.0 && n < 0.0))
-                    {
-                        crossings.push(t);
-                    }
-                }
-            }
-            for pair in sampled.windows(2) {
-                let (t0, p0) = pair[0];
-                let (t1, p1) = pair[1];
-                let d0 = coord(p0) - seam;
-                let d1 = coord(p1) - seam;
-                if (d0 < 0.0 && d1 > 0.0) || (d0 > 0.0 && d1 < 0.0) {
-                    let mut a = t0;
-                    let mut b = t1;
-                    let mut fa = d0;
-                    for _ in 0..52 {
-                        let mid = 0.5 * (a + b);
-                        let fm = coord(pcurve.point_at(mid)) - seam;
-                        if fm == 0.0 {
-                            a = mid;
-                            b = mid;
-                            break;
-                        }
-                        if (fa < 0.0 && fm < 0.0) || (fa > 0.0 && fm > 0.0) {
-                            a = mid;
-                            fa = fm;
-                        } else {
-                            b = mid;
-                        }
-                    }
-                    let t = 0.5 * (a + b);
-                    if t > 1e-9 && t < 1.0 - 1e-9 {
-                        crossings.push(t);
-                    }
-                }
-            }
-        }
-    };
-    if let Some(period_u) = chart.period.0 {
-        collect_axis(period_u, chart.window.0, |p| p.x);
-    }
-    if let Some(period_v) = chart.period.1 {
-        collect_axis(period_v, chart.window.2, |p| p.y);
-    }
-    crossings.sort_by(f64::total_cmp);
-    crossings.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
-    crossings
-}
-
-/// The same curve stated inside the window: a rim or a cut a whole turn away is the same curve.
-fn shift_into_window(pcurve: &mut PCurve, chart: &Chart) {
-    let centre = curve_centre(pcurve, chart);
-    if let Some(period) = chart.period.0 {
-        let middle = (chart.window.0 + chart.window.1) * 0.5;
-        let turn = ((middle - centre.x) / period).round();
-        if turn != 0.0 {
-            *pcurve = shift_u(pcurve, turn * period);
-        }
-    }
-    if let Some(period) = chart.period.1 {
-        let middle = (chart.window.2 + chart.window.3) * 0.5;
-        let turn = ((middle - centre.y) / period).round();
-        if turn != 0.0 {
-            *pcurve = shift_v(pcurve, turn * period);
-        }
-    }
-}
-
-/// The middle of a curve's own chart extent.
-fn curve_centre(pcurve: &PCurve, chart: &Chart) -> Point2 {
-    let points = samples(pcurve, chart);
-    let mut low = points[0].1;
-    let mut high = points[0].1;
-    for (_, point) in &points {
-        low.x = low.x.min(point.x);
-        low.y = low.y.min(point.y);
-        high.x = high.x.max(point.x);
-        high.y = high.y.max(point.y);
-    }
-    Point2::new((low.x + high.x) * 0.5, (low.y + high.y) * 0.5)
 }
 
 // ---------------------------------------------------------------------------------------------

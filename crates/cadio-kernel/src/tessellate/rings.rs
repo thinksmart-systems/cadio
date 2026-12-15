@@ -485,11 +485,14 @@ pub(super) fn band_rings(
                     continue;
                 }
             };
-            let points = edge_cache
+            let mut points = edge_cache
                 .get(&edge.id)
                 .cloned()
                 .or_else(|| discretize_edge(body, edge, tolerance))
                 .unwrap_or_default();
+            if coedge.sense == Sense::Reversed {
+                points.reverse();
+            }
             // Measured along the face's own axis, not along each rim circle's normal: a
             // cylinder face's two rims carry opposite circle normals, and projecting on
             // those would put both rims at the same end of the axis.
@@ -501,6 +504,14 @@ pub(super) fn band_rings(
                 .iter_mut()
                 .find(|(height, _, _)| (*height - along).abs() < 1e-9)
             {
+                // A wire may start midway along a rim. Its last arc then
+                // precedes the first one. Never bridge disconnected arcs.
+                if existing.last()?.distance(*points.first()?) > tolerance.linear {
+                    if points.last()?.distance(*existing.first()?) > tolerance.linear {
+                        return None;
+                    }
+                    std::mem::swap(existing, &mut points);
+                }
                 for point in points {
                     if existing
                         .last()
