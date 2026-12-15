@@ -51,6 +51,22 @@ pub(super) fn collapsed(surface: &NurbsSurface, along_u: bool, side: usize) -> b
     (1..count).all(|i| at(i).distance(at(0)) <= 1e-9)
 }
 
+/// Return the periodic coordinate and the unique collapsed end of its
+/// transverse coordinate. A patch with two poles needs an explicit side.
+pub(crate) fn polar_axis(surface: &NurbsSurface) -> Option<(bool, usize)> {
+    [true, false].into_iter().find_map(|along_u| {
+        let side = match (
+            collapsed(surface, along_u, 0),
+            collapsed(surface, along_u, 1),
+        ) {
+            (true, false) => 0,
+            (false, true) => 1,
+            _ => return None,
+        };
+        crate::nurbs_intersect::closes_along(surface, along_u).then_some((along_u, side))
+    })
+}
+
 /// A full rim is a line in UV. Require both a collapsed opposite side and one
 /// complete traversal of the boundary. An interior latitude is still a trim.
 pub(super) fn polar_rim(

@@ -805,13 +805,10 @@ fn fold(value: f64, limits: Limits) -> f64 {
 
 /// Whether a parameter's domain is one whole turn: its two ends are the same seam, not two trims.
 fn wraps(limits: Limits) -> bool {
-    match limits.period {
-        Some(period) => {
-            let range = limits.high - limits.low;
-            (range - period).abs() <= 1e-9 * period.abs().max(range.abs())
-        }
-        None => false,
-    }
+    limits.period.is_some_and(|period| {
+        let range = limits.high - limits.low;
+        (range - period).abs() <= 1e-9 * period.abs().max(range.abs())
+    })
 }
 
 fn slack(limits: Limits) -> f64 {
@@ -1316,11 +1313,7 @@ fn advance(
         .filter(|index| {
             let bounds = limits(*index, a, domain_a, b, domain_b);
             let value = fold(params.get(*index), bounds);
-            let gap = if value < bounds.low || value > bounds.high {
-                0.0
-            } else {
-                (value - bounds.low).min(bounds.high - value)
-            };
+            let gap = (value - bounds.low).min(bounds.high - value).max(0.);
             gap * lengths[*index] <= 2.0 * reach
         })
         .collect();
@@ -1529,7 +1522,14 @@ fn closest_boundary_hit(
             // The end of a whole turn is the seam the branch crosses, not a place it can stop.
             continue;
         }
-        let value = fold(params.get(index), bounds).clamp(bounds.low, bounds.high);
+        // A failed corrector retries from the last *interior* station.
+        // Clamping that value would pin the march to itself and leave a gap.
+        let value = fold(params.get(index), bounds);
+        let value = if value - bounds.low <= bounds.high - value {
+            bounds.low
+        } else {
+            bounds.high
+        };
         let Some(end) =
             correct_on_boundary(a, b, params, index, value, tolerance, domain_a, domain_b)
         else {

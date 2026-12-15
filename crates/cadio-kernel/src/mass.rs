@@ -1,5 +1,6 @@
 //! Boundary integrals for volume and area independent of display tolerance.
 
+mod polar;
 mod shells;
 pub use shells::try_shell_volumes;
 
@@ -183,50 +184,6 @@ fn inertia_from(total: f64, centre: Point3, sums: Sums) -> [[f64; 3]; 3] {
         }
     }
     tensor
-}
-
-/// Returns `true` when a `Sense::Reversed` spherical face represents an inward-facing wall
-/// (an all-reversed cavity shell or a spherical face closed by a planar rim) rather than a
-/// mixed-sense sphere-on-sphere or two-hemisphere construction whose `Sense::Reversed` only
-/// selects the `-normal` half.
-pub(crate) fn is_true_reversed_sphere(body: &Body, face: &Face) -> bool {
-    if face.sense != Sense::Reversed {
-        return false;
-    }
-    let Some(outer) = face.outer_loop() else {
-        return false;
-    };
-    let ring_edges: Vec<u64> = outer
-        .coedges
-        .iter()
-        .map(|coedge| coedge.edge.value())
-        .collect();
-    for shell in &body.shells {
-        let contains_face = shell.faces.iter().any(|candidate| candidate.id == face.id);
-        if !contains_face {
-            continue;
-        }
-        if shell.faces.iter().all(|f| f.sense == Sense::Reversed) {
-            return true;
-        }
-        for sibling in &shell.faces {
-            if sibling.id == face.id {
-                continue;
-            }
-            if !matches!(
-                body.surface(sibling.surface),
-                Some(SurfaceDef::Sphere { .. })
-            ) && sibling.loops.iter().any(|loop_| {
-                loop_
-                    .coedges
-                    .iter()
-                    .any(|coedge| ring_edges.contains(&coedge.edge.value()))
-            }) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 /// Returns `true` when `face`'s owning shell has all faces `Sense::Reversed` (an inverted solid
@@ -468,7 +425,7 @@ fn cap_side(body: &Body, face: &Face, centre: Point3, axis: Vector3, radius: f64
     }
     if all_circles && let Some(unit) = loop_normal.normalized() {
         let oriented = unit.dot(axis) > 0.0;
-        return Some(if is_true_reversed_sphere(body, face) {
+        return Some(if face.sense == Sense::Reversed {
             !oriented
         } else {
             oriented
@@ -684,9 +641,6 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
         // using the actual arcs before trying a great-circle polygon.
         SurfaceDef::Sphere { centre, radius } => {
             if let Some(term) = cap_volume_term(body, face, *centre, *radius) {
-                if face.sense == Sense::Reversed && !is_true_reversed_sphere(body, face) {
-                    return -term;
-                }
                 return term;
             }
             if let Some((_, term)) = spherical_arc_terms(body, face, *centre, *radius) {
@@ -1666,6 +1620,9 @@ fn trimmed_terms(
     face: &Face,
     surface: &cadio_model::NurbsSurface,
 ) -> Option<(f64, f64)> {
+    if let Some(terms) = polar::terms(body, face, surface) {
+        return Some(terms);
+    }
     // Pass `face.sense` so `trimmed_patch` (specifically `patch_band`) selects the face's
     // own side of the trim, then undo `face.sense` once because `mass::volume` applies
     // `face.sense` uniformly to every `volume_term` result.
@@ -1716,34 +1673,44 @@ fn sphere_belt_terms(body: &Body, face: &Face, centre: Point3, radius: f64) -> O
             *edge_counts.entry(coedge.edge.value()).or_insert(0) += 1;
         }
     }
-    let mut rim_circles: Vec<(Point3, Vector3)> = Vec::new();
-    for loop_ in &face.loops {
-        for coedge in &loop_.coedges {
-            if edge_counts.get(&coedge.edge.value()).copied().unwrap_or(0) > 1 {
-                continue;
-            }
-            let edge = body.edge(coedge.edge)?;
-            let CurveDef::Circle {
-                centre: c,
-                normal,
-                span,
-                ..
-            } = body.curve(edge.curve)?
-            else {
+    // Each trimming circle can be partitioned at any number of seams
+    // on the neighboring supports. Count complete turns, not edge records.
+    let mut rims: Vec<(Point3, Vector3, f64)> = Vec::new();
+    let linear = body.tolerance.linear.max(face.tolerance.linear);
+    for coedge in face.loops.iter().flat_map(|ring| &ring.coedges) {
+        if edge_counts.get(&coedge.edge.value()).copied()? > 1 {
+            continue;
+        }
+        let edge = body.edge(coedge.edge)?;
+        let CurveDef::Circle {
+            centre: c,
+            normal,
+            span,
+            ..
+        } = body.curve(edge.curve)?
+        else {
+            return None;
+        };
+        let axis = normal.normalized()?;
+        let turn = span * coedge.sense.sign() * body.edge_curve_sense(edge).sign();
+        if let Some((_, n, total)) = rims.iter_mut().find(|(at, _, _)| at.distance(*c) <= linear) {
+            if n.dot(axis).abs() < 1. - 1e-6 {
                 return None;
-            };
-            if (span.abs() - std::f64::consts::TAU).abs() > 1e-6 {
-                return None;
             }
-            let unit_n = normal.normalized()?;
-            rim_circles.push((*c, unit_n));
+            *total += turn * n.dot(axis).signum();
+        } else {
+            rims.push((*c, axis, turn));
         }
     }
-    if rim_circles.len() != 2 {
+    let [(c1, n1, _), (c2, n2, _)] = *rims.as_slice() else {
+        return None;
+    };
+    if rims
+        .iter()
+        .any(|(_, _, t)| (t.abs() - std::f64::consts::TAU).abs() > 1e-6)
+    {
         return None;
     }
-    let (c1, n1) = rim_circles[0];
-    let (c2, n2) = rim_circles[1];
     if n1.dot(n2).abs() < 1.0 - 1e-6 {
         return None;
     }

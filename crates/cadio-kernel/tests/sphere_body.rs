@@ -15,7 +15,7 @@ fn id(value: u64) -> EntityId {
 /// The seam at `z = 0` on a circle of `radius`, drawn as four quarter arcs.
 fn seam(radius: f64) -> (Vec<CurveDef>, Vec<Edge>, Vec<Vertex>) {
     let quarter = std::f64::consts::FRAC_PI_2;
-    let curves = (0..4usize)
+    let curves: Vec<_> = (0..4usize)
         .map(|step| CurveDef::Circle {
             centre: Point3::new(0.0, 0.0, 0.0),
             normal: Vector3::new(0.0, 0.0, 1.0),
@@ -35,19 +35,14 @@ fn seam(radius: f64) -> (Vec<CurveDef>, Vec<Edge>, Vec<Vertex>) {
     let vertices = (0..4usize)
         .map(|step| Vertex {
             id: id(10 + step as u64),
-            point: Point3::new(
-                radius * (step as f64 * quarter).cos(),
-                radius * (step as f64 * quarter).sin(),
-                0.0,
-            ),
+            point: curves[step].point_at(0.),
             tolerance: cadio_model::Tolerance::default(),
         })
         .collect();
     (curves, edges, vertices)
 }
 
-/// A ball: two hemispheres that share the seam's own edges, the northern one facing out and the
-/// southern one facing in, which is what makes their poles point opposite.
+/// Two outward hemispheres traverse the same segmented seam in opposite directions.
 fn ball(radius: f64) -> Body {
     let (curves, edges, vertices) = seam(radius);
     let walk = |sense: Sense| Loop {
@@ -56,7 +51,12 @@ fn ball(radius: f64) -> Body {
         coedges: (0..4)
             .map(|step| Coedge {
                 pcurve: None,
-                edge: id(20 + step as u64),
+                edge: id(20
+                    + if sense == Sense::Forward {
+                        step
+                    } else {
+                        3 - step
+                    }),
                 sense,
             })
             .collect(),
@@ -80,8 +80,8 @@ fn ball(radius: f64) -> Body {
                     domain: None,
                     id: id(4),
                     surface: SurfaceRef(0),
-                    sense: Sense::Reversed,
-                    loops: vec![walk(Sense::Forward)],
+                    sense: Sense::Forward,
+                    loops: vec![walk(Sense::Reversed)],
                     tolerance: cadio_model::Tolerance::default(),
                 },
             ],
@@ -121,6 +121,7 @@ fn bore(bore_radius: f64, height: f64) -> Body {
 fn a_ball_of_two_hemispheres_closes_on_its_seam() {
     let radius: f64 = 5.0;
     let body = ball(radius);
+    cadio_kernel::validate::validate(&body).expect("the seam closes a valid solid");
     let mesh = tessellate(&body, Tolerance::default()).expect("a mesh");
     assert!(is_closed(&mesh), "the ball's mesh closes");
     let from_faces = cadio_kernel::mass::volume(&body);
@@ -128,6 +129,11 @@ fn a_ball_of_two_hemispheres_closes_on_its_seam() {
     assert!(
         (from_faces - sphere).abs() <= sphere * 1e-6,
         "the ball's faces weigh {from_faces} against {sphere}"
+    );
+    let meshed = cadio_kernel::tessellate::mesh_volume(&mesh);
+    assert!(
+        (meshed - sphere).abs() < sphere * 0.02,
+        "{meshed} vs {sphere}"
     );
     let area: f64 = mesh
         .iter()
