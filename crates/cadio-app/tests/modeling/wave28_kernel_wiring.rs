@@ -243,6 +243,55 @@ fn wave28_fillet_variable_law_and_radii_fallback() {
 }
 
 #[test]
+fn boolean_intersection_respects_the_stated_alignment_tolerance() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    for (width, height) in [(10, 10), (5, 6)] {
+        dispatch(
+            &registry,
+            &mut session,
+            "doc.create_body",
+            json!({"width":width,"height":height,"below":height/2,"above":height/2}),
+        )
+        .unwrap();
+    }
+    // The overlap is 0.0005 mm deep on a 6 x 6 mm face.
+    dispatch(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({"id":"f2","x":7.4995,"y":0,"z":0}),
+    )
+    .unwrap();
+    let intersect = |session: &mut Session, tolerance: f64| {
+        dispatch(
+            &registry,
+            session,
+            "doc.boolean",
+            json!({"a":"f1","b":"f2","operation":"intersection","fuzzy_tolerance":tolerance}),
+        )
+    };
+
+    let before = program::save(&session).to_text();
+    let depth = session.undo_depth();
+    // Alignment leaves only a shared face. A retry without the requested tolerance
+    // would silently turn that face back into a solid.
+    assert!(intersect(&mut session, 0.001).is_err());
+    assert_eq!(session.undo_depth(), depth);
+    assert_eq!(program::save(&session).to_text(), before);
+    assert_eq!(session.features().len(), 2);
+
+    let result = intersect(&mut session, 0.0001).unwrap();
+    let id = result["id"].as_str().unwrap();
+    let saved = cadio_model::Document::parse(&program::save(&session).to_text()).unwrap();
+    let reopened = program::replay(&registry, &saved).unwrap();
+    for doc in [&session, &reopened] {
+        assert!((feature_volume(doc, id) - 0.018).abs() < 1e-9);
+        cadio_kernel::validate::validate(&feature_body(doc, id)).unwrap();
+    }
+}
+
+#[test]
 fn wave28_boolean_fuzzy_tolerance_and_tool_bodies() {
     let registry = strict_registry();
     let mut session = Session::new();

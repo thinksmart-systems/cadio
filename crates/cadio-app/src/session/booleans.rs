@@ -182,26 +182,16 @@ impl Session {
         operation: cadio_kernel::capability::BooleanOperation,
         fuzzy_tolerance: Option<f64>,
     ) -> Result<(cadio_model::Body, Option<cadio_model::TopologyJournal>), String> {
+        if tools.is_empty() && fuzzy_tolerance.is_none() {
+            return Self::combine_solids_with_fuse_fallback(first, second, operation);
+        }
+        // Alignment can remove the entire overlap. Never retry a refused
+        // intersection (or any other operation) without its stated tolerance.
         let tol = cadio_model::Tolerance::default();
         let options = cadio_kernel::fuse::FuseOptions {
             fuzzy_tolerance,
             ..Default::default()
         };
-        if tools.is_empty() {
-            if fuzzy_tolerance.is_none() {
-                return Self::combine_solids_with_fuse_fallback(first, second, operation);
-            }
-            return match cadio_kernel::fuse::general_fuse_with_options(
-                first, second, operation, options, tol,
-            ) {
-                Ok(result) => Ok((result.body, Some(result.journal))),
-                // The analytic pair is still the honest answer when the decomposition refuses it.
-                Err(cadio_kernel::KernelError::Unsupported { .. }) => {
-                    Self::combine_solids_with_fuse_fallback(first, second, operation)
-                }
-                Err(error) => Err(error.to_string()),
-            };
-        }
         let mut bodies: Vec<&cadio_model::Body> = Vec::with_capacity(tools.len() + 2);
         bodies.push(first);
         bodies.push(second);

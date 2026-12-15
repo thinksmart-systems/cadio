@@ -375,22 +375,12 @@ pub fn general_fuse_with_options(
             else {
                 continue;
             };
-            let point = match item
+            let point = item
                 .probe
                 .or_else(|| sample_interior_point(body, face, tolerance).map(|(point, _)| point))
-            {
-                Some(point) => point,
-                None => {
-                    let Some(surface) = body.surface(face.surface) else {
-                        continue;
-                    };
-                    let (u0, u1, v0, v1) = match face.domain {
-                        Some(domain) => (domain.u0, domain.u1, domain.v0, domain.v1),
-                        None => (0.0, 1.0, 0.0, 1.0),
-                    };
-                    surface.eval((u0 + u1) * 0.5, (v0 + v1) * 0.5).point
-                }
-            };
+                .ok_or_else(|| {
+                    refuse("cannot classify a cell without a point inside its trim".into())
+                })?;
             let mut location = classify_point(other, point, tolerance)?;
             let mut stated = if matches!(location, PointLocation::OnBoundary { .. }) {
                 coincident_sense_at_subface(
