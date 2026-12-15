@@ -210,12 +210,10 @@ impl LoadedFile {
         }
     }
     pub(super) fn unchanged(&self, session: &Session, anchor: &Feature) -> bool {
-        session
-            .document
-            .imports
-            .get(&anchor.id)
-            .map_or(&[][..], Vec::as_slice)
-            == self.inputs
+        anchor
+            .recipe
+            .as_ref()
+            .is_some_and(|recipe| recipe.inputs.as_ref() == self.inputs)
             && parts_of(anchor).as_deref() == Some(self.parts.as_slice())
             && self.definitions.iter().all(|definition| {
                 session
@@ -776,10 +774,6 @@ pub(super) fn apply_loaded(
     mount: Option<LinkPlacement>,
     placed: &[LinkedPart],
 ) -> (Vec<String>, Vec<String>) {
-    session
-        .document
-        .imports
-        .insert(link_id.to_owned(), loaded.inputs.clone());
     let mut created = Vec::new();
     for definition in &loaded.definitions {
         let existing = session
@@ -827,6 +821,7 @@ pub(super) fn apply_loaded(
         .map(|first| first.name.clone())
         .unwrap_or_else(|| link_id.to_owned());
     let mut recipe = definition_recipe(link, Some(link_id));
+    recipe.inputs = loaded.inputs.clone().into();
     if let Some(mount) = mount {
         recipe.params["placement"] = serde_json::json!(mount);
     }

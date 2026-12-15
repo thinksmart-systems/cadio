@@ -607,6 +607,10 @@ pub struct BomRow {
 /// The command and parameters a feature is rebuilt from.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Recipe {
+    /// Runtime evidence travels with the candidate geometry, including undo
+    /// and dependent rebuilds. The program itself stores only the source path.
+    #[serde(skip)]
+    inputs: std::sync::Arc<[imports::Input]>,
     pub command: String,
     pub params: serde_json::Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -622,6 +626,7 @@ impl Recipe {
         Self {
             command: command.into(),
             params,
+            inputs: Default::default(),
             direct_edits: Vec::new(),
         }
     }
@@ -756,8 +761,6 @@ struct Document {
     solved_mates: Option<cadio_model::mate::SolvedMateTree>,
     base_placements: std::collections::BTreeMap<String, cadio_model::OccurrencePlacement>,
     subassemblies: Vec<cadio_model::SubassemblyRef>,
-    /// Source snapshots per import or link, retained with the geometry across undo.
-    imports: std::collections::BTreeMap<String, Vec<imports::Input>>,
     title_block: cadio_kernel::hlr::TitleBlock,
     /// Production drawing sheets this document states, by name. Part of the undo snapshot: a
     /// sheet a person authored is document state, not interface state.
@@ -786,7 +789,6 @@ impl Default for Document {
             solved_mates: None,
             base_placements: std::collections::BTreeMap::new(),
             subassemblies: Vec::new(),
-            imports: Default::default(),
             title_block: cadio_kernel::hlr::TitleBlock::default(),
             drawing_sheets: std::collections::BTreeMap::new(),
         }

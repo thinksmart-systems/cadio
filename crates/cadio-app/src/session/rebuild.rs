@@ -72,7 +72,6 @@ pub struct EvaluatedMateState {
 /// Send-safe evaluated document snapshot produced off-thread and adopted by `Session::apply_evaluated`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EvaluatedDocument {
-    pub(super) imports: std::collections::BTreeMap<String, Vec<super::imports::Input>>,
     pub id: cadio_model::DocumentId,
     pub name: String,
     pub units: cadio_model::Unit,
@@ -109,7 +108,6 @@ impl EvaluatedDocument {
             && self.configurations == live.configurations
             && self.active_configuration == live.active_configuration
             && self.drawing_sheets == live.drawing_sheets
-            && self.imports == live.imports
             && self.features == live.features
     }
 
@@ -117,7 +115,6 @@ impl EvaluatedDocument {
     pub fn from_session(session: Session) -> Self {
         Self {
             id: session.document.id,
-            imports: session.document.imports,
             name: session.document.name,
             units: session.document.units,
             layout: session.document.layout,

@@ -60,7 +60,7 @@ impl Recipe {
 impl Session {
     fn finished_body(
         &self,
-        recipe: &Recipe,
+        recipe: &mut Recipe,
         fillet: Option<Fillet>,
         top: Option<TopFillet>,
         four: Option<f64>,
@@ -218,7 +218,8 @@ impl Session {
         // Drilling precedes the round in the new recipe. Any support moved
         // after rounding must resolve uniquely on the unrounded source first.
         if plate.fillet.is_some() && !recipe.direct_edits.is_empty() {
-            let source = self.build_recipe(plate.recipe.as_ref().ok_or("missing plate recipe")?)?;
+            let mut original = plate.recipe.clone().ok_or("missing plate recipe")?;
+            let source = self.build_recipe(&mut original)?;
             for edit in &mut recipe.direct_edits {
                 let DirectEdit::Local { stock, targets, .. } = edit else {
                     break;

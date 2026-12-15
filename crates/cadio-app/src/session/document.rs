@@ -223,7 +223,6 @@ impl Session {
             solved_mates: evaluated.mate_state.solved_mates,
             base_placements: evaluated.mate_state.base_placements,
             subassemblies: self.document.subassemblies.clone(),
-            imports: evaluated.imports,
             title_block: self.document.title_block.clone(),
             drawing_sheets: evaluated.drawing_sheets,
         };

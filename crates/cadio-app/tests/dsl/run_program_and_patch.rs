@@ -1406,3 +1406,45 @@ fn plan_and_review_bind_imports_on_both_sides_of_a_patch() {
     d.call("doc.apply_patch", accept).unwrap();
     assert_eq!(d.session().features().len(), 2);
 }
+
+#[test]
+fn patch_tracks_the_bytes_used_by_the_last_successful_recipe_rebuild() {
+    use cadio_app::session::driver::Driver;
+    let dir = TempDir::new("review-rebuild");
+    let stock = dir.path().join("stock.step");
+    let empty = dir.path().join("empty.cadio");
+    std::fs::write(&empty, program::save(Driver::new().session()).to_text()).unwrap();
+    let make = |width| {
+        let mut part = Driver::new();
+        part.call(
+            "doc.create_body",
+            json!({"width":width,"height":30,"above":4,"below":4}),
+        )
+        .unwrap();
+        part.call("doc.export_step", json!({"path":stock})).unwrap();
+        std::fs::read(&stock).unwrap()
+    };
+    let mut d = Driver::new();
+    let original = make(40);
+    d.call("doc.import_step", json!({"path":stock})).unwrap();
+    let review = |d: &mut Driver| d.call("doc.patch", json!({"path":empty})).map(|v| v.result);
+    let first = review(&mut d).unwrap();
+    let replacement = make(50);
+    let reset = json!({"id":"f1","radius":0});
+    d.call("doc.fillet", reset.clone()).unwrap();
+    let second = review(&mut d).unwrap();
+    assert_eq!(second["volume_before"], 12000.);
+    let accept = json!({"path":empty, "base_digest":second["base_digest"],
+        "expected_digest":second["digest"], "discard":true});
+    std::fs::write(&stock, original).unwrap();
+    assert!(d.call("doc.apply_patch", accept.clone()).is_err());
+    d.call("doc.undo", json!({})).unwrap();
+    assert_eq!(review(&mut d).unwrap()["base_digest"], first["base_digest"]);
+    d.call("doc.redo", json!({})).unwrap();
+    assert!(review(&mut d).is_err());
+    std::fs::write(&stock, b"not STEP").unwrap();
+    assert!(d.call("doc.fillet", reset).is_err());
+    std::fs::write(&stock, replacement).unwrap();
+    d.call("doc.apply_patch", accept).unwrap();
+    assert!(d.session().features().is_empty());
+}

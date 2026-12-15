@@ -9,7 +9,7 @@ use std::sync::{Arc, Weak};
 pub(super) type PrimitiveBodies = BTreeMap<String, Weak<Body>>;
 
 impl Session {
-    fn primitive_body(&mut self, recipe: &Recipe) -> Result<Arc<Body>, String> {
+    fn primitive_body(&mut self, recipe: &mut Recipe) -> Result<Arc<Body>, String> {
         // A named plane can have new geometry under the same name. Projected
         // sketches likewise depend on edges outside the creation parameters.
         if recipe.params["plane"].is_string() || projection::has_projections(recipe) {
@@ -40,7 +40,7 @@ impl Session {
         if projection::has_projections(&recipe) {
             recipe = Self::solve_profile_constraints("new outline", recipe, &[])?;
         }
-        let body = self.primitive_body(&recipe)?;
+        let body = self.primitive_body(&mut recipe)?;
         self.checkpoint();
         let id = self.push_feature(recipe, body, name);
         self.document

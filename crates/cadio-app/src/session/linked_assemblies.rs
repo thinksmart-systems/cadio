@@ -368,6 +368,7 @@ impl Session {
         let mut created = Vec::new();
         let mut def_entries = Vec::new();
         let scope = format!("import:{}", self.document.next_feature);
+        let inputs: Arc<[imports::Input]> = inputs.into();
         for (source, name, body, placement, quantity, mut parents) in parts {
             links::mount(&mut parents, parent_place, &scope);
             let id = definitions.entry(source.clone()).or_insert_with(|| {
@@ -377,6 +378,7 @@ impl Session {
                     &source,
                     name,
                     Arc::unwrap_or_clone(body),
+                    inputs.clone(),
                 );
                 created.push(id.clone());
                 id
@@ -399,7 +401,6 @@ impl Session {
 
         let sub_ref =
             cadio_model::SubassemblyRef::new(sub_name, &params.path, count, self.unit().as_str())?;
-        self.document.imports.insert(occurrences[0].clone(), inputs);
         self.document.subassemblies.push(sub_ref.clone());
         self.invalidate_caches();
 
