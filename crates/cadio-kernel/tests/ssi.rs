@@ -954,7 +954,7 @@ fn a_short_plane_section_is_bounded_by_both_parameter_rectangles() {
         (&vertical, narrow, &horizontal, broad),
     ] {
         let SsiOutcome::Transverse { branches } =
-            intersect_surfaces(a, da, b, db, Tolerance::default()).unwrap()
+            intersect_surfaces(a, da, b, db, Tolerance::default()).expect("bounded section")
         else {
             panic!("the short segment crosses both patches");
         };
