@@ -942,3 +942,34 @@ fn cylinder_cuts_torus_patch() {
         check_branch(branch, &cyl, &torus, tolerance, 8.0);
     }
 }
+
+#[test]
+fn a_short_plane_section_is_bounded_by_both_parameter_rectangles() {
+    let horizontal = plane(Point3::new(0., 0., 2.), Vector3::new(0., 0., 1.));
+    let vertical = plane(Point3::new(-0.05, -0.05, -3.), Vector3::new(0., -1., 0.));
+    let broad = Domain::new(-10., 10., -10., 10.);
+    let narrow = Domain::new(0., 10., -0.1, 0.);
+    for (a, da, b, db) in [
+        (&horizontal, broad, &vertical, narrow),
+        (&vertical, narrow, &horizontal, broad),
+    ] {
+        let SsiOutcome::Transverse { branches } =
+            intersect_surfaces(a, da, b, db, Tolerance::default()).unwrap()
+        else {
+            panic!("the short segment crosses both patches");
+        };
+        assert_eq!(branches.len(), 1);
+        let line = &branches[0];
+        let first = line.curve_3d.point_at(0.);
+        let last = line.curve_3d.point_at(1.);
+        assert!((first.distance(last) - 0.1).abs() < 1e-12);
+        for p in [first, last] {
+            assert!(
+                (p.x.abs() - 0.05).abs() < 1e-12
+                    && (p.y + 0.05).abs() < 1e-12
+                    && (p.z - 2.).abs() < 1e-12
+            );
+        }
+        assert!(line.max_error < 1e-12);
+    }
+}
