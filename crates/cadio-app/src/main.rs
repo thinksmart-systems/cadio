@@ -10,6 +10,9 @@ fn main() -> std::process::ExitCode {
         );
         return std::process::ExitCode::SUCCESS;
     }
+    if first.as_deref() == Some("merge-driver") {
+        return cadio_app::git_merge::run(&args.collect::<Vec<_>>());
+    }
     if first.as_deref() == Some("update") {
         std::process::exit(distribution::update(args));
     }

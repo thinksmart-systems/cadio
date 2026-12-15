@@ -1485,3 +1485,5 @@ fn patch_tracks_the_bytes_used_by_the_last_successful_recipe_rebuild() {
     d.call("doc.apply_patch", accept).unwrap();
     assert!(d.session().features().is_empty());
 }
+
+mod git_merge;
