@@ -2111,11 +2111,10 @@ fn a_radius_increase_reports_the_exact_annulus_and_no_removed_material() {
     assert_eq!(compared["ok"], json!(true), "{compared}");
     let volumes = compared["result"]["volumes"].as_array().expect("a list");
     assert_eq!(volumes.len(), 1, "{compared}");
-    // The cellular cut builds the added annulus. The empty reverse
-    // difference is sampled and both grids agree on zero removed material.
+    // Both the annulus and its empty reverse difference are known without sampling.
     let change = &volumes[0];
     assert!(change["refusal"].is_null(), "{compared}");
-    assert!(change["resolution"].as_f64().unwrap() > 0., "{compared}");
+    assert_eq!(change["resolution"], json!(0.0), "{compared}");
     assert_eq!(change["uncertainty"], json!(0.0));
     assert_eq!(change["removed"], json!(0.0));
     let annulus = 10. * (36. - 25.) * std::f64::consts::PI;
