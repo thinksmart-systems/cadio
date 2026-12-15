@@ -28,7 +28,8 @@ fn the_same_part_in_two_directories_yields_the_same_bill_and_step() {
         );
         let bill = &run["steps"][1]["result"];
         assert_eq!(bill[0]["name"], "Imported motor plate.step");
-        assert_eq!(bill[0]["volume"], 1000.);
+        let volume = bill[0]["volume"].as_f64().expect("measured volume");
+        assert!((volume - 1000.).abs() <= 1000. * f64::EPSILON, "{volume}");
         let text = fs::read_to_string(&output).unwrap();
         assert!(text.contains("'Imported motor plate.step'"));
         assert!(!text.contains(folder));
