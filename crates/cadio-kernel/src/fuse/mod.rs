@@ -276,11 +276,8 @@ pub(crate) fn fuse_region(
         ) else {
             continue;
         };
-        let outcome = match intersect_surfaces(surface_a, domain_a, surface_b, domain_b, tolerance)
-        {
-            Ok(outcome) => outcome,
-            Err(_) => continue,
-        };
+        let outcome = intersect_surfaces(surface_a, domain_a, surface_b, domain_b, tolerance)
+            .map_err(|error| refuse(error.to_string()))?;
         let coincident_sense = match &outcome {
             SsiOutcome::Coincident { same_sense } => Some(*same_sense),
             SsiOutcome::Disjoint => flat_nurbs_coincident(
@@ -782,15 +779,14 @@ fn split_solid_by_sheet_with_options(
         ) else {
             continue;
         };
-        let Ok(outcome) = intersect_surfaces(
+        let outcome = intersect_surfaces(
             surface_solid,
             domain_solid,
             surface_sheet,
             domain_sheet,
             tolerance,
-        ) else {
-            continue;
-        };
+        )
+        .map_err(|error| refuse(error.to_string()))?;
         match outcome {
             SsiOutcome::Transverse { branches } => {
                 for branch in &branches {

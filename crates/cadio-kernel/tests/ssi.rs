@@ -979,3 +979,60 @@ fn a_short_plane_section_is_bounded_by_both_parameter_rectangles() {
         assert!(line.max_error < 1e-12);
     }
 }
+
+#[test]
+fn periodic_crossings_close_even_when_one_loop_is_longer_than_its_companion() {
+    // At 60° the longer ellipse was returned twice in part, as a single open curve.
+    // With offset axes there is only one loop, also longer than the old walk.
+    let tol = Tolerance::default();
+    let centre = Point3::new(20., -30., 7.);
+    let domain = Domain::new(0., TAU, -16., 16.);
+    let a = tube(Vector3::new(0., 0., 1.), centre, 5.);
+    for (degrees, offset, count) in [(60_f64, 0., 2), (90., 1., 1)] {
+        let (s, c) = degrees.to_radians().sin_cos();
+        let b = tube(
+            Vector3::new(s, 0., c),
+            centre + Vector3::new(0., offset, 0.),
+            5.,
+        );
+        for (one, two) in [(&a, &b), (&b, &a)] {
+            let curves =
+                branches(intersect_surfaces(one, domain, two, domain, tol).expect("crossing"));
+            assert_eq!(curves.len(), count);
+            for curve in curves {
+                assert!(curve.closed, "open branch at {degrees} degrees");
+                check_branch(&curve, one, two, tol, 5.);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_section_of_a_slender_ring_tracks_the_curvature_along_the_cut() {
+    let c = Point3::new(0., 0., 0.);
+    let z = Vector3::new(0., 0., 1.);
+    let torus = SurfaceDef::torus(c, z, 50., 1.);
+    let cut = plane(c + z * 0.2, z);
+    let tol = Tolerance::default();
+    let mut circles = branches(
+        intersect_surfaces(
+            &torus,
+            Domain::new(0., TAU, 0., TAU),
+            &cut,
+            square(50.),
+            tol,
+        )
+        .expect("two concentric sections"),
+    );
+    let radius = |s: &SsiBranch| {
+        let p = s.curve_3d.point_at(0.);
+        p.x.hypot(p.y)
+    };
+    circles.sort_by(|a, b| radius(a).total_cmp(&radius(b)));
+    assert_eq!(circles.len(), 2);
+    for (branch, sign) in circles.iter().zip([-1., 1.]) {
+        assert!(branch.closed);
+        check_branch(branch, &torus, &cut, tol, 50.);
+        assert!((radius(branch) - 50. - sign * 0.96_f64.sqrt()).abs() <= tol.linear);
+    }
+}

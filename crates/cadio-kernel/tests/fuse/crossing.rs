@@ -115,3 +115,43 @@ fn a_perpendicular_pin_inside_a_bore_shares_no_material() {
         );
     }
 }
+
+#[test]
+fn inclined_and_offset_crossings_bound_the_whole_intersection() {
+    let centre = Point3::new(20., -30., 7.);
+    let a = cylinder(centre, vector(0., 0., 1.), 5., 32.);
+    for (degrees, offset) in [(60_f64, 0.), (90., 1.)] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let b = cylinder(
+            centre + vector(0., offset, 0.),
+            vector(sin, 0., cos),
+            5.,
+            32.,
+        );
+        // At fixed y the two strips overlap in a parallelogram of area
+        // width_a * width_b / sin(angle). Integrate with a cosine substitution.
+        let half = 5. - offset / 2.;
+        let step = PI / 2048.;
+        let expected = (0..2048)
+            .map(|k| {
+                let (s, c) = ((k as f64 + 0.5) * step).sin_cos();
+                let y = offset / 2. + half * c;
+                let width = |y: f64| 2. * (25. - y * y).sqrt();
+                width(y) * width(y - offset) * half * s * step / sin
+            })
+            .sum::<f64>();
+        for (one, two) in [(&a, &b), (&b, &a)] {
+            let common = general_fuse(
+                one,
+                two,
+                BooleanOperation::Intersection,
+                Tolerance::default(),
+            )
+            .unwrap()
+            .body;
+            assert_solid(&common, "both branches stay on the finite walls");
+            let volume = weigh(&common);
+            assert!((volume - expected).abs() < 1e-4, "{volume} vs {expected}");
+        }
+    }
+}
