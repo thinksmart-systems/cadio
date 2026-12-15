@@ -905,12 +905,7 @@ fn geometry_caption(session: &crate::session::Session) -> String {
         return match pending.error.as_deref() {
             Some(error) => format!("cannot build: {error}"),
             None => {
-                let size = pending
-                    .params
-                    .get("above")
-                    .or_else(|| pending.params.get("height"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or_default();
+                let size = pending.size();
                 format!("preview · {size:.2} · not in the document yet")
             }
         };

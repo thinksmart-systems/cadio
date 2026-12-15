@@ -31,10 +31,9 @@ impl Session {
                 "`{link_id}` already names a feature; choose an unused link definition"
             ));
         }
-        let source = cadio_model::ExternalLink::new(declared.clone())
-            .with_configuration(params.configuration.as_deref())
-            .with_digest(links::file_digest(&absolute).as_deref());
-        let loaded = links::read_file(registry, &link_id, &source, &absolute, self)?;
+        let mut source = cadio_model::ExternalLink::new(declared.clone())
+            .with_configuration(params.configuration.as_deref());
+        let loaded = links::read_file(registry, &link_id, &mut source, &absolute, self)?;
         let mount = links::LinkPlacement::from_params(params);
         let placed = loaded.placed_parts(mount)?;
         if let Some(occupied) = loaded
@@ -109,7 +108,7 @@ impl Session {
             else {
                 continue;
             };
-            let Some(link) = links::link_of(feature) else {
+            let Some(mut link) = links::link_of(feature) else {
                 continue;
             };
             let absolute = match links::resolve(&root, &project, &link.path) {
@@ -123,21 +122,24 @@ impl Session {
                     continue;
                 }
             };
-            let digest = links::file_digest(&absolute);
-            let same_bytes = link.digest.is_some() && link.digest == digest;
             // Only a STEP file is self-contained. A saved sub-assembly may have
             // different leaf placements or geometry even when its own bytes have not changed.
-            if same_bytes && matches!(link.file_kind(), Ok(cadio_model::SourceFileKind::Step)) {
+            if matches!(link.file_kind(), Ok(cadio_model::SourceFileKind::Step))
+                && link.digest.is_some()
+                && link.digest == links::file_digest(&absolute)
+            {
                 unchanged.push(link_id.clone());
                 continue;
             }
             let mount = links::placement_of(feature);
-            let (loaded, placed) = match links::read_file(registry, link_id, &link, &absolute, self)
-                .and_then(|loaded| {
-                    loaded.check_members(self, feature)?;
-                    let placed = loaded.placed_parts(mount)?;
-                    Ok((loaded, placed))
-                }) {
+            let (loaded, placed) = match links::read_file(
+                registry, link_id, &mut link, &absolute, self,
+            )
+            .and_then(|loaded| {
+                loaded.check_members(self, feature)?;
+                let placed = loaded.placed_parts(mount)?;
+                Ok((loaded, placed))
+            }) {
                 Ok(result) => result,
                 Err(reason) => {
                     failures.push(LinkReloadFailure {
@@ -148,25 +150,18 @@ impl Session {
                     continue;
                 }
             };
-            if same_bytes && loaded.unchanged(self, feature) {
+            if loaded.unchanged(self, feature) {
                 unchanged.push(link_id.clone());
                 continue;
             }
             let staged = pending.get_or_insert_with(|| self.clone_document());
             let definitions_before = links::definition_faces(staged, link_id);
-            links::apply_loaded(
-                staged,
-                link_id,
-                &link.clone().with_digest(digest.as_deref()),
-                &loaded,
-                mount,
-                &placed,
-            );
+            links::apply_loaded(staged, link_id, &link, &loaded, mount, &placed);
             links::rebind_mates(staged, &definitions_before);
             reloaded.push(LinkReloaded {
                 definition: link_id.clone(),
                 path: link.path.as_str().to_owned(),
-                digest,
+                digest: link.digest,
             });
         }
         if !failures.is_empty() {
@@ -229,11 +224,13 @@ impl Session {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("subassembly")
             .to_owned();
-        let (parts, default_name) = match ext.as_str() {
+        let (parts, default_name, inputs) = match ext.as_str() {
             "cadio" => {
-                let text = std::fs::read_to_string(path_obj)
+                let (input, bytes) = imports::Input::read(&params.path)?;
+                let mut inputs = vec![input];
+                let text = std::str::from_utf8(&bytes)
                     .map_err(|error| format!("{}: {error}", params.path))?;
-                let doc = cadio_model::Document::parse(&text)
+                let doc = cadio_model::Document::parse(text)
                     .map_err(|error| format!("{}: {error}", params.path))?;
                 if doc.units != self.unit() {
                     return Err(format!(
@@ -244,9 +241,12 @@ impl Session {
                         self.unit().as_str()
                     ));
                 }
-                let sub_session = program::replay_at(registry, &doc, path_obj.parent())
+                let mut location = program::ReplayLocation::file(&params.path);
+                location.pinned = self.location.pinned;
+                let sub_session = program::replay_in_project(registry, &doc, location)
                     .map_err(|error| format!("{}: {error}", params.path))?;
                 let model = links::document_parts(&sub_session, "")?;
+                inputs.extend(model.inputs);
                 let definitions: std::collections::BTreeMap<_, _> = model
                     .definitions
                     .into_iter()
@@ -277,11 +277,14 @@ impl Session {
                 } else {
                     doc.name
                 };
-                (extracted, doc_name)
+                (extracted, doc_name, inputs)
             }
             "step" | "stp" => {
-                let (assembly, report) = cadio_exchange::read_assembly_with_report(path_obj)
-                    .map_err(|error| format!("{}: {error}", params.path))?;
+                let (input, bytes) = imports::Input::read(&params.path)?;
+                let (assembly, report) = cadio_exchange::step::parse_assembly_with_report(
+                    &String::from_utf8_lossy(&bytes),
+                )
+                .map_err(|error| format!("{}: {error}", params.path))?;
                 if !report.diagnostic.closed {
                     return Err(format!(
                         "{} rebuilds an assembly body that is not closed: {}",
@@ -316,7 +319,7 @@ impl Session {
                         )
                     })
                     .collect();
-                (extracted, default_name)
+                (extracted, default_name, vec![input])
             }
             other => {
                 return Err(format!(
@@ -365,6 +368,7 @@ impl Session {
         let mut created = Vec::new();
         let mut def_entries = Vec::new();
         let scope = format!("import:{}", self.document.next_feature);
+        let inputs: Arc<[imports::Input]> = inputs.into();
         for (source, name, body, placement, quantity, mut parents) in parts {
             links::mount(&mut parents, parent_place, &scope);
             let id = definitions.entry(source.clone()).or_insert_with(|| {
@@ -374,6 +378,7 @@ impl Session {
                     &source,
                     name,
                     Arc::unwrap_or_clone(body),
+                    inputs.clone(),
                 );
                 created.push(id.clone());
                 id

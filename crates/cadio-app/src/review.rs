@@ -25,14 +25,14 @@ impl PendingPatchReview {
     pub fn has_drift(&self, session: &crate::session::Session) -> bool {
         !self.review.drift.is_empty()
             || session.revision() != self.review.base_revision
-            || crate::session::program::save(session).digest().to_string()
+            || session.review_digest(&crate::session::program::save(session))
                 != self.review.base_digest
     }
 
     pub fn drift_reasons(&self, session: &crate::session::Session) -> Vec<String> {
         let mut reasons = self.review.drift.clone();
         let current_rev = session.revision();
-        let current_digest = crate::session::program::save(session).digest().to_string();
+        let current_digest = session.review_digest(&crate::session::program::save(session));
         if current_rev != self.review.base_revision || current_digest != self.review.base_digest {
             reasons.push(format!(
                 "document mutated since patch creation (rev {} -> {current_rev})",
@@ -69,6 +69,7 @@ impl PendingPatchReview {
                 crate::session::program::ReplayLocation::file(&path).reviewed(),
             )
             .ok()
+            .filter(|replayed| replayed.review_digest(doc) == review.digest)
         });
 
         let mut record_to_entity = BTreeMap::new();

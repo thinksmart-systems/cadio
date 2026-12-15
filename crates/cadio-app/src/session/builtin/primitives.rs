@@ -176,14 +176,9 @@ fn pending_result(session: &Session) -> PendingResult {
 
 pub(super) fn pending_info(session: &Session) -> Option<PendingInfo> {
     session.pending().map(|pending| PendingInfo {
-        command: pending.command.clone(),
-        params: AnyJson(pending.params.clone()),
-        size: pending
-            .params
-            .get("above")
-            .or_else(|| pending.params.get("height"))
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(0.0) as f32,
+        command: pending.label().to_owned(),
+        params: AnyJson(pending.values()),
+        size: pending.size(),
         error: pending.error.clone(),
     })
 }
@@ -255,7 +250,7 @@ pub(super) fn pending(commands: &mut Vec<Command>) {
                 // The panel offers the range the command declares, so a caller
                 // outside it is told rather than given a body that cannot build.
                 if let Some(pending) = ctx.session.pending()
-                    && let Some(command) = ctx.registry.get(&pending.command)
+                    && let Some(command) = ctx.registry.get(pending.label())
                 {
                     let schema = command.params_schema();
                     let property = schema

@@ -23,7 +23,7 @@ pub(super) fn apply(
     let (review, replayed) = review_patch_inner(ctx, &params.path)?;
     if params.expected_digest != review.digest {
         return Err(CommandError::Refused(format!(
-            "the proposed file changed since review: expected {}, found {}",
+            "the proposed file changed since review (including its imported inputs): expected {}, found {}",
             params.expected_digest, review.digest
         )));
     }
@@ -39,7 +39,7 @@ pub(super) fn apply(
     // Bindings and topology selectors can resolve to different saved values on replay.
     // Compare the two editable documents only after checking the original proposal.
     let destination = crate::session::program::save(&replayed);
-    if review.base_digest == destination.digest().to_string() {
+    if review.base_digest == replayed.review_digest(&destination) {
         return Ok(document_path(ctx.session));
     }
     if params.base_digest != review.base_digest {

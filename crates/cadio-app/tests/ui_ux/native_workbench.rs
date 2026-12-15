@@ -92,7 +92,7 @@ fn a_new_task_replaces_the_standalone_body_preview() {
 
         bench.call(command, params).unwrap();
         assert_eq!(
-            bench.session().pending().map(|p| p.command.as_str()),
+            bench.session().pending().map(|p| p.label()),
             pending_command
         );
         let params = if cancel == "ui.task_cancel" {
@@ -143,7 +143,7 @@ fn direct_pending_body_commands_release_the_owning_task() {
     bench.call("doc.begin_body", json!({})).unwrap();
     assert!(bench.task_preview_scene().is_none());
     assert_eq!(
-        bench.session().pending().unwrap().command,
+        bench.session().pending().unwrap().recipe.command,
         "doc.create_body"
     );
 }

@@ -62,10 +62,7 @@ fn a_wrong_parameter_changes_nothing() {
         "the default depth is still what it was"
     );
     assert_eq!(
-        driver
-            .session()
-            .pending()
-            .map(|pending| pending.command.as_str()),
+        driver.session().pending().map(|pending| pending.label()),
         Some("doc.create_body")
     );
 }

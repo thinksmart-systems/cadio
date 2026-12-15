@@ -157,7 +157,6 @@ pub fn run_against_document(
         Err(report) => return *report,
     };
 
-    let base_digest = base_doc.digest().to_string();
     session.set_recording(true);
     let base_snapshot = session.clone_document();
     let base_undo_depth = session.undo_depth();
@@ -195,7 +194,7 @@ pub fn run_against_document(
         }
     };
 
-    let patch = match build_patch(&base_doc, &base_digest, &base_snapshot, &session, &registry) {
+    let patch = match build_patch(&base_doc, &base_snapshot, &session, &registry) {
         Ok(value) => value,
         Err(reason) => {
             return rollback_comparison_failure(
@@ -500,7 +499,6 @@ fn replay_document(
 
 fn build_patch(
     base_doc: &Document,
-    base_digest: &str,
     base_snapshot: &Session,
     after_session: &Session,
     registry: &Registry,
@@ -517,7 +515,6 @@ fn build_patch(
     };
     let review = super::builtin::build_patch_review(
         base_doc,
-        base_digest.to_owned(),
         base_snapshot,
         &after_doc,
         Some(after_session),

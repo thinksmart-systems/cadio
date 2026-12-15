@@ -793,7 +793,7 @@ fn standalone_preview_applies_the_visible_size_and_guards_all_fields() {
     let height = "param:height:input";
     ui.change_text(width, "27");
     assert_eq!(
-        ui.state.borrow().session().pending().unwrap().params["width"].as_f64(),
+        ui.state.borrow().session().pending().unwrap().recipe.params["width"].as_f64(),
         Some(27.)
     );
     for invalid in ["-", "1e99", ""] {

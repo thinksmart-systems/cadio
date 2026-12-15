@@ -1,5 +1,72 @@
 use super::*;
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Input {
+    path: std::path::PathBuf,
+    pub(super) digest: String,
+}
+
+impl Input {
+    /// Identify the original bytes, even for STEP names decoded lossily.
+    pub(super) fn read(path: impl AsRef<std::path::Path>) -> Result<(Self, Vec<u8>), String> {
+        let path = path.as_ref();
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let input = Self {
+            path: path.to_owned(),
+            digest: cadio_model::content_digest(&bytes),
+        };
+        Ok((input, bytes))
+    }
+}
+
+impl Session {
+    pub(super) fn import_inputs(&self) -> impl Iterator<Item = &Input> + Clone {
+        self.document
+            .features
+            .iter()
+            .filter_map(|f| f.recipe.as_ref())
+            .flat_map(|r| r.inputs.iter())
+    }
+
+    /// The text identifies the commands and paths. Append one fixed-size SHA-256
+    /// per input in stable definition order to also identify the geometry they read.
+    pub(crate) fn review_digest(&self, doc: &cadio_model::Document) -> String {
+        let mut key = doc.digest().to_string();
+        let mut inputs = self.import_inputs().peekable();
+        if inputs.peek().is_none() {
+            return key;
+        }
+        for input in inputs {
+            key.push_str(&input.digest);
+        }
+        cadio_model::content_digest(key.as_bytes())
+    }
+
+    /// A reviewed update can intentionally replace an input. Check the new
+    /// bytes in that case, plus every input used only by the open document.
+    pub(super) fn check_imports(&self, proposal: Option<&Session>) -> Result<(), String> {
+        let proposed = proposal.into_iter().flat_map(Session::import_inputs);
+        let paths: std::collections::BTreeSet<_> =
+            proposed.clone().map(|input| &input.path).collect();
+        let base_only = self
+            .import_inputs()
+            .filter(|input| !paths.contains(&input.path));
+        let mut checked = std::collections::BTreeMap::new();
+        for input in proposed.chain(base_only) {
+            let digest = checked
+                .entry(&input.path)
+                .or_insert_with(|| links::file_digest(&input.path));
+            if digest.as_ref() != Some(&input.digest) {
+                return Err(format!(
+                    "import {} changed or is missing. Reload and review again",
+                    input.path.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Session {
     /// Import one STEP part and retain its source for rebuild.
     pub fn import_step(&mut self, path: &str) -> Result<Feature, String> {
@@ -13,13 +80,15 @@ impl Session {
         path: &str,
     ) -> Result<(Feature, cadio_exchange::StepImportReport), String> {
         let source = std::path::Path::new(path);
+        let (input, bytes) = Input::read(path)?;
         let (body, report) =
-            cadio_exchange::read_step_with_report(source).map_err(|error| match error {
-                cadio_exchange::StepError::IsAssembly => {
-                    format!("{path}: use doc.import_assembly to retain placed instances")
-                }
-                other => format!("{path}: {other}"),
-            })?;
+            cadio_exchange::step::parse_step_with_report(&String::from_utf8_lossy(&bytes))
+                .map_err(|error| match error {
+                    cadio_exchange::StepError::IsAssembly => {
+                        format!("{path}: use doc.import_assembly to retain placed instances")
+                    }
+                    other => format!("{path}: {other}"),
+                })?;
         if report.unit != self.unit() {
             return Err(format!(
                 "{path} is in {} and the document is in {}: importing across units needs a \
@@ -28,7 +97,8 @@ impl Session {
                 self.unit().as_str()
             ));
         }
-        let recipe = Recipe::new("doc.import_step", serde_json::json!({ "path": path }));
+        let mut recipe = Recipe::new("doc.import_step", serde_json::json!({ "path": path }));
+        recipe.inputs = [input].into();
         self.checkpoint();
         // The label also becomes the product name in a delivered assembly.
         let label = links::file_label(source);
@@ -59,13 +129,8 @@ impl Session {
         let plane_word = plane.unwrap_or("xy");
         let sketch_plane = cadio_model::commands::plane(Some(plane_word))?;
 
-        let profiles = match command_id {
-            "doc.import_dxf" => cadio_exchange::read_dxf_profiles(std::path::Path::new(path), unit)
-                .map_err(|error| format!("{path}: {error}"))?,
-            "doc.import_svg" => cadio_exchange::read_svg_profiles(std::path::Path::new(path), unit)
-                .map_err(|error| format!("{path}: {error}"))?,
-            other => return Err(format!("unsupported 2D profile import command `{other}`")),
-        };
+        let (input, bytes) = Input::read(path)?;
+        let profiles = parse_profiles(command_id, path, &bytes, unit)?;
         if profiles.is_empty() {
             return Err(format!("{path}: contains no closed 2D contours"));
         }
@@ -87,6 +152,7 @@ impl Session {
         let count = bodies.len();
         self.checkpoint();
         let mut ids = Vec::with_capacity(count);
+        let inputs: std::sync::Arc<[Input]> = [input].into();
         for (index, body) in bodies.into_iter().enumerate() {
             let mut params = serde_json::json!({
                 "path": path,
@@ -106,7 +172,9 @@ impl Session {
                     format!("{base} ({})", index + 1)
                 }
             });
-            let id = self.push_feature(Recipe::new(command_id, params), body, feature_name);
+            let mut recipe = Recipe::new(command_id, params);
+            recipe.inputs = inputs.clone();
+            let id = self.push_feature(recipe, body, feature_name);
             ids.push(id);
         }
         Ok(ids)
@@ -119,15 +187,14 @@ impl Session {
         source_id: &str,
         name: String,
         body: cadio_model::Body,
+        inputs: std::sync::Arc<[Input]>,
     ) -> String {
-        let id = self.push_feature(
-            Recipe::new(
-                command,
-                serde_json::json!({"path": path, "source_id": source_id}),
-            ),
-            body,
-            Some(name),
+        let mut recipe = Recipe::new(
+            command,
+            serde_json::json!({"path": path, "source_id": source_id}),
         );
+        recipe.inputs = inputs;
+        let id = self.push_feature(recipe, body, Some(name));
         let feature = self
             .document
             .features
@@ -142,7 +209,8 @@ impl Session {
     ///
     /// Keep each definition hidden and let its placed occurrences drive the bill of materials.
     pub fn import_assembly(&mut self, path: &str) -> Result<Vec<Feature>, String> {
-        let assembly = cadio_exchange::read_assembly(std::path::Path::new(path))
+        let (input, bytes) = Input::read(path)?;
+        let assembly = cadio_exchange::step::parse_assembly(&String::from_utf8_lossy(&bytes))
             .map_err(|error| format!("{path}: {error}"))?;
         if assembly.unit != self.unit() {
             return Err(format!(
@@ -161,6 +229,7 @@ impl Session {
         let mut made = Vec::new();
         let mut definitions = std::collections::BTreeMap::new();
         let scope = format!("import:{}", self.document.next_feature);
+        let inputs: std::sync::Arc<[Input]> = [input].into();
         for mut instance in assembly.instances {
             links::mount(&mut instance.parents, Default::default(), &scope);
             let def = definitions
@@ -172,6 +241,7 @@ impl Session {
                         &instance.product_id,
                         instance.name,
                         instance.body,
+                        inputs.clone(),
                     );
                     let added = self.document_feature(&id).expect("pushed definition");
                     made.push(added.clone());
@@ -189,5 +259,23 @@ impl Session {
             made.push(placed.clone());
         }
         Ok(made)
+    }
+}
+
+pub(super) fn parse_profiles(
+    command_id: &str,
+    path: &str,
+    bytes: &[u8],
+    unit: Unit,
+) -> Result<Vec<cadio_model::Profile>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|e| format!("{path}: {e}"))?;
+    match command_id {
+        "doc.import_dxf" => cadio_exchange::dxf::read_dxf_str(text)
+            .and_then(|drawing| cadio_exchange::dxf::dxf_to_profiles(&drawing, unit))
+            .map_err(|error| format!("{path}: {error}")),
+        "doc.import_svg" => cadio_exchange::svg::read_svg_str(text)
+            .and_then(|drawing| cadio_exchange::svg::svg_to_profiles(&drawing, unit))
+            .map_err(|error| format!("{path}: {error}")),
+        other => Err(format!("unsupported 2D profile import command `{other}`")),
     }
 }

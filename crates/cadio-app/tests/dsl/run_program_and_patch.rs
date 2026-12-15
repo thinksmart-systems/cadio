@@ -1129,6 +1129,23 @@ fn patch_pins_each_link_including_the_parts_inside_a_subassembly() {
             target.call("observe.report", json!({})).unwrap().result["volume"],
             3000.
         );
+
+        // A patch can remove the entire assembly. Its base still includes the reviewed leaf.
+        let empty = dir.path().join("empty.cadio");
+        std::fs::write(&empty, program::save(Driver::new().session()).to_text()).unwrap();
+        let removal = target
+            .call("doc.patch", json!({"path":empty}))
+            .unwrap()
+            .result;
+        let remove = json!({"path":empty, "base_digest":removal["base_digest"],
+            "expected_digest":removal["digest"], "discard":true});
+        let before = target.session().revision();
+        std::fs::write(&leaf, edited.to_text()).unwrap();
+        assert!(target.call("doc.apply_patch", remove.clone()).is_err());
+        assert_eq!(target.session().revision(), before);
+        std::fs::write(&leaf, &original).unwrap();
+        target.call("doc.apply_patch", remove).unwrap();
+        assert!(target.session().features().is_empty());
         target = Driver::new();
     }
 }
@@ -1195,6 +1212,18 @@ fn patch_review_names_the_component_even_when_only_its_contents_changed() {
         changes[0]["before"]["digest"],
         changes[0]["after"]["digest"]
     );
+    let accept =
+        json!({"path":root,"base_digest":review["base_digest"],"expected_digest":review["digest"]});
+    let before = d.session().revision();
+    std::fs::write(&leaf, build_saved_box_document()).unwrap();
+    assert!(d.call("doc.apply_patch", accept.clone()).is_err());
+    assert_eq!(d.session().revision(), before);
+    std::fs::write(&leaf, plate.to_text()).unwrap();
+    d.call("doc.apply_patch", accept).unwrap();
+    assert_eq!(
+        d.call("observe.report", json!({})).unwrap().result["volume"],
+        4500.
+    );
 }
 
 #[test]
@@ -1228,4 +1257,231 @@ fn patch_review_and_cli_replay_refuse_actions_outside_document_history() {
     assert!(!output.exists());
     assert_eq!(target.session().undo_depth(), 0);
     assert!(target.session().features().is_empty());
+}
+
+#[test]
+fn patch_pins_imported_bytes_even_when_the_shape_and_record_ids_are_unchanged() {
+    use cadio_app::session::driver::Driver;
+    let dir = TempDir::new("review-import");
+    let step = dir.path().join("part.step");
+    let proposal = dir.path().join("offer.cadio");
+    let child = dir.path().join("child.cadio");
+    for command in [
+        "doc.import_step",
+        "doc.import_assembly",
+        "doc.import_subassembly",
+        "doc.link_component",
+    ] {
+        let mut author = Driver::new();
+        author.call("doc.create_body", json!({"width":26})).unwrap();
+        if matches!(command, "doc.import_assembly" | "doc.import_subassembly") {
+            std::fs::write(
+                &step,
+                include_bytes!("../../../../fixtures/exchange/assembly-two-plates.step"),
+            )
+            .unwrap();
+        } else {
+            let mut part = Driver::new();
+            part.call(
+                "doc.create_body",
+                json!({"width":40,"height":30,"above":4,"below":4}),
+            )
+            .unwrap();
+            part.call("doc.export_step", json!({"path":step})).unwrap();
+        }
+        if command == "doc.link_component" {
+            let mut component = Driver::new();
+            component
+                .call("doc.import_step", json!({"path":step}))
+                .unwrap();
+            let mut linked = program::save(component.session());
+            linked.parameters.insert("span".into(), "20".into());
+            linked.configurations.insert(
+                "wide".into(),
+                cadio_model::Configuration {
+                    parameters: [("span".into(), 25.)].into(),
+                    description: None,
+                },
+            );
+            std::fs::write(&child, linked.to_text()).unwrap();
+            author.call("doc.save", json!({"path":proposal})).unwrap();
+            author
+                .call(
+                    command,
+                    json!({"path":"child.cadio","definition":"plate","place":true,"configuration":"wide"}),
+                )
+                .unwrap();
+        } else {
+            author.call(command, json!({"path":step})).unwrap();
+        }
+        author.call("doc.save", json!({"path":proposal})).unwrap();
+        let mut d = Driver::new();
+        d.call("doc.create_body", json!({"width":26})).unwrap();
+        d.call("doc.create_body", json!({"width":30})).unwrap();
+        d.call("doc.undo", json!({})).unwrap();
+        let snapshot = |d: &Driver| {
+            (
+                program::save(d.session()).to_text(),
+                d.session().revision(),
+                d.session().undo_depth(),
+                d.session().redo_depth(),
+                d.session().is_dirty(),
+                d.session().features().to_vec(),
+            )
+        };
+        let before = snapshot(&d);
+        let review = d
+            .call("doc.patch", json!({"path":proposal}))
+            .unwrap()
+            .result;
+        assert_eq!(review["drift"], json!([]));
+        let args = json!({"path":proposal,"base_digest":review["base_digest"],"expected_digest":review["digest"],"discard":true});
+        let bytes = std::fs::read(&step).unwrap();
+        let mut changed = bytes.clone();
+        changed.extend_from_slice(b"\n");
+        std::fs::write(&step, &changed).unwrap();
+        assert!(
+            d.call("doc.apply_patch", args.clone()).is_err(),
+            "{command}"
+        );
+        assert_eq!(snapshot(&d), before);
+        std::fs::remove_file(&step).unwrap();
+        assert!(
+            d.call("doc.apply_patch", args.clone()).is_err(),
+            "{command}"
+        );
+        assert_eq!(snapshot(&d), before);
+        std::fs::write(&step, &bytes).unwrap();
+        d.call("doc.apply_patch", args.clone()).unwrap();
+        let applied = snapshot(&d);
+        d.call("doc.apply_patch", args.clone()).unwrap();
+        assert_eq!(snapshot(&d), applied);
+        std::fs::write(&step, changed).unwrap();
+        assert!(d.call("doc.apply_patch", args).is_err(), "{command} retry");
+        assert_eq!(snapshot(&d), applied);
+    }
+}
+
+#[test]
+fn plan_and_review_bind_imports_on_both_sides_of_a_patch() {
+    use cadio_app::session::driver::Driver;
+    let dir = TempDir::new("plan-import");
+    let step = dir.path().join("stock.step");
+    let offer = dir.path().join("offer.cadio");
+    let make_stock = |width| {
+        let mut part = Driver::new();
+        part.call(
+            "doc.create_body",
+            json!({"width":width,"height":30,"above":4,"below":4}),
+        )
+        .unwrap();
+        part.call("doc.export_step", json!({"path":step})).unwrap();
+    };
+    make_stock(40);
+    let mut d = Driver::new();
+    d.call("doc.import_step", json!({"path":step})).unwrap();
+    let base = program::save(d.session()).to_text();
+    let edit: Plan =
+        serde_json::from_value(json!({"steps":[{"id":"doc.create_body","params":{"width":25}}]}))
+            .unwrap();
+    let patch = plan::run_against_document(&base, &edit, Default::default())
+        .patch
+        .unwrap();
+    assert_eq!(patch["valid"], true);
+    std::fs::write(&offer, patch["text"].as_str().unwrap()).unwrap();
+    let review = d.call("doc.patch", json!({"path":offer})).unwrap().result;
+    for key in ["base_digest", "digest"] {
+        assert_eq!(review[key], patch[key]);
+    }
+    let accept = json!({"path":offer,"base_digest":patch["base_digest"],"expected_digest":patch["digest"],"discard":true});
+    // A committed preview and a replay of its authored program have one review identity.
+    for edit_path in [false, true] {
+        let mut preview = Driver::new();
+        preview
+            .call(
+                "doc.begin",
+                json!({"command":"doc.import_step","params":{"path":step}}),
+            )
+            .unwrap();
+        if edit_path {
+            preview
+                .call(
+                    "doc.set_pending_param",
+                    json!({"key":"path","value":dir.path().join("missing.step")}),
+                )
+                .unwrap();
+            assert!(preview.call("doc.commit_body", json!({})).is_err());
+            preview
+                .call("doc.set_pending_param", json!({"key":"path","value":step}))
+                .unwrap();
+        }
+        preview.call("doc.commit_body", json!({})).unwrap();
+        let saved = program::save(preview.session()).to_text();
+        let change = plan::run_against_document(&saved, &edit, Default::default())
+            .patch
+            .unwrap();
+        let file = dir.path().join("preview.cadio");
+        std::fs::write(&file, change["text"].as_str().unwrap()).unwrap();
+        preview
+            .call(
+                "doc.apply_patch",
+                json!({"path":file,"base_digest":change["base_digest"],
+            "expected_digest":change["digest"],"discard":true}),
+            )
+            .unwrap();
+        assert_eq!(preview.session().features().len(), 2);
+    }
+    // A different base session can have identical authored text and a different solid.
+    make_stock(50);
+    let mut other = Driver::new();
+    other.call("doc.import_step", json!({"path":step})).unwrap();
+    assert_eq!(program::save(other.session()).to_text(), base);
+    assert!(other.call("doc.apply_patch", accept.clone()).is_err());
+    make_stock(40);
+    assert!(other.call("doc.apply_patch", accept.clone()).is_err());
+    assert_eq!(other.session().features().len(), 1);
+    d.call("doc.apply_patch", accept).unwrap();
+    assert_eq!(d.session().features().len(), 2);
+}
+
+#[test]
+fn patch_tracks_the_bytes_used_by_the_last_successful_recipe_rebuild() {
+    use cadio_app::session::driver::Driver;
+    let dir = TempDir::new("review-rebuild");
+    let stock = dir.path().join("stock.step");
+    let empty = dir.path().join("empty.cadio");
+    std::fs::write(&empty, program::save(Driver::new().session()).to_text()).unwrap();
+    let make = |width| {
+        let mut part = Driver::new();
+        part.call(
+            "doc.create_body",
+            json!({"width":width,"height":30,"above":4,"below":4}),
+        )
+        .unwrap();
+        part.call("doc.export_step", json!({"path":stock})).unwrap();
+        std::fs::read(&stock).unwrap()
+    };
+    let mut d = Driver::new();
+    let original = make(40);
+    d.call("doc.import_step", json!({"path":stock})).unwrap();
+    let review = |d: &mut Driver| d.call("doc.patch", json!({"path":empty})).map(|v| v.result);
+    let first = review(&mut d).unwrap();
+    let replacement = make(50);
+    let reset = json!({"id":"f1","radius":0});
+    d.call("doc.fillet", reset.clone()).unwrap();
+    let second = review(&mut d).unwrap();
+    assert_eq!(second["volume_before"], 12000.);
+    let accept = json!({"path":empty, "base_digest":second["base_digest"],
+        "expected_digest":second["digest"], "discard":true});
+    std::fs::write(&stock, original).unwrap();
+    assert!(d.call("doc.apply_patch", accept.clone()).is_err());
+    d.call("doc.undo", json!({})).unwrap();
+    assert_eq!(review(&mut d).unwrap()["base_digest"], first["base_digest"]);
+    d.call("doc.redo", json!({})).unwrap();
+    assert!(review(&mut d).is_err());
+    std::fs::write(&stock, b"not STEP").unwrap();
+    assert!(d.call("doc.fillet", reset).is_err());
+    std::fs::write(&stock, replacement).unwrap();
+    d.call("doc.apply_patch", accept).unwrap();
+    assert!(d.session().features().is_empty());
 }

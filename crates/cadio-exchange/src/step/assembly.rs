@@ -784,8 +784,12 @@ pub(super) fn emit_body_brep(
 
 /// Read an assembly: one or more products placed by transforms.
 pub fn read_assembly(path: &Path) -> Result<Assembly, StepError> {
-    let text = read_step_text(path)?;
-    let part = Part21::parse(&text)?;
+    parse_assembly(&read_step_text(path)?)
+}
+
+/// Parse the same STEP data a caller has already read and identified.
+pub fn parse_assembly(text: &str) -> Result<Assembly, StepError> {
+    let part = Part21::parse(text)?;
     let unit = part.unit.unwrap_or(Unit::Millimetre);
     part.assembly(unit)
 }
@@ -801,8 +805,12 @@ pub fn read_assembly_as(path: &Path, target_unit: Unit) -> Result<Assembly, Step
 /// styling color, and boundary-closure diagnostics.
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn read_assembly_with_report(path: &Path) -> Result<(Assembly, StepImportReport), StepError> {
-    let text = read_step_text(path)?;
-    let part = Part21::parse(&text)?;
+    parse_assembly_with_report(&read_step_text(path)?)
+}
+
+/// Parse the same STEP data a caller has already read and identified.
+pub fn parse_assembly_with_report(text: &str) -> Result<(Assembly, StepImportReport), StepError> {
+    let part = Part21::parse(text)?;
     let unit = part.unit.unwrap_or(Unit::Millimetre);
     let (assembly, diagnostic) = part.assembly_with_diagnostic(unit)?;
     let part_name = part

@@ -488,12 +488,14 @@ pub(crate) fn handles(
             .iter()
             .find(|e| e.visible && e.id.to_string() == PENDING_ID)
             .and_then(entity_world_bounds)
-            .unwrap_or_else(|| fallback_bounds_from_params(&pending.command, &pending.params));
+            .unwrap_or_else(|| {
+                fallback_bounds_from_params(pending.label(), &pending.recipe.params)
+            });
         let mut out = Vec::new();
         push_dimension_handles(
             &mut out,
-            &pending.command,
-            &pending.params,
+            pending.label(),
+            &pending.recipe.params,
             &rows,
             (min, max),
             Placement::default(),

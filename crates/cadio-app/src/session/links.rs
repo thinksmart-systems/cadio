@@ -171,6 +171,7 @@ pub(super) fn placement_of(feature: &Feature) -> Option<LinkPlacement> {
 
 /// What one linked file states.
 pub(super) struct LoadedFile {
+    pub inputs: Vec<super::imports::Input>,
     pub definitions: Vec<LinkedDefinition>,
     pub parts: Vec<LinkedPart>,
 }
@@ -209,7 +210,11 @@ impl LoadedFile {
         }
     }
     pub(super) fn unchanged(&self, session: &Session, anchor: &Feature) -> bool {
-        parts_of(anchor).as_deref() == Some(self.parts.as_slice())
+        anchor
+            .recipe
+            .as_ref()
+            .is_some_and(|recipe| recipe.inputs.as_ref() == self.inputs)
+            && parts_of(anchor).as_deref() == Some(self.parts.as_slice())
             && self.definitions.iter().all(|definition| {
                 session
                     .document_feature(&definition.id)
@@ -331,22 +336,38 @@ pub(super) fn stem_of(path: &SourcePath) -> String {
 pub(super) fn read_file(
     registry: &Registry,
     link_id: &str,
-    link: &ExternalLink,
+    link: &mut ExternalLink,
     absolute: &Path,
     owner: &Session,
 ) -> Result<LoadedFile, String> {
     let (declared, configuration) = (&link.path, link.configuration.as_deref());
     let kind = link.file_kind().map_err(|error| error.to_string())?;
     let _guard = LoadingGuard::enter(absolute).map_err(|error| error.to_string())?;
-    let loaded = match kind {
+    let (input, bytes) = super::imports::Input::read(absolute)?;
+    let mut loaded = match kind {
         SourceFileKind::Cadio => {
-            read_cadio(registry, link_id, declared, absolute, configuration, owner)
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|error| format!("{}: {error}", declared.as_str()))?;
+            read_cadio(
+                registry,
+                link_id,
+                declared,
+                absolute,
+                text,
+                configuration,
+                owner,
+            )
         }
-        SourceFileKind::Step => read_step(link_id, declared, absolute, configuration, owner.unit()),
+        SourceFileKind::Step => read_step(
+            link_id,
+            declared,
+            &String::from_utf8_lossy(&bytes),
+            configuration,
+            owner.unit(),
+        ),
     }?;
-    if owner.location.pinned && link.digest != file_digest(absolute) {
-        return Err(format!("{} changed during review", declared.as_str()));
-    }
+    link.digest = Some(input.digest.clone());
+    loaded.inputs.push(input);
     Ok(loaded)
 }
 
@@ -355,14 +376,13 @@ fn read_cadio(
     link_id: &str,
     declared: &SourcePath,
     absolute: &Path,
+    text: &str,
     configuration: Option<&str>,
     owner: &Session,
 ) -> Result<LoadedFile, String> {
     let unit = owner.unit();
-    let text = std::fs::read_to_string(absolute)
-        .map_err(|error| format!("{}: {error}", declared.as_str()))?;
     let mut document =
-        Document::parse(&text).map_err(|error| format!("{}: {error}", declared.as_str()))?;
+        Document::parse(text).map_err(|error| format!("{}: {error}", declared.as_str()))?;
     if document.units != unit {
         return Err(unit_refusal(declared, document.units, unit));
     }
@@ -553,13 +573,17 @@ pub(super) fn document_parts(child: &Session, prefix: &str) -> Result<LoadedFile
             });
         }
     }
-    Ok(LoadedFile { definitions, parts })
+    Ok(LoadedFile {
+        definitions,
+        parts,
+        inputs: child.import_inputs().cloned().collect(),
+    })
 }
 
 fn read_step(
     link_id: &str,
     declared: &SourcePath,
-    absolute: &Path,
+    text: &str,
     configuration: Option<&str>,
     unit: Unit,
 ) -> Result<LoadedFile, String> {
@@ -572,7 +596,7 @@ fn read_step(
     }
     let mut definitions = Vec::new();
     let mut parts = Vec::new();
-    let report = match cadio_exchange::read_assembly_with_report(absolute) {
+    let report = match cadio_exchange::step::parse_assembly_with_report(text) {
         Ok((assembly, report)) => {
             let mut products = std::collections::BTreeSet::new();
             for instance in assembly.instances {
@@ -600,7 +624,7 @@ fn read_step(
             report
         }
         Err(cadio_exchange::StepError::NoAssembly) => {
-            let (body, report) = cadio_exchange::read_step_with_report(absolute)
+            let (body, report) = cadio_exchange::step::parse_step_with_report(text)
                 .map_err(|error| format!("{}: {error}", declared.as_str()))?;
             definitions.push(LinkedDefinition {
                 id: link_id.to_owned(),
@@ -634,7 +658,11 @@ fn read_step(
     if parts.is_empty() {
         return Err(format!("{} states no part to link", declared.as_str()));
     }
-    Ok(LoadedFile { definitions, parts })
+    Ok(LoadedFile {
+        definitions,
+        parts,
+        inputs: Vec::new(),
+    })
 }
 
 fn unit_refusal(path: &SourcePath, stated: Unit, document: Unit) -> String {
@@ -793,6 +821,7 @@ pub(super) fn apply_loaded(
         .map(|first| first.name.clone())
         .unwrap_or_else(|| link_id.to_owned());
     let mut recipe = definition_recipe(link, Some(link_id));
+    recipe.inputs = loaded.inputs.clone().into();
     if let Some(mount) = mount {
         recipe.params["placement"] = serde_json::json!(mount);
     }

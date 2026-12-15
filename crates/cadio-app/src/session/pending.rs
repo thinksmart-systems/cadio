@@ -1,5 +1,17 @@
 use super::*;
 
+impl Pending {
+    fn evaluate(&mut self) {
+        match Session::build(&mut self.recipe) {
+            Ok(body) => {
+                self.body = Some(std::sync::Arc::new(body));
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+}
+
 impl Session {
     /// The feature being built, if any.
     pub fn pending(&self) -> Option<&Pending> {
@@ -20,21 +32,16 @@ impl Session {
         if self.pending.is_some() {
             return Err("a feature is already being built".to_owned());
         }
-        let recipe = Recipe::new(command, params);
         let mut pending = Pending {
-            command: command.to_owned(),
-            params: recipe.params.clone(),
+            recipe: Recipe::new(command, params),
             body: None,
             error: None,
         };
-        match Self::build(&recipe) {
-            Ok(body) => pending.body = Some(std::sync::Arc::new(body)),
-            Err(error) => {
-                if error == format!("`{command}` cannot be rebuilt") {
-                    return Err(error);
-                }
-                pending.error = Some(error);
-            }
+        pending.evaluate();
+        if let Some(error) = &pending.error
+            && *error == format!("`{command}` cannot be rebuilt")
+        {
+            return Err(error.clone());
         }
         self.pending = Some(pending);
         Ok(())
@@ -45,29 +52,14 @@ impl Session {
     /// A refused value keeps the previous preview and records the reason, so the
     /// panel can show what is wrong without the model disappearing.
     pub fn set_pending_param(&mut self, key: &str, value: serde_json::Value) -> Result<(), String> {
-        let Some(pending) = self.pending.as_ref() else {
+        let Some(pending) = self.pending.as_mut() else {
             return Err("no feature is being built".to_owned());
         };
-        let mut params = pending.params.clone();
-        let Some(object) = params.as_object_mut() else {
+        let Some(object) = pending.recipe.params.as_object_mut() else {
             return Err("pending parameters are not an object".to_owned());
         };
         object.insert(key.to_owned(), value);
-        let recipe = Recipe::new(pending.command.clone(), params);
-        let (body, error) = match Self::build(&recipe) {
-            Ok(body) => (Some(std::sync::Arc::new(body)), None),
-            Err(error) => (
-                self.pending
-                    .as_ref()
-                    .and_then(|pending| pending.body.clone()),
-                Some(error),
-            ),
-        };
-        if let Some(pending) = self.pending.as_mut() {
-            pending.params = recipe.params;
-            pending.body = body;
-            pending.error = error;
-        }
+        pending.evaluate();
         Ok(())
     }
 
@@ -84,8 +76,8 @@ impl Session {
         let Some(body) = pending.body.clone() else {
             return Err("cannot commit: nothing was built".to_owned());
         };
-        let recipe = Recipe::new(pending.command.clone(), pending.params.clone());
-        let command = pending.command.clone();
+        let recipe = pending.recipe.clone();
+        let command = recipe.command.clone();
         // The program keeps what the feature was built from, not the preview.
         let params = recipe.params.clone();
         self.checkpoint();

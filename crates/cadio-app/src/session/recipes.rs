@@ -24,7 +24,7 @@ impl Session {
         Ok(points)
     }
 
-    pub(super) fn build_recipe(&self, recipe: &Recipe) -> Result<cadio_model::Body, String> {
+    pub(super) fn build_recipe(&self, recipe: &mut Recipe) -> Result<cadio_model::Body, String> {
         if recipe.is_boolean() {
             return self.rebuild_boolean(recipe, &boolean_params(recipe)?);
         }
@@ -34,7 +34,7 @@ impl Session {
         Self::build_with_datums(recipe, &datum_planes, &datum_axes, &unavailable)
     }
 
-    pub fn build(recipe: &Recipe) -> Result<cadio_model::Body, String> {
+    pub fn build(recipe: &mut Recipe) -> Result<cadio_model::Body, String> {
         let empty_planes = std::collections::BTreeMap::new();
         let empty_axes = std::collections::BTreeMap::new();
         let empty_unavailable = std::collections::BTreeMap::new();
@@ -42,7 +42,7 @@ impl Session {
     }
 
     fn build_with_datums(
-        recipe: &Recipe,
+        recipe: &mut Recipe,
         datum_planes: &std::collections::BTreeMap<String, cadio_model::Plane>,
         datum_axes: &std::collections::BTreeMap<String, ([f64; 3], [f64; 3])>,
         unavailable_datums: &std::collections::BTreeMap<String, bool>,
@@ -104,8 +104,11 @@ impl Session {
                 .get("path")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| "an import needs the path it came from".to_owned())?;
-            let (body, _) = cadio_exchange::read_step_with_report(std::path::Path::new(path))
-                .map_err(|error| format!("{path}: {error}"))?;
+            let (input, bytes) = imports::Input::read(path)?;
+            let (body, _) =
+                cadio_exchange::step::parse_step_with_report(&String::from_utf8_lossy(&bytes))
+                    .map_err(|error| format!("{path}: {error}"))?;
+            recipe.inputs = [input].into();
             return Ok(body);
         }
 
@@ -126,13 +129,9 @@ impl Session {
                 .and_then(serde_json::Value::as_str)
                 .and_then(Unit::parse)
                 .unwrap_or(Unit::Millimetre);
-            let profiles = if recipe.command == "doc.import_dxf" {
-                cadio_exchange::read_dxf_profiles(std::path::Path::new(path), unit)
-                    .map_err(|error| format!("{path}: {error}"))?
-            } else {
-                cadio_exchange::read_svg_profiles(std::path::Path::new(path), unit)
-                    .map_err(|error| format!("{path}: {error}"))?
-            };
+            let (input, bytes) = imports::Input::read(path)?;
+            let profiles = imports::parse_profiles(&recipe.command, path, &bytes, unit)?;
+            recipe.inputs = [input].into();
             let profile = profiles.get(index).ok_or_else(|| {
                 format!(
                     "{path} states {} profiles, and this record names profile {index}",
@@ -160,23 +159,31 @@ impl Session {
                 .as_str()
                 .ok_or("an assembly import needs a source definition")?;
             let path_obj = std::path::Path::new(path);
+            let (input, bytes) = imports::Input::read(path)?;
             if path_obj
                 .extension()
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("cadio"))
             {
-                let text = std::fs::read_to_string(path_obj).map_err(|e| format!("{path}: {e}"))?;
-                let doc =
-                    cadio_model::Document::parse(&text).map_err(|e| format!("{path}: {e}"))?;
-                let source = program::replay(&Registry::new(builtin()), &doc)
-                    .map_err(|e| format!("{path}: {e}"))?;
+                let text = std::str::from_utf8(&bytes).map_err(|e| format!("{path}: {e}"))?;
+                let doc = cadio_model::Document::parse(text).map_err(|e| format!("{path}: {e}"))?;
+                let source = program::replay_in_project(
+                    &Registry::new(builtin()),
+                    &doc,
+                    program::ReplayLocation::file(path),
+                )
+                .map_err(|e| format!("{path}: {e}"))?;
+                recipe.inputs = std::iter::once(input)
+                    .chain(source.import_inputs().cloned())
+                    .collect();
                 return source
                     .document_feature(id)
                     .and_then(|f| f.body.as_deref())
                     .cloned()
                     .ok_or_else(|| format!("{path}: missing sub-assembly definition {id}"));
             }
-            return cadio_exchange::read_assembly(path_obj)
+            recipe.inputs = [input].into();
+            return cadio_exchange::step::parse_assembly(&String::from_utf8_lossy(&bytes))
                 .map_err(|e| format!("{path}: {e}"))?
                 .instances
                 .into_iter()
