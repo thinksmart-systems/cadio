@@ -771,6 +771,41 @@ fn analytic_sphere(centre: Point3, radius: f64) -> cadio_model::Body {
     body
 }
 
+/// A disk and the hole in the top plane have the same normal but
+/// opposite boundary walks. Only the latter bounds a protruding cap.
+#[test]
+fn the_oriented_rim_selects_the_cap_on_either_side_of_a_plane() {
+    use BooleanOperation::{Intersection, Removal, Union};
+    use std::f64::consts::PI;
+    let block = box_at(0.);
+    let tol = Tolerance::default();
+    let ball = 32. * PI / 3.;
+    for height in [1., 2., 3.] {
+        let sphere = analytic_sphere(Point3::new(0., 0., 3. + height), 2.);
+        let cap = PI * height * height * (2. - height / 3.);
+        let common = ball - cap;
+        for (a, b, left) in [(&block, &sphere, 1000.), (&sphere, &block, ball)] {
+            for (op, expected) in [
+                (Union, 1000. + cap),
+                (Removal, left - common),
+                (Intersection, common),
+            ] {
+                let body = combine_bodies(a, b, op, tol).expect("cut at the top plane");
+                cadio_kernel::validate::validate(&body).expect("solid");
+                let v = mass::try_volume(&body).expect("trimmed volume");
+                assert!(
+                    (v - expected).abs() < 1e-6,
+                    "{op:?} from {left}, height {height}: {v} vs {expected}"
+                );
+                if op == Union {
+                    let area = mass::try_area(&body).unwrap();
+                    assert!((area - (600. + PI * height * height)).abs() < 1e-6);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn combine_bodies_unifies_curved_and_chained_booleans_deterministically() {
     let tol = Tolerance::default();

@@ -17,7 +17,7 @@ fn id(value: u64) -> EntityId {
 /// `a_face_trimmed_by_a_great_circle_is_a_hemisphere`.
 fn ring(radius: f64, height: f64) -> (Vec<CurveDef>, Vec<Edge>, Vec<Vertex>) {
     let quarter = std::f64::consts::FRAC_PI_2;
-    let curves = (0..4usize)
+    let curves: Vec<_> = (0..4usize)
         .map(|step| CurveDef::Circle {
             centre: Point3::new(0.0, 0.0, height),
             normal: Vector3::new(0.0, 0.0, 1.0),
@@ -37,11 +37,7 @@ fn ring(radius: f64, height: f64) -> (Vec<CurveDef>, Vec<Edge>, Vec<Vertex>) {
     let vertices = (0..4usize)
         .map(|step| Vertex {
             id: id(10 + step as u64),
-            point: Point3::new(
-                radius * (step as f64 * quarter).cos(),
-                radius * (step as f64 * quarter).sin(),
-                height,
-            ),
+            point: curves[step].point_at(0.),
             tolerance: cadio_model::Tolerance::default(),
         })
         .collect();
@@ -49,23 +45,27 @@ fn ring(radius: f64, height: f64) -> (Vec<CurveDef>, Vec<Edge>, Vec<Vertex>) {
 }
 
 /// The solid a sphere of `radius` is when a plane at `height` cuts its top off: the spherical cap
-/// and the disc that closes it. The disc walks the ring the same way the cap does, which is what a
-/// construction that cuts a face produces, and the two share every sample on it.
+/// and the disc that closes it walk the same ring in opposite directions.
 fn cap_solid(radius: f64, height: f64) -> Body {
     let ring_radius = (radius * radius - height * height).sqrt();
     let (curves, edges, vertices) = ring(ring_radius, height);
-    let trim = || Loop {
+    let trim = |sense| Loop {
         internal: false,
         split: None,
         coedges: (0..4)
             .map(|step| Coedge {
                 pcurve: None,
-                edge: id(20 + step as u64),
-                sense: Sense::Forward,
+                edge: id(20
+                    + if sense == Sense::Forward {
+                        step
+                    } else {
+                        3 - step
+                    }),
+                sense,
             })
             .collect(),
     };
-    Body {
+    let body = Body {
         kind: cadio_model::BodyKind::Solid,
         id: id(5),
         sweep: None,
@@ -77,7 +77,7 @@ fn cap_solid(radius: f64, height: f64) -> Body {
                     id: id(3),
                     surface: SurfaceRef(0),
                     sense: Sense::Forward,
-                    loops: vec![trim()],
+                    loops: vec![trim(Sense::Forward)],
                     tolerance: cadio_model::Tolerance::default(),
                 },
                 Face {
@@ -85,7 +85,7 @@ fn cap_solid(radius: f64, height: f64) -> Body {
                     id: id(4),
                     surface: SurfaceRef(1),
                     sense: Sense::Forward,
-                    loops: vec![trim()],
+                    loops: vec![trim(Sense::Reversed)],
                     tolerance: cadio_model::Tolerance::default(),
                 },
             ],
@@ -101,7 +101,9 @@ fn cap_solid(radius: f64, height: f64) -> Body {
         ],
         curves,
         tolerance: Tolerance::default(),
-    }
+    };
+    cadio_kernel::validate::validate(&body).expect("closed spherical cap");
+    body
 }
 
 /// A cap two thirds of a sphere deep is `pi h^2 (3r - h) / 3` of volume and `2 pi r h` of curved
