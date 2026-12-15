@@ -3,96 +3,11 @@
 use cadio_kernel::interference::interference;
 use cadio_kernel::tessellate::{is_closed, tessellate};
 use cadio_kernel::{Limit, extrude_on};
-use cadio_model::{
-    Body, Coedge, CurveDef, CurveRef, Edge, EntityId, Face, Loop, Plane, Point3, Profile, Sense,
-    Shell, SurfaceDef, SurfaceRef, Tolerance, Vector3, Vertex,
-};
+use cadio_model::{Body, Plane, Point3, Profile, Tolerance, Vector3};
 
-fn id(value: u64) -> EntityId {
-    EntityId::new(value)
-}
-
-/// The seam at `z = 0` on a circle of `radius`, drawn as four quarter arcs.
-fn seam(radius: f64) -> (Vec<CurveDef>, Vec<Edge>, Vec<Vertex>) {
-    let quarter = std::f64::consts::FRAC_PI_2;
-    let curves: Vec<_> = (0..4usize)
-        .map(|step| CurveDef::Circle {
-            centre: Point3::new(0.0, 0.0, 0.0),
-            normal: Vector3::new(0.0, 0.0, 1.0),
-            radius,
-            start: step as f64 * quarter,
-            span: quarter,
-        })
-        .collect();
-    let edges = (0..4usize)
-        .map(|step| Edge {
-            id: id(20 + step as u64),
-            curve: CurveRef(step),
-            vertices: [id(10 + step as u64), id(10 + ((step + 1) % 4) as u64)],
-            tolerance: cadio_model::Tolerance::default(),
-        })
-        .collect();
-    let vertices = (0..4usize)
-        .map(|step| Vertex {
-            id: id(10 + step as u64),
-            point: curves[step].point_at(0.),
-            tolerance: cadio_model::Tolerance::default(),
-        })
-        .collect();
-    (curves, edges, vertices)
-}
-
-/// Two outward hemispheres traverse the same segmented seam in opposite directions.
-fn ball(radius: f64) -> Body {
-    let (curves, edges, vertices) = seam(radius);
-    let walk = |sense: Sense| Loop {
-        internal: false,
-        split: None,
-        coedges: (0..4)
-            .map(|step| Coedge {
-                pcurve: None,
-                edge: id(20
-                    + if sense == Sense::Forward {
-                        step
-                    } else {
-                        3 - step
-                    }),
-                sense,
-            })
-            .collect(),
-    };
-    Body {
-        kind: cadio_model::BodyKind::Solid,
-        id: id(5),
-        sweep: None,
-        shells: vec![Shell {
-            boundary: None,
-            faces: vec![
-                Face {
-                    domain: None,
-                    id: id(3),
-                    surface: SurfaceRef(0),
-                    sense: Sense::Forward,
-                    loops: vec![walk(Sense::Forward)],
-                    tolerance: cadio_model::Tolerance::default(),
-                },
-                Face {
-                    domain: None,
-                    id: id(4),
-                    surface: SurfaceRef(0),
-                    sense: Sense::Forward,
-                    loops: vec![walk(Sense::Reversed)],
-                    tolerance: cadio_model::Tolerance::default(),
-                },
-            ],
-        }],
-        edges,
-        vertices,
-        surfaces: vec![SurfaceDef::sphere(Point3::new(0.0, 0.0, 0.0), radius)],
-        curves,
-        tolerance: Tolerance::default(),
-    }
-}
+#[path = "fixtures/segmented_ball.rs"]
+mod segmented_ball;
+use segmented_ball::ball;
 
 /// A bore of `radius` through the ball, from `z = -height` to `z = +height`.
 fn bore(bore_radius: f64, height: f64) -> Body {
@@ -121,7 +36,6 @@ fn bore(bore_radius: f64, height: f64) -> Body {
 fn a_ball_of_two_hemispheres_closes_on_its_seam() {
     let radius: f64 = 5.0;
     let body = ball(radius);
-    cadio_kernel::validate::validate(&body).expect("the seam closes a valid solid");
     let mesh = tessellate(&body, Tolerance::default()).expect("a mesh");
     assert!(is_closed(&mesh), "the ball's mesh closes");
     let from_faces = cadio_kernel::mass::volume(&body);

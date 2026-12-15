@@ -3,89 +3,11 @@
 use cadio_kernel::tessellate::{is_closed, mesh_volume, tessellate};
 use cadio_kernel::{Limit, extrude_on};
 use cadio_kernel::{capability::BooleanOperation, fuse::general_fuse, validate::validate};
-use cadio_model::{
-    Body, Coedge, CurveDef, CurveRef, Edge, EntityId, Face, Loop, Plane, Point3, Profile, Sense,
-    Shell, SurfaceDef, SurfaceRef, Tolerance, Vector3, Vertex,
-};
+use cadio_model::{Body, Plane, Point3, Profile, Tolerance, Vector3};
 
-fn id(value: u64) -> EntityId {
-    EntityId::new(value)
-}
-
-/// A ball of two hemispheres over one seam.
-fn ball(radius: f64) -> Body {
-    let quarter = std::f64::consts::FRAC_PI_2;
-    let curves: Vec<CurveDef> = (0..4usize)
-        .map(|step| CurveDef::Circle {
-            centre: Point3::new(0.0, 0.0, 0.0),
-            normal: Vector3::new(0.0, 0.0, 1.0),
-            radius,
-            start: step as f64 * quarter,
-            span: quarter,
-        })
-        .collect();
-    let edges: Vec<Edge> = (0..4usize)
-        .map(|step| Edge {
-            id: id(20 + step as u64),
-            curve: CurveRef(step),
-            vertices: [id(10 + step as u64), id(10 + ((step + 1) % 4) as u64)],
-            tolerance: cadio_model::Tolerance::default(),
-        })
-        .collect();
-    let vertices: Vec<Vertex> = (0..4usize)
-        .map(|step| Vertex {
-            id: id(10 + step as u64),
-            point: Point3::new(
-                radius * (step as f64 * quarter).cos(),
-                radius * (step as f64 * quarter).sin(),
-                0.0,
-            ),
-            tolerance: cadio_model::Tolerance::default(),
-        })
-        .collect();
-    let walk = |sense: Sense| Loop {
-        internal: false,
-        split: None,
-        coedges: (0..4)
-            .map(|step| Coedge {
-                pcurve: None,
-                edge: id(20 + step as u64),
-                sense,
-            })
-            .collect(),
-    };
-    Body {
-        kind: cadio_model::BodyKind::Solid,
-        id: id(5),
-        sweep: None,
-        shells: vec![Shell {
-            boundary: None,
-            faces: vec![
-                Face {
-                    domain: None,
-                    id: id(3),
-                    surface: SurfaceRef(0),
-                    sense: Sense::Forward,
-                    loops: vec![walk(Sense::Forward)],
-                    tolerance: cadio_model::Tolerance::default(),
-                },
-                Face {
-                    domain: None,
-                    id: id(4),
-                    surface: SurfaceRef(0),
-                    sense: Sense::Forward,
-                    loops: vec![walk(Sense::Reversed)],
-                    tolerance: cadio_model::Tolerance::default(),
-                },
-            ],
-        }],
-        edges,
-        vertices,
-        surfaces: vec![SurfaceDef::sphere(Point3::new(0.0, 0.0, 0.0), radius)],
-        curves,
-        tolerance: Tolerance::default(),
-    }
-}
+#[path = "fixtures/segmented_ball.rs"]
+mod segmented_ball;
+use segmented_ball::ball;
 
 /// The tool: a cylinder long enough to pass through the ball.
 fn cylinder(radius: f64) -> Body {
