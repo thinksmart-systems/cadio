@@ -31,6 +31,13 @@ pub struct BooleanParams {
 }
 
 impl BooleanParams {
+    /// Operand order for evaluation, dependency tracking and replay.
+    pub fn inputs(&self) -> impl Iterator<Item = &str> {
+        [self.a.as_str(), self.b.as_str()]
+            .into_iter()
+            .chain(self.tools.iter().map(String::as_str))
+    }
+
     pub(super) fn validate(&self) -> Result<(), String> {
         if self.a == self.b {
             return Err("a body cannot be combined with itself".to_owned());
@@ -42,12 +49,16 @@ impl BooleanParams {
                 "`fuzzy_tolerance` is {ft}; fuzzy tolerance must be finite and positive"
             ));
         }
+        let mut seen = std::collections::BTreeSet::from([&self.b]);
         for tool in &self.tools {
             if tool.trim().is_empty() {
                 return Err("boolean `tools` cannot contain an empty body name".to_owned());
             }
             if tool == &self.a {
                 return Err("a body cannot be combined with itself".to_owned());
+            }
+            if !seen.insert(tool) {
+                return Err("a boolean needs distinct input bodies".to_owned());
             }
         }
         boolean_word(&self.operation).map(|_| ())

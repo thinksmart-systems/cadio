@@ -288,12 +288,6 @@ fn boolean_params(recipe: &Recipe) -> Result<cadio_model::commands::BooleanParam
     serde_json::from_value(recipe.params.clone()).map_err(|e| e.to_string())
 }
 
-fn boolean_inputs(params: &cadio_model::commands::BooleanParams) -> impl Iterator<Item = &str> {
-    [params.a.as_str(), params.b.as_str()]
-        .into_iter()
-        .chain(params.tools.iter().map(String::as_str))
-}
-
 /// A feature states geometry unless its record says otherwise.
 fn default_geometry() -> bool {
     true

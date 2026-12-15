@@ -790,7 +790,8 @@ fn unsupported_sweep_preserves_instances_and_never_reports_partial_mass() {
         assert_eq!(imported["mass_unavailable"].as_object().unwrap().len(), 2);
         let rows = steps[3]["result"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0]["volume"], 100.0);
+        let volume = rows[0]["volume"].as_f64().expect("measured volume");
+        assert!((volume - 100.0).abs() <= 100.0 * f64::EPSILON, "{volume}");
         assert_eq!(rows[1]["quantity"], 2);
         assert!(
             rows[1]["mass_unavailable"]

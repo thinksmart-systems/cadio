@@ -458,3 +458,24 @@ fn a_short_diagonal_does_not_hide_an_unrelated_fillet_corner() {
     let expected = 4. * (400. - d * d / 2. - (1. - std::f64::consts::FRAC_PI_4));
     assert!((mass::volume(&rounded) - expected).abs() < 1e-8);
 }
+
+#[test]
+fn transverse_planes_keep_linear_edges_across_successive_cuts() {
+    let tolerance = Tolerance::default();
+    let mut plate = box_body(-15., -10., -2., 30., 20., 4.);
+    for x in [-9., 0., 9.] {
+        let tool = box_body(x - 2., -2., -10., 4., 4., 20.);
+        plate =
+            cadio_kernel::fuse::general_fuse(&plate, &tool, BooleanOperation::Removal, tolerance)
+                .unwrap()
+                .body;
+        validate(&plate).unwrap();
+    }
+    assert_eq!(plate.face_count(), 18);
+    assert!(plate.edges.iter().all(|edge| matches!(
+        plate.curve(edge.curve),
+        Some(cadio_model::CurveDef::Line { .. })
+    )));
+    assert!((mass::volume(&plate) - 2208.).abs() < 1e-9);
+    assert!(is_closed(&tessellate(&plate, tolerance).unwrap()));
+}

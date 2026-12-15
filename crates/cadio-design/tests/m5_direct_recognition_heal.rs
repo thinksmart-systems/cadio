@@ -194,8 +194,8 @@ fn m5_delete_faces_defeature_modes_and_heal_evaluate_cleanly() {
     let ch_vol = assert_valid_closed_volume(&chamfer_healed);
     assert!((ch_vol - base_vol).abs() < 1e-3);
 
-    // 4. Pocket-cut solid -> defeature_pockets dispatches cleanly through recognition::defeature_pockets
-    let pocket_healed = Part::new("pocket_defeature")
+    // 4. The cut removes the pocket volume. Removing the pocket restores it.
+    let pocketed = Part::new("pocket_defeature")
         .box_("b", 20.0, 20.0, 5.0, 5.0)
         .sketch(
             "tool",
@@ -204,15 +204,16 @@ fn m5_delete_faces_defeature_modes_and_heal_evaluate_cleanly() {
                 .closed_loop([[-3.0, -3.0], [3.0, -3.0], [3.0, 3.0], [-3.0, 3.0]])
                 .extrude(2.0, 2.0),
         )
-        .subtract("pocketed", "b", "tool")
+        .subtract("pocketed", "b", "tool");
+    let cut = pocketed.body().expect("the pocket cuts the top cap");
+    assert!((assert_valid_closed_volume(&cut) - (base_vol - 6. * 6. * 2.)).abs() < 1e-9);
+    assert_eq!(cut.face_count(), 11);
+    let restored = pocketed
         .defeature_pockets("df", "pocketed")
         .body()
-        .expect("defeature_pockets builds");
-    let pk_vol = assert_valid_closed_volume(&pocket_healed);
-    assert!(
-        (pk_vol - (base_vol - 6.0 * 6.0 * 2.0)).abs() < 1e-3,
-        "expected 3928.0, got {pk_vol}"
-    );
+        .expect("the pocket is filled");
+    assert!((assert_valid_closed_volume(&restored) - base_vol).abs() < 1e-9);
+    assert_eq!(restored.face_count(), 6);
 
     // 5. DefeatureMode::Faces + explicit Heal
     let explicit_healed = Part::new("explicit_defeature_heal")

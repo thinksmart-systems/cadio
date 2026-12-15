@@ -69,20 +69,12 @@ impl SplitCurve {
 
     /// The cut a surface–surface intersection states on the **first** surface's patch.
     pub fn from_ssi_a(branch: &SsiBranch) -> Self {
-        Self {
-            curve_3d: CurveDef::Nurbs(branch.curve_3d.clone()),
-            pcurve: branch.pcurve_a.clone(),
-            closed: branch.closed,
-        }
+        Self::new(branch.curve(), branch.pcurve_a.clone(), branch.closed)
     }
 
     /// The cut the same intersection states on the **second** surface's patch.
     pub fn from_ssi_b(branch: &SsiBranch) -> Self {
-        Self {
-            curve_3d: CurveDef::Nurbs(branch.curve_3d.clone()),
-            pcurve: branch.pcurve_b.clone(),
-            closed: branch.closed,
-        }
+        Self::new(branch.curve(), branch.pcurve_b.clone(), branch.closed)
     }
 }
 
@@ -1026,7 +1018,7 @@ fn samples(curve: &PCurve, chart: &Chart) -> Vec<(f64, Point2)> {
 }
 
 /// The parameter on a chart curve nearest a point of the chart, by its own samples and a
-/// golden-section refinement.
+/// golden-section refinement down to parameter precision. A fixed step count can move the end of a long edge.
 fn nearest_parameter(curve: &PCurve, at: Point2, chart: &Chart) -> Option<f64> {
     let sampled = samples(curve, chart);
     let step = 1.0 / (sampled.len() as f64 - 1.0).max(1.0);
@@ -1036,7 +1028,7 @@ fn nearest_parameter(curve: &PCurve, at: Point2, chart: &Chart) -> Option<f64> {
     let mut low = (best - step).clamp(0.0, 1.0);
     let mut high = (best + step).clamp(0.0, 1.0);
     let ratio = (5.0_f64.sqrt() - 1.0) * 0.5;
-    for _ in 0..48 {
+    while high - low > f64::EPSILON {
         let one = high - (high - low) * ratio;
         let two = low + (high - low) * ratio;
         if chart.apart(curve.point_at(one), at) <= chart.apart(curve.point_at(two), at) {

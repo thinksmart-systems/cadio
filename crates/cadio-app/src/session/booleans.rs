@@ -44,17 +44,9 @@ impl Session {
             serde_json::to_value(params).map_err(|e| e.to_string())?,
         );
         cadio_model::commands::validate_record(cadio_model::commands::BOOLEAN, &recipe.params)?;
-        let inputs: Vec<_> = boolean_inputs(params).collect();
-        if inputs
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-            != inputs.len()
-        {
-            return Err("a boolean needs distinct input bodies".to_owned());
-        }
-        let first = self.operand(&params.a)?;
-        let (body, journal) = self.evaluate_boolean(command, &first, params)?;
+        let operands = self.boolean_operands(params)?;
+        let (body, journal) = Self::evaluate_boolean(command, &operands, params)?;
+        let first = operands[0].as_ref();
         self.checkpoint();
         let id = self.push_feature(recipe, body, Some(name));
         let made = self
@@ -62,13 +54,9 @@ impl Session {
             .features
             .last()
             .expect("pushed boolean result");
-        let made_body = made
-            .body
-            .as_deref()
-            .expect("boolean result has a body")
-            .clone();
+        let made_body = made.body.as_deref().expect("boolean result has a body");
         self.brep_scope
-            .link_derived_feature(&params.a, &id, &first, &made_body, journal.as_ref());
+            .link_derived_feature(&params.a, &id, first, made_body, Some(&journal));
         // Derive faces introduced by every tool operand (`params.b` plus `params.tools`) by
         // comparing analytic carrier surfaces against each tool (excluding surfaces already on
         // `first`), so sequential and multi-tool booleans keep distinct per-tool lineage while
@@ -76,19 +64,14 @@ impl Session {
         let mut combined_tool_faces: std::collections::BTreeSet<cadio_model::EntityId> =
             std::collections::BTreeSet::new();
         let allow_per_tool_fallback = params.tools.is_empty();
-        for tool_id in
-            std::iter::once(params.b.as_str()).chain(params.tools.iter().map(String::as_str))
-        {
-            let tool_body = self.operand(tool_id).ok();
-            if let Some(tool_b) = tool_body.as_deref() {
-                self.brep_scope
-                    .propagate_tool_lineage(&id, tool_id, &first, tool_b, &made_body);
-            }
+        for (tool_id, tool) in params.inputs().zip(&operands).skip(1) {
+            self.brep_scope
+                .propagate_tool_lineage(&id, tool_id, first, tool, made_body);
             let tool_face_ids = detect_boolean_tool_faces(
-                &first,
-                tool_body.as_deref(),
-                &made_body,
-                journal.as_ref(),
+                first,
+                tool,
+                made_body,
+                &journal,
                 allow_per_tool_fallback,
             );
             combined_tool_faces.extend(tool_face_ids.iter().copied());
@@ -96,16 +79,12 @@ impl Session {
                 .set_feature_faces(&id, tool_id, tool_face_ids);
         }
         if combined_tool_faces.is_empty() && !allow_per_tool_fallback {
-            combined_tool_faces.extend(non_parent_boolean_faces(
-                &first,
-                &made_body,
-                journal.as_ref(),
-            ));
+            combined_tool_faces.extend(non_parent_boolean_faces(first, made_body, &journal));
         }
         self.brep_scope
             .set_feature_faces(&id, &id, combined_tool_faces);
         for feature in &mut self.document.features {
-            if inputs.contains(&feature.id.as_str()) {
+            if params.inputs().any(|input| input == feature.id) {
                 feature.suppressed = true;
             }
         }
@@ -116,88 +95,28 @@ impl Session {
             .expect("pushed boolean result"))
     }
 
-    pub(super) fn evaluate_boolean(
+    pub(super) fn boolean_operands(
         &self,
-        command: &str,
-        first: &cadio_model::Body,
         params: &cadio_model::commands::BooleanParams,
-    ) -> Result<(cadio_model::Body, Option<cadio_model::TopologyJournal>), String> {
-        use cadio_kernel::capability::BooleanOperation;
+    ) -> Result<Vec<std::sync::Arc<cadio_model::Body>>, String> {
+        params.inputs().map(|id| self.operand(id)).collect()
+    }
 
-        let second = self.operand(&params.b)?;
+    pub(super) fn evaluate_boolean(
+        command: &str,
+        operands: &[std::sync::Arc<cadio_model::Body>],
+        params: &cadio_model::commands::BooleanParams,
+    ) -> Result<(cadio_model::Body, cadio_model::TopologyJournal), String> {
         if command == CUT {
-            return cadio_kernel::boolean::cut_journalled(first, &second)
-                .map(|(body, journal)| (body, Some(journal)))
-                .map_err(|e| e.to_string());
+            return cadio_kernel::boolean::cut_journalled(&operands[0], &operands[1])
+                .map_err(|error| error.to_string());
         }
-        let operation = match params.operation.as_str() {
-            "union" => BooleanOperation::Union,
-            "intersection" => BooleanOperation::Intersection,
-            _ => BooleanOperation::Removal,
-        };
-        let tools = params
-            .tools
+        let bodies = operands
             .iter()
-            .map(|id| self.operand(id))
-            .collect::<Result<Vec<_>, _>>()?;
-        Self::combine_solids_with_bodies(first, &second, &tools, operation, params.fuzzy_tolerance)
-    }
-
-    /// Combine two solids via the specialized analytic path, falling back to `general_fuse`
-    /// when `solid_boolean::combine_bodies` returns `KernelError::Unsupported`.
-    fn combine_solids_with_fuse_fallback(
-        first: &cadio_model::Body,
-        second: &cadio_model::Body,
-        operation: cadio_kernel::capability::BooleanOperation,
-    ) -> Result<(cadio_model::Body, Option<cadio_model::TopologyJournal>), String> {
-        let tol = cadio_model::Tolerance::default();
-        if let Some(body) =
-            cadio_kernel::profiles::combine_matching_prisms(first, second, operation, tol)
-        {
-            return Ok((body, None));
-        }
-        match cadio_kernel::solid_boolean::combine_bodies(first, second, operation, tol) {
-            Ok(body) => Ok((body, None)),
-            Err(unsupported @ cadio_kernel::KernelError::Unsupported { .. }) => {
-                match cadio_kernel::fuse::general_fuse(first, second, operation, tol) {
-                    Ok(result) => Ok((result.body, Some(result.journal))),
-                    Err(cadio_kernel::KernelError::Unsupported { .. }) => {
-                        Err(unsupported.to_string())
-                    }
-                    Err(error) => Err(error.to_string()),
-                }
-            }
-            Err(error) => Err(error.to_string()),
-        }
-    }
-
-    /// Combine two solids and any tool bodies under the stated fuzzy tolerance.
-    ///
-    /// A stated fuzzy tolerance only means something to the general cell decomposition, so it is
-    /// stated there; without one the analytic pair keeps its place and its fallback.
-    fn combine_solids_with_bodies(
-        first: &cadio_model::Body,
-        second: &cadio_model::Body,
-        tools: &[std::sync::Arc<cadio_model::Body>],
-        operation: cadio_kernel::capability::BooleanOperation,
-        fuzzy_tolerance: Option<f64>,
-    ) -> Result<(cadio_model::Body, Option<cadio_model::TopologyJournal>), String> {
-        if tools.is_empty() && fuzzy_tolerance.is_none() {
-            return Self::combine_solids_with_fuse_fallback(first, second, operation);
-        }
-        // Alignment can remove the entire overlap. Never retry a refused
-        // intersection (or any other operation) without its stated tolerance.
-        let tol = cadio_model::Tolerance::default();
-        let options = cadio_kernel::fuse::FuseOptions {
-            fuzzy_tolerance,
-            ..Default::default()
-        };
-        let mut bodies: Vec<&cadio_model::Body> = Vec::with_capacity(tools.len() + 2);
-        bodies.push(first);
-        bodies.push(second);
-        bodies.extend(tools.iter().map(std::sync::Arc::as_ref));
-        cadio_kernel::fuse::general_fuse_many(&bodies, operation, options, tol)
-            .map(|result| (result.body, Some(result.journal)))
+            .map(std::sync::Arc::as_ref)
+            .collect::<Vec<_>>();
+        cadio_kernel::fuse::combine(params, &bodies, cadio_model::Tolerance::default())
+            .map(|result| (result.body, result.journal))
             .map_err(|error| error.to_string())
     }
 
@@ -330,9 +249,9 @@ impl Session {
 /// Identify faces in `result` introduced by `tool` (and not already carried by `parent`).
 fn detect_boolean_tool_faces(
     parent: &cadio_model::Body,
-    tool: Option<&cadio_model::Body>,
+    tool_body: &cadio_model::Body,
     result: &cadio_model::Body,
-    journal: Option<&cadio_model::TopologyJournal>,
+    journal: &cadio_model::TopologyJournal,
     allow_fallback: bool,
 ) -> Vec<cadio_model::EntityId> {
     let tol = result.tolerance.linear.max(1e-4);
@@ -342,37 +261,33 @@ fn detect_boolean_tool_faces(
         .flat_map(|s| s.faces.iter())
         .filter_map(|f| parent.surface(f.surface))
         .collect();
-    if let Some(tool_body) = tool {
-        let tool_surfaces: Vec<&cadio_model::SurfaceDef> = tool_body
-            .shells
-            .iter()
-            .flat_map(|s| s.faces.iter())
-            .filter_map(|f| tool_body.surface(f.surface))
-            .collect();
-        let matched: Vec<cadio_model::EntityId> = result
-            .shells
-            .iter()
-            .flat_map(|s| s.faces.iter())
-            .filter(|face| {
-                let Some(surf) = result.surface(face.surface) else {
-                    return false;
-                };
-                let on_tool = tool_surfaces
-                    .iter()
-                    .any(|t| surfaces_coincide(surf, t, tol));
-                let on_parent = parent_surfaces
-                    .iter()
-                    .any(|p| surfaces_coincide(surf, p, tol));
-                on_tool && !on_parent
-            })
-            .map(|face| face.id)
-            .collect();
-        if !matched.is_empty() || !allow_fallback {
-            return matched;
-        }
-    }
-    if !allow_fallback {
-        return Vec::new();
+
+    let tool_surfaces: Vec<&cadio_model::SurfaceDef> = tool_body
+        .shells
+        .iter()
+        .flat_map(|s| s.faces.iter())
+        .filter_map(|f| tool_body.surface(f.surface))
+        .collect();
+    let matched: Vec<cadio_model::EntityId> = result
+        .shells
+        .iter()
+        .flat_map(|s| s.faces.iter())
+        .filter(|face| {
+            let Some(surf) = result.surface(face.surface) else {
+                return false;
+            };
+            let on_tool = tool_surfaces
+                .iter()
+                .any(|t| surfaces_coincide(surf, t, tol));
+            let on_parent = parent_surfaces
+                .iter()
+                .any(|p| surfaces_coincide(surf, p, tol));
+            on_tool && !on_parent
+        })
+        .map(|face| face.id)
+        .collect();
+    if !matched.is_empty() || !allow_fallback {
+        return matched;
     }
     non_parent_boolean_faces(parent, result, journal)
 }
@@ -380,7 +295,7 @@ fn detect_boolean_tool_faces(
 fn non_parent_boolean_faces(
     parent: &cadio_model::Body,
     result: &cadio_model::Body,
-    journal: Option<&cadio_model::TopologyJournal>,
+    journal: &cadio_model::TopologyJournal,
 ) -> Vec<cadio_model::EntityId> {
     // Fallback: faces in `result` not present in `parent` and not descended from `parent` in `journal`.
     let mut parent_descendants: std::collections::BTreeSet<cadio_model::EntityId> = parent
@@ -388,21 +303,19 @@ fn non_parent_boolean_faces(
         .iter()
         .flat_map(|s| s.faces.iter().map(|f| f.id))
         .collect();
-    if let Some(j) = journal {
-        for change in j.changes() {
-            match change {
-                cadio_model::TopologyChange::Split { from, into }
-                    if parent_descendants.contains(from) =>
-                {
-                    parent_descendants.extend(into.iter().copied());
-                }
-                cadio_model::TopologyChange::Merged { from, into }
-                    if from.iter().any(|id| parent_descendants.contains(id)) =>
-                {
-                    parent_descendants.insert(*into);
-                }
-                _ => {}
+    for change in journal.changes() {
+        match change {
+            cadio_model::TopologyChange::Split { from, into }
+                if parent_descendants.contains(from) =>
+            {
+                parent_descendants.extend(into.iter().copied());
             }
+            cadio_model::TopologyChange::Merged { from, into }
+                if from.iter().any(|id| parent_descendants.contains(id)) =>
+            {
+                parent_descendants.insert(*into);
+            }
+            _ => {}
         }
     }
     result

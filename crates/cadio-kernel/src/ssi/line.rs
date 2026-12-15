@@ -1,6 +1,18 @@
 //! Clip a line against a pair of bounded surfaces.
 use super::*;
 
+impl SsiBranch {
+    pub(crate) fn curve(&self) -> CurveDef {
+        // Preserve the SSI parameter shared by both charts. Unequal weights
+        // would trace a straight segment at a non-linear rate.
+        let c = &self.curve_3d;
+        match (c.degree, c.control.as_slice(), c.weights.as_slice()) {
+            (1, [a, b], [u, v]) if u == v => CurveDef::line(*a, *b),
+            _ => CurveDef::Nurbs(c.clone()),
+        }
+    }
+}
+
 /// Two transverse planes share a line. Clip its parameter against all four
 /// chart coordinates so even a short section in a large face is retained.
 pub(super) fn plane_section(

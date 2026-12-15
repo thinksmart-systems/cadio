@@ -753,3 +753,36 @@ fn a_cellular_union_can_be_rounded_and_replayed() {
         cadio_kernel::validate::validate(&feature_body(doc, "f3")).unwrap();
     }
 }
+
+#[test]
+fn default_boolean_matches_the_cellular_boundary_through_replay() {
+    let registry = strict_registry();
+    let combine = |fuzzy_tolerance: Option<f64>| {
+        let mut session = Session::new();
+        for params in [
+            json!({"width":20,"height":20,"below":2,"above":2}),
+            json!({"width":8,"height":8,"below":3,"above":3}),
+        ] {
+            dispatch(&registry, &mut session, "doc.create_body", params).unwrap();
+        }
+        dispatch(
+            &registry,
+            &mut session,
+            "doc.place",
+            json!({"id":"f2","x":1,"y":1,"z":0}),
+        )
+        .unwrap();
+        let mut params = json!({"a":"f1","b":"f2","operation":"subtract"});
+        if let Some(tolerance) = fuzzy_tolerance {
+            params["fuzzy_tolerance"] = json!(tolerance);
+        }
+        dispatch(&registry, &mut session, "doc.boolean", params).unwrap();
+        let saved = cadio_model::Document::parse(&program::save(&session).to_text()).unwrap();
+        let reopened = program::replay(&registry, &saved).unwrap();
+        let result = feature_body(&session, "f3");
+        assert!(result == feature_body(&reopened, "f3"));
+        assert!((feature_volume(&reopened, "f3") - 1344.0).abs() < 1e-6);
+        result
+    };
+    assert!(combine(None) == combine(Some(1e-10)));
+}

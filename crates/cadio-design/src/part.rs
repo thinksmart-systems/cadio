@@ -2716,63 +2716,15 @@ impl Part {
                                 format!("`{}`: {error}", feature.id.qualified()),
                             )
                         })?;
-                    let operation = cadio_model::commands::boolean_word(&params.operation)
-                        .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
-                    let operation = match operation {
-                        "union" => cadio_kernel::capability::BooleanOperation::Union,
-                        "difference" => cadio_kernel::capability::BooleanOperation::Removal,
-                        _ => cadio_kernel::capability::BooleanOperation::Intersection,
-                    };
-                    let a = self.built_body(&built, feature, &params.a)?;
-                    let b = self.built_body(&built, feature, &params.b)?;
-                    let fuse_options = cadio_kernel::fuse::FuseOptions {
-                        fuzzy_tolerance: params.fuzzy_tolerance,
-                        ..Default::default()
-                    };
-                    if !params.tools.is_empty() || params.fuzzy_tolerance.is_some() {
-                        let mut bodies = vec![a, b];
-                        for tool_name in &params.tools {
-                            bodies.push(self.built_body(&built, feature, tool_name)?);
-                        }
-                        cadio_kernel::fuse::general_fuse_many(
-                            &bodies,
-                            operation,
-                            fuse_options,
-                            Tolerance::default(),
-                        )
+                    let bodies = params
+                        .inputs()
+                        .map(|name| self.built_body(&built, feature, name))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    cadio_kernel::fuse::combine(&params, &bodies, Tolerance::default())
                         .map(|result| result.body)
                         .map_err(|error| {
                             self.refusal(&feature.command, feature, error.to_string())
                         })?
-                    } else {
-                        match cadio_kernel::solid_boolean::combine_bodies(
-                            a,
-                            b,
-                            operation,
-                            Tolerance::default(),
-                        ) {
-                            Ok(body) => body,
-                            Err(cadio_kernel::KernelError::Unsupported { .. }) => {
-                                cadio_kernel::fuse::general_fuse(
-                                    a,
-                                    b,
-                                    operation,
-                                    Tolerance::default(),
-                                )
-                                .map(|result| result.body)
-                                .map_err(|error| {
-                                    self.refusal(&feature.command, feature, error.to_string())
-                                })?
-                            }
-                            Err(error) => {
-                                return Err(self.refusal(
-                                    &feature.command,
-                                    feature,
-                                    error.to_string(),
-                                ));
-                            }
-                        }
-                    }
                 }
                 cadio_model::commands::SHELL => {
                     let params: ShellParams = serde_json::from_value(feature.params.clone())
