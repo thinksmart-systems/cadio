@@ -49,8 +49,11 @@ git show :3:mount.cadio
 
 Stage 1 is the ancestor, stage 2 is the current side and stage 3 is the
 incoming side. Edit the working file to include the intended changes,
-then run `cadio run mount.cadio` and inspect the resulting geometry. Verify
-the project's configured variants and delivery checks. Stage the reviewed
+then review the working file with `doc.patch` against the current side.
+The review checks the saved selection and every other declared configuration.
+It reports geometry for the saved selection. A failed configuration blocks
+application. Repeat the review after any correction and use both fresh digests
+for `doc.apply_patch`. Run the project's delivery checks. Stage the reviewed
 file with `git add -- mount.cadio` and finish with `git merge --continue`.
 
 The driver keeps competing operation orders, changed topology anchors,

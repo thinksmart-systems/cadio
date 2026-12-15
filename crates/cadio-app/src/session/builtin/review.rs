@@ -168,19 +168,30 @@ pub(in crate::session) fn replay_patch_document(
     proposed: &cadio_model::Document,
     location: ReplayLocation,
 ) -> Result<(Option<Session>, Vec<String>), crate::session::program::ProgramError> {
-    match replay_editable(registry, proposed, location.reviewed()) {
+    use crate::session::program::{ProgramError, replay_candidate};
+    match replay_candidate(registry, proposed, location) {
         Ok(session) => Ok((Some(session), Vec::new())),
-        Err(crate::session::program::ProgramError::IdentityMismatch {
-            record,
-            expected,
-            actual,
-        }) => Ok((
-            None,
-            vec![format!(
-                "record {record} resolves to {actual:?} instead of {expected:?}"
-            )],
-        )),
-        Err(other) => Err(other),
+        Err((
+            row,
+            ProgramError::IdentityMismatch {
+                record,
+                expected,
+                actual,
+            },
+        )) => {
+            let scope = row.map_or_else(String::new, |name| format!("configuration {name}: "));
+            Ok((
+                None,
+                vec![format!(
+                    "{scope}record {record} resolves to {actual:?} instead of {expected:?}"
+                )],
+            ))
+        }
+        Err((Some(name), error)) => Err(ProgramError::Refused {
+            record: format!("configuration {name}"),
+            message: error.to_string(),
+        }),
+        Err((None, error)) => Err(error),
     }
 }
 

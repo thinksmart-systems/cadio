@@ -1,0 +1,2 @@
+- [x] Share candidate validation between the Git driver and document review.
+- [x] Reject invalid resolutions and verify a fresh review and single undo step.

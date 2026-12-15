@@ -867,6 +867,31 @@ pub(crate) fn rust_edit(
     Ok((document, evaluated.bindings))
 }
 
+/// Review the selected model and every other named configuration. An unselected
+/// default can carry placeholders that every declared configuration overrides.
+/// Return only the model that opening the reviewed document would install.
+pub(crate) fn replay_candidate(
+    registry: &Registry,
+    document: &Document,
+    location: ReplayLocation,
+) -> Result<Session, (Option<String>, ProgramError)> {
+    let location = location.reviewed();
+    let selected = replay_editable(registry, document, location.clone())
+        .map_err(|error| (document.active_configuration.clone(), error))?;
+    if !document.configurations.is_empty() {
+        let mut variant = document.clone();
+        for name in document.configurations.keys() {
+            if document.active_configuration.as_ref() == Some(name) {
+                continue;
+            }
+            variant.active_configuration = Some(name.clone());
+            replay_editable(registry, &variant, location.clone())
+                .map_err(|error| (Some(name.clone()), error))?;
+        }
+    }
+    Ok(selected)
+}
+
 /// Install a program for further editing, retaining the references bound during replay.
 pub(crate) fn replay_editable(
     registry: &Registry,
