@@ -182,6 +182,43 @@ fn clamp_to_domain(surface: &NurbsSurface, u: f64, v: f64) -> (f64, f64) {
     )
 }
 
+/// (Span, start, half-width) for Gauss integration in native knot space.
+/// A large ratio of active weights can squeeze most of the motion into a
+/// fraction min/max of a span at either end. Halve towards both ends down
+/// to that scale, bounded by the precision of the parameter. Ordinary spans
+/// (including polynomial ones) still need just one panel.
+pub(crate) fn integration_intervals(
+    curve: &cadio_model::NurbsCurve,
+) -> impl DoubleEndedIterator<Item = (usize, f64, f64)> + '_ {
+    (curve.degree..curve.control.len()).flat_map(move |span| {
+        let start = curve.knots[span];
+        let end = curve.knots[span + 1];
+        let weights = &curve.weights[span - curve.degree..=span];
+        let min = weights.iter().copied().fold(f64::INFINITY, f64::min);
+        let max = weights.iter().copied().fold(0., f64::max);
+        let layers = (max / min).log2().min(52.) as i32;
+        let panels = 2 * layers + 1;
+        let boundary = move |i: i32| {
+            let distance = i.min(panels - i);
+            let offset = if distance == 0 {
+                0.
+            } else {
+                (end - start) * 2f64.powi(distance - layers - 2)
+            };
+            if i <= layers {
+                start + offset
+            } else {
+                end - offset
+            }
+        };
+        (0..panels).filter_map(move |i| {
+            let a = boundary(i);
+            let half = (boundary(i + 1) - a) * 0.5;
+            (half > 0.).then_some((span, a, half))
+        })
+    })
+}
+
 /// Position and tangent in the native knot parameter for a known nonempty span.
 /// Evaluate just the active controls, even on a long composite spline.
 pub(crate) fn position_and_derivative(

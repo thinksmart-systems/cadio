@@ -1194,19 +1194,13 @@ fn parameter_integrals(surface: &SurfaceDef, face: &Face) -> (f64, f64) {
 fn spline_samples(
     curve: &cadio_model::NurbsCurve,
 ) -> impl Iterator<Item = (Vector3, Vector3, f64)> + '_ {
-    (curve.degree..curve.control.len())
-        .filter_map(move |span| {
-            let start = curve.knots[span];
-            let half = 0.5 * (curve.knots[span + 1] - start);
-            (half > 0.).then_some((span, start, half))
+    crate::nurbs::integration_intervals(curve).flat_map(move |(span, start, half)| {
+        GAUSS16.into_iter().map(move |(node, weight)| {
+            let t = start + (1. + node) * half;
+            let (point, tangent) = crate::nurbs::position_and_derivative(curve, span, t);
+            (point, tangent, weight * half)
         })
-        .flat_map(move |(span, start, half)| {
-            GAUSS16.into_iter().map(move |(node, weight)| {
-                let t = start + (1. + node) * half;
-                let (point, tangent) = crate::nurbs::position_and_derivative(curve, span, t);
-                (point, tangent, weight * half)
-            })
-        })
+    })
 }
 
 /// The vector area one loop bounds: `½∮ r × dr`, summed over its curves.
