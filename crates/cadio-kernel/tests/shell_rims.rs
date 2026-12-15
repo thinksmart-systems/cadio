@@ -103,3 +103,83 @@ fn an_opening_tangent_to_a_blend_follows_the_offset_lip() {
     assert!(is_closed(&mesh));
     assert!((mesh_volume(&mesh) - expected).abs() < 0.02);
 }
+
+#[test]
+fn creased_loft_opens_the_whole_cap_and_keeps_its_curved_walls() {
+    use cadio_model::{Plane, Point3, Vector3};
+    let tol = Tolerance::default();
+    let z_plane = |z: f64| {
+        Plane::new(
+            Point3::new(0.0, 0.0, z),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+    };
+
+    let s0 = cadio_kernel::loft::LoftSection::new(Profile::rectangle(8.0, 8.0), z_plane(0.0));
+    let s1 = cadio_kernel::loft::LoftSection::new(Profile::rectangle(14.0, 12.0), z_plane(10.0));
+    let s2 = cadio_kernel::loft::LoftSection::new(Profile::rectangle(8.0, 8.0), z_plane(20.0));
+    let lofted = cadio_kernel::loft::loft_sections(&[s0, s1, s2], tol).expect("3-section loft");
+    let loft_shell = shell(
+        &lofted,
+        &ShellParams::new("outer", 0.6, Some("top".into())),
+        tol,
+    )
+    .expect("3-section loft shells open");
+    validate(&loft_shell).expect("shelled 3-section loft validates");
+    // Station values alone let a loose UV chord pass. Compare the full
+    // walk against the same spatial edge an independent reader receives.
+    for face in &loft_shell.shells[0].faces {
+        let surface = loft_shell.surface(face.surface).expect("surface");
+        if !matches!(surface, cadio_model::SurfaceDef::Nurbs(_)) {
+            continue;
+        }
+        for c in face.loops.iter().flat_map(|wire| &wire.coedges) {
+            let edge = loft_shell.edge(c.edge).expect("edge");
+            let curve = loft_shell.curve(edge.curve).expect("curve");
+            let uv = c.pcurve.as_ref().expect("a trim on the offset wall");
+            for i in 0..=1024 {
+                let t = f64::from(i) / 1024.;
+                let p = uv.point_at(t);
+                let actual =
+                    cadio_kernel::pcurve::point_at(surface, (p.x, p.y)).expect("trimmed point");
+                let gap = curve.point_at(t).distance(actual);
+                assert!(gap <= tol.linear, "edge {:?} at {t} gap {gap}", c.edge);
+            }
+        }
+    }
+    let volume = mass::volume(&loft_shell);
+    assert!(volume > 0. && volume < mass::volume(&lofted));
+    let mesh = tessellate(&loft_shell, tol).expect("shell mesh");
+    assert!(is_closed(&mesh));
+    // Only the rim remains at z = 20.
+    let top_area: f64 = mesh
+        .iter()
+        .filter(|t| {
+            [t.a, t.b, t.c]
+                .iter()
+                .all(|p| (p.z - 20.).abs() <= tol.linear)
+        })
+        .map(|t| (t.b - t.a).cross(t.c - t.a).length() * 0.5)
+        .sum();
+    let measured = mesh_volume(&mesh);
+    // Normal offset of each half-width h - a(z-10)^2 by 0.6 mm:
+    // (x,z) -> (x-d,z+d*x'), d = 0.6 / hypot(1,x'). Continue the end
+    // tangent up to the open plane. Integrating 4*x(z)*y(z) from z=0.6
+    // to 20 gives 2040.718083 mm³ of air in the ideal offset.
+    assert!((top_area - 19.72626738).abs() < 1e-4, "top area {top_area}");
+    assert!((measured - 561.948583).abs() < 0.3, "mesh {measured}");
+    assert!(
+        (measured - volume).abs() < 0.001 * volume,
+        "mesh {measured}, flux {volume}"
+    );
+    // Overly thick wall exceeding half the minimum cross-section width must refuse explicitly.
+    assert!(
+        shell(
+            &lofted,
+            &ShellParams::new("outer", 4.5, Some("top".into())),
+            tol
+        )
+        .is_err()
+    );
+}

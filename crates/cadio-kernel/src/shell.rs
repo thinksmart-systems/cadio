@@ -11,6 +11,7 @@
 //! - [`thicken_sheet`] turns an open `BodyKind::Sheet` into a watertight `BodyKind::Solid`
 //!   bounded by base face(s), offset face(s), and ruled/analytic side walls sharing exact topology.
 
+mod fit;
 mod rim;
 use rim::closed_rim;
 
@@ -660,7 +661,7 @@ pub fn thicken_sheet(
         } else {
             face.sense
         };
-        let off_loops = remap_loops(&face.loops, &off_e_map, flip_off);
+        let off_loops = offset_loops(&face.loops, &off_e_map, flip_off);
         b.add_face(off_surf.clone(), off_sense, off_loops, *off_dom);
     }
 
@@ -913,27 +914,16 @@ fn select_extreme_faces(
                 continue;
             };
             let centroid = face_centroid(body, face);
-            let normal = match surface {
-                SurfaceDef::Plane { normal, .. } => {
-                    if face.sense == Sense::Forward {
-                        *normal
-                    } else {
-                        *normal * -1.0
-                    }
-                }
-                _ => {
-                    if let Some((u, v)) = pcurve::parameters(surface, centroid) {
-                        let n = surface.eval(u, v).normal;
-                        if face.sense == Sense::Forward {
-                            n
-                        } else {
-                            n * -1.0
-                        }
-                    } else {
-                        Vector3::ZERO
-                    }
-                }
+            let mut normal = match surface {
+                SurfaceDef::Plane { normal, .. } => *normal,
+                SurfaceDef::Nurbs(ns) => crate::nurbs::support_plane(ns, tolerance.linear)
+                    .map_or(Vector3::ZERO, |(_, normal)| normal),
+                _ => pcurve::parameters(surface, centroid)
+                    .map_or(Vector3::ZERO, |(u, v)| surface.eval(u, v).normal),
             };
+            if face.sense == Sense::Reversed {
+                normal = normal * -1.;
+            }
             let align = normal.dot(towards);
             let height = Vector3::from(centroid).dot(towards);
             scored.push((face.id, align, height));
@@ -1210,7 +1200,7 @@ fn concave_planar_shell(
     }
 
     for (idx, face) in faces.iter().enumerate() {
-        let loops = remap_loops(&face.loops, &e_map, false);
+        let loops = offset_loops(&face.loops, &e_map, false);
         b.add_face(edits[idx].1.clone(), edits[idx].2, loops, edits[idx].3);
     }
 
@@ -1361,6 +1351,9 @@ fn assemble_curved_shell(
     // Bridge open faces:
     // If an open face is planar (single outer loop) OR its boundary lies in one plane (e.g. a
     // hemisphere opened at its equator), we can bridge its rim with a single planar annulus face!
+    // A rim can cross several removed faces. A connector belongs to
+    // the rim vertex shared by its two neighbours.
+    let mut side_edges = BTreeMap::new();
     let mut bridged_edges = BTreeSet::new();
     for (idx, face) in outer_faces.iter().enumerate() {
         if !open_set.contains(&face.id) {
@@ -1503,7 +1496,6 @@ fn assemble_curved_shell(
         }
 
         // General non-planar open face: bridge each boundary edge individually.
-        let mut side_edges: BTreeMap<EntityId, EntityId> = BTreeMap::new();
         for loop_ in &face.loops {
             for coedge in &loop_.coedges {
                 if bridged_edges.contains(&coedge.edge) {
@@ -1664,18 +1656,23 @@ fn offset_solid_mapped_with_open_step(
             .ok_or(KernelError::InvalidTopology {
                 check: "missing face surface",
             })?;
-        let is_planar_open = open_set.is_some_and(|s| s.contains(&face.id))
-            && matches!(surface, SurfaceDef::Plane { .. });
-        let step = if is_planar_open {
+        // A planar spline can end at a pole. Its offset is still a plane,
+        // even when the new trim crosses the old patch's radial boundaries.
+        let plane = match surface {
+            SurfaceDef::Nurbs(ns) => crate::nurbs::support_plane(ns, tolerance.linear)
+                .map(|(p, n)| SurfaceDef::plane(p, n)),
+            _ => None,
+        };
+        let support = plane.as_ref().unwrap_or(surface);
+        let step = if open_set.is_some_and(|s| s.contains(&face.id))
+            && matches!(support, SurfaceDef::Plane { .. })
+        {
             open_plane_step.unwrap_or(0.0)
         } else {
             distance
         };
-        let (off_surf, off_dom) = if step == 0.0 {
-            (surface.clone(), face.domain)
-        } else {
-            offset_surface_def(body, face, surface, step, tolerance)?
-        };
+        let (off_surf, domain) = offset_surface_def(body, face, support, step, tolerance)?;
+        let off_dom = if plane.is_some() { None } else { domain };
         face_offsets.push((face.id, off_surf, face.sense, off_dom));
     }
 
@@ -1860,7 +1857,7 @@ fn offset_solid_mapped_with_open_step(
     let mut face_idx = 0usize;
     for shell_item in &body.shells {
         for face in &shell_item.faces {
-            let loops = remap_loops(&face.loops, &edge_map, false);
+            let loops = offset_loops(&face.loops, &edge_map, false);
             b.add_face(
                 face_offsets[face_idx].1.clone(),
                 face_offsets[face_idx].2,
@@ -1898,60 +1895,27 @@ fn offset_solid_mapped_with_open_step(
 }
 
 fn fill_nurbs_trim_pcurves(body: &mut Body) {
-    const STEPS: usize = 16;
-    let mut updates: Vec<(usize, usize, usize, usize, PCurve)> = Vec::new();
+    let mut updates = Vec::new();
     for (s_idx, shell) in body.shells.iter().enumerate() {
         for (f_idx, face) in shell.faces.iter().enumerate() {
-            let Some(surf @ SurfaceDef::Nurbs(patch)) = body.surface(face.surface) else {
+            let Some(surf @ SurfaceDef::Nurbs(_)) = body.surface(face.surface) else {
                 continue;
             };
-            let ([u0, u1], [v0, v1]) = patch.domain();
-            for (l_idx, loop_) in face.loops.iter().enumerate() {
-                for (c_idx, coedge) in loop_.coedges.iter().enumerate() {
-                    if coedge.pcurve.is_some() {
-                        continue;
-                    }
-                    let Some(edge) = body.edge(coedge.edge) else {
-                        continue;
-                    };
-                    let Some(curve) = body.curve(edge.curve) else {
-                        continue;
-                    };
-                    let mut uvs = Vec::with_capacity(STEPS + 1);
-                    let mut ok = true;
-                    for k in 0..=STEPS {
-                        let t = k as f64 / STEPS as f64;
-                        let pt = curve.point_at(t);
-                        let Some(proj) = surf.closest_point(pt, None, edge.tolerance.linear) else {
-                            ok = false;
-                            break;
-                        };
-                        let u = proj.u.clamp(u0, u1);
-                        let v = proj.v.clamp(v0, v1);
-                        uvs.push(Point2::new(u, v));
-                    }
-                    if !ok || uvs.len() != STEPS + 1 {
-                        continue;
-                    }
-                    let mut knots = vec![0.0, 0.0];
-                    for k in 1..STEPS {
-                        knots.push(k as f64 / STEPS as f64);
-                    }
-                    knots.extend([1.0, 1.0]);
-                    if let Ok(nc2) =
-                        cadio_model::NurbsCurve2::new(1, uvs, vec![1.0; STEPS + 1], knots)
+            for (l_idx, wire) in face.loops.iter().enumerate() {
+                for (c_idx, coedge) in wire.coedges.iter().enumerate() {
+                    if coedge.pcurve.is_none()
+                        && let Some(edge) = body.edge(coedge.edge)
+                        && let Some(curve) = body.curve(edge.curve)
+                        && let Some(trim) = fit::on_surface(surf, curve, edge.tolerance.linear)
                     {
-                        let cand = PCurve::Nurbs2(nc2);
-                        if pcurve::agrees(surf, curve, &cand, edge.tolerance.linear) {
-                            updates.push((s_idx, f_idx, l_idx, c_idx, cand));
-                        }
+                        updates.push((s_idx, f_idx, l_idx, c_idx, trim));
                     }
                 }
             }
         }
     }
-    for (s_idx, f_idx, l_idx, c_idx, cand) in updates {
-        body.shells[s_idx].faces[f_idx].loops[l_idx].coedges[c_idx].pcurve = Some(cand);
+    for (s, f, l, c, trim) in updates {
+        body.shells[s].faces[f].loops[l].coedges[c].pcurve = Some(trim);
     }
 }
 
@@ -3116,145 +3080,46 @@ fn fit_offset_nurbs_curve(
     distance: f64,
     tolerance: Tolerance,
 ) -> Result<CurveDef, KernelError> {
-    let target_tol = (tolerance.linear * 0.5).max(1e-9);
-    let mut best_curve: Option<CurveDef> = None;
-    let mut best_err = f64::INFINITY;
-    let mut best_pts: Vec<Point3> = Vec::new();
-
-    for n_pts in [9usize, 17, 33, 65, 97] {
-        let knots = clamped_uniform_knots(0.0, 1.0, 3, n_pts);
-        let grev = greville_abscissae(&knots, 3);
-        let mat: Vec<Vec<f64>> = grev
-            .iter()
-            .map(|&t| bspline_basis_row(&knots, 3, n_pts, t))
-            .collect();
-        let mut pts = Vec::with_capacity(n_pts);
-        let mut prev_delta = p0 - old_curve.point_at(0.0);
-        for (i, &t) in grev.iter().enumerate() {
-            let p = if i == 0 {
+    let start = p0 - old_curve.point_at(0.);
+    let end = p1 - old_curve.point_at(1.);
+    fit::cubic(
+        |t| {
+            let p = if t == 0. {
                 p0
-            } else if i + 1 == n_pts {
+            } else if t == 1. {
                 p1
             } else {
-                let old_pt = old_curve.point_at(t);
-                let continued = old_pt + prev_delta;
-                let proj = project_point_onto_surfaces_with_seed(continued, adj_surfs, tolerance)
-                    .or_else(|_| {
-                    project_point_onto_surfaces(old_pt, adj_surfs, distance, tolerance)
-                })?;
-                prev_delta = proj - old_pt;
-                proj
+                // A free intersection has no preferred point along its
+                // tangent. Anchor the prediction at both trimmed ends.
+                let old = old_curve.point_at(t);
+                let seed = old + start * (1. - t) + end * t;
+                project_point_onto_surfaces_with_seed(seed, adj_surfs, tolerance)
+                    .or_else(|_| project_point_onto_surfaces(old, adj_surfs, distance, tolerance))
+                    .ok()?
             };
-            pts.push(p);
-        }
-        let rhs: Vec<[f64; 3]> = pts.iter().map(|p| [p.x, p.y, p.z]).collect();
-        let sol = solve_linear_system(&mat, &rhs).ok_or(KernelError::Degenerate {
-            what: "offset NURBS curve fitting failed",
-        })?;
-        let control: Vec<Point3> = sol
-            .into_iter()
-            .map(|c| Point3::new(c[0], c[1], c[2]))
-            .collect();
-        let nc = cadio_model::nurbs::NurbsCurve::new(3, control, vec![1.0; n_pts], knots).map_err(
-            |_| KernelError::Degenerate {
-                what: "fitted offset NURBS curve is invalid",
-            },
-        )?;
-        let cand = CurveDef::Nurbs(nc);
-
-        let mut max_surf_err = 0.0_f64;
-        for step in 1..=64 {
-            let t = step as f64 / 65.0;
-            let pt = cand.point_at(t);
-            for (_, _, new_s) in adj_surfs {
-                if let Some(proj) = new_s.closest_point(pt, None, tolerance.linear) {
-                    max_surf_err = max_surf_err.max(proj.distance);
-                }
-            }
-        }
-        if max_surf_err < best_err {
-            best_err = max_surf_err;
-            best_curve = Some(cand.clone());
-            best_pts = pts;
-        }
-        if max_surf_err <= target_tol {
-            return Ok(cand);
-        }
-    }
-
-    // If uniform parameterization still exceeds target_tol, try chord-length knot parameterization
-    // on the densest sampled points (common when source curve knots are strongly non-uniform).
-    if best_err > target_tol
-        && best_pts.len() >= 17
-        && let Ok(chord_curve) = fit_chord_length_bspline(&best_pts)
-    {
-        let mut chord_err = 0.0_f64;
-        for step in 1..=64 {
-            let t = step as f64 / 65.0;
-            let pt = chord_curve.point_at(t);
-            for (_, _, new_s) in adj_surfs {
-                if let Some(proj) = new_s.closest_point(pt, None, tolerance.linear) {
-                    chord_err = chord_err.max(proj.distance);
-                }
-            }
-        }
-        if chord_err < best_err {
-            best_curve = Some(chord_curve);
-        }
-    }
-
-    best_curve.ok_or(KernelError::Degenerate {
-        what: "offset NURBS curve fitting failed",
+            Some([p.x, p.y, p.z])
+        },
+        |points, knots| {
+            let weights = vec![1.; points.len()];
+            let control = points
+                .into_iter()
+                .map(|[x, y, z]| Point3::new(x, y, z))
+                .collect();
+            cadio_model::NurbsCurve::new(3, control, weights, knots).ok()
+        },
+        |curve, t| {
+            let p = curve.point_at(t);
+            adj_surfs.iter().all(|(_, _, surface)| {
+                surface
+                    .closest_point(p, None, tolerance.linear)
+                    .is_some_and(|q| q.distance <= tolerance.linear * 0.5)
+            })
+        },
+    )
+    .map(CurveDef::Nurbs)
+    .ok_or(KernelError::Degenerate {
+        what: "the offset trim leaves its supporting surfaces",
     })
-}
-
-fn fit_chord_length_bspline(pts: &[Point3]) -> Result<CurveDef, KernelError> {
-    let n = pts.len();
-    let mut params = vec![0.0_f64; n];
-    let mut total = 0.0_f64;
-    for i in 1..n {
-        total += (pts[i] - pts[i - 1]).length();
-        params[i] = total;
-    }
-    if total <= 1e-12 {
-        return Err(KernelError::Degenerate {
-            what: "chord-length B-spline fit has zero chord length",
-        });
-    }
-    for p in &mut params {
-        *p /= total;
-    }
-    params[n - 1] = 1.0;
-
-    let deg = 3usize;
-    let m = n + deg + 1;
-    let mut knots = vec![0.0_f64; m];
-    for j in 1..(n - deg) {
-        let sum: f64 = params.iter().skip(j).take(deg).sum();
-        knots[j + deg] = sum / deg as f64;
-    }
-    for slot in knots.iter_mut().take(m).skip(n) {
-        *slot = 1.0;
-    }
-    let mat: Vec<Vec<f64>> = params
-        .iter()
-        .map(|&t| bspline_basis_row(&knots, deg, n, t))
-        .collect();
-    let rhs: Vec<[f64; 3]> = pts.iter().map(|p| [p.x, p.y, p.z]).collect();
-    let sol = solve_linear_system(&mat, &rhs).ok_or(KernelError::Degenerate {
-        what: "chord-length B-spline linear solve failed",
-    })?;
-    let control: Vec<Point3> = sol
-        .into_iter()
-        .map(|c| Point3::new(c[0], c[1], c[2]))
-        .collect();
-    let nc =
-        cadio_model::nurbs::NurbsCurve::new(deg, control, vec![1.0; n], knots).map_err(|_| {
-            KernelError::Degenerate {
-                what: "chord-length B-spline is invalid",
-            }
-        })?;
-    Ok(CurveDef::Nurbs(nc))
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -3688,37 +3553,38 @@ impl SolidAssembler {
     }
 }
 
+// Copying a face, even with its orientation flipped, leaves the edge's
+// parameterization on its surface intact. Only an offset changes the geometry.
 fn remap_loops(
     loops: &[Loop],
     edge_map: &BTreeMap<EntityId, EntityId>,
     reverse: bool,
 ) -> Vec<Loop> {
-    loops
-        .iter()
-        .map(|l| {
-            let mut coedges: Vec<Coedge> = l
-                .coedges
-                .iter()
-                .map(|c| Coedge {
-                    edge: edge_map[&c.edge],
-                    sense: if reverse {
-                        flip_sense(c.sense)
-                    } else {
-                        c.sense
-                    },
-                    pcurve: None,
-                })
-                .collect();
+    let mut mapped = loops.to_vec();
+    for wire in &mut mapped {
+        if reverse {
+            wire.coedges.reverse();
+        }
+        for c in &mut wire.coedges {
+            c.edge = edge_map[&c.edge];
             if reverse {
-                coedges.reverse();
+                c.sense = flip_sense(c.sense);
             }
-            Loop {
-                internal: l.internal,
-                split: l.split,
-                coedges,
-            }
-        })
-        .collect()
+        }
+    }
+    mapped
+}
+
+fn offset_loops(
+    loops: &[Loop],
+    edge_map: &BTreeMap<EntityId, EntityId>,
+    reverse: bool,
+) -> Vec<Loop> {
+    let mut mapped = remap_loops(loops, edge_map, reverse);
+    for c in mapped.iter_mut().flat_map(|l| &mut l.coedges) {
+        c.pcurve = None;
+    }
+    mapped
 }
 
 // -------------------------------------------------------------------------------------------------

@@ -8,22 +8,14 @@
 //! turn over where the curvature passes through zero), and a loft interpolates the sections' own
 //! control polygons — ruled from two sections, a cubic through interior knots from four on.
 //!
-//! Every face is trimmed by **one** loop whose pcurves state the whole patch in the face's own
-//! parameters: the mass properties then integrate the patch itself rather than a mesh of its rim,
-//! and the mesher grids the patch instead of a trim (docs/adr/0037). A wall's loop is the whole
-//! parameter rectangle — the low rim, one meridian, the high rim back, the meridian back — so
-//! each rim is used once by the wall and once by the cap beyond it, and each meridian once in
-//! each sense. When the patch spans the whole profile its two meridians are one curve, and one
-//! edge states both sides of the loop.
+//! A wall panel has one loop in its own parameters (docs/adr/0037).
+//! Each meridian joins two neighbouring panels. At a periodic seam one
+//! edge states both sides of the same panel.
 //!
-//! How the wall is cut into patches is decided by what the two kinds of spine need:
-//!
-//! * An open spine (and every loft) ends in caps, and its wall is cut in half along the profile
-//!   when its two ends carry the same ring. Both sides of a cut are the same rings, so the cut's
-//!   own sampling meets the caps' rims at the same parameters and every seam is one seam — and no
-//!   panel's normal turns more than half a turn, which is what the mesher needs. A wall whose ends
-//!   carry rings of different sizes cannot be cut that way without leaving a gap at a cap, so it
-//!   stays one panel whose profile direction **closes**: that is the one sampling both caps share.
+//! * An open spine or loft has a panel boundary at every profile crease.
+//!   The planar ends span the whole ring so these edges end at the rim.
+//!   A smooth profile keeps its periodic chart, split across matching
+//!   rings to share the cap and wall samples.
 //! * A spine that closes on itself has no caps to end on, and a patch whose normal turns all the
 //!   way round cannot be oriented by a mesher that holds one normal per patch. Its wall is
 //!   therefore cut into half the profile by half the spine. The cut is placed so that two patches
@@ -167,7 +159,6 @@ pub fn sweep_along_curve(
     options: SweepOptions,
     tolerance: Tolerance,
 ) -> Result<Body, KernelError> {
-    let net = profile_net(profile)?;
     check_options(options)?;
     let closed = spine.is_closed();
     if closed {
@@ -188,15 +179,7 @@ pub fn sweep_along_curve(
         }
     }
     let stations = sweep_stations(spine, closed, options)?;
-    let rows: Vec<Vec<Point3>> = stations.iter().map(|station| ring(&net, station)).collect();
-    let mut builder = Builder::new();
-    let mut body = empty_body(&mut builder, tolerance);
-    if closed {
-        closed_wall(&mut builder, &mut body, &net, &stations, &rows)?;
-    } else {
-        open_wall(&mut builder, &mut body, &net, &stations, &rows)?;
-    }
-    finish(body)
+    skin_stations(profile, &stations, closed, tolerance)
 }
 
 /// Loft through `sections`, in the order they are given.
@@ -282,7 +265,7 @@ pub fn loft_sections_with_options(
         .collect();
     let mut builder = Builder::new();
     let mut body = empty_body(&mut builder, tolerance);
-    open_wall_with_options(&mut builder, &mut body, net, &stations, &rows, options)?;
+    open_wall(&mut builder, &mut body, net, &stations, &rows, options)?;
     finish(body)
 }
 
@@ -300,7 +283,14 @@ pub(crate) fn skin_stations(
     if closed {
         closed_wall(&mut builder, &mut body, &net, stations, &rows)?;
     } else {
-        open_wall(&mut builder, &mut body, &net, stations, &rows)?;
+        open_wall(
+            &mut builder,
+            &mut body,
+            &net,
+            stations,
+            &rows,
+            LoftOptions::default(),
+        )?;
     }
     finish(body)
 }
@@ -309,22 +299,8 @@ pub(crate) fn skin_stations(
 // The two walls
 // ---------------------------------------------------------------------------------------------
 
-/// An open spine's wall: one patch over the whole profile, capped at both ends.
-///
-/// The profile is the patch's **closed** direction, so the mesher samples every ring uniformly at
-/// the same parameters on both sides of each seam, and a cap's rim — the same ring — is the same
-/// points.
+/// Cap the open spine and join the profile panels at their shared meridians.
 fn open_wall(
-    builder: &mut Builder,
-    body: &mut Body,
-    net: &Net,
-    stations: &[Station],
-    rows: &[Vec<Point3>],
-) -> Result<(), KernelError> {
-    open_wall_with_options(builder, body, net, stations, rows, LoftOptions::default())
-}
-
-fn open_wall_with_options(
     builder: &mut Builder,
     body: &mut Body,
     net: &Net,
@@ -333,26 +309,30 @@ fn open_wall_with_options(
     options: LoftOptions,
 ) -> Result<(), KernelError> {
     let last = rows.len() - 1;
-    // The profile is cut in two when the wall's two ends carry the same ring: the cut's own
-    // sampling then meets the caps' rims at the same parameters, so every seam is one seam.
-    let windows = if same_shape(&rows[0], &rows[last]) {
-        let corner = net.pieces / 2;
-        vec![
-            Window {
-                from: 0,
-                to: corner,
-            },
-            Window {
-                from: corner,
-                to: net.pieces,
-            },
-        ]
-    } else {
-        vec![Window {
-            from: 0,
-            to: net.pieces,
-        }]
-    };
+    // A normal jump is an edge. A single patch fitted through a crease
+    // would smooth it away when the wall is offset.
+    let mut windows = Vec::new();
+    let mut from = 0;
+    for to in 1..net.pieces {
+        let i = 2 * to;
+        if rows.iter().any(|row| {
+            let a = row[i] - row[i - 1];
+            let b = row[i + 1] - row[i];
+            a.dot(b) <= 0. || a.cross(b).length() > body.tolerance.angular * a.length() * b.length()
+        }) {
+            windows.push(Window { from, to });
+            from = to;
+        }
+    }
+    let creased = !windows.is_empty();
+    if !creased && same_shape(&rows[0], &rows[last]) {
+        from = net.pieces / 2;
+        windows.push(Window { from: 0, to: from });
+    }
+    windows.push(Window {
+        from,
+        to: net.pieces,
+    });
     // One ring of topology per end, stated for the whole profile and read a window at a time: the
     // panels either side of a cut then share that cut's corners, which is what lets one meridian
     // and one radial seam be stated once and read from both.
@@ -369,35 +349,17 @@ fn open_wall_with_options(
         .collect::<Result<_, KernelError>>()?;
     // One meridian per corner the panels are cut at, stated once and read from both sides: two
     // panels either side of a cut then use one edge, once in each sense.
-    let mut meridians: Vec<(usize, EntityId)> = Vec::new();
-    for (index, window) in windows.iter().enumerate() {
-        let stated = &panels[index];
-        for (corner, column) in [
-            (window.from, 0usize),
-            (corner_index(window.to, net), 2 * window.pieces()),
-        ] {
-            if meridians.iter().any(|(at, _)| *at == corner) {
-                continue;
-            }
-            let meridian = add_meridian(
-                builder,
-                body,
-                stated,
-                column,
-                [low.vertices[corner], high.vertices[corner]],
-            )?;
-            meridians.push((corner, meridian));
-        }
+    let mut meridians = Vec::with_capacity(windows.len());
+    for (window, panel) in windows.iter().zip(&panels) {
+        let corner = window.from;
+        meridians.push(add_meridian(
+            builder,
+            body,
+            panel,
+            0,
+            [low.vertices[corner], high.vertices[corner]],
+        )?);
     }
-    let meridian_at = |corner: usize| -> Result<EntityId, KernelError> {
-        meridians
-            .iter()
-            .find(|(at, _)| *at == corner)
-            .map(|(_, meridian)| *meridian)
-            .ok_or(KernelError::Degenerate {
-                what: "a wall's meridian is missing from the wall it bounds",
-            })
-    };
     for (index, window) in windows.iter().enumerate() {
         let panel = &panels[index];
         add_wall(
@@ -409,8 +371,8 @@ fn open_wall_with_options(
                 ring_from: window.from,
                 low: &low,
                 high: &high,
-                first: meridian_at(window.from)?,
-                last: meridian_at(corner_index(window.to, net))?,
+                first: meridians[index],
+                last: meridians[(index + 1) % windows.len()],
                 sense: wall_sense(
                     &panel.surface,
                     net,
@@ -434,37 +396,58 @@ fn open_wall_with_options(
         (&low, 0usize, 1usize, Sense::Reversed, -1.0),
         (&high, last - 1, last, Sense::Forward, 1.0),
     ] {
+        let outward = advance(stations[from].centre, stations[to].centre)? * way;
+        // A crease stops at its ring. Extending it to the centre would split
+        // one planar end into artificial sectors and create false blend stops.
+        if creased {
+            let index = if rim == Sense::Forward { last } else { 0 };
+            let normal = stations[index].normal();
+            let reference = SurfaceRef(body.surfaces.len());
+            body.surfaces
+                .push(SurfaceDef::plane(stations[index].centre, normal));
+            let coedges = ring_coedges(ring, 0, net.pieces, rim, 0.)
+                .into_iter()
+                .map(|(edge, sense, _)| Coedge {
+                    edge,
+                    sense,
+                    pcurve: None,
+                })
+                .collect();
+            body.shells[0].faces.push(Face {
+                id: builder.id(),
+                surface: reference,
+                sense: if normal.dot(outward) < 0. {
+                    Sense::Reversed
+                } else {
+                    Sense::Forward
+                },
+                loops: vec![Loop {
+                    internal: false,
+                    split: None,
+                    coedges,
+                }],
+                domain: None,
+                tolerance: body.tolerance,
+            });
+            continue;
+        }
         let apex_at = row_centre(&ring.columns);
         let apex = add_vertex(builder, body, apex_at);
-        let outward = advance(stations[from].centre, stations[to].centre)? * way;
         // One radial seam per corner the panels are cut at: the caps either side of a cut meet along
         // it, so each is stated once and read from both sides.
-        let mut seams: Vec<(usize, EntityId)> = Vec::new();
-        for window in &windows {
-            for corner in [window.from, corner_index(window.to, net)] {
-                if seams.iter().any(|(at, _)| *at == corner) {
-                    continue;
-                }
-                let seam = add_edge(
+        let seams: Vec<_> = windows
+            .iter()
+            .map(|window| {
+                let corner = window.from;
+                add_edge(
                     builder,
                     body,
                     CurveDef::line(ring.columns[2 * corner], apex_at),
                     [ring.vertices[corner], apex],
-                );
-                seams.push((corner, seam));
-            }
-        }
-        for window in &windows {
-            let seam_at = |corner: usize| -> Result<EntityId, KernelError> {
-                seams
-                    .iter()
-                    .find(|(at, _)| *at == corner)
-                    .map(|(_, seam)| *seam)
-                    .ok_or(KernelError::Degenerate {
-                        what: "a cap's radial seam is missing from the cap it closes",
-                    })
-            };
-            let close = corner_index(window.to, net);
+                )
+            })
+            .collect();
+        for (index, window) in windows.iter().enumerate() {
             add_cap(
                 builder,
                 body,
@@ -473,7 +456,7 @@ fn open_wall_with_options(
                     ring,
                     window: *window,
                     apex: apex_at,
-                    seams: [seam_at(window.from)?, seam_at(close)?],
+                    seams: [seams[index], seams[(index + 1) % windows.len()]],
                     outward,
                     rim,
                 },
@@ -481,12 +464,6 @@ fn open_wall_with_options(
         }
     }
     Ok(())
-}
-
-/// A corner of the profile as an index into a ring stated for the whole profile: the closing corner
-/// is the first one.
-fn corner_index(corner: usize, net: &Net) -> usize {
-    corner % net.pieces
 }
 
 /// Whether two rings are the same shape: the same distances from each of their own centres, in the

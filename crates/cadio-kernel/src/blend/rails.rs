@@ -294,53 +294,6 @@ pub(super) fn ensure_face_pcurves(sink: &Sink, face: &mut Face, tolerance: Toler
     }
 }
 
-/// If every control point of `ns` lies within `tol` of a single plane, return `(origin, normal)`
-/// oriented to match the surface evaluation normal at `(u_mid, v_mid)`.
-fn planar_nurbs_plane(ns: &NurbsSurface, tol: f64) -> Option<(Point3, Vector3)> {
-    use crate::surface_eval::SurfaceEval;
-    let ([u0, u1], [v0, v1]) = ns.domain();
-    let u_mid = 0.5 * (u0 + u1);
-    let v_mid = 0.5 * (v0 + v1);
-    let ns_sdef = SurfaceDef::Nurbs(Box::new(ns.clone()));
-    let mut sample_pts: Vec<Point3> = Vec::with_capacity(12);
-    for iu in 0..4 {
-        let u = u0 + (u1 - u0) * (iu as f64 / 4.0);
-        for &v in &[v0, v_mid, v1] {
-            sample_pts.push(ns_sdef.eval(u, v).point);
-        }
-    }
-    let mut best_plane: Option<(f64, Point3, Vector3)> = None;
-    for i in 0..sample_pts.len() {
-        for j in (i + 1)..sample_pts.len() {
-            for k in (j + 1)..sample_pts.len() {
-                let cross = (sample_pts[j] - sample_pts[i]).cross(sample_pts[k] - sample_pts[i]);
-                let area = cross.length();
-                if area > 1e-12
-                    && best_plane.is_none_or(|(ba, _, _)| area > ba)
-                    && let Some(n) = cross.normalized()
-                {
-                    best_plane = Some((area, sample_pts[i], n));
-                }
-            }
-        }
-    }
-    let (_, p0, mut plane_n) = best_plane?;
-    let max_dev = ns
-        .control
-        .iter()
-        .flatten()
-        .map(|&cp| (cp - p0).dot(plane_n).abs())
-        .fold(0.0_f64, f64::max);
-    if max_dev > tol {
-        return None;
-    }
-    let n_eval = ns_sdef.eval(u_mid, v_mid).normal;
-    if plane_n.dot(n_eval) < 0.0 {
-        plane_n = plane_n * -1.0;
-    }
-    Some((p0, plane_n))
-}
-
 /// Remove periodic/polar seams from a trimmed `SurfaceDef::Nurbs` face so `tessellate` meshes
 /// non-seam patches cleanly: converts flat planar caps (such as polar loft caps) to `Plane`
 /// without the degenerate seam edge, and splits single-seam non-planar NURBS walls at `u_mid`.
@@ -396,7 +349,7 @@ pub(super) fn unseam_nurbs_face(
     let u_mid = 0.5 * (u0 + u1);
 
     // 1. Planar NURBS face with polar/periodic seam -> exact Plane with seam stripped.
-    if let Some((p0, plane_n)) = planar_nurbs_plane(&ns, tolerance.linear * 16.0) {
+    if let Some((p0, plane_n)) = crate::nurbs::support_plane(&ns, tolerance.linear * 16.0) {
         let cleaned: Vec<Coedge> = face.loops[0]
             .coedges
             .iter()
@@ -647,7 +600,7 @@ pub(super) fn eval_surface_for_edge(
     let SurfaceDef::Nurbs(orig) = surf else {
         return (surf.clone(), None);
     };
-    if let Some((p0, n)) = planar_nurbs_plane(orig, 1e-5) {
+    if let Some((p0, n)) = crate::nurbs::support_plane(orig, 1e-5) {
         return (SurfaceDef::plane(p0, n), None);
     }
     let mut panel = (**orig).clone();
