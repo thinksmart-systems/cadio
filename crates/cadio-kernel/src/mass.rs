@@ -7,7 +7,7 @@ mod polar;
 mod shells;
 pub use shells::try_shell_volumes;
 
-use crate::nurbs::Region;
+use crate::nurbs::{Region, spans};
 use cadio_model::{Body, CurveDef, Face, Point3, Sense, SurfaceDef, Vector3};
 
 use crate::capability::Capability;
@@ -1192,33 +1192,6 @@ const GAUSS: [(f64, f64); 8] = [
 /// has no body to measure, and the same number is what the face area uses.
 pub fn patch_area(surface: &cadio_model::NurbsSurface) -> f64 {
     nurbs_area(surface)
-}
-
-/// The knot spans a patch is smooth over.
-///
-/// Gauss-Legendre is exact for polynomials, and a spline is a *different* polynomial on each span: a rule
-/// applied across a knot is a rule applied across a kink, and its answer is silently off by however much
-/// the kink contributes. A patch with interior knots is therefore integrated span by span.
-fn spans(knots: &[f64], low: f64, high: f64) -> Vec<(f64, f64)> {
-    let mut interior: Vec<f64> = knots
-        .iter()
-        .copied()
-        .filter(|knot| *knot > low && *knot < high)
-        .collect();
-    interior.sort_by(f64::total_cmp);
-    interior.dedup();
-    let mut spans = Vec::new();
-    let mut start = low;
-    for edge in interior {
-        if edge > start {
-            spans.push((start, edge));
-            start = edge;
-        }
-    }
-    if high > start {
-        spans.push((start, high));
-    }
-    spans
 }
 
 /// `∫∫ f du dv` over the patch's own domain, eight Gauss nodes per knot span in each direction.

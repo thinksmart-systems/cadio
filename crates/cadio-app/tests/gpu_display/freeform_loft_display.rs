@@ -66,14 +66,14 @@ fn tapered_square_loft_display_has_outward_triangles_side_normals_and_no_cap_rad
         "freeform NURBS faces render via tessellation"
     );
 
-    // Every triangle must be outward-wound relative to frustum centroid (0,0,7.5) and match
-    // its stated face_normal.
+    // The two planar ends are single quads. The spline walls are triangles.
     let center = Vec3::new(0.0, 0.0, 7.5);
     let mut saw_bottom = false;
     let mut saw_top = false;
     let mut side_dirs = [false; 4];
     for (ring, normal) in entity.faces.iter().zip(&entity.face_normals) {
-        assert_eq!(ring.len(), 3, "NURBS faces emit triangles");
+        let cap = normal.z.abs() > 0.99;
+        assert_eq!(ring.len(), if cap { 4 } else { 3 });
         let tri_normal = (ring[1] - ring[0])
             .cross(ring[2] - ring[0])
             .normalize()
@@ -108,6 +108,7 @@ fn tapered_square_loft_display_has_outward_triangles_side_normals_and_no_cap_rad
         }
     }
     assert!(saw_bottom && saw_top, "both caps present");
+    assert_eq!(entity.faces.iter().filter(|r| r.len() == 4).count(), 2);
     assert!(
         side_dirs.iter().all(|seen| *seen),
         "all 4 side wall normals present: {side_dirs:?}"

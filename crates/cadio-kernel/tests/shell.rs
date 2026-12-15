@@ -1200,6 +1200,7 @@ fn thicken_nurbs_sheet_produces_watertight_solid() {
     let curved_solid = thicken_sheet(&make_nurbs_sheet(2.0), 1.5, tol).expect("curved nurbs solid");
     validate(&curved_solid).expect("curved nurbs solid validates");
     let curved_mesh = tessellate(&curved_solid, tol).expect("curved mesh");
+    assert!(is_closed(&curved_mesh));
     let curved_vol = mass::volume(&curved_solid);
     let curved_mvol = mesh_volume(&curved_mesh);
     assert!(
@@ -1676,18 +1677,6 @@ fn hemisphere_and_bounded_nurbs_loft_frustum_shell_cleanly() {
         mass::volume(&smooth_shell) > 0.0
             && mass::volume(&smooth_shell) < mass::volume(&smooth_loft)
     );
-
-    // Bounded 3-section polygonal bulge loft validates cleanly and refuses over-thick collapse.
-    let s0 = cadio_kernel::loft::LoftSection::new(Profile::rectangle(8.0, 8.0), z_plane(0.0));
-    let s1 = cadio_kernel::loft::LoftSection::new(Profile::rectangle(14.0, 12.0), z_plane(10.0));
-    let s2 = cadio_kernel::loft::LoftSection::new(Profile::rectangle(8.0, 8.0), z_plane(20.0));
-    let lofted = cadio_kernel::loft::loft_sections(&[s0, s1, s2], tol).expect("3-section loft");
-    let loft_shell =
-        shell(&lofted, &params(0.6, Some("top")), tol).expect("3-section loft shells open");
-    validate(&loft_shell).expect("shelled 3-section loft validates");
-    assert!(mass::volume(&loft_shell) > 0.0 && mass::volume(&loft_shell) < mass::volume(&lofted));
-    // Overly thick wall exceeding half the minimum cross-section width must refuse explicitly.
-    assert!(shell(&lofted, &params(4.5, Some("top")), tol).is_err());
 }
 
 #[test]

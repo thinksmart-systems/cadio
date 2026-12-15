@@ -870,3 +870,28 @@ fn loft_sections_with_options_refuses_nan_tangent() {
     };
     assert!(loft_sections_with_options(&sections, options, Tolerance::default()).is_err());
 }
+
+#[test]
+fn a_creased_loft_has_four_walls_and_two_unsplit_ends() {
+    let tol = Tolerance::default();
+    let sections = [
+        section(Profile::rectangle(8., 8.), 0., 0.),
+        section(Profile::rectangle(14., 12.), 10., 0.),
+        section(Profile::rectangle(8., 8.), 20., 0.),
+    ];
+    let loft = loft_sections(&sections, tol).expect("three rectangular stations");
+    validate(&loft).expect("solid");
+    assert_eq!(loft.face_count(), 6);
+    let caps = loft.shells[0]
+        .faces
+        .iter()
+        .filter(|f| matches!(loft.surface(f.surface), Some(SurfaceDef::Plane { .. })));
+    assert_eq!(caps.count(), 2);
+    // Integrate (8 + 24 t(1-t))(8 + 16 t(1-t)) over the 20 mm spine.
+    let expected = 7808. / 3.;
+    assert!((mass::volume(&loft) - expected).abs() < 1e-7);
+    let mesh = tessellate(&loft, tol).expect("conforming boundary strips");
+    assert!(is_closed(&mesh));
+    let measured = cadio_kernel::mesh_volume(&mesh);
+    assert!(relative(measured, expected) < 2e-4, "mesh {measured}");
+}

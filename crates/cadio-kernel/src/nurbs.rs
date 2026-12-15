@@ -10,6 +10,33 @@ use cadio_model::nurbs::NurbsSurface;
 use cadio_model::{Point3, Vector3};
 pub(crate) use region::{PolarRim, Region, polar_axis, region};
 
+/// The knot spans a patch is smooth over.
+///
+/// Gauss-Legendre is exact for polynomials, and a spline is a *different* polynomial on each span: a rule
+/// applied across a knot is a rule applied across a kink, and its answer is silently off by however much
+/// the kink contributes. A patch with interior knots is therefore integrated span by span.
+pub(crate) fn spans(knots: &[f64], low: f64, high: f64) -> Vec<(f64, f64)> {
+    let mut interior: Vec<f64> = knots
+        .iter()
+        .copied()
+        .filter(|knot| *knot > low && *knot < high)
+        .collect();
+    interior.sort_by(f64::total_cmp);
+    interior.dedup();
+    let mut spans = Vec::new();
+    let mut start = low;
+    for edge in interior {
+        if edge > start {
+            spans.push((start, edge));
+            start = edge;
+        }
+    }
+    if high > start {
+        spans.push((start, high));
+    }
+    spans
+}
+
 /// The point at `(u, v)` and its two partial derivatives.
 pub fn evaluate(surface: &NurbsSurface, u: f64, v: f64) -> (Point3, Vector3, Vector3) {
     let (u, v) = clamp_to_domain(surface, u, v);
@@ -171,6 +198,51 @@ pub fn normal(surface: &NurbsSurface, u: f64, v: f64) -> Option<Vector3> {
     }
     let (_, du, dv) = evaluate(surface, u, v);
     du.cross(dv).normalized()
+}
+
+/// If every control point of `ns` lies within `tol` of a single plane, return `(origin, normal)`
+/// oriented to match the surface evaluation normal at `(u_mid, v_mid)`.
+pub(crate) fn support_plane(ns: &NurbsSurface, tol: f64) -> Option<(Point3, Vector3)> {
+    let ([u0, u1], [v0, v1]) = ns.domain();
+    let u_mid = 0.5 * (u0 + u1);
+    let v_mid = 0.5 * (v0 + v1);
+    let mut sample_pts: Vec<Point3> = Vec::with_capacity(12);
+    for iu in 0..4 {
+        let u = u0 + (u1 - u0) * (iu as f64 / 4.0);
+        for &v in &[v0, v_mid, v1] {
+            sample_pts.push(evaluate(ns, u, v).0);
+        }
+    }
+    let mut best_plane: Option<(f64, Point3, Vector3)> = None;
+    for i in 0..sample_pts.len() {
+        for j in (i + 1)..sample_pts.len() {
+            for k in (j + 1)..sample_pts.len() {
+                let cross = (sample_pts[j] - sample_pts[i]).cross(sample_pts[k] - sample_pts[i]);
+                let area = cross.length();
+                if area > 1e-12
+                    && best_plane.is_none_or(|(ba, _, _)| area > ba)
+                    && let Some(n) = cross.normalized()
+                {
+                    best_plane = Some((area, sample_pts[i], n));
+                }
+            }
+        }
+    }
+    let (_, p0, mut plane_n) = best_plane?;
+    let max_dev = ns
+        .control
+        .iter()
+        .flatten()
+        .map(|&cp| (cp - p0).dot(plane_n).abs())
+        .fold(0.0_f64, f64::max);
+    if max_dev > tol {
+        return None;
+    }
+    let n_eval = normal(ns, u_mid, v_mid)?;
+    if plane_n.dot(n_eval) < 0.0 {
+        plane_n = plane_n * -1.0;
+    }
+    Some((p0, plane_n))
 }
 
 /// Keep a parameter inside the surface's own domain, so a caller at the seam gets the seam.
@@ -431,6 +503,24 @@ pub(crate) fn stated_coverage(
                 } else {
                     points.extend(run);
                 }
+            }
+            cadio_model::PCurve::Nurbs2(spline) => {
+                // Endpoints alone can describe the entire parameter box
+                // even though each trim bows into the patch.
+                let [lo, hi] = spline.domain();
+                let mut run = Vec::new();
+                for (a, b) in spans(&spline.knots, lo, hi) {
+                    for t in [a, (a + b) * 0.5] {
+                        let p = spline.point_at((t - lo) / (hi - lo));
+                        run.push((p.x, p.y));
+                    }
+                }
+                let last = spline.point_at(1.);
+                run.push((last.x, last.y));
+                if reversed {
+                    run.reverse();
+                }
+                points.extend(run);
             }
             _ => {
                 for t in [0.0, 1.0] {
