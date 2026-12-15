@@ -66,6 +66,24 @@ pub struct PatchParams {
     /// Apply over unsaved work. A patch that would discard it is refused without this.
     #[serde(default)]
     pub discard: bool,
+    /// Optional Git review discussion for this exact pair of documents.
+    pub annotations: Option<ReviewAnnotations>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewAnnotations {
+    base_digest: String,
+    expected_digest: String,
+    comments: Vec<ReviewComment>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ReviewComment {
+    entity: String,
+    parameter: Option<String>,
+    text: String,
 }
 
 /// One identity-level change a patch makes.
@@ -82,6 +100,8 @@ pub struct PatchChange {
     pub before: Option<AnyJson>,
     /// What it says in the patched document.
     pub after: Option<AnyJson>,
+    /// Discussion for this exact change, outside the engineering document.
+    pub comments: Vec<String>,
 }
 
 /// What a patch would change, before anything is applied.
@@ -168,19 +188,30 @@ pub(in crate::session) fn replay_patch_document(
     proposed: &cadio_model::Document,
     location: ReplayLocation,
 ) -> Result<(Option<Session>, Vec<String>), crate::session::program::ProgramError> {
-    match replay_editable(registry, proposed, location.reviewed()) {
+    use crate::session::program::{ProgramError, replay_candidate};
+    match replay_candidate(registry, proposed, location) {
         Ok(session) => Ok((Some(session), Vec::new())),
-        Err(crate::session::program::ProgramError::IdentityMismatch {
-            record,
-            expected,
-            actual,
-        }) => Ok((
-            None,
-            vec![format!(
-                "record {record} resolves to {actual:?} instead of {expected:?}"
-            )],
-        )),
-        Err(other) => Err(other),
+        Err((
+            row,
+            ProgramError::IdentityMismatch {
+                record,
+                expected,
+                actual,
+            },
+        )) => {
+            let scope = row.map_or_else(String::new, |name| format!("configuration {name}: "));
+            Ok((
+                None,
+                vec![format!(
+                    "{scope}record {record} resolves to {actual:?} instead of {expected:?}"
+                )],
+            ))
+        }
+        Err((Some(name), error)) => Err(ProgramError::Refused {
+            record: format!("configuration {name}"),
+            message: error.to_string(),
+        }),
+        Err((None, error)) => Err(error),
     }
 }
 
@@ -208,6 +239,7 @@ pub(in crate::session) fn build_patch_review(
     let mut changes = Vec::new();
     for id in &diff.added {
         changes.push(PatchChange {
+            comments: Vec::new(),
             kind: "added".to_owned(),
             entity: id.clone(),
             parameter: None,
@@ -221,6 +253,7 @@ pub(in crate::session) fn build_patch_review(
     }
     for id in &diff.removed {
         changes.push(PatchChange {
+            comments: Vec::new(),
             kind: "removed".to_owned(),
             entity: id.clone(),
             parameter: None,
@@ -234,6 +267,7 @@ pub(in crate::session) fn build_patch_review(
     }
     for change in &diff.changed {
         changes.push(PatchChange {
+            comments: Vec::new(),
             kind: "changed".to_owned(),
             entity: change.id.clone(),
             parameter: Some(change.parameter.clone()),
@@ -274,8 +308,35 @@ pub(in crate::session) fn build_patch_review(
 ///
 /// Nothing is applied here. The proposed text is parsed and replayed into a session of its own,
 /// so a review says whether it would apply; the open document is untouched either way.
-fn review_patch(ctx: &CallCtx<'_>, path: &str) -> Result<PatchReview, CommandError> {
-    review_patch_inner(ctx, path).map(|(review, _)| review)
+fn review_patch(ctx: &mut CallCtx<'_>, params: PatchParams) -> Result<PatchReview, CommandError> {
+    let (mut review, _) = review_patch_inner(ctx, &params.path)?;
+    let Some(notes) = params.annotations else {
+        return Ok(review);
+    };
+    if notes.base_digest != review.base_digest || notes.expected_digest != review.digest {
+        return Err(CommandError::Refused(
+            "the annotated comparison has changed. Review again".into(),
+        ));
+    }
+    for note in notes.comments {
+        if note.text.trim().is_empty() {
+            return Err(CommandError::InvalidParams(
+                "a review comment needs text".into(),
+            ));
+        }
+        let mut matches = review
+            .changes
+            .iter_mut()
+            .filter(|change| change.entity == note.entity && change.parameter == note.parameter);
+        let (Some(change), None) = (matches.next(), matches.next()) else {
+            return Err(CommandError::Refused(format!(
+                "a comment on {} must identify one change by record and parameter",
+                note.entity
+            )));
+        };
+        change.comments.push(note.text);
+    }
+    Ok(review)
 }
 
 pub(super) fn review_patch_inner(
@@ -613,7 +674,7 @@ pub(super) fn proposals(commands: &mut Vec<Command>) {
             "Review patch",
             Group::Document,
             None,
-            |ctx, params| review_patch(ctx, &params.path),
+            review_patch,
         )
         .off_tile(),
         command::<patch::ApplyPatchParams, DocumentPath>(

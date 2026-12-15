@@ -174,3 +174,30 @@ fn native_accept_rechecks_the_import_behind_the_preview() {
         assert_eq!(b.session().undo_depth(), 1);
     });
 }
+
+#[test]
+fn the_native_diff_shows_the_comment_only_for_the_annotated_pair() {
+    let tmp = super::tab_contract::TempDirGuard::new("native-review-notes");
+    cadio_app::session::program::with_data_dir(&tmp.0, || {
+        let path = Proposal::new();
+        path.write("mount");
+        let mut app = crate::native_gestures::Mounted::new(Workbench::new());
+        let review = app.call("doc.patch", json!({"path":path.0})).unwrap();
+        app.call(
+            "doc.patch",
+            json!({"path":path.0, "annotations":{
+                "base_digest":review["base_digest"],"expected_digest":review["digest"],
+                "comments":[{"entity":review["changes"][0]["entity"],"text":"Check fit"}]
+            }}),
+        )
+        .unwrap();
+        assert_eq!(app.text_count("Check fit"), 1);
+        let row = app.handle("diff:comment:0:0");
+        assert!(row.width > 0. && row.height > 0.);
+        path.write("changed");
+        assert!(app.call("ui.patch_accept", json!({})).is_err());
+        app.call("doc.patch", json!({"path":path.0})).unwrap();
+        assert_eq!(app.text_count("Check fit"), 0);
+        assert_eq!(app.state.borrow().session().undo_depth(), 0);
+    });
+}

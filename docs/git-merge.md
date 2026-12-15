@@ -49,8 +49,11 @@ git show :3:mount.cadio
 
 Stage 1 is the ancestor, stage 2 is the current side and stage 3 is the
 incoming side. Edit the working file to include the intended changes,
-then run `cadio run mount.cadio` and inspect the resulting geometry. Verify
-the project's configured variants and delivery checks. Stage the reviewed
+then review the working file with `doc.patch` against the current side.
+The review checks the saved selection and every other declared configuration.
+It reports geometry for the saved selection. A failed configuration blocks
+application. Repeat the review after any correction and use both fresh digests
+for `doc.apply_patch`. Run the project's delivery checks. Stage the reviewed
 file with `git add -- mount.cadio` and finish with `git merge --continue`.
 
 The driver keeps competing operation orders, changed topology anchors,
@@ -58,3 +61,30 @@ incompatible edits to a single configuration row and conflicting new feature
 identities for manual resolution. Git may take a one-sided change without
 running a merge driver. Run project checks on the final checkout even after
 a clean merge. Rust source and project manifests use their own Git rules.
+
+## Reviewing a manual resolution
+
+Open the current side, then run `doc.patch` on the proposed resolution. Keep
+the returned `base_digest` and `digest`. A reviewer can commit the following
+request as JSON in the project or attach it to the review. Replace the two
+digest values with the returned pair and use the record and parameter from
+the change list.
+
+```json
+{
+  "path": "mount.cadio",
+  "annotations": {
+    "base_digest": "<base_digest>",
+    "expected_digest": "<digest>",
+    "comments": [
+      {"entity": "h1", "parameter": "width", "text": "Check clearance at 38 mm"}
+    ]
+  }
+}
+```
+
+Pass the request to `doc.patch`. Each comment appears on its change in the
+command result and in the native review panel. Omit `parameter` for an added
+or removed record. The document and its undo history remain unchanged. The
+request owns the discussion. If either version or a reviewed input changes,
+review the new comparison and decide which comments still apply.

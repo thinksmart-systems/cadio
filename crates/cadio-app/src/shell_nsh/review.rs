@@ -123,7 +123,7 @@ fn patch_rows(p: &PendingPatchReview, reasons: Vec<String>) -> Vec<(String, Stri
                 .map(|id| (format!("diff:{kind}:{id}"), format!("{kind}   {id}"))),
         );
     }
-    for change in &review.changes {
+    for (index, change) in review.changes.iter().enumerate() {
         let id = p
             .record_to_entity
             .get(&change.entity)
@@ -154,6 +154,13 @@ fn patch_rows(p: &PendingPatchReview, reasons: Vec<String>) -> Vec<(String, Stri
                     ),
                 ));
             }
+        }
+        for (number, comment) in change.comments.iter().enumerate() {
+            let field = change.parameter.as_deref().unwrap_or(&change.kind);
+            rows.push((
+                format!("diff:comment:{index}:{number}"),
+                format!("Comment on {id} {field}   {comment}"),
+            ));
         }
     }
     rows

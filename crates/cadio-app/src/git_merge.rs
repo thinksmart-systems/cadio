@@ -2,7 +2,7 @@
 //! Only the temporary current-side file may be replaced by the driver.
 use crate::session::{
     ParamCheck, Registry, builtin,
-    program::{ReplayLocation, replay_editable},
+    program::{ReplayLocation, replay_candidate},
 };
 use cadio_model::{
     Document,
@@ -46,20 +46,8 @@ fn reconcile(base: &str, ours: &str, theirs: &str, path: &str) -> Result<(), Con
         &read(theirs, "theirs")?,
     )?;
     let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
-    let mut candidate = result.clone();
-    // Check exactly what can be opened: the saved selection and every other named row.
-    // Unconfigured dimensions can be placeholders when all variants override them.
-    let selected = result.active_configuration.as_ref();
-    let others = result
-        .configurations
-        .keys()
-        .map(Some)
-        .filter(|row| *row != selected);
-    for row in std::iter::once(selected).chain(others) {
-        candidate.active_configuration = row.cloned();
-        replay_editable(&registry, &candidate, ReplayLocation::file(path).reviewed())
-            .map_err(|e| failure(row.map_or("base model", String::as_str), e))?;
-    }
+    replay_candidate(&registry, &result, ReplayLocation::file(path))
+        .map_err(|(row, error)| failure(row.as_deref().unwrap_or("base model"), error))?;
     replace(Path::new(ours), &result.to_text()).map_err(|e| failure("ours", e))
 }
 
