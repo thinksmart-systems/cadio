@@ -328,6 +328,102 @@ pub(super) fn solve_ribbon_data_with_continuity(
     )
 }
 
+// Use four consecutive stations for cubic Lagrange interpolation.
+// Projecting linear chords back to a support introduces artificial speed
+// changes, even for a constant-speed circular walk.
+pub(super) fn station_at(pts: &[Point3], t: f64, closed: bool) -> Point3 {
+    let count = pts.len() - 1;
+    let (u, [a, b, c, d]) = if closed {
+        let x = t.rem_euclid(1.) * count as f64;
+        let i = x.floor() as usize;
+        (
+            x - i as f64,
+            [count - 1, 0, 1, 2].map(|k| pts[(i + k) % count]),
+        )
+    } else {
+        let x = t * count as f64;
+        let i = (x.floor() as usize).clamp(1, count - 2);
+        (x - i as f64, [pts[i - 1], pts[i], pts[i + 1], pts[i + 2]])
+    };
+    b + (a - b) * (-u * (u - 1.) * (u - 2.) / 6.)
+        + (c - b) * (-(u + 1.) * u * (u - 2.) / 2.)
+        + (d - b) * ((u + 1.) * u * (u - 1.) / 6.)
+}
+
+// The two rails and the spine are the three rows of the same ribbon.
+// Interpolation at isolated stations does not bound the error between them.
+pub(super) fn fit_contacts(
+    supports: [(&SurfaceDef, Option<Domain>); 2],
+    samples: [&[Point3]; 3],
+    closed: bool,
+    shift: f64,
+    tolerance: Tolerance,
+) -> Result<([Vec<Point3>; 3], Vec<f64>), KernelError> {
+    use crate::surface_eval::SurfaceEval;
+    if samples.iter().any(|points| points.len() < 4) {
+        return Err(refuse("a cubic ribbon needs four rolling-ball stations"));
+    }
+    let spans = if closed {
+        48
+    } else {
+        (samples[0].len() - 1).clamp(8, 32)
+    };
+    let tol = tolerance.linear;
+    crate::nurbs::fit::cubic(
+        spans,
+        |t| {
+            // Keep the original piecewise walk where the chord is already
+            // on the support. A miter can trim its last interval to a tiny
+            // fraction of the preceding one. Extrapolating across the new
+            // endpoint would reverse the direction of the walk.
+            let sample = |pts: &[Point3]| {
+                if closed {
+                    return station_at(pts, t + shift, true);
+                }
+                let x = t * (pts.len() - 1) as f64;
+                let i = (x.floor() as usize).min(pts.len() - 2);
+                pts[i] + (pts[i + 1] - pts[i]) * (x - i as f64)
+            };
+            let [mut a, mut b, c] = samples.map(sample);
+            for ((p, (surface, domain)), pts) in
+                [&mut a, &mut b].into_iter().zip(supports).zip(samples)
+            {
+                let hit = surface.closest_point(*p, domain, tol)?;
+                *p = if closed || hit.point.distance(*p) <= tol {
+                    hit.point
+                } else {
+                    surface
+                        .closest_point(station_at(pts, t, false), domain, tol)?
+                        .point
+                };
+            }
+            Some([a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z])
+        },
+        |points, knots| {
+            let controls = [0, 3, 6].map(|i| {
+                points
+                    .iter()
+                    .map(|p| Point3::new(p[i], p[i + 1], p[i + 2]))
+                    .collect::<Vec<_>>()
+            });
+            let make = |pts: &[Point3]| {
+                cadio_model::NurbsCurve::new(3, pts.to_vec(), vec![1.; pts.len()], knots.clone())
+                    .ok()
+            };
+            Some(([make(&controls[0])?, make(&controls[1])?], controls, knots))
+        },
+        |(curves, _, _), t| {
+            curves.iter().zip(supports).all(|(c, (surface, domain))| {
+                let p = c.point_at(t);
+                surface
+                    .closest_point(p, domain, tol)
+                    .is_some_and(|hit| p.distance(hit.point) <= tol)
+            })
+        },
+    )
+    .map(|(_, points, knots)| (points, knots))
+    .ok_or_else(|| refuse("contact rail misses its support between rolling-ball stations"))
+}
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_ribbon_from_samples_with_continuity(
     edge_id: EntityId,
@@ -347,44 +443,15 @@ pub(super) fn build_ribbon_from_samples_with_continuity(
     continuity: BlendContinuity,
     tolerance: Tolerance,
 ) -> Result<RibbonSolved, KernelError> {
-    use crate::surface_eval::SurfaceEval;
-    let eval_piecewise = |pts: &[Point3], t: f64| -> Point3 {
-        let s = (t.clamp(0.0, 1.0) * (pts.len() - 1) as f64).min((pts.len() - 1) as f64);
-        let idx = (s.floor() as usize).min(pts.len() - 2);
-        let frac = s - idx as f64;
-        Point3::new(
-            pts[idx].x + (pts[idx + 1].x - pts[idx].x) * frac,
-            pts[idx].y + (pts[idx + 1].y - pts[idx].y) * frac,
-            pts[idx].z + (pts[idx + 1].z - pts[idx].z) * frac,
-        )
-    };
     let n_samples = qa_pts.len() - 1;
-    let spans = if closed {
-        48usize
-    } else {
-        n_samples.clamp(8, 32)
-    };
-    let n_u = spans + 3;
-    let knots_u = uniform_cubic_knots(spans);
-    let mut ctrl_a = fit_uniform_cubic(
-        |t| {
-            let p = eval_piecewise(&qa_pts, t);
-            surf_a
-                .closest_point(p, None, tolerance.linear)
-                .map_or(p, |pr| pr.point)
-        },
-        spans,
+    let ([mut ctrl_a, mut ctrl_b, mut ctrl_c], knots_u) = fit_contacts(
+        [(&surf_a, None), (&surf_b, None)],
+        [&qa_pts, &qb_pts, &centers],
+        closed,
+        0.,
+        tolerance,
     )?;
-    let mut ctrl_b = fit_uniform_cubic(
-        |t| {
-            let p = eval_piecewise(&qb_pts, t);
-            surf_b
-                .closest_point(p, None, tolerance.linear)
-                .map_or(p, |pr| pr.point)
-        },
-        spans,
-    )?;
-    let mut ctrl_c = fit_uniform_cubic(|t| eval_piecewise(&centers, t), spans)?;
+    let n_u = ctrl_a.len();
     if !closed {
         ctrl_a[0] = qa_pts[0];
         ctrl_a[n_u - 1] = qa_pts[n_samples];

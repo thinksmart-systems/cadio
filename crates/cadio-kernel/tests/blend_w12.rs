@@ -354,6 +354,27 @@ fn curved_edge_variable_radius_and_chordal_width_fillets() {
     )
     .expect("variable-radius circular rim fillet");
     validate::validate(&var_res.body).expect("valid variable-radius rim");
+    // A watertight ribbon can still cut inside the cylinder between
+    // interpolation stations. Check both halves of the shared contact.
+    for face in &var_res.body.shells[0].faces {
+        let surface = var_res.body.surface(face.surface).expect("surface");
+        if !matches!(surface, SurfaceDef::Nurbs(_)) {
+            continue;
+        }
+        for c in face.loops.iter().flat_map(|l| &l.coedges) {
+            let edge = var_res.body.edge(c.edge).expect("edge");
+            let curve = var_res.body.curve(edge.curve).expect("curve");
+            let trim = c.pcurve.as_ref().expect("contact trim");
+            for i in 0..=1024 {
+                let t = f64::from(i) / 1024.;
+                let uv = trim.point_at(t);
+                let p =
+                    cadio_kernel::pcurve::point_at(surface, (uv.x, uv.y)).expect("surface point");
+                let gap = p.distance(curve.point_at(t));
+                assert!(gap <= edge.tolerance.linear, "contact gap {gap}");
+            }
+        }
+    }
     let mesh_var = tessellate::tessellate(&var_res.body, var_res.body.tolerance).expect("mesh");
     assert!(
         tessellate::is_closed(&mesh_var),

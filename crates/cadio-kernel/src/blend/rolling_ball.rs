@@ -447,16 +447,7 @@ pub(super) fn part_ribbon<'a>(
     }
 
     // Fit smooth C^2 cubic contact rails and skin rational quadratic-in-v / cubic-in-u NurbsSurface
-    let eval_piecewise = |pts: &[Point3], t: f64| -> Point3 {
-        let s = (t.clamp(0.0, 1.0) * (pts.len() - 1) as f64).min((pts.len() - 1) as f64);
-        let idx = (s.floor() as usize).min(pts.len() - 2);
-        let frac = s - idx as f64;
-        Point3::new(
-            pts[idx].x + (pts[idx + 1].x - pts[idx].x) * frac,
-            pts[idx].y + (pts[idx + 1].y - pts[idx].y) * frac,
-            pts[idx].z + (pts[idx + 1].z - pts[idx].z) * frac,
-        )
-    };
+    let contact = |t| super::ribbon::station_at(&qa_pts, t, true);
     // If `face_a` has a seam edge touching `edge.vertices[0]`, align `t = 0` of the rails with
     // the point on `qa_pts` where `rail_a` crosses that seam edge so the shortened seam stays on `surf_a`.
     let mut t_shift = 0.0;
@@ -487,7 +478,7 @@ pub(super) fn part_ribbon<'a>(
             let mut best_d = f64::INFINITY;
             for i in 0..512 {
                 let t = i as f64 / 512.0;
-                let d = line_dist(eval_piecewise(&qa_pts, t));
+                let d = line_dist(contact(t));
                 if d < best_d {
                     best_d = d;
                     best_t = t;
@@ -498,8 +489,8 @@ pub(super) fn part_ribbon<'a>(
             for _ in 0..32 {
                 let m1 = lo + (hi - lo) / 3.0;
                 let m2 = hi - (hi - lo) / 3.0;
-                let d1 = line_dist(eval_piecewise(&qa_pts, m1.rem_euclid(1.0)));
-                let d2 = line_dist(eval_piecewise(&qa_pts, m2.rem_euclid(1.0)));
+                let d1 = line_dist(contact(m1));
+                let d2 = line_dist(contact(m2));
                 if d1 < d2 {
                     hi = m2;
                 } else {
@@ -510,54 +501,16 @@ pub(super) fn part_ribbon<'a>(
         }
     }
 
-    let spans = if closed {
-        48usize
-    } else {
-        n_samples.clamp(8, 32)
-    };
-    let n_u = spans + 3;
-    let knots_u = uniform_cubic_knots(spans);
     let snap_dom_a = panel_dom_a.or(face_a.domain);
     let snap_dom_b = panel_dom_b.or(face_b.domain);
-    let mut ctrl_a = fit_uniform_cubic(
-        |t| {
-            let u = if closed {
-                (t + t_shift).rem_euclid(1.0)
-            } else {
-                t
-            };
-            let p = eval_piecewise(&qa_pts, u);
-            surf_a
-                .closest_point(p, panel_dom_a, tolerance.linear)
-                .map_or(p, |pr| pr.point)
-        },
-        spans,
+    let ([mut ctrl_a, mut ctrl_b, mut ctrl_c], knots_u) = super::ribbon::fit_contacts(
+        [(&surf_a, panel_dom_a), (&surf_b, panel_dom_b)],
+        [&qa_pts, &qb_pts, &centers],
+        closed,
+        t_shift,
+        tolerance,
     )?;
-    let mut ctrl_b = fit_uniform_cubic(
-        |t| {
-            let u = if closed {
-                (t + t_shift).rem_euclid(1.0)
-            } else {
-                t
-            };
-            let p = eval_piecewise(&qb_pts, u);
-            surf_b
-                .closest_point(p, panel_dom_b, tolerance.linear)
-                .map_or(p, |pr| pr.point)
-        },
-        spans,
-    )?;
-    let mut ctrl_c = fit_uniform_cubic(
-        |t| {
-            let u = if closed {
-                (t + t_shift).rem_euclid(1.0)
-            } else {
-                t
-            };
-            eval_piecewise(&centers, u)
-        },
-        spans,
-    )?;
+    let n_u = ctrl_a.len();
     if !closed {
         if matches!(surf_a, SurfaceDef::Nurbs(_)) {
             ctrl_a[0] = surf_a
