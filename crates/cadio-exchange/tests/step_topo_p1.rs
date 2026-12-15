@@ -622,3 +622,52 @@ END-ISO-10303-21;
     validate::validate(&body).expect("closed cone validates");
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn shelling_records_which_material_each_cavity_removes() {
+    use cadio_exchange::write_step;
+    use cadio_kernel::{
+        Limit, capability::BooleanOperation, extrude, fuse::general_fuse, shell::shell,
+    };
+    use cadio_model::{Profile, SolidBoundary, Tolerance, Unit, commands::ShellParams};
+
+    let tol = Tolerance::default();
+    let stock = |profile| extrude(&profile, Limit::offset(5.), Limit::offset(5.), tol).unwrap();
+    let box_ = stock(Profile::rectangle(10., 10.));
+    let rod = stock(Profile::circle(3.)).translated([20., 0., 0.]);
+    let pair = general_fuse(&box_, &rod, BooleanOperation::Union, tol)
+        .unwrap()
+        .body;
+    let params = ShellParams::new("stock", 1., Some("none".into()));
+    let mut hollow = shell(&pair, &params, tol).unwrap();
+    validate::validate(&hollow).unwrap();
+    assert_eq!(hollow.shells.len(), 4);
+    hollow.shells.reverse();
+    let output = write_temp_step("generated-void.step", "");
+    write_step(&output, &hollow, Unit::Millimetre).unwrap();
+    let text = std::fs::read_to_string(&output).unwrap();
+    assert_eq!(text.matches("BREP_WITH_VOIDS(").count(), 2);
+    let restored = read_step(&output).unwrap().0;
+    std::fs::remove_file(output).unwrap();
+    validate::validate(&restored).unwrap();
+    let expected = 1000. - 512. + std::f64::consts::PI * (90. - 32.);
+    assert!((mass::volume(&restored) - expected).abs() < 1e-6);
+    for outer in &restored.shells {
+        if let Some(SolidBoundary::Outer(id)) = outer.boundary {
+            let cavity = restored
+                .shells
+                .iter()
+                .find(|s| s.boundary == Some(SolidBoundary::Void(id)))
+                .unwrap();
+            assert_eq!(
+                outer.faces.len(),
+                cavity.faces.len(),
+                "a cylinder cannot own the box cavity"
+            );
+        }
+    }
+    assert!(
+        shell(&restored, &params, tol).is_err(),
+        "an existing void is not independent stock"
+    );
+}
