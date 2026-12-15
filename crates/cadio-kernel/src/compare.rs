@@ -52,6 +52,10 @@ pub fn difference_volumes(
         return Ok(fine);
     }
     let coarse = difference_volumes_at(before, after, tolerance, STEPS / 2)?;
+    settled(fine, coarse)
+}
+
+fn settled(fine: VolumeChange, coarse: VolumeChange) -> Result<VolumeChange, KernelError> {
     // A sample's error is measured rather than assumed: the same change at half the resolution
     // moves it by roughly its own error, so the distance between the two is what the answer is
     // worth. An answer the movement swallows is not an answer.
@@ -139,6 +143,17 @@ pub fn difference_volumes_at(
     // below the predicate margin. Keep the sampling refusal for that case.
     let added_exact = added_exact.filter(|v| *v > 0.);
     let removed_exact = removed_exact.filter(|v| *v > 0.);
+    sampled(before, after, tolerance, steps, added_exact, removed_exact)
+}
+
+fn sampled(
+    before: &Body,
+    after: &Body,
+    tolerance: Tolerance,
+    steps: usize,
+    added_exact: Option<f64>,
+    removed_exact: Option<f64>,
+) -> Result<VolumeChange, KernelError> {
     let older = Prepared::of(before, tolerance)?;
     let newer = Prepared::of(after, tolerance)?;
     // The box is the one the meshes fill, not the one their vertices name: a cylinder's vertices
@@ -233,4 +248,47 @@ fn shared_box(one: &Prepared, other: &Prepared) -> Option<([f64; 3], [f64; 3])> 
         }
     }
     Some((low, high))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Limit, extrude};
+    use cadio_model::Profile;
+
+    // Exercise the sampler directly even when both boolean differences
+    // succeed. These are the original exhaustive point-in-mesh results.
+    #[test]
+    fn indexed_counts_and_uncertainty_match_exhaustive_sampling() {
+        let tol = Tolerance::default();
+        let cylinder = |r| {
+            extrude(
+                &Profile::circle(r),
+                Limit::offset(5.),
+                Limit::offset(5.),
+                tol,
+            )
+            .expect("cylinder")
+        };
+        let before = cylinder(10.);
+        let after = cylinder(10.2);
+        let [_, coarse, fine] = [
+            (32usize, 125.98593749999998),
+            (64, 135.13007812499998),
+            (128, 127.50996093749998),
+        ]
+        .map(|(steps, added)| {
+            let change = sampled(&before, &after, tol, steps, None, None).expect("a difference");
+            assert_eq!(change.added, added, "added at {steps} steps");
+            assert_eq!(change.removed, 0.);
+            assert_eq!(change.samples, steps.pow(3));
+            assert!(change.resolution > 0.);
+            change
+        });
+        let measured = settled(fine, coarse).expect("settled difference");
+        let growth = crate::mass::volume(&after) - crate::mass::volume(&before);
+        assert_eq!(measured.uncertainty, (fine.added - coarse.added).abs());
+        assert!(measured.uncertainty > 0. && measured.uncertainty < growth * 0.2);
+        assert!((measured.added - growth).abs() <= measured.uncertainty + growth * 0.01);
+    }
 }
