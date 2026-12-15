@@ -548,3 +548,49 @@ fn plate_edits_distinguish_recorded_aliases_from_dynamic_targets() {
         }
     }
 }
+
+#[test]
+fn a_merged_plate_replays_the_machining_and_inspector_intent_together() {
+    use cadio_model::{Record, merge::merge};
+    for command in ["doc.cut_hole", "doc.union_rod"] {
+        for recorded in [false, true] {
+            let mut base = two_plates();
+            let mut operation = Record::new("h3", command, json!({"radius":2}));
+            let (plate, index) = if recorded {
+                operation = operation.resolving("target", ["f1".into()]);
+                ("f1", 0)
+            } else {
+                ("f2", 1)
+            };
+            base.push(operation);
+            let mut left = base.clone();
+            left.program[2].params["radius"] = json!(3);
+            let mut right = base.clone();
+            right.push(Record::new(
+                "h4",
+                "doc.set_params",
+                json!({"id":plate,"params":{"width":50}}),
+            ));
+            for (a, b) in [(&left, &right), (&right, &left)] {
+                let merged = merge(&base, a, b).unwrap();
+                let reopened =
+                    replay(&registry(), &Document::parse(&merged.to_text()).unwrap()).unwrap();
+                let body = reopened.features()[index].body.as_ref().unwrap();
+                let delta = if command == "doc.cut_hole" { -72. } else { 90. };
+                let expected = 12000. + delta * std::f64::consts::PI;
+                assert!((cadio_kernel::mass::volume(body) - expected).abs() < 1e-8);
+                assert_eq!(
+                    reopened.features()[1 - index]
+                        .recipe
+                        .as_ref()
+                        .unwrap()
+                        .command,
+                    "doc.create_body"
+                );
+            }
+            right.program[3].params["params"] = json!({"radius":4});
+            let err = merge(&base, &left, &right).unwrap_err();
+            assert_eq!(err.target, format!("feature.{plate}.radius"));
+        }
+    }
+}

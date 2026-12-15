@@ -20,6 +20,7 @@ pub const CREATE_BODY: &str = "doc.create_body";
 /// A body extruded from a drawn outline.
 pub const CREATE_PROFILE: &str = "doc.create_profile";
 mod boolean;
+pub mod recipe;
 mod selectors;
 pub use boolean::{BooleanParams, CutBodiesParams};
 use selectors::{validate_edge_selectors, validate_shell};

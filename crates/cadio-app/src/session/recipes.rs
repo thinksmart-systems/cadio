@@ -358,13 +358,11 @@ impl Session {
         }
 
         let mut merged = recipe.params.clone();
-        if let Some(target) = merged.as_object_mut() {
-            for (key, value) in update {
-                target.insert(key.clone(), value.clone());
-            }
-        } else {
-            return Err("parameters must be an object".to_owned());
-        }
+        cadio_model::commands::recipe::apply_recipe_edit(
+            cadio_model::commands::recipe::SET_PARAMS,
+            &mut merged,
+            &params,
+        )?;
 
         let mut next_recipe = Recipe {
             params: merged,

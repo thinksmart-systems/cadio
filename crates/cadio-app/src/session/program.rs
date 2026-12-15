@@ -24,28 +24,16 @@ impl Session {
             .collect()
     }
 
-    /// Bind an edit to the plate it actually changed. Only an unbound authored
+    /// Bind an edit to the feature it actually changed. Only an unbound authored
     /// command may choose a target at execution time. Keep the source intact.
     fn replay_params(&self, record: &cadio_model::Record) -> Result<serde_json::Value, String> {
         let mut params = self.resolve_cut_faces(record)?;
-        if matches!(record.command.as_str(), "doc.cut_hole" | "doc.union_rod")
-            && let Some(targets) = record.resolved.get("target")
-        {
-            let [target] = targets.as_slice() else {
-                return Err("expected exactly one plate target".into());
-            };
-            let target = self.resolve_feature_alias(target);
-            if let Some(id) = params["id"].as_str()
-                && self.resolve_feature_alias(id) != target
-            {
-                return Err(format!(
-                    "plate `{id}` differs from recorded target `{target}`"
-                ));
+        let last = self.features().last().map(|feature| feature.id.as_str());
+        if let Some(target) = record.recipe_target(last, |id| self.resolve_feature_alias(id))? {
+            if !params.is_null() && !params.is_object() {
+                return Err("parameters must be an object".into());
             }
-            // Let typed decoding reject malformed parameters, including non-string ids.
-            if params["id"].is_null() && (params.is_object() || params.is_null()) {
-                params["id"] = target.into();
-            }
+            params["id"] = target.into();
         }
         Ok(params)
     }

@@ -1,4 +1,5 @@
 use super::*;
+use cadio_model::commands::recipe::{CUT_HOLE, UNION_ROD, apply_recipe_edit};
 
 impl Session {
     /// Combine current bodies in document coordinates and retain their input identities.
@@ -296,13 +297,12 @@ impl Session {
             ));
         }
 
-        let Some(object) = recipe.params.as_object_mut() else {
-            return Err("parameters must be an object".to_owned());
-        };
-        object.insert("hole_x".to_owned(), serde_json::json!(hole_x));
-        object.insert("hole_y".to_owned(), serde_json::json!(hole_y));
-        object.insert("radius".to_owned(), serde_json::json!(radius));
-        self.finish_plate(index, recipe, "doc.cut_hole")
+        apply_recipe_edit(
+            CUT_HOLE,
+            &mut recipe.params,
+            &serde_json::json!({"radius":radius,"hole_x":hole_x,"hole_y":hole_y}),
+        )?;
+        self.finish_plate(index, recipe, CUT_HOLE)
     }
 
     /// Merge a rod through a box feature.
@@ -328,14 +328,12 @@ impl Session {
             ));
         }
 
-        let Some(object) = recipe.params.as_object_mut() else {
-            return Err("parameters must be an object".to_owned());
-        };
-        object.insert("hole_x".to_owned(), serde_json::json!(0.0));
-        object.insert("hole_y".to_owned(), serde_json::json!(0.0));
-        object.insert("radius".to_owned(), serde_json::json!(radius));
-        object.insert("reach".to_owned(), serde_json::json!(reach));
-        self.finish_plate(index, recipe, "doc.union_rod")
+        apply_recipe_edit(
+            UNION_ROD,
+            &mut recipe.params,
+            &serde_json::json!({"radius":radius,"reach":reach}),
+        )?;
+        self.finish_plate(index, recipe, UNION_ROD)
     }
 }
 
