@@ -24,6 +24,32 @@ impl Session {
             .collect()
     }
 
+    /// Bind an edit to the plate it actually changed. Only an unbound authored
+    /// command may choose a target at execution time. Keep the source intact.
+    fn replay_params(&self, record: &cadio_model::Record) -> Result<serde_json::Value, String> {
+        let mut params = self.resolve_cut_faces(record)?;
+        if matches!(record.command.as_str(), "doc.cut_hole" | "doc.union_rod")
+            && let Some(targets) = record.resolved.get("target")
+        {
+            let [target] = targets.as_slice() else {
+                return Err("expected exactly one plate target".into());
+            };
+            let target = self.resolve_feature_alias(target);
+            if let Some(id) = params["id"].as_str()
+                && self.resolve_feature_alias(id) != target
+            {
+                return Err(format!(
+                    "plate `{id}` differs from recorded target `{target}`"
+                ));
+            }
+            // Let typed decoding reject malformed parameters, including non-string ids.
+            if params["id"].is_null() && (params.is_object() || params.is_null()) {
+                params["id"] = target.into();
+            }
+        }
+        Ok(params)
+    }
+
     /// A tile can take one or both operands from the selection. The resulting recipe
     /// already names both bodies in order, even after the command changes the selection.
     pub(super) fn authored_record(
@@ -667,7 +693,7 @@ pub fn replay_record(
         return Ok(());
     }
     let params = session
-        .resolve_cut_faces(record)
+        .replay_params(record)
         .map_err(|message| ProgramError::Refused {
             record: record.id.clone(),
             message,

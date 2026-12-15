@@ -469,3 +469,82 @@ fn a_public_call_on_a_replayed_session_still_measures_its_reply() {
     );
     assert_eq!(loaded.features().len(), 2);
 }
+
+fn two_plates() -> Document {
+    Document::parse(
+        r#"# cadio-document 2
+! id plates
+! name Plates
+! units mm
++ h1 doc.create_body {"width":40,"height":30,"below":4,"above":4} -> {"created":["f1"]}
++ h2 doc.create_body {"width":48,"height":30,"below":4,"above":4} -> {"created":["f2"]}
+"#,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_recorded_edit_refuses_ambiguous_or_contradictory_targets() {
+    for cmd in ["doc.cut_hole", "doc.union_rod"] {
+        for (id, targets) in [
+            (json!("f1"), vec!["f1", "f2"]),
+            (json!("f1"), vec!["f2"]),
+            (json!("f1"), vec![]),
+            (Value::Null, vec!["missing"]),
+            (json!(23), vec!["f1"]),
+        ] {
+            let mut doc = two_plates();
+            doc.push(
+                cadio_model::Record::new("h3", cmd, json!({"id":id,"radius":3}))
+                    .resolving("target", targets.into_iter().map(str::to_owned)),
+            );
+            assert!(
+                matches!(replay(&registry(),&doc),Err(ProgramError::Refused{record,..}) if record=="h3"),
+                "{cmd} {id}"
+            );
+        }
+    }
+}
+
+#[test]
+fn plate_edits_distinguish_recorded_aliases_from_dynamic_targets() {
+    use cadio_model::{Record, SourceLocation};
+    for cmd in ["doc.cut_hole", "doc.union_rod"] {
+        let mut doc = two_plates();
+        doc.push(
+            Record::new(
+                "alias",
+                "doc.set_suppressed",
+                json!({"id":"f1","suppressed":false}),
+            )
+            .at(SourceLocation::new("plates", 3))
+            .resolving("target", ["f1".into()]),
+        );
+        for (id, target, index) in [
+            (json!("alias"), Some("f1"), 0),
+            (json!("f1"), Some("alias"), 0),
+            (Value::Null, Some("alias"), 0),
+            (Value::Null, None, 1),
+        ] {
+            let mut edit = Record::new("h4", cmd, json!({"id":id,"radius":3}));
+            if let Some(target) = target {
+                edit = edit.resolving("target", [target.to_owned()]);
+            }
+            let mut edited = doc.clone();
+            edited.push(edit);
+            let session = replay(&registry(), &edited).unwrap();
+            assert_eq!(
+                session.features()[index].recipe.as_ref().unwrap().command,
+                cmd
+            );
+            assert_eq!(
+                session.features()[1 - index]
+                    .recipe
+                    .as_ref()
+                    .unwrap()
+                    .command,
+                "doc.create_body"
+            );
+        }
+    }
+}

@@ -77,3 +77,70 @@ fn selected_combinations_record_the_same_program_as_explicit_booleans() {
         assert_eq!(opened.session().features(), d.session().features(), "{id}");
     }
 }
+
+#[test]
+fn a_selected_edit_reopens_on_the_recorded_plate_and_exports_that_plate() {
+    let tmp = TempDirGuard::new("selected-edit");
+    for (cmd, args, faces, delta) in [
+        ("doc.cut_hole", json!({"radius":3}), 7, -72.),
+        ("doc.union_rod", json!({"radius":3,"reach":7}), 10, 126.),
+    ] {
+        let mut d = Driver::new();
+        for width in [40, 48] {
+            d.call(
+                "doc.create_body",
+                json!({"width":width,"height":30,"below":4,"above":4}),
+            )
+            .unwrap();
+        }
+        d.call("select.entity", json!({"entity":"f1"})).unwrap();
+        let unedited = d.session().features().to_vec();
+        d.call(cmd, args).unwrap();
+        let edited = d.session().features().to_vec();
+        assert_ne!(edited[0], unedited[0]);
+        assert_eq!(edited[1], unedited[1]);
+        d.call("doc.undo", json!({})).unwrap();
+        assert_eq!(d.session().features(), unedited);
+        d.call("doc.redo", json!({})).unwrap();
+        assert_eq!(d.session().features(), edited);
+        assert_eq!(
+            d.session().program().last().unwrap().resolved["target"],
+            ["f1"]
+        );
+        let save = tmp.path(&format!("{cmd}.cadio"));
+        d.call("doc.save", json!({"path":save})).unwrap();
+        let mut reopened = Driver::new();
+        reopened.call("doc.open", json!({"path":save})).unwrap();
+        for (id, count, volume) in [
+            ("f1", faces, 9600. + delta * std::f64::consts::PI),
+            ("f2", 6, 11520.),
+        ] {
+            let path = tmp.path(&format!("{cmd}-{id}.step"));
+            reopened
+                .call("doc.export_step", json!({"id":id,"path":path}))
+                .unwrap();
+            checked_step_solid(&path, count, volume, 0.);
+        }
+    }
+}
+
+#[test]
+fn only_an_explicit_plate_can_disambiguate_a_multi_selection() {
+    for cmd in ["doc.cut_hole", "doc.union_rod"] {
+        let mut d = Driver::new();
+        for _ in 0..2 {
+            d.call("doc.create_body", json!({"width":40, "height":30}))
+                .unwrap();
+        }
+        d.call("select.entity", json!({"entity":"f1"})).unwrap();
+        d.call("select.entity", json!({"entity":"f2","additive":true}))
+            .unwrap();
+        let before = d.session().features().to_vec();
+        assert!(d.call(cmd, json!({"radius":3})).is_err());
+        assert_eq!(d.session().features(), before);
+        assert_eq!(d.session().program().len(), 2);
+        d.call(cmd, json!({"id":"f1","radius":3})).unwrap();
+        assert_ne!(d.session().features()[0], before[0]);
+        assert_eq!(d.session().features()[1], before[1]);
+    }
+}
