@@ -335,8 +335,8 @@ pub fn general_fuse_with_options(
                     {
                         continue;
                     }
-                    let (mut cut_a, mut cut_b) =
-                        branch_cuts(surface_a, surface_b, branch, tolerance);
+                    let mut cut_a = SplitCurve::from_ssi_a(branch);
+                    let mut cut_b = SplitCurve::from_ssi_b(branch);
                     if let Some(section) = cylinder_section(surface_a, surface_b, &cut_a, tolerance)
                     {
                         if let Some(pc_a) = sampled_pcurve(surface_a, &section, tolerance) {
@@ -773,10 +773,16 @@ fn split_solid_by_sheet_with_options(
                     ) {
                         continue;
                     }
-                    let (solid_cut, sheet_cut) =
-                        branch_cuts(surface_solid, surface_sheet, branch, tolerance);
-                    push_unique_cut(&mut cuts_solid[index_solid], solid_cut, tolerance);
-                    push_unique_cut(&mut cuts_sheet[index_sheet], sheet_cut, tolerance);
+                    push_unique_cut(
+                        &mut cuts_solid[index_solid],
+                        SplitCurve::from_ssi_a(branch),
+                        tolerance,
+                    );
+                    push_unique_cut(
+                        &mut cuts_sheet[index_sheet],
+                        SplitCurve::from_ssi_b(branch),
+                        tolerance,
+                    );
                 }
             }
             SsiOutcome::Coincident { .. } => {

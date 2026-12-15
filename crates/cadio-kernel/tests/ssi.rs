@@ -960,6 +960,12 @@ fn a_short_plane_section_is_bounded_by_both_parameter_rectangles() {
         };
         assert_eq!(branches.len(), 1);
         let line = &branches[0];
+        let left = cadio_kernel::face_split::SplitCurve::from_ssi_a(line);
+        let right = cadio_kernel::face_split::SplitCurve::from_ssi_b(line);
+        assert!(matches!(left.curve_3d, cadio_model::CurveDef::Line { .. }));
+        assert_eq!(left.curve_3d, right.curve_3d);
+        assert_eq!(left.pcurve, line.pcurve_a);
+        assert_eq!(right.pcurve, line.pcurve_b);
         let first = line.curve_3d.point_at(0.);
         let last = line.curve_3d.point_at(1.);
         assert!((first.distance(last) - 0.1).abs() < 1e-12);

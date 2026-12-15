@@ -69,20 +69,12 @@ impl SplitCurve {
 
     /// The cut a surface–surface intersection states on the **first** surface's patch.
     pub fn from_ssi_a(branch: &SsiBranch) -> Self {
-        Self {
-            curve_3d: CurveDef::Nurbs(branch.curve_3d.clone()),
-            pcurve: branch.pcurve_a.clone(),
-            closed: branch.closed,
-        }
+        Self::new(branch.curve(), branch.pcurve_a.clone(), branch.closed)
     }
 
     /// The cut the same intersection states on the **second** surface's patch.
     pub fn from_ssi_b(branch: &SsiBranch) -> Self {
-        Self {
-            curve_3d: CurveDef::Nurbs(branch.curve_3d.clone()),
-            pcurve: branch.pcurve_b.clone(),
-            closed: branch.closed,
-        }
+        Self::new(branch.curve(), branch.pcurve_b.clone(), branch.closed)
     }
 }
 

@@ -1,37 +1,5 @@
 use super::*;
 
-/// A transverse pair of planes intersects in a line. Keep the bounded
-/// endpoints from the march, with the same linear parameter on both charts.
-pub(super) fn branch_cuts(
-    a: &SurfaceDef,
-    b: &SurfaceDef,
-    branch: &crate::ssi::SsiBranch,
-    tolerance: Tolerance,
-) -> (SplitCurve, SplitCurve) {
-    if !branch.closed
-        && matches!(a, SurfaceDef::Plane { .. })
-        && matches!(b, SurfaceDef::Plane { .. })
-    {
-        let start = branch.curve_3d.point_at(0.);
-        let end = branch.curve_3d.point_at(1.);
-        if start.distance(end) > tolerance.linear {
-            let line = CurveDef::line(start, end);
-            if let (Some(left), Some(right)) =
-                (pcurve::curve_on(a, &line), pcurve::curve_on(b, &line))
-            {
-                return (
-                    SplitCurve::new(line.clone(), left, false),
-                    SplitCurve::new(line, right, false),
-                );
-            }
-        }
-    }
-    (
-        SplitCurve::from_ssi_a(branch),
-        SplitCurve::from_ssi_b(branch),
-    )
-}
-
 // ---------------------------------------------------------------------------------------------
 // Imprinting
 // ---------------------------------------------------------------------------------------------
