@@ -630,7 +630,12 @@ impl TopologyJournal {
     /// Returns `None` if `feature_id` is not present in this journal.
     pub fn surviving_descendants(&self, feature_id: &str) -> Option<Vec<EntityId>> {
         let seeds = self.feature_origins.get(feature_id)?;
-        let mut active: std::collections::BTreeSet<EntityId> = seeds.iter().copied().collect();
+        Some(self.descendants(seeds).into_iter().collect())
+    }
+
+    /// Propagate source entities through this sequence of topology changes.
+    pub fn descendants(&self, seeds: &[EntityId]) -> std::collections::BTreeSet<EntityId> {
+        let mut active: std::collections::BTreeSet<_> = seeds.iter().copied().collect();
         for change in &self.changes {
             match change {
                 TopologyChange::Created { .. } => {}
@@ -659,7 +664,7 @@ impl TopologyJournal {
                 }
             }
         }
-        Some(active.into_iter().collect())
+        active
     }
 
     /// Append all changes and feature origin tags from `other` into `self`.

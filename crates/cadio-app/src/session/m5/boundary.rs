@@ -2,7 +2,6 @@
 //! to their generating edges and are reapplied after their supports move.
 use super::{Body, DirectEdit, EntityId, FaceChange, Feature, Session, replay::Support};
 use crate::session::{Fillet, Recipe, TopFillet};
-use cadio_kernel::direct::prism;
 use cadio_model::Plane;
 
 fn replay_faces(
@@ -58,6 +57,16 @@ impl Recipe {
 }
 
 impl Session {
+    pub(in crate::session) fn blend_on(
+        body: &Body,
+        edges: &[EntityId],
+        radius: f64,
+    ) -> Result<Body, String> {
+        cadio_kernel::blend::fillet_edges(body, edges, radius, body.tolerance)
+            .map(|result| result.body)
+            .map_err(|error| error.to_string())
+    }
+
     fn finished_body(
         &self,
         recipe: &mut Recipe,
@@ -65,7 +74,15 @@ impl Session {
         top: Option<TopFillet>,
         four: Option<f64>,
     ) -> Result<Body, String> {
-        let source = self.build_recipe(recipe)?;
+        if recipe.machined()
+            && let Some(round) = &fillet
+        {
+            if top.is_some() || four.is_some() {
+                return Err("machining cannot combine longitudinal and cap rounds".into());
+            }
+            return self.build_recipe(recipe, Some(round));
+        }
+        let source = self.build_recipe(recipe, None)?;
         let displaced = !recipe.machined()
             && recipe
                 .direct_edits
@@ -100,30 +117,8 @@ impl Session {
                     .ok_or("no such top segment")?;
                 Some((vec![edge.edge], top.radius))
             }
-            (Some(round), None) if displaced || recipe.command == "doc.cut_hole" => {
-                let corners = if displaced {
-                    if round.edges.is_some() {
-                        cadio_kernel::fillet::vertical_edges(&source)
-                    } else {
-                        cadio_kernel::fillet::convex_vertical_edges(&source)
-                    }
-                } else {
-                    let plane = self.resolve_plane_word(recipe.params["plane"].as_str())?;
-                    prism::drilled_corners(&source, plane).map_err(|e| e.to_string())?
-                };
-                let chosen = match &round.edges {
-                    None => corners,
-                    Some(indices) => indices
-                        .iter()
-                        .map(|&i| {
-                            corners
-                                .get(i)
-                                .copied()
-                                .ok_or_else(|| format!("no longitudinal edge {i}"))
-                        })
-                        .collect::<Result<_, _>>()?,
-                };
-                Some((chosen, round.radius))
+            (Some(round), None) if displaced => {
+                Some((round.longitudinal_edges(&source)?, round.radius))
             }
             _ => None,
         };
@@ -133,9 +128,7 @@ impl Session {
             source
         };
         if let Some((edges, radius)) = blend {
-            return cadio_kernel::blend::fillet_edges(&body, &edges, radius, body.tolerance)
-                .map(|result| result.body)
-                .map_err(|error| error.to_string());
+            return Self::blend_on(&body, &edges, radius);
         }
         Self::with_four_edge(Self::with_top_fillet(Ok(body), fillet, top), recipe, four)
     }
@@ -200,10 +193,7 @@ impl Session {
         command: &str,
     ) -> Result<Feature, String> {
         let plate = &self.document.features[index];
-        if plate.four_edge.is_some()
-            || plate.top_fillet.is_some()
-            || (command == "doc.union_rod" && plate.fillet.is_some())
-        {
+        if plate.four_edge.is_some() || plate.top_fillet.is_some() {
             return Err("this operation requires an unrounded plate".into());
         }
         // Machining replaces the source topology. An equal edge ID in the
@@ -215,11 +205,11 @@ impl Session {
         {
             return Err("machining cannot retain the generating edges of a chamfer".into());
         }
-        // Drilling precedes the round in the new recipe. Any support moved
+        // Machining precedes the round in the new recipe. Any support moved
         // after rounding must resolve uniquely on the unrounded source first.
         if plate.fillet.is_some() && !recipe.direct_edits.is_empty() {
             let mut original = plate.recipe.clone().ok_or("missing plate recipe")?;
-            let source = self.build_recipe(&mut original)?;
+            let source = self.build_recipe(&mut original, None)?;
             for edit in &mut recipe.direct_edits {
                 let DirectEdit::Local { stock, targets, .. } = edit else {
                     break;

@@ -1346,3 +1346,59 @@ fn short_sections_cut_through_both_caps_of_a_large_face() {
         }
     }
 }
+
+#[test]
+fn machining_tracks_selected_edges_of_a_nonrectangular_stock_in_source_order() {
+    use cadio_model::Point2;
+    let outline = Profile::polyline(&[
+        Point2::new(-5., -5.),
+        Point2::new(5., -5.),
+        Point2::new(5., 3.),
+        Point2::new(3., 5.),
+        Point2::new(-5., 5.),
+    ])
+    .expect("pentagon");
+    let stock = extrude_on(
+        &outline,
+        Plane::xy(),
+        Limit::offset(2.),
+        Limit::offset(2.),
+        Tolerance::default(),
+    )
+    .expect("stock");
+    let mut edges = cadio_kernel::fillet::vertical_edges(&stock);
+    assert_eq!(edges.len(), 5);
+    edges.reverse();
+    let drill = cylinder(Point3::new(0., 0., 0.), vector(0., 0., 1.), 1., 8.);
+    let result =
+        general_fuse(&stock, &drill, BooleanOperation::Removal, stock.tolerance).expect("bore");
+    let mapped = cadio_kernel::direct::lineage::follow_edges(&stock, &result, &edges)
+        .expect("surviving corners");
+    assert_eq!(mapped.len(), edges.len());
+    for (source, found) in edges.into_iter().zip(mapped) {
+        let point = |body: &Body, edge| {
+            body.vertex(body.edge(edge).expect("edge").vertices[0])
+                .expect("end")
+                .point
+        };
+        let p = point(&stock, source);
+        let q = point(&result.body, found);
+        assert!((p.x - q.x).hypot(p.y - q.y) < stock.tolerance.linear);
+    }
+}
+
+#[test]
+fn a_tool_splitting_a_selected_edge_cannot_redirect_a_round_to_one_fragment() {
+    let stock = boxed(Point3::new(0., 0., 0.), vector(10., 10., 10.));
+    let edges = cadio_kernel::fillet::vertical_edges(&stock);
+    let tool = boxed(Point3::new(5., 5., 0.), vector(4., 4., 4.));
+    let result = general_fuse(&stock, &tool, BooleanOperation::Removal, stock.tolerance)
+        .expect("corner notch");
+    let rejected = edges
+        .iter()
+        .filter(|&&edge| {
+            cadio_kernel::direct::lineage::follow_edges(&stock, &result, &[edge]).is_err()
+        })
+        .count();
+    assert_eq!(rejected, 1);
+}

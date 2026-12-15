@@ -24,25 +24,36 @@ impl Session {
         Ok(points)
     }
 
-    pub(super) fn build_recipe(&self, recipe: &mut Recipe) -> Result<cadio_model::Body, String> {
+    pub(super) fn build_recipe(
+        &self,
+        recipe: &mut Recipe,
+        machining_round: Option<&Fillet>,
+    ) -> Result<cadio_model::Body, String> {
         if recipe.is_boolean() {
             return self.rebuild_boolean(recipe, &boolean_params(recipe)?);
         }
         let datum_planes = self.datum_planes_map();
         let datum_axes = self.datum_axes_map();
         let unavailable = self.unavailable_datums_map();
-        Self::build_with_datums(recipe, &datum_planes, &datum_axes, &unavailable)
+        Self::build_with_datums(
+            recipe,
+            machining_round,
+            &datum_planes,
+            &datum_axes,
+            &unavailable,
+        )
     }
 
     pub fn build(recipe: &mut Recipe) -> Result<cadio_model::Body, String> {
         let empty_planes = std::collections::BTreeMap::new();
         let empty_axes = std::collections::BTreeMap::new();
         let empty_unavailable = std::collections::BTreeMap::new();
-        Self::build_with_datums(recipe, &empty_planes, &empty_axes, &empty_unavailable)
+        Self::build_with_datums(recipe, None, &empty_planes, &empty_axes, &empty_unavailable)
     }
 
     fn build_with_datums(
         recipe: &mut Recipe,
+        machining_round: Option<&Fillet>,
         datum_planes: &std::collections::BTreeMap<String, cadio_model::Plane>,
         datum_axes: &std::collections::BTreeMap<String, ([f64; 3], [f64; 3])>,
         unavailable_datums: &std::collections::BTreeMap<String, bool>,
@@ -265,18 +276,29 @@ impl Session {
                 )
             }
             "doc.cut_hole" | "doc.union_rod" => {
-                let base = recipe.apply_stock_edits(Recipe::rectangle(plane, value)?)?;
+                let stock = Recipe::rectangle(plane, value)?;
+                let edges = machining_round
+                    .map(|round| round.longitudinal_edges(&stock))
+                    .transpose()?;
+                let base = recipe.apply_stock_edits(stock)?;
                 let hole = cadio_kernel::Hole::at(
                     value("hole_x", 0.),
                     value("hole_y", 0.),
                     value("radius", 4.),
                 );
-                if recipe.command == "doc.cut_hole" {
-                    cadio_kernel::cut_through_hole(&base, hole)
+                let result = if recipe.command == "doc.cut_hole" {
+                    cadio_kernel::boolean::cut_through_hole_journalled(&base, hole)
                 } else {
-                    let reach = value("reach", 5.);
-                    cadio_kernel::boolean::union_rod_with_reach(&base, hole, reach)
+                    cadio_kernel::boolean::union_rod_with_reach(&base, hole, value("reach", 5.))
                 }
+                .map_err(|e| e.to_string())?;
+                if let Some((round, edges)) = machining_round.zip(edges) {
+                    let mapped =
+                        cadio_kernel::direct::lineage::follow_edges(&base, &result, &edges)
+                            .map_err(|e| e.to_string())?;
+                    return Self::blend_on(&result.body, &mapped, round.radius);
+                }
+                return Ok(result.body);
             }
             "doc.create_slot" => {
                 let height = value("height", 3.0);
