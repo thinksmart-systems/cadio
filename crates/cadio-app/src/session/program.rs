@@ -954,8 +954,6 @@ pub(super) fn replay_traced(
         }
         session.location.pinned = false;
     }
-    // A reader looks at faces, not cells: the join happens once, at the end of a replay.
-    session.merge_display_faces();
     Ok((session, resolved.document.program))
 }
 
