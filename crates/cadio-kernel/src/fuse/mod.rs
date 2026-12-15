@@ -121,15 +121,6 @@ pub fn combine(
             what: "boolean operand count does not match the command",
         });
     }
-    if bodies
-        .iter()
-        .any(|body| body.kind == BodyKind::Solid && !crate::solid_boolean::is_closed_manifold(body))
-    {
-        return Err(KernelError::unsupported(
-            Capability::Boolean(operation),
-            "an operand has an open boundary or degenerate topology and cannot bound a closed solid",
-        ));
-    }
     let options = FuseOptions {
         fuzzy_tolerance: params.fuzzy_tolerance,
         ..Default::default()
@@ -156,6 +147,22 @@ pub fn general_fuse_with_options(
     options: FuseOptions,
     tolerance: Tolerance,
 ) -> Result<FuseResult, KernelError> {
+    fuse_region(a, b, operation, options, tolerance)?.ok_or_else(|| {
+        KernelError::unsupported(Capability::Boolean(operation), format!(
+            "the {operation:?} leaves no boundary: the two solids do not meet in the way asked for"
+        ))
+    })
+}
+
+/// An empty selection is a valid region for measurement. A modeling
+/// operation must still refuse it because there is no solid to construct.
+pub(crate) fn fuse_region(
+    a: &Body,
+    b: &Body,
+    operation: BooleanOperation,
+    options: FuseOptions,
+    tolerance: Tolerance,
+) -> Result<Option<FuseResult>, KernelError> {
     let refuse = |reason: String| KernelError::unsupported(Capability::Boolean(operation), reason);
     if !(tolerance.linear.is_finite()
         && tolerance.linear > 0.0
@@ -167,19 +174,22 @@ pub fn general_fuse_with_options(
         ));
     }
     debug_assert!(tolerance.linear > 0.0 && tolerance.angular > 0.0);
+    check_operands(&[a, b], operation)?;
     match (a.kind, b.kind) {
         (BodyKind::Solid, BodyKind::Solid) => {}
         (BodyKind::Solid, BodyKind::Sheet) => {
             let (keep_front, keep_back) = sheet_split_sides(operation);
             return split_solid_by_sheet_with_options(
                 a, b, keep_front, keep_back, options, tolerance,
-            );
+            )
+            .map(Some);
         }
         (BodyKind::Sheet, BodyKind::Solid) => {
             let (keep_front, keep_back) = sheet_split_sides(operation);
             return split_solid_by_sheet_with_options(
                 b, a, keep_front, keep_back, options, tolerance,
-            );
+            )
+            .map(Some);
         }
         _ => {
             return Err(refuse(format!(
@@ -189,16 +199,10 @@ pub fn general_fuse_with_options(
             )));
         }
     }
-    for body in [a, b] {
-        if body.shells.iter().all(|shell| shell.faces.is_empty()) {
-            return Err(refuse("a solid with no face bounds nothing".to_owned()));
-        }
-    }
-
     if operation == BooleanOperation::Intersection
         && let Some(result) = bicylinder_lenses(a, b, tolerance)
     {
-        return Ok(result);
+        return Ok(Some(result));
     }
     let (aligned_a, aligned_b, effective_options) = if let Some(ft) = options
         .fuzzy_tolerance
@@ -466,9 +470,7 @@ pub fn general_fuse_with_options(
         }
     }
     if kept.is_empty() {
-        return Err(refuse(format!(
-            "the {operation:?} leaves no boundary: the two solids do not meet in the way asked for"
-        )));
+        return Ok(None);
     }
     let kept = merge_cells(kept, tolerance);
     let kept = if operation == BooleanOperation::Intersection {
@@ -509,7 +511,7 @@ pub fn general_fuse_with_options(
             .ok()
             .map(|(_, sweep)| sweep);
     }
-    Ok(built)
+    Ok(Some(built))
 }
 
 /// The same conic trims both faces. Use the cylinder's own radius, since
@@ -578,7 +580,28 @@ fn cylinder_section(
     level_circle(wall, height)
 }
 
-fn body_kind_name(kind: BodyKind) -> &'static str {
+pub(crate) fn check_operands(
+    bodies: &[&Body],
+    operation: BooleanOperation,
+) -> Result<(), KernelError> {
+    for body in bodies.iter().filter(|body| body.kind == BodyKind::Solid) {
+        if body.shells.iter().all(|shell| shell.faces.is_empty()) {
+            return Err(KernelError::unsupported(
+                Capability::Boolean(operation),
+                "a solid with no face bounds nothing",
+            ));
+        }
+        if !crate::solid_boolean::is_closed_manifold(body) {
+            return Err(KernelError::unsupported(
+                Capability::Boolean(operation),
+                "an operand has an open boundary or degenerate topology and cannot bound a closed solid",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn body_kind_name(kind: BodyKind) -> &'static str {
     match kind {
         BodyKind::Solid => "solid",
         BodyKind::Sheet => "sheet",

@@ -1870,27 +1870,16 @@ fn the_open_document_is_compared_with_a_saved_one_by_identity() {
     assert_eq!(changed[0]["before"], json!(40.0), "{compared}");
     assert_eq!(changed[0]["after"], json!(50.0), "{compared}");
 
-    // The geometric half answers by sampling where the outline boolean cannot difference the
-    // pair: these two rectangles are centred on the same place, so their top and bottom edges lie
-    // on the same lines, and the comparison reports the grid it sampled at and the error a second
-    // grid put on it rather than a number with no stated worth.
+    // The two added strips each measure 5 × 20 × 10.
     let volumes = compared["result"]["volumes"]
         .as_array()
         .expect("a volume list");
     assert_eq!(volumes.len(), 1, "{compared}");
     assert!(volumes[0]["refusal"].is_null(), "{compared}");
-    assert!(
-        volumes[0]["resolution"].as_f64().unwrap_or_default() > 0.0,
-        "the pair shares an edge, so it is sampled and states its resolution: {compared}"
-    );
-    assert!(
-        volumes[0]["uncertainty"].as_f64().unwrap_or_default() >= 0.0,
-        "and what a second grid put the number's worth at: {compared}"
-    );
-    assert!(
-        volumes[0]["added"].as_f64().unwrap_or_default() > 0.0,
-        "the open version is wider: {compared}"
-    );
+    assert_eq!(volumes[0]["resolution"], json!(0.0));
+    assert_eq!(volumes[0]["uncertainty"], json!(0.0));
+    assert_eq!(volumes[0]["removed"], json!(0.0));
+    assert!((volumes[0]["added"].as_f64().expect("added volume") - 2000.).abs() < 1e-9);
 
     // A feature the saved version has never seen is reported as added, not as a change.
     let second = answer(

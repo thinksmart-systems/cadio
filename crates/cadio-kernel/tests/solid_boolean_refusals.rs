@@ -390,3 +390,21 @@ fn non_solid_empty_and_unclosed_two_face_bodies_are_refused() {
     ));
     assert!(open_err.contains("open boundary"), "{open_err}");
 }
+
+#[test]
+fn a_disjoint_open_operand_cannot_bypass_validation() {
+    let a = box_at(0., 0.);
+    let b = box_at(40., 0.);
+    let mut open = box_at(80., 0.);
+    open.shells[0].faces.pop();
+    for operands in [&[&a, &open][..], &[&a, &b, &open][..]] {
+        let result = cadio_kernel::fuse::general_fuse_many(
+            operands,
+            BooleanOperation::Removal,
+            Default::default(),
+            Tolerance::default(),
+        );
+        let words = refusal(result.map(|result| result.body));
+        assert!(words.contains("open boundary"), "{words}");
+    }
+}

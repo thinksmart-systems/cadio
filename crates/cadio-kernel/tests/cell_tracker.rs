@@ -14,7 +14,7 @@ use cadio_kernel::cell_tracker::{CellKind, CellSignature, CellTracker, CurveKind
 use cadio_kernel::direct::{delete_faces_journalled, offset_faces_journalled};
 use cadio_kernel::fuse::general_fuse;
 use cadio_kernel::shell::shell_journalled;
-use cadio_kernel::solid_boolean::{combine_bodies, merge_faces_journalled};
+use cadio_kernel::solid_boolean::merge_faces_journalled;
 use cadio_kernel::{Limit, extrude, extrude_on, mass};
 use cadio_model::commands::ShellParams;
 use cadio_model::{
@@ -392,13 +392,18 @@ fn a_cut_a_chamfer_and_a_rebuild_keep_the_lineage_of_every_cell() {
 
 #[test]
 fn a_merge_states_absorption_and_origin_without_bodies() {
-    let union = combine_bodies(
+    let union = cadio_kernel::fuse::general_fuse_with_options(
         &box_at(0.0),
         &box_at(10.0),
         BooleanOperation::Union,
+        cadio_kernel::fuse::FuseOptions {
+            simplify_faces: false,
+            ..Default::default()
+        },
         Tolerance::default(),
     )
-    .expect("two boxes sharing a face become one solid");
+    .expect("two boxes sharing a face become one solid")
+    .body;
     let (_merged, journal) = merge_faces_journalled(&union, Tolerance::default());
     let merges: Vec<(Vec<EntityId>, EntityId)> = journal
         .changes()
