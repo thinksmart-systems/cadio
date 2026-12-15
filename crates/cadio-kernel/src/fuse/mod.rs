@@ -147,11 +147,17 @@ pub fn general_fuse_with_options(
     options: FuseOptions,
     tolerance: Tolerance,
 ) -> Result<FuseResult, KernelError> {
-    fuse_region(a, b, operation, options, tolerance)?.ok_or_else(|| {
+    fuse_region(a, b, Selection::Set(operation), options, tolerance)?.ok_or_else(|| {
         KernelError::unsupported(Capability::Boolean(operation), format!(
             "the {operation:?} leaves no boundary: the two solids do not meet in the way asked for"
         ))
     })
+}
+
+/// A cut feature must remove material. A set difference may be the entire left operand.
+pub(crate) enum Selection {
+    Set(BooleanOperation),
+    Cut,
 }
 
 /// An empty selection is a valid region for measurement. A modeling
@@ -159,10 +165,14 @@ pub fn general_fuse_with_options(
 pub(crate) fn fuse_region(
     a: &Body,
     b: &Body,
-    operation: BooleanOperation,
+    selection: Selection,
     options: FuseOptions,
     tolerance: Tolerance,
 ) -> Result<Option<FuseResult>, KernelError> {
+    let operation = match selection {
+        Selection::Set(operation) => operation,
+        Selection::Cut => BooleanOperation::Removal,
+    };
     let refuse = |reason: String| KernelError::unsupported(Capability::Boolean(operation), reason);
     if !(tolerance.linear.is_finite()
         && tolerance.linear > 0.0
@@ -380,6 +390,7 @@ pub(crate) fn fuse_region(
         tolerance,
     )?;
 
+    let mut removed_material = false;
     let mut kept: Vec<CellData> = Vec::new();
     for side in [Side::Left, Side::Right] {
         let work = if side == Side::Left { &work_a } else { &work_b };
@@ -448,6 +459,11 @@ pub(crate) fn fuse_region(
                 stated = refined_stated;
             }
             let kept_it = survives(operation, side, stated, location);
+            // A subtraction changes the stock if it drops part of its boundary
+            // or introduces a tool wall. The latter includes internal cavities.
+            if matches!(selection, Selection::Cut) {
+                removed_material |= (side == Side::Left) != kept_it;
+            }
             if !kept_it {
                 continue;
             }
@@ -468,6 +484,11 @@ pub(crate) fn fuse_region(
             }
             kept.push(cell);
         }
+    }
+    if matches!(selection, Selection::Cut) && !removed_material {
+        return Err(refuse(
+            "the tool lies outside the stock material and removes nothing".into(),
+        ));
     }
     if kept.is_empty() {
         return Ok(None);

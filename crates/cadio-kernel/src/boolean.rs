@@ -161,7 +161,19 @@ pub fn cut_journalled(target: &Body, tool: &Body) -> Result<(Body, TopologyJourn
     {
         check_drill(bounds, target, tool, plate_tol)?;
     }
-    let result = crate::fuse::general_fuse(target, tool, operation, tolerance)?;
+    let result = crate::fuse::fuse_region(
+        target,
+        tool,
+        crate::fuse::Selection::Cut,
+        Default::default(),
+        tolerance,
+    )?
+    .ok_or_else(|| {
+        KernelError::unsupported(
+            Capability::Boolean(operation),
+            "the cut leaves no boundary: the tool removes the entire stock",
+        )
+    })?;
     Ok((result.body, result.journal))
 }
 

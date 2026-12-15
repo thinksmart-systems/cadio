@@ -112,7 +112,7 @@ pub fn difference_volumes_at(
         match crate::fuse::fuse_region(
             one,
             other,
-            BooleanOperation::Removal,
+            crate::fuse::Selection::Set(BooleanOperation::Removal),
             Default::default(),
             tolerance,
         )
