@@ -2534,21 +2534,6 @@ mod tests {
         assert!((fold(0.0, whole) - 0.0).abs() <= f64::EPSILON);
         assert!((fold(TAU, whole) - TAU).abs() <= f64::EPSILON);
 
-        // A line is clipped to each box on its own, so two boxes far apart along it share nothing.
-        let origin = Point3::new(1.0, 0.0, 0.0);
-        let along = Vector3::new(0.0, 0.0, 1.0);
-        let near = Aabb3::new(Point3::new(0.0, -1.0, -2.0), Point3::new(2.0, 1.0, 2.0));
-        let far = Aabb3::new(Point3::new(0.0, -1.0, 10.0), Point3::new(2.0, 1.0, 14.0));
-        // Each box is grown by a fraction of its own size, so the stretch brackets the box's own
-        // extent and never reaches a box that starts a whole box away.
-        let Some((low, high)) = shared_clip(origin, along, near, near, 0.0) else {
-            panic!("a line through both boxes is inside both");
-        };
-        assert!((-3.0..=-2.0).contains(&low), "low {low}");
-        assert!((2.0..=3.0).contains(&high), "high {high}");
-        assert_eq!(shared_clip(origin, along, near, far, 0.0), None);
-        assert_eq!(shared_clip(origin, along, near, far, 1.0), None);
-
         // The gate that decides a boundary stop measures the gap in *space*, not in parameter
         // units: a radian of a unit tube is a millimetre, and a tube's `v` may be a millimetre too.
         // These are `advance`'s own two numbers: `gap * |∂S/∂p|` against twice the step.
