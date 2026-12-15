@@ -287,6 +287,15 @@ fn a_three_section_circular_loft_is_the_cone_frustum() {
     let mesh = tessellate(&body, body.tolerance).expect("a mesh");
     assert!(is_closed(&mesh), "the frustum's mesh closes");
 
+    // A displaced seam corner must use the fan cap's actual rim samples.
+    let mut shifted = body.clone();
+    let SurfaceDef::Nurbs(wall) = &mut shifted.surfaces[body.shells[0].faces[0].surface.0] else {
+        unreachable!()
+    };
+    wall.control[0][0].z += 1e-8;
+    validate(&shifted).unwrap();
+    assert!(is_closed(&tessellate(&shifted, tolerance).unwrap()));
+
     let expected = PI * height * (r1 * r1 + r1 * r2 + r2 * r2) / 3.0;
     let weighed = mass::volume(&body);
     assert!(

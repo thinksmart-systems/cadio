@@ -236,6 +236,14 @@ pub(super) fn conforming_faces(
     let mut conforming = BTreeSet::new();
     let mut perimeter = BTreeSet::new();
     for &(face, patch) in &grids {
+        // Wrapped grids and fans keep their own boundary rows. They
+        // supply those samples to their neighbours, never the reverse.
+        if crate::nurbs_intersect::closes_along(patch.as_ref(), true)
+            || crate::nurbs_intersect::closes_along(patch.as_ref(), false)
+            || has_pole(patch)
+        {
+            continue;
+        }
         let edges = &face.loops[0].coedges;
         // A grid whose support misses a topological corner must follow
         // the shared boundary too. Otherwise even its intermediate samples
@@ -313,6 +321,15 @@ pub(super) fn conforming_faces(
         }
     }
     conforming
+}
+
+fn has_pole(surface: &cadio_model::NurbsSurface) -> bool {
+    let last = surface.control[0].len() - 1;
+    let apex = surface.control[0][last];
+    surface
+        .control
+        .iter()
+        .all(|row| row[last].distance(apex) <= 1e-9)
 }
 
 fn grid_positions(
@@ -569,6 +586,9 @@ fn conformed_patch_grid(
     // Give the closest cached sample both side coordinates. A point that
     // projects slightly inside one strip is also the adjoining strip's end.
     // Keep the original 3D point and every other sample on its own side.
+    // A chart seam can use the same physical corner twice. Assign
+    // each occurrence once, so neither end loses its adjoining strip.
+    let mut assigned = Vec::with_capacity(4);
     for (i, j) in [
         (0, 0),
         (columns - 1, 0),
@@ -580,9 +600,11 @@ fn conformed_patch_grid(
             .iter()
             .map(|p| p.distance(corner))
             .enumerate()
+            .filter(|(index, _)| !assigned.contains(index))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             && gap <= corner_tolerance
         {
+            assigned.push(index);
             outer_uv[index] = Point3::new(us[i], vs[j], 0.);
         }
     }
