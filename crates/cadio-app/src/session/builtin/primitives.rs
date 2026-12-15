@@ -1,4 +1,5 @@
 use super::*;
+use cadio_model::commands::recipe::{self, default_hole_radius, default_reach};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -93,10 +94,6 @@ pub struct CutParams {
     pub hole_y: Option<f64>,
 }
 
-fn default_hole_radius() -> f64 {
-    4.0
-}
-
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RodParams {
@@ -110,10 +107,6 @@ pub struct RodParams {
     #[serde(default = "default_reach")]
     #[schemars(title = "Reach", range(min = 0.1, max = 200.0))]
     pub reach: f64,
-}
-
-fn default_reach() -> f64 {
-    5.0
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -505,7 +498,7 @@ fn plate_target(session: &Session, named: Option<String>) -> Result<String, Comm
 pub(super) fn tools(commands: &mut Vec<Command>) {
     commands.extend([
         command::<CutParams, FeatureInfo>(
-            "doc.cut_hole",
+            recipe::CUT_HOLE,
             "Cut a hole through a box",
             "Hole",
             Group::Modify,
@@ -527,7 +520,7 @@ pub(super) fn tools(commands: &mut Vec<Command>) {
         .recorded()
         .on_selection("id"),
         command::<RodParams, FeatureInfo>(
-            "doc.union_rod",
+            recipe::UNION_ROD,
             "Merge a rod through a box",
             "Rod",
             Group::Modify,

@@ -664,13 +664,10 @@ pub(super) fn dimensions(commands: &mut Vec<Command>) {
             Group::Modify,
             None,
             |ctx, params| {
+                let id = ctx.session.resolve_feature_alias(&params.id).to_owned();
                 let feature = ctx
                     .session
-                    .set_feature_params_with_constraints(
-                        &params.id,
-                        params.params.0,
-                        params.constraints,
-                    )
+                    .set_feature_params_with_constraints(&id, params.params.0, params.constraints)
                     .map_err(CommandError::Refused)?;
                 Ok(FeatureInfo::of(&feature))
             },

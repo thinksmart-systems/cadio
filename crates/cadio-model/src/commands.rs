@@ -1,8 +1,6 @@
 //! The command vocabulary the window and the design front end share.
 //!
-//! Five commands are named here with their parameter types, their defaults and the words a
-//! refusal quotes, so a design source and a clicked command produce records of the same
-//! shape. A new capability lands here first and its registry entry references it.
+//! Shared types, defaults and recipe writes keep design and interactive records consistent.
 
 use std::collections::BTreeMap;
 
@@ -20,6 +18,7 @@ pub const CREATE_BODY: &str = "doc.create_body";
 /// A body extruded from a drawn outline.
 pub const CREATE_PROFILE: &str = "doc.create_profile";
 mod boolean;
+pub mod recipe;
 mod selectors;
 pub use boolean::{BooleanParams, CutBodiesParams};
 use selectors::{validate_edge_selectors, validate_shell};

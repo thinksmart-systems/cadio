@@ -154,6 +154,32 @@ pub struct Record {
 }
 
 impl Record {
+    pub(crate) fn deletes_features(&self) -> bool {
+        matches!(
+            self.command.as_str(),
+            "doc.delete_feature" | "doc.delete_features"
+        )
+    }
+
+    /// Whether a statement without an explicit result could add a feature.
+    /// Drawings, assembly constraints and deletions never add modelling targets.
+    pub fn may_create_feature(&self) -> bool {
+        use crate::commands;
+        !self.deletes_features()
+            && !self.command.starts_with("doc.export_")
+            && !matches!(
+                self.command.as_str(),
+                "doc.set_title_block"
+                    | commands::CREATE_DRAWING_SHEET
+                    | commands::ADD_DRAWING_VIEW
+                    | commands::ADD_DRAWING_ANNOTATION
+                    | commands::MATE
+                    | commands::REMOVE_MATE
+                    | commands::SET_MATE_VALUE
+                    | commands::DRAG_DOF
+            )
+    }
+
     /// Free primitives can be laid out beside another body. Projected and
     /// face-based sketches already have their own coordinate frame.
     pub fn can_arrange(command: &str, params: &Value) -> bool {

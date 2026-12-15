@@ -39,4 +39,4 @@ crates/cadio-kernel/tests/kernel.rs 2152
 crates/cadio-kernel/tests/moments.rs 2086
 crates/cadio-kernel/tests/nurbs_ops.rs 1620
 crates/cadio-kernel/tests/shell.rs 1831
-crates/cadio-model/src/commands.rs 3639
+crates/cadio-model/src/commands.rs 3638

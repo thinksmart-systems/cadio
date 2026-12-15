@@ -478,3 +478,109 @@ fn dimensions_own_their_driven_vertices_until_the_outline_is_replaced() {
     b.program[2].params["constraints"] = json!([{"kind":"fixed","vertex":1,"x":30,"y":0}]);
     assert_eq!(conflict(&base, &a, &b), "feature.f1.dimensions.0.value");
 }
+
+#[test]
+fn machining_and_inspector_edits_share_the_effective_plate_dimensions() {
+    for cmd in ["doc.cut_hole", "doc.union_rod"] {
+        for explicit in [true, false] {
+            let mut doc = plate();
+            let mut params = json!({"radius":2});
+            if explicit {
+                params["id"] = json!("f1");
+            }
+            doc.push(Record::new("h2", cmd, params));
+            let (base, mut left, mut right) = branches(doc);
+            left.program[1].params["radius"] = json!(3);
+            right.push(inspect("h3", json!({"radius":4})));
+            assert_eq!(conflict(&base, &left, &right), "feature.f1.radius");
+            right.program[2] = inspect("h3", json!({"width":65}));
+            let mut expected = left.clone();
+            expected.push(right.program[2].clone());
+            assert_eq!(merge(&base, &left, &right).unwrap(), expected);
+            assert_eq!(merge(&base, &right, &left).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn an_implicit_plate_edit_tracks_the_last_live_body_and_its_expression() {
+    let mut doc = plate();
+    doc.push(
+        Record::new("h2", "doc.create_body", json!({"width":45}))
+            .resolving("created", ["f2".into()]),
+    );
+    doc.push(Record::new("h3", "doc.cut_hole", json!({"radius":2})));
+    doc.parameters.insert("bore".into(), "2".into());
+    doc.bindings.insert("h3.radius".into(), "bore".into());
+    let (base, mut left, mut right) = branches(doc);
+    left.parameters.insert("bore".into(), "3".into());
+    right.push(inspect("h4", json!({"radius":4})));
+    let mut different = right.clone();
+    different.program[3].params["params"] = json!({"width":50});
+    assert!(merge(&base, &left, &different).is_ok());
+    right.program[3] = Record::new(
+        "h4",
+        "doc.set_params",
+        json!({"id":"f2","params":{"radius":4}}),
+    );
+    assert_eq!(conflict(&base, &left, &right), "feature.f2.radius");
+}
+
+#[test]
+fn a_change_in_dynamic_target_cannot_move_an_independent_radius_edit() {
+    let mut doc = plate();
+    doc.push(Record::new("h2", "doc.union_rod", json!({"radius":2})));
+    let (base, mut left, mut right) = branches(doc);
+    left.program[1].params["radius"] = json!(3);
+    right.program.insert(
+        1,
+        Record::new("h3", "doc.create_body", json!({"width":48}))
+            .resolving("created", ["f2".into()]),
+    );
+    assert_eq!(conflict(&base, &left, &right), "feature.f1.radius");
+}
+
+#[test]
+fn unresolved_or_contradictory_recipe_targets_are_conflicts() {
+    let mut doc = plate();
+    doc.push(Record::new("h2", "doc.create_body", json!({"width":45})));
+    doc.push(Record::new("h3", "doc.cut_hole", json!({"radius":2})));
+    assert_eq!(conflict(&doc, &doc, &doc), "h3");
+    doc.program[1]
+        .resolved
+        .insert("created".into(), vec!["f2".into()]);
+    doc.program[2] = inspect("h3", json!({"width":55})).resolving("target", ["f2".into()]);
+    assert_eq!(conflict(&doc, &doc, &doc), "h3");
+    doc.program[2] = Record::new("h3", "doc.delete_feature", json!({"id":"f2"}));
+    doc.push(Record::new("h4", "doc.cut_hole", json!({"radius":2})));
+    let (base, mut left, mut right) = branches(doc);
+    left.program[3].params["radius"] = json!(3);
+    right.push(inspect("h5", json!({"radius":4})));
+    assert_eq!(conflict(&base, &left, &right), "feature.f1.radius");
+}
+
+#[test]
+fn an_implicit_edit_survives_deletions_and_document_metadata() {
+    for record in [
+        Record::new("h3", "doc.delete_features", json!({"ids":["f2"]})),
+        Record::new("h3", "doc.delete_feature", json!({"id":"f2"})),
+        Record::new("h3", "doc.set_title_block", json!({"title":"Plate"})),
+        Record::new("h3", "doc.create_drawing_sheet", json!({"name":"Front"})),
+    ] {
+        let mut doc = plate();
+        let delete = record.command.starts_with("doc.delete");
+        if delete {
+            doc.push(
+                Record::new("h2", "doc.create_body", json!({"width":45}))
+                    .resolving("created", ["f2".into()]),
+            );
+        }
+        doc.push(record);
+        doc.push(Record::new("h4", "doc.cut_hole", json!({"radius":2})));
+        assert_eq!(merge(&doc, &doc, &doc).unwrap(), doc);
+        let (base, mut left, mut right) = branches(doc);
+        left.program.last_mut().unwrap().params["radius"] = json!(3);
+        right.push(inspect("h5", json!({"radius":4})));
+        assert_eq!(conflict(&base, &left, &right), "feature.f1.radius");
+    }
+}

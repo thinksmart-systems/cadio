@@ -127,7 +127,8 @@ fn ids(value: &Value) -> impl Iterator<Item = &str> {
 fn assignments<'a>(
     doc: &'a Document,
     records: impl Iterator<Item = &'a Record>,
-) -> BTreeMap<String, Assignment<'a>> {
+) -> Result<BTreeMap<String, Assignment<'a>>, Conflict> {
+    let mut features = Vec::new();
     let mut values = BTreeMap::<String, Assignment>::new();
     let mut joints = BTreeMap::new();
     let mut instances = BTreeMap::new();
@@ -147,9 +148,23 @@ fn assignments<'a>(
         let canonical = |id| aliases.get(id).copied().unwrap_or(id);
         let param = |key: &str| r.params[key].as_str();
         let literal = param("id").or_else(|| param("target"));
-        let target = literal.or_else(|| resolved("target")).map(canonical);
-        let created = resolved("created")
-            .or_else(|| (r.at.is_some() && target.is_none()).then_some(r.id.as_str()));
+        let recipe_target = r
+            .recipe_target(features.last().copied(), canonical)
+            .map_err(|why| conflict(&r.id, &why))?;
+        let target =
+            recipe_target.or_else(|| literal.or_else(|| resolved("target")).map(canonical));
+        let may_create = r.may_create_feature();
+        let created = resolved("created").or_else(|| {
+            (may_create && r.at.is_some() && target.is_none()).then_some(r.id.as_str())
+        });
+        if let Some(ids) = r.resolved.get("created") {
+            features.extend(ids.iter().map(String::as_str));
+        } else if let Some(id) = created {
+            features.push(id);
+        } else if may_create && target.is_none() {
+            // An unreported creation makes the next implicit target unknown.
+            features.clear();
+        }
         // Placing a definition hides it once. Later instances respect an explicit Show.
         let params = r.params.get("params").unwrap_or(&r.params);
         if let Some(def) = params["definition"].as_str().map(canonical)
@@ -176,9 +191,16 @@ fn assignments<'a>(
         }
         let retire =
             |map: &mut BTreeMap<String, _>, key: String| map.retain(|k, _| !k.starts_with(&key));
-        if matches!(cmd, "doc.delete_feature" | "doc.delete_features") {
-            let deleted = ids(&r.params["id"]).chain(ids(&r.params["ids"]));
+        if r.deletes_features() {
+            let deleted = ids(&r.params["id"]).chain(ids(&r.params["ids"])).chain(
+                r.resolved
+                    .get("deleted")
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str),
+            );
             for id in deleted.map(canonical) {
+                features.retain(|&live| live != id);
                 instances.remove(id);
                 retire(&mut values, format!("feature.{id}."));
                 retire(&mut values, format!("motion.{id}."));
@@ -344,11 +366,14 @@ fn assignments<'a>(
                 }
             }
             "doc.set_suppressed" | "doc.set_constraints" | "doc.set_title_block" => {}
-            "doc.cut_hole" | "doc.union_rod" => {}
+            _ if recipe_target.is_some() => {}
             _ if !metadata && created.is_none() => owner = format!("{owner}.{}", r.id),
             _ => {}
         }
-        for (field, v) in params.as_object().into_iter().flatten() {
+        let Some(fields) = params.as_object() else {
+            continue;
+        };
+        for (field, v) in commands::recipe::recipe_writes(cmd, fields) {
             let path = format!("{prefix}{field}");
             let scope = if field == "name" { &entity } else { &owner };
             let key = format!("{scope}.{field}");
@@ -366,12 +391,12 @@ fn assignments<'a>(
                 }
             }
             let omitted = (field == "name" || cmd == "doc.set_title_block") && v.is_null();
-            if !matches!(field.as_str(), "id" | "arcs") && !omitted {
+            if !matches!(field, "id" | "arcs") && !omitted {
                 values.insert(key, assignment(&path, v));
             }
         }
     }
-    values
+    Ok(values)
 }
 
 // Follow authored inputs so switching configurations is not mistaken for editing a formula.
@@ -437,10 +462,10 @@ pub fn merge(base: &Document, ours: &Document, theirs: &Document) -> Result<Docu
     for id in removed {
         record(id)?;
     }
-    let original = assignments(base, base.program.iter().map(|r| &original[r.id.as_str()]));
-    let left = assignments(ours, ours.program.iter().map(|r| &left[r.id.as_str()]));
-    let right = assignments(theirs, theirs.program.iter().map(|r| &right[r.id.as_str()]));
-    let actual = assignments(&doc, doc.program.iter());
+    let original = assignments(base, base.program.iter().map(|r| &original[r.id.as_str()]))?;
+    let left = assignments(ours, ours.program.iter().map(|r| &left[r.id.as_str()]))?;
+    let right = assignments(theirs, theirs.program.iter().map(|r| &right[r.id.as_str()]))?;
+    let actual = assignments(&doc, doc.program.iter())?;
     let keys = left.keys().chain(right.keys()).chain(actual.keys());
     for key in keys.collect::<BTreeSet<_>>() {
         let expected = choose(key, original.get(key), left.get(key), right.get(key))?;
