@@ -182,23 +182,25 @@ fn clamp_to_domain(surface: &NurbsSurface, u: f64, v: f64) -> (f64, f64) {
     )
 }
 
-/// For r = A/W the term parallel to A drops out of r × r′.
+/// Position and tangent in the native knot parameter for a known nonempty span.
 /// Evaluate just the active controls, even on a long composite spline.
-pub(crate) fn position_cross_derivative(
+pub(crate) fn position_and_derivative(
     curve: &cadio_model::NurbsCurve,
     span: usize,
     t: f64,
-) -> Vector3 {
+) -> (Vector3, Vector3) {
     let (values, derivatives) = basis_with_derivatives(&curve.knots, curve.degree, span, t);
-    let (mut a, mut da, mut w) = (Vector3::ZERO, Vector3::ZERO, 0.);
+    let (mut a, mut da, mut w, mut dw) = (Vector3::ZERO, Vector3::ZERO, 0., 0.);
     for (j, (value, derivative)) in values.into_iter().zip(derivatives).enumerate() {
         let i = span - curve.degree + j;
         let weighted = Vector3::from(curve.control[i]) * curve.weights[i];
         a = a + weighted * value;
         da = da + weighted * derivative;
         w += curve.weights[i] * value;
+        dw += curve.weights[i] * derivative;
     }
-    (a * (1. / w)).cross(da * (1. / w))
+    let point = a * (1. / w);
+    (point, (da - point * dw) * (1. / w))
 }
 
 /// Basis values and first derivatives at `t`: `[value][j]` and `[derivative][j]`, one entry

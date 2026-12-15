@@ -1,5 +1,8 @@
 //! Boundary integrals for volume and area independent of display tolerance.
 
+mod cylinder;
+use cylinder::cylinder_patch;
+pub use cylinder::patch_area_with_steps;
 mod polar;
 mod shells;
 pub use shells::try_shell_volumes;
@@ -1187,80 +1190,23 @@ fn parameter_integrals(surface: &SurfaceDef, face: &Face) -> (f64, f64) {
     (area, term)
 }
 
-/// A cylindrical patch's area and its `∫ n dA`, both from the loop in the cylinder's own
-/// `(theta, x)` coordinates.
-///
-/// On a cylinder `dA = r dtheta dx`, so the area is `−r ∮ x dtheta` and the normal integral is
-/// `r (u ∮ sin(theta) dx - v ∮ cos(theta) dx)` by Green's theorem, with `u, v` the circle's own
-/// frame. Both are closed-form line integrals over the boundary curves the face already carries;
-/// the sampling is only in how finely each curve is walked.
-fn cylinder_patch(
-    body: &Body,
-    face: &Face,
-    origin: Point3,
-    axis: Vector3,
-    radius: f64,
-) -> Option<(f64, Vector3)> {
-    cylinder_patch_with(body, face, origin, axis, radius, PATCH_STEPS)
-}
-
-/// How finely a trimmed cylindrical face's loop is walked. The area and the normal integral are
-/// exact for the polygon that walk produces, so this is the only approximation in a corner
-/// piece's mass; `patch_area_with_steps` measures what it costs.
-const PATCH_STEPS: usize = 8192;
-
-fn cylinder_patch_with(
-    body: &Body,
-    face: &Face,
-    origin: Point3,
-    axis: Vector3,
-    radius: f64,
-    steps: usize,
-) -> Option<(f64, Vector3)> {
-    // Integrate -z dθ along each oriented edge, including full turns. Never
-    // connect independent rims or the arbitrary starts of periodic curves.
-    let mut area = 0.;
-    let mut normal = Vector3::ZERO;
-    let steps = steps.max(4);
-    for coedge in face.loops.iter().flat_map(|ring| &ring.coedges) {
-        let edge = body.edge(coedge.edge)?;
-        let curve = body.curve(edge.curve)?;
-        let sample = |t| {
-            let offset = curve.point_at(t) - origin;
-            (offset.cross(axis).normalized(), offset.dot(axis))
-        };
-        let direction = if coedge.sense == Sense::Forward {
-            1.
-        } else {
-            -1.
-        };
-        let mut previous = sample(0.);
-        for step in 1..=steps {
-            let next = sample(step as f64 / steps as f64);
-            let (a, b) = (previous.0?, next.0?);
-            let turn = axis.dot(a.cross(b)).atan2(a.dot(b));
-            area -= direction * (previous.1 + next.1) * 0.5 * turn;
-            normal = normal + (a + b) * (direction * (next.1 - previous.1) * 0.5);
-            previous = next;
-        }
-    }
-    Some((radius * area.abs(), normal * (radius * area.signum())))
-}
-
-/// The area of one trimmed cylindrical face, walked at a chosen fineness, so a test can measure
-/// the convergence of the path the body's mass actually takes.
-#[doc(hidden)]
-pub fn patch_area_with_steps(body: &Body, face: usize, steps: usize) -> Option<f64> {
-    let face = body.shells.first()?.faces.get(face)?;
-    let Some(SurfaceDef::Cylinder {
-        origin,
-        axis,
-        radius,
-    }) = body.surface(face.surface)
-    else {
-        return None;
-    };
-    cylinder_patch_with(body, face, *origin, *axis, *radius, steps).map(|(area, _)| area)
+/// Integrate each smooth span independently, including nonuniform and repeated knots.
+fn spline_samples(
+    curve: &cadio_model::NurbsCurve,
+) -> impl Iterator<Item = (Vector3, Vector3, f64)> + '_ {
+    (curve.degree..curve.control.len())
+        .filter_map(move |span| {
+            let start = curve.knots[span];
+            let half = 0.5 * (curve.knots[span + 1] - start);
+            (half > 0.).then_some((span, start, half))
+        })
+        .flat_map(move |(span, start, half)| {
+            GAUSS16.into_iter().map(move |(node, weight)| {
+                let t = start + (1. + node) * half;
+                let (point, tangent) = crate::nurbs::position_and_derivative(curve, span, t);
+                (point, tangent, weight * half)
+            })
+        })
 }
 
 /// The vector area one loop bounds: `½∮ r × dr`, summed over its curves.
@@ -1298,16 +1244,8 @@ fn curve_vector_area(body: &Body, edge: &cadio_model::Edge, curve: &CurveDef) ->
     match *curve {
         CurveDef::Nurbs(ref spline) => {
             let mut total = Vector3::ZERO;
-            for span in spline.degree..spline.control.len() {
-                let start = spline.knots[span];
-                let width = spline.knots[span + 1] - start;
-                if width > 0. {
-                    for (node, weight) in GAUSS16 {
-                        let t = start + (1. + node) * width * 0.5;
-                        let cross = crate::nurbs::position_cross_derivative(spline, span, t);
-                        total = total + cross * (weight * width * 0.25);
-                    }
-                }
+            for (point, tangent, weight) in spline_samples(spline) {
+                total = total + point.cross(tangent) * (weight * 0.5);
             }
             total * sense
         }
