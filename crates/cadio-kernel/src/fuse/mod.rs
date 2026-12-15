@@ -99,6 +99,44 @@ impl Default for FuseOptions {
     }
 }
 
+/// Evaluate a validated boolean command on the bodies in `params.inputs()` order.
+/// The operation and alignment policy apply to every pair, including the default pair.
+pub fn combine(
+    params: &cadio_model::commands::BooleanParams,
+    bodies: &[&Body],
+    tolerance: Tolerance,
+) -> Result<FuseResult, KernelError> {
+    let operation = match cadio_model::commands::boolean_word(&params.operation) {
+        Ok("union") => BooleanOperation::Union,
+        Ok("intersection") => BooleanOperation::Intersection,
+        Ok("difference") => BooleanOperation::Removal,
+        _ => {
+            return Err(KernelError::Degenerate {
+                what: "unknown boolean operation",
+            });
+        }
+    };
+    if bodies.len() != params.tools.len() + 2 {
+        return Err(KernelError::Degenerate {
+            what: "boolean operand count does not match the command",
+        });
+    }
+    if bodies
+        .iter()
+        .any(|body| body.kind == BodyKind::Solid && !crate::solid_boolean::is_closed_manifold(body))
+    {
+        return Err(KernelError::unsupported(
+            Capability::Boolean(operation),
+            "an operand has an open boundary or degenerate topology and cannot bound a closed solid",
+        ));
+    }
+    let options = FuseOptions {
+        fuzzy_tolerance: params.fuzzy_tolerance,
+        ..Default::default()
+    };
+    general_fuse_many(bodies, operation, options, tolerance)
+}
+
 /// The unified boolean: the cell decomposition of two bodies under `operation`.
 pub fn general_fuse(
     a: &Body,
@@ -297,8 +335,8 @@ pub fn general_fuse_with_options(
                     {
                         continue;
                     }
-                    let mut cut_a = SplitCurve::from_ssi_a(branch);
-                    let mut cut_b = SplitCurve::from_ssi_b(branch);
+                    let (mut cut_a, mut cut_b) =
+                        branch_cuts(surface_a, surface_b, branch, tolerance);
                     if let Some(section) = cylinder_section(surface_a, surface_b, &cut_a, tolerance)
                     {
                         if let Some(pc_a) = sampled_pcurve(surface_a, &section, tolerance) {
@@ -449,6 +487,14 @@ pub fn general_fuse_with_options(
         tolerance,
     )?;
     crate::validate::validate(&built.body).map_err(|error| {
+        if error == crate::validate::ValidationError::EdgeUse {
+            return refuse(crate::solid_boolean::boundary_error(
+                &built.body,
+                a,
+                b,
+                tolerance,
+            ));
+        }
         refuse(format!(
             "the assembled cell is not a valid solid: {}",
             error.check()
@@ -727,16 +773,10 @@ fn split_solid_by_sheet_with_options(
                     ) {
                         continue;
                     }
-                    push_unique_cut(
-                        &mut cuts_solid[index_solid],
-                        SplitCurve::from_ssi_a(branch),
-                        tolerance,
-                    );
-                    push_unique_cut(
-                        &mut cuts_sheet[index_sheet],
-                        SplitCurve::from_ssi_b(branch),
-                        tolerance,
-                    );
+                    let (solid_cut, sheet_cut) =
+                        branch_cuts(surface_solid, surface_sheet, branch, tolerance);
+                    push_unique_cut(&mut cuts_solid[index_solid], solid_cut, tolerance);
+                    push_unique_cut(&mut cuts_sheet[index_sheet], sheet_cut, tolerance);
                 }
             }
             SsiOutcome::Coincident { .. } => {

@@ -413,7 +413,8 @@ impl Session {
             };
             if recipe.is_boolean() {
                 let params = super::boolean_params(recipe)?;
-                if let Some(input) = super::boolean_inputs(&params)
+                if let Some(input) = params
+                    .inputs()
                     .find(|id| ids.iter().any(|deleted| deleted == id))
                 {
                     return Err(format!("boolean `{}` uses `{input}`", feature.id));
@@ -436,8 +437,8 @@ impl Session {
         recipe: &Recipe,
         params: &cadio_model::commands::BooleanParams,
     ) -> Result<Body, String> {
-        let first = self.operand(&params.a)?;
-        let (mut body, _) = self.evaluate_boolean(&recipe.command, &first, params)?;
+        let operands = self.boolean_operands(params)?;
+        let (mut body, _) = Self::evaluate_boolean(&recipe.command, &operands, params)?;
         if !recipe.direct_edits.is_empty() {
             let cut = super::m5::Cut::new(self, params).ok_or("missing Boolean stock")?;
             for (i, edit) in recipe.direct_edits.iter().enumerate() {
@@ -667,7 +668,7 @@ impl DependencyEvaluation {
         if recipe.is_boolean() {
             let params = super::boolean_params(&recipe)?;
             let mut inputs_changed = false;
-            for input in super::boolean_inputs(&params) {
+            for input in params.inputs() {
                 inputs_changed |= self.evaluate(staged, self.source_index(input)?)?;
             }
             if inputs_changed && !edited {

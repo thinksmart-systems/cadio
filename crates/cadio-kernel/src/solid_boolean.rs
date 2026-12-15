@@ -549,41 +549,7 @@ pub fn combine_bodies(
     // one, and the validator's own check names what is wrong.
     let triangles = crate::tessellate::tessellate(&body, tolerance)?;
     if !crate::tessellate::is_closed(&triangles) {
-        // Name the edge that does not close and the faces that name it, and say whether the pair
-        // touches without enclosing anything: that is the case this closure cannot decide, and it
-        // is a different sentence from "the result is not a manifold".
-        let mut users: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
-        for face in body.shells.iter().flat_map(|shell| shell.faces.iter()) {
-            for coedge in face.loops.iter().flat_map(|loop_| loop_.coedges.iter()) {
-                users.entry(coedge.edge).or_default().push(face.id);
-            }
-        }
-        let open = users
-            .iter()
-            .find(|(_, faces)| faces.len() != 2)
-            .map(|(edge, faces)| {
-                let named: Vec<String> = faces.iter().map(|id| id.value().to_string()).collect();
-                format!(
-                    "edge {} is named by {} faces ({})",
-                    edge.value(),
-                    faces.len(),
-                    named.join(", ")
-                )
-            });
-        let why = match (open, touching_axis(a, b, tolerance.linear)) {
-            (Some(open), Some(axis)) => format!(
-                "{open}: the two bodies touch with no volume between them ({axis} within \
-                 {:.1e}), and a tangent contact is outside this closure",
-                tolerance.linear
-            ),
-            (Some(open), None) => format!(
-                "{open}: the result is not a closed manifold, which coincident or tangent faces \
-                 are outside this closure to build"
-            ),
-            (None, _) => "the result is not a closed manifold: coincident or tangent faces are \
-                          outside this closure"
-                .to_owned(),
-        };
+        let why = boundary_error(&body, a, b, tolerance);
         return Err(KernelError::unsupported(
             Capability::Boolean(operation),
             why,
@@ -602,6 +568,49 @@ pub fn combine_bodies(
         )
     })?;
     Ok(body)
+}
+
+pub(crate) fn boundary_error(body: &Body, a: &Body, b: &Body, tolerance: Tolerance) -> String {
+    // Name the edge that does not close and the faces that name it, and say whether the pair
+    // touches without enclosing anything: that is the case this closure cannot decide, and it
+    // is a different sentence from "the result is not a manifold".
+    let mut users: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
+    for face in body.shells.iter().flat_map(|shell| shell.faces.iter()) {
+        for coedge in face.loops.iter().flat_map(|loop_| loop_.coedges.iter()) {
+            users.entry(coedge.edge).or_default().push(face.id);
+        }
+    }
+    let open = users
+        .iter()
+        .find(|(_, faces)| faces.len() != 2)
+        .map(|(edge, faces)| {
+            let named: Vec<String> = faces.iter().map(|id| id.value().to_string()).collect();
+            format!(
+                "edge {} is named by {} faces ({})",
+                edge.value(),
+                faces.len(),
+                named.join(", ")
+            )
+        });
+    let contact = if is_planar_linear_body(a) && is_planar_linear_body(b) {
+        touching_axis(a, b, tolerance.linear)
+    } else {
+        None
+    };
+    match (open, contact) {
+        (Some(open), Some(axis)) => format!(
+            "{open}: the two bodies touch with no volume between them ({axis} within \
+                 {:.1e}), and a tangent contact is outside this closure",
+            tolerance.linear
+        ),
+        (Some(open), None) => format!(
+            "{open}: the result is not a closed manifold, which coincident or tangent faces \
+                 are outside this closure to build"
+        ),
+        (None, _) => "the result is not a closed manifold: coincident or tangent faces are \
+                          outside this closure"
+            .to_owned(),
+    }
 }
 
 /// Deterministic manifold closure check using `BTreeMap<EntityId, usize>` coedge counts.

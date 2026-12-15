@@ -575,7 +575,7 @@ fn union_with_derived_bored_tool_preserves_tool_ancestor_lineage() {
 }
 
 #[test]
-fn union_of_equal_thickness_offset_boxes_remaps_parent_lineage_without_journal() {
+fn union_of_equal_thickness_offset_boxes_remaps_parent_lineage() {
     let reg = strict_registry();
     let mut session = Session::new();
 
@@ -627,7 +627,7 @@ fn union_of_equal_thickness_offset_boxes_remaps_parent_lineage_without_journal()
         Some(journal),
         &FaceSelector::CreatedBy { feature: box_a_id },
     )
-    .expect("created_by(box_a) must remap surviving faces even without an operation journal");
+    .expect("created_by(box_a) must remap surviving faces through the operation journal");
     assert!(
         !a_faces.is_empty(),
         "expected surviving faces from box_a in L-shaped prism union"

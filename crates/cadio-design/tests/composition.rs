@@ -333,3 +333,55 @@ fn aligned_faces_do_not_bound_an_intersection() {
     assert!(is_closed(&tessellate(&thin, thin.tolerance).unwrap()));
     assert!((volume(&thin) - 0.018).abs() < 1e-9);
 }
+
+#[test]
+fn exact_and_unshifted_fuzzy_operations_share_the_same_boundary() {
+    for (operation, expected) in [
+        ("union", 1728.0),
+        ("subtract", 1344.0),
+        ("intersect", 256.0),
+    ] {
+        let build = |fuzzy_tolerance| {
+            Part::new("joint")
+                .box_("plate", 20.0, 20.0, 2.0, 2.0)
+                .box_("tool", 8.0, 8.0, 3.0, 3.0)
+                .feature(
+                    "joint",
+                    Command::Boolean(BooleanParams {
+                        a: "joint/plate".into(),
+                        b: "joint/tool".into(),
+                        operation: operation.into(),
+                        fuzzy_tolerance,
+                        tools: vec![],
+                    }),
+                )
+                .unwrap()
+                .body()
+                .unwrap()
+        };
+        let exact = build(None);
+        validate(&exact).unwrap();
+        assert!((volume(&exact) - expected).abs() < 1e-6);
+        assert!(
+            exact == build(Some(1e-10)),
+            "{operation} changed topology without moving any geometry"
+        );
+    }
+}
+
+#[test]
+fn a_multi_body_operation_cannot_consume_the_same_tool_twice() {
+    for tools in [vec!["b"], vec!["c", "c"]] {
+        let command = Command::Boolean(BooleanParams {
+            a: "a".into(),
+            b: "b".into(),
+            operation: "difference".into(),
+            tools: tools.into_iter().map(str::to_owned).collect(),
+            fuzzy_tolerance: None,
+        });
+        let error = Part::new("joint")
+            .feature("cut", command)
+            .expect_err("duplicate tools");
+        assert!(error.to_string().contains("distinct"));
+    }
+}

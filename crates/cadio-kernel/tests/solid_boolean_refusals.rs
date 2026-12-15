@@ -34,33 +34,34 @@ fn two_bodies_touching_along_an_edge_are_refused() {
     // the cells on that edge have no honest side.
     let a = box_at(0.0, 0.0);
     let b = box_at(10.0, 10.0);
-    let words = refusal(combine_bodies(
-        &a,
-        &b,
-        BooleanOperation::Union,
-        Tolerance::default(),
-    ));
-    // The refusal is a diagnosis a person can act on, not "this closure does not cover it": the
-    // edge that does not close, how many faces and which ones name it, the axis the two bodies
-    // share no thickness on, and the tolerance that made them meet.
-    assert!(
-        words.contains("tangent contact") && words.contains("edge "),
-        "{words}"
-    );
-    assert!(
-        words.contains("is named by ") && words.contains(" faces ("),
-        "it says which faces name the edge: {words}"
-    );
-    assert!(
-        ["x within", "y within", "z within"]
-            .iter()
-            .any(|axis| words.contains(axis)),
-        "it says which axis the bodies touch on: {words}"
-    );
-    assert!(
-        words.contains("within 1.0e-7"),
-        "and the tolerance that made them meet: {words}"
-    );
+    let op = BooleanOperation::Union;
+    let tol = Tolerance::default();
+    let words = refusal(combine_bodies(&a, &b, op, tol));
+    let cellular =
+        refusal(cadio_kernel::fuse::general_fuse(&a, &b, op, tol).map(|result| result.body));
+    for words in [words, cellular] {
+        // The refusal is a diagnosis a person can act on, not "this closure does not cover it": the
+        // edge that does not close, how many faces and which ones name it, the axis the two bodies
+        // share no thickness on, and the tolerance that made them meet.
+        assert!(
+            words.contains("tangent contact") && words.contains("edge "),
+            "{words}"
+        );
+        assert!(
+            words.contains("is named by ") && words.contains(" faces ("),
+            "it says which faces name the edge: {words}"
+        );
+        assert!(
+            ["x within", "y within", "z within"]
+                .iter()
+                .any(|axis| words.contains(axis)),
+            "it says which axis the bodies touch on: {words}"
+        );
+        assert!(
+            words.contains("within 1.0e-7"),
+            "and the tolerance that made them meet: {words}"
+        );
+    }
 }
 
 #[test]
