@@ -39,13 +39,20 @@ pub(super) fn emit<'a>(
             let used = needed_parameters(
                 document,
                 steps.iter().flat_map(|step| {
-                    let fields = match step {
-                        Step::Place { fields, .. } => Some(fields),
-                        Step::Original(_, record) => {
-                            bindings.bindings_by_record.get(record.id.as_str())
-                        }
+                    let (fields, seed) = match step {
+                        Step::Place { fields, .. } => (Some(fields), None),
+                        Step::Original(i, record) => (
+                            bindings.bindings_by_record.get(record.id.as_str()),
+                            bindings
+                                .pattern_seeds
+                                .get(i)
+                                .and_then(|(_, r)| bindings.bindings_by_record.get(r.id.as_str())),
+                        ),
                     };
-                    fields.into_iter().flat_map(|f| f.values().copied())
+                    fields
+                        .into_iter()
+                        .chain(seed)
+                        .flat_map(|f| f.values().copied())
                 }),
             );
             let names: Vec<_> = assembly_params

@@ -687,18 +687,6 @@ pub(crate) fn expand_circular_pattern(
         PATTERN_CIRCULAR,
         &serde_json::to_value(&params).map_err(|error| error.to_string())?,
     )?;
-    let axis = Vector3::new(axis_dir[0], axis_dir[1], axis_dir[2])
-        .normalized()
-        .ok_or_else(|| "circular pattern axis must be finite and non-zero".to_owned())?;
-
-    let step_degrees = if count <= 1 {
-        0.0
-    } else if (angle_degrees.abs() - 360.0).abs() <= 1e-6 {
-        angle_degrees / f64::from(count)
-    } else {
-        angle_degrees / f64::from(count - 1)
-    };
-
     let base_offset = origin_placement.offset();
     let base_rel = [
         base_offset[0] - axis_origin[0],
@@ -708,9 +696,7 @@ pub(crate) fn expand_circular_pattern(
     let base_rot = placement_matrix(origin_placement);
 
     let mut occurrences = Vec::with_capacity(count as usize);
-    for idx in 0..count {
-        let theta = (f64::from(idx) * step_degrees).to_radians();
-        let rot = axis_angle_matrix(axis, theta);
+    for rot in circular_rotations(axis_dir, count, angle_degrees)? {
         let rotated_rel = mat_vec(rot, base_rel);
         let pos = [
             axis_origin[0] + rotated_rel[0],
@@ -731,6 +717,30 @@ pub(crate) fn expand_circular_pattern(
         });
     }
     Ok(occurrences)
+}
+
+/// The numeric occurrence and its parameter bindings use the same rotation.
+pub(crate) fn circular_rotations(
+    axis_dir: [f64; 3],
+    count: u32,
+    angle_degrees: f64,
+) -> Result<impl Iterator<Item = [[f64; 3]; 3]>, String> {
+    let axis = Vector3::new(axis_dir[0], axis_dir[1], axis_dir[2])
+        .normalized()
+        .ok_or_else(|| "circular pattern axis must be finite and non-zero".to_owned())?;
+
+    let step_degrees = if count <= 1 {
+        0.0
+    } else if (angle_degrees.abs() - 360.0).abs() <= 1e-6 {
+        angle_degrees / f64::from(count)
+    } else {
+        angle_degrees / f64::from(count - 1)
+    };
+
+    Ok(
+        (0..count)
+            .map(move |i| axis_angle_matrix(axis, (f64::from(i) * step_degrees).to_radians())),
+    )
 }
 
 fn placement_matrix(placement: Placement) -> [[f64; 3]; 3] {

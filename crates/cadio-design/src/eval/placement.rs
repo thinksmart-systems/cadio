@@ -54,3 +54,67 @@ pub(super) fn mount_fields(
     }
     Some(meta)
 }
+
+/// A generated coordinate stays locked against literal edits. Its driving
+/// dimensions still belong to the document and must survive a clean rebuild.
+fn combination<'a>(terms: impl Iterator<Item = (f64, &'a TrackedScalar)>) -> Option<String> {
+    let mut driven = false;
+    let mut parts = Vec::new();
+    for (factor, scalar) in terms {
+        if factor == 0.0 {
+            continue;
+        }
+        if let Some(expr) = scalar.as_binding_expr() {
+            driven = true;
+            parts.push(if factor == 1. {
+                expr
+            } else {
+                format!("{factor} * ({expr})")
+            });
+        } else if scalar.value != 0. {
+            parts.push((factor * scalar.value).to_string());
+        }
+    }
+    driven.then(|| parts.join(" + "))
+}
+
+pub(super) fn bind_linear(
+    meta: &mut FeatureMeta,
+    seed: &TrackedPlacement,
+    spacing: &TrackedScalar,
+    step: [f64; 3],
+) {
+    for (field, (coord, factor)) in meta
+        .fields
+        .iter_mut()
+        .zip([&seed.x, &seed.y, &seed.z].into_iter().zip(step))
+    {
+        field.binding_expr = combination([(1., coord), (factor, spacing)].into_iter());
+    }
+    for (field, angle) in meta
+        .fields
+        .iter_mut()
+        .skip(3)
+        .zip([&seed.spin, &seed.tilt, &seed.roll])
+    {
+        field.binding_expr = angle.as_binding_expr();
+    }
+}
+
+/// For a fixed axis direction and sweep the position is R*seed + (I-R)*origin.
+pub(super) fn bind_circular(
+    meta: &mut FeatureMeta,
+    seed: &TrackedPlacement,
+    origin: &[TrackedScalar; 3],
+    rotation: [[f64; 3]; 3],
+) {
+    for (i, (field, row)) in meta.fields.iter_mut().zip(rotation).enumerate() {
+        let rotated = row.into_iter().zip([&seed.x, &seed.y, &seed.z]);
+        let pivot = row
+            .into_iter()
+            .enumerate()
+            .map(|(j, r)| f64::from(i == j) - r)
+            .zip(origin);
+        field.binding_expr = combination(rotated.chain(pivot));
+    }
+}
