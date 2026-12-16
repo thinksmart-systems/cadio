@@ -66,23 +66,26 @@ fn the_mounted_drawing_toolbar_exports_the_document_sheet_and_returns_to_model()
     let temp = &tmp.0;
     cadio_app::session::program::with_data_dir(temp, || {
         let path = temp.join("bracket.cadio");
-        let (mut harness, state) = AgentCoreHarness::mount_with(move || {
-            let mut state = Workbench::new();
-            state.call("doc.create_body", json!({})).unwrap();
-            state
-                .call(
-                    "doc.create_drawing_sheet",
-                    json!({"name":"bracket","size":"a3","scale":1.}),
+        let (mut harness, state) = AgentCoreHarness::mount_with_tokens(
+            Some(cadio_app::theme::nsh::default_tokens()),
+            move || {
+                let mut state = Workbench::new();
+                state.call("doc.create_body", json!({})).unwrap();
+                state
+                    .call(
+                        "doc.create_drawing_sheet",
+                        json!({"name":"bracket","size":"a3","scale":1.}),
+                    )
+                    .unwrap();
+                state.call("doc.add_drawing_view",json!({"sheet":"bracket","view":"front","kind":"orthographic","direction":"front","origin_mm":[20.,40.]})).unwrap();
+                state.call("doc.save", json!({"path":path})).unwrap();
+                let state = std::rc::Rc::new(std::cell::RefCell::new(state));
+                (
+                    cadio_app::shell_nsh::workbench(state.clone(), signal(0_u64), view()),
+                    state,
                 )
-                .unwrap();
-            state.call("doc.add_drawing_view",json!({"sheet":"bracket","view":"front","kind":"orthographic","direction":"front","origin_mm":[20.,40.]})).unwrap();
-            state.call("doc.save", json!({"path":path})).unwrap();
-            let state = std::rc::Rc::new(std::cell::RefCell::new(state));
-            (
-                cadio_app::shell_nsh::workbench(state.clone(), signal(0_u64), view()),
-                state,
-            )
-        });
+            },
+        );
         let press = |harness: &mut AgentCoreHarness, id: &str| {
             let reply = harness.act(&[AgentStep::new(id, "press")]);
             assert!(reply[0].ok, "{reply:?}");

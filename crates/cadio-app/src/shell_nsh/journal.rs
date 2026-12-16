@@ -1,13 +1,13 @@
 //! The window displays the same authenticated command history returned by agent.status.
-use super::controls::{Window, button, named, pane};
+use super::controls::{Window, ely, named, pane};
 use crate::session::builtin::AgentFilterName;
+use ely_nsh_base::{BadgeVariant, ButtonVariant, Size};
 use nsh_core::prelude::*;
 use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
 use serde_json::json;
 
 pub(super) fn filters(w: Window) -> View {
-    let t = w.colors();
-    let mut tools = view().flex().flex_row().items_center().gap(px(2.));
+    let mut tools = view().flex().flex_row().items_center().gap(px(4.));
     for (name, label, filter, value) in [
         ("agent:filter:all", "All", "all", AgentFilterName::All),
         (
@@ -27,17 +27,31 @@ pub(super) fn filters(w: Window) -> View {
             w.changed.get();
             w.read(|s| s.agent_filter == value)
         });
-        tools = tools.child(
-            button(w, name, label, "ui.agent_filter", json!({"filter":filter}))
-                .h(px(25.))
-                .bg(move || {
-                    if active.get() {
-                        color!(t, accent_soft)
-                    } else {
-                        color!(t, chip)
-                    }
-                }),
-        );
+        let params = json!({"filter": filter});
+        let parts = use_button_parts(ButtonPartsConfig::new(format!("cadio.{name}"), label, {
+            let params = params.clone();
+            move || w.run("ui.agent_filter", params.clone())
+        }));
+        let btn = ely_nsh_base::button()
+            .label(label)
+            .size(Size::Small)
+            .variant(move || {
+                if active.get() {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Quiet
+                }
+            })
+            .on_press(move || {
+                let _ = parts.press();
+            });
+        tools = tools.child(named(
+            w,
+            name.to_owned(),
+            Some("ui.agent_filter".into()),
+            Some(params),
+            view().child(btn),
+        ));
     }
     tools
 }
@@ -62,9 +76,23 @@ pub(super) fn panel(w: Window, side: bool) -> View {
     });
     tools = tools.child(view().flex_1()).child(dynamic(move || {
         if listening.get() {
-            button(w, "agent.close", "Disable", "agent.close", json!({}))
+            ely::command_button(
+                w,
+                "agent.close",
+                "Disable",
+                "agent.close",
+                json!({}),
+                ButtonVariant::Outline,
+            )
         } else {
-            button(w, "agent.listen", "Enable", "agent.listen", json!({}))
+            ely::command_button(
+                w,
+                "agent.listen",
+                "Enable",
+                "agent.listen",
+                json!({}),
+                ButtonVariant::Accent,
+            )
         }
     }));
     let preview = computed(move || {
@@ -120,35 +148,32 @@ pub(super) fn panel(w: Window, side: bool) -> View {
             .style_when(move || side, |v| v.h_full())
             .style_when(move || !side, |v| v.max_h(px(180.)))
             .px(px(10.))
-            .bg(color!(t, card))
+            .bg(crate::theme::nsh::card)
             .border_t(px(1.))
-            .border_color(color!(t, rule))
+            .border_color(crate::theme::nsh::border)
             .child(
                 view()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .h(px(31.))
+                    .gap(px(8.))
+                    .h(px(32.))
                     .border_b(px(1.))
-                    .border_color(color!(t, rule))
+                    .border_color(crate::theme::nsh::border)
                     .child(
                         text("Review")
                             .flex_1()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color!(t, ink))
+                            .text_color(crate::theme::nsh::foreground)
                             .text_size(px(t.text_lead)),
                     )
-                    .child(
-                        text(move || {
-                            if listening.get() {
-                                "Agent connected"
-                            } else {
-                                "Agent offline"
-                            }
-                        })
-                        .text_size(px(t.text_caption))
-                        .text_color(color!(t, dim)),
-                    ),
+                    .child(dynamic(move || {
+                        if listening.get() {
+                            ely::status_badge("Agent connected", BadgeVariant::Live, Size::Small)
+                        } else {
+                            ely::status_badge("Agent offline", BadgeVariant::Outline, Size::Small)
+                        }
+                    })),
             )
             .child(
                 scroll()
@@ -181,18 +206,17 @@ pub(super) fn panel(w: Window, side: bool) -> View {
                                     if review && here && restore.is_some() {
                                         continue;
                                     }
-                                    let outcome = if !e.ok || failure.is_some() {
-                                        "Failed"
+                                    let (outcome, badge_variant) = if !e.ok || failure.is_some() {
+                                        ("Failed", BadgeVariant::Accent)
                                     } else if e.command == "doc.patch" {
-                                        "Proposed"
+                                        ("Proposed", BadgeVariant::Live)
                                     } else if e.mutated {
-                                        "Applied"
+                                        ("Applied", BadgeVariant::Ink)
                                     } else {
-                                        "Done"
+                                        ("Done", BadgeVariant::Outline)
                                     };
-                                    let desc = format!(
-                                        "#{}  {outcome}  ·  {}{}",
-                                        e.sequence,
+                                    let detail = format!(
+                                        "{}{}",
                                         e.command,
                                         failure
                                             .or(e.message.clone())
@@ -205,20 +229,36 @@ pub(super) fn panel(w: Window, side: bool) -> View {
                                         .flex_row()
                                         .items_center()
                                         .gap(px(6.))
-                                        .py(px(2.))
+                                        .py(px(3.))
+                                        .border_b(px(1.))
+                                        .border_color(crate::theme::nsh::border)
                                         .child(
-                                            text(desc)
-                                                .flex_1()
+                                            text(format!("#{}", e.sequence))
+                                                .flex_shrink_0()
+                                                .font_family("monospace")
                                                 .text_size(px(t.text_caption))
-                                                .text_color(color!(t, ink)),
+                                                .text_color(crate::theme::nsh::dim),
+                                        )
+                                        .child(ely::status_badge(
+                                            outcome,
+                                            badge_variant,
+                                            Size::Small,
+                                        ))
+                                        .child(
+                                            text(detail)
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(t.text_caption))
+                                                .text_color(crate::theme::nsh::foreground),
                                         );
                                     if let Some(id) = e.locate_target().filter(|_| here) {
-                                        row = row.child(button(
+                                        row = row.child(ely::command_button(
                                             w,
                                             format!("agent:locate:{}", e.sequence),
                                             "Locate",
                                             "ui.agent_locate",
                                             json!({"target":id}),
+                                            ButtonVariant::Outline,
                                         ));
                                     }
                                     if here && let Some(restore) = restore {
@@ -230,7 +270,7 @@ pub(super) fn panel(w: Window, side: bool) -> View {
                                             Err(reason) => row.child(
                                                 text(format!("Kept current · {reason}"))
                                                     .text_size(px(t.text_caption))
-                                                    .text_color(color!(t, dim)),
+                                                    .text_color(crate::theme::nsh::dim),
                                             ),
                                         };
                                     } else if here
@@ -239,12 +279,13 @@ pub(super) fn panel(w: Window, side: bool) -> View {
                                         && e.ok
                                         && e.command != "plan.run"
                                     {
-                                        row = row.child(button(
+                                        row = row.child(ely::command_button(
                                             w,
                                             format!("agent:undo:{}", e.sequence),
                                             "Undo",
                                             "ui.agent_undo",
                                             json!({"sequence":e.sequence}),
+                                            ButtonVariant::Outline,
                                         ));
                                     }
                                     list = list.child(row);
@@ -255,10 +296,10 @@ pub(super) fn panel(w: Window, side: bool) -> View {
             )
             .child(
                 tools
-                    .h(px(32.))
+                    .h(px(36.))
                     .flex_shrink_0()
                     .border_t(px(1.))
-                    .border_color(color!(t, rule)),
+                    .border_color(crate::theme::nsh::border),
             ),
     )
 }

@@ -234,23 +234,31 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
         pane(
             w,
             format!("task:{short}"),
-            rows.child(
-                row()
-                    .child(button(
-                        w,
-                        format!("task:{short}:confirm"),
-                        "Apply",
-                        id,
-                        json!({"commit":true}),
-                    ))
-                    .child(button(
-                        w,
-                        format!("task:{short}:cancel"),
-                        "Cancel",
-                        id,
-                        json!({"cancel":true}),
-                    )),
-            ),
+            rows.p(px(6.))
+                .gap(px(6.))
+                .bg(crate::theme::nsh::card)
+                .border(px(1.))
+                .border_color(crate::theme::nsh::border)
+                .child(
+                    row()
+                        .gap(px(6.))
+                        .child(ely::command_button(
+                            w,
+                            format!("task:{short}:confirm"),
+                            "Apply",
+                            id,
+                            json!({"commit":true}),
+                            ely_nsh_base::ButtonVariant::Accent,
+                        ))
+                        .child(ely::command_button(
+                            w,
+                            format!("task:{short}:cancel"),
+                            "Cancel",
+                            id,
+                            json!({"cancel":true}),
+                            ely_nsh_base::ButtonVariant::Outline,
+                        )),
+                ),
         )
     }))
 }
@@ -335,24 +343,27 @@ fn mate_preview_buttons(w: Window) -> View {
                     )
                     .child(
                         row()
+                            .gap(px(6.))
                             .child(dynamic(move || {
                                 let Some((id, value)) = active.get() else {
                                     return view();
                                 };
-                                button(
+                                ely::command_button(
                                     w,
                                     "mate:commit",
                                     "Apply",
                                     "ui.mate_preview",
                                     json!({"id":id,"value":value,"commit":true}),
+                                    ely_nsh_base::ButtonVariant::Accent,
                                 )
                             }))
-                            .child(button(
+                            .child(ely::command_button(
                                 w,
                                 "mate:cancel",
                                 "Cancel",
                                 "ui.mate_preview",
                                 json!({"id":id,"cancel":true}),
+                                ely_nsh_base::ButtonVariant::Outline,
                             )),
                     ),
             )

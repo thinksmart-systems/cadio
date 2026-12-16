@@ -321,25 +321,26 @@ mod tests {
     fn sdk_restores_the_whole_task_keeping_a_later_thickness_edit_and_one_undo() {
         use nsh_core::prelude::*;
         use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
-        let (mut harness, state) = AgentCoreHarness::mount_with(|| {
-            let mut w = plate();
-            plan(&mut w, "22.4");
-            assert!(!w.agent_open);
-            // Review must update an already mounted journal without closing it.
-            w.agent_open = true;
-            let (_, volume) = w.task_result(1).unwrap();
-            let delta = std::f64::consts::PI * (10.5 * 10.5 - 11.2 * 11.2) * 6.;
-            assert!((volume.unwrap() - delta).abs() < 1e-5);
-            assert_eq!(w.session().parameters()["bore"], "22.4");
-            assert!(w.call("ui.agent_undo", json!({"sequence":1})).is_err());
-            w.call("doc.set_parameter", json!({"name":"thickness","expr":"8"}))
-                .unwrap();
-            let state = std::rc::Rc::new(std::cell::RefCell::new(w));
-            (
-                crate::shell_nsh::workbench(state.clone(), signal(0), view()),
-                state,
-            )
-        });
+        let (mut harness, state) =
+            AgentCoreHarness::mount_with_tokens(Some(crate::theme::nsh::default_tokens()), || {
+                let mut w = plate();
+                plan(&mut w, "22.4");
+                assert!(!w.agent_open);
+                // Review must update an already mounted journal without closing it.
+                w.agent_open = true;
+                let (_, volume) = w.task_result(1).unwrap();
+                let delta = std::f64::consts::PI * (10.5 * 10.5 - 11.2 * 11.2) * 6.;
+                assert!((volume.unwrap() - delta).abs() < 1e-5);
+                assert_eq!(w.session().parameters()["bore"], "22.4");
+                assert!(w.call("ui.agent_undo", json!({"sequence":1})).is_err());
+                w.call("doc.set_parameter", json!({"name":"thickness","expr":"8"}))
+                    .unwrap();
+                let state = std::rc::Rc::new(std::cell::RefCell::new(w));
+                (
+                    crate::shell_nsh::workbench(state.clone(), signal(0), view()),
+                    state,
+                )
+            });
         let press = |h: &mut AgentCoreHarness, name: &str| {
             let result = h.act(&[AgentStep::new(format!("cadio.{name}"), "press")]);
             assert!(result[0].ok, "{result:?}");

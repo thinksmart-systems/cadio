@@ -245,13 +245,14 @@ fn replacing_a_document_clears_its_draft_and_cancels_its_rebuild() {
 fn mounted_ribbon_uses_published_controls_and_the_same_cylinder_command_as_the_registry() {
     use nsh_core::prelude::*;
     use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
-    let (mut harness, state) = AgentCoreHarness::mount_with(|| {
-        let state = std::rc::Rc::new(std::cell::RefCell::new(Workbench::new()));
-        (
-            cadio_app::shell_nsh::workbench(state.clone(), signal(0_u64), view()),
-            state,
-        )
-    });
+    let (mut harness, state) =
+        AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
+            let state = std::rc::Rc::new(std::cell::RefCell::new(Workbench::new()));
+            (
+                cadio_app::shell_nsh::workbench(state.clone(), signal(0_u64), view()),
+                state,
+            )
+        });
     let press = |harness: &mut AgentCoreHarness, id: &str| {
         let reply = harness.act(&[AgentStep::new(id, "press")]);
         assert!(reply[0].ok, "{id} {reply:?}");
@@ -1298,32 +1299,33 @@ fn mounted_constraint_badges_update_the_selected_dimension_and_projection_badges
  {
     use nsh_core::prelude::*;
     use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
-    let (mut app, state) = AgentCoreHarness::mount_with(|| {
-        let mut w = Workbench::new();
-        w.session_mut().view_mut().set_viewport(750., 500.);
-        w.call("doc.create_body", json!({})).unwrap();
-        w.call(
-            "sketch.begin",
-            json!({"tool":"center_rect","on_face":false}),
-        )
-        .unwrap();
-        for v in ["0,0", "8x6"] {
-            w.call("sketch.input", json!({"value":v})).unwrap();
-        }
-        w.call(
-            "sketch.constrain",
-            json!({"kind":"distance","points":[0,1],"value":8.}),
-        )
-        .unwrap();
-        w.call("sketch.project_edge", json!({"entity":"f1","edge":0}))
+    let (mut app, state) =
+        AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
+            let mut w = Workbench::new();
+            w.session_mut().view_mut().set_viewport(750., 500.);
+            w.call("doc.create_body", json!({})).unwrap();
+            w.call(
+                "sketch.begin",
+                json!({"tool":"center_rect","on_face":false}),
+            )
             .unwrap();
-        let state = std::rc::Rc::new(std::cell::RefCell::new(w));
-        let changed = signal(0u64);
-        (
-            cadio_app::shell_nsh::workbench(state.clone(), changed, view()),
-            state,
-        )
-    });
+            for v in ["0,0", "8x6"] {
+                w.call("sketch.input", json!({"value":v})).unwrap();
+            }
+            w.call(
+                "sketch.constrain",
+                json!({"kind":"distance","points":[0,1],"value":8.}),
+            )
+            .unwrap();
+            w.call("sketch.project_edge", json!({"entity":"f1","edge":0}))
+                .unwrap();
+            let state = std::rc::Rc::new(std::cell::RefCell::new(w));
+            let changed = signal(0u64);
+            (
+                cadio_app::shell_nsh::workbench(state.clone(), changed, view()),
+                state,
+            )
+        });
     let press = |app: &mut AgentCoreHarness, name: &str| {
         let reply = app.act(&[AgentStep::new(format!("cadio.{name}"), "press")]);
         assert!(reply[0].ok, "{reply:?}");
