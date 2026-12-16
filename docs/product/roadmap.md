@@ -132,6 +132,32 @@ are in place for this study. Track implementation in the [Blend Lab tasks](../..
 The competitive stages below give product benchmarks for individual workflows.
 Their scores do not establish the research milestones above.
 
+## Agent-assisted conceptual CAE
+
+Can an agent propose a lighter robot arm link while preserving its
+mounting interfaces and showing where stiffness gets worse? Start with
+external tools so the design can still replay without a mesher or solver.
+
+1. **Check a cantilever first.** Compare two 240 mm aluminum beams with
+   equal mass and rectangular sections of 20 × 6 mm and 15 × 8 mm. Export
+   STEP, generate a volume mesh and fix one end for linear static and
+   modal analysis. Check tip deflection under a stated load and the first
+   bending frequency in each direction against beam theory. Set tolerances
+   before running, refine the mesh and match modes by shape across variants.
+2. **Replay the study after an edit.** Version the design revision, units,
+   material, loads, supports, simplifications, mesh settings and solver
+   version together. Have an engineer review which features can be removed.
+   After a rebuild, verify that loads and supports still resolve to the
+   intended faces. Withhold comparisons if a reference is ambiguous, a
+   result is stale or a quantity fails to converge.
+3. **Compare robot arm links.** Hold the mounting interfaces and payload
+   fixed. Let the agent vary the section and present a reviewable design
+   patch with mass, deflection and mode shapes for each candidate. Show
+   trade-offs in both bending directions and retain failed runs. Use the
+   comparison to choose a prototype. A claim about reduced arm jitter
+   requires a model of the joints, backlash and controller, plus measurements
+   of the assembled arm under the same excitation.
+
 ## 1. Positioning & Verified Baseline
 
 The CAD baseline supports the [mission](vision.md#mission) through a deterministic, inspectable and diffable engineering model.
@@ -228,7 +254,7 @@ Closing the gap to Tier-1 industrial suites requires multi-year accumulation acr
    - Capabilities: G2/G3 curvature-continuous sweeps and matches, variational surface fairing, Coons/Gordon and N-sided patches, curvature combs and zebra-stripe reflection diagnostics, and Sub-D ↔ NURBS workflows.
    - **Independent Engineering Boundary ([provenance.md](../provenance.md))**: Operator taxonomy and architectural separation (fairing vs. topological match vs. healing vs. surface interrogation) follow standard CAGD literature, and outputs are validated against closed-form mathematics and geometric invariants. Cadio is built purely in Rust atop `M1`–`M4` B-Rep and NURBS foundations (`M2`) without proprietary vendor runtimes.
 3. **Deep Vertical Manufacturing Workbenches**: Sheet Metal (bend deductions, K-factor, relief cuts, flat-pattern DXF), Mold & Castings (draft analysis, parting lines/surfaces, core/cavity split, shrinkage), Structural Weldments, Piping/Wire Routing, and full semantic **GD&T / MBD / PMI**.
-4. **Large-Assembly Scale & Downstream Integration**: Out-of-core assembly streaming and LOD instancing for 10,000–100,000+ components, plus open interfaces to FEA/CFD simulation, multi-axis CAM toolpaths, and industrial standard-parts catalogs.
+4. **Large-Assembly Scale & Downstream Integration**: Out-of-core assembly streaming and LOD instancing for 10,000–100,000+ components, plus open interfaces to [FEA](#agent-assisted-conceptual-cae) and CFD simulation, multi-axis CAM toolpaths, and industrial standard-parts catalogs.
 
 ## 6. Execution Guardrails
 
