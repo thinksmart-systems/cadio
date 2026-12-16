@@ -79,16 +79,17 @@ fn the_native_editor_applies_the_visible_draft_and_closing_it_does_not_write_a_f
     use nsh_core::prelude::*;
     use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
     const DSL: &str = "use cadio_design::Part;\npub fn plate() -> Part {\n    Part::new(\"plate\").box_(\"base\", 11.0, 8.0, 2.0, 3.0)\n}";
-    let (mut app, b) = AgentCoreHarness::mount_with(|| {
-        let mut b = Workbench::new();
-        b.call("ui.rust_edit", json!({"active":true,"text":DSL}))
-            .unwrap();
-        let b = std::rc::Rc::new(std::cell::RefCell::new(b));
-        (
-            cadio_app::shell_nsh::workbench(b.clone(), signal(0u64), view()),
-            b,
-        )
-    });
+    let (mut app, b) =
+        AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
+            let mut b = Workbench::new();
+            b.call("ui.rust_edit", json!({"active":true,"text":DSL}))
+                .unwrap();
+            let b = std::rc::Rc::new(std::cell::RefCell::new(b));
+            (
+                cadio_app::shell_nsh::workbench(b.clone(), signal(0u64), view()),
+                b,
+            )
+        });
     assert!(b.borrow().session().features().is_empty());
     let reply = app.act(&[AgentStep::new("cadio.source:rust:apply", "press")]);
     assert!(reply[0].ok, "{reply:?}");

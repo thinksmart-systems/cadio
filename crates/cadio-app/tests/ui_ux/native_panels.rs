@@ -389,20 +389,21 @@ fn partition_uses_the_selected_bodies_and_exposes_the_list_for_editing() {
 fn inspector_edits_the_feature_and_history_returns_to_its_tip() {
     use nsh_core::prelude::*;
     use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
-    let (mut h, state) = AgentCoreHarness::mount_with(|| {
-        let mut w = Workbench::new();
-        w.call(
-            "doc.create_body",
-            json!({"width":6.0,"height":4.0,"above":1.0,"below":1.0}),
-        )
-        .unwrap();
-        w.call("select.entity", json!({"entity":"f1"})).unwrap();
-        let state = std::rc::Rc::new(std::cell::RefCell::new(w));
-        (
-            cadio_app::shell_nsh::workbench(state.clone(), signal(0), view()),
-            state,
-        )
-    });
+    let (mut h, state) =
+        AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
+            let mut w = Workbench::new();
+            w.call(
+                "doc.create_body",
+                json!({"width":6.0,"height":4.0,"above":1.0,"below":1.0}),
+            )
+            .unwrap();
+            w.call("select.entity", json!({"entity":"f1"})).unwrap();
+            let state = std::rc::Rc::new(std::cell::RefCell::new(w));
+            (
+                cadio_app::shell_nsh::workbench(state.clone(), signal(0), view()),
+                state,
+            )
+        });
     let prior = state.borrow().session().revision();
     for name in ["param:width:increase", "history:start", "history:finish"] {
         let r = h.act(&[AgentStep::new(format!("cadio.{name}"), "press")]);

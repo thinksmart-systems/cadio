@@ -626,13 +626,14 @@ fn a_tiled_workbench_keeps_the_model_and_recovers_the_wide_arrangement() {
 fn sdk_actions_keep_independent_layouts_and_expose_advanced_tools() {
     use nsh_core::prelude::*;
     use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
-    let (mut harness, state) = AgentCoreHarness::mount_with(|| {
-        let state = std::rc::Rc::new(std::cell::RefCell::new(Workbench::new()));
-        (
-            cadio_app::shell_nsh::workbench(state.clone(), signal(0), view()),
-            state,
-        )
-    });
+    let (mut harness, state) =
+        AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
+            let state = std::rc::Rc::new(std::cell::RefCell::new(Workbench::new()));
+            (
+                cadio_app::shell_nsh::workbench(state.clone(), signal(0), view()),
+                state,
+            )
+        });
     let mut press = |name: &str| {
         let outcome = harness.act(&[AgentStep::new(format!("cadio.{name}"), "press")]);
         assert!(outcome[0].ok, "{name}: {outcome:?}");
@@ -1182,23 +1183,24 @@ fn sketch_selects_arc_relations_and_preserves_formula_when_an_earlier_relation_i
 fn sdk_activates_only_the_current_sketch_suggestions_and_undo_restores_them() {
     use nsh_core::prelude::*;
     use nsh_ui_sdk::{AgentCoreHarness, AgentErrorCode, AgentStep};
-    let (mut harness, state) = AgentCoreHarness::mount_with(|| {
-        let mut w = Workbench::new();
-        w.call("sketch.begin", json!({"tool":"center_rect"}))
-            .unwrap();
-        for v in ["0,0", "32x20"] {
-            w.call("sketch.input", json!({"value":v})).unwrap();
-        }
-        for i in [0, 2] {
-            w.call("sketch.select_segment", json!({"segment":i}))
+    let (mut harness, state) =
+        AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
+            let mut w = Workbench::new();
+            w.call("sketch.begin", json!({"tool":"center_rect"}))
                 .unwrap();
-        }
-        let state = std::rc::Rc::new(std::cell::RefCell::new(w));
-        (
-            cadio_app::shell_nsh::workbench(state.clone(), signal(0), view()),
-            state,
-        )
-    });
+            for v in ["0,0", "32x20"] {
+                w.call("sketch.input", json!({"value":v})).unwrap();
+            }
+            for i in [0, 2] {
+                w.call("sketch.select_segment", json!({"segment":i}))
+                    .unwrap();
+            }
+            let state = std::rc::Rc::new(std::cell::RefCell::new(w));
+            (
+                cadio_app::shell_nsh::workbench(state.clone(), signal(0), view()),
+                state,
+            )
+        });
     let mut press =
         |name: &str| harness.act(&[AgentStep::new(format!("cadio.sketch:{name}"), "press")]);
     let dof = || {
@@ -1327,17 +1329,18 @@ fn adaptive_subtraction_uses_pick_order_and_cancel_leaves_the_program_intact() {
 fn adaptive_sdk_can_preview_a_face_and_cannot_reuse_a_stale_suggestion() {
     use nsh_core::prelude::*;
     use nsh_ui_sdk::{AgentCoreHarness, AgentErrorCode, AgentStep};
-    let (mut sdk, state) = AgentCoreHarness::mount_with(|| {
-        let mut w = Workbench::new();
-        w.call("doc.create_body", json!({})).unwrap();
-        w.call("select.face", json!({"entity":"f1","index":2}))
-            .unwrap();
-        let state = std::rc::Rc::new(std::cell::RefCell::new(w));
-        (
-            cadio_app::shell_nsh::workbench(state.clone(), signal(0), view()),
-            state,
-        )
-    });
+    let (mut sdk, state) =
+        AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
+            let mut w = Workbench::new();
+            w.call("doc.create_body", json!({})).unwrap();
+            w.call("select.face", json!({"entity":"f1","index":2}))
+                .unwrap();
+            let state = std::rc::Rc::new(std::cell::RefCell::new(w));
+            (
+                cadio_app::shell_nsh::workbench(state.clone(), signal(0), view()),
+                state,
+            )
+        });
     let mut press = |key: &str| {
         sdk.act(&[AgentStep::new(
             format!("cadio.context:action:{key}"),
