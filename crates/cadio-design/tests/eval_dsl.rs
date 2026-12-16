@@ -65,7 +65,11 @@ fn round_trips_lifted_nema17_bracket_and_other_benchmarks() {
         let raw = read_benchmark(filename);
         let original = Document::parse(&raw).expect("parse benchmark");
         let lifted = lift_document(&original);
-        assert!(lifted.is_complete(), "{filename} must lift completely");
+        assert!(
+            lifted.is_complete(),
+            "{filename} must lift completely: {:?}",
+            lifted.unlifted
+        );
 
         let evaluated = eval_rust_dsl(&lifted.source)
             .unwrap_or_else(|e| panic!("{filename} failed eval_rust_dsl: {e}"));

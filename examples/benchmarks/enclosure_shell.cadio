@@ -2,6 +2,89 @@
 ! id document
 ! name Electronics Enclosure Shell
 ! units mm
+! param wall = 2.5
+! bind h13.z = wall - 12
+! bind h14.z = wall - 12
+! bind h15.z = wall - 12
+! bind h16.z = wall - 12
+! bind h3.wall = wall
+! anchor f2 2 {"at":[-50000000,-32500000,-15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 3 {"at":[-50000000,-32500000,15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 4 {"at":[50000000,-32500000,-15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 5 {"at":[50000000,-32500000,15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 6 {"at":[50000000,32500000,-15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 7 {"at":[50000000,32500000,15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 8 {"at":[-50000000,32500000,-15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 9 {"at":[-50000000,32500000,15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 10 {"at":[0,-32500000,-15000000],"kind":"edge:line","normal":[0,0,0],"size":100000000}
+! anchor f2 11 {"at":[0,-32500000,15000000],"kind":"edge:line","normal":[0,0,0],"size":100000000}
+! anchor f2 12 {"at":[50000000,0,-15000000],"kind":"edge:line","normal":[0,0,0],"size":65000000}
+! anchor f2 13 {"at":[50000000,0,15000000],"kind":"edge:line","normal":[0,0,0],"size":65000000}
+! anchor f2 14 {"at":[0,32500000,-15000000],"kind":"edge:line","normal":[0,0,0],"size":100000000}
+! anchor f2 15 {"at":[0,32500000,15000000],"kind":"edge:line","normal":[0,0,0],"size":100000000}
+! anchor f2 16 {"at":[-50000000,0,-15000000],"kind":"edge:line","normal":[0,0,0],"size":65000000}
+! anchor f2 17 {"at":[-50000000,0,15000000],"kind":"edge:line","normal":[0,0,0],"size":65000000}
+! anchor f2 18 {"at":[-50000000,-32500000,0],"kind":"edge:line","normal":[0,0,0],"size":30000000}
+! anchor f2 19 {"at":[50000000,-32500000,0],"kind":"edge:line","normal":[0,0,0],"size":30000000}
+! anchor f2 20 {"at":[50000000,32500000,0],"kind":"edge:line","normal":[0,0,0],"size":30000000}
+! anchor f2 21 {"at":[-50000000,32500000,0],"kind":"edge:line","normal":[0,0,0],"size":30000000}
+! anchor f2 22 {"at":[0,-32500000,0],"kind":"face:plane","normal":[0,-1000000,0],"size":3000000000}
+! anchor f2 23 {"at":[50000000,0,0],"kind":"face:plane","normal":[1000000,0,0],"size":1950000000}
+! anchor f2 24 {"at":[0,32500000,0],"kind":"face:plane","normal":[0,1000000,0],"size":3000000000}
+! anchor f2 25 {"at":[-50000000,0,0],"kind":"face:plane","normal":[-1000000,0,0],"size":1950000000}
+! anchor f2 26 {"at":[0,0,-15000000],"kind":"face:plane","normal":[0,0,-1000000],"size":6500000000}
+! anchor f2 27 {"at":[0,0,15000000],"kind":"face:plane","normal":[0,0,1000000],"size":6500000000}
+! anchor f2 28 {"at":[-50000000,-32500000,-15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 29 {"at":[-50000000,-32500000,15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 30 {"at":[50000000,-32500000,15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 31 {"at":[50000000,-32500000,-15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 32 {"at":[50000000,32500000,15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 33 {"at":[50000000,32500000,-15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 34 {"at":[-50000000,32500000,15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 35 {"at":[-50000000,32500000,-15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 36 {"at":[47500000,-30000000,15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 37 {"at":[47500000,30000000,15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 38 {"at":[-47500000,30000000,15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 39 {"at":[-47500000,-30000000,15000000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 40 {"at":[47500000,-30000000,-12500000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 41 {"at":[-47500000,-30000000,-12500000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 42 {"at":[47500000,30000000,-12500000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 43 {"at":[-47500000,30000000,-12500000],"kind":"vertex","normal":[0,0,0],"size":0}
+! anchor f2 44 {"at":[-50000000,-32500000,0],"kind":"edge:line","normal":[0,0,0],"size":30000000}
+! anchor f2 45 {"at":[0,-32500000,15000000],"kind":"edge:line","normal":[0,0,0],"size":100000000}
+! anchor f2 46 {"at":[50000000,-32500000,0],"kind":"edge:line","normal":[0,0,0],"size":30000000}
+! anchor f2 47 {"at":[0,-32500000,-15000000],"kind":"edge:line","normal":[0,0,0],"size":100000000}
+! anchor f2 48 {"at":[50000000,0,15000000],"kind":"edge:line","normal":[0,0,0],"size":65000000}
+! anchor f2 49 {"at":[50000000,32500000,0],"kind":"edge:line","normal":[0,0,0],"size":30000000}
+! anchor f2 50 {"at":[50000000,0,-15000000],"kind":"edge:line","normal":[0,0,0],"size":65000000}
+! anchor f2 51 {"at":[0,32500000,15000000],"kind":"edge:line","normal":[0,0,0],"size":100000000}
+! anchor f2 52 {"at":[-50000000,32500000,0],"kind":"edge:line","normal":[0,0,0],"size":30000000}
+! anchor f2 53 {"at":[0,32500000,-15000000],"kind":"edge:line","normal":[0,0,0],"size":100000000}
+! anchor f2 54 {"at":[-50000000,0,15000000],"kind":"edge:line","normal":[0,0,0],"size":65000000}
+! anchor f2 55 {"at":[-50000000,0,-15000000],"kind":"edge:line","normal":[0,0,0],"size":65000000}
+! anchor f2 56 {"at":[47500000,0,15000000],"kind":"edge:line","normal":[0,0,0],"size":60000000}
+! anchor f2 57 {"at":[0,30000000,15000000],"kind":"edge:line","normal":[0,0,0],"size":95000000}
+! anchor f2 58 {"at":[-47500000,0,15000000],"kind":"edge:line","normal":[0,0,0],"size":60000000}
+! anchor f2 59 {"at":[0,-30000000,15000000],"kind":"edge:line","normal":[0,0,0],"size":95000000}
+! anchor f2 60 {"at":[47500000,-30000000,1250000],"kind":"edge:line","normal":[0,0,0],"size":27500000}
+! anchor f2 61 {"at":[0,-30000000,-12500000],"kind":"edge:line","normal":[0,0,0],"size":95000000}
+! anchor f2 62 {"at":[-47500000,-30000000,1250000],"kind":"edge:line","normal":[0,0,0],"size":27500000}
+! anchor f2 63 {"at":[47500000,30000000,1250000],"kind":"edge:line","normal":[0,0,0],"size":27500000}
+! anchor f2 64 {"at":[47500000,0,-12500000],"kind":"edge:line","normal":[0,0,0],"size":60000000}
+! anchor f2 65 {"at":[-47500000,30000000,1250000],"kind":"edge:line","normal":[0,0,0],"size":27500000}
+! anchor f2 66 {"at":[0,30000000,-12500000],"kind":"edge:line","normal":[0,0,0],"size":95000000}
+! anchor f2 67 {"at":[-47500000,0,-12500000],"kind":"edge:line","normal":[0,0,0],"size":60000000}
+! anchor f2 68 {"at":[0,-32500000,0],"kind":"face:plane","normal":[0,-1000000,0],"size":3000000000}
+! anchor f2 69 {"at":[50000000,0,0],"kind":"face:plane","normal":[1000000,0,0],"size":1950000000}
+! anchor f2 70 {"at":[0,32500000,0],"kind":"face:plane","normal":[0,1000000,0],"size":3000000000}
+! anchor f2 71 {"at":[-50000000,0,0],"kind":"face:plane","normal":[-1000000,0,0],"size":1950000000}
+! anchor f2 72 {"at":[0,0,-15000000],"kind":"face:plane","normal":[0,0,-1000000],"size":6500000000}
+! anchor f2 73 {"at":[0,0,15000000],"kind":"face:plane","normal":[0,0,1000000],"size":800000000}
+! anchor f2 74 {"at":[0,-30000000,1250000],"kind":"face:plane","normal":[0,1000000,0],"size":2612500000}
+! anchor f2 75 {"at":[47500000,0,1250000],"kind":"face:plane","normal":[-1000000,0,0],"size":1650000000}
+! anchor f2 76 {"at":[0,30000000,1250000],"kind":"face:plane","normal":[0,-1000000,0],"size":2612500000}
+! anchor f2 77 {"at":[-47500000,0,1250000],"kind":"face:plane","normal":[1000000,0,0],"size":1650000000}
+! anchor f2 78 {"at":[0,0,-12500000],"kind":"face:plane","normal":[0,0,1000000],"size":5700000000}
 + h1 doc.create_profile {"above":15.0,"below":15.0,"name":"Enclosure Blank","plane":"xy","points":[[-48.0,-31.0],[49.0,-33.0],[51.0,32.0],[-49.0,33.5]]} -> {"created":["f1"],"target":["f1"]}
 + h2 doc.set_constraints {"constraints":[{"kind":"fixed","vertex":0,"x":-50.0,"y":-32.5},{"kind":"horizontal","segment":0},{"kind":"vertical","segment":1},{"kind":"horizontal","segment":2},{"kind":"vertical","segment":3},{"a":0,"b":1,"kind":"distance","value":100.0},{"a":1,"b":2,"kind":"distance","value":65.0}],"id":"f1"} -> {"target":["f1"]}
 + h3 doc.shell {"id":"f1","open":"top","wall":2.5} -> {"created":["f2"],"target":["f1"]}
@@ -9,11 +92,18 @@
 + h5 doc.set_constraints {"constraints":[{"kind":"fixed","vertex":0,"x":-50.0,"y":-32.5},{"kind":"horizontal","segment":0},{"kind":"vertical","segment":1},{"kind":"horizontal","segment":2},{"kind":"vertical","segment":3},{"a":0,"b":1,"kind":"distance","value":100.0},{"a":1,"b":2,"kind":"distance","value":65.0}],"id":"f3"} -> {"target":["f3"]}
 + h6 doc.fillet {"id":"f3","radius":4.0} -> {"target":["f3"]}
 + h7 doc.set_hidden {"hidden":true,"id":"f3"} -> {"target":["f3"]}
-+ h8 doc.occurrence {"definition":"f3","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":16.5} -> {"created":["f4"],"target":["f4"]}
-+ h9 doc.create_body {"above":3.0,"below":3.0,"height":8.0,"name":"PCB Standoff M3","width":8.0} -> {"beside":["f4"],"created":["f5"],"target":["f5"]}
-+ h10 doc.cut_hole {"id":"f5","radius":1.6} -> {"target":["f5"]}
-+ h11 doc.set_hidden {"hidden":true,"id":"f5"} -> {"target":["f5"]}
-+ h12 doc.occurrence {"definition":"f5","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":40.0,"y":22.5,"z":-9.5} -> {"created":["f6"],"target":["f6"]}
-+ h13 doc.occurrence {"definition":"f5","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":-40.0,"y":22.5,"z":-9.5} -> {"created":["f7"],"target":["f7"]}
-+ h14 doc.occurrence {"definition":"f5","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":-40.0,"y":-22.5,"z":-9.5} -> {"created":["f8"],"target":["f8"]}
-+ h15 doc.occurrence {"definition":"f5","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":40.0,"y":-22.5,"z":-9.5} -> {"created":["f9"],"target":["f9"]}
++ h8 doc.create_body {"above":3.0,"below":3.0,"height":8.0,"name":"PCB Standoff M3","width":8.0} -> {"beside":["f3"],"created":["f4"],"target":["f4"]}
++ h9 doc.cut_hole {"id":"f4","radius":1.6} -> {"target":["f4"]}
++ h10 doc.set_hidden {"hidden":true,"id":"f4"} -> {"target":["f4"]}
++ h11 doc.place {"id":"f2","roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":0.0} -> {"target":["f2"]}
++ h12 doc.occurrence {"definition":"f3","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":16.5} -> {"created":["f5"],"target":["f5"]}
++ h13 doc.occurrence {"definition":"f4","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":40.0,"y":22.5,"z":-9.5} -> {"created":["f6"],"target":["f6"]}
++ h14 doc.occurrence {"definition":"f4","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":-40.0,"y":22.5,"z":-9.5} -> {"created":["f7"],"target":["f7"]}
++ h15 doc.occurrence {"definition":"f4","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":-40.0,"y":-22.5,"z":-9.5} -> {"created":["f8"],"target":["f8"]}
++ h16 doc.occurrence {"definition":"f4","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":40.0,"y":-22.5,"z":-9.5} -> {"created":["f9"],"target":["f9"]}
++ h17 doc.fit {"a":"f2","b":"f5","declared":0.0,"tolerance":0.001} -> {"created":["f10"],"target":["f10"]}
++ h18 doc.fit {"a":"f2","b":"f6","declared":0.0,"tolerance":0.001} -> {"created":["f11"],"target":["f11"]}
++ h19 doc.fit {"a":"f2","b":"f7","declared":0.0,"tolerance":0.001} -> {"created":["f12"],"target":["f12"]}
++ h20 doc.fit {"a":"f2","b":"f8","declared":0.0,"tolerance":0.001} -> {"created":["f13"],"target":["f13"]}
++ h21 doc.fit {"a":"f2","b":"f9","declared":0.0,"tolerance":0.001} -> {"created":["f14"],"target":["f14"]}
++ h22 doc.mate {"child":{"entity":"f5","label":"center","normal":[0.0,0.0,1.0],"origin":[0.0,0.0,0.0],"ref_axis":[1.0,0.0,0.0]},"id":"lid_axis","kind":{"kind":"slider","offset":16.5},"parent":{"entity":"f2","label":"center","normal":[0.0,0.0,1.0],"origin":[0.0,0.0,0.0],"ref_axis":[1.0,0.0,0.0]}} -> {"target":["lid_axis"]}

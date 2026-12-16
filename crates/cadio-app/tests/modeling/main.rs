@@ -5,6 +5,7 @@ mod bore;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 mod curved_boolean;
 mod custom_features;
+mod example_delivery;
 mod four_edge;
 mod happy_path;
 mod import_assembly;

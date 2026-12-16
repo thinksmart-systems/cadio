@@ -850,15 +850,23 @@ fn the_reference_and_bore_controls_follow_the_same_live_model() {
     assert!(a.has("context:edit_bore"));
     a.click("tree:bore:f1");
     assert_eq!(a.input_value("dimension:diameter:input"), "21.0");
+    assert!(a.text_count("Interference") > 0);
+    assert!(a.text_count("-0.50 mm") > 0);
     a.click("dimension:try");
     assert_eq!(a.input_value("dimension:diameter:input"), "22.4");
+    assert!(a.text_count("Clearance") > 0);
+    assert!(a.text_count("+0.20 mm") > 0);
     assert!(volume(&mut a) < original);
     a.click("appbar:undo");
     assert_eq!(a.input_value("dimension:diameter:input"), "21.0");
+    assert!(a.text_count("Interference") > 0);
+    assert!(a.text_count("-0.50 mm") > 0);
     assert_eq!(volume(&mut a), original);
     a.click("operation:bore:f1");
     a.submit("dimension:diameter:input", "22");
     assert_eq!(a.input_value("dimension:diameter:input"), "22.0");
+    assert!(a.text_count("Line to line") > 0);
+    assert!(a.text_count("+0.00 mm") > 0);
     a.click("appbar:undo");
     assert_eq!(volume(&mut a), original);
 }

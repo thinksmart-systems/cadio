@@ -7,5 +7,14 @@
 + h1 doc.create_profile {"above":12.0,"below":12.0,"name":"Housing Blank","plane":"xy","points":[[-45.0,-30.0],[45.0,-30.0],[45.0,30.0],[-45.0,30.0]]} -> {"created":["f1"],"target":["f1"]}
 + h2 doc.shell {"id":"f1","open":"top","wall":3.0} -> {"created":["f2"],"target":["f1"]}
 + h3 doc.create_body {"above":4.0,"below":4.0,"height":2.0,"name":"Cooling Fin","width":84.0} -> {"created":["f3"],"target":["f3"]}
-+ h4 doc.set_hidden {"hidden":true,"id":"f3"} -> {"target":["f3"]}
-+ h5 doc.pattern_linear {"count":7,"definition":"f3","direction":[0.0,1.0,0.0],"offset":[0.0,-24.0,-16.0],"spacing":8.0} -> {"created":["f4","f5","f6","f7","f8","f9","f10"]}
++ h4 doc.place {"id":"f2","x":0.0} -> {"target":["f2"]}
++ h5 doc.place {"id":"f3","x":0.0} -> {"target":["f3"]}
++ h6 doc.set_hidden {"hidden":true,"id":"f3"} -> {"target":["f3"]}
++ h7 doc.pattern_linear {"count":7,"definition":"f3","direction":[0.0,1.0,0.0],"offset":[0.0,-24.0,-16.0],"spacing":8.0} -> {"created":["f4","f5","f6","f7","f8","f9","f10"]}
++ h8 doc.fit {"a":"f2","b":"f4","declared":0.0,"tolerance":0.001} -> {"created":["f11"],"target":["f11"]}
++ h9 doc.fit {"a":"f2","b":"f5","declared":0.0,"tolerance":0.001} -> {"created":["f12"],"target":["f12"]}
++ h10 doc.fit {"a":"f2","b":"f6","declared":0.0,"tolerance":0.001} -> {"created":["f13"],"target":["f13"]}
++ h11 doc.fit {"a":"f2","b":"f7","declared":0.0,"tolerance":0.001} -> {"created":["f14"],"target":["f14"]}
++ h12 doc.fit {"a":"f2","b":"f8","declared":0.0,"tolerance":0.001} -> {"created":["f15"],"target":["f15"]}
++ h13 doc.fit {"a":"f2","b":"f9","declared":0.0,"tolerance":0.001} -> {"created":["f16"],"target":["f16"]}
++ h14 doc.fit {"a":"f2","b":"f10","declared":0.0,"tolerance":0.001} -> {"created":["f17"],"target":["f17"]}

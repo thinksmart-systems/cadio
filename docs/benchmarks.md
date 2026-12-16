@@ -1,4 +1,6 @@
-# Manufacturable Mechanical Assembly Benchmarks
+# Mechanical Assembly Benchmarks
+
+See [design intent and delivery scope](../examples/README.md#design-intent-and-delivery-scope) before interpreting exports or mass properties.
 
 Eight mechanical benchmarks live in [`crates/cadio-app/tests/benchmarks/mechanical_benchmarks.rs`](../crates/cadio-app/tests/benchmarks/mechanical_benchmarks.rs): three drive the saved documents under [`examples/benchmarks/`](../examples/benchmarks/) and five measure a Stage 1 graduation closure. Each is exercised end-to-end through the public command layer. The three saved documents are authored solely via `cadio_app::session::Session` + `doc.save` (`ParamCheck::Strict`), replay deterministically through `cadio run`, export closed-form STEP (`ISO-10303-21;`) and closed ASCII/binary STL meshes, and support base-document parametric edits (`cadio run <plan.json> --base <benchmark>.cadio`) with identity-level `diff` and `doc.apply_patch`.
 
@@ -22,7 +24,7 @@ Five benchmarks author their parts in memory (nothing is added to `examples/`) a
 | --- | --- | --- | --- | --- | --- |
 | [`nema17_bracket.cadio`](../examples/benchmarks/nema17_bracket.cadio) | `b9a89da660d0a2f5989609e315eb5d5ac31b04451101b56154e5e3c4469b13d5` | `6` / `32` / `60` / `28697.8861` / `12982.3961` | `28768.5720` | `28697.8861` | `M3x10 Mounting Bolt` × `4` |
 | [`flanged_coupling.cadio`](../examples/benchmarks/flanged_coupling.cadio) | `345d3ead4a4db8886271dd6b586aa807cf89bf9e6471a764d27125cd16eef7d2` | `7` / `23` / `23` / `56609.7979` / `17816.6781` | `72613.4636` | `56609.7979` | `Drive Shaft Ø19.9` × `1`, `M6x16 Flange Bolt` × `4` |
-| [`enclosure_shell.cadio`](../examples/benchmarks/enclosure_shell.cadio) | `6ee66c63211edd92381242a04958d3cf5d3cbe22ff6456b079b2e1f99ecf7f63` | `6` / `50` / `118` / `59051.7770` / `46823.8637` | `78846.3186` | `59051.7770` | `Enclosure Lid` × `1`, `PCB Standoff M3` × `4` |
+| [`enclosure_shell.cadio`](../examples/benchmarks/enclosure_shell.cadio) | `061a11e7731d4281e1b441f71dfd13ae7563ea23d592cd9e1866899cf68844bd` | `6` / `49` / `104` / `59051.7770` / `46823.8637` | `78846.3186` | `59051.7770` | `Enclosure Lid` × `1`, `PCB Standoff M3` × `4` |
 
 ---
 
@@ -76,21 +78,17 @@ Five benchmarks author their parts in memory (nothing is added to `examples/`) a
 **Assembly structure & constraints:**
 - **`f1` (`Enclosure Blank`, suppressed) → `f2` (`f1 shelled`)**: `doc.create_profile` (`100.0 × 65.0 × 30.0 mm`, `below: 15.0`, `above: 15.0`) + 7 Wave 13 `doc.set_constraints` (`fixed` at `(-50.0, -32.5)`, `horizontal` ×2, `vertical` ×2, `distance` ×2), hollowed by `doc.shell` (`wall: 2.5 mm`, `open: "top"`).
   - Measured `f1` (suppressed): `faces: 6`, `edges: 12`, `volume: 195000.0000 mm³`, `area: 22900.0000 mm²`, `constraints: 7`.
-  - Measured `f2` (active shell): `faces: 12`, `edges: 34`, `volume: 38250.0000 mm³`, `area: 31425.0000 mm²`.
-- **`f3` (`Enclosure Lid`, hidden) + `f4` (occurrence)**: `doc.create_profile` (`100.0 × 65.0 × 3.0 mm`) + 7 `doc.set_constraints` + `doc.fillet` (`radius: 4.0 mm`) + `doc.occurrence` (`z: 16.5`, `quantity: 1`).
+  - Measured `f2` (active shell): `faces: 11`, `edges: 24`, `volume: 38250.0000 mm³`, `area: 31425.0000 mm²`.
+- **`f3` (`Enclosure Lid`, hidden) + `f5` (occurrence)**: `doc.create_profile` (`100.0 × 65.0 × 3.0 mm`) + 7 `doc.set_constraints` + `doc.fillet` (`radius: 4.0 mm`) + `doc.occurrence` (`z: 16.5`, `quantity: 1`).
   - Measured: `faces: 10`, `edges: 24`, `volume: 19458.7964 mm³`, `area: 13941.9292 mm²`.
-- **`f5` (`PCB Standoff M3`, hidden) + `f6..f9` (occurrences)**: `doc.create_body` (`8.0 × 8.0 × 6.0 mm`) + `doc.cut_hole` (`radius: 1.6 mm`) + 4 × `doc.occurrence` on `80.0 × 45.0 mm` inner mounting pattern (`(±40.0, ±22.5, -9.5)`).
-  - Measured per standoff: `faces: 7`, `edges: 15`, `volume: 335.7451 mm³`, `area: 364.2336 mm²` (BOM total: `1342.9805 mm³`).
+- **`f4` (`PCB Standoff M3`, hidden) + `f6..f9` (occurrences)**: `doc.create_body` (`8.0 × 8.0 × 6.0 mm`) + `doc.cut_hole` (`radius: 1.6 mm`) + 4 × `doc.occurrence` on `80.0 × 45.0 mm` inner mounting pattern (`(±40.0, ±22.5, -9.5)`).
+  - Measured per standoff: `faces: 7`, `edges: 14`, `volume: 335.7451 mm³`, `area: 364.2336 mm²` (BOM total: `1342.9805 mm³`).
 
-**STEP / STL export metrics (verified in `mechanical_benchmarks`):**
-- `f2`: STEP `12` faces (`32894` B, `ISO-10303-21;` round-trip verified); STL `44` triangles (`8328` B ASCII, `2284` B binary, closed mesh).
-- `f3`: STEP `10` faces (`24514` B, `ISO-10303-21;` round-trip verified); STL `2060` triangles (`516713` B ASCII, `103084` B binary, closed mesh).
-- `f5`: STEP `7` faces (`14490` B, `ISO-10303-21;` round-trip verified); STL `2064` triangles (`476904` B ASCII, `103284` B binary, closed mesh).
+**Placement and edits**
 
-**Parametric edit plan (`--base`):**
-- Resizes `f1` and `f3` from `100.0 × 65.0 mm` to `110.0 × 70.0 mm` via `doc.set_constraints`, suppresses `f2`, and re-shells `f1` at `wall: 3.0 mm` (`doc.shell` → `f10`):
-  - `diff.added`: `["f10"]`; `diff.changed` emits `f1`, `f2.suppressed`, and `f3` updates.
-  - Updated `f10` shell volume: `51288.0000 mm³`; refreshed `f4` lid occurrence volume: `23058.7964 mm³`.
+The floor and walls share the parameter `wall`. The base lies at z = −15 mm. Each 6 mm post has its center at `wall - 12` so its foot stays on the inner floor. A slider mate keeps the lid centered and aligned. Set its offset to H − 13.5 for a blank of height H. Five zero-gap fits require the lid and every post to touch the shell.
+
+The benchmark exports `f2`, `f3` and `f4` individually and checks the closed solids and meshes. Its patch resizes the blank and lid to 110 × 70 mm and raises the wall thickness to 3 mm. The existing `f2` then measures 51288 mm³. The lid measures 23058.7964 mm³ and all four posts move to z = −9 mm.
 
 ---
 
