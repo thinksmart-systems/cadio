@@ -96,7 +96,13 @@ fn program_save_emits_anchors_only_for_record_referenced_entity_ids() {
     assert_eq!(anchor_lines.len(), 1);
     assert!(anchor_lines[0].starts_with(&format!("! anchor {fid} {target_edge_id} ")));
 
-    let malformed_text = text.replace("! anchor ", "! anchor bad/feature ");
+    let prefix = format!("! anchor {fid} ");
+    let qualified = text.replace(&prefix, "! anchor part/feature ");
+    let parsed = Document::parse(&qualified).expect("qualified anchor");
+    assert_eq!(parsed.anchors[0].feature_id, "part/feature");
+    assert_eq!(parsed.anchors[0].entity_id, target_edge_id);
+
+    let malformed_text = text.replace(&prefix, "! anchor part//feature ");
     assert!(matches!(
         Document::parse(&malformed_text),
         Err(DocumentError::InvalidValue {
