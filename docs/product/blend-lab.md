@@ -122,6 +122,28 @@ publish the sharp stock reconstruction, reviewed edge mapping, dimensions
 and expected properties. Keep exchange failures visible upstream. Imported
 geometry alone does not establish the original feature history.
 
+## When to test a field
+
+Keep the precise B-Rep authoritative for topology, contact and seams, mating
+faces, tolerances, entity references and STEP. If the Rust solver leaves an
+unresolved junction away from those interfaces, try a local voxel or signed
+distance field under the same brief and budget. This is a proposed experiment.
+[PicoGK's discussion of voxel size](https://picogk.org/coding-for-engineers/8-first-steps-in-picogk.html)
+motivates a resolution check before trying the full housing.
+
+Start with the 6 mm gap. For R2.99, R3.00 and R3.01 the expected signed land
+is +0.02, 0 and −0.02 mm respectively. Refine the grid and shift its origin
+by half a cell. Record pitch, origin, domain bounds and error introduced by
+each conversion. Can the method distinguish a remaining flat, first contact
+and infeasible independent rounds? If the error interval spans zero, leave
+the sign unmeasured and use the analytical check to decide contact.
+
+For the housing, measure changes to wall thickness and protected surfaces
+after conversion back to B-Rep. Reject a proposal that cannot be verified
+and replayed. Pursue field support only if it meets more briefs than the
+native approach under the same limits. A mesh alone cannot certify a precise
+interface.
+
 ## A solver that belongs to the design
 
 First write the algorithm as Rust beside a single design. Compare the same
