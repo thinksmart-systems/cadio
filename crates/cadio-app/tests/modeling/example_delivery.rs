@@ -122,3 +122,24 @@ fn the_lid_can_only_slide_and_must_land_on_the_resized_rim() {
         .placement;
     assert_eq!((lid.x, lid.y, lid.z, lid.spin), (0., 0., 24.5, 0.));
 }
+
+// No pilot solid participates in the collision graph. Compare the bore with
+// its nominal 22 mm pilot even when there are no contact pairs to check.
+#[test]
+fn the_motor_plate_crosses_the_pilot_limit_at_line_to_line() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery/motor_plate.cadio");
+    let mut driver = Driver::new();
+    driver.call("doc.open", json!({"path":path})).unwrap();
+    for (bore, clearance) in [(None, -0.5), (Some("22"), 0.), (Some("22.4"), 0.2)] {
+        if let Some(expr) = bore {
+            driver
+                .call("doc.set_parameter", json!({"name":"bore","expr":expr}))
+                .unwrap();
+        }
+        let params = driver.session().evaluated_parameters();
+        assert!((params["clearance"] - clearance).abs() < 1e-8);
+        let expected = (46. * 46. - std::f64::consts::PI * (11.0 + clearance).powi(2)) * 6.;
+        assert!((driver.session().features()[0].volume().unwrap() - expected).abs() < 1e-6);
+    }
+}
