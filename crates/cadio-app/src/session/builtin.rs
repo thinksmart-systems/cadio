@@ -3,6 +3,7 @@
 
 mod agent;
 mod assembly;
+mod custom_features;
 mod design;
 mod document;
 mod drawing;
@@ -24,6 +25,7 @@ mod workbench;
 
 pub use agent::*;
 pub use assembly::*;
+pub use custom_features::*;
 pub use design::*;
 pub use document::*;
 pub use drawing::*;
@@ -152,6 +154,7 @@ pub fn builtin() -> Vec<Command> {
     modeling::booleans(&mut commands);
     assembly::mates(&mut commands);
     modeling::operations(&mut commands);
+    custom_features::custom_features(&mut commands);
     document::history(&mut commands);
     commands
 }

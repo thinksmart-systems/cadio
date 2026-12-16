@@ -1,5 +1,66 @@
 # Cadio Geometric Kernel Maturity Audit & Foundation Roadmap
 
+## Kernel Feature and Kernel Eval
+
+Plan a geometric operation and its independent evaluation together. **Kernel
+Feature** defines the supported construction, identity changes and reasons
+for refusal. **Kernel Eval** defines what a reviewer can measure on the result,
+which inputs challenge the claim and where the evidence stops. A new oracle
+that exposes a previously invisible defect is progress even when the measured
+success rate drops.
+
+| Feature question | Evaluation that accompanies it |
+| --- | --- |
+| Can a round cross a narrow face? | Compare the delivered radius with the stated requirement across the transition. Separate an allowed adjustment from a strict match. |
+| Can two blends share a support? | Track signed contact separation and analytical added volume through the loss of the flat. Retain infeasible requests as negative controls. |
+| Can an imported part be edited? | Report import, topology, mesh, named edit and round trip separately on pinned external inputs. |
+
+Start with [Blend Lab](product/blend-lab.md) and the [NIST controls](../fixtures/exchange/README.md#nist-geometry-controls).
+Next, evaluate the full housing and reserve unseen families before tuning.
+Use the [review checklist](agents/testing.md#kernel-eval) when extending any
+capability. These are engineering milestones. Product qualification still
+depends on evidence from the actual command and host being claimed.
+
+### What a result establishes
+
+Use these five questions for each claim. Report them separately. A simple
+section can give strong mathematical evidence and say little about a new
+part family. The last two questions require evidence beyond the kernel.
+
+| Question | Evidence to collect | Gearbox study today |
+| --- | --- | --- |
+| E1 · Mathematical correctness | Compare the measured geometry to analytical values with units, error bounds and tolerances. Identify sampled checks. | Radius, signed land and volume checks on bounded sections. |
+| E2 · Robustness | Sweep both sides of topology changes, reverse operation order, check continuity and replay, and retain infeasible inputs. | Two section sweeps expose mismatches. Global continuity and replay remain open. |
+| E3 · Generalization | Freeze unseen families and evaluate each operation independently of import success. | The six pinned NIST FTC inputs are development controls. They cannot serve as unseen families. |
+| E4 · Engineering intent | Verify protected interfaces, assembly fit, process allowances and limits on the resulting part. | [Design rules](../crates/cadio-design/src/rules.rs) cover individual properties such as clearance and mass. Full housing acceptance remains open. |
+| E5 · Physical prediction | Record the prediction, simulation assumptions where applicable, as-built measurements, uncertainty and residual. Separate calibration and validation parts. | Planned. Manufacturing a part alone cannot establish predictive accuracy. |
+
+### Reproducing a result
+
+The [section scorer](../scripts/kernel_eval.py) reports a versioned suite,
+tolerances, per-case observations and outcomes. The next goal is a standalone
+record that lets another engineer both rescore the observations and regenerate
+them from source. Retain the following alongside the report.
+
+- Kernel and scorer revisions, source changes including their content and
+  digest, lockfile hash, toolchain, build profile and host.
+- Versioned cases, input hashes, family split, selectors, design rules,
+  tolerances, budget and seed. Include solver source and, when used, the Wasm
+  module digest, interface version and configuration.
+- Geometry representation, conversions and error bounds, including grid
+  resolution and origin for field experiments.
+- Raw observations, all scheduled outcomes including missing cases and
+  refusals, and commands to regenerate and rescore the run.
+
+Have a second engineer compare case identities, verdicts and measurements
+within the predeclared bounds. Investigate discrepancies before citing the
+result. [PicoGK's archived release](https://zenodo.org/records/25234023)
+illustrates how to cite a precise software version. Once a Cadio run is
+independently reproducible and its inputs are cleared for redistribution,
+consider a versioned archive and `CITATION.cff` linking software and evidence.
+
+## Historical audit
+
 **Audit baseline:** `2026-11-20`
 **Scope:** `cadio-model`, `cadio-kernel`, and `cadio-exchange` (inspected directly against source at the recorded baseline).
 

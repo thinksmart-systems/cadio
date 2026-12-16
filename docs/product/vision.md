@@ -2,13 +2,52 @@
 
 ## Mission
 
-Make an engineering model a first-class computational object — reviewable,
-diffable, and safe for an agent to change — instead of a binary file that
-software reads and people re-key.
+**An open computational engineering platform for humans and agents.**
 
-Cadio is not a faster editor for the same black box. It changes what the unit of
-work is: a document whose geometry, structure and product data share one
-identity, computed by a kernel that states exactly what it can and cannot do.
+Cadio starts with open-source 3D CAD. A person and an agent should be able to
+read the same engineering model, propose an edit, inspect the resulting shape
+and check whether the design still works. Making that model a deterministic,
+reviewable, diffable computational object is the first step.
+
+Over time a team should be able to keep its **design method** under version
+control alongside the parts it creates. What can change? Which interfaces must
+stay fixed? How do we choose a shape, predict its behaviour and learn from
+measurements? A new engineer should be able to answer those questions by
+replaying the method on a new brief and reviewing the evidence.
+
+## Research direction
+
+[Nick Kallen's gearbox experiment](https://x.com/nk/status/2132542324978966948)
+asks what happens when a designer can afford to change the solver for one part.
+[Lin Kayser's account of PicoGK](https://x.com/linkayser/status/2132819113139744838)
+asks what reliable geometry generation makes possible without an operator
+present. His [case for a small instruction set](https://jlk.ae/2023/12/06/the-power-of-reduced-instruction-sets/)
+suggests keeping the operations that many designs depend on small enough to
+verify and compose.
+
+LEAP 71 illustrates the distinction with an open [geometry kernel](https://leap71.com/picogk/),
+a [library of higher-level shapes](https://github.com/leap71/LEAP71_ShapeKernel)
+and a proprietary [computational engineering model](https://leap71.com/noyron/)
+that incorporates engineering knowledge and test feedback. We can explore
+this separation with our own precise B-Rep kernel. Consider one gearbox.
+
+- **CAD.** Change the rib spacing in the document and rebuild the housing.
+  Check that the bore and mounting face keep their identities and dimensions.
+- **Computational geometry.** Let an engineer or an agent write a solver for
+  the rib junction. Declare where the contacts may move. Measure the result
+  independently before accepting a patch. [Blend Lab](blend-lab.md) starts
+  with just two sections.
+- **Computational engineering.** Give a versioned design method the transmission
+  requirements, interfaces, available space, material and manufacturing process.
+  Ask for housing variants, reasons for rejecting alternatives and a prediction
+  such as finished mass. Compare it with a measured part and review any rule
+  change against other variants.
+
+A computational engineering model would generate candidate designs. The
+[Engineering Model](../../CONTEXT.md) remains the shared description of the
+approved design. The document must replay independently of the agent or
+experimental solver that proposed it. The [product roadmap](roadmap.md)
+sets out how to test each step.
 
 ## Three claims, each testable
 
@@ -25,12 +64,11 @@ identity, computed by a kernel that states exactly what it can and cannot do.
    corpus case, an asserted precision, an explicit limit. What the kernel cannot
    do is reported, not approximated.
 
-Claims 1 and 2 are already implemented in the shell and the registry. Claim 3 is
-what `deliver-precise-kernel` puts behind the modeler.
+The shell and registry provide the starting point for the first two claims.
+[Kernel Eval](../kernel-roadmap.md#kernel-feature-and-kernel-eval) puts the
+third to the test. A valid solid can still miss a specified radius.
 
 ## What actually differentiates this
-
-Not the language, and not the toolkit. Three things that are hard to copy:
 
 - **Identity as the join key.** An entity that keeps its identity across a
   rebuild is simultaneously the pick target, the agent's reference, the diff
@@ -44,17 +82,17 @@ Not the language, and not the toolkit. Three things that are hard to copy:
   — a pick, a camera, a live measurement, a preview.
 - **Refusals as data.** A closed capability enum with reasons makes the product's
   limits machine-readable: the ribbon, the agent and the documentation quote the
-  same sentence. A competitor cannot retrofit this without rewriting every
-  operator, because "approximate and continue" is infectious.
+  same sentence. A solver can then explain which requirement prevented a
+  proposed edit.
 - **A model that can be checked.** Geometry whose validity is an invariant (closed
   shells, edges used twice, exact volume) can be gated in CI. Geometry that is
   only ever "displayed" cannot.
 
 ## Deliberate omissions
 
-- **No vendor CAD runtime in shipped builds.** The kernel is ours. Reference
-  values are derived from published standards and closed-form mathematics; no
-  external modeler informs behaviour, supplies inputs, or ships with the product.
+- **No vendor CAD runtime in shipped builds.** The kernel is ours. Use published
+  standards, closed-form mathematics and documented, licensed external controls
+  for independent evaluation. Keep construction and verification local.
 - **No cloud-only geometry.** Local computation is the product; a service may
   later host it, but nothing depends on one.
 - **No feature-tree parity race.** We implement a capability closure with a
@@ -63,16 +101,16 @@ Not the language, and not the toolkit. Three things that are hard to copy:
 - **No PDM replacement.** Version control is the file system and Git; the
   document is designed to be text-diffable, not to become a hosted database.
   A server-side story needs its own decision and its own evidence.
-- **No Drawing workbench before the 3D closure holds.** A drawing derived from
-  unchecked geometry is a plausible-looking lie.
+- **Drawings inherit 3D limits.** A dimension on a sheet needs evidence from
+  the underlying geometry.
 - **No DSL as a separate product.** A source syntax is not a later bolt-on and
   not a language project: it is the readable form of the document program, and it
   ships with it.
 
 ## Product shape, in order
 
-The tempting order is language first: define a syntax, generate models from it.
-We invert it, because the pieces already exist in a different order:
+These are dependencies for the CAD product. Research can proceed on a single
+part while each product capability earns its own evidence.
 
 1. **Command surface** (done for the current capabilities). This is the real API,
    and it is what an agent calls.
@@ -80,7 +118,6 @@ We invert it, because the pieces already exist in a different order:
    commands with parameters, resolved identities and an evaluation report. It
    serialises, replays, diffs and reviews, and the text is how a person and an
    agent read it. The syntax is plain at first; expressiveness grows.
-
 3. **Incremental rebuild.** A feature is a pure function of its parameters and
    the identity of its inputs, so an edit recomputes only the affected branch.
    This is a requirement; a framework for it is an implementation choice.
@@ -96,4 +133,4 @@ We invert it, because the pieces already exist in a different order:
    already exists, not the arrival of the surface.
 
 Every step is gated on the previous one being real. The shared sequence lives in
-`docs/roadmap.md`.
+the [tracer-bullet roadmap](../roadmap.md).

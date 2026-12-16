@@ -155,6 +155,9 @@ pub(super) fn app_bar(w: Window) -> View {
         );
     } else {
         bar = bar.child(mode);
+        if !multiple {
+            bar = bar.child(view().flex_1().min_w_0().window_drag(true).h_full());
+        }
     }
     bar.child(button(
         w,

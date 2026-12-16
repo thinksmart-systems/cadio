@@ -22,6 +22,7 @@ impl Session {
             path: None,
             design: None,
             trusted_design_builders: std::collections::BTreeMap::new(),
+            custom_feature_registry: cadio_design::CustomFeatureRegistry::with_builtins(),
             design_reveal: None,
             design_history: Vec::new(),
             design_replay_note: None,
@@ -225,6 +226,7 @@ impl Session {
             subassemblies: self.document.subassemblies.clone(),
             title_block: self.document.title_block.clone(),
             drawing_sheets: evaluated.drawing_sheets,
+            custom_features: evaluated.custom_features,
         };
         self.apply_document_state(document, evaluated.program, *evaluated.brep_scope);
     }

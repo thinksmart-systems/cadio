@@ -13,6 +13,7 @@ pub mod assembly;
 pub mod body;
 pub mod cache;
 pub mod config;
+pub mod custom_feature;
 pub mod design;
 pub mod dsl_tokens;
 pub mod eval;
@@ -44,6 +45,7 @@ pub use config::{
     Configuration, ConfigurationBomRow, ConfigurationError, ConfigurationExport,
     ConfigurationOutcome, PartMetrics, evaluate_configurations, export_configurations,
 };
+pub use custom_feature::{CustomFeature, CustomFeatureError, CustomFeatureRegistry};
 pub use design::{Duplicate, FeatureError, FeatureId, Finding, Outcome};
 pub use dsl_tokens::{DslToken, DslTokenKind, tokenize_rust_dsl};
 pub use eval::{
@@ -103,6 +105,9 @@ pub fn emit(parts: &[Part], manifest: &Manifest) -> Document {
         for (target, expr) in part.bindings() {
             document.bindings.insert(target.clone(), expr.clone());
         }
+        document
+            .custom_features
+            .extend(part.custom_features().iter().cloned());
         for record in part.lower() {
             document.push(record);
         }

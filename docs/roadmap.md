@@ -1,15 +1,17 @@
 # Tracer-bullet roadmap
 
-The long-term target is a complete independent CAD stack, not merely enough
-geometry to decode one file. The following sequence is a delivery strategy,
-not an implemented-format or platform matrix.
+The long-term target is a complete independent CAD stack. The
+[product roadmap](product/roadmap.md#research-priorities) sets research
+priorities and the [kernel roadmap](kernel-roadmap.md#kernel-feature-and-kernel-eval)
+pairs geometric operations with independent checks. This document tracks
+delivery dependencies. Each capability needs separate evidence of support.
 
 ## Product ladder
 
-`docs/product/vision.md` states the mission and the deliberate omissions;
-`docs/adr/0005-document-is-a-typed-command-program.md` records the shape. This
-ladder is the order in which those claims become true. Each rung is gated on the
-previous one being real, and no rung is a time estimate.
+The [vision](product/vision.md) states the mission and deliberate omissions.
+[ADR 0005](adr/0005-document-is-a-typed-command-program.md) records the
+document design. The P numbers below identify successive rungs in delivery
+order. Each rung depends on the previous one and carries no time estimate.
 
 | Rung | Capability | Gate |
 | --- | --- | --- |
@@ -190,7 +192,7 @@ changed parameter, refusing to compare across units.
 
 Exchange now writes and reads multiple formats (STEP, ASCII/binary STL, 3MF, glTF, DXF, SVG, PDF), and industrial STEP AP214/AP242 interop is backed by modular Check → Clean healing (`HealOptions::industrial()`, `HealRuleStats`) in `cadio-kernel/src/heal.rs` covering pcurve clamping, small-geometry absorption, periodic seam alignment, sliver-face collapse, and manifoldising. Capabilities and honest limits remain explicit: general free-form B-rep booleans and arbitrary face-to-face blends are still refused outside their stated closures.
 
-What a person (or agent across **266** registered commands) can do today, in the window:
+What a person (or agent across **270** registered commands) can do today, in the window:
 
 - start a document in mm, cm, m or in — the unit is a document property and the status
   bar names it — build a box, a cylinder or a slot with rounded ends from parameter rows
@@ -229,7 +231,7 @@ What a person (or agent across **266** registered commands) can do today, in the
   and a radius longer than the edge beside it is refused in words;
 - **let an agent drive the window**: `CADIO_AGENT=1 cadio` opens a Unix socket in the runtime
   directory (`0600`, a per-launch token in a `0600` file), `cadio mcp` bridges an MCP client onto it,
-  and the tools are the commands — **266** of them, with the schemas they were declared with. A client
+  and the tools are the commands — **270** of them, with the schemas they were declared with. A client
   can build a body, cut a hole, read `observe.report` and take a **picture** (`view.capture`, rendered
   by the same renderer the window paints with), all without a pointer or a keystroke; the status bar
   names each call (`agent · view.capture · 36.9 ms · 5 calls`) and the journal keeps the record. A call
