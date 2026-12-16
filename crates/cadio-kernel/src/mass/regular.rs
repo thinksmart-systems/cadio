@@ -92,7 +92,8 @@ fn projected_terms(
             reach = reach.max(Vector3::from(p).length());
         }
         let budget = length * tolerance;
-        let [fine, mid, coarse] = [1, 2, 4].map(|stride| strips(surface, &points, stride));
+        let walk = |stride| strips(surface, &points, stride, tolerance);
+        let (fine, mid, coarse) = (walk(1)?, walk(2)?, walk(4)?);
         let extrapolate = |a: f64, b: f64| a + (a - b) / 3.;
         let area = extrapolate(fine.0, mid.0);
         let flux = extrapolate(fine.1, mid.1);
@@ -105,23 +106,14 @@ fn projected_terms(
     None
 }
 
-fn strips(surface: &NurbsSurface, points: &[(f64, f64)], stride: usize) -> (f64, f64) {
+fn strips(
+    surface: &NurbsSurface,
+    points: &[(f64, f64)],
+    stride: usize,
+    tolerance: f64,
+) -> Option<(f64, f64)> {
     let mut area = 0.;
     let mut term = 0.;
-    let ([start, _], _) = surface.domain();
-    let mut integrate = |end: f64, v: f64, delta: f64| {
-        for (a, b) in spans(&surface.knots_u, start, end) {
-            let half = (b - a) * 0.5;
-            for (node, w) in GAUSS {
-                let u = a + half * (1. + node);
-                let (p, du, dv) = evaluate(surface, u, v);
-                let normal = du.cross(dv);
-                let weight = delta * w * half;
-                area += weight * normal.length();
-                term += weight * Vector3::from(p).dot(normal) / 3.;
-            }
-        }
-    };
     for pair in points.windows(stride + 1).step_by(stride) {
         let (u0, v0) = pair[0];
         let (u1, v1) = pair[stride];
@@ -133,8 +125,56 @@ fn strips(surface: &NurbsSurface, points: &[(f64, f64)], stride: usize) -> (f64,
         for (a, b) in spans(&surface.knots_v, v0.min(v1), v0.max(v1)) {
             let v = (a + b) * 0.5;
             let u = u0 + (u1 - u0) * ((v - v0) / (v1 - v0));
-            integrate(u, v, (b - a).copysign(v1 - v0));
+            let (da, dt) = strip(surface, u, v, tolerance)?;
+            let width = (b - a).copysign(v1 - v0);
+            area += width * da;
+            term += width * dt;
         }
     }
-    (area, term)
+    Some((area, term))
+}
+
+// Refining the boundary alone cannot see quadrature error along u.
+// Compare each primitive against its two halves. A linear displacement
+// sweeps area at a rate bounded by |dv| per unit of v.
+fn strip(surface: &NurbsSurface, end: f64, v: f64, tolerance: f64) -> Option<(f64, f64)> {
+    let sample = |a: f64, b: f64| {
+        let (mut area, mut flux) = (0., 0.);
+        let half = (b - a) * 0.5;
+        for (node, w) in GAUSS {
+            let (p, du, dv) = evaluate(surface, a + half * (1. + node), v);
+            let normal = du.cross(dv);
+            area += w * half * normal.length();
+            flux += w * half * Vector3::from(p).dot(normal) / 3.;
+        }
+        (area, flux)
+    };
+    let ([start, _], _) = surface.domain();
+    let intervals = spans(&surface.knots_u, start, end);
+    let mut area = 0.;
+    let mut flux = 0.;
+    let mut pending = Vec::new();
+    for &(a, b) in &intervals {
+        let (p, _, dv) = evaluate(surface, (a + b) * 0.5, v);
+        let reach = Vector3::from(p).length().max(tolerance);
+        let budget = tolerance * dv.length() / intervals.len() as f64;
+        pending.push((a, b, sample(a, b), budget, 0));
+        while let Some((lo, hi, whole, limit, depth)) = pending.pop() {
+            let mid = (lo + hi) * 0.5;
+            let left = sample(lo, mid);
+            let right = sample(mid, hi);
+            let da = left.0 + right.0;
+            let dt = left.1 + right.1;
+            if (da - whole.0).abs() <= limit && (dt - whole.1).abs() <= limit * reach {
+                area += da;
+                flux += dt;
+            } else if depth < 16 {
+                pending.push((mid, hi, right, limit * 0.5, depth + 1));
+                pending.push((lo, mid, left, limit * 0.5, depth + 1));
+            } else {
+                return None;
+            }
+        }
+    }
+    Some((area, flux))
 }

@@ -131,3 +131,29 @@ fn a_spatial_circle_converges_in_both_area_and_flux() {
         assert!(volume < disk * linear, "{volume}");
     }
 }
+
+#[test]
+fn unequal_weights_do_not_move_a_planar_trim() {
+    for weight in [1., 10., 100., 1000., 0.01] {
+        let mut body = box_with_support(1.);
+        let tol = Tolerance::for_scale(1.);
+        body.tolerance = tol;
+        for f in &mut body.shells[0].faces {
+            f.tolerance = tol;
+        }
+        for surface in &mut body.surfaces {
+            let SurfaceDef::Nurbs(patch) = surface else {
+                continue;
+            };
+            patch.control = [-5., 5.]
+                .map(|x| vec![Point3::new(x, -4., 1.), Point3::new(x, 4., 1.)])
+                .to_vec();
+            patch.knots_u = vec![0., 0., 1., 1.];
+            patch.weights = vec![vec![1.; 2], vec![weight; 2]];
+        }
+        let area = mass::try_area(&body).unwrap();
+        let volume = mass::try_volume(&body).unwrap();
+        assert!((area - 112.).abs() < 1e-6, "{weight} {area}");
+        assert!((volume - 64.).abs() < 1e-6, "{weight} {volume}");
+    }
+}
