@@ -48,7 +48,7 @@ fn direct_and_bound_height_edits_agree_with_clean_replay_and_reopen() {
         let source = if bound {
             SOURCE.replace(
                 "! units mm",
-                "! units mm\n! param H = 30\n! bind h1.above = H - 15\n! bind h8.z = H - 13.5",
+                "! units mm\n! param H = 30\n! bind h1.above = H - 15\n! bind h22.kind.offset = H - 13.5",
             )
         } else {
             SOURCE.to_owned()

@@ -519,16 +519,7 @@ fn build_enclosure_shell_document(dir: &Path) -> String {
         &registry,
         &mut session,
         "doc.occurrence",
-        json!({
-            "definition": f3,
-            "x": 0.0,
-            "y": 0.0,
-            "z": 16.5,
-            "spin": 0.0,
-            "tilt": 0.0,
-            "roll": 0.0,
-            "quantity": 1
-        }),
+        json!({"definition":f3,"quantity":1,"x":0.,"y":0.,"z":16.5,"spin":0.,"tilt":0.,"roll":0.}),
     );
 
     // f5: Internal PCB M3 standoff boss (8 x 8 x 6 mm with Ø3.2 mm bore), placed 4x on 80 x 45 mm pattern
@@ -603,6 +594,19 @@ fn build_enclosure_shell_document(dir: &Path) -> String {
             json!({"a":"f2","b":partner,"declared":0.,"tolerance":0.001}),
         );
     }
+    let anchor = |entity: &str| {
+        json!({
+            "entity":entity,"label":"center","origin":[0.,0.,0.],
+            "normal":[0.,0.,1.],"ref_axis":[1.,0.,0.]
+        })
+    };
+    call(
+        "doc.mate",
+        json!({
+            "id":"lid_axis","parent":anchor("f2"),"child":anchor("f4"),
+            "kind":{"kind":"slider","offset":16.5}
+        }),
+    );
     save_session_via_doc_save(&registry, &mut session, dir, "enclosure_shell.cadio")
 }
 

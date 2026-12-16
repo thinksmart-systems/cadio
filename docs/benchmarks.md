@@ -24,7 +24,7 @@ Five benchmarks author their parts in memory (nothing is added to `examples/`) a
 | --- | --- | --- | --- | --- | --- |
 | [`nema17_bracket.cadio`](../examples/benchmarks/nema17_bracket.cadio) | `b9a89da660d0a2f5989609e315eb5d5ac31b04451101b56154e5e3c4469b13d5` | `6` / `32` / `60` / `28697.8861` / `12982.3961` | `28768.5720` | `28697.8861` | `M3x10 Mounting Bolt` × `4` |
 | [`flanged_coupling.cadio`](../examples/benchmarks/flanged_coupling.cadio) | `345d3ead4a4db8886271dd6b586aa807cf89bf9e6471a764d27125cd16eef7d2` | `7` / `23` / `23` / `56609.7979` / `17816.6781` | `72613.4636` | `56609.7979` | `Drive Shaft Ø19.9` × `1`, `M6x16 Flange Bolt` × `4` |
-| [`enclosure_shell.cadio`](../examples/benchmarks/enclosure_shell.cadio) | `8e31f6022340d08dd962024098a45d5310614f3a963a7ab466b03e3162b3d65a` | `6` / `49` / `104` / `59051.7770` / `46823.8637` | `78846.3186` | `59051.7770` | `Enclosure Lid` × `1`, `PCB Standoff M3` × `4` |
+| [`enclosure_shell.cadio`](../examples/benchmarks/enclosure_shell.cadio) | `061a11e7731d4281e1b441f71dfd13ae7563ea23d592cd9e1866899cf68844bd` | `6` / `49` / `104` / `59051.7770` / `46823.8637` | `78846.3186` | `59051.7770` | `Enclosure Lid` × `1`, `PCB Standoff M3` × `4` |
 
 ---
 
@@ -86,7 +86,7 @@ Five benchmarks author their parts in memory (nothing is added to `examples/`) a
 
 **Placement and edits**
 
-The floor and walls share the parameter `wall`. The base lies at z = −15 mm. Each 6 mm post has its center at `wall - 12` so its foot stays on the inner floor. Five zero-gap fits require the lid and every post to touch the shell.
+The floor and walls share the parameter `wall`. The base lies at z = −15 mm. Each 6 mm post has its center at `wall - 12` so its foot stays on the inner floor. A slider mate keeps the lid centered and aligned. Set its offset to H − 13.5 for a blank of height H. Five zero-gap fits require the lid and every post to touch the shell.
 
 The benchmark exports `f2`, `f3` and `f5` individually and checks the closed solids and meshes. Its patch resizes the blank and lid to 110 × 70 mm and raises the wall thickness to 3 mm. The existing `f2` then measures 51288 mm³. The lid measures 23058.7964 mm³ and all four posts move to z = −9 mm.
 
