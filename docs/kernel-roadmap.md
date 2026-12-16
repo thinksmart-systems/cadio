@@ -1,7 +1,27 @@
 # Cadio Geometric Kernel Maturity Audit & Foundation Roadmap
 
-For the proposed evaluation of design intent, see
-[Blend Lab](product/blend-lab.md) and its external STEP controls.
+## Kernel Feature and Kernel Eval
+
+Plan a geometric operation and its independent evaluation together. **Kernel
+Feature** defines the supported construction, identity changes and reasons
+for refusal. **Kernel Eval** defines what a reviewer can measure on the result,
+which inputs challenge the claim and where the evidence stops. A new oracle
+that exposes a previously invisible defect is progress even when the measured
+success rate drops.
+
+| Feature question | Evaluation that accompanies it |
+| --- | --- |
+| Can a round cross a narrow face? | Compare the delivered radius with the stated requirement across the transition. Separate an allowed adjustment from a strict match. |
+| Can two blends share a support? | Track signed contact separation and analytical added volume through the loss of the flat. Retain infeasible requests as negative controls. |
+| Can an imported part be edited? | Report import, topology, mesh, named edit and round trip separately on pinned external inputs. |
+
+Start with [Blend Lab](product/blend-lab.md) and the [NIST controls](../fixtures/exchange/README.md#nist-geometry-controls).
+Next, evaluate the full housing and reserve unseen families before tuning.
+Use the [review checklist](agents/testing.md#kernel-eval) when extending any
+capability. These are engineering milestones. Product qualification still
+depends on evidence from the actual command and host being claimed.
+
+## Historical audit
 
 **Audit baseline:** `2026-11-20`
 **Scope:** `cadio-model`, `cadio-kernel`, and `cadio-exchange` (inspected directly against source at the recorded baseline).

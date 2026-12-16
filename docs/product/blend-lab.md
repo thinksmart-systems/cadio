@@ -24,14 +24,33 @@ They establish neither a NIST fillet standard nor a Cadio performance target.
 
 ## Reproduce two counterexamples
 
-Run from the repository root with dependencies cached. The [Rust example](../../crates/cadio-kernel/examples/blend_lab.rs)
-writes one JSON line per attempt. Check for all 31 distinct case, size and
-strategy combinations before interpreting a run. Missing or null checks are
-unmeasured. Process success only means the sweep completed.
+Run `just kernel-eval` from the repository root with dependencies cached.
+The [Rust example](../../crates/cadio-kernel/examples/blend_lab.rs) measures
+the returned bodies. An [independent scorer](../../scripts/kernel_eval.py)
+checks the raw values against a fixed 31-attempt schedule. To inspect the
+observations or rescore them separately, use a temporary directory.
 
 ```sh
-cargo run --offline --locked -p cadio-kernel --example blend_lab
+out=$(mktemp -d)
+cargo run --offline --locked --profile ci -p cadio-kernel --example blend_lab > "$out/observations.jsonl"
+python3 scripts/kernel_eval.py < "$out/observations.jsonl" > "$out/report.json"
 ```
+
+The JSON report groups results by section, strategy and control type.
+`met` means all listed checks hold for this section. `mismatch` has a measured
+contradiction, even if another value is unknown. `unmeasured` means evidence
+is incomplete, including agreement at sampled points alone. `refused` records
+an explicit unsupported operation. Selection errors and other construction
+errors are `failed`. An incomplete stream emits `missing` rows and exits
+nonzero. Duplicate or unexpected keys invalidate the run. A zero process exit
+indicates a complete run, including any geometric failures.
+
+Only the two-rib cases with `2r > 6` form the negative cohort. A refusal there
+is consistent with the geometric bound. Check its reason before calling it
+justified. A successful build there contradicts the independent-quarter
+construction. The rollover comparison always asks whether the nominal radius
+survived. These checks do not certify global contact, continuity or replay.
+Keep raw observations with the build revision and platform for comparison.
 
 Observations on kernel `a7f0189c` (macOS arm64, Rust 1.99.1, mm) give two
 useful regression targets. These observations describe that revision only.

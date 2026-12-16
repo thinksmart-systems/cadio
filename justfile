@@ -39,6 +39,12 @@ doc-check:
 spec-check:
     openspec validate --all --strict --no-interactive
 
+# Score the offline Blend Lab sections and emit one JSON report.
+kernel-eval:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{cargo}} run --quiet --offline --locked --profile ci -p cadio-kernel --example blend_lab | python3 scripts/kernel_eval.py
+
 # Report Cadio's build footprint; `just disk prune` drops stale ones.
 disk action="report":
     @sh scripts/disk.sh {{action}}

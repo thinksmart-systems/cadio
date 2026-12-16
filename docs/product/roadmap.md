@@ -4,6 +4,9 @@ This document defines Cadio's staged product roadmap from open-source CAD parity
 
 It complements — and never replaces — the crate-level [tracer-bullet roadmap](../roadmap.md) and the geometric foundation plan in [kernel-roadmap.md](../kernel-roadmap.md).
 
+Each modeling milestone pairs [Kernel Feature and Kernel Eval](../kernel-roadmap.md#kernel-feature-and-kernel-eval).
+State the supported operation and the independent evidence for it in the same review.
+
 ## 1. Positioning & Verified Baseline
 
 Cadio's mission in [vision.md](vision.md) is to make an engineering model a deterministic, inspectable, diffable computational object rather than an opaque binary file.

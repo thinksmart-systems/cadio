@@ -7,7 +7,8 @@
 
 ## 2. Evaluate the same intent
 
-- [ ] Emit per-case evidence for hard constraints, permitted adjustments, continuity, topology events and replay. Test mismatches, refusals, missing measurements and timeouts.
+- [x] Score both sections from raw measurements against a fixed schedule, separating negative controls, refusals, omissions and measured mismatches.
+- [ ] Extend evidence to permitted adjustments, continuity, topology events and replay. Isolate and report timeouts and crashes by attempt.
 - [ ] Compare one-shot construction, deterministic bounded search and a joint solution for overlapping blend regions. Review shape separately.
 - [ ] Publish the external case recipes, reviewed edge selections, independent checks and failure breakdown. Retest on unseen families.
 - [ ] Compare a Rust solver with its Wasm build outside the product. Measure host calls, resource limits and replay equality before deciding whether to propose a plugin host.

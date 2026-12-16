@@ -25,6 +25,28 @@ Do **not** create loose top-level `crates/cadio-app/tests/*.rs` binaries; add mo
 | Rust DSL builders, units/intervals, compile-time guards, or UI <-> DSL editing (`cadio-design`, `cadio-app` DSL) | Cover new primitives/ops in `crates/cadio-design/tests/dsl_feature_matrix.rs` (analytical mass/bounds + closure + pcurves), negative type rules in `crates/cadio-design/tests/compile_fail.rs` + `tests/ui/`, round-trip/diagnostics in `dsl_roundtrip_and_diagnostics.rs`, and major workflows in `dsl_golden_corpus.rs`. | `just test-dsl` |
 | Core geometry, B-Rep, exchange, or canonical document serialization (`cadio-model`, `cadio-kernel`, `cadio-exchange`) | Add analytical ground-truth, tolerance/boundary, and external round-trip tests in the owning crate (`Document::to_text()` must stay byte-canonical regardless of `serde_json` features). | Owning crate tests + `just check` |
 
+## Kernel Eval
+
+For each new or widened geometric claim, include the following evidence in
+its review. Use the smallest independent check that can disprove the claim.
+
+1. Name the operation, supported inputs, units, hard bounds, adjustable
+   targets and tolerances. Identify the observable property before solving.
+2. Supply a positive case, a case at the limit and a negative control with
+   an expected refusal or independently known contradiction. Check actual
+   geometry against an analytic result or a separately derived measurement.
+3. Compare the same cases and strategies on the base and proposed revisions.
+   Record the revision, platform, command, scheduled counts, changed outcomes
+   and unmeasured properties. A missing case stays in the denominator.
+4. Preserve a minimal counterexample when a check fails. Separate a solver
+   change from a changed oracle. Explain any tolerance or corpus change and
+   rerun both revisions before attributing an improvement to the solver.
+
+For the two blend sections run `just kernel-eval`. Test the evaluator with
+`python3 -B scripts/tests/test_kernel_eval.py`. See [Blend Lab](../product/blend-lab.md)
+for score interpretation. Use the [external STEP controls](../../fixtures/exchange/README.md#nist-geometry-controls)
+for exchange claims. Neither experiment is a universal release gate.
+
 ## Oracle & Hygiene Rules
 
 1. **Never weaken or delete assertions to silence failures.** Fix root causes in the owning crate or update explicitly stale specifications/citations when contracts intentionally evolve.

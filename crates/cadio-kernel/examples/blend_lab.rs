@@ -43,7 +43,8 @@ fn circumradius(a: Point3, b: Point3, c: Point3) -> f64 {
 }
 
 // Both stocks have only plane faces. Measure the new faces, excluding unused surfaces.
-fn radii(body: &Body) -> Option<(usize, f64, f64)> {
+fn radii(body: &Body) -> Option<(usize, f64, f64, bool)> {
+    let mut sampled = false;
     let mut samples = Vec::new();
     let mut count = 0;
     for face in body.shells.iter().flat_map(|s| &s.faces) {
@@ -52,6 +53,7 @@ fn radii(body: &Body) -> Option<(usize, f64, f64)> {
             SurfaceDef::Plane { .. } => continue,
             SurfaceDef::Cylinder { radius, .. } => samples.push(*radius),
             SurfaceDef::Nurbs(_) => {
+                sampled = true;
                 // These rollover ribbons run along u and have a unit v section domain.
                 for u in [0.1, 0.3, 0.5, 0.7, 0.9] {
                     let at = |v| pcurve::point_at(surface, (u, v));
@@ -69,7 +71,7 @@ fn radii(body: &Body) -> Option<(usize, f64, f64)> {
     }
     let min = samples.iter().copied().fold(f64::INFINITY, f64::min);
     let max = samples.into_iter().fold(0., f64::max);
-    Some((count, min, max))
+    Some((count, min, max, sampled))
 }
 
 // Label each contact by the rib wall its curved face reaches. Sorting the
@@ -99,9 +101,11 @@ fn signed_land(body: &Body) -> Option<f64> {
     Some(contacts[1]? - contacts[0]?)
 }
 
-fn observe(result: Result<Body, String>, r: f64, ribs: bool) -> Value {
+fn observe(result: Result<Body, Failure>, r: f64, ribs: bool) -> Value {
     let body = match result {
-        Err(reason) => return json!({"built": false, "reason": reason}),
+        Err(Failure(kind, reason)) => {
+            return json!({"built": false, "failure": kind, "reason": reason});
+        }
         Ok(body) => body,
     };
     if let Err(error) = validate::validate(&body) {
@@ -111,7 +115,8 @@ fn observe(result: Result<Body, String>, r: f64, ribs: bool) -> Value {
     let mut row = json!({"built": true, "valid": true,
         "mesh_closed": mesh.as_deref().ok().map(is_closed),
         "mesh_error": mesh.err().map(|e| e.to_string())});
-    if let Some((count, min, max)) = radii(&body) {
+    if let Some((count, min, max, sampled)) = radii(&body) {
+        row["radius_sampled"] = json!(sampled);
         row["curved_faces"] = json!(count);
         row["radius_mm"] = json!([min, max]);
         row["radius_matches"] = json!((min - r).abs().max((max - r).abs()) <= RADIUS_TOL_MM);
@@ -126,6 +131,7 @@ fn observe(result: Result<Body, String>, r: f64, ribs: bool) -> Value {
         let expected = LENGTH * (24. * 4. + 2. * 4. * 8. + 2. * r * r * (1. - FRAC_PI_4));
         match mass::try_volume(&body) {
             Ok(actual) if actual.is_finite() => {
+                row["volume_mm3"] = json!(actual);
                 row["volume_error_mm3"] = json!(actual - expected);
                 row["volume_matches"] = json!((actual - expected).abs() <= VOLUME_TOL_MM3);
             }
@@ -135,7 +141,7 @@ fn observe(result: Result<Body, String>, r: f64, ribs: bool) -> Value {
     row
 }
 
-fn report(case: &str, strategy: &str, r: f64, result: Result<Body, String>) {
+fn report(case: &str, strategy: &str, r: f64, result: Result<Body, Failure>) {
     let mut row = observe(result, r, case == "rib_roots");
     row["case"] = json!(case);
     row["strategy"] = json!(strategy);
@@ -143,8 +149,16 @@ fn report(case: &str, strategy: &str, r: f64, result: Result<Body, String>) {
     println!("{row}");
 }
 
-fn solve_error(error: KernelError) -> String {
-    error.to_string()
+struct Failure(&'static str, String);
+
+fn solve_error(error: KernelError) -> Failure {
+    let kind = match error {
+        KernelError::Unsupported { .. } => "refused",
+        KernelError::Degenerate { .. } => "degenerate",
+        KernelError::Ambiguous { .. } => "ambiguous",
+        KernelError::InvalidTopology { .. } => "invalid_topology",
+    };
+    Failure(kind, error.to_string())
 }
 
 fn narrow_face() -> Result<(), String> {
@@ -206,7 +220,8 @@ fn rib_roots() -> Result<(), String> {
             let result = fillet_edges(&stock, &[first], r, tol)
                 .map_err(solve_error)
                 .and_then(|step| {
-                    let second = longitudinal(&step.body, x, 0.)?;
+                    let second = longitudinal(&step.body, x, 0.)
+                        .map_err(|reason| Failure("selection", reason))?;
                     fillet_edges(&step.body, &[second], r, tol)
                         .map(|s| s.body)
                         .map_err(solve_error)
