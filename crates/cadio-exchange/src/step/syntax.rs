@@ -1050,6 +1050,7 @@ pub(super) fn surface_reference(
     surface: &SurfaceDef,
     scale: f64,
     tolerance: f64,
+    sphere_axis: Option<Vector3>,
 ) -> Result<u64, StepError> {
     let reference = match surface.clone() {
         SurfaceDef::Extrusion {
@@ -1099,11 +1100,9 @@ pub(super) fn surface_reference(
             entities.add("PLANE", format!("'',#{placement}"))
         }
         SurfaceDef::Sphere { centre, radius } => {
-            // A sphere's placement states its centre; its axis is the file's own up direction, which
-            // carries nothing about the surface.
             let placement = entities.placement(
                 centre,
-                Vector3::new(0.0, 0.0, 1.0),
+                sphere_axis.unwrap_or(Vector3::new(0.0, 0.0, 1.0)),
                 "SPHERICAL_SURFACE",
                 scale,
             )?;
@@ -1134,7 +1133,7 @@ pub(super) fn surface_reference(
             )
         }
         SurfaceDef::Offset { base, distance } => {
-            let base_ref = surface_reference(entities, &base, scale, tolerance)?;
+            let base_ref = surface_reference(entities, &base, scale, tolerance, None)?;
             entities.add(
                 "OFFSET_SURFACE",
                 format!("'',#{base_ref},{},.F.", real(distance * scale)),

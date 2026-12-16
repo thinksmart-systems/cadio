@@ -1,6 +1,37 @@
 use super::assembly_reader::RepresentationOwners;
 use super::*;
 
+/// Keep coaxial circular trims on latitudes. In a transverse chart a large cap
+/// contains both poles, so readers inferring seams from its 3D rim can pick the
+/// complementary patch. Existing UV curves require the original chart.
+fn spherical_trim_axes(body: &Body) -> BTreeMap<usize, Option<Vector3>> {
+    let mut axes = BTreeMap::new();
+    for face in body.shells.iter().flat_map(|s| &s.faces) {
+        if !matches!(body.surface(face.surface), Some(SurfaceDef::Sphere { .. })) {
+            continue;
+        }
+        if uses_vertex_loop(body, face) {
+            axes.insert(face.surface.0, None);
+            continue;
+        }
+        for coedge in face.loops.iter().flat_map(|ring| &ring.coedges) {
+            let curve = body.edge(coedge.edge).and_then(|e| body.curve(e.curve));
+            let Some(CurveDef::Circle { normal, .. }) = curve else {
+                axes.insert(face.surface.0, None);
+                break;
+            };
+            let axis = axes.entry(face.surface.0).or_insert(Some(*normal));
+            if coedge.pcurve.is_some()
+                || axis.is_some_and(|a| a.cross(*normal).length() > body.tolerance.angular)
+            {
+                *axis = None;
+                break;
+            }
+        }
+    }
+    axes
+}
+
 /// One instance of a part in an assembly, as the file places it.
 #[derive(Clone, Debug)]
 pub struct Instance {
@@ -601,13 +632,15 @@ pub(super) fn emit_body_brep(
         )?);
     }
 
+    let sphere_axes = spherical_trim_axes(body);
     let mut surface_refs = Vec::with_capacity(body.surfaces.len());
-    for surface in &body.surfaces {
+    for (index, surface) in body.surfaces.iter().enumerate() {
         surface_refs.push(surface_reference(
             entities,
             surface,
             scale,
             body.tolerance.linear,
+            sphere_axes.get(&index).copied().flatten(),
         )?);
     }
 
@@ -1331,4 +1364,43 @@ pub(super) fn is_metadata(entity: &str) -> bool {
         || entity.starts_with("DOCUMENT")
         || entity.starts_with("SURFACE_STYLE_RENDERING")
         || entity.starts_with("GENERAL_PROPERTY")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_spherical_end_keeps_its_rim_on_a_latitude_across_step() {
+        let source = include_str!("../../../../fixtures/exchange/spherical-end.step");
+        let (mut stock, _) = parse_step_with_report(source).unwrap();
+        let text = step_text(&stock, Unit::Millimetre).unwrap();
+        // Our own 3D trim reconstruction does not depend on the sphere chart.
+        // Inspect the serialized frame as a reader reconstructing UV would.
+        let part = Part21::parse(&text).unwrap();
+        let pole = part
+            .surfaces
+            .iter()
+            .find_map(|(_, surface)| match surface {
+                SurfaceEntity::Sphere { placement, .. } => {
+                    Some(part.placement_at(*placement, 1.).unwrap().1)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!((pole.y.abs() - 1.).abs() < 1e-12);
+
+        // A curve in the original parameter space pins that chart.
+        let face = stock.shells[0]
+            .faces
+            .iter_mut()
+            .find(|face| matches!(stock.surfaces[face.surface.0], SurfaceDef::Sphere { .. }))
+            .unwrap();
+        let index = face.surface.0;
+        face.loops[0].coedges[0].pcurve = Some(cadio_model::PCurve::Line2 {
+            from: cadio_model::Point2::new(0., 0.),
+            to: cadio_model::Point2::new(1., 0.),
+        });
+        assert_eq!(spherical_trim_axes(&stock)[&index], None);
+    }
 }
