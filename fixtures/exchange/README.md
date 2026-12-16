@@ -44,9 +44,26 @@ and round-trip outcomes separately. A secondary edit can succeed by cutting
 a hole. This does not measure fillet accuracy, PMI conformance or the
 [Blend Lab](../../docs/product/blend-lab.md) housing experiment.
 
-At kernel revision `a7f0189c` on macOS arm64, all six files read as solids
-with zero reported open edges and passed structural validation. Only FTC 08,
-09 and 11 produced closed triangle meshes with the body tolerance. FTC 06,
-07 and 10 expose a gap between what the imported topology states and what
-the mesher delivers. Investigate trims, shared edge sampling and triangle
-incidence before assigning the cause to either subsystem.
+### Reference observations
+
+At `a7f0189c` on macOS arm64 (Rust 1.99.1, Cargo profile `ci`), all six
+files read as solids with zero reported open edges and passed structural
+validation. These are observations on pinned inputs, outside the CI gates.
+
+| FTC | Closed mesh | Secondary edit | Offset | Shell | STEP round trip |
+| --- | --- | --- | --- | --- | --- |
+| 06 | no | fillet_edge | yes | no | yes |
+| 07 | no | none | no | no | yes |
+| 08 | yes | fillet_edge | no | no | no |
+| 09 | yes | fillet_edge | yes | yes | yes |
+| 10 | no | fillet_edge | yes | no | yes |
+| 11 | yes | fillet_edge | yes | yes | yes |
+
+The [probe](../../crates/cadio-exchange/examples/step_corpus_bench.rs) tries
+up to 32 edges and accepts the first structurally valid fillet. The solid
+round trip checks kind, validation and relative volume change up to 0.001.
+A failed probe can indicate a correct refusal. For example, FTC 06 reports
+a collapsing cylinder on offset during shelling. FTC 08 fails writing a
+plane direction. For FTC 06, 07 and 10, investigate trims, shared edge
+sampling and triangle incidence before attributing the open meshes to
+either the importer or the mesher.
