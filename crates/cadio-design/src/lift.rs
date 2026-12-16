@@ -186,7 +186,7 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
 
     let mut bindings = LiftContext::new(document);
     let param_order = topological_param_order(&document.parameters);
-    let (part_params, assembly_params) = partition_parameters(
+    let part_params = partition_parameters(
         document,
         &param_order,
         &part_order,
@@ -235,7 +235,7 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
         &mut bindings,
         &assembly_records,
         document,
-        &assembly_params,
+        &param_order,
         &mut used_fn_names,
     );
 
@@ -367,6 +367,7 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
 mod identity;
 mod mounts;
 mod outline;
+mod pattern;
 mod project;
 mod selectors;
 
@@ -3248,7 +3249,7 @@ fn emit_placement_expr(
     record: &Record,
     record_index: usize,
     [x, y, z]: [f64; 3],
-    [spin, tilt, roll]: [f64; 3],
+    angles: [f64; 3],
 ) {
     if x == 0.0
         && y == 0.0
@@ -3268,20 +3269,25 @@ fn emit_placement_expr(
         w.push_field(z, record, record_index, "z", "z", bindings);
         w.push_str("))");
     }
-    if spin != 0.0 || bindings.has(&record.id, "spin") {
-        w.push_str(".turned(");
-        w.push_field(spin, record, record_index, "spin", "spin", bindings);
-        w.push_str(")");
-    }
-    if tilt != 0.0 || bindings.has(&record.id, "tilt") {
-        w.push_str(".tilted(");
-        w.push_field(tilt, record, record_index, "tilt", "tilt", bindings);
-        w.push_str(")");
-    }
-    if roll != 0.0 || bindings.has(&record.id, "roll") {
-        w.push_str(".rolled(");
-        w.push_field(roll, record, record_index, "roll", "roll", bindings);
-        w.push_str(")");
+    emit_angles(w, bindings, record, record_index, angles);
+}
+
+fn emit_angles(
+    w: &mut SourceWriter,
+    bindings: &LiftContext<'_>,
+    record: &Record,
+    record_index: usize,
+    angles: [f64; 3],
+) {
+    for ((key, method), value) in [("spin", "turned"), ("tilt", "tilted"), ("roll", "rolled")]
+        .into_iter()
+        .zip(angles)
+    {
+        if value != 0.0 || bindings.has(&record.id, key) {
+            w.push_str(&format!(".{method}("));
+            w.push_field(value, record, record_index, key, key, bindings);
+            w.push_str(")");
+        }
     }
 }
 
@@ -3368,20 +3374,14 @@ fn emit_assembly_step(
         PATTERN_LINEAR => {
             let p: PatternLinearParams = serde_json::from_value(record.params.clone())
                 .map_err(|e| format!("invalid {PATTERN_LINEAR} params: {e}"))?;
-            let off = p.offset.unwrap_or([0.0, 0.0, 0.0]);
             let start_line = w.current_line();
             w.push_str(&format!(
                 "    assembly = assembly.pattern_linear({}, ",
                 rust_str(bindings.definition(&p.definition)?)
             ));
-            emit_placement_expr(w, imports, bindings, record, record_index, off, [0.; 3]);
+            pattern::emit_start(w, imports, bindings, record_index, record, p.offset)?;
             w.push_str(", [");
-            for (idx, val) in p.direction.iter().enumerate() {
-                if idx > 0 {
-                    w.push_str(", ");
-                }
-                w.push_str(&fmt_f64(*val));
-            }
+            push_vec3_fields(w, &p.direction, "direction", record, record_index, bindings);
             w.push_str(&format!("], {}, ", p.count.max(1)));
             w.push_field(
                 p.spacing,
@@ -3401,22 +3401,14 @@ fn emit_assembly_step(
                 .map_err(|e| format!("invalid {PATTERN_CIRCULAR} params: {e}"))?;
             let start_line = w.current_line();
             w.push_str(&format!(
-                "    assembly = assembly.pattern_circular({}, Placement::origin(), [",
+                "    assembly = assembly.pattern_circular({}, ",
                 rust_str(bindings.definition(&p.definition)?)
             ));
-            for (idx, val) in p.origin.iter().enumerate() {
-                if idx > 0 {
-                    w.push_str(", ");
-                }
-                w.push_str(&fmt_f64(*val));
-            }
+            pattern::emit_start(w, imports, bindings, record_index, record, None)?;
+            w.push_str(", [");
+            push_vec3_fields(w, &p.origin, "origin", record, record_index, bindings);
             w.push_str("], [");
-            for (idx, val) in p.axis.iter().enumerate() {
-                if idx > 0 {
-                    w.push_str(", ");
-                }
-                w.push_str(&fmt_f64(*val));
-            }
+            push_vec3_fields(w, &p.axis, "axis", record, record_index, bindings);
             w.push_str(&format!("], {}, ", p.count.max(1)));
             w.push_field(
                 p.angle_degrees,
@@ -3796,6 +3788,7 @@ fn unique_ident(base: &str, used: &mut BTreeSet<String>) -> String {
 }
 
 struct LiftContext<'a> {
+    pattern_seeds: BTreeMap<usize, (usize, &'a Record)>,
     definitions: BTreeMap<String, Option<String>>,
     final_parts: BTreeMap<String, String>,
     bindings_by_record: BTreeMap<&'a str, BTreeMap<&'a str, &'a str>>,
@@ -3813,6 +3806,7 @@ impl<'a> LiftContext<'a> {
             }
         }
         Self {
+            pattern_seeds: pattern::seeds(document),
             bindings_by_record,
             definitions: BTreeMap::new(),
             final_parts: BTreeMap::new(),
@@ -3915,10 +3909,10 @@ fn partition_parameters<'a>(
     part_order: &[String],
     part_records: &'a BTreeMap<String, Vec<(usize, &'a Record, String)>>,
     assembly_records: &[(usize, &'a Record)],
-) -> (BTreeMap<&'a str, Vec<&'a str>>, Vec<&'a str>) {
+) -> BTreeMap<&'a str, Vec<&'a str>> {
     let mut by_part: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
     if param_order.is_empty() {
-        return (by_part, Vec::new());
+        return by_part;
     }
     if part_order.len() == 1 && assembly_records.is_empty() {
         if let Some(part_name) = part_order.first()
@@ -3926,7 +3920,7 @@ fn partition_parameters<'a>(
         {
             by_part.insert(key.as_str(), param_order.to_vec());
         }
-        return (by_part, Vec::new());
+        return by_part;
     }
 
     let mut claimed: BTreeSet<&'a str> = BTreeSet::new();
@@ -3950,12 +3944,7 @@ fn partition_parameters<'a>(
         .map(|(_, r)| r.id.as_str())
         .collect();
     let asm_needed = referenced_params_for_records(document, &asm_ids);
-    let asm_params: Vec<&'a str> = param_order
-        .iter()
-        .copied()
-        .filter(|name| asm_needed.contains(name))
-        .collect();
-    claimed.extend(asm_params.iter().copied());
+    claimed.extend(asm_needed);
 
     if claimed.len() < param_order.len()
         && let Some(first_part) = part_order.first()
@@ -3974,7 +3963,7 @@ fn partition_parameters<'a>(
         by_part.insert(key.as_str(), merged);
     }
 
-    (by_part, asm_params)
+    by_part
 }
 
 fn has_unused_params(document: &Document, let_names: &[&str], record_ids: &BTreeSet<&str>) -> bool {

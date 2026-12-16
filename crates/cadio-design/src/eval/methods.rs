@@ -522,12 +522,22 @@ impl EvalCtx<'_> {
                         fields: p.fields(active_loop),
                     });
                 } else {
-                    for occ in added {
-                        ta.occurrence_metas.push(locked_placement_meta(
+                    let unit = cadio_model::Vector3::new(dir[0].value, dir[1].value, dir[2].value)
+                        .normalized()
+                        .ok_or_else(|| self.source.err(span, "invalid pattern direction"))?;
+                    for (i, occ) in added.iter().enumerate() {
+                        let mut meta = locked_placement_meta(
                             occ.placement,
                             line,
                             "expanded from pattern_linear",
-                        ));
+                        );
+                        placement::bind_linear(
+                            &mut meta,
+                            p,
+                            &spacing,
+                            [unit.x, unit.y, unit.z].map(|v| v * i as f64),
+                        );
+                        ta.occurrence_metas.push(meta);
                     }
                 }
                 Ok(Value::Assembly(ta))
@@ -570,12 +580,20 @@ impl EvalCtx<'_> {
                         fields: p.fields(active_loop),
                     });
                 } else {
-                    for occ in added {
-                        ta.occurrence_metas.push(locked_placement_meta(
+                    let rotations = crate::assembly::circular_rotations(
+                        axis_dir.each_ref().map(|v| v.value),
+                        count,
+                        angle_degrees.value,
+                    )
+                    .map_err(|e| self.source.err(span, e))?;
+                    for (occ, rot) in added.iter().zip(rotations) {
+                        let mut meta = locked_placement_meta(
                             occ.placement,
                             line,
                             "expanded from pattern_circular",
-                        ));
+                        );
+                        placement::bind_circular(&mut meta, p, &axis_origin, rot);
+                        ta.occurrence_metas.push(meta);
                     }
                 }
                 Ok(Value::Assembly(ta))
