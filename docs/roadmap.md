@@ -1,10 +1,10 @@
 # Tracer-bullet roadmap
 
-The long-term target is a complete independent CAD stack. The
-[product roadmap](product/roadmap.md#research-priorities) sets research
-priorities and the [kernel roadmap](kernel-roadmap.md#kernel-feature-and-kernel-eval)
-pairs geometric operations with independent checks. This document tracks
-delivery dependencies. Each capability needs separate evidence of support.
+The long-term target is a complete independent CAD stack. Choose near-term work
+from [verified design edits](product/roadmap.md#current-priority-verified-design-edits).
+This document tracks delivery dependencies. The
+[kernel roadmap](kernel-roadmap.md#kernel-feature-and-kernel-eval) pairs geometric
+operations with independent checks. Each capability needs its own evidence.
 
 ## Product ladder
 
