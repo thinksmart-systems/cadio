@@ -21,13 +21,16 @@ fn a_real_project_finding_reveals_the_statement_and_its_edit_rechecks_the_file()
         w.call("observe.design", json!({})).unwrap().result["status"],
         "findings"
     );
-    let (mut app, wb) = AgentCoreHarness::mount_with(move || {
-        let wb = std::rc::Rc::new(std::cell::RefCell::new(w));
-        (
-            cadio_app::shell_nsh::workbench(wb.clone(), signal(0), view()),
-            wb,
-        )
-    });
+    let (mut app, wb) = AgentCoreHarness::mount_with_tokens(
+        Some(cadio_app::theme::nsh::default_tokens()),
+        move || {
+            let wb = std::rc::Rc::new(std::cell::RefCell::new(w));
+            (
+                cadio_app::shell_nsh::workbench(wb.clone(), signal(0), view()),
+                wb,
+            )
+        },
+    );
     let mut press = |name: &str| {
         let reply = app.act(&[AgentStep::new(format!("cadio.{name}"), "press")]);
         assert!(reply[0].ok, "{name}: {reply:?}");
@@ -78,13 +81,16 @@ fn native_project_controls_add_one_typed_statement_and_undo_restores_the_actual_
         json!({"path":path,"trust_builder":true,"cache":path.join("test-body-cache")}),
     )
     .unwrap();
-    let (mut app, wb) = AgentCoreHarness::mount_with(move || {
-        let wb = std::rc::Rc::new(std::cell::RefCell::new(w));
-        (
-            cadio_app::shell_nsh::workbench(wb.clone(), signal(0), view()),
-            wb,
-        )
-    });
+    let (mut app, wb) = AgentCoreHarness::mount_with_tokens(
+        Some(cadio_app::theme::nsh::default_tokens()),
+        move || {
+            let wb = std::rc::Rc::new(std::cell::RefCell::new(w));
+            (
+                cadio_app::shell_nsh::workbench(wb.clone(), signal(0), view()),
+                wb,
+            )
+        },
+    );
     let mut press = |name: &str| {
         let result = app.act(&[AgentStep::new(format!("cadio.{name}"), "press")]);
         assert!(result[0].ok, "{name}: {result:?}");

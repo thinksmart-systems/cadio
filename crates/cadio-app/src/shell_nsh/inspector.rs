@@ -178,48 +178,61 @@ pub(super) fn refusal_card(w: Window) -> impl IntoElement {
             .flex_row()
             .w_full()
             .flex_wrap()
-            .gap(px(4.))
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(5.))
             .items_center()
-            .bg(color!(t, card))
+            .bg(crate::theme::nsh::card)
+            .border_b(px(1.))
+            .border_color(crate::theme::nsh::border)
+            .child(super::controls::ely::status_badge(
+                "Refused",
+                ely_nsh_base::BadgeVariant::Accent,
+                ely_nsh_base::Size::Small,
+            ))
             .child(
                 text(format!("{}  ·  {}", card.command, card.reason))
                     .flex_1()
                     .min_w(px(168.))
                     .text_size(px(t.text_body))
-                    .text_color(color!(t, warning)),
+                    .text_color(crate::theme::nsh::warning),
             );
         if w.read(|s| card.locate_target(s.session()).is_some()) {
-            row = row.child(button(
+            row = row.child(super::controls::ely::command_button(
                 w,
                 "outcome:refusal:locate",
                 "Locate",
                 "ui.refusal_recover",
                 json!({"action":"locate"}),
+                ely_nsh_base::ButtonVariant::Outline,
             ));
         }
         if card.can_reduce_50() {
-            row = row.child(button(
+            row = row.child(super::controls::ely::command_button(
                 w,
                 "outcome:refusal:reduce_50",
                 "Halve dimension",
                 "ui.refusal_recover",
                 json!({"action":"reduce_50"}),
+                ely_nsh_base::ButtonVariant::Outline,
             ));
         }
         row = row
-            .child(button(
+            .child(super::controls::ely::command_button(
                 w,
                 "outcome:refusal:open_task",
                 "Edit parameters",
                 "ui.task",
                 json!({"command":card.command,"params":card.params}),
+                ely_nsh_base::ButtonVariant::Outline,
             ))
-            .child(button(
+            .child(super::controls::ely::command_button(
                 w,
                 "outcome:refusal:dismiss",
                 "Dismiss",
                 "ui.dismiss_refusal",
                 json!({}),
+                ely_nsh_base::ButtonVariant::Quiet,
             ));
         pane(w, "outcome:refusal_card", row)
     })

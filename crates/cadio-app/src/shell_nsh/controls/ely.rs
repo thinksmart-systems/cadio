@@ -2,9 +2,22 @@
 //! command registry, `nsh-ui-sdk` semantic agent controls, and handle tracking.
 use super::*;
 use crate::session::params::ParamRow;
-use ely_nsh_base::{ButtonVariant, NumberFieldVariant, NumberRange, Size};
+use ely_nsh_base::{BadgeVariant, ButtonVariant, NumberFieldVariant, NumberRange, Size};
 
-pub(super) fn command_button(
+pub(in super::super) fn status_badge(
+    label: impl Into<SharedString>,
+    variant: BadgeVariant,
+    size: Size,
+) -> View {
+    view().flex_shrink_0().child(
+        ely_nsh_base::badge()
+            .label(label.into())
+            .variant(variant)
+            .size(size),
+    )
+}
+
+pub(in super::super) fn command_button(
     w: Window,
     name: impl Into<String>,
     label: impl Into<String>,

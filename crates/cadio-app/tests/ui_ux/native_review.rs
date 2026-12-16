@@ -102,18 +102,21 @@ fn the_mounted_review_panel_accepts_one_change_and_returns_to_saved_comparison()
         let path = Proposal::new();
         path.write("added by patch");
         let file = path.0.clone();
-        let (mut h, b) = AgentCoreHarness::mount_with(move || {
-            let mut b = Workbench::new();
-            let delta = b.call("doc.compare", json!({"path":file})).unwrap().result;
-            assert_eq!(delta["removed"].as_array().unwrap().len(), 1);
-            assert!(delta["added"].as_array().unwrap().is_empty());
-            b.call("doc.patch", json!({"path":file})).unwrap();
-            let b = std::rc::Rc::new(std::cell::RefCell::new(b));
-            (
-                cadio_app::shell_nsh::workbench(b.clone(), signal(0u64), view()),
-                b,
-            )
-        });
+        let (mut h, b) = AgentCoreHarness::mount_with_tokens(
+            Some(cadio_app::theme::nsh::default_tokens()),
+            move || {
+                let mut b = Workbench::new();
+                let delta = b.call("doc.compare", json!({"path":file})).unwrap().result;
+                assert_eq!(delta["removed"].as_array().unwrap().len(), 1);
+                assert!(delta["added"].as_array().unwrap().is_empty());
+                b.call("doc.patch", json!({"path":file})).unwrap();
+                let b = std::rc::Rc::new(std::cell::RefCell::new(b));
+                (
+                    cadio_app::shell_nsh::workbench(b.clone(), signal(0u64), view()),
+                    b,
+                )
+            },
+        );
         let label = |h: &mut AgentCoreHarness, name: &str| {
             h.snapshot(AgentSnapshotOptions::default())
                 .into_iter()

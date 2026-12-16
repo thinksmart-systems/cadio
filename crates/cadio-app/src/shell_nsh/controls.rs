@@ -3,7 +3,7 @@
 pub(super) mod context;
 mod custom_features;
 mod document_metadata;
-mod ely;
+pub(super) mod ely;
 mod inspection;
 mod kinematics;
 mod pending;
@@ -1251,25 +1251,32 @@ pub fn workbench(
                     .bg(crate::theme::nsh::secondary)
                     .border_b(px(1.))
                     .border_color(crate::theme::nsh::border)
+                    .child(ely::status_badge(
+                        "Recovery",
+                        ely_nsh_base::BadgeVariant::Ink,
+                        ely_nsh_base::Size::Small,
+                    ))
                     .child(
                         text("Unsaved work is available for recovery")
                             .flex_1()
                             .text_size(px(t.text_caption))
                             .text_color(crate::theme::nsh::foreground),
                     )
-                    .child(button(
+                    .child(ely::command_button(
                         w,
                         "recovery:recover",
                         "Recover",
                         "doc.recover",
                         json!({}),
+                        ely_nsh_base::ButtonVariant::Accent,
                     ))
-                    .child(button(
+                    .child(ely::command_button(
                         w,
                         "recovery:discard",
                         "Discard recovery",
                         "doc.discard_recovery",
                         json!({}),
+                        ely_nsh_base::ButtonVariant::Outline,
                     ))
             } else {
                 view()
