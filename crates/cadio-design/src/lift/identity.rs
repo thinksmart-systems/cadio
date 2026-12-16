@@ -49,15 +49,65 @@ impl<'a> LiftContext<'a> {
                 .unwrap_or(raw_feat_id);
             let final_id = unique_feature_id(preferred, &mut used_ids);
             if let Some(entity) = created {
-                self.definitions
-                    .entry(entity.clone())
-                    .and_modify(|reference| *reference = None)
-                    .or_insert_with(|| Some(format!("{part_name}/{final_id}")));
+                self.bind_entity(entity, format!("{part_name}/{final_id}"));
             }
             chosen_ids.insert(record_index, final_id);
         }
 
         chosen_ids
+    }
+
+    fn bind_entity(&mut self, entity: &str, qualified: String) {
+        self.definitions
+            .entry(entity.to_owned())
+            .and_modify(|reference| *reference = None)
+            .or_insert(Some(qualified));
+    }
+
+    /// The flat assembly owns these placements, so their references use
+    /// leaf names, unlike occurrences kept inside the part history.
+    pub(super) fn bind_placements(
+        &mut self,
+        assembly: &str,
+        records: &[(usize, &Record)],
+    ) -> Result<(), String> {
+        let mut names = crate::assembly::LeafNames::default();
+        for &(_, record) in records {
+            let count = match record.command.as_str() {
+                OCCURRENCE => 1,
+                PATTERN_LINEAR | PATTERN_CIRCULAR => {
+                    cadio_model::commands::validate_record(&record.command, &record.params)?;
+                    record.params["count"]
+                        .as_u64()
+                        .expect("validated pattern count") as usize
+                }
+                _ => continue,
+            };
+            let Some(definition) = record.params["definition"].as_str() else {
+                continue;
+            };
+            let mut ids = names.reserve(assembly, self.definition(definition)?, count);
+            if let Some(created) = record.resolved.get("created") {
+                if created.len() != count {
+                    return Err(format!("placement count mismatch for {}", record.id));
+                }
+                for (entity, id) in created.iter().zip(ids) {
+                    self.bind_entity(entity, id);
+                }
+            } else if record.command == OCCURRENCE {
+                self.bind_entity(&record.id, ids.next().expect("one placement"));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn placed_mate(&self, record: &Record) -> Result<MateParams, String> {
+        let mut mate: MateParams = serde_json::from_value(record.params.clone())
+            .map_err(|e| format!("invalid {MATE} params: {e}"))?;
+        for anchor in [&mut mate.parent, &mut mate.child] {
+            anchor.entity = self.definition(&anchor.entity)?.to_owned();
+        }
+        Ok(mate)
     }
 
     pub(super) fn definition<'b>(&'b self, name: &'b str) -> Result<&'b str, String> {

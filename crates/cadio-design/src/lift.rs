@@ -232,7 +232,7 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
     let (assembly_fn_names, assembly_entries) = mounts::emit(
         &mut body,
         &mut imports,
-        &bindings,
+        &mut bindings,
         &assembly_records,
         document,
         &assembly_params,
@@ -3322,8 +3322,8 @@ fn emit_assembly_step(
             let start_line = w.current_line();
             w.push_str(&format!(
                 "    assembly = assembly.fit({}, {}, mm(",
-                rust_str(&p.a),
-                rust_str(&p.b)
+                rust_str(bindings.definition(&p.a)?),
+                rust_str(bindings.definition(&p.b)?)
             ));
             w.push_field(
                 p.declared,
@@ -3348,8 +3348,7 @@ fn emit_assembly_step(
             Ok(())
         }
         MATE => {
-            let p: MateParams = serde_json::from_value(record.params.clone())
-                .map_err(|e| format!("invalid {MATE} params: {e}"))?;
+            let p = bindings.placed_mate(record)?;
             imports.mate = true;
             let start_line = w.current_line();
             w.push_str(&format!(

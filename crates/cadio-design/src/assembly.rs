@@ -21,6 +21,29 @@ use cadio_model::{
 use crate::placement::Placement;
 use crate::unit::{Length, Millimetre, mm};
 
+/// Leaf names count placements per parent and definition. A BOM quantity
+/// still gives one address. A pattern reserves one address per placement.
+#[derive(Default)]
+pub(crate) struct LeafNames(BTreeMap<(String, String), usize>);
+
+impl LeafNames {
+    pub(crate) fn reserve(
+        &mut self,
+        parent: &str,
+        definition: &str,
+        count: usize,
+    ) -> impl Iterator<Item = String> + use<> {
+        let n = self
+            .0
+            .entry((parent.to_owned(), definition.to_owned()))
+            .or_default();
+        let start = *n;
+        *n += count;
+        let prefix = format!("{parent}/{definition}#");
+        (start..*n).map(move |i| format!("{prefix}{}", i + 1))
+    }
+}
+
 /// One definition placed at the bottom of an assembly tree: where it sits, and how many.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Leaf {
@@ -444,7 +467,7 @@ impl Assembly {
             }
         }
         let mut leaves = Vec::new();
-        let mut seen = BTreeMap::new();
+        let mut names = LeafNames::default();
         while let Some((index, start, here, parent, multiplier, mut path)) = stack.pop() {
             visited.insert(index);
             let assembly = &assemblies[index];
@@ -475,14 +498,13 @@ impl Assembly {
                     ));
                     break;
                 }
-                let count = seen
-                    .entry((here.clone(), occ.definition.clone()))
-                    .or_insert(0);
-                *count += 1;
                 let mut source = path.clone();
                 source.push((index, i));
                 leaves.push(Leaf {
-                    id: format!("{here}/{}#{count}", occ.definition),
+                    id: names
+                        .reserve(&here, &occ.definition, 1)
+                        .next()
+                        .expect("one placement"),
                     definition: occ.definition.clone(),
                     placement: placed,
                     local: occ.placement,

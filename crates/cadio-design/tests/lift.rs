@@ -211,7 +211,7 @@ fn lifts_complete_typed_document_with_links_and_scaffolds_project() {
     assert!(
         lifted
             .source
-            .contains(".fit(\"chassis_inst#1\", \"chassis/hollow\"")
+            .contains(".fit(\"assembly/chassis/hollow#1\", \"chassis/hollow\"")
     );
     assert!(!lifted.source.contains("Command::CreateProfile"));
     assert!(!lifted.source.contains("arcs: Vec::new()"));

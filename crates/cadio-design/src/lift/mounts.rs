@@ -2,11 +2,11 @@
 use super::*;
 use cadio_model::OccurrencePlacement as At;
 
-pub(super) fn emit(
+pub(super) fn emit<'a>(
     body: &mut SourceWriter,
     imports: &mut UsedImports,
-    bindings: &LiftContext<'_>,
-    assembly_records: &[(usize, &Record)],
+    bindings: &mut LiftContext<'a>,
+    assembly_records: &[(usize, &'a Record)],
     document: &Document,
     assembly_params: &[&str],
     used_fn_names: &mut BTreeSet<String>,
@@ -160,14 +160,16 @@ type Group<'a> = (String, Vec<Step<'a>>);
 
 fn collect<'a>(
     records: &[(usize, &'a Record)],
-    bindings: &LiftContext<'a>,
+    bindings: &mut LiftContext<'a>,
 ) -> Result<Vec<Group<'a>>, String> {
     if !records
         .iter()
         .any(|(_, r)| r.params.get("assembly_path").is_some())
     {
+        let name = "assembly";
+        bindings.bind_placements(name, records)?;
         return Ok(vec![(
-            "assembly".into(),
+            name.into(),
             records.iter().map(|&(i, r)| Step::Original(i, r)).collect(),
         )]);
     }
