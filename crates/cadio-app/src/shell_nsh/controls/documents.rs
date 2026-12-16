@@ -19,25 +19,28 @@ pub(super) fn panels(w: Window) -> View {
                 "confirm",
                 row()
                     .h(px(t.row_height))
+                    .px(px(8.))
                     .bg(crate::theme::nsh::muted)
                     .gap(px(8.))
                     .child(
                         text(format!("Discard unsaved changes to {title}?"))
                             .text_color(crate::theme::nsh::foreground),
                     )
-                    .child(button(
+                    .child(ely::command_button(
                         w,
                         "confirm:cancel",
                         "Keep editing",
                         "ui.escape",
                         json!({}),
+                        ely_nsh_base::ButtonVariant::Outline,
                     ))
-                    .child(button(
+                    .child(ely::command_button(
                         w,
                         "confirm:close",
                         "Discard and close",
                         "ui.close_tab",
-                        json!({"index":index,"discard":true}),
+                        json!({"index": index, "discard": true}),
+                        ely_nsh_base::ButtonVariant::Accent,
                     )),
             )
         }))

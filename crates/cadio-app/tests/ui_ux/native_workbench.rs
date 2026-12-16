@@ -415,17 +415,18 @@ fn save_then_reopen_replays_the_same_body_and_leaves_the_new_tab_clean() {
 fn closing_a_dirty_tab_through_a_mounted_control_requires_an_explicit_choice() {
     use nsh_core::prelude::*;
     use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
-    let (mut harness, state) = AgentCoreHarness::mount_with(|| {
-        let state = std::rc::Rc::new(std::cell::RefCell::new(Workbench::new()));
-        state
-            .borrow_mut()
-            .call("doc.create_body", json!({}))
-            .unwrap();
-        (
-            cadio_app::shell_nsh::workbench(state.clone(), signal(0), view()),
-            state,
-        )
-    });
+    let (mut harness, state) =
+        AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
+            let state = std::rc::Rc::new(std::cell::RefCell::new(Workbench::new()));
+            state
+                .borrow_mut()
+                .call("doc.create_body", json!({}))
+                .unwrap();
+            (
+                cadio_app::shell_nsh::workbench(state.clone(), signal(0), view()),
+                state,
+            )
+        });
     let mut press = |name: &str| {
         let r = harness.act(&[AgentStep::new(format!("cadio.{name}"), "press")]);
         assert!(r[0].ok, "{r:?}");

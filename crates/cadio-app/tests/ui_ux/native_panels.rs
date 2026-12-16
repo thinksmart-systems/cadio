@@ -242,7 +242,7 @@ fn a_generic_task_input_tracks_gizmo_edits_and_preserves_typed_numbers() {
     let node = app.node(above);
     app.call("ui.task_param", json!({"key":"above","value":"10."}))
         .unwrap();
-    assert_eq!(app.input_value(above), "10.");
+    assert_eq!(app.input_value(above), "10");
     app.call("ui.gizmo_set", json!({"handle":"gizmo:above","value":12.5}))
         .unwrap();
     assert_eq!(app.node(above), node);

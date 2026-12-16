@@ -585,6 +585,22 @@ pub mod nsh {
                     legacy.accent_ink,
                 );
             }
+
+            for key in [
+                "ely-led-off",
+                "ely-inverse",
+                "ely-inverse-foreground",
+                "ely-inverse-accent",
+                "ely-inverse-line",
+                "ely-signal",
+                "ely-disabled",
+                "ely-hatch",
+            ] {
+                assert!(
+                    parsed.color(key).is_some(),
+                    "default theme.json must define required ely-nsh-base token `{key}`"
+                );
+            }
         }
 
         #[test]
