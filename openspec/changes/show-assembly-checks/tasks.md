@@ -2,3 +2,4 @@
 - [x] Scope results to a tab and a document revision.
 - [x] Operate the native window with a floating, seated and intersecting lid.
 - [x] Verify configuration invalidation and missing partners through the mounted inspector.
+- [x] Verify clean and interfering reports follow the evaluated history prefix in both directions.

@@ -2,7 +2,7 @@
 
 ### Requirement: Current assembly findings in the native inspector
 
-The native inspector SHALL offer an explicit assembly check when a fit declaration is active. It SHALL display the result of the shared diagnostic command only for the checked document and revision. A failed or unverified check SHALL NOT be shown as a clean result.
+The native inspector SHALL offer an explicit assembly check when a fit declaration is active. It SHALL display the result of the shared diagnostic command only for the checked document, revision and rollback position. A failed or unverified check SHALL NOT be shown as a clean result.
 
 #### Scenario: A lid sits above its declared seat
 
@@ -20,3 +20,9 @@ The native inspector SHALL offer an explicit assembly check when a fit declarati
 
 - **WHEN** the partner of a declared fit is hidden
 - **THEN** the inspector reports the missing pair without claiming success
+
+#### Scenario: The rollback bar changes which bodies participate
+
+- **WHEN** the user checks a seated pair and rolls forward to include an interfering body
+- **THEN** the clean result disappears and checking again reports interference
+- **AND** rolling back past the interfering body hides the previous interference result
