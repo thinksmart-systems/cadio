@@ -2,6 +2,21 @@
 
 Cadio stores engineering models as deterministic `# cadio-document 2` Document Programs: human-readable, diffable command histories that replay into identical pure-Rust B-Rep geometry in the desktop workbench (`just ui`), CLI (`cadio run`), Unix socket (`cadio agent`), and MCP (`cadio mcp`).
 
+## Edit a PCB enclosure
+
+Open [the enclosure](verified-edits/pcb_enclosure.cadio). In the base design select the front wall of the housing and change `H` from 30 to 38 mm. The floor stays at z = −15 mm. The shell keeps a 2.5 mm wall, four mounting axes remain at (±40, ±22.5) mm, and the 13 × 6 mm USB opening stays centred at z = −2.4 mm. The cover slides up by 8 mm. Inspect the PCB sheet and the six BOM rows. The assembly exports twelve solids, including four standoffs and four simplified fasteners.
+
+To inspect the failure cases, activate a saved configuration and use **Check assembly**. The named configurations override the base expressions. All three 38 mm variants have the same sum of part volumes.
+
+| Configuration | Height (mm) | Cover centre z (mm) | Expected check |
+| --- | ---: | ---: | --- |
+| Standard | 30 | 16.5 | Seated |
+| OldCover | 38 | 16.5 | Cover intersects the shell |
+| Floating | 38 | 26.5 | No overlap, but 2 mm above the seat |
+| Seated | 38 | 24.5 | Seated, USB clearance 0.5 mm |
+
+The port and fasteners are envelopes. This example does not establish thread engagement, tolerances or manufacturing readiness. Draft configurations can be saved and exported for inspection. Run `bash scripts/check-step-transfer.sh step_transfer::pcb_enclosure::` with an Open CASCADE development installation to check the saved assemblies in an independent reader.
+
 ## Interactive Start Surface Gallery (`examples/gallery/`)
 
 All six gallery models below are wired directly into the desktop **Start Surface (`EXAMPLES / GALLERY`)** for one-click loading:
