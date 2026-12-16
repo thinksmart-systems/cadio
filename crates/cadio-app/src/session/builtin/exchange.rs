@@ -39,7 +39,7 @@ pub struct ImportStepParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportStepParams {
-    /// A part in local coordinates. Omit to write the assembly, or the selected/last standalone part.
+    /// A part in local coordinates. Omit to write the evaluated document, including all placed members.
     #[serde(default)]
     pub id: Option<String>,
     /// Where to write. Absent means the document's own name with a `.step` suffix.

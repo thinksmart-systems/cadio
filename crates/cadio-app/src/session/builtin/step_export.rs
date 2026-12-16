@@ -27,24 +27,35 @@ pub(super) fn run(
     params: ExportStepParams,
 ) -> Result<ExportStepResult, CommandError> {
     let path = resolve_export_path(ctx, params.path, "step")?;
-    if params.id.is_some()
-        || !ctx
+    let write_part = |id: &str| {
+        let (id, body) = export_body(ctx, Some(id))?;
+        cadio_exchange::write_step(Path::new(&path), &body, ctx.session.unit())
+            .map_err(|e| CommandError::Refused(e.to_string()))?;
+        Ok(ExportStepResult::Part {
+            path: path.clone(),
+            id,
+            faces: body.face_count(),
+        })
+    };
+    if let Some(id) = params.id {
+        return write_part(&id);
+    }
+
+    let model = document_parts(ctx.session, "").map_err(CommandError::Refused)?;
+    if model.parts.is_empty() {
+        return Err(CommandError::Refused(
+            "there is no body to write out".to_owned(),
+        ));
+    }
+    if let [part] = model.parts.as_slice()
+        && !ctx
             .session
             .computed_features()
             .iter()
             .any(|f| f.occurrence().is_some() || is_assembly_definition(f))
     {
-        let (id, body) = export_body(ctx, params.id.as_deref())?;
-        cadio_exchange::write_step(Path::new(&path), &body, ctx.session.unit())
-            .map_err(|e| CommandError::Refused(e.to_string()))?;
-        return Ok(ExportStepResult::Part {
-            path,
-            id,
-            faces: body.face_count(),
-        });
+        return write_part(&part.definition);
     }
-
-    let model = document_parts(ctx.session, "").map_err(CommandError::Refused)?;
     let parts: Vec<_> = model
         .parts
         .into_iter()

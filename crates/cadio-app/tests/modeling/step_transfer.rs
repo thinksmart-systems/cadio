@@ -132,6 +132,37 @@ fn single_part_export() {
 }
 
 #[test]
+fn unnamed_step_export_includes_every_standalone_member() {
+    let tmp = super::support::TempDirGuard::new("document-scope");
+    let source = tmp.path("shaft.cadio");
+    let all = tmp.path("all.step");
+    let shoulder = tmp.path("shoulder.step");
+    fs::write(
+        &source,
+        include_str!("../../../../examples/gallery/stepped_shaft.cadio"),
+    )
+    .unwrap();
+    let report = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":source}},
+            {"id":"doc.export_step","params":{"path":all}},
+            {"id":"doc.export_step","params":{"path":shoulder,"id":"f2"}}
+        ]),
+    );
+    assert_eq!(report["steps"][1]["result"]["instances"], 4);
+    let assembly = cadio_exchange::read_assembly(&all).unwrap();
+    let mut heights: Vec<_> = assembly.instances.iter().map(|i| i.placement.z).collect();
+    heights.sort_by(f64::total_cmp);
+    assert_eq!(heights, [0., 42., 54., 72.]);
+    let (part, _) = cadio_exchange::read_step(&shoulder).unwrap();
+    let center = cadio_kernel::mass::centroid(&part).unwrap();
+    assert!(center.z.abs() < 1e-8);
+    let volume = std::f64::consts::PI * 22. * 22. * 24.;
+    assert!((cadio_kernel::mass::try_volume(&part).unwrap() - volume).abs() < 1e-6);
+}
+
+#[test]
 fn assembly_import_and_export_transfer_the_same_world_instances() {
     let tmp = super::support::TempDirGuard::new("step-assembly");
     let input = tmp.path("input.step");
