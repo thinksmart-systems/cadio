@@ -543,7 +543,7 @@ pub(super) fn build_extrude_to_limit_standalone(
         return Err("standalone extrude_to_limit rebuild requires inline `points`".to_owned());
     };
     let profile = build_profile_from_outline(points, &params.arcs, &params.holes)?;
-    let scale = Session::resolve_unit_scale(params.unit.as_deref(), cadio_model::Unit::Millimetre)?;
+    let scale = cadio_model::Unit::Millimetre.length_scale_from(params.unit.as_deref())?;
     let base = match &params.plane {
         Some(plane_ref) => resolve_plane_ref_in_maps(
             datum_planes,
@@ -573,8 +573,7 @@ pub(super) fn build_loft_standalone(
             return Err("standalone loft rebuild requires inline section points".to_owned());
         };
         let profile = build_profile_from_outline(points, &spec.arcs, &spec.holes)?;
-        let scale =
-            Session::resolve_unit_scale(spec.unit.as_deref(), cadio_model::Unit::Millimetre)?;
+        let scale = cadio_model::Unit::Millimetre.length_scale_from(spec.unit.as_deref())?;
         let base = match &spec.plane {
             Some(plane_ref) => resolve_plane_ref_in_maps(
                 datum_planes,
@@ -627,7 +626,7 @@ pub(super) fn build_sweep_standalone(
         origin: source_plane.origin + source_plane.normal * at,
         ..source_plane
     };
-    let scale = Session::resolve_unit_scale(params.unit.as_deref(), cadio_model::Unit::Millimetre)?;
+    let scale = cadio_model::Unit::Millimetre.length_scale_from(params.unit.as_deref())?;
     let plane = match &params.plane {
         Some(plane_ref) => resolve_plane_ref_in_maps(
             datum_planes,
@@ -830,7 +829,7 @@ impl Session {
         let planes = self.datum_planes_map();
         let axes = self.datum_axes_map();
         let unavailable = self.unavailable_datums_map();
-        let scale = Self::resolve_unit_scale(unit, self.unit())?;
+        let scale = self.unit().length_scale_from(unit)?;
         resolve_plane_ref_in_maps(&planes, &axes, &unavailable, plane_ref, scale)
     }
 
@@ -857,7 +856,7 @@ impl Session {
         }
         validate_record(cadio_model::commands::MIRROR, &validation_val)?;
         let base = self.resolve_plane_word(params.plane.as_deref())?;
-        let scale = Self::resolve_unit_scale(params.unit.as_deref(), self.unit())?;
+        let scale = self.unit().length_scale_from(params.unit.as_deref())?;
         let origin = params
             .origin
             .map(|[x, y, z]| Point3::new(x * scale, y * scale, z * scale))
@@ -879,7 +878,7 @@ impl Session {
     pub fn create_datum_plane(&mut self, params: DatumPlaneParams) -> Result<Feature, String> {
         let params_value = serde_json::to_value(&params).map_err(|e| e.to_string())?;
         validate_record(DATUM_PLANE, &params_value)?;
-        let scale = Self::resolve_unit_scale(params.unit.as_deref(), self.unit())?;
+        let scale = self.unit().length_scale_from(params.unit.as_deref())?;
         let base = self.resolve_plane_word(params.plane.as_deref())?;
         let normal = params
             .normal
@@ -941,7 +940,7 @@ impl Session {
     pub fn create_datum_axis(&mut self, params: DatumAxisParams) -> Result<Feature, String> {
         let params_value = serde_json::to_value(&params).map_err(|e| e.to_string())?;
         validate_record(DATUM_AXIS, &params_value)?;
-        let scale = Self::resolve_unit_scale(params.unit.as_deref(), self.unit())?;
+        let scale = self.unit().length_scale_from(params.unit.as_deref())?;
         let axes = self.datum_axes_map();
         let planes = self.datum_planes_map();
         let unavailable = self.unavailable_datums_map();
@@ -1672,7 +1671,7 @@ impl Session {
             (profile, plane, Some(source_id), Some(embedded))
         };
 
-        let scale = Self::resolve_unit_scale(normalized.unit.as_deref(), self.unit())?;
+        let scale = self.unit().length_scale_from(normalized.unit.as_deref())?;
         let plane = match &normalized.plane {
             Some(plane_ref) => self.resolve_plane_ref(plane_ref, normalized.unit.as_deref())?,
             None => default_plane,
@@ -1746,7 +1745,7 @@ impl Session {
 
         let mut sections = Vec::with_capacity(params.sections.len());
         for spec in &params.sections {
-            let scale = Self::resolve_unit_scale(spec.unit.as_deref(), self.unit())?;
+            let scale = self.unit().length_scale_from(spec.unit.as_deref())?;
             let (profile, default_plane) = if let Some(feat) = &spec.feature {
                 self.loft_profile_from_feature(feat)?
             } else if let Some(points) = &spec.points {
@@ -1834,7 +1833,7 @@ impl Session {
         let params_value = serde_json::to_value(params).map_err(|e| e.to_string())?;
         validate_record(EXTRUDE_TO_LIMIT, &params_value)?;
 
-        let scale = Self::resolve_unit_scale(params.unit.as_deref(), self.unit())?;
+        let scale = self.unit().length_scale_from(params.unit.as_deref())?;
         let (profile, default_plane) = if let Some(feat) = &params.profile {
             self.loft_profile_from_feature(feat)?
         } else if let Some(points) = &params.points {

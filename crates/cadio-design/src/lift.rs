@@ -150,9 +150,9 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
     let mut part_records: BTreeMap<String, Vec<(usize, &Record, String)>> = BTreeMap::new();
     let mut assembly_records: Vec<(usize, &Record)> = Vec::new();
 
-    let projected = identity::projection_sources(document);
+    let local = identity::local_sources(document);
     for (index, record) in document.program.iter().enumerate() {
-        if identity::is_assembly_record(record, &projected) {
+        if identity::is_assembly_record(record, &local) {
             assembly_records.push((index, record));
             continue;
         }
@@ -557,23 +557,6 @@ impl SourceWriter {
         });
     }
 
-    fn push_param_num(&mut self, value: f64, param_name: &str) {
-        let formatted = fmt_param_f64(value);
-        let byte_start = self.buf.len();
-        let line = self.current_line();
-        self.push_str(&formatted);
-        let byte_end = self.buf.len();
-        self.literal_links.push(LiftedLiteralLink {
-            line,
-            byte_start,
-            byte_end,
-            record_index: usize::MAX,
-            json_key: param_name.to_owned(),
-            literal: formatted,
-            value,
-        });
-    }
-
     fn push_field(
         &mut self,
         value: f64,
@@ -587,39 +570,6 @@ impl SourceWriter {
             self.push_str(&format_rust_expr(expr));
         } else {
             self.push_num(value, record_index, json_key);
-        }
-    }
-
-    fn push_num_exact(&mut self, value: f64, record_index: usize, json_key: &str) {
-        let formatted = fmt_param_f64(value);
-        let byte_start = self.buf.len();
-        let line = self.current_line();
-        self.push_str(&formatted);
-        let byte_end = self.buf.len();
-        self.literal_links.push(LiftedLiteralLink {
-            line,
-            byte_start,
-            byte_end,
-            record_index,
-            json_key: json_key.to_owned(),
-            literal: formatted,
-            value,
-        });
-    }
-
-    fn push_field_exact(
-        &mut self,
-        value: f64,
-        record: &Record,
-        record_index: usize,
-        field_path: &str,
-        json_key: &str,
-        bindings: &LiftContext<'_>,
-    ) {
-        if let Some(expr) = bindings.get(&record.id, field_path) {
-            self.push_str(&format_rust_expr(expr));
-        } else {
-            self.push_num_exact(value, record_index, json_key);
         }
     }
 
@@ -1333,8 +1283,8 @@ fn emit_part_feature(
                 return Err("a projected mount cannot become a local occurrence".into());
             }
             let (p, quantity) = PlaceParams::read(&record.command, &record.params)?;
+            identity::require_local(&p.id, part_name, emitted)?;
             let method = if quantity.is_some() {
-                identity::require_local(&p.id, part_name, emitted)?;
                 "occurrence"
             } else {
                 "place_feature"
@@ -2644,7 +2594,7 @@ fn emit_part_feature(
                     None => w.push_str("None"),
                     Some(tol) => {
                         w.push_str("Some(");
-                        w.push_field_exact(
+                        w.push_field(
                             tol,
                             record,
                             record_index,
@@ -2660,7 +2610,7 @@ fn emit_part_feature(
                     None => w.push_str("None"),
                     Some(tol) => {
                         w.push_str("Some(");
-                        w.push_field_exact(
+                        w.push_field(
                             tol,
                             record,
                             record_index,
@@ -2698,7 +2648,7 @@ fn emit_part_feature(
                     rust_str(feature_id),
                     rust_str(target),
                 ));
-                w.push_field_exact(
+                w.push_field(
                     p.sew_tolerance,
                     record,
                     record_index,
@@ -2707,7 +2657,7 @@ fn emit_part_feature(
                     bindings,
                 );
                 w.push_str(", ");
-                w.push_field_exact(
+                w.push_field(
                     p.min_edge_length,
                     record,
                     record_index,
@@ -2724,7 +2674,7 @@ fn emit_part_feature(
                     rust_str(feature_id),
                     rust_str(&p.id),
                 ));
-                w.push_field_exact(
+                w.push_field(
                     p.sew_tolerance,
                     record,
                     record_index,
@@ -2733,7 +2683,7 @@ fn emit_part_feature(
                     bindings,
                 );
                 w.push_str(", min_edge_length: ");
-                w.push_field_exact(
+                w.push_field(
                     p.min_edge_length,
                     record,
                     record_index,
@@ -3371,57 +3321,8 @@ fn emit_assembly_step(
             w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
             Ok(())
         }
-        PATTERN_LINEAR => {
-            let p: PatternLinearParams = serde_json::from_value(record.params.clone())
-                .map_err(|e| format!("invalid {PATTERN_LINEAR} params: {e}"))?;
-            let start_line = w.current_line();
-            w.push_str(&format!(
-                "    assembly = assembly.pattern_linear({}, ",
-                rust_str(bindings.definition(&p.definition)?)
-            ));
-            pattern::emit_start(w, imports, bindings, record_index, record, p.offset)?;
-            w.push_str(", [");
-            push_vec3_fields(w, &p.direction, "direction", record, record_index, bindings);
-            w.push_str(&format!("], {}, ", p.count.max(1)));
-            w.push_field(
-                p.spacing,
-                record,
-                record_index,
-                "spacing",
-                "spacing",
-                bindings,
-            );
-            w.push_line(", 1)?;");
-            let end_line = w.current_line() - 1;
-            w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
-            Ok(())
-        }
-        PATTERN_CIRCULAR => {
-            let p: PatternCircularParams = serde_json::from_value(record.params.clone())
-                .map_err(|e| format!("invalid {PATTERN_CIRCULAR} params: {e}"))?;
-            let start_line = w.current_line();
-            w.push_str(&format!(
-                "    assembly = assembly.pattern_circular({}, ",
-                rust_str(bindings.definition(&p.definition)?)
-            ));
-            pattern::emit_start(w, imports, bindings, record_index, record, None)?;
-            w.push_str(", [");
-            push_vec3_fields(w, &p.origin, "origin", record, record_index, bindings);
-            w.push_str("], [");
-            push_vec3_fields(w, &p.axis, "axis", record, record_index, bindings);
-            w.push_str(&format!("], {}, ", p.count.max(1)));
-            w.push_field(
-                p.angle_degrees,
-                record,
-                record_index,
-                "angle_degrees",
-                "angle_degrees",
-                bindings,
-            );
-            w.push_line(", 1)?;");
-            let end_line = w.current_line() - 1;
-            w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
-            Ok(())
+        PATTERN_LINEAR | PATTERN_CIRCULAR => {
+            pattern::emit(w, imports, bindings, record_index, record, entity_ids)
         }
         other => Err(format!("`{other}` has no typed `cadio-design` constructor")),
     }
@@ -3623,15 +3524,14 @@ fn unique_feature_id(base: &str, used: &mut BTreeSet<String>) -> String {
 
 use identity::collect_entity_ids;
 
+// These literals are evaluated again. Use the shortest round-tripping
+// decimal and keep integral values typed as floats in the generated Rust.
 fn fmt_f64(value: f64) -> String {
-    let clean = if value == 0.0 { 0.0 } else { value };
-    let text = format!("{clean:.4}");
-    let trimmed = text.trim_end_matches('0').trim_end_matches('.');
-    if trimmed.contains('.') {
-        trimmed.to_owned()
-    } else {
-        format!("{trimmed}.0")
+    let mut text = if value == 0.0 { 0.0 } else { value }.to_string();
+    if !text.contains('.') {
+        text.push_str(".0");
     }
+    text
 }
 
 fn rust_str(value: &str) -> String {
@@ -3788,6 +3688,7 @@ fn unique_ident(base: &str, used: &mut BTreeSet<String>) -> String {
 }
 
 struct LiftContext<'a> {
+    units: cadio_model::Unit,
     pattern_seeds: BTreeMap<usize, (usize, &'a Record)>,
     definitions: BTreeMap<String, Option<String>>,
     final_parts: BTreeMap<String, String>,
@@ -3806,6 +3707,7 @@ impl<'a> LiftContext<'a> {
             }
         }
         Self {
+            units: document.units,
             pattern_seeds: pattern::seeds(document),
             bindings_by_record,
             definitions: BTreeMap::new(),
@@ -4001,7 +3903,7 @@ fn emit_param_decls(
         };
         w.push_str(&format!("    let {name}: f64 = "));
         if let Some(value) = parse_single_float_literal(expr) {
-            w.push_param_num(value, name);
+            w.push_num(value, usize::MAX, name);
         } else {
             w.push_str(&format_rust_expr(expr));
         }
@@ -4030,22 +3932,6 @@ fn parse_single_float_literal(expr: &str) -> Option<f64> {
         Some(if value == 0.0 { 0.0 } else { value })
     } else {
         None
-    }
-}
-
-fn fmt_param_f64(value: f64) -> String {
-    let rounded = fmt_f64(value);
-    if let Ok(parsed) = rounded.parse::<f64>()
-        && (parsed - value).abs() < 1e-12
-    {
-        return rounded;
-    }
-    let clean = if value == 0.0 { 0.0 } else { value };
-    let text = format!("{clean}");
-    if text.contains('.') || text.contains('e') || text.contains('E') {
-        text
-    } else {
-        format!("{text}.0")
     }
 }
 

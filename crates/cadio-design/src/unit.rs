@@ -77,13 +77,7 @@ impl<U: Unit> Length<U> {
 
     /// The number this length is written as in `units`, which is what a record carries.
     pub fn in_unit(self, units: cadio_model::Unit) -> f64 {
-        let millimetres = self.millimetres();
-        match units {
-            cadio_model::Unit::Millimetre => millimetres,
-            cadio_model::Unit::Centimetre => millimetres / 10.0,
-            cadio_model::Unit::Metre => millimetres / 1000.0,
-            cadio_model::Unit::Inch => millimetres / 25.4,
-        }
+        self.millimetres() / units.millimetres_per_unit()
     }
 
     /// Whether two lengths agree within `tolerance` millimetres.

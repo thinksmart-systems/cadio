@@ -119,9 +119,9 @@ impl<'a> LiftContext<'a> {
     }
 }
 
-/// Projected instances have an identity in the feature history. Moving them to
+/// Placed and projected instances have an identity in the feature history. Moving them to
 /// the final assembly would rename them and build them after their consumers.
-pub(super) fn projection_sources(document: &Document) -> BTreeSet<&str> {
+pub(super) fn local_sources(document: &Document) -> BTreeSet<&str> {
     let mut sources: BTreeSet<_> = document
         .program
         .iter()
@@ -135,6 +135,14 @@ pub(super) fn projection_sources(document: &Document) -> BTreeSet<&str> {
             .program
             .iter()
             .filter_map(|r| r.resolved.get("beside")?.first().map(String::as_str)),
+    );
+    // An in-place move needs the instance before the assembly is emitted.
+    sources.extend(
+        document
+            .program
+            .iter()
+            .filter(|r| r.command == PLACE)
+            .filter_map(|r| r.params["id"].as_str()),
     );
     // The mate solver owns these placements. A standalone part cannot
     // project from a solved pose until it can evaluate the entire assembly.
@@ -172,7 +180,7 @@ pub(super) fn require_local(
     let id = strip_part_prefix(part, entity);
     if id.contains('/') || !emitted.contains(id) {
         return Err(format!(
-            "projection source `{entity}` must be built earlier in part `{part}`"
+            "source `{entity}` must be built earlier in part `{part}`"
         ));
     }
     Ok(())
