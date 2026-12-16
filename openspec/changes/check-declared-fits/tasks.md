@@ -1,0 +1,4 @@
+- [x] Reproduce both a falsely clean floating lid and a warning on an intentional clearance.
+- [x] Apply declared gap bands and preserve separate interference findings.
+- [x] Guard missing partners and distance errors with explicit unverified results.
+- [x] Exercise the unchanged enclosure geometry at the old, raised and seated lid positions.

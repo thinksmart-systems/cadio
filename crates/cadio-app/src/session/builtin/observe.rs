@@ -657,7 +657,7 @@ pub struct LintFinding {
 pub struct ContactEdgeInfo {
     pub a: String,
     pub b: String,
-    /// One of `"INTERSECTING"`, `"CONTACT"`, `"NEAR_GAP"`, `"DISJOINT"`.
+    /// One of `"INTERSECTING"`, `"CONTACT"`, `"NEAR_GAP"`, `"DISJOINT"`, `"UNVERIFIED"`.
     pub state: String,
     pub gap: f64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -847,10 +847,65 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
         .collect();
     let graph = cadio_kernel::contact::assembly_contact_graph(&refs, tolerance, contact_tols);
 
+    let mut fits = std::collections::BTreeMap::new();
+    for feature in session.computed_features().iter().filter(|f| !f.suppressed) {
+        let Some(recipe) = feature
+            .recipe
+            .as_ref()
+            .filter(|r| r.command == cadio_model::commands::FIT)
+        else {
+            continue;
+        };
+        let fit: cadio_model::commands::FitParams =
+            serde_json::from_value(recipe.params.clone())
+                .map_err(|error| CommandError::Refused(error.to_string()))?;
+        let mut pair = [
+            session.resolve_feature_alias(&fit.a).to_owned(),
+            session.resolve_feature_alias(&fit.b).to_owned(),
+        ];
+        pair.sort();
+        fits.entry(pair).or_insert_with(Vec::new).push(fit);
+    }
+
+    use cadio_kernel::contact::ContactState;
     let mut contact_edges = Vec::with_capacity(graph.pairs.len());
-    for edge in graph.pairs {
+    for mut edge in graph.pairs {
+        let pair = [edge.a.clone(), edge.b.clone()];
+        let declared = fits.remove(&pair).unwrap_or_default();
+        // Broad-phase separation is sufficient for collision checks. A specified
+        // clearance needs the actual distance even beyond the near-gap range.
+        if !declared.is_empty() && edge.state == ContactState::Disjoint && edge.gap_is_lower_bound {
+            let body = |id: &str| refs.iter().find(|(name, _)| name == id).map(|(_, b)| *b);
+            let gap = body(&edge.a)
+                .zip(body(&edge.b))
+                .and_then(|(a, b)| cadio_kernel::gap::bodies_gap(a, b, tolerance).ok());
+            if let Some(gap) = gap {
+                edge.gap = gap.distance;
+                edge.gap_is_lower_bound = false;
+            } else {
+                edge.state = ContactState::Unverified;
+            }
+        }
         let state_str = match edge.state {
-            cadio_kernel::contact::ContactState::Intersecting => {
+            ContactState::Unverified => {
+                let check = if edge.gap_is_lower_bound {
+                    "surface distance"
+                } else {
+                    "interference"
+                };
+                findings.push(LintFinding {
+                    code: "contact_unverified".to_owned(),
+                    severity: "error".to_owned(),
+                    message: format!(
+                        "cannot verify {check} between `{}` and `{}`",
+                        edge.a, edge.b
+                    ),
+                    bodies: pair.to_vec(),
+                    value: None,
+                });
+                "UNVERIFIED"
+            }
+            ContactState::Intersecting => {
                 findings.push(LintFinding {
                     code: "intersecting".to_owned(),
                     severity: "error".to_owned(),
@@ -865,8 +920,9 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
                 });
                 "INTERSECTING"
             }
-            cadio_kernel::contact::ContactState::Contact => "CONTACT",
-            cadio_kernel::contact::ContactState::NearGap => {
+            ContactState::Contact => "CONTACT",
+            ContactState::NearGap if !declared.is_empty() => "NEAR_GAP",
+            ContactState::NearGap => {
                 findings.push(LintFinding {
                     code: "near_gap".to_owned(),
                     severity: "warning".to_owned(),
@@ -879,8 +935,27 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
                 });
                 "NEAR_GAP"
             }
-            cadio_kernel::contact::ContactState::Disjoint => "DISJOINT",
+            ContactState::Disjoint => "DISJOINT",
         };
+        if !matches!(
+            edge.state,
+            ContactState::Unverified | ContactState::Intersecting
+        ) {
+            for fit in declared {
+                if (fit.declared - edge.gap).abs() > fit.tolerance + tolerance.linear {
+                    findings.push(LintFinding {
+                        code: "fit_mismatch".to_owned(),
+                        severity: "error".to_owned(),
+                        message: format!(
+                            "fit `{}` to `{}` needs {} ± {} but measures {}",
+                            edge.a, edge.b, fit.declared, fit.tolerance, edge.gap
+                        ),
+                        bodies: pair.to_vec(),
+                        value: Some(edge.gap),
+                    });
+                }
+            }
+        }
         contact_edges.push(ContactEdgeInfo {
             a: edge.a,
             b: edge.b,
@@ -894,6 +969,15 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
         });
     }
 
+    for ([a, b], _) in fits {
+        findings.push(LintFinding {
+            code: "fit_unverified".to_owned(),
+            severity: "error".to_owned(),
+            message: format!("fit `{a}` to `{b}` has no pair of visible placed bodies to measure"),
+            bodies: vec![a, b],
+            value: None,
+        });
+    }
     let clean = findings.is_empty();
     let include_contacts = !clean || params.include_contacts == Some(true);
     Ok(LintResult {

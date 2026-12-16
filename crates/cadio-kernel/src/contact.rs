@@ -5,6 +5,7 @@
 //! - [`ContactState::Contact`]: non-overlapping with exact minimum gap `<= contact_tol`.
 //! - [`ContactState::NearGap`]: `contact_tol < gap <= near_tol` (likely unintentional misalignment).
 //! - [`ContactState::Disjoint`]: `gap > near_tol`.
+//! - [`ContactState::Unverified`]: distance or interference could not be determined.
 
 use cadio_model::{Body, Face, Tolerance};
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,7 @@ pub enum ContactState {
     Contact,
     NearGap,
     Disjoint,
+    Unverified,
 }
 
 /// Distance and overlap thresholds governing [`assembly_contact_graph`].
@@ -155,83 +157,46 @@ fn classify_pair(
         _ => 0.0,
     };
 
-    // Broad-phase fast path: AABBs separated beyond max(near_tol, contact_tol) cannot intersect or near-gap.
-    // Report explicitly that `gap` is an AABB lower bound rather than an exact surface distance.
-    let broad_tol = contact_tols.near_tol.max(contact_tols.contact_tol);
-    if aabb_gap > broad_tol {
-        return ContactEdge {
-            a,
-            b,
-            state: ContactState::Disjoint,
-            gap: clean_gap(aabb_gap),
-            gap_is_lower_bound: true,
-            overlap_volume: None,
-            overlap_depth: None,
-            overlap_approximate: false,
-            overlap_resolution: None,
-        };
-    }
-
-    let (exact_gap, gap_is_lower_bound) = match bodies_gap(body_a, body_b, tolerance) {
-        Ok(g) => (g.distance, false),
-        Err(_) => (aabb_gap, true),
-    };
-
-    if exact_gap <= contact_tols.contact_tol {
-        if let Ok(Some(hit)) = exact_interference(body_a, body_b, tolerance)
-            && hit.overlap_volume > contact_tols.overlap_tol
-        {
-            let depth = estimate_overlap_depth(&hit, box_a, box_b, tolerance);
-            return ContactEdge {
-                a,
-                b,
-                state: ContactState::Intersecting,
-                gap: 0.0,
-                gap_is_lower_bound: false,
-                overlap_volume: Some(hit.overlap_volume),
-                overlap_depth: depth,
-                overlap_approximate: hit.fallback_used || hit.shared_body.is_none(),
-                overlap_resolution: hit.resolution,
-            };
-        }
-        return ContactEdge {
-            a,
-            b,
-            state: ContactState::Contact,
-            gap: clean_gap(exact_gap),
-            gap_is_lower_bound,
-            overlap_volume: None,
-            overlap_depth: None,
-            overlap_approximate: false,
-            overlap_resolution: None,
-        };
-    }
-
-    if exact_gap <= contact_tols.near_tol {
-        return ContactEdge {
-            a,
-            b,
-            state: ContactState::NearGap,
-            gap: clean_gap(exact_gap),
-            gap_is_lower_bound,
-            overlap_volume: None,
-            overlap_depth: None,
-            overlap_approximate: false,
-            overlap_resolution: None,
-        };
-    }
-
-    ContactEdge {
+    let mut edge = ContactEdge {
         a,
         b,
-        state: ContactState::Disjoint,
-        gap: clean_gap(exact_gap),
-        gap_is_lower_bound,
+        state: ContactState::Unverified,
+        gap: clean_gap(aabb_gap),
+        gap_is_lower_bound: true,
         overlap_volume: None,
         overlap_depth: None,
         overlap_approximate: false,
         overlap_resolution: None,
+    };
+    // A box gap proves separation in the broad phase. It cannot prove contact.
+    if aabb_gap > contact_tols.near_tol.max(contact_tols.contact_tol) {
+        edge.state = ContactState::Disjoint;
+        return edge;
     }
+    let Ok(gap) = bodies_gap(body_a, body_b, tolerance) else {
+        return edge;
+    };
+    edge.gap = clean_gap(gap.distance);
+    edge.gap_is_lower_bound = false;
+    edge.state = if gap.distance <= contact_tols.contact_tol {
+        match exact_interference(body_a, body_b, tolerance) {
+            Err(_) => ContactState::Unverified,
+            Ok(Some(hit)) if hit.overlap_volume > contact_tols.overlap_tol => {
+                edge.gap = 0.;
+                edge.overlap_volume = Some(hit.overlap_volume);
+                edge.overlap_depth = estimate_overlap_depth(&hit, box_a, box_b, tolerance);
+                edge.overlap_approximate = hit.fallback_used || hit.shared_body.is_none();
+                edge.overlap_resolution = hit.resolution;
+                ContactState::Intersecting
+            }
+            Ok(_) => ContactState::Contact,
+        }
+    } else if gap.distance <= contact_tols.near_tol {
+        ContactState::NearGap
+    } else {
+        ContactState::Disjoint
+    };
+    edge
 }
 
 fn estimate_overlap_depth(
@@ -286,6 +251,20 @@ mod tests {
         )
         .expect("extrude box");
         body.translated([tx, ty, tz])
+    }
+
+    #[test]
+    fn a_missing_boundary_does_not_establish_contact() {
+        let base = box_at(10., 10., 10., 0., 0., 0.);
+        let mut empty = base.clone();
+        empty.shells.clear();
+        let graph = assembly_contact_graph(
+            &[("a".to_owned(), &base), ("b".to_owned(), &empty)],
+            Tolerance::default(),
+            ContactTolerances::default(),
+        );
+        assert_eq!(graph.pairs[0].state, ContactState::Unverified);
+        assert!(graph.pairs[0].gap_is_lower_bound);
     }
 
     #[test]

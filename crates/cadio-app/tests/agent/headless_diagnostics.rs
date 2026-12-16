@@ -540,3 +540,89 @@ fn offline_mcp_benchmark_replay_verifies_geometry_and_token_budgets() {
         );
     }
 }
+
+#[test]
+fn a_declared_seat_distinguishes_contact_from_a_floating_or_penetrating_lid() {
+    let registry = Registry::new(builtin());
+    let mut session = Session::new();
+    for depth in [19., 1.5] {
+        call_headless(
+            &registry,
+            &mut session,
+            "doc.create_body",
+            json!({"width":100.,"height":65.,"below":depth,"above":depth}),
+        );
+    }
+    call_headless(
+        &registry,
+        &mut session,
+        "doc.fit",
+        json!({"a":"f2","b":"f1","declared":0.,"tolerance":0.001}),
+    );
+    for (z, code) in [
+        (20.5, None),
+        (22.5, Some("fit_mismatch")),
+        (12.5, Some("intersecting")),
+        (20.5, None),
+    ] {
+        call_headless(
+            &registry,
+            &mut session,
+            "doc.place",
+            json!({"id":"f2","x":0.,"z":z}),
+        );
+        let revision = session.revision();
+        let lint = call_headless(&registry, &mut session, "observe.lint", json!({}));
+        assert_eq!(session.revision(), revision);
+        assert_eq!(lint["clean"], code.is_none(), "{z}: {lint}");
+        if let Some(code) = code {
+            let defect = lint["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["code"] == code)
+                .unwrap();
+            assert_eq!(defect["bodies"], json!(["f1", "f2"]));
+            if code == "fit_mismatch" {
+                assert_eq!(defect["value"], 2.);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_declared_clearance_is_measured_and_an_unplaced_partner_is_unverified() {
+    let registry = Registry::new(builtin());
+    let mut session = Session::new();
+    for _ in 0..2 {
+        call_headless(
+            &registry,
+            &mut session,
+            "doc.create_body",
+            json!({"width":10.,"height":10.,"below":1.,"above":1.}),
+        );
+    }
+    call_headless(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({"id":"f2","x":10.125}),
+    );
+    call_headless(
+        &registry,
+        &mut session,
+        "doc.fit",
+        json!({"a":"f1","b":"f2","declared":0.125,"tolerance":0.001}),
+    );
+    let lint = call_headless(&registry, &mut session, "observe.lint", json!({}));
+    assert_eq!(lint["clean"], true, "{lint}");
+    call_headless(
+        &registry,
+        &mut session,
+        "doc.set_hidden",
+        json!({"id":"f2","hidden":true}),
+    );
+    let lint = call_headless(&registry, &mut session, "observe.lint", json!({}));
+    assert_eq!(lint["clean"], false);
+    assert_eq!(lint["findings"][0]["code"], "fit_unverified");
+}
