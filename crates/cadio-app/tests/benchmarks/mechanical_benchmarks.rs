@@ -583,6 +583,26 @@ fn build_enclosure_shell_document(dir: &Path) -> String {
         );
     }
 
+    // Place the shell in the assembly frame. The floor carries all four posts.
+    let mut call = |cmd, params| call_strict(&registry, &mut session, cmd, params);
+    call("doc.place", json!({"id":"f2","x":0.}));
+    call("doc.set_parameter", json!({"name":"wall","expr":"2.5"}));
+    call(
+        "doc.bind_parameter",
+        json!({"target":"h3.wall","expr":"wall"}),
+    );
+    for h in 12..=15 {
+        call(
+            "doc.bind_parameter",
+            json!({"target":format!("h{h}.z"),"expr":"wall - 12"}),
+        );
+    }
+    for partner in ["f4", "f6", "f7", "f8", "f9"] {
+        call(
+            "doc.fit",
+            json!({"a":"f2","b":partner,"declared":0.,"tolerance":0.001}),
+        );
+    }
     save_session_via_doc_save(&registry, &mut session, dir, "enclosure_shell.cadio")
 }
 
@@ -1094,21 +1114,7 @@ fn enclosure_shell_benchmark_runs_exports_and_patches() {
                     "constraints": rect_constraints_centered(110.0, 70.0)
                 }
             },
-            {
-                "id": "doc.set_suppressed",
-                "params": {
-                    "id": "f2",
-                    "suppressed": true
-                }
-            },
-            {
-                "id": "doc.shell",
-                "params": {
-                    "id": "f1",
-                    "wall": 3.0,
-                    "open": "top"
-                }
-            },
+            {"id": "doc.set_parameter", "params":{"name":"wall","expr":"3"}},
             {
                 "id": "doc.set_constraints",
                 "params": {
@@ -1123,7 +1129,8 @@ fn enclosure_shell_benchmark_runs_exports_and_patches() {
         let features = run_report["document"]["features"]
             .as_array()
             .expect("features");
-        assert_eq!(features.len(), 9);
+        assert_eq!(features.len(), 14);
+        assert_eq!(features[1]["placement"]["x"], 0.);
         assert_eq!(features[0]["suppressed"], json!(true));
         let f2_vol = features[1]["volume"].as_f64().expect("f2 shell volume");
         assert!((f2_vol - 38250.0).abs() < 1e-2, "{f2_vol}");
@@ -1140,33 +1147,17 @@ fn enclosure_shell_benchmark_runs_exports_and_patches() {
     }
 
     fn check_edit(edit_report: &Value, patched: &Session) {
-        assert_eq!(edit_report["diff"]["added"], json!(["f10"]));
-        let changed = edit_report["diff"]["changed"]
-            .as_array()
-            .expect("changed array");
+        assert_eq!(edit_report["diff"]["added"], json!([]));
         assert!(
-            changed.iter().any(|row| {
-                row["id"] == json!("f2")
-                    && row["parameter"] == json!("suppressed")
-                    && row["before"] == json!(false)
-                    && row["after"] == json!(true)
-            }),
-            "expected f2 suppressed diff: {edit_report}"
-        );
-        assert!(
-            changed
+            patched.features()[5..9]
                 .iter()
-                .any(|row| row["id"] == json!("f3") && row["parameter"] == json!("constraints")),
-            "expected f3 constraints diff: {edit_report}"
+                .all(|post| post.placement.z == -9.)
         );
-
         let expected_shell_vol = 110.0 * 70.0 * 30.0 - 104.0 * 64.0 * 27.0;
-        let f10 = patched
-            .features()
-            .iter()
-            .find(|f| f.id == "f10")
-            .expect("f10 in patched session");
-        let patched_shell_vol = f10.volume().expect("f10 volume");
+        let shell = &patched.features()[1];
+        assert_eq!(shell.id, "f2");
+        assert!(!shell.suppressed);
+        let patched_shell_vol = shell.volume().expect("shell volume");
         assert!(
             (patched_shell_vol - expected_shell_vol).abs() < 1e-2,
             "expected {expected_shell_vol}, got {patched_shell_vol}"

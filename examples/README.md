@@ -26,10 +26,29 @@ CADIO_DATA_HOME=$(mktemp -d) cargo run -q -p cadio-app --offline --locked -- run
 CADIO_DATA_HOME=$(mktemp -d) cargo run -q -p cadio-app --offline --locked -- run examples/gallery/nema17_mount.cadio
 ```
 
-## Manufacturable Mechanical Assembly Benchmarks (`examples/benchmarks/`)
+## Mechanical Assembly Benchmarks (`examples/benchmarks/`)
 
 Three larger mechanical assembly benchmarks live under [`examples/benchmarks/`](benchmarks/) and are verified by `crates/cadio-app/tests/benchmarks/mechanical_benchmarks.rs` and documented in [docs/benchmarks.md](../docs/benchmarks.md):
 
 - [`benchmarks/nema17_bracket.cadio`](benchmarks/nema17_bracket.cadio)
 - [`benchmarks/flanged_coupling.cadio`](benchmarks/flanged_coupling.cadio)
 - [`benchmarks/enclosure_shell.cadio`](benchmarks/enclosure_shell.cadio)
+
+## Design intent and delivery scope
+
+The counts below refer to placed solids in a document STEP export. A named part export contains only its definition in local coordinates. A hidden template contributes through its occurrences. A suppressed blank, mate or fit adds no material. Use explicit engineering placements for seats, pins and patterns. A position chosen to display a new body beside its neighbor cannot establish a fit.
+
+No example permits material penetration for delivery. Bolt envelopes in layout studies mark future holes. A clash with one remains a finding until the hole and its clearance are modeled. A draft can be opened, edited and exported for review. A clean contact graph alone cannot establish unmodeled dimensions, missing members or readiness for manufacture. Dimensions are in mm.
+
+| Source | Stage and simplifications | Required contact, clearance and alignment | Document STEP |
+| --- | --- | --- | --- |
+| [Enclosure](benchmarks/enclosure_shell.cadio) | Shell fit study without board, connector or fastening hardware | Lid centered on rim, all four posts on floor, gaps 0 ±0.001. Post axes at (±40, ±22.5). | 6 · shell, lid, four posts |
+| [Coupling](benchmarks/flanged_coupling.cadio) | Layout with cylindrical bolt envelopes and no fastener holes | Hub seats on flange at z=10. Shaft coaxial with both bores, radial clearance 0.05 ±0.01. Four bolt centers on radius 24. | 7 · flange, hub, shaft, four bolts |
+| [NEMA bracket](benchmarks/nema17_bracket.cadio) | Mounting layout with bolt envelopes | Frame and pilot plate meet at x=0. Four axes on a 31 × 31 pattern need unobstructed holes and a clear pilot. | 6 · frame, plate, four bolts |
+| [Heatsink](gallery/heatsink_housing.cadio) | Separate fins, no thermal joint material | Each fin seats on the underside at z=−12 with gap 0 ±0.001. Centers spaced 8, clear gap 6. | 8 · housing, seven fins |
+| [Stepped shaft](gallery/stepped_shaft.cadio) | Separate coaxial stages, no journal fit tolerances | End contacts at z=30 and 54. Collar seats on the shoulder and surrounds the spindle with nominal zero radial gap. | 4 · journal, shoulder, spindle, collar |
+| [Bolted flange](gallery/bolted_flange.cadio) | Layout with six bolt envelopes | Rings coaxial and seated at z=12. Bolts need clear holes on the declared bolt circle. | 8 · two rings, six bolts |
+| [Hinge](gallery/hinge_assembly.cadio) | Mate study without complete knuckles | Opposing inner anchors 8 apart. Leaves must flank the pin and clear its envelope. Rotation clearance remains unverified. | 3 · two leaves, pin |
+| [L-bracket](gallery/l_bracket.cadio) | Separate pad and frame study | Pad must seat against the frame with a clear mounting bore. Overlapping stock requires an explicit join or repositioning. | 2 · frame, pad |
+| [NEMA mount](gallery/nema17_mount.cadio) | Configurable layout with bolt envelopes | Base and plate must seat at the plate edge. Check both configurations for pilot and bolt clearance on the 31 × 31 pattern. | 6 · plate, base, four bolts |
+| [Motor plate](gallery/motor_plate.cadio) | Single-part negative control, no physical pilot | The bore must clear the pilot. The supplied 21 bore and 22 pilot imply −0.5 radial clearance and fail that requirement. | 1 · plate |
