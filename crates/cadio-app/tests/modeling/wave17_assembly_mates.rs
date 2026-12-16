@@ -719,6 +719,21 @@ fn lifted_fits_and_mates_follow_the_same_placed_copy_after_replay() {
     );
     let lifted = cadio_design::lift_document(&program::save(original.session()));
     assert!(lifted.is_complete(), "{:?}", lifted.unlifted);
+    let history = |d: &Driver| (d.session().revision(), d.session().undo_depth());
+    let before = history(&original);
+    for invalid in [
+        lifted.source.replace("f1", "base plate"),
+        lifted.source.replace("\"assembly", "\"my rig"),
+    ] {
+        let error = original
+            .call("doc.apply_rust_dsl", json!({"source": invalid}))
+            .expect_err("a name cannot span two document fields");
+        assert!(
+            error.to_string().contains("document path component"),
+            "{error}"
+        );
+        assert_eq!(before, history(&original));
+    }
     let mut replayed = Driver::new();
     replayed
         .call("doc.apply_rust_dsl", json!({"source":lifted.source}))
@@ -737,4 +752,38 @@ fn lifted_fits_and_mates_follow_the_same_placed_copy_after_replay() {
         .unwrap();
     assert_eq!(fit.params["a"], parts[2].id);
     assert_eq!(fit.params["b"], parts[3].id);
+
+    let pair = json!([parts[2].id, parts[3].id]);
+    let dir = crate::support::TempDirGuard::new("lifted-mates");
+    let path = dir.path("placed.cadio");
+    replayed.call("doc.save", json!({"path":path})).unwrap();
+    let mut reopened = Driver::new();
+    reopened.call("doc.open", json!({"path":path})).unwrap();
+    let anchors = program::save(replayed.session()).anchors;
+    assert!(!anchors.is_empty());
+    assert_eq!(program::save(reopened.session()).anchors, anchors);
+    let lint = reopened.call("observe.lint", json!({})).unwrap().result;
+    let finding = &lint["findings"][0];
+    assert_eq!(finding["code"], "fit_mismatch");
+    assert_eq!(finding["value"], 6.);
+    assert_eq!(finding["bodies"], pair);
+    reopened
+        .call("doc.set_mate_value", json!({"id":"slide","value":4.}))
+        .unwrap();
+    assert_eq!(
+        reopened.call("observe.lint", json!({})).unwrap().result["clean"],
+        true
+    );
+    let step = dir.path("restored.step");
+    reopened
+        .call("doc.export_step", json!({"path":step}))
+        .unwrap();
+    let mut z: Vec<_> = cadio_exchange::read_assembly(&step)
+        .unwrap()
+        .instances
+        .into_iter()
+        .map(|part| part.placement.z)
+        .collect();
+    z.sort_by(f64::total_cmp);
+    assert_eq!(z, [-8., -4., 4.]);
 }

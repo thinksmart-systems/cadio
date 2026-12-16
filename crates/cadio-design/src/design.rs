@@ -76,9 +76,9 @@ impl FeatureId {
             if value.is_empty() {
                 return Err(format!("a {what} name is required"));
             }
-            if value.contains('/') {
+            if !cadio_model::document::is_valid_feature_component(value) {
                 return Err(format!(
-                    "`{value}` carries `/`, which separates a part from its features"
+                    "invalid {what} name `{value}`: expected one document path component"
                 ));
             }
         }
