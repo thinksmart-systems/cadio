@@ -1,10 +1,4 @@
-//! A spherical surface the reader carries: what the dispatch answers, and what a malformed one says.
-//!
-//! The round trip this rung would prefer is a body with spherical faces written out and read back. The only
-//! such body here is the four-edge fillet, and its seam between two equal-radius cylinders is a quartic the
-//! writer refuses by name — a writer gap of its own — so the body round trip is not available yet, and this
-//! file tests the entity rather than claiming more.
-
+//! Spherical STEP faces and their parameter frames.
 use std::path::Path;
 
 use cadio_exchange::read_step;
@@ -142,4 +136,23 @@ fn a_wrapped_edge_curve_reads_to_the_same_body() {
         "the pcurve is not geometry: {after} against {before}"
     );
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_large_spherical_end_keeps_its_area_and_volume_across_step() {
+    use cadio_exchange::step::{parse_step_with_report, write_step};
+    use cadio_kernel::{mass, validate};
+    use cadio_model::Unit;
+    let source = include_str!("../../../fixtures/exchange/spherical-end.step");
+    let path = scratch("stem.step");
+    let (stock, _) = parse_step_with_report(source).unwrap();
+    write_step(&path, &stock, Unit::Millimetre).unwrap();
+    let (roundtrip, _) = read_step(&path).unwrap();
+    for body in [&stock, &roundtrip] {
+        validate::validate(body).unwrap();
+        let volume = std::f64::consts::PI * (16. * 3. + 64. * (5. - 8. / 3.));
+        assert!((mass::try_volume(body).unwrap() - volume).abs() < 1e-8);
+        assert!((mass::try_area(body).unwrap() - 120. * std::f64::consts::PI).abs() < 1e-8);
+    }
+    std::fs::remove_file(path).unwrap();
 }

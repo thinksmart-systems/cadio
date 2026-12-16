@@ -536,6 +536,7 @@ pub fn write_surface(path: &Path, surface: &cadio_model::NurbsSurface) -> Result
         &SurfaceDef::nurbs(surface.clone()),
         1.0,
         cadio_model::Tolerance::default().linear,
+        None,
     )?;
     let mut text = String::from(
         "ISO-10303-21;\nHEADER;\n\
