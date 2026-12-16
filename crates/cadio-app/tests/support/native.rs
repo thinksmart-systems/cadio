@@ -33,6 +33,8 @@ pub(crate) struct Mounted {
     pub(crate) last_focus: Option<NodeId>,
     texts: BTreeMap<NodeId, String>,
     input_values: BTreeMap<NodeId, String>,
+    children: BTreeMap<NodeId, Vec<NodeId>>,
+    parents: BTreeMap<NodeId, NodeId>,
 
     pub(crate) clipboard: std::sync::Arc<nsh_core::clipboard::MemoryClipboard>,
     ids: BTreeMap<String, NodeId>,
@@ -67,6 +69,7 @@ impl Mounted {
         core.set_environment(env);
         let clipboard = std::sync::Arc::new(nsh_core::clipboard::MemoryClipboard::new(None));
         core.set_clipboard(Some(clipboard.clone()));
+        core.set_tokens(cadio_app::theme::nsh::default_tokens());
         core.mount_root(
             &Root::new::<GestureRoot>(|| ()).tokens(cadio_app::theme::nsh::default_tokens()),
         );
@@ -78,6 +81,8 @@ impl Mounted {
             last_focus: None,
             texts: Default::default(),
             input_values: Default::default(),
+            children: Default::default(),
+            parents: Default::default(),
             clipboard,
             state,
             ids: Default::default(),
@@ -116,6 +121,24 @@ impl Mounted {
                     match item {
                         MountItem::Create { id, .. } => {
                             self.live_nodes.insert(*id);
+                        }
+                        MountItem::Insert { parent, child, .. } => {
+                            if let Some(old_parent) = self.parents.insert(*child, *parent)
+                                && let Some(list) = self.children.get_mut(&old_parent)
+                            {
+                                list.retain(|n| n != child);
+                            }
+                            let list = self.children.entry(*parent).or_default();
+                            if !list.contains(child) {
+                                list.push(*child);
+                            }
+                        }
+                        MountItem::Remove { id } => {
+                            if let Some(parent) = self.parents.remove(id)
+                                && let Some(list) = self.children.get_mut(&parent)
+                            {
+                                list.retain(|n| n != id);
+                            }
                         }
                         MountItem::Command {
                             id,
@@ -166,6 +189,12 @@ impl Mounted {
                             self.live_nodes.remove(id);
                             self.texts.remove(id);
                             self.input_values.remove(id);
+                            if let Some(parent) = self.parents.remove(id)
+                                && let Some(list) = self.children.get_mut(&parent)
+                            {
+                                list.retain(|n| n != id);
+                            }
+                            self.children.remove(id);
                             if let Some(old) = self.names.remove(id)
                                 && self.ids.get(&old) == Some(id)
                             {
@@ -206,8 +235,26 @@ impl Mounted {
     pub(crate) fn text_count(&self, fragment: &str) -> usize {
         self.texts.values().filter(|t| t.contains(fragment)).count()
     }
+    fn input_node(&self, name: &str) -> NodeId {
+        let root = self.node(name);
+        if self.input_values.contains_key(&root) {
+            return root;
+        }
+        let mut queue = std::collections::VecDeque::from([root]);
+        while let Some(node) = queue.pop_front() {
+            if let Some(kids) = self.children.get(&node) {
+                for &kid in kids {
+                    if self.input_values.contains_key(&kid) {
+                        return kid;
+                    }
+                    queue.push_back(kid);
+                }
+            }
+        }
+        root
+    }
     pub(crate) fn input_value(&self, name: &str) -> &str {
-        &self.input_values[&self.node(name)]
+        &self.input_values[&self.input_node(name)]
     }
     pub(crate) fn resize(&mut self, width: f32, height: f32) {
         self.environment.window = size(px(width), px(height));
@@ -384,7 +431,7 @@ impl Mounted {
     }
     fn input_event(&mut self, name: &str, text: &str, event: EventKind) {
         self.core.component_event(
-            self.node(name),
+            self.input_node(name),
             event,
             &EventPayload::Text {
                 text: text.into(),

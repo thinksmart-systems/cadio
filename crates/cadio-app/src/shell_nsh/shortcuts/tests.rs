@@ -37,7 +37,10 @@ impl Keyboard {
             window: size(px(1000.), px(700.)),
             ..Default::default()
         });
-        core.mount_root(&Root::new::<KeyboardRoot>(|| ()));
+        core.set_tokens(crate::theme::nsh::default_tokens());
+        core.mount_root(
+            &Root::new::<KeyboardRoot>(|| ()).tokens(crate::theme::nsh::default_tokens()),
+        );
         let mut this = Self {
             core,
             work,

@@ -3,6 +3,7 @@
 pub(super) mod context;
 mod custom_features;
 mod document_metadata;
+mod ely;
 mod inspection;
 mod kinematics;
 mod pending;
@@ -881,6 +882,10 @@ fn properties(w: Window) -> View {
                             );
                         continue;
                     }
+                    if let crate::session::params::TaskFieldKind::Number { integer, row } = f.kind {
+                        panel = panel.child(ely::task_number_field(w, key, f.label, integer, row));
+                        continue;
+                    }
                     let field = key.clone();
                     let value = computed(move || {
                         w.changed.get();
@@ -904,21 +909,26 @@ fn properties(w: Window) -> View {
                                 }),
                         );
                 }
-                panel = panel
-                    .child(button(
-                        w,
-                        "task:commit",
-                        "Apply",
-                        "ui.task_commit",
-                        json!({}),
-                    ))
-                    .child(button(
-                        w,
-                        "task:cancel",
-                        "Cancel",
-                        "ui.task_cancel",
-                        json!({}),
-                    ));
+                panel = panel.child(
+                    row()
+                        .gap(px(6.))
+                        .child(ely::command_button(
+                            w,
+                            "task:commit",
+                            "Apply",
+                            "ui.task_commit",
+                            json!({}),
+                            ely_nsh_base::ButtonVariant::Accent,
+                        ))
+                        .child(ely::command_button(
+                            w,
+                            "task:cancel",
+                            "Cancel",
+                            "ui.task_cancel",
+                            json!({}),
+                            ely_nsh_base::ButtonVariant::Outline,
+                        )),
+                );
             }
             if sketching.get() {
                 return panel;
