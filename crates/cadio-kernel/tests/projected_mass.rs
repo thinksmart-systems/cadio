@@ -157,3 +157,45 @@ fn unequal_weights_do_not_move_a_planar_trim() {
         assert!((volume - 64.).abs() < 1e-6, "{weight} {volume}");
     }
 }
+
+#[test]
+fn a_fitted_corner_closes_at_the_shared_vertex_on_a_remote_support() {
+    for (gap, reversed) in [(0.0005, false), (0.0005, true), (0.002, false)] {
+        let mut body = box_with_support(1.);
+        for surface in &mut body.surfaces {
+            if let SurfaceDef::Nurbs(patch) = surface {
+                patch.control = [-1000., 10.]
+                    .map(|x| vec![Point3::new(x, -4., 1.), Point3::new(x, 4., 1.)])
+                    .to_vec();
+                patch.knots_u = vec![0., 0., 1., 1.];
+                patch.weights = vec![vec![1.; 2]; 2];
+            }
+        }
+        let line = body
+            .curves
+            .iter_mut()
+            .find(|curve| {
+                [0., 1.].into_iter().all(|t| {
+                    let p = curve.point_at(t);
+                    (p.x - 4.).abs() < 1e-9 && (p.z - 1.).abs() < 1e-9
+                })
+            })
+            .unwrap();
+        let start = line.point_at(0.);
+        let shortened = line.point_at(1. - gap / 4.);
+        *line = if reversed {
+            cadio_model::CurveDef::line(shortened, start)
+        } else {
+            cadio_model::CurveDef::line(start, shortened)
+        };
+        if gap > body.tolerance.linear {
+            assert!(mass::try_area(&body).is_err());
+            assert!(mass::try_volume(&body).is_err());
+            continue;
+        }
+        let area = mass::try_area(&body).unwrap();
+        let volume = mass::try_volume(&body).unwrap();
+        assert!((area - 112.).abs() < 0.005, "{area}");
+        assert!((volume - 64.).abs() < 0.005, "{volume}");
+    }
+}

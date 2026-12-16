@@ -52,12 +52,37 @@ fn integrate(
     for c in &ring.coedges {
         let edge = body.edge(c.edge)?;
         let curve = body.curve(edge.curve)?;
-        let sign = if c.sense == body.edge_curve_sense(edge) {
-            1.
-        } else {
-            -1.
+        let sense = body.edge_curve_sense(edge);
+        let sign = if c.sense == sense { 1. } else { -1. };
+        // Integrate a closed wire. A small endpoint mismatch would
+        // otherwise multiply the full width of the supporting patch.
+        // The walk below follows the stored curve, before coedge sense.
+        let mut ends = edge.vertices;
+        if sense == cadio_model::Sense::Reversed {
+            ends.reverse();
+        }
+        let corner = |i: usize| {
+            let vertex = body.vertex(ends[i])?;
+            let limit = vertex.tolerance.linear;
+            let end = curve.point_at(i as f64);
+            // A closed curve can start anywhere along its seam.
+            let shared = if ends[0] == ends[1] {
+                curve.point_at(0.)
+            } else {
+                vertex.point
+            };
+            if end.distance(shared) > limit {
+                return None;
+            }
+            projection.parameters(shared, limit)
         };
-        let (a, t) = projected_terms(surface, &projection, curve, tolerance)?;
+        let (a, t) = projected_terms(
+            surface,
+            &projection,
+            curve,
+            [corner(0)?, corner(1)?],
+            tolerance,
+        )?;
         area += sign * a;
         term += sign * t;
     }
@@ -71,13 +96,16 @@ fn projected_terms(
     surface: &NurbsSurface,
     projection: &TrimProjection<'_>,
     curve: &cadio_model::CurveDef,
+    ends: [(f64, f64); 2],
     tolerance: f64,
 ) -> Option<(f64, f64)> {
     for level in 0..=6 {
-        let (gap, points) = projection.sample_curve(curve, 64 << level)?;
+        let (gap, mut points) = projection.sample_curve(curve, 64 << level)?;
         if gap > tolerance {
             return None;
         }
+        *points.first_mut()? = ends[0];
+        *points.last_mut()? = ends[1];
         // A boundary moving by the linear tolerance sweeps a strip
         // of that width. Flux also scales with distance to the origin.
         let mut length = 0.;
