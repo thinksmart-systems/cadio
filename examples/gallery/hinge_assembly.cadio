@@ -9,5 +9,5 @@
 + h5 doc.set_hidden {"hidden":true,"id":"f2"} -> {"target":["f2"]}
 + h6 doc.occurrence {"definition":"f1","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":-18.0,"y":0.0,"z":0.0} -> {"created":["f3"],"target":["f3"]}
 + h7 doc.occurrence {"definition":"f1","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":18.0,"y":0.0,"z":0.0} -> {"created":["f4"],"target":["f4"]}
-+ h8 doc.occurrence {"definition":"f2","quantity":1,"roll":90.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":0.0} -> {"created":["f5"],"target":["f5"]}
-+ h9 doc.mate {"child":{"entity":"f4","label":"inner","normal":[-1.0,0.0,0.0],"origin":[-14.0,0.0,0.0],"ref_axis":[0.0,1.0,0.0]},"id":"m_hinge","kind":{"kind":"distance","value":8.0},"parent":{"entity":"f3","label":"inner","normal":[1.0,0.0,0.0],"origin":[14.0,0.0,0.0],"ref_axis":[0.0,1.0,0.0]}} -> {"target":["f4"]}
++ h8 doc.occurrence {"definition":"f2","quantity":1,"roll":0.0,"spin":0.0,"tilt":90.0,"x":0.0,"y":0.0,"z":0.0} -> {"created":["f5"],"target":["f5"]}
++ h9 doc.mate {"child":{"entity":"f4","label":"inner","normal":[1.0,0.0,0.0],"origin":[-14.0,0.0,0.0],"ref_axis":[0.0,1.0,0.0]},"id":"m_hinge","kind":{"kind":"distance","value":8.0},"parent":{"entity":"f3","label":"inner","normal":[1.0,0.0,0.0],"origin":[14.0,0.0,0.0],"ref_axis":[0.0,1.0,0.0]}} -> {"target":["f4"]}
