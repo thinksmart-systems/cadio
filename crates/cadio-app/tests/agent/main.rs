@@ -12,6 +12,7 @@ mod capability_report;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 mod channel_equivalence;
 mod command_contract_matrix;
+mod custom_feature_contracts;
 mod docs_cites;
 mod driver;
 mod headless_diagnostics;

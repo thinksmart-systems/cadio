@@ -15,6 +15,9 @@ use std::fmt;
 
 use serde_json::{Value, json};
 
+use crate::custom_feature::{
+    CustomFeatureInstance, is_valid_custom_feature_id, is_valid_custom_feature_type_id,
+};
 use crate::expression::{
     ExpressionError, apply_binding, evaluate_expression, is_valid_binding_path,
     is_valid_identifier, parse_binding_target, validate_syntax,
@@ -378,6 +381,9 @@ pub struct Document {
     /// External component files this document defines definitions from,
     /// emitted in sorted `definition` order only when non-empty.
     pub links: Vec<DocumentLink>,
+    /// Custom feature instances persisted alongside their lowered program records,
+    /// emitted in sorted `id` order only when non-empty.
+    pub custom_features: Vec<CustomFeatureInstance>,
     pub program: Vec<Record>,
 }
 
@@ -477,6 +483,7 @@ impl Document {
             active_configuration: None,
             anchors: Vec::new(),
             links: Vec::new(),
+            custom_features: Vec::new(),
             program: Vec::new(),
         }
     }
@@ -615,6 +622,25 @@ impl Document {
                 ));
             }
         }
+        if !self.custom_features.is_empty() {
+            let mut sorted: Vec<&CustomFeatureInstance> = self.custom_features.iter().collect();
+            sorted.sort_by(|a, b| a.id.cmp(&b.id));
+            for instance in sorted {
+                let payload = json!({
+                    "display_name": instance.display_name,
+                    "member_records": instance.member_records,
+                    "params": instance.params,
+                    "suppressed": instance.suppressed,
+                    "type_id": instance.type_id,
+                    "version": instance.version,
+                });
+                out.push_str(&format!(
+                    "! custom_feature {} {}\n",
+                    instance.id,
+                    canonical_json_string(&payload)
+                ));
+            }
+        }
         for record in &self.program {
             out.push_str(&format!(
                 "+ {} {} {}",
@@ -658,6 +684,8 @@ impl Document {
         let mut seen_anchors: BTreeSet<(String, u64)> = BTreeSet::new();
         let mut links: Vec<DocumentLink> = Vec::new();
         let mut seen_links: BTreeSet<String> = BTreeSet::new();
+        let mut custom_features: Vec<CustomFeatureInstance> = Vec::new();
+        let mut seen_custom_features: BTreeSet<String> = BTreeSet::new();
         let mut program: Vec<Record> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
 
@@ -906,6 +934,27 @@ impl Document {
                             feature_id, entity_id, json_str, number,
                         )?);
                     }
+                    "custom_feature" => {
+                        let mut parts = value.splitn(2, ' ');
+                        let instance_id = parts.next().unwrap_or_default();
+                        let json_str = parts.next().ok_or(DocumentError::Malformed {
+                            line: number,
+                            reason: "a custom_feature declaration is written <id> <json>",
+                        })?;
+                        if !is_valid_custom_feature_id(instance_id) {
+                            return Err(DocumentError::InvalidValue {
+                                what: "custom feature id",
+                                line: number,
+                            });
+                        }
+                        if !seen_custom_features.insert(instance_id.to_owned()) {
+                            return Err(DocumentError::Malformed {
+                                line: number,
+                                reason: "duplicate custom feature declaration",
+                            });
+                        }
+                        custom_features.push(parse_custom_feature(instance_id, json_str, number)?);
+                    }
                     other => {
                         return Err(DocumentError::UnknownRecord {
                             kind: format!("! {other}"),
@@ -1004,6 +1053,7 @@ impl Document {
             active_configuration,
             anchors,
             links,
+            custom_features,
             program,
         })
     }
@@ -1254,4 +1304,90 @@ fn write_canonical_json(value: &Value, out: &mut String) {
             out.push('}');
         }
     }
+}
+
+fn parse_custom_feature(
+    instance_id: &str,
+    json_str: &str,
+    line: usize,
+) -> Result<CustomFeatureInstance, DocumentError> {
+    let value: Value = serde_json::from_str(json_str).map_err(|_| DocumentError::Malformed {
+        line,
+        reason: "custom_feature payload is not valid JSON",
+    })?;
+    let obj = value.as_object().ok_or(DocumentError::Malformed {
+        line,
+        reason: "custom_feature payload must be a JSON object",
+    })?;
+    let type_id = obj
+        .get("type_id")
+        .and_then(Value::as_str)
+        .filter(|s| is_valid_custom_feature_type_id(s))
+        .ok_or(DocumentError::InvalidValue {
+            what: "custom feature type_id",
+            line,
+        })?
+        .to_owned();
+    let version = obj
+        .get("version")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or(DocumentError::InvalidValue {
+            what: "custom feature version",
+            line,
+        })?
+        .to_owned();
+    let display_name = obj
+        .get("display_name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or(DocumentError::InvalidValue {
+            what: "custom feature display_name",
+            line,
+        })?
+        .to_owned();
+    let params_obj =
+        obj.get("params")
+            .and_then(Value::as_object)
+            .ok_or(DocumentError::Malformed {
+                line,
+                reason: "custom_feature params must be a JSON object",
+            })?;
+    let params: BTreeMap<String, Value> = params_obj
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let member_arr =
+        obj.get("member_records")
+            .and_then(Value::as_array)
+            .ok_or(DocumentError::Malformed {
+                line,
+                reason: "custom_feature member_records must be an array",
+            })?;
+    let mut member_records = Vec::with_capacity(member_arr.len());
+    for item in member_arr {
+        let Some(rec_id) = item.as_str().filter(|s| !s.is_empty()) else {
+            return Err(DocumentError::InvalidValue {
+                what: "custom feature member record id",
+                line,
+            });
+        };
+        member_records.push(rec_id.to_owned());
+    }
+    let suppressed = match obj.get("suppressed") {
+        None => false,
+        Some(v) => v.as_bool().ok_or(DocumentError::InvalidValue {
+            what: "custom feature suppressed flag",
+            line,
+        })?,
+    };
+    Ok(CustomFeatureInstance {
+        id: instance_id.to_owned(),
+        type_id,
+        version,
+        display_name,
+        params,
+        member_records,
+        suppressed,
+    })
 }

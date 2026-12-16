@@ -119,6 +119,7 @@ pub(super) fn inputs(session: &Session) -> Document {
     document.parameters = session.parameters().clone();
     document.bindings = session.bindings().clone();
     document.links = component_links(session);
+    document.custom_features = session.custom_features().to_vec();
     copy_configurations(session, &mut document);
     document
 }
@@ -665,6 +666,7 @@ pub(super) fn prepare_replay_session(document: &Document) -> Session {
         document.configurations.clone(),
         document.active_configuration.clone(),
     );
+    session.set_custom_features(document.custom_features.clone());
     session
 }
 
@@ -954,6 +956,7 @@ pub(super) fn replay_traced(
         }
         completed(record);
     }
+    session.apply_persisted_custom_feature_suppressions();
     if session.location.pinned {
         let actual = component_links(&session);
         for link in &actual {

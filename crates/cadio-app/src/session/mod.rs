@@ -10,6 +10,7 @@ mod booleans;
 pub mod brep_scope;
 pub mod builtin;
 pub mod command;
+mod custom_features;
 pub mod design;
 mod design_source;
 pub mod display;
@@ -758,6 +759,8 @@ struct Document {
     /// Production drawing sheets this document states, by name. Part of the undo snapshot: a
     /// sheet a person authored is document state, not interface state.
     drawing_sheets: std::collections::BTreeMap<String, cadio_model::drawing::DrawingSheet>,
+    /// Custom feature instances persisted alongside their lowered program records.
+    custom_features: Vec<cadio_model::CustomFeatureInstance>,
 }
 
 impl Default for Document {
@@ -784,6 +787,7 @@ impl Default for Document {
             subassemblies: Vec::new(),
             title_block: cadio_kernel::hlr::TitleBlock::default(),
             drawing_sheets: std::collections::BTreeMap::new(),
+            custom_features: Vec::new(),
         }
     }
 }
@@ -830,6 +834,7 @@ pub struct Session {
     /// Canonical project directories whose `Cadio.toml` builder command has been explicitly
     /// trusted in this session, keyed by directory -> exact builder command string.
     trusted_design_builders: std::collections::BTreeMap<std::path::PathBuf, String>,
+    custom_feature_registry: cadio_design::CustomFeatureRegistry,
     /// The source line the last finding press landed on: file, line, and what it says.
     design_reveal: Option<(String, usize, String)>,
     /// The source text before each action this session wrote, newest last: one entry per action,
