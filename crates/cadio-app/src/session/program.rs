@@ -856,7 +856,7 @@ fn copy_configurations(session: &Session, document: &mut Document) {
     document.active_configuration = session.active_configuration().map(str::to_owned);
 }
 
-/// Rust edits the base program. Variant rows belong to the enclosing document.
+/// Rust edits the base program. Units and variant rows belong to the enclosing document.
 /// Replay validates all columns and applies the selected row to the new bindings.
 pub(crate) fn rust_edit(
     session: &Session,
@@ -865,6 +865,7 @@ pub(crate) fn rust_edit(
     let evaluated = cadio_design::eval_rust_dsl(source).map_err(|error| error.to_string())?;
     let mut document = evaluated.document;
     document.id = session.document.id.clone();
+    document.units = session.unit();
     copy_configurations(session, &mut document);
     Ok((document, evaluated.bindings))
 }

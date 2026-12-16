@@ -146,3 +146,61 @@ fn pattern_lengths_in_other_units_keep_the_seed_in_document_units() {
         },
     );
 }
+
+#[test]
+fn source_edits_keep_the_physical_pitch_in_the_open_documents_units() {
+    // The conversion factor and the user's value can independently need more
+    // than four decimal places. Check both in physical units after reopening.
+    for (unit, mm, stated, pitch, expected_mm) in [
+        ("in", 25.4_f64, "mm", 254., 254.),
+        ("cm", 10., "mm", 254., 254.),
+        ("mm", 1., "in", 0.123456789, 3.1358024406),
+    ] {
+        let tmp = TempDirGuard::new("unit-pitch");
+        let start = tmp.path("start.cadio");
+        let doc = tmp.path("design.cadio");
+        let step = tmp.path("edited.step");
+        std::fs::write(
+            &start,
+            format!("# cadio-document 2\n! id mount\n! name Mount\n! units {unit}\n"),
+        )
+        .unwrap();
+        let observed = run_plan(
+            &tmp.path(""),
+            json!([
+                {"id":"doc.open","params":{"path":start}},
+                {"id":"doc.create_body","params":{"width":1,"height":2,"above":0.125,"below":0.125}},
+                {"id":"doc.pattern_linear","params":{"definition":"f1","direction":[1,0,0],"unit":stated,"spacing":pitch,"count":3}},
+                {"id":"doc.save","params":{"path":doc}},
+                {"id":"observe.rust_dsl","params":{}}
+            ]),
+        );
+        let lifted = &observed["steps"][4]["result"];
+        assert_eq!(lifted["complete"], true);
+        run_plan(
+            &tmp.path(""),
+            json!([
+                {"id":"doc.open","params":{"path":doc}},
+                {"id":"doc.apply_rust_dsl","params":{"source":lifted["source"]}},
+                {"id":"doc.save","params":{"path":doc}},
+                {"id":"doc.open","params":{"path":doc}},
+                {"id":"doc.export_step","params":{"path":step}}
+            ]),
+        );
+        let assembly = cadio_exchange::read_assembly(&step).unwrap();
+        assert_eq!(assembly.unit.as_str(), unit);
+        assert_eq!(assembly.instances.len(), 3);
+        let mut args = vec!["18".to_owned(), (1.5 * mm.powi(3)).to_string()];
+        for x in [0., expected_mm, 2. * expected_mm] {
+            assert!(
+                assembly
+                    .instances
+                    .iter()
+                    .any(|part| (part.placement.x * mm - x).abs() < 1e-9),
+                "{unit} lost the instance at {x} mm"
+            );
+            args.extend([x, 0., 0.].map(|v| v.to_string()));
+        }
+        check_transfer(&step, &args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+}

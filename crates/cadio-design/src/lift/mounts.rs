@@ -106,7 +106,7 @@ impl Step<'_> {
                 let value = |key: &str, n| {
                     fields
                         .get(key)
-                        .map_or_else(|| fmt_param_f64(n), |expr| format_rust_expr(expr))
+                        .map_or_else(|| fmt_f64(n), |expr| format_rust_expr(expr))
                 };
                 let line = w.current_line();
                 w.push_str(&format!(
