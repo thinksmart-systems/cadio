@@ -1,6 +1,6 @@
 //! Signed flux in a frame that moves with the solid.
 
-use cadio_model::{Body, BodyKind, CurveDef, Sense, SurfaceDef, Vector3};
+use cadio_model::{Body, BodyKind, CurveDef, SurfaceDef, Vector3};
 
 use super::{KernelError, refuse_unanswerable_face, volume_term};
 
@@ -9,18 +9,21 @@ use super::{KernelError, refuse_unanswerable_face, volume_term};
 pub fn try_shell_volumes(body: &Body) -> Result<impl Iterator<Item = f64> + '_, KernelError> {
     refuse_unanswerable_face(body)?;
     let local = local_frame(body);
-    Ok((0..body.shells.len()).map(move |index| {
-        let body = local.as_ref().unwrap_or(body);
+    let body = local.as_ref().unwrap_or(body);
+    let mut amounts = Vec::with_capacity(body.shells.len());
+    for shell in &body.shells {
         let mut total = 0.;
-        for face in &body.shells[index].faces {
-            let term = volume_term(body, face, &body.surfaces[face.surface.0]);
-            total += match face.sense {
-                Sense::Forward => term,
-                Sense::Reversed => -term,
+        for face in &shell.faces {
+            let surface = &body.surfaces[face.surface.0];
+            let term = match super::regular::terms(body, face, surface)? {
+                Some((_, flux)) => flux,
+                None => volume_term(body, face, surface),
             };
+            total += face.sense.sign() * term;
         }
-        total
-    }))
+        amounts.push(total);
+    }
+    Ok(amounts.into_iter())
 }
 
 /// A closed shell has zero net vector area. Numerical trims leave a small
@@ -30,7 +33,7 @@ fn local_frame(body: &Body) -> Option<Body> {
     if body.kind != BodyKind::Solid || body.vertices.is_empty() {
         return None;
     }
-    // Keep the closed-form paths allocation free.
+    // Closed-form paths do not need a translated body.
     let numerical = body
         .curves
         .iter()

@@ -321,6 +321,31 @@ fn a_free_form_face_is_measured_over_its_trim_not_its_patch() {
     );
 }
 
+#[test]
+fn a_fitted_patch_obeys_the_import_limit_and_the_spatial_trim() {
+    let original = std::fs::read_to_string(fixture("trimmed-bspline-window.step")).unwrap();
+    // Shift only the supporting patch. Keep the box and its spatial trims fixed.
+    let (box_data, patch) = original.split_once("#401=").unwrap();
+    let import = |y: &str| {
+        let path = std::env::temp_dir().join(format!("cadio-fit-{}-{y}.step", std::process::id()));
+        let patch = patch.replace(",-5.0,", &format!(",{y},"));
+        std::fs::write(&path, format!("{box_data}#401={patch}")).unwrap();
+        let (body, _) = cadio_exchange::read_step(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(body.face_count(), 6);
+        body
+    };
+    let fitted = import("-5.0002");
+    let area = cadio_kernel::mass::try_area(&fitted).unwrap();
+    let volume = cadio_kernel::mass::try_volume(&fitted).unwrap();
+    assert!((area - 1000.).abs() < 1e-5, "{area}");
+    assert!((volume - 2000.).abs() < 0.03, "{volume}");
+
+    let detached = import("-6.0");
+    assert!(cadio_kernel::mass::try_area(&detached).is_err());
+    assert!(cadio_kernel::mass::try_volume(&detached).is_err());
+}
+
 /// A free-form face that carries a **hole** is measured over its trim too: the outer loop traces the
 /// patch and the inner one is the bore, and asking only the outer loop measured the patch.
 #[test]

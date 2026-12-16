@@ -4,6 +4,7 @@ mod cylinder;
 use cylinder::cylinder_patch;
 pub use cylinder::patch_area_with_steps;
 mod polar;
+mod regular;
 mod shells;
 pub use shells::try_shell_volumes;
 
@@ -212,7 +213,7 @@ fn tetra_moments(body: &Body) -> Result<(f64, Sums), KernelError> {
         let a = of(triangle.a);
         let b = of(triangle.b);
         let c = of(triangle.c);
-        let volume = dot(a, cross(b, c)) / 6.0;
+        let volume = a.dot(b.cross(c)) / 6.0;
         total += volume;
         // A tetrahedron whose four vertices are the origin, a, b and c: its centroid is a quarter
         // of the sum, and its second moment about the origin is `V/20` times the sum of the outer
@@ -241,18 +242,6 @@ struct Sums {
     second: [[f64; 3]; 3],
 }
 
-fn dot(a: Vector3, b: Vector3) -> f64 {
-    a.x * b.x + a.y * b.y + a.z * b.z
-}
-
-fn cross(a: Vector3, b: Vector3) -> Vector3 {
-    Vector3::new(
-        a.y * b.z - a.z * b.y,
-        a.z * b.x - a.x * b.z,
-        a.x * b.y - a.y * b.x,
-    )
-}
-
 /// Total surface area of the body.
 pub fn area(body: &Body) -> f64 {
     try_area(body).expect("a body the kernel built has only surfaces the integrator answers for")
@@ -267,7 +256,7 @@ pub fn try_area(body: &Body) -> Result<f64, KernelError> {
             let Some(surface) = body.surface(face.surface) else {
                 continue;
             };
-            total += face_area(body, face, surface);
+            total += try_face_area(body, face, surface)?;
         }
     }
     Ok(total)
@@ -334,7 +323,7 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
             let Some(point) = any_boundary_point(body, face) else {
                 return 0.0;
             };
-            (normal.dot(Vector3::from(point)) * face_area(body, face, surface)) / 3.0
+            (normal.dot(Vector3::from(point)) * surface_area(body, face, surface)) / 3.0
         }
         SurfaceDef::Sphere { radius, .. } if face.is_pure_seam_loop() => {
             4. * std::f64::consts::PI * radius.powi(3) / 3.
@@ -435,7 +424,18 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
     }
 }
 
-pub(crate) fn face_area(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
+pub(crate) fn try_face_area(
+    body: &Body,
+    face: &Face,
+    surface: &SurfaceDef,
+) -> Result<f64, KernelError> {
+    if let Some((area, _)) = regular::terms(body, face, surface)? {
+        return Ok(area);
+    }
+    Ok(surface_area(body, face, surface))
+}
+
+fn surface_area(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
     match surface {
         SurfaceDef::Extrusion {
             generator,

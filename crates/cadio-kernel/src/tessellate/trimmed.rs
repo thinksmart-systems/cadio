@@ -34,7 +34,7 @@ pub(super) fn trimmed_patch_cached(
     // region, so there is nothing to mesh and nothing to refuse. **One** ring is a face trimmed to
     // part of its patch, and its interior in the parameter domain is that part.
     // The loops, in the surface's parameter domain.
-    let mut seed_grid: Option<Vec<(f64, f64, Point3)>> = None;
+    let mut projection = None;
     let mut parameter: Vec<Vec<Point3>> = Vec::with_capacity(rings.len());
     for ring in rings.iter() {
         // The loop is inverted, not taken from the face's own statement of it: the ring is what the
@@ -80,7 +80,7 @@ pub(super) fn trimmed_patch_cached(
                                 .max(tolerance.linear)
                                 .max(0.05 * patch_ext)
                                 .max(0.1);
-                            nurbs_closest_uv(surface, *point, max_gap, &mut seed_grid)
+                            projection.get_or_insert_with(|| crate::nurbs::TrimProjection::new(surface)).parameters(*point,max_gap)
                                 .ok_or_else(|| {
                                     KernelError::unsupported(
                                         Capability::MassProperties,
@@ -258,80 +258,6 @@ pub(super) fn patch_extent(surface: &cadio_model::NurbsSurface) -> f64 {
     } else {
         low.distance(high)
     }
-}
-
-fn nurbs_closest_uv(
-    surface: &cadio_model::NurbsSurface,
-    point: Point3,
-    max_gap: f64,
-    seed_grid: &mut Option<Vec<(f64, f64, Point3)>>,
-) -> Option<(f64, f64)> {
-    let ([u0, u1], [v0, v1]) = surface.domain();
-    let grid = seed_grid.get_or_insert_with(|| {
-        let mut pts = Vec::with_capacity(17 * 17);
-        for i in 0..=16 {
-            let u = u0 + (u1 - u0) * (i as f64 / 16.0);
-            for j in 0..=16 {
-                let v = v0 + (v1 - v0) * (j as f64 / 16.0);
-                pts.push((u, v, crate::nurbs::evaluate(surface, u, v).0));
-            }
-        }
-        pts
-    });
-    let mut best = (u0, v0, f64::INFINITY);
-    for &(u, v, p) in grid.iter() {
-        let d2 = {
-            let dx = p.x - point.x;
-            let dy = p.y - point.y;
-            let dz = p.z - point.z;
-            dx * dx + dy * dy + dz * dz
-        };
-        if d2 < best.2 {
-            best = (u, v, d2);
-        }
-    }
-    let (mut u, mut v, mut best_d2) = best;
-    for _ in 0..12 {
-        let (p, du, dv) = crate::nurbs::evaluate(surface, u, v);
-        let r = Vector3::from(point) - Vector3::from(p);
-        let a11 = du.dot(du);
-        let a12 = du.dot(dv);
-        let a22 = dv.dot(dv);
-        let b1 = du.dot(r);
-        let b2 = dv.dot(r);
-        let det = a11 * a22 - a12 * a12;
-        if det.abs() <= 1e-24 {
-            break;
-        }
-        let step_u = (b1 * a22 - b2 * a12) / det;
-        let step_v = (a11 * b2 - a12 * b1) / det;
-        if step_u.abs() + step_v.abs() < 1e-12 {
-            break;
-        }
-        let mut alpha = 1.0;
-        let mut improved = false;
-        for _ in 0..5 {
-            let nu = (u + alpha * step_u).clamp(u0, u1);
-            let nv = (v + alpha * step_v).clamp(v0, v1);
-            let np = crate::nurbs::evaluate(surface, nu, nv).0;
-            let dx = np.x - point.x;
-            let dy = np.y - point.y;
-            let dz = np.z - point.z;
-            let d2 = dx * dx + dy * dy + dz * dz;
-            if d2 < best_d2 {
-                u = nu;
-                v = nv;
-                best_d2 = d2;
-                improved = true;
-                break;
-            }
-            alpha *= 0.5;
-        }
-        if !improved {
-            break;
-        }
-    }
-    (best_d2.sqrt() <= max_gap).then_some((u, v))
 }
 
 /// Whether the evaluator reads this patch past its own `u` end.

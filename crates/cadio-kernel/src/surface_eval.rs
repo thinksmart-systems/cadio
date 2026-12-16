@@ -1323,7 +1323,7 @@ fn project_spline(
     best.map(|(_, u, v)| (u, v))
 }
 
-fn refine_spline(
+pub(crate) fn refine_spline(
     surface: &NurbsSurface,
     target: Vector3,
     seed: (f64, f64),

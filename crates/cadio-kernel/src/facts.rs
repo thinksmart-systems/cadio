@@ -12,7 +12,7 @@ use std::f64::consts::TAU;
 use cadio_model::{Body, CurveDef, Face, Point3, Sense, SurfaceDef, Tolerance, Vector3};
 use serde::{Deserialize, Serialize};
 
-use crate::mass::face_area;
+use crate::mass::try_face_area;
 use crate::spatial::Aabb3;
 use crate::wall::{face_box, parameter_box, rim_points, wall_distribution};
 
@@ -278,7 +278,10 @@ fn compile_planes(body: &Body, faces: &[&Face], tolerance: Tolerance) -> Vec<Pla
             Sense::Reversed => Vector3::new(-unit.x, -unit.y, -unit.z),
         };
         let offset = dot(Vector3::from(*origin), outward);
-        let area = face_area(body, face, surface).max(0.0);
+        let Ok(area) = try_face_area(body, face, surface) else {
+            continue;
+        };
+        let area = area.max(0.);
         let pts = rim_points(body, face, 8);
         let centroid = planar_face_area_centroid(body, face, *origin, outward)
             .unwrap_or_else(|| average_point(&pts).unwrap_or(*origin));

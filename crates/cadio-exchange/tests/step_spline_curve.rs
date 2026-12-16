@@ -21,13 +21,17 @@ fn plate() -> cadio_model::Body {
 }
 
 fn read(text: &str, tag: &str) -> cadio_model::Body {
+    try_read(text, tag).expect("it reads")
+}
+
+fn try_read(text: &str, tag: &str) -> Result<cadio_model::Body, cadio_exchange::StepError> {
     // A path of its own: two tests in one process running in parallel shared one file and read each other
     // half-written.
     let path = std::env::temp_dir().join(format!("cadio-spline-{}-{tag}.step", std::process::id()));
     std::fs::write(&path, text).expect("the file");
-    let (body, _) = read_step(Path::new(&path)).expect("it reads");
+    let result = read_step(Path::new(&path));
     let _ = std::fs::remove_file(&path);
-    body
+    result.map(|(body, _)| body)
 }
 
 /// The `EDGE_CURVE` that bounds one curve, through a `SURFACE_CURVE` wrapper when the writer put the
@@ -286,4 +290,77 @@ fn a_multi_span_spline_writes_its_knots_as_real_numbers() {
         (mass::volume(&twice) - mass::volume(&round)).abs() <= 1e-9 * mass::volume(&round),
         "and the body still weighs what it weighed"
     );
+}
+
+#[test]
+fn adjacent_edges_bound_distinct_intervals_of_one_extended_spline() {
+    let text = step_text(&plate(), Unit::Millimetre).unwrap();
+    // Replace two consecutive edges on the bottom rim. Both end vertices
+    // lie inside the basis curve. The corner is an interior knot.
+    let reference = |suffix: &str| {
+        text.lines()
+            .find(|l| l.ends_with(suffix))
+            .unwrap()
+            .split_once('=')
+            .unwrap()
+            .0
+    };
+    let vertices = ["-10.0,-5.0", "10.0,-5.0", "10.0,5.0"].map(|xy| {
+        let p = reference(&format!("=CARTESIAN_POINT('',({xy},-5.0));"));
+        reference(&format!("=VERTEX_POINT('',{p});"))
+    });
+    for (sense, controls) in [
+        ("T", "#900001,#900002,#900003"),
+        ("F", "#900003,#900002,#900001"),
+    ] {
+        let mut input = text.clone();
+        for pair in vertices.windows(2) {
+            let prefix = format!("=EDGE_CURVE('',{},{},", pair[0], pair[1]);
+            let edge = text.lines().find(|l| l.contains(&prefix)).unwrap();
+            let id = edge.split_once('=').unwrap().0;
+            input = input.replace(edge, &format!("{id}{prefix}#900004,.{sense}.);"));
+        }
+        let input = input.replace("DATA;", &format!("DATA;
+#900001=CARTESIAN_POINT('',(-12.,-5.,-5.));
+#900002=CARTESIAN_POINT('',(10.,-5.,-5.));
+#900003=CARTESIAN_POINT('',(10.,7.,-5.));
+#900004=B_SPLINE_CURVE_WITH_KNOTS('',1,({controls}),.UNSPECIFIED.,.F.,.F.,(2,1,2),(2.,3.,8.),.UNSPECIFIED.);"));
+        let detached = input.replace("(-12.,-5.,-5.)", "(-12.,-5.,-6.)");
+        let err = try_read(&detached, "detached").unwrap_err();
+        assert!(err.to_string().contains("EDGE_CURVE"), "{err}");
+        // The same basis with contradictory endpoints outside this
+        // solid's topology must not affect the referenced edges.
+        let input = input.replace(
+            "DATA;",
+            &format!(
+                "DATA;\n#900005=EDGE_CURVE('',{},{},#900004,.{sense}.);",
+                vertices[2], vertices[0]
+            ),
+        );
+        let body = read(&input, "bounded");
+        for b in [
+            &body,
+            &read(&step_text(&body, Unit::Millimetre).unwrap(), "reopened"),
+        ] {
+            validate(b).unwrap();
+            let mut count = 0;
+            for e in &b.edges {
+                let curve = b.curve(e.curve).unwrap();
+                if !matches!(curve, CurveDef::Nurbs(_)) {
+                    continue;
+                }
+                count += 1;
+                for (i, id) in e.vertices.iter().enumerate() {
+                    assert!(
+                        curve
+                            .point_at(i as f64)
+                            .distance(b.vertex(*id).unwrap().point)
+                            < 1e-8
+                    );
+                }
+            }
+            assert_eq!(count, 2);
+            assert!((mass::try_volume(b).unwrap() - 2000.).abs() < 1e-7);
+        }
+    }
 }
