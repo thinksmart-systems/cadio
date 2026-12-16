@@ -53,11 +53,13 @@ pub(super) fn split_coedge(
         if crate::validate::distance_to_curve(&coedge.curve, *point) > admit {
             continue;
         }
-        // A node splits this rim only when a stated run along this same rim ends in it.
+        // A node splits this rim only when a stated run along this same rim ends in it
+        // (either contained by or partially overlapping this rim from the node).
         let rides = nodes.iter().any(|(node, curve)| {
             node.distance(*point) <= admit
                 && (curve_along(curve, &coedge.curve, admit)
-                    || curve_along(&coedge.curve, curve, admit))
+                    || curve_along(&coedge.curve, curve, admit)
+                    || curves_overlap_from_end(curve, &coedge.curve, *point, admit))
         });
         if !rides {
             continue;
@@ -129,6 +131,26 @@ pub(super) fn curve_along(inner: &CurveDef, outer: &CurveDef, admitted: f64) -> 
     [0.0, 0.5, 1.0]
         .iter()
         .all(|t| crate::validate::distance_to_curve(outer, inner.point_at(*t)) <= admitted)
+}
+
+/// Whether `ending` (which terminates at `node`) shares a non-empty overlap with `target`
+/// leaving `node`, even when neither curve is wholly contained inside the other (for example,
+/// two co-circular arcs `[0, pi]` and `[-pi/2, pi/2]` on the same circle).
+fn curves_overlap_from_end(
+    ending: &CurveDef,
+    target: &CurveDef,
+    node: Point3,
+    admitted: f64,
+) -> bool {
+    let from_start = ending.point_at(0.0).distance(node) <= admitted;
+    let from_end = ending.point_at(1.0).distance(node) <= admitted;
+    let probe = |ts: [f64; 2]| {
+        ts.iter().all(|&t| {
+            let p = ending.point_at(t);
+            p.distance(node) > admitted && crate::validate::distance_to_curve(target, p) <= admitted
+        })
+    };
+    (from_start && probe([0.02, 0.05])) || (from_end && probe([0.98, 0.95]))
 }
 
 /// The parameter on `curve` nearest `point`, by a sampled seed and a golden-section refinement.

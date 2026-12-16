@@ -96,7 +96,7 @@ pub(super) fn custom_features(commands: &mut Vec<Command>) {
             None,
             |ctx, params| {
                 ctx.session
-                    .set_custom_feature_suppressed(&params.id, params.suppressed)
+                    .set_custom_feature_suppressed(ctx.registry, &params.id, params.suppressed)
                     .map_err(CommandError::Refused)
             },
         ),

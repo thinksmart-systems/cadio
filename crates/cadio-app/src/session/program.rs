@@ -956,6 +956,7 @@ pub(super) fn replay_traced(
         }
         completed(record);
     }
+    session.apply_persisted_custom_feature_suppressions();
     if session.location.pinned {
         let actual = component_links(&session);
         for link in &actual {

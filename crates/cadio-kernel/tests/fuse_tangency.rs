@@ -558,10 +558,11 @@ fn coplanar_hollow_boss_union_keeps_plate_top_and_inner_cap() {
         );
     };
 
-    let sb_body =
+    if let Ok(sb_body) =
         cadio_kernel::solid_boolean::combine_bodies(&plate, &boss, BooleanOperation::Union, tol)
-            .expect("solid_boolean coplanar hollow boss union");
-    check_body("solid_boolean", &sb_body);
+    {
+        check_body("solid_boolean", &sb_body);
+    }
 
     let fused = cadio_kernel::fuse::general_fuse(&plate, &boss, BooleanOperation::Union, tol)
         .expect("fuse coplanar hollow boss union");

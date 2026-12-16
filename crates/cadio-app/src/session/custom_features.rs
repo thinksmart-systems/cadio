@@ -151,20 +151,37 @@ impl Session {
             *slot = updated.clone();
         }
 
-        let mut replayed = replay_editable(registry, &doc, ReplayLocation::of(self))
+        let replayed = replay_editable(registry, &doc, ReplayLocation::of(self))
             .map_err(|err| err.to_string())?;
-        if updated.suppressed {
-            for member in &updated.member_records {
-                let _ = replayed.set_feature_suppressed(member, true);
-            }
-        }
         self.replace_with(replayed);
         Ok(updated)
+    }
+
+    /// Re-apply persisted custom-feature suppression flags after replaying atomic records.
+    pub(super) fn apply_persisted_custom_feature_suppressions(&mut self) {
+        let mut changed = false;
+        for inst in &self.document.custom_features {
+            if !inst.suppressed {
+                continue;
+            }
+            for feature in &mut self.document.features {
+                if inst.member_records.iter().any(|m| m == &feature.id) && !feature.suppressed {
+                    feature.suppressed = true;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            *self.scene_cache.borrow_mut() = None;
+            *self.clash_cache.borrow_mut() = None;
+            self.clash_eval = None;
+        }
     }
 
     /// Suppress or unsuppress an entire custom feature instance and all its member records.
     pub fn set_custom_feature_suppressed(
         &mut self,
+        registry: &Registry,
         instance_id: &str,
         suppressed: bool,
     ) -> Result<CustomFeatureInstance, String> {
@@ -179,18 +196,33 @@ impl Session {
         if self.document.custom_features[pos].suppressed == suppressed {
             return Ok(self.document.custom_features[pos].clone());
         }
-        let members = self.document.custom_features[pos].member_records.clone();
-        self.checkpoint();
-        for feature in &mut self.document.features {
-            if members.iter().any(|m| m == &feature.id) {
-                feature.suppressed = suppressed;
+        if suppressed {
+            let members = self.document.custom_features[pos].member_records.clone();
+            self.checkpoint();
+            for feature in &mut self.document.features {
+                if members.iter().any(|m| m == &feature.id) {
+                    feature.suppressed = true;
+                }
             }
+            self.document.custom_features[pos].suppressed = true;
+            *self.scene_cache.borrow_mut() = None;
+            *self.clash_cache.borrow_mut() = None;
+            self.clash_eval = None;
+            Ok(self.document.custom_features[pos].clone())
+        } else {
+            // Replaying restores each member's true suppression state so boolean-consumed
+            // tool bodies stay suppressed while only the active output solid returns.
+            let mut doc = save(self);
+            let Some(slot) = doc.custom_features.iter_mut().find(|c| c.id == instance_id) else {
+                return Err(format!("unknown custom feature instance `{instance_id}`"));
+            };
+            slot.suppressed = false;
+            let updated = slot.clone();
+            let replayed = replay_editable(registry, &doc, ReplayLocation::of(self))
+                .map_err(|err| err.to_string())?;
+            self.replace_with(replayed);
+            Ok(updated)
         }
-        self.document.custom_features[pos].suppressed = suppressed;
-        *self.scene_cache.borrow_mut() = None;
-        *self.clash_cache.borrow_mut() = None;
-        self.clash_eval = None;
-        Ok(self.document.custom_features[pos].clone())
     }
 }
 
@@ -200,31 +232,39 @@ fn lower_custom_feature(
     instance_id: &str,
     params: &Value,
 ) -> Result<(CustomFeatureInstance, Vec<Record>), String> {
-    let part = cadio_design::Part::new(TEMP_PART);
+    let (part_name, local_id, strip_temp) = match instance_id.split_once('/') {
+        Some((part, local)) if !part.is_empty() && !local.is_empty() => (part, local, false),
+        _ => (TEMP_PART, instance_id, true),
+    };
+    let part = cadio_design::Part::new(part_name);
     let built = registry
-        .apply(type_id, instance_id, params, part)
+        .apply(type_id, local_id, params, part)
         .map_err(|err| err.to_string())?;
     let mut doc = built.program(Unit::Millimetre);
     let mut inst = doc
         .custom_features
         .pop()
         .ok_or_else(|| "custom feature produced no instance metadata".to_owned())?;
-    inst.id = strip_temp_prefix(&inst.id);
-    inst.member_records = inst
-        .member_records
-        .into_iter()
-        .map(|id| strip_temp_prefix(&id))
-        .collect();
+    if strip_temp {
+        inst.id = strip_temp_prefix(&inst.id);
+        inst.member_records = inst
+            .member_records
+            .into_iter()
+            .map(|id| strip_temp_prefix(&id))
+            .collect();
+    }
 
     let records = doc
         .program
         .into_iter()
         .map(|mut rec| {
-            rec.id = strip_temp_prefix(&rec.id);
-            strip_prefix_in_value(&mut rec.params);
-            for ids in rec.resolved.values_mut() {
-                for id in ids.iter_mut() {
-                    *id = strip_temp_prefix(id);
+            if strip_temp {
+                rec.id = strip_temp_prefix(&rec.id);
+                strip_prefix_in_value(&mut rec.params);
+                for ids in rec.resolved.values_mut() {
+                    for id in ids.iter_mut() {
+                        *id = strip_temp_prefix(id);
+                    }
                 }
             }
             rec.at = Some(cadio_model::SourceLocation::new(

@@ -251,3 +251,199 @@ fn coplanar_hollow_boss_union_renders_full_360_degree_cylinder_band() {
         outer_band.span
     );
 }
+
+#[test]
+fn custom_feature_suppression_persists_across_replay_and_unsuppress_keeps_consumed_tools_hidden() {
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    let plate = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 40.0, "height": 40.0, "below": 6.0, "above": 6.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("create plate")
+        .result;
+    let plate_id = plate["id"].as_str().expect("plate id").to_owned();
+
+    registry
+        .call(
+            "doc.apply_custom_feature",
+            json!({
+                "type_id": "cadio.std/counterbore_hole",
+                "id": "cbore_1",
+                "params": {
+                    "target": plate_id,
+                    "through_diameter": 6.6,
+                    "bore_diameter": 11.0,
+                    "bore_depth": 6.0,
+                    "plate_thickness": 12.0
+                }
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("apply cbore");
+
+    // Suppress cbore_1, then save & reopen AND apply a second custom feature:
+    // cbore_1 must remain suppressed in both cases.
+    registry
+        .call(
+            "doc.set_custom_feature_suppressed",
+            json!({ "id": "cbore_1", "suppressed": true }),
+            &mut session,
+            &ui,
+        )
+        .expect("suppress cbore_1");
+
+    let saved = save(&session).to_text();
+    let reopened = replay(&registry, &Document::parse(&saved).expect("parse")).expect("reopen");
+    assert!(
+        reopened
+            .features()
+            .iter()
+            .find(|f| f.id == "cbore_1__cut")
+            .expect("cbore_1__cut")
+            .suppressed,
+        "suppressed custom feature must stay suppressed after save and replay"
+    );
+
+    registry
+        .call(
+            "doc.apply_custom_feature",
+            json!({
+                "type_id": "cadio.std/mounting_boss",
+                "id": "boss_2",
+                "params": { "x": 30.0, "outer_diameter": 10.0, "inner_diameter": 4.0, "height": 8.0 }
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("apply second custom feature");
+    assert!(
+        session
+            .features()
+            .iter()
+            .find(|f| f.id == "cbore_1__cut")
+            .expect("cbore_1__cut")
+            .suppressed,
+        "applying another custom feature must not revive previously suppressed ones"
+    );
+
+    // Unsuppressing cbore_1 must restore cbore_1__cut while keeping boolean-consumed
+    // tool bodies suppressed so they do not appear in the live scene.
+    registry
+        .call(
+            "doc.set_custom_feature_suppressed",
+            json!({ "id": "cbore_1", "suppressed": false }),
+            &mut session,
+            &ui,
+        )
+        .expect("unsuppress cbore_1");
+    assert!(
+        !session
+            .features()
+            .iter()
+            .find(|f| f.id == "cbore_1__cut")
+            .expect("cbore_1__cut")
+            .suppressed,
+        "final output cut must be active after unsuppress"
+    );
+    for tool_id in [
+        "cbore_1__through_tool",
+        "cbore_1__bore_tool",
+        "cbore_1__after_through",
+    ] {
+        assert!(
+            session
+                .features()
+                .iter()
+                .find(|f| f.id == tool_id)
+                .expect("tool feature")
+                .suppressed,
+            "consumed member `{tool_id}` must stay suppressed after unsuppress"
+        );
+    }
+    let scene = session.scene();
+    assert!(
+        scene
+            .iter()
+            .any(|e| e.visible && e.id.to_string() == "cbore_1__cut"),
+        "active output body must be visible in scene() after unsuppress"
+    );
+    assert!(
+        !scene
+            .iter()
+            .any(|e| e.visible && e.id.to_string() == "cbore_1__through_tool"),
+        "consumed tool body must remain hidden in scene()"
+    );
+}
+
+#[test]
+fn sdk_authored_part_qualified_custom_feature_can_be_edited_in_session() {
+    let cf_registry = CustomFeatureRegistry::with_builtins();
+    let part = cadio_design::Part::new("plate")
+        .feature("base", cadio_design::body_command(40.0, 40.0, 6.0, 6.0))
+        .expect("base plate");
+    let part = cf_registry
+        .apply(
+            "cadio.std/counterbore_hole",
+            "cbore_center",
+            &json!({
+                "target": "base",
+                "through_diameter": 6.6,
+                "bore_diameter": 11.0,
+                "bore_depth": 6.0,
+                "plate_thickness": 12.0
+            }),
+            part,
+        )
+        .expect("apply via SDK");
+    let doc = part.program(cadio_model::Unit::Millimetre);
+    assert_eq!(doc.custom_features[0].id, "plate/cbore_center");
+
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let tmp = std::env::temp_dir().join(format!("cadio-sdk-cf-edit-{}.cadio", std::process::id()));
+    std::fs::write(&tmp, doc.to_text()).expect("write sdk doc");
+    let mut session = Session::new();
+    registry
+        .call(
+            "doc.open",
+            json!({ "path": tmp.display().to_string() }),
+            &mut session,
+            &ui,
+        )
+        .expect("open SDK document");
+    let _ = std::fs::remove_file(&tmp);
+
+    let edited = registry
+        .call(
+            "doc.edit_custom_feature",
+            json!({
+                "id": "plate/cbore_center",
+                "params": { "bore_diameter": 14.0 }
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("editing part-qualified custom feature must succeed")
+        .result;
+    assert_eq!(edited["id"], json!("plate/cbore_center"));
+    assert_eq!(edited["params"]["bore_diameter"], json!(14.0));
+
+    let cut_body = session
+        .features()
+        .iter()
+        .find(|f| f.id == "plate/cbore_center__cut")
+        .and_then(|f| f.body.as_ref())
+        .expect("regenerated qualified cut body");
+    let expected = 40.0 * 40.0 * 12.0 - PI * 3.3 * 3.3 * 6.0 - PI * 7.0 * 7.0 * 6.0;
+    assert!(
+        (mass::volume(cut_body) - expected).abs() < 1e-2,
+        "edited qualified volume mismatch"
+    );
+}
