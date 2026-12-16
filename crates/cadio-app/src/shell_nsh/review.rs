@@ -1,9 +1,11 @@
 //! The native panel presents exactly the comparison or patch that the registry returned.
-use super::controls::{Window, button, pane};
+use super::controls::{Window, ely, pane};
 use crate::review::PendingPatchReview;
+use ely_nsh_base::{BadgeVariant, ButtonVariant, Size};
 use nsh_core::prelude::*;
 use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
 use serde_json::{Value, json};
+use std::path::Path;
 
 pub(super) struct RollbackPreview {
     pub sequence: u64,
@@ -28,21 +30,46 @@ pub(super) struct ReviewPanel {
     pub(super) comparison_generation: u64,
 }
 
-fn row(w: Window, name: String, label: String) -> View {
-    let t = w.colors();
-    pane(
-        w,
-        name,
-        view().flex_shrink_0().child(
-            text(label)
-                .text_color(color!(t, ink))
-                .text_size(px(t.text_ui)),
-        ),
-    )
+#[derive(Clone, Copy)]
+enum ChangeTone {
+    Added,
+    Removed,
+    Changed,
+    Info,
+}
+
+struct ChangeRow {
+    key: String,
+    tone: ChangeTone,
+    badge: &'static str,
+    subject: String,
+    detail: String,
+}
+
+struct PatchSummary {
+    file_name: String,
+    parent_dir: String,
+    metrics: Vec<(SharedString, SharedString)>,
+    drift: Option<String>,
+    changes: Vec<ChangeRow>,
+}
+
+fn split_path(raw: &str) -> (String, String) {
+    let path = Path::new(raw);
+    let file = path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| raw.to_owned());
+    let parent = path
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default();
+    (file, parent)
 }
 
 fn choose(w: Window, id: &'static str, title: &'static str, error: Signal<String>) -> View {
-    let t = w.colors();
     let parts = use_button_parts(ButtonPartsConfig::new(
         format!("cadio.diff:choose_{id}"),
         title,
@@ -67,61 +94,74 @@ fn choose(w: Window, id: &'static str, title: &'static str, error: Signal<String
             Ok(())
         },
     ));
-    parts.bind_trigger(
-        view()
-            .px(px(8.))
-            .h(px(t.control_height))
-            .justify_center()
-            .bg(color!(t, chip))
-            .rounded(px(t.radius_control))
-            .child(
-                text(title)
-                    .text_size(px(t.text_ui))
-                    .text_color(color!(t, chip_ink)),
-            ),
+    view().flex_shrink_0().child(
+        ely_nsh_base::button()
+            .label(title)
+            .variant(ButtonVariant::Outline)
+            .size(Size::Small)
+            .on_press(move || {
+                let _ = parts.press();
+            }),
     )
 }
 
-fn actions(w: Window, accept: &'static str, reject: &'static str) -> View {
+fn patch_actions(w: Window, accept: &'static str, reject: &'static str) -> View {
     view()
         .flex()
         .flex_row()
+        .items_center()
         .gap(px(6.))
-        .child(button(w, accept, "Accept", "ui.patch_accept", json!({})))
-        .child(button(w, reject, "Reject", "ui.patch_reject", json!({})))
+        .child(ely::command_button(
+            w,
+            accept,
+            "Accept",
+            "ui.patch_accept",
+            json!({}),
+            ButtonVariant::Accent,
+        ))
+        .child(ely::command_button(
+            w,
+            reject,
+            "Reject",
+            "ui.patch_reject",
+            json!({}),
+            ButtonVariant::Outline,
+        ))
 }
 
-fn patch_rows(p: &PendingPatchReview, reasons: Vec<String>) -> Vec<(String, String)> {
+fn summarize_patch(p: &PendingPatchReview, reasons: Vec<String>) -> PatchSummary {
     let review = &p.review;
-    let mut rows = Vec::new();
-    if !reasons.is_empty() {
-        rows.push((
-            "diff:patch_drift".into(),
-            format!("Drift detected · {}", reasons.join(" · ")),
-        ));
-    }
-    rows.extend([
+    let (file_name, parent_dir) = split_path(&p.path);
+    let metrics = vec![
         (
-            "diff:patch_delta_volume".into(),
-            review.volume_delta.map_or_else(
-                || "Δ volume   Unavailable".into(),
-                |v| format!("Δ volume   {v:+.2} {}³", review.unit),
-            ),
+            SharedString::from("Δ Volume"),
+            SharedString::from(review.volume_delta.map_or_else(
+                || "Unavailable".into(),
+                |v| format!("{v:+.2} {}³", review.unit),
+            )),
         ),
         (
-            "diff:patch_delta_faces".into(),
-            format!("Δ faces   {:+}", review.faces_delta),
+            SharedString::from("Δ Faces"),
+            SharedString::from(format!("{:+}", review.faces_delta)),
         ),
         (
-            "diff:patch_delta_edges".into(),
-            format!("Δ edges   {:+}", review.edges_delta),
+            SharedString::from("Δ Edges"),
+            SharedString::from(format!("{:+}", review.edges_delta)),
         ),
-    ]);
-    for (kind, ids) in [("added", &p.added_ids), ("removed", &p.removed_ids)] {
-        rows.extend(
-            ids.iter()
-                .map(|id| (format!("diff:{kind}:{id}"), format!("{kind}   {id}"))),
-        );
+    ];
+    let drift = (!reasons.is_empty()).then(|| reasons.join(" · "));
+    let mut changes = Vec::new();
+    for (kind, tone, badge, ids) in [
+        ("added", ChangeTone::Added, "Added", &p.added_ids),
+        ("removed", ChangeTone::Removed, "Removed", &p.removed_ids),
+    ] {
+        changes.extend(ids.iter().map(|id| ChangeRow {
+            key: format!("diff:{kind}:{id}"),
+            tone,
+            badge,
+            subject: id.clone(),
+            detail: String::new(),
+        }));
     }
     for (index, change) in review.changes.iter().enumerate() {
         let id = p
@@ -131,11 +171,22 @@ fn patch_rows(p: &PendingPatchReview, reasons: Vec<String>) -> Vec<(String, Stri
         match change.kind.as_str() {
             kind @ ("added" | "removed") => {
                 let key = format!("diff:{kind}:{id}");
-                if !rows.iter().any(|(k, _)| k == &key)
+                if !changes.iter().any(|c| c.key == key)
                     && !(kind == "added"
                         && (p.removed_ids.contains(id) || p.modified_ids.contains(id)))
                 {
-                    rows.push((key, format!("{kind}   {id}")));
+                    let (tone, badge) = if kind == "added" {
+                        (ChangeTone::Added, "Added")
+                    } else {
+                        (ChangeTone::Removed, "Removed")
+                    };
+                    changes.push(ChangeRow {
+                        key,
+                        tone,
+                        badge,
+                        subject: id.clone(),
+                        detail: String::new(),
+                    });
                 }
             }
             _ => {
@@ -145,51 +196,80 @@ fn patch_rows(p: &PendingPatchReview, reasons: Vec<String>) -> Vec<(String, Stri
                         .map(|v| v.0.to_string())
                         .unwrap_or_else(|| "none".into())
                 };
-                rows.push((
-                    format!("diff:row:{id}:{param}"),
-                    format!(
-                        "{id} {param}   {} → {}",
-                        display(&change.before),
-                        display(&change.after)
-                    ),
-                ));
+                changes.push(ChangeRow {
+                    key: format!("diff:row:{id}:{param}"),
+                    tone: ChangeTone::Changed,
+                    badge: "Changed",
+                    subject: format!("{id} · {param}"),
+                    detail: format!("{} → {}", display(&change.before), display(&change.after)),
+                });
             }
         }
         for (number, comment) in change.comments.iter().enumerate() {
             let field = change.parameter.as_deref().unwrap_or(&change.kind);
-            rows.push((
-                format!("diff:comment:{index}:{number}"),
-                format!("Comment on {id} {field}   {comment}"),
-            ));
+            changes.push(ChangeRow {
+                key: format!("diff:comment:{index}:{number}"),
+                tone: ChangeTone::Info,
+                badge: "Note",
+                subject: format!("{id} · {field}"),
+                detail: comment.clone(),
+            });
         }
     }
-    rows
+    if changes.is_empty() {
+        changes.push(ChangeRow {
+            key: "diff:unchanged".into(),
+            tone: ChangeTone::Info,
+            badge: "No diff",
+            subject: "Geometry matches current document".into(),
+            detail: String::new(),
+        });
+    }
+    PatchSummary {
+        file_name,
+        parent_dir,
+        metrics,
+        drift,
+        changes,
+    }
 }
 
-fn comparison_rows(v: &Value) -> Vec<(String, String)> {
+fn comparison_rows(v: &Value) -> Vec<ChangeRow> {
     let mut rows = Vec::new();
-    for kind in ["added", "removed"] {
+    for (kind, tone, badge) in [
+        ("added", ChangeTone::Added, "Added"),
+        ("removed", ChangeTone::Removed, "Removed"),
+    ] {
         for id in v[kind]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
         {
-            rows.push((format!("diff:{kind}:{id}"), format!("{kind}   {id}")));
+            rows.push(ChangeRow {
+                key: format!("diff:{kind}:{id}"),
+                tone,
+                badge,
+                subject: id.to_owned(),
+                detail: String::new(),
+            });
         }
     }
     for change in v["changed"].as_array().into_iter().flatten() {
         let id = change["id"].as_str().unwrap_or_default();
         let param = change["parameter"].as_str().unwrap_or_default();
-        rows.push((
-            format!("diff:row:{id}:{param}"),
-            format!("{id} {param}   {} → {}", change["before"], change["after"]),
-        ));
+        rows.push(ChangeRow {
+            key: format!("diff:row:{id}:{param}"),
+            tone: ChangeTone::Changed,
+            badge: "Changed",
+            subject: format!("{id} · {param}"),
+            detail: format!("{} → {}", change["before"], change["after"]),
+        });
     }
     for volume in v["volumes"].as_array().into_iter().flatten() {
         let id = volume["id"].as_str().unwrap_or_default();
-        let label = if let Some(refused) = volume["refusal"].as_str() {
-            format!("{id}   {refused}")
+        let detail = if let Some(refused) = volume["refusal"].as_str() {
+            refused.to_owned()
         } else {
             let unit = volume["unit"].as_str().unwrap_or_default();
             let a = volume["added"].as_f64().unwrap_or(0.);
@@ -198,14 +278,66 @@ fn comparison_rows(v: &Value) -> Vec<(String, String)> {
                 .as_f64()
                 .map(|n| format!(" (grid {n} {unit})"))
                 .unwrap_or_default();
-            format!("{id} material   +{a:.2} / −{r:.2} {unit}³{precision}")
+            format!("+{a:.2} / −{r:.2} {unit}³{precision}")
         };
-        rows.push((format!("diff:volume:{id}"), label));
+        rows.push(ChangeRow {
+            key: format!("diff:volume:{id}"),
+            tone: ChangeTone::Info,
+            badge: "Volume",
+            subject: id.to_owned(),
+            detail,
+        });
     }
     if rows.is_empty() {
-        rows.push(("diff:unchanged".into(), "No changes".into()));
+        rows.push(ChangeRow {
+            key: "diff:unchanged".into(),
+            tone: ChangeTone::Info,
+            badge: "Match",
+            subject: "No changes".into(),
+            detail: String::new(),
+        });
     }
     rows
+}
+
+fn render_change_row(w: Window, item: ChangeRow) -> View {
+    let t = w.colors();
+    let variant = match item.tone {
+        ChangeTone::Added => BadgeVariant::Accent,
+        ChangeTone::Removed => BadgeVariant::Ink,
+        ChangeTone::Changed | ChangeTone::Info => BadgeVariant::Outline,
+    };
+    let has_detail = !item.detail.is_empty();
+    let mut line = view()
+        .flex()
+        .flex_row()
+        .items_start()
+        .w_full()
+        .gap(px(8.))
+        .px(px(8.))
+        .py(px(4.))
+        .border_b(px(1.))
+        .border_color(crate::theme::nsh::border)
+        .child(ely::status_badge(item.badge, variant, Size::Small))
+        .child(
+            text(item.subject)
+                .style_when(move || !has_detail, |v| v.flex_1().min_w_0())
+                .style_when(move || has_detail, |v| v.flex_shrink_0())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(t.text_ui))
+                .text_color(crate::theme::nsh::foreground),
+        );
+    if has_detail {
+        line = line.child(
+            text(item.detail)
+                .flex_1()
+                .min_w_0()
+                .font_family("monospace")
+                .text_size(px(t.text_caption))
+                .text_color(crate::theme::nsh::dim),
+        );
+    }
+    pane(w, item.key, line)
 }
 
 pub(super) fn panels(w: Window) -> View {
@@ -226,87 +358,225 @@ pub(super) fn panels(w: Window) -> View {
     view().flex_shrink_0().child(dynamic(move || {
         let (_, _, _, open, _, _) = key.get();
         let t = w.colors();
-        let mut col = view().flex().flex_col().w_full().gap(px(3.));
+        let mut container = view().flex().flex_col().w_full();
         let pending = w.read(|s| s.review().pending.is_some());
-        if pending {
-            col = col.child(pane(
+        // Show the compact preview bar only when the full drawer is collapsed.
+        if pending && !open {
+            return container.child(pane(
                 w,
                 "patch:bar",
                 view()
                     .flex()
                     .flex_row()
                     .items_center()
+                    .w_full()
                     .gap(px(8.))
-                    .bg(color!(t, card_header))
-                    .px(px(8.))
-                    .child(text("Patch preview").text_color(color!(t, ink)))
-                    .child(actions(w, "patch:accept", "patch:reject")),
+                    .px(px(12.))
+                    .py(px(5.))
+                    .bg(crate::theme::nsh::muted)
+                    .border_t(px(1.))
+                    .border_color(crate::theme::nsh::border)
+                    .child(ely::status_badge(
+                        "Patch preview",
+                        BadgeVariant::Live,
+                        Size::Default,
+                    ))
+                    .child(view().flex_1())
+                    .child(patch_actions(w, "patch:accept", "patch:reject"))
+                    .child(ely::command_button(
+                        w,
+                        "diff:open",
+                        "Details",
+                        "ui.toggle_diff",
+                        json!({}),
+                        ButtonVariant::Quiet,
+                    )),
             ));
         }
         if !open {
-            return col;
+            return container;
         }
-        let (heading, rows) = w.read(|s| {
-            let r = s.review();
-            if let Some(p) = &r.pending {
-                (
-                    format!("Review patch · {}", p.path),
-                    patch_rows(p, p.drift_reasons(s.session())),
-                )
-            } else if let Some(v) = &r.comparison {
-                ("Compare with saved document".into(), comparison_rows(v))
-            } else {
-                (
-                    "Compare with saved document".into(),
-                    vec![(
-                        "diff:empty".into(),
-                        "Choose a document to compare or review".into(),
-                    )],
-                )
-            }
+        let patch_summary = w.read(|s| {
+            s.review()
+                .pending
+                .as_ref()
+                .map(|p| summarize_patch(p, p.drift_reasons(s.session())))
         });
-        let mut bar = view()
+        let comparison = if patch_summary.is_none() {
+            w.read(|s| {
+                s.review()
+                    .comparison
+                    .as_ref()
+                    .map(comparison_rows)
+                    .unwrap_or_else(|| {
+                        vec![ChangeRow {
+                            key: "diff:empty".into(),
+                            tone: ChangeTone::Info,
+                            badge: "Ready",
+                            subject: "Choose a document to compare or review".into(),
+                            detail: String::new(),
+                        }]
+                    })
+            })
+        } else {
+            Vec::new()
+        };
+
+        let mut header = view()
             .flex()
             .flex_row()
             .items_center()
+            .w_full()
             .gap(px(8.))
-            .child(text(heading).text_color(color!(t, ink)));
-        if pending {
-            bar = bar.child(actions(w, "diff:patch_accept", "diff:patch_reject"));
+            .px(px(12.))
+            .py(px(6.))
+            .bg(crate::theme::nsh::muted)
+            .border_b(px(1.))
+            .border_color(crate::theme::nsh::border);
+        if let Some(summary) = &patch_summary {
+            header = header
+                .child(ely::status_badge(
+                    "Patch preview",
+                    BadgeVariant::Live,
+                    Size::Default,
+                ))
+                .child(
+                    text(summary.file_name.clone())
+                        .flex_shrink_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(t.text_ui))
+                        .text_color(crate::theme::nsh::foreground),
+                )
+                .child(
+                    text(summary.parent_dir.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family("monospace")
+                        .text_size(px(t.text_caption))
+                        .text_color(crate::theme::nsh::dim),
+                )
+                .child(patch_actions(w, "patch:accept", "patch:reject"));
         } else {
-            bar = bar
+            header = header
+                .child(ely::status_badge(
+                    "Compare",
+                    BadgeVariant::Outline,
+                    Size::Default,
+                ))
+                .child(
+                    text("Compare with saved document")
+                        .flex_1()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(t.text_ui))
+                        .text_color(crate::theme::nsh::foreground),
+                )
                 .child(choose(w, "doc.compare", "Compare…", error))
                 .child(choose(w, "doc.patch", "Review patch…", error));
         }
-        bar = bar.child(button(
+        header = header.child(ely::command_button(
             w,
             "diff:close",
             "Close",
             "ui.toggle_diff",
             json!({}),
+            ButtonVariant::Quiet,
         ));
-        let mut list = view().flex().flex_col().gap(px(2.));
-        for (id, label) in rows {
-            list = list.child(row(w, id, label));
-        }
-        col.child(pane(
+
+        let body = if let Some(summary) = patch_summary {
+            let names: Vec<SharedString> = summary.metrics.iter().map(|(k, _)| k.clone()).collect();
+            let vals: Vec<SharedString> = summary.metrics.iter().map(|(_, v)| v.clone()).collect();
+            let mut left = view()
+                .flex()
+                .flex_col()
+                .w(px(520.))
+                .flex_shrink_0()
+                .gap(px(6.))
+                .p(px(8.))
+                .border_r(px(1.))
+                .border_color(crate::theme::nsh::border)
+                .child(
+                    ely_nsh_base::kpi_strip()
+                        .label("Patch geometry deltas")
+                        .items(names)
+                        .values(vals),
+                );
+            if let Some(drift) = summary.drift {
+                left = left.child(pane(
+                    w,
+                    "diff:patch_drift",
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(ely::status_badge(
+                            "Drift",
+                            BadgeVariant::Accent,
+                            Size::Small,
+                        ))
+                        .child(
+                            text(drift)
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(t.text_caption))
+                                .text_color(crate::theme::nsh::warning),
+                        ),
+                ));
+            }
+            let mut list = view().flex().flex_col().w_full();
+            for item in summary.changes {
+                list = list.child(render_change_row(w, item));
+            }
+            view()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .child(left)
+                .child(scroll().flex_1().child(list))
+        } else {
+            let mut list = view().flex().flex_col().w_full();
+            for item in comparison {
+                list = list.child(render_change_row(w, item));
+            }
+            view()
+                .flex()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .child(scroll().flex_1().child(list))
+        };
+
+        let err_bar = dynamic(move || {
+            let msg = error.get();
+            if msg.is_empty() {
+                view()
+            } else {
+                view().px(px(12.)).py(px(3.)).child(
+                    text(msg)
+                        .text_color(crate::theme::nsh::warning)
+                        .text_size(px(t.text_micro)),
+                )
+            }
+        });
+
+        container = container.child(pane(
             w,
             "diff:panel",
             view()
                 .flex()
                 .flex_col()
                 .w_full()
-                .h(px(155.))
-                .px(px(8.))
-                .py(px(4.))
-                .bg(color!(t, card))
-                .child(bar)
-                .child(
-                    text(move || error.get())
-                        .text_color(color!(t, warning))
-                        .text_size(px(t.text_micro)),
-                )
-                .child(scroll().flex_1().child(list)),
-        ))
+                .h(px(164.))
+                .bg(crate::theme::nsh::card)
+                .border_t(px(1.))
+                .border_color(crate::theme::nsh::border)
+                .child(header)
+                .child(err_bar)
+                .child(body),
+        ));
+        container
     }))
 }
