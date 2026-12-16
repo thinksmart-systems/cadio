@@ -25,7 +25,7 @@
 
 use cadio_model::{Body, BodyKind, Domain, EntityId, Face, Point3, SurfaceDef, Tolerance};
 
-use crate::classify::{PointLocation, classify_point, point_body_distance};
+use crate::classify::{PointClassifier, PointDistance, PointLocation, point_body_distance};
 use crate::error::KernelError;
 use crate::spatial::{Aabb3, Bvh};
 use crate::ssi::{SsiOutcome, intersect_surfaces};
@@ -80,7 +80,7 @@ pub fn bodies_gap(a: &Body, b: &Body, tolerance: Tolerance) -> Result<Gap, Kerne
     }
 
     // A body wholly inside another shares material without its surfaces ever crossing: the answer is
-    // a parity question, and it is `classify_point` that answers it.
+    // a parity question, and it is `PointClassifier` that answers it.
     if let Some([inner, outer]) = contained(a, b, tolerance) {
         return Ok(Gap {
             distance: 0.0,
@@ -122,6 +122,8 @@ struct BodyFaces<'a> {
     faces: Vec<&'a Face>,
     bounds: Vec<Option<Aabb3>>,
     tree: Bvh,
+    projections: std::cell::OnceCell<Projections<'a>>,
+    tolerance: Tolerance,
 }
 
 impl<'a> BodyFaces<'a> {
@@ -134,6 +136,8 @@ impl<'a> BodyFaces<'a> {
             faces,
             bounds,
             tree,
+            projections: std::cell::OnceCell::new(),
+            tolerance,
         }
     }
 }
@@ -291,7 +295,7 @@ fn sweep(
             let mut reached = f64::INFINITY;
             let mut stalled = 0;
             for _ in 0..PROJECTIONS {
-                let Some(near) = closest_on_body(target.body, point, tolerance) else {
+                let Some(near) = target.closest(point) else {
                     break;
                 };
                 if best.is_none_or(|found| near.0 < found.0) {
@@ -312,7 +316,7 @@ fn sweep(
                 // Back onto this body: the next projection starts from a point that really is on the
                 // surface it is projected from, so every step measures a pair of boundary points, and
                 // the face it lands on is the one the pair is named after.
-                let Some(back) = closest_on_body(source.body, near.2, tolerance) else {
+                let Some(back) = source.closest(near.2) else {
                     break;
                 };
                 let movement = back.2.distance(point);
@@ -380,7 +384,7 @@ fn face_points(body: &Body, face: &Face, tolerance: Tolerance) -> Vec<Point3> {
 
 /// The two faces `inner` shares material through, when it lies inside `outer`.
 fn contained(inner: &Body, outer: &Body, tolerance: Tolerance) -> Option<[EntityId; 2]> {
-    if inner.kind != BodyKind::Solid {
+    if inner.kind != BodyKind::Solid || outer.kind != BodyKind::Solid {
         return None;
     }
     // Containment needs the two bodies to occupy the same place at all, which is one box question
@@ -399,8 +403,9 @@ fn contained(inner: &Body, outer: &Body, tolerance: Tolerance) -> Option<[Entity
     if !inner_bounds.intersects(&outer_bounds) {
         return None;
     }
+    let classifier = PointClassifier::new(outer, tolerance);
     for (face, point) in witnesses(inner, tolerance) {
-        let Ok(location) = classify_point(outer, point, tolerance) else {
+        let Ok(location) = classifier.classify(point) else {
             continue;
         };
         if location == PointLocation::Outside {
@@ -422,42 +427,57 @@ fn contained(inner: &Body, outer: &Body, tolerance: Tolerance) -> Option<[Entity
     None
 }
 
-/// The exact closest point of a body to `point`, and the face it stands on.
-///
-/// Two readings of the same question, and the smaller of the two is the answer because each is a
-/// point that really is on the body: `classify::point_body_distance`, which follows the trim and each
-/// rim's own curve, and each face's own surface projection where that face carries it —
-/// [`in_face`], which knows a seam-bounded face from a trimmed one. A projection onto a trimmed face
-/// is clamped into the face's own parameter box, which for these parameterisations is the closest
-/// point of the bounded patch because the two partials are perpendicular.
-fn closest_on_body(
-    body: &Body,
-    point: Point3,
-    tolerance: Tolerance,
-) -> Option<(f64, EntityId, Point3)> {
-    let mut best = point_body_distance(body, point, tolerance)
-        .ok()
-        .map(|extrema| (extrema.distance, extrema.face, extrema.point));
-    for shell in &body.shells {
-        for face in &shell.faces {
-            let Some(surface) = body.surface(face.surface) else {
-                continue;
-            };
-            let ((u0, u1), (v0, v1)) = parameter_box(body, face, surface, tolerance);
-            let Some(projection) =
-                surface.closest_point(point, Some(Domain::new(u0, u1, v0, v1)), tolerance.linear)
+struct Projections<'a> {
+    distance: Option<PointDistance<'a>>,
+    patches: Vec<(&'a Face, &'a SurfaceDef, Domain)>,
+}
+
+impl BodyFaces<'_> {
+    /// The exact closest point of a body to `point`, and the face it stands on.
+    ///
+    /// Two readings of the same question, and the smaller of the two is the answer because each is a
+    /// point that really is on the body: `classify::point_body_distance`, which follows the trim and each
+    /// rim's own curve, and each face's own surface projection where that face carries it —
+    /// [`in_face`], which knows a seam-bounded face from a trimmed one. A projection onto a trimmed face
+    /// is clamped into the face's own parameter box, which for these parameterisations is the closest
+    /// point of the bounded patch because the two partials are perpendicular.
+    fn closest(&self, point: Point3) -> Option<(f64, EntityId, Point3)> {
+        let tolerance = self.tolerance;
+        // A surface intersection or containment short-circuits both sweeps.
+        let projections = self.projections.get_or_init(|| Projections {
+            distance: PointDistance::new(self.body, tolerance).ok(),
+            patches: self
+                .faces
+                .iter()
+                .filter_map(|&face| {
+                    let surface = self.body.surface(face.surface)?;
+                    Some((
+                        face,
+                        surface,
+                        domain_of(self.body, face, surface, tolerance),
+                    ))
+                })
+                .collect(),
+        });
+        let mut best = projections
+            .distance
+            .as_ref()
+            .and_then(|d| d.at(point).ok())
+            .map(|extrema| (extrema.distance, extrema.face, extrema.point));
+        for &(face, surface, domain) in &projections.patches {
+            let Some(projection) = surface.closest_point(point, Some(domain), tolerance.linear)
             else {
                 continue;
             };
-            if !in_face(body, face, (projection.u, projection.v), tolerance) {
+            if !in_face(self.body, face, (projection.u, projection.v), tolerance) {
                 continue;
             }
             if best.is_none_or(|found| projection.distance < found.0) {
                 best = Some((projection.distance, face.id, projection.point));
             }
         }
+        best
     }
-    best
 }
 
 /// The points a face is projected from: a grid over its own parameters, the point furthest inside its
