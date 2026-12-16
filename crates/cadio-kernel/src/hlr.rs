@@ -5067,31 +5067,24 @@ pub fn remeasure_annotation(
             let mut low = f64::INFINITY;
             let mut high = f64::NEG_INFINITY;
             let mut low_point = samples[0];
-            let mut high_point = samples[0];
             for sample in &samples {
                 let t = dot_2d(*sample, dir);
                 if t < low {
                     low = t;
                     low_point = *sample;
                 }
-                if t > high {
-                    high = t;
-                    high_point = *sample;
-                }
+                high = high.max(t);
             }
             let stand_off = dot_2d(sub_2d(offset_mm, start_mm), normal);
-            let start = [
-                low_point[0] + normal[0] * stand_off,
-                low_point[1] + normal[1] * stand_off,
-            ];
-            let end = [
-                high_point[0] + normal[0] * stand_off,
-                high_point[1] + normal[1] * stand_off,
-            ];
+            // The witnesses define the measurement axis. Only the dimension
+            // line is offset, so resolving the result again keeps its stand-off.
+            let end = std::array::from_fn(|i| low_point[i] + dir[i] * (high - low));
             AnnotationGeometry::Linear {
-                start_mm: start,
+                start_mm: low_point,
                 end_mm: end,
-                offset_mm: [0.5 * (start[0] + end[0]), 0.5 * (start[1] + end[1])],
+                offset_mm: std::array::from_fn(|i| {
+                    (low_point[i] + end[i]) * 0.5 + normal[i] * stand_off
+                }),
                 value_mm: high - low,
                 label: format!("{:.2}", high - low),
             }

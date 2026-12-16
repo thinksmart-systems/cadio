@@ -933,3 +933,65 @@ fn an_implicit_diameter_tracks_the_hole_in_a_rounded_plate_and_refuses_two_holes
     let selected = call_session(&registry, &mut session, add, target).unwrap();
     assert_eq!(selected["label"], "Ø7.00");
 }
+
+#[test]
+fn exported_height_stays_off_the_part_after_resize_and_reopen() {
+    use cadio_app::session::driver::Driver;
+    let tmp = TempDirGuard::new("height");
+    let file = tmp.path("housing.cadio");
+    let mut driver = Driver::new();
+    driver
+        .call(
+            "doc.create_body",
+            json!({"width":100,"height":65,"above":15,"below":15}),
+        )
+        .unwrap();
+    let body = driver.session().features()[0].body.as_deref().unwrap();
+    let side = body
+        .edges
+        .iter()
+        .find(|edge| {
+            let [a, b] = edge.vertices.map(|id| body.vertex(id).unwrap().point);
+            a.x == 50. && b.x == 50. && a.y == -32.5 && b.y == -32.5
+        })
+        .unwrap()
+        .id
+        .value();
+    for (command, params) in [
+        (
+            "doc.create_drawing_sheet",
+            json!({"name":"PCB","size":"a3","scale":1.}),
+        ),
+        (
+            "doc.add_drawing_view",
+            json!({"sheet":"PCB","view":"front","kind":"orthographic","direction":"front","origin_mm":[100,85]}),
+        ),
+        (
+            "doc.add_drawing_annotation",
+            json!({"sheet":"PCB","view":"front","kind":"linear","body":"f1","entity_id":side,"start_mm":[50,-15],"end_mm":[50,15],"offset_mm":[65,0]}),
+        ),
+        ("doc.save", json!({"path":file})),
+    ] {
+        driver.call(command, params).unwrap();
+    }
+    let mut fresh = Driver::new();
+    fresh.call("doc.open", json!({"path":file})).unwrap();
+    fresh
+        .call("doc.set_params", json!({"id":"f1","params":{"above":23}}))
+        .unwrap();
+    let path = tmp.path("housing.svg");
+    fresh
+        .call(
+            "doc.export_drawing_sheet",
+            json!({"sheet":"PCB","path":path}),
+        )
+        .unwrap();
+    let svg = std::fs::read_to_string(path).unwrap();
+    let dimensions = svg.split_once(r#"id="dimensions""#).unwrap().1;
+    assert!(dimensions.contains(">38.00</text>"));
+    // The projected right edge is at x=200. The dimension belongs 15 mm beyond it.
+    assert!(
+        dimensions.contains(r#"<line x1="215" y1="212" x2="215" y2="174""#),
+        "{dimensions}"
+    );
+}

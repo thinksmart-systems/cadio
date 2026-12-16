@@ -25,7 +25,7 @@ crates/cadio-kernel/src/direct.rs 2796
 crates/cadio-kernel/src/extrude.rs 1597
 crates/cadio-kernel/src/face_split.rs 1735
 crates/cadio-kernel/src/heal.rs 3544
-crates/cadio-kernel/src/hlr.rs 5847
+crates/cadio-kernel/src/hlr.rs 5840
 crates/cadio-kernel/src/loft.rs 1717
 crates/cadio-kernel/src/mass.rs 2100
 crates/cadio-kernel/src/nurbs_ops.rs 2483
