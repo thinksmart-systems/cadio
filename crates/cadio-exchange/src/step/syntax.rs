@@ -225,13 +225,17 @@ pub(super) fn coordinates_of(text: &str) -> Result<Point3, String> {
     }
 }
 
+/// STEP states dimensionless direction ratios. Only VECTOR carries magnitude.
+/// Scale first so squaring very large or very small ratios cannot lose the axis.
 pub(super) fn direction_of(text: &str) -> Result<Vector3, String> {
-    let values = arguments_of(inside(text));
-    match values[..] {
-        [x, y, z] => Ok(Vector3::new(number_of(x)?, number_of(y)?, number_of(z)?)),
-        [x, y] => Ok(Vector3::new(number_of(x)?, number_of(y)?, 0.0)),
-        _ => Err(format!("`{text}` is not a direction")),
+    let p = coordinates_of(text)?;
+    let scale = p.x.abs().max(p.y.abs()).max(p.z.abs());
+    if scale == 0.0 {
+        return Err("DIRECTION ratios cannot all be zero".into());
     }
+    Vector3::new(p.x / scale, p.y / scale, p.z / scale)
+        .normalized()
+        .ok_or_else(|| format!("DIRECTION ratios must be finite: {text}"))
 }
 
 pub(super) fn reference_of(text: &str) -> Result<u64, String> {

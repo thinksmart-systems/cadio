@@ -381,3 +381,82 @@ fn a_free_form_face_with_a_hole_is_measured_over_its_trim() {
         "the bored body measures {area}, and the closed form is 1131.9469"
     );
 }
+
+#[test]
+fn direction_ratios_preserve_each_plate_and_its_placement_through_step() {
+    use cadio_exchange::step::{
+        Assembly, StepExportAssembly, StepPartSpec, parse_assembly, read_assembly_as,
+        write_step_assembly_in_unit,
+    };
+    use cadio_kernel::{is_closed, mass, mesh_volume, tessellate};
+    use cadio_model::Unit;
+    let source = std::fs::read_to_string(fixture("assembly-two-plates.step")).unwrap();
+    let baseline = parse_assembly(&source).unwrap();
+    let check = |assembly: &Assembly| {
+        assert_eq!(assembly.instances.len(), 2);
+        for (part, reference) in assembly.instances.iter().zip(&baseline.instances) {
+            let body = &part.body;
+            let volume = mass::try_volume(body).unwrap();
+            let area = mass::try_area(body).unwrap();
+            assert!((volume - 2000.).abs() < 1e-8, "{volume} mm³");
+            assert!((area - 1000.).abs() < 1e-8, "{area} mm²");
+            let mesh = tessellate(body, body.tolerance).unwrap();
+            assert!(is_closed(&mesh));
+            assert!((mesh_volume(&mesh) - 2000.).abs() < 1e-8);
+            let transform = cadio_exchange::placement_to_transform;
+            for (got, want) in transform(part.placement)
+                .iter()
+                .zip(transform(reference.placement))
+            {
+                assert!((got - want).abs() < 1e-10, "placement {got} vs {want}");
+            }
+        }
+    };
+    let path = std::env::temp_dir().join(format!("cadio-ratios-{}.step", std::process::id()));
+    for ratio in ["0.5", "2.", "1.E-200", "1.E200"] {
+        let text = source.replace(
+            "#94=DIRECTION('',(0.0,0.0,1.0))",
+            &format!("#94=DIRECTION('',(0.0,0.0,{ratio}))"),
+        );
+        assert_ne!(text, source);
+        let text = text.replace(
+            "#306=DIRECTION('',(0.8660254037844387,0.5,0.0))",
+            "#306=DIRECTION('',(1.7320508075688774,1.,0.))",
+        );
+        let assembly = parse_assembly(&text).unwrap();
+        check(&assembly);
+        let export = StepExportAssembly {
+            name: "Pair".into(),
+            unit: assembly.unit,
+            parts: vec![StepPartSpec {
+                name: "Plate".into(),
+                body: assembly.instances[0].body.clone(),
+                color_rgb: None,
+                placements: assembly
+                    .instances
+                    .iter()
+                    .map(|part| part.placement)
+                    .collect(),
+            }],
+        };
+        write_step_assembly_in_unit(&path, &export, Unit::Inch).unwrap();
+        check(&read_assembly_as(&path, Unit::Millimetre).unwrap());
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn invalid_direction_ratios_do_not_produce_measurable_plates() {
+    let source = std::fs::read_to_string(fixture("assembly-two-plates.step")).unwrap();
+    for ratio in ["0.", "1.E999", "NaN"] {
+        let text = source.replace(
+            "#94=DIRECTION('',(0.0,0.0,1.0))",
+            &format!("#94=DIRECTION('',(0.0,0.0,{ratio}))"),
+        );
+        let err = cadio_exchange::step::parse_assembly(&text).unwrap_err();
+        assert!(
+            matches!(err, StepError::Malformed { ref what, .. } if what.contains("DIRECTION")),
+            "{err}"
+        );
+    }
+}

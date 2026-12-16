@@ -1,0 +1,3 @@
+- [x] Validate direction ratios before resolving referenced geometry.
+- [x] Compare the two placed plates against analytic area and volume and an inch STEP transfer.
+- [x] Exercise invalid axes and the independent direction and magnitude of a revolution generator.
