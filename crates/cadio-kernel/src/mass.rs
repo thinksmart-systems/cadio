@@ -213,7 +213,7 @@ fn tetra_moments(body: &Body) -> Result<(f64, Sums), KernelError> {
         let a = of(triangle.a);
         let b = of(triangle.b);
         let c = of(triangle.c);
-        let volume = dot(a, cross(b, c)) / 6.0;
+        let volume = a.dot(b.cross(c)) / 6.0;
         total += volume;
         // A tetrahedron whose four vertices are the origin, a, b and c: its centroid is a quarter
         // of the sum, and its second moment about the origin is `V/20` times the sum of the outer
@@ -240,18 +240,6 @@ fn tetra_moments(body: &Body) -> Result<(f64, Sums), KernelError> {
 struct Sums {
     first: [f64; 3],
     second: [[f64; 3]; 3],
-}
-
-fn dot(a: Vector3, b: Vector3) -> f64 {
-    a.x * b.x + a.y * b.y + a.z * b.z
-}
-
-fn cross(a: Vector3, b: Vector3) -> Vector3 {
-    Vector3::new(
-        a.y * b.z - a.z * b.y,
-        a.z * b.x - a.x * b.z,
-        a.x * b.y - a.y * b.x,
-    )
 }
 
 /// Total surface area of the body.
