@@ -402,6 +402,62 @@ impl Session {
         Ok(Recipe::new(recipe.command, next_params))
     }
 
+    /// Named inputs of the selected body, including its source geometry.
+    /// This describes the body as a whole, even when the pick is a face.
+    pub(crate) fn selected_body_inputs(&self) -> Option<(String, BTreeSet<String>)> {
+        if self.bindings().is_empty() {
+            return None;
+        }
+        let selected = self.selected_feature_id()?;
+        let features: BTreeMap<_, _> = self
+            .computed_features()
+            .iter()
+            .map(|feature| (feature.id.as_str(), feature))
+            .collect();
+        features.get(selected)?.body.as_ref()?;
+        let mut pending = vec![selected.to_owned()];
+        let mut sources = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            let feature = features.get(id.as_str())?;
+            if !sources.insert(id) {
+                continue;
+            }
+            let Some(recipe) = &feature.recipe else {
+                continue;
+            };
+            if solid_operation(recipe).is_some() {
+                pending.extend(solid_inputs(recipe).ok()?);
+            } else if let Some(source) = source_definition(feature, recipe) {
+                pending.push(source);
+            } else {
+                pending.extend(projected_sources(recipe).ok()?);
+            }
+        }
+        let records: BTreeSet<_> = self
+            .program()
+            .iter()
+            .filter(|r| {
+                r.resolved
+                    .get("created")
+                    .is_some_and(|ids| ids.iter().any(|id| sources.contains(id)))
+            })
+            .map(|record| record.id.as_str())
+            .collect();
+        let mut inputs = BTreeSet::new();
+        for (target, expr) in self.bindings() {
+            let (id, _) = target.split_once('.')?;
+            if records.contains(id) || sources.contains(id) {
+                inputs.extend(
+                    cadio_model::referenced_identifiers(expr)
+                        .ok()?
+                        .into_iter()
+                        .filter(|name| self.parameters().contains_key(name)),
+                );
+            }
+        }
+        (!inputs.is_empty()).then(|| (selected.to_owned(), inputs))
+    }
+
     pub(super) fn check_dependency_deletion(&self, ids: &[String]) -> Result<(), String> {
         for feature in self
             .features()
@@ -696,12 +752,9 @@ impl DependencyEvaluation {
             }
         } else {
             let mut driven = false;
-            for projection in profile_projections(&recipe)?
-                .into_iter()
-                .filter(|projection| projection.vertices.iter().any(Option::is_some))
-            {
+            for source in projected_sources(&recipe)? {
                 driven = true;
-                changed |= self.evaluate(staged, self.source_index(&projection.entity)?)?;
+                changed |= self.evaluate(staged, self.source_index(&source)?)?;
             }
             if changed && !edited && driven {
                 let (recipe, body) =
@@ -770,6 +823,13 @@ pub(super) fn has_projections(recipe: &Recipe) -> bool {
         .get("projections")
         .and_then(serde_json::Value::as_array)
         .is_some_and(|projections| !projections.is_empty())
+}
+
+fn projected_sources(recipe: &Recipe) -> Result<impl Iterator<Item = String>, String> {
+    Ok(profile_projections(recipe)?
+        .into_iter()
+        .filter(|projection| projection.vertices.iter().any(Option::is_some))
+        .map(|projection| projection.entity))
 }
 
 fn profile_projections(recipe: &Recipe) -> Result<Vec<ProfileProjection>, String> {

@@ -1,0 +1,17 @@
+## ADDED Requirements
+
+### Requirement: Selection context for named body inputs
+
+The inspector SHALL identify the selected feature and current configuration when highlighting named inputs referenced by its source recipes. It SHALL keep unrelated parameters editable without indicating that they drive the selection.
+
+#### Scenario: A face belongs to an instance of a cut shell
+
+- **WHEN** the user selects a face of the instance
+- **THEN** the inspector highlights the parameter bound to the original blank height
+- **AND** it shows the active configuration and distinguishes the base expression from the evaluated value
+
+#### Scenario: Selection moves to a different body
+
+- **WHEN** the user selects an unrelated part or clears the selection
+- **THEN** the highlight for the previous body disappears
+- **AND** the selection change leaves the design and undo history intact

@@ -398,3 +398,70 @@ fn an_unverified_mating_pair_does_not_display_a_clean_check() {
     assert_eq!(app.text_count("No assembly issues found"), 0);
     assert_eq!(app.text_count("cannot verify interference"), 1);
 }
+
+#[test]
+fn the_inspector_follows_the_selected_occurrence_back_to_its_stock() {
+    let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
+    app.call(
+        "doc.create_body",
+        json!({"width":40.,"height":24.,"above":15.,"below":15.}),
+    )
+    .unwrap();
+    app.call("doc.shell", json!({"id":"f1","open":"top","wall":2.}))
+        .unwrap();
+    app.call(
+        "doc.create_body",
+        json!({"width":6.,"height":6.,"above":2.,"below":2.}),
+    )
+    .unwrap();
+    app.call("doc.place", json!({"id":"f2","x":0.,"y":0.,"z":0.}))
+        .unwrap();
+    app.call("doc.place", json!({"id":"f3","x":0.,"y":-11.,"z":0.}))
+        .unwrap();
+    app.call("doc.cut", json!({"target":"f2","tool":"f3"}))
+        .unwrap();
+    app.call("doc.occurrence", json!({"definition":"f4","quantity":1}))
+        .unwrap();
+    app.call("doc.create_body", json!({"width":8.,"height":8.}))
+        .unwrap();
+    for (name, expr, target, binding) in [
+        ("H", "30", "h1.above", "H - 15"),
+        ("other", "8", "f6.width", "other"),
+    ] {
+        app.call("doc.set_parameter", json!({"name":name,"expr":expr}))
+            .unwrap();
+        app.call(
+            "doc.bind_parameter",
+            json!({"target":target,"expr":binding}),
+        )
+        .unwrap();
+    }
+    app.call(
+        "doc.set_configuration",
+        json!({"name":"Tall","parameters":{"H":38.}}),
+    )
+    .unwrap();
+    app.call("select.face", json!({"entity":"f5","index":0}))
+        .unwrap();
+    assert_eq!(app.text_count("Inputs · f5 · base"), 1);
+    assert_eq!(app.text_count("• H"), 1);
+    assert_eq!(app.text_count("• other"), 0);
+    app.call("doc.activate_configuration", json!({"name":"Tall"}))
+        .unwrap();
+    app.call("select.face", json!({"entity":"f5","index":0}))
+        .unwrap();
+    assert_eq!(app.text_count("Inputs · f5 · Tall"), 1);
+    assert_eq!(app.input_value("inspector:param:H:input"), "30");
+    assert!(app.text_count("38.000") > 0);
+    assert!(app.text_count("Base") > 0 && app.text_count("Active") > 0);
+    let depth = app.state.borrow().session().undo_depth();
+    app.call("select.face", json!({"entity":"f6","index":0}))
+        .unwrap();
+    assert_eq!(app.text_count("• H"), 0);
+    assert_eq!(app.text_count("• other"), 1);
+    assert!(app.has("inspector:param:H:input"));
+    app.call("select.clear", json!({})).unwrap();
+    assert_eq!(app.text_count("• other"), 0);
+    assert_eq!(app.text_count("Inputs · f6 · Tall"), 0);
+    assert_eq!(app.state.borrow().session().undo_depth(), depth);
+}
