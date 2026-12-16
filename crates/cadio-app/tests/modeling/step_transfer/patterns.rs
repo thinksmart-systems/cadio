@@ -125,3 +125,24 @@ fn moving_a_copy_owned_by_an_array_is_not_a_complete_part_lift() {
             .contains("f2")
     );
 }
+
+#[test]
+fn pattern_lengths_in_other_units_keep_the_seed_in_document_units() {
+    check_pattern(
+        "doc.pattern_linear",
+        json!({"direction":[0,1,0],"spacing":0.5,"offset":[1,-1,0],"unit":"in"}),
+        |x| [-25.4, -12.7, 0., 12.7].map(|y| (x + 25.4, y, 30.)),
+    );
+    check_pattern(
+        "doc.pattern_circular",
+        json!({"axis":[0,0,1],"origin":[2,0,0],"unit":"cm"}),
+        |x| {
+            [
+                (x, 0., 30.),
+                (20., x - 20., 120.),
+                (40. - x, 0., 210.),
+                (20., 20. - x, 300.),
+            ]
+        },
+    );
+}

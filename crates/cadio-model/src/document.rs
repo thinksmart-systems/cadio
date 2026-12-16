@@ -88,6 +88,25 @@ impl Unit {
         }
     }
 
+    /// Millimetres per coordinate unit.
+    pub fn millimetres_per_unit(self) -> f64 {
+        match self {
+            Self::Millimetre => 1.0,
+            Self::Centimetre => 10.0,
+            Self::Metre => 1000.0,
+            Self::Inch => 25.4,
+        }
+    }
+
+    /// Convert a length field to this document's unit. An omitted unit
+    /// means the field is already expressed in document coordinates.
+    pub fn length_scale_from(self, unit: Option<&str>) -> Result<f64, String> {
+        let Some(raw) = unit else { return Ok(1.0) };
+        let stated = Self::parse(raw)
+            .ok_or_else(|| format!("`{raw}` is not a unit; write mm, cm, m or in"))?;
+        Ok(stated.millimetres_per_unit() / self.millimetres_per_unit())
+    }
+
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "mm" => Some(Unit::Millimetre),

@@ -28,26 +28,6 @@ impl Session {
         Ok(self.document.features[index].clone())
     }
 
-    fn unit_mm(unit: Unit) -> f64 {
-        match unit {
-            Unit::Millimetre => 1.0,
-            Unit::Centimetre => 10.0,
-            Unit::Metre => 1000.0,
-            Unit::Inch => 25.4,
-        }
-    }
-
-    pub(super) fn resolve_unit_scale(unit: Option<&str>, doc_unit: Unit) -> Result<f64, String> {
-        match unit {
-            None => Ok(1.0),
-            Some(raw) => {
-                let stated = Unit::parse(raw)
-                    .ok_or_else(|| format!("`{raw}` is not a unit; write mm, cm, m or in"))?;
-                Ok(Self::unit_mm(stated) / Self::unit_mm(doc_unit))
-            }
-        }
-    }
-
     /// Resolve a [`cadio_model::commands::MirrorParams`] plane into document-unit coordinates.
     pub fn resolve_mirror_plane(
         params: &cadio_model::commands::MirrorParams,
@@ -56,7 +36,7 @@ impl Session {
         let params_value = serde_json::to_value(params).map_err(|error| error.to_string())?;
         cadio_model::commands::validate_record(cadio_model::commands::MIRROR, &params_value)?;
         let base = cadio_model::commands::plane(params.plane.as_deref())?;
-        let scale = Self::resolve_unit_scale(params.unit.as_deref(), doc_unit)?;
+        let scale = doc_unit.length_scale_from(params.unit.as_deref())?;
         let origin = params
             .origin
             .map(|[x, y, z]| cadio_model::Point3::new(x * scale, y * scale, z * scale))
@@ -292,7 +272,7 @@ impl Session {
             cadio_model::commands::PATTERN_LINEAR,
             &params_value,
         )?;
-        let scale = Self::resolve_unit_scale(params.unit.as_deref(), self.unit())?;
+        let scale = self.unit().length_scale_from(params.unit.as_deref())?;
         let def = self.occurrence_source(&params.definition)?;
         let dir = cadio_model::Vector3::new(
             params.direction[0],
@@ -334,7 +314,7 @@ impl Session {
             cadio_model::commands::PATTERN_CIRCULAR,
             &params_value,
         )?;
-        let scale = Self::resolve_unit_scale(params.unit.as_deref(), self.unit())?;
+        let scale = self.unit().length_scale_from(params.unit.as_deref())?;
         let def = self.occurrence_source(&params.definition)?;
         let axis = cadio_model::Vector3::new(params.axis[0], params.axis[1], params.axis[2])
             .normalized()

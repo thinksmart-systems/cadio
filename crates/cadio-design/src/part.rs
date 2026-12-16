@@ -3843,7 +3843,8 @@ impl Part {
                     )
                 })?
         };
-        let scale = unit_scale_factor(params.unit.as_deref())
+        let scale = Unit::Millimetre
+            .length_scale_from(params.unit.as_deref())
             .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
         let plane = match &params.plane {
             Some(plane_ref) => {
@@ -3964,7 +3965,8 @@ impl Part {
     ) -> Result<Body, crate::rules::Refusal> {
         let mut sections = Vec::with_capacity(params.sections.len());
         for spec in &params.sections {
-            let scale = unit_scale_factor(spec.unit.as_deref())
+            let scale = Unit::Millimetre
+                .length_scale_from(spec.unit.as_deref())
                 .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
             let (profile, default_plane) = if let Some(feat) = &spec.feature {
                 profiles
@@ -4056,7 +4058,8 @@ impl Part {
         datum_planes: &BTreeMap<String, cadio_model::Plane>,
         built: &BTreeMap<String, (Body, u64)>,
     ) -> Result<Body, crate::rules::Refusal> {
-        let scale = unit_scale_factor(params.unit.as_deref())
+        let scale = Unit::Millimetre
+            .length_scale_from(params.unit.as_deref())
             .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
         let (profile, default_plane) = if let Some(feat) = &params.profile {
             profiles
@@ -4255,19 +4258,6 @@ pub fn body_command(width: f64, height: f64, below: f64, above: f64) -> Command 
     })
 }
 
-fn unit_scale_factor(unit: Option<&str>) -> Result<f64, String> {
-    match unit {
-        None => Ok(1.0),
-        Some(raw) => match Unit::parse(raw) {
-            Some(Unit::Millimetre) => Ok(1.0),
-            Some(Unit::Centimetre) => Ok(10.0),
-            Some(Unit::Metre) => Ok(1000.0),
-            Some(Unit::Inch) => Ok(25.4),
-            None => Err(format!("`{raw}` is not a unit; write mm, cm, m or in")),
-        },
-    }
-}
-
 fn qualify_in_part(part_name: &str, name: &str) -> String {
     if name.contains('/') {
         name.to_owned()
@@ -4302,7 +4292,7 @@ fn resolve_plane_ref(
     match plane_ref {
         PlaneRef::Named(name) => resolve_plane_word(datum_planes, Some(name.as_str()), part_name),
         PlaneRef::Explicit(explicit) => {
-            let scale = unit_scale_factor(unit)?;
+            let scale = Unit::Millimetre.length_scale_from(unit)?;
             let origin = cadio_model::Point3::new(
                 explicit.origin[0] * scale,
                 explicit.origin[1] * scale,
@@ -4377,7 +4367,7 @@ fn resolve_datum_plane(
     params: &DatumPlaneParams,
     part_name: &str,
 ) -> Result<cadio_model::Plane, String> {
-    let scale = unit_scale_factor(params.unit.as_deref())?;
+    let scale = Unit::Millimetre.length_scale_from(params.unit.as_deref())?;
     let base = resolve_plane_word(datum_planes, params.plane.as_deref(), part_name)?;
     let normal = params
         .normal
@@ -4403,7 +4393,7 @@ fn resolve_datum_axis(
     params: &DatumAxisParams,
     part_name: &str,
 ) -> Result<([f64; 3], [f64; 3]), String> {
-    let scale = unit_scale_factor(params.unit.as_deref())?;
+    let scale = Unit::Millimetre.length_scale_from(params.unit.as_deref())?;
     let (default_origin, default_dir) = if let Some(axis_name) = params.axis.as_deref() {
         if let Some((orig, dir)) = datum_axes
             .get(axis_name)
@@ -4829,7 +4819,7 @@ fn resolve_mirror_plane(
     part_name: &str,
 ) -> Result<cadio_model::Plane, String> {
     let base = resolve_plane_word(datum_planes, params.plane.as_deref(), part_name)?;
-    let unit_scale = unit_scale_factor(params.unit.as_deref())?;
+    let unit_scale = Unit::Millimetre.length_scale_from(params.unit.as_deref())?;
     let origin = params
         .origin
         .map(|[x, y, z]| cadio_model::Point3::new(x * unit_scale, y * unit_scale, z * unit_scale))

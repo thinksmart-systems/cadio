@@ -3371,57 +3371,8 @@ fn emit_assembly_step(
             w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
             Ok(())
         }
-        PATTERN_LINEAR => {
-            let p: PatternLinearParams = serde_json::from_value(record.params.clone())
-                .map_err(|e| format!("invalid {PATTERN_LINEAR} params: {e}"))?;
-            let start_line = w.current_line();
-            w.push_str(&format!(
-                "    assembly = assembly.pattern_linear({}, ",
-                rust_str(bindings.definition(&p.definition)?)
-            ));
-            pattern::emit_start(w, imports, bindings, record_index, record, p.offset)?;
-            w.push_str(", [");
-            push_vec3_fields(w, &p.direction, "direction", record, record_index, bindings);
-            w.push_str(&format!("], {}, ", p.count.max(1)));
-            w.push_field(
-                p.spacing,
-                record,
-                record_index,
-                "spacing",
-                "spacing",
-                bindings,
-            );
-            w.push_line(", 1)?;");
-            let end_line = w.current_line() - 1;
-            w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
-            Ok(())
-        }
-        PATTERN_CIRCULAR => {
-            let p: PatternCircularParams = serde_json::from_value(record.params.clone())
-                .map_err(|e| format!("invalid {PATTERN_CIRCULAR} params: {e}"))?;
-            let start_line = w.current_line();
-            w.push_str(&format!(
-                "    assembly = assembly.pattern_circular({}, ",
-                rust_str(bindings.definition(&p.definition)?)
-            ));
-            pattern::emit_start(w, imports, bindings, record_index, record, None)?;
-            w.push_str(", [");
-            push_vec3_fields(w, &p.origin, "origin", record, record_index, bindings);
-            w.push_str("], [");
-            push_vec3_fields(w, &p.axis, "axis", record, record_index, bindings);
-            w.push_str(&format!("], {}, ", p.count.max(1)));
-            w.push_field(
-                p.angle_degrees,
-                record,
-                record_index,
-                "angle_degrees",
-                "angle_degrees",
-                bindings,
-            );
-            w.push_line(", 1)?;");
-            let end_line = w.current_line() - 1;
-            w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
-            Ok(())
+        PATTERN_LINEAR | PATTERN_CIRCULAR => {
+            pattern::emit(w, imports, bindings, record_index, record, entity_ids)
         }
         other => Err(format!("`{other}` has no typed `cadio-design` constructor")),
     }
@@ -3788,6 +3739,7 @@ fn unique_ident(base: &str, used: &mut BTreeSet<String>) -> String {
 }
 
 struct LiftContext<'a> {
+    units: cadio_model::Unit,
     pattern_seeds: BTreeMap<usize, (usize, &'a Record)>,
     definitions: BTreeMap<String, Option<String>>,
     final_parts: BTreeMap<String, String>,
@@ -3806,6 +3758,7 @@ impl<'a> LiftContext<'a> {
             }
         }
         Self {
+            units: document.units,
             pattern_seeds: pattern::seeds(document),
             bindings_by_record,
             definitions: BTreeMap::new(),
