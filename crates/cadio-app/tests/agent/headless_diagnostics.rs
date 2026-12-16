@@ -540,3 +540,167 @@ fn offline_mcp_benchmark_replay_verifies_geometry_and_token_budgets() {
         );
     }
 }
+
+#[test]
+fn a_declared_seat_distinguishes_contact_from_a_floating_or_penetrating_lid() {
+    let registry = Registry::new(builtin());
+    let mut session = Session::new();
+    for depth in [19., 1.5] {
+        call_headless(
+            &registry,
+            &mut session,
+            "doc.create_body",
+            json!({"width":100.,"height":65.,"below":depth,"above":depth}),
+        );
+    }
+    call_headless(
+        &registry,
+        &mut session,
+        "doc.fit",
+        json!({"a":"f2","b":"f1","declared":0.,"tolerance":0.001}),
+    );
+    for (z, code) in [
+        (20.5, None),
+        (22.5, Some("fit_mismatch")),
+        (12.5, Some("intersecting")),
+        (20.5, None),
+    ] {
+        call_headless(
+            &registry,
+            &mut session,
+            "doc.place",
+            json!({"id":"f2","x":0.,"z":z}),
+        );
+        let revision = session.revision();
+        let lint = call_headless(&registry, &mut session, "observe.lint", json!({}));
+        assert_eq!(session.revision(), revision);
+        assert_eq!(lint["clean"], code.is_none(), "{z}: {lint}");
+        if let Some(code) = code {
+            let defect = lint["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["code"] == code)
+                .unwrap();
+            assert_eq!(defect["bodies"], json!(["f1", "f2"]));
+            if code == "fit_mismatch" {
+                assert_eq!(defect["value"], 2.);
+                assert!(
+                    defect["message"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with("measures 2 mm")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_declared_clearance_is_measured_and_an_unplaced_partner_is_unverified() {
+    let registry = Registry::new(builtin());
+    let mut session = Session::new();
+    for _ in 0..2 {
+        call_headless(
+            &registry,
+            &mut session,
+            "doc.create_body",
+            json!({"width":10.,"height":10.,"below":1.,"above":1.}),
+        );
+    }
+    call_headless(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({"id":"f2","x":10.125}),
+    );
+    call_headless(
+        &registry,
+        &mut session,
+        "doc.fit",
+        json!({"a":"f1","b":"f2","declared":0.125,"tolerance":0.001}),
+    );
+    let lint = call_headless(&registry, &mut session, "observe.lint", json!({}));
+    assert_eq!(lint["clean"], true, "{lint}");
+    call_headless(
+        &registry,
+        &mut session,
+        "doc.set_hidden",
+        json!({"id":"f2","hidden":true}),
+    );
+    let lint = call_headless(&registry, &mut session, "observe.lint", json!({}));
+    assert_eq!(lint["clean"], false);
+    assert_eq!(lint["findings"][0]["code"], "fit_unverified");
+}
+
+#[test]
+fn definition_fits_measure_each_visible_copy_and_named_fits_only_the_selected_one() {
+    let source = r#"use cadio_design::{Assembly,Part,Placement,mm};
+pub fn base()->Part { Part::new("base").box_("block",10.0,10.0,1.0,1.0) }
+pub fn cap()->Part { Part::new("cap").box_("stock",10.0,10.0,1.0,1.0) }
+pub fn product()->Result<Assembly,String> {
+    let mut assembly=Assembly::new("product");
+    assembly=assembly.place("base",Placement::at(mm(0.0),mm(0.0),mm(0.0)),1)?;
+    assembly=assembly.place("cap",Placement::at(mm(-10.125),mm(0.0),mm(0.0)),1)?;
+    assembly=assembly.place("cap",Placement::at(mm(10.125),mm(0.0),mm(0.0)),1)?;
+    assembly=assembly.fit("base","cap",mm(0.125),mm(0.001))?;
+    Ok(assembly)
+}"#;
+    let registry = Registry::new(builtin());
+    for single in [false, true] {
+        let mut session = Session::new();
+        let dsl = if single {
+            source.replace(
+                "fit(\"base\",\"cap\"",
+                "fit(\"product/base#1\",\"product/cap#1\"",
+            )
+        } else {
+            source.to_owned()
+        };
+        let mut call = |id, params| call_headless(&registry, &mut session, id, params);
+        call("doc.apply_rust_dsl", json!({"source":dsl}));
+        let lint = call("observe.lint", json!({"near_tol":0.25}));
+        if single {
+            assert_eq!(lint["findings"].as_array().unwrap().len(), 1, "{lint}");
+            assert_eq!(lint["findings"][0]["code"], "near_gap", "{lint}");
+            assert_eq!(
+                lint["findings"][0]["bodies"],
+                json!(["product/base#1", "product/cap#2"])
+            );
+        } else {
+            assert_eq!(lint["clean"], true, "{lint}");
+        }
+        call("doc.place", json!({"id":"product/cap#2","x":12.}));
+        let lint = call("observe.lint", json!({"near_tol":0.25}));
+        assert_eq!(lint["clean"], single, "{lint}");
+        let saved = cadio_app::session::program::save(&session);
+        let mut reopened = cadio_app::session::program::replay(&registry, &saved).unwrap();
+        let checked = call_headless(
+            &registry,
+            &mut reopened,
+            "observe.lint",
+            json!({"near_tol":0.25}),
+        );
+        assert_eq!(checked, lint);
+        if !single {
+            assert_eq!(lint["findings"].as_array().unwrap().len(), 1);
+            assert_eq!(lint["findings"][0]["code"], "fit_mismatch");
+            assert_eq!(
+                lint["findings"][0]["bodies"],
+                json!(["product/base#1", "product/cap#2"])
+            );
+        }
+        call_headless(
+            &registry,
+            &mut reopened,
+            "doc.place",
+            json!({"id":"product/cap#2","x":9.}),
+        );
+        let highlights = reopened.interfering_entities();
+        if single {
+            assert!(highlights.is_empty());
+        } else {
+            assert_eq!(highlights, ["product/base#1", "product/cap#2"]);
+        }
+    }
+}

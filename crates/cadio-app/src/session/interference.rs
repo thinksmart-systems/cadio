@@ -45,8 +45,26 @@ impl Session {
         Err(format!("`{name}` has no body to check for interference"))
     }
 
-    fn resolve_fit_targets(&self, name: &str) -> Vec<&Feature> {
-        self.resolve_clash_targets(name).unwrap_or_default()
+    pub(super) fn visible_placements(&self) -> Vec<links::PlacedBody<'_>> {
+        self.computed_features()
+            .iter()
+            .filter(|f| !f.suppressed && !f.hidden)
+            .filter_map(|f| links::placed_body(self, f, |feature| feature.placement))
+            .collect()
+    }
+
+    /// A fit can name a single occurrence or the part that supplies its
+    /// geometry. Lint and viewport highlights use the same composed placement.
+    pub(super) fn resolve_fit_targets<'a>(
+        &self,
+        placed: &'a [links::PlacedBody<'a>],
+        name: &str,
+    ) -> Vec<&'a links::PlacedBody<'a>> {
+        let name = self.resolve_feature_alias(name);
+        placed
+            .iter()
+            .filter(|p| p.feature.id == name || p.definition == name)
+            .collect()
     }
 
     /// Evaluate pairwise geometric interference across specified or all active visible bodies.
@@ -171,6 +189,7 @@ impl Session {
             return cached.clone();
         }
 
+        let placed = self.visible_placements();
         let mut interfering = std::collections::BTreeSet::new();
         let tolerance = cadio_model::Tolerance::default();
         for feature in self.computed_features() {
@@ -189,24 +208,21 @@ impl Session {
             ) else {
                 continue;
             };
-            let targets_a = self.resolve_fit_targets(a_name);
-            let targets_b = self.resolve_fit_targets(b_name);
+            let targets_a = self.resolve_fit_targets(&placed, a_name);
+            let targets_b = self.resolve_fit_targets(&placed, b_name);
             for fa in &targets_a {
                 for fb in &targets_b {
-                    if fa.id == fb.id {
+                    if fa.feature.id == fb.feature.id {
                         continue;
                     }
-                    let (Some(body_a), Some(body_b)) = (fa.body.as_ref(), fb.body.as_ref()) else {
-                        continue;
-                    };
-                    let placed_a = fa.placement.apply_body(body_a);
-                    let placed_b = fb.placement.apply_body(body_b);
+                    let placed_a = fa.placement.apply_body(fa.body);
+                    let placed_b = fb.placement.apply_body(fb.body);
                     if let Ok(Some(hit)) = cadio_kernel::interference::exact_interference(
                         &placed_a, &placed_b, tolerance,
                     ) && hit.overlap_volume > 0.0
                     {
-                        interfering.insert(fa.id.clone());
-                        interfering.insert(fb.id.clone());
+                        interfering.insert(fa.feature.id.clone());
+                        interfering.insert(fb.feature.id.clone());
                     }
                 }
             }

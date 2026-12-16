@@ -198,12 +198,7 @@ pub(super) fn build_evaluated_design(
 
     for ta in &ctx.assemblies {
         for (index, fit) in ta.assembly.fits().iter().enumerate() {
-            let params = cadio_model::commands::FitParams {
-                a: fit.a.clone(),
-                b: fit.b.clone(),
-                declared: fit.declared,
-                tolerance: fit.tolerance,
-            };
+            let params = fit.params(&|name| crate::definition_of(&raw_parts, name));
             let meta = ta.fit_metas.get(index);
             let at_line = meta.map(|m| m.line).unwrap_or(1);
             let record_index = document.program.len();

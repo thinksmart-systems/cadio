@@ -172,12 +172,7 @@ pub(crate) fn emit_assemblies_into(
     }
     for assembly in assemblies {
         for (index, fit) in assembly.fits().iter().enumerate() {
-            let params = cadio_model::commands::FitParams {
-                a: fit.a.clone(),
-                b: fit.b.clone(),
-                declared: fit.declared,
-                tolerance: fit.tolerance,
-            };
+            let params = fit.params(definition_of);
             document.push(
                 Record::new(
                     format!("{}/fit#{index}", assembly.name()),

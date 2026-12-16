@@ -129,6 +129,17 @@ pub struct Mate {
 }
 
 impl Fit {
+    /// Use the same feature identity as the occurrence records. An explicit
+    /// instance path already names its target and has no part definition.
+    pub(crate) fn params(&self, definition_of: &dyn Fn(&str) -> Option<String>) -> FitParams {
+        FitParams {
+            a: definition_of(&self.a).unwrap_or_else(|| self.a.clone()),
+            b: definition_of(&self.b).unwrap_or_else(|| self.b.clone()),
+            declared: self.declared,
+            tolerance: self.tolerance,
+        }
+    }
+
     /// Where the declaration is written.
     pub fn at(&self) -> &SourceLocation {
         &self.at
