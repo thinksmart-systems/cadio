@@ -146,6 +146,9 @@ impl Part {
             ));
         }
         let qualified_instance_id = format!("{}/{instance_id}", self.name());
+        if !is_valid_custom_feature_id(&qualified_instance_id) {
+            return Err(CustomFeatureError::InvalidInstanceId(qualified_instance_id));
+        }
         if self
             .custom_features
             .iter()

@@ -87,25 +87,40 @@ fn display_entity(
                     // boundary states; for a cone those radii differ, which is the whole
                     // difference. The band is carried as a band so the frame can decide how
                     // many pieces it needs on screen.
-                    let face_bands = bands_of(body, face);
-                    if face_bands.is_empty() {
-                        // A curved face is not always a band between two circles: a corner piece
-                        // of a four-edge fillet is bounded by one arc, one straight seam and the
-                        // quartic where two equal-radius cylinders meet. Without this fallback
-                        // those faces were simply absent from the window — an eighteen-face body
-                        // drew twelve of them, and the missing eight were the corners.
-                        push_rings(
-                            body,
-                            face,
-                            &mut faces,
-                            &mut face_axes,
-                            &mut face_normals,
-                            &triangulated,
-                        );
-                    }
-                    for band in face_bands {
-                        bands.push(band);
-                        band_owners.push(face_index);
+                    match bands_of(body, face) {
+                        BandOutcome::Bands(face_bands) => {
+                            for band in face_bands {
+                                bands.push(band);
+                                band_owners.push(face_index);
+                            }
+                        }
+                        BandOutcome::NotABand => {
+                            // A curved face is not always a band between two circles: a corner piece
+                            // of a four-edge fillet is bounded by one arc, one straight seam and the
+                            // quartic where two equal-radius cylinders meet. Without this fallback
+                            // those faces were simply absent from the window — an eighteen-face body
+                            // drew twelve of them, and the missing eight were the corners.
+                            push_rings(
+                                body,
+                                face,
+                                &mut faces,
+                                &mut face_axes,
+                                &mut face_normals,
+                                &triangulated,
+                                false,
+                            );
+                        }
+                        BandOutcome::DeferredToTriangulation => {
+                            push_rings(
+                                body,
+                                face,
+                                &mut faces,
+                                &mut face_axes,
+                                &mut face_normals,
+                                &triangulated,
+                                true,
+                            );
+                        }
                     }
                 }
                 _ => push_rings(
@@ -115,6 +130,7 @@ fn display_entity(
                     &mut face_axes,
                     &mut face_normals,
                     &triangulated,
+                    false,
                 ),
             }
             face_owners.extend(std::iter::repeat_n(face_index, faces.len() - first));
@@ -432,14 +448,20 @@ fn plane_basis(normal: cadio_model::Vector3) -> (Vec3, Vec3) {
 /// Both circles are sampled in one basis taken from the axis, not from each
 /// circle's own normal: two normals that point opposite ways would sample the two
 /// rings in opposite directions, and joining them would twist the band into a bow
+enum BandOutcome {
+    Bands(Vec<cadio_viewer::SceneBand>),
+    NotABand,
+    DeferredToTriangulation,
+}
+
 /// The bands a curved face is drawn as: one per pair of rims it has.
 ///
 /// A wall bounded by an arc spans that arc, not the whole circle its radius belongs to, so the
 /// band carries the rim's own `start` and `span`.
-fn bands_of(body: &Body, face: &cadio_model::Face) -> Vec<cadio_viewer::SceneBand> {
+fn bands_of(body: &Body, face: &cadio_model::Face) -> BandOutcome {
     let axis = match body.surface(face.surface) {
         Some(SurfaceDef::Cylinder { axis, .. }) | Some(SurfaceDef::Cone { axis, .. }) => *axis,
-        _ => return Vec::new(),
+        _ => return BandOutcome::NotABand,
     };
     let axis = axis
         .normalized()
@@ -503,7 +525,7 @@ fn bands_of(body: &Body, face: &cadio_model::Face) -> Vec<cadio_viewer::SceneBan
                 rim.span = std::f64::consts::TAU;
             } else {
                 // Multi-arc partial rim: defer to exact kernel triangulation.
-                return Vec::new();
+                return BandOutcome::DeferredToTriangulation;
             }
         }
     }
@@ -513,7 +535,7 @@ fn bands_of(body: &Body, face: &cadio_model::Face) -> Vec<cadio_viewer::SceneBan
     for pair in rims.windows(2) {
         let (low, high) = (&pair[0], &pair[1]);
         if (low.span.abs() - high.span.abs()).abs() > 1e-3 {
-            return Vec::new();
+            return BandOutcome::DeferredToTriangulation;
         }
         let to_viewer =
             |point: cadio_model::Point3| Vec3::new(point.x as f32, point.y as f32, point.z as f32);
@@ -542,7 +564,11 @@ fn bands_of(body: &Body, face: &cadio_model::Face) -> Vec<cadio_viewer::SceneBan
             outward,
         });
     }
-    bands
+    if bands.is_empty() {
+        BandOutcome::NotABand
+    } else {
+        BandOutcome::Bands(bands)
+    }
 }
 
 /// A face drawn from its own boundary: exact for a plane, and the fallback for a curved face
@@ -588,6 +614,7 @@ fn push_rings(
     triangulated: &std::cell::OnceCell<
         std::collections::BTreeMap<cadio_model::EntityId, Vec<cadio_kernel::Triangle>>,
     >,
+    force_triangulate: bool,
 ) {
     // A curved face drawn as a ring still has a surface: a trimmed piece of a cylinder follows
     // the axis its normals come from, which is what keeps it from shading flat.
@@ -603,13 +630,17 @@ fn push_rings(
         _ => None,
     };
     let before = faces.len();
-    push_rings_inner(body, face, faces, triangulated);
-    let plane_outward = matches!(body.surface(face.surface), Some(SurfaceDef::Plane { .. }))
-        .then(|| face_outward(body, face))
-        .flatten();
+    push_rings_inner(body, face, faces, triangulated, force_triangulate);
+    let outward = if force_triangulate {
+        matches!(body.surface(face.surface), Some(SurfaceDef::Plane { .. }))
+            .then(|| face_outward(body, face))
+            .flatten()
+    } else {
+        face_outward(body, face)
+    };
     for ring in &faces[before..] {
         face_axes.push(axis);
-        let normal = plane_outward.unwrap_or_else(|| {
+        let normal = outward.unwrap_or_else(|| {
             if ring.len() >= 3 {
                 (ring[1] - ring[0])
                     .cross(ring[2] - ring[0])
@@ -630,6 +661,7 @@ fn push_rings_inner(
     triangulated: &std::cell::OnceCell<
         std::collections::BTreeMap<cadio_model::EntityId, Vec<cadio_kernel::Triangle>>,
     >,
+    force_triangulate: bool,
 ) {
     let mut rings: Vec<Vec<Vec3>> = Vec::new();
     // The direction the material lies on, from the model.
@@ -669,19 +701,17 @@ fn push_rings_inner(
         // A torus's and a revolution's own surface is not the polygon its rim traces — one loop
         // round a torus is its equator, and filling that would paint a disc — so those faces are
         // drawn from the kernel's own mesh, the same triangles an export writes.
-        _ if matches!(
-            body.surface(face.surface),
-            Some(
-                SurfaceDef::Torus { .. }
-                    | SurfaceDef::Revolution { .. }
-                    | SurfaceDef::Nurbs(_)
-                    | SurfaceDef::Sphere { .. }
-                    | SurfaceDef::Extrusion { .. }
+        _ if force_triangulate
+            || matches!(
+                body.surface(face.surface),
+                Some(
+                    SurfaceDef::Torus { .. }
+                        | SurfaceDef::Revolution { .. }
+                        | SurfaceDef::Nurbs(_)
+                        | SurfaceDef::Sphere { .. }
+                        | SurfaceDef::Extrusion { .. }
+                )
             )
-        ) || (matches!(
-            body.surface(face.surface),
-            Some(SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. })
-        ) && rings.len() == 1)
             || (matches!(body.surface(face.surface), Some(SurfaceDef::Plane { .. }))
                 && !(rings.len() == 1 && convex(&rings[0]))) =>
         {

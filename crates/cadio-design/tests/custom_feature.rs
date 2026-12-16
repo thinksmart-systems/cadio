@@ -246,3 +246,44 @@ fn external_custom_feature_registers_and_lowers_identically_to_builtins() {
     let vol = mass::volume(&body);
     assert!((vol - 720.0).abs() < 1e-3, "expected 720.0, got {vol}");
 }
+
+#[test]
+fn qualified_instance_id_allows_dotted_part_names_and_rejects_unparseable_part_names() {
+    let mut registry = CustomFeatureRegistry::with_builtins();
+    registry.register(UserPadFeature);
+
+    // Dotted part names (valid for Part::new / FeatureId::new) produce a qualified instance ID
+    // that round-trips cleanly through Document::format and Document::parse.
+    let dotted_part = registry
+        .apply(
+            "acme.demo/pad",
+            "p1",
+            &json!({ "side": 10.0, "height": 4.0 }),
+            Part::new("plate.v2"),
+        )
+        .expect("dotted part name should apply");
+    assert_eq!(dotted_part.custom_features()[0].id, "plate.v2/p1");
+    let manifest = cadio_design::Manifest::parse("[project]\nname = \"demo\"\nunits = \"mm\"\n")
+        .expect("manifest");
+    let doc = cadio_design::emit(&[dotted_part], &manifest);
+    let formatted = doc.to_text();
+    let parsed = cadio_model::Document::parse(&formatted)
+        .expect("document with dotted part qualified custom feature id should parse");
+    assert_eq!(parsed.custom_features.len(), 1);
+    assert_eq!(parsed.custom_features[0].id, "plate.v2/p1");
+
+    // Part names containing characters disallowed by the persisted document ID grammar
+    // (such as spaces) are rejected upfront before persisting an unreadable document.
+    let err = registry
+        .apply(
+            "acme.demo/pad",
+            "p1",
+            &json!({ "side": 10.0, "height": 4.0 }),
+            Part::new("plate v2"),
+        )
+        .expect_err("part name with space must be rejected");
+    assert!(
+        matches!(err, CustomFeatureError::InvalidInstanceId(ref id) if id == "plate v2/p1"),
+        "expected InvalidInstanceId(\"plate v2/p1\"), got {err:?}"
+    );
+}

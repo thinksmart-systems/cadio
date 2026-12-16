@@ -262,12 +262,14 @@ pub struct CustomFeatureInstance {
     pub suppressed: bool,
 }
 
-/// Validate a custom feature instance id (non-empty ASCII alphanumeric, `-`, `_`, `/`).
+/// Validate a custom feature instance id (non-empty `/`-separated segments of ASCII
+/// alphanumeric, `.`, `-`, `_`).
 pub fn is_valid_custom_feature_id(id: &str) -> bool {
     !id.is_empty()
+        && !id.split('/').any(|seg| seg.is_empty())
         && id
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '/'))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/'))
 }
 
 /// Validate a namespaced custom feature type id (non-empty ASCII alphanumeric, `.`, `-`, `_`, `/`).
