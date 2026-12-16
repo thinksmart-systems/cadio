@@ -56,6 +56,14 @@ impl<'a> TrimProjection<'a> {
     /// Measure the fit of the same spatial curve that bounds the integral.
     /// Partition rational splines at every distinct knot, including short spans.
     pub fn curve(&self, curve: &cadio_model::CurveDef) -> Option<(f64, Vec<Parameters>)> {
+        self.sample_curve(curve, 64)
+    }
+
+    pub(crate) fn sample_curve(
+        &self,
+        curve: &cadio_model::CurveDef,
+        subdivisions: u32,
+    ) -> Option<(f64, Vec<Parameters>)> {
         let mut points = Vec::new();
         let mut residual = 0f64;
         let mut add = |t| {
@@ -66,8 +74,8 @@ impl<'a> TrimProjection<'a> {
         };
         add(0.)?;
         let mut span = |a: f64, b: f64| {
-            for i in 1..=64 {
-                add(a + (b - a) * (f64::from(i) / 64.))?;
+            for i in 1..=subdivisions {
+                add(a + (b - a) * (f64::from(i) / f64::from(subdivisions)))?;
             }
             Some(())
         };

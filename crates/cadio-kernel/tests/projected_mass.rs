@@ -83,3 +83,51 @@ fn a_strip_crossing_a_short_knot_interval_uses_each_local_jacobian() {
     let volume = mass::try_volume(&body).unwrap();
     assert!((volume - 64.).abs() < 1e-6, "{volume}");
 }
+
+#[test]
+fn a_spatial_circle_converges_in_both_area_and_flux() {
+    let radius = 10.;
+    let disk = std::f64::consts::PI * radius * radius;
+    let mut errors = Vec::new();
+    for linear in [1e-3, 1e-7] {
+        let tol = Tolerance::stated(linear, 1e-9, 0.01).unwrap();
+        let mut body = extrude(
+            &Profile::circle(radius),
+            Limit::offset(1.),
+            Limit::offset(1.),
+            tol,
+        )
+        .unwrap();
+        body.tolerance = tol;
+        let face = body.shells[0].faces.iter_mut().find(
+            |f| matches!(&body.surfaces[f.surface.0],SurfaceDef::Plane{origin,..} if origin.z>0.99),
+        ).unwrap();
+        face.tolerance = tol;
+        for edge in &mut face.loops[0].coedges {
+            edge.pcurve = None;
+        }
+        body.surfaces[face.surface.0] = SurfaceDef::Nurbs(Box::new(NurbsSurface {
+            degree_u: 1,
+            degree_v: 1,
+            control: [-12., 12.]
+                .into_iter()
+                .map(|x| vec![Point3::new(x, -12., 1.), Point3::new(x, 12., 1.)])
+                .collect(),
+            weights: vec![vec![1.; 2]; 2],
+            knots_u: vec![0., 0., 1., 1.],
+            knots_v: vec![0., 0., 1., 1.],
+        }));
+        let area = mass::try_area(&body).unwrap();
+        let volume = mass::try_volume(&body).unwrap();
+        let error = (area - 2. * disk - 4. * std::f64::consts::PI * radius).abs();
+        errors.push((error, (volume - 2. * disk).abs()));
+    }
+    assert!(
+        errors[1].0 < errors[0].0 && errors[1].1 < errors[0].1,
+        "{errors:?}"
+    );
+    for ((area, volume), linear) in errors.into_iter().zip([1e-3, 1e-7]) {
+        assert!(area < 2. * std::f64::consts::PI * radius * linear, "{area}");
+        assert!(volume < disk * linear, "{volume}");
+    }
+}
