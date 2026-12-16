@@ -17,7 +17,7 @@ pub fn try_shell_volumes(body: &Body) -> Result<impl Iterator<Item = f64> + '_, 
             let surface = &body.surfaces[face.surface.0];
             let term = match super::regular::terms(body, face, surface)? {
                 Some((_, flux)) => flux,
-                None => volume_term(body, face, surface),
+                None => volume_term(body, face, surface)?,
             };
             total += face.sense.sign() * term;
         }
@@ -43,6 +43,7 @@ fn local_frame(body: &Body) -> Option<Body> {
                 surface,
                 SurfaceDef::Nurbs(_)
                     | SurfaceDef::Torus { .. }
+                    | SurfaceDef::Extrusion { .. }
                     | SurfaceDef::Revolution { .. }
                     | SurfaceDef::Offset { .. }
             )

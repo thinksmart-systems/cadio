@@ -1,0 +1,97 @@
+use super::super::support::TempDirGuard;
+use super::run_plan;
+use serde_json::{Value, json};
+use std::fs;
+
+fn swept_plates() -> String {
+    // The same planar wall expressed as a linear sweep of a degree-one spline.
+    include_str!("../../../../../fixtures/exchange/assembly-two-plates.step").replace(
+        "#72=PLANE('',#71);",
+        "#800=B_SPLINE_CURVE_WITH_KNOTS('',1,(#20,#28),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);\n\
+         #72=SURFACE_OF_LINEAR_EXTRUSION('',#800,#66);",
+    )
+}
+
+#[test]
+fn swept_plates_contribute_to_the_assembly_bom_and_report() {
+    let tmp = TempDirGuard::new("swept-plates");
+    let input = tmp.path("plates.step");
+    fs::write(&input, swept_plates()).unwrap();
+    for command in ["doc.import_assembly", "doc.import_subassembly"] {
+        let out = run_plan(
+            &tmp.path(""),
+            json!([
+                {"id":command,"params":{"path":input}},
+                {"id":"observe.bom","params":{}},
+                {"id":"observe.report","params":{}}
+            ]),
+        );
+        let steps = &out["steps"];
+        let row = &steps[1]["result"][0];
+        assert_eq!(row["quantity"], 2);
+        for result in [&steps[0]["result"], row, &steps[2]["result"]] {
+            assert!(
+                (result["volume"].as_f64().unwrap() - 4000.).abs() < 1e-8,
+                "{result}"
+            );
+        }
+        assert!((steps[2]["result"]["area"].as_f64().unwrap() - 2000.).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn unsupported_sweep_preserves_instances_and_never_reports_partial_mass() {
+    let tmp = TempDirGuard::new("step-mass");
+    let input = tmp.path("sweep.step");
+    // Move one end of the generator off the plane of the actual trims.
+    let text = swept_plates().replace("(#20,#28),.UNSPECIFIED.", "(#20,#60),.UNSPECIFIED.");
+    fs::write(&input, text).unwrap();
+    for command in ["doc.import_assembly", "doc.import_subassembly"] {
+        let out = run_plan(
+            &tmp.path(""),
+            json!([
+                {"id":"doc.create_body","params":{"width":10,"height":5,"below":1,"above":1}},
+                {"id":"doc.occurrence","params":{"definition":"f1"}},
+                {"id":command,"params":{"path":input}},
+                {"id":"observe.bom","params":{}},
+                {"id":"observe.report","params":{}}
+            ]),
+        );
+        let steps = &out["steps"];
+        let imported = &steps[2]["result"];
+        assert_eq!(imported.get("volume"), Some(&Value::Null));
+        assert_eq!(imported["mass_unavailable"].as_object().unwrap().len(), 2);
+        let rows = steps[3]["result"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        let volume = rows[0]["volume"].as_f64().expect("measured volume");
+        assert!((volume - 100.0).abs() <= 100.0 * f64::EPSILON, "{volume}");
+        assert_eq!(rows[1]["quantity"], 2);
+        assert!(
+            rows[1]["mass_unavailable"]
+                .as_str()
+                .unwrap()
+                .contains("swept face")
+        );
+        for key in ["volume", "area"] {
+            assert_eq!(rows[1].get(key), Some(&Value::Null));
+            assert_eq!(steps[4]["result"].get(key), Some(&Value::Null));
+        }
+    }
+    let single = tmp.path("sweep-part.step");
+    let assembly = cadio_exchange::read_assembly(&input).unwrap();
+    cadio_exchange::write_step(&single, &assembly.instances[0].body, assembly.unit).unwrap();
+    let out = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.import_step","params":{"path":single}}
+        ]),
+    );
+    let part = &out["steps"][0]["result"];
+    assert!(part["volume"].is_null() && part["area"].is_null());
+    assert!(
+        part["mass_unavailable"]
+            .as_str()
+            .unwrap()
+            .contains("swept face")
+    );
+}
