@@ -113,12 +113,31 @@ fn full_operator_chain_populates_brep_scope_across_derived_and_edited_features()
     );
     dispatch(&registry, &mut session, "doc.heal", json!({ "id": id_a }));
     let edge_id = feature_body(&session, &id_a).edges[0].id.value();
-    dispatch(
+    // A 1 mm inward offset cannot retain a 0.5 mm round. Previously the
+    // fillet succeeded by leaving the dependent shell at its old geometry.
+    let before = session.features().to_vec();
+    let depth = session.undo_depth();
+    let error = dispatch_err(
         &registry,
         &mut session,
         "doc.fillet",
         json!({ "id": id_a, "edge_ids": [edge_id], "radius": 0.5 }),
     );
+    assert!(error.to_string().contains(&id_shell), "{error}");
+    assert_eq!(session.features(), before);
+    assert_eq!(session.undo_depth(), depth);
+
+    let old_shell = feature_body(&session, &id_shell);
+    dispatch(
+        &registry,
+        &mut session,
+        "doc.fillet",
+        json!({ "id": id_a, "edge_ids": [edge_id], "radius": 1.5 }),
+    );
+
+    let rounded = feature_body(&session, &id_shell);
+    assert_ne!(rounded, old_shell);
+    cadio_kernel::validate::validate(&rounded).expect("rebuilt rounded shell");
 
     let obs = dispatch(&registry, &mut session, "observe.brep_scope", json!({}));
     let features = obs["features"].as_array().expect("features array");
