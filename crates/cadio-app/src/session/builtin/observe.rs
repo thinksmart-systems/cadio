@@ -843,6 +843,7 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
         .collect();
     let graph = cadio_kernel::contact::assembly_contact_graph(&refs, tolerance, contact_tols);
 
+    let unit = session.unit().as_str();
     let mut fits = std::collections::BTreeMap::new();
     for feature in session.computed_features().iter().filter(|f| !f.suppressed) {
         let Some(recipe) = feature
@@ -918,7 +919,7 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
                     code: "intersecting".to_owned(),
                     severity: "error".to_owned(),
                     message: format!(
-                        "bodies `{}` and `{}` intersect (overlap volume {:.4})",
+                        "bodies `{}` and `{}` intersect (overlap volume {:.4} {unit}³)",
                         edge.a,
                         edge.b,
                         edge.overlap_volume.unwrap_or(0.0)
@@ -935,7 +936,7 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
                     code: "near_gap".to_owned(),
                     severity: "warning".to_owned(),
                     message: format!(
-                        "bodies `{}` and `{}` have a near-gap of {:.4}",
+                        "bodies `{}` and `{}` have a near-gap of {:.4} {unit}",
                         edge.a, edge.b, edge.gap
                     ),
                     bodies: vec![edge.a.clone(), edge.b.clone()],
@@ -955,7 +956,7 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
                         code: "fit_mismatch".to_owned(),
                         severity: "error".to_owned(),
                         message: format!(
-                            "fit `{}` to `{}` needs {} ± {} but measures {}",
+                            "fit `{}` to `{}` needs {} ± {} {unit} but measures {} {unit}",
                             edge.a, edge.b, required, allowed, edge.gap
                         ),
                         bodies: pair.to_vec(),

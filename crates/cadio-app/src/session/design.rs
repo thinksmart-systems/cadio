@@ -109,27 +109,22 @@ impl Project {
         {
             return Some(at.to_string());
         }
-        // A fit's finding names the instances it measured (`lid#1 ↔ base#1`), so the statement
-        // that declared it is found by the two definitions those instances are of.
+        // A finding uses the two names from the design. Lowering qualifies a
+        // part with its body feature, but keeps an explicit occurrence path intact.
         let (one, other) = record_id.split_once(" ↔ ")?;
-        // An instance is a path to a leaf: `product/pair/lid#1` is placed by a statement whose
-        // definition is `lid`, so the last segment is what the fit names.
-        let definition = |instance: &str| {
-            instance
-                .trim()
-                .split('#')
-                .next()
-                .unwrap_or(instance)
-                .rsplit('/')
-                .next()
-                .unwrap_or(instance)
-                .to_owned()
-        };
-        let (a, b) = (definition(one), definition(other));
         let same = |record: &cadio_model::Record| {
-            let param = |key: &str| record.params.get(key).and_then(serde_json::Value::as_str);
-            (param("a") == Some(a.as_str()) && param("b") == Some(b.as_str()))
-                || (param("a") == Some(b.as_str()) && param("b") == Some(a.as_str()))
+            let matches = |key: &str, name: &str| {
+                record
+                    .params
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|target| {
+                        target == name
+                            || (!target.contains('#')
+                                && target.split_once('/').is_some_and(|(part, _)| part == name))
+                    })
+            };
+            (matches("a", one) && matches("b", other)) || (matches("a", other) && matches("b", one))
         };
         self.document
             .program

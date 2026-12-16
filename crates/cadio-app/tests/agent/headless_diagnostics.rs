@@ -585,6 +585,12 @@ fn a_declared_seat_distinguishes_contact_from_a_floating_or_penetrating_lid() {
             assert_eq!(defect["bodies"], json!(["f1", "f2"]));
             if code == "fit_mismatch" {
                 assert_eq!(defect["value"], 2.);
+                assert!(
+                    defect["message"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with("measures 2 mm")
+                );
             }
         }
     }
