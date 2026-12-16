@@ -6,6 +6,30 @@ plugin host are research proposals. See the [proposal](../../openspec/changes/ev
 [evaluation requirements](../../openspec/changes/evaluate-blend-intent/specs/cad-kernel/spec.md)
 and [implementation tasks](../../openspec/changes/evaluate-blend-intent/tasks.md).
 
+## What the experiment tells us
+
+**A solid can pass validation and still miss the dimension the designer
+asked for.** Try rounding one top corner of a bar that is 2 mm wide.
+
+- At R1.99 the quarter circle leaves 0.01 mm of flat top. The returned
+  cylinder has a radius of 1.99 mm.
+- At R2.00 the flat runs out. With rollover enabled, the kernel switches to
+  a curve tangent to the top and both sides. The two sides are 2 mm apart,
+  so the circle between them has a diameter of 2 mm. Its radius is 1 mm.
+  The sampled sections agree with that prediction.
+
+Both bodies pass solid validation and have closed meshes. If the drawing
+requires R2.00, the second result fails that requirement. If the designer
+permits the top to disappear and the radius to change, it may be a useful
+candidate. Report the adjustment and check the remaining constraints before
+acceptance. The current scorer tests the strict radius requirement.
+
+The second section asks whether two rounds fit between ribs. Each can have
+the requested radius even when their contact points cross. Together these
+cases explain why Cadio needs separate checks for body validity, dimensions
+and the relationships between features. They establish no ranking of solvers
+and leave the full housing untested.
+
 ## Why the distinction matters
 
 In [Nick Kallen's experiment](https://x.com/nk/status/2132542324978966948)
