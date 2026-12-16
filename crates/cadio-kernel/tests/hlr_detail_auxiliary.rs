@@ -838,3 +838,56 @@ fn sheet_resolution_rejects_a_diameter_on_a_straight_edge() {
         .expect_err("an existing diameter cannot be published on a straight edge");
     assert!(refusal.to_string().contains("circular"), "{refusal}");
 }
+
+#[test]
+fn remeasuring_a_height_retains_the_dimension_line_and_both_witness_points() {
+    let stock = |above| {
+        extrude(
+            &Profile::rectangle(100., 65.),
+            Limit::offset(15.),
+            Limit::offset(above),
+            Tolerance::default(),
+        )
+        .expect("stock")
+    };
+    let base = stock(15.);
+    let side = base
+        .edges
+        .iter()
+        .find(|edge| {
+            let [a, b] = edge
+                .vertices
+                .map(|id| base.vertex(id).expect("vertex").point);
+            a.x == 50. && b.x == 50. && a.y == -32.5 && b.y == -32.5
+        })
+        .expect("front right edge")
+        .id;
+    let mut annotation = DrawingAnnotation::new(AnnotationGeometry::Linear {
+        start_mm: [50., -15.],
+        end_mm: [50., 15.],
+        offset_mm: [65., 0.],
+        value_mm: 30.,
+        label: "30.00".to_owned(),
+    })
+    .following(AssociativeTarget::entity("housing", side));
+    for top in [15., 23., 23., 15.] {
+        let body = stock(top);
+        annotation =
+            reevaluate_annotation(&[("housing", &body)], ProjectionView::Front, &annotation)
+                .expect("live annotation");
+        let AnnotationGeometry::Linear {
+            start_mm,
+            end_mm,
+            offset_mm,
+            value_mm,
+            ..
+        } = annotation.geometry
+        else {
+            panic!("height")
+        };
+        assert_eq!(value_mm, top + 15.);
+        assert_eq!(start_mm, [50., -15.]);
+        assert_eq!(end_mm, [50., top]);
+        assert_eq!(offset_mm, [65., (top - 15.) / 2.]);
+    }
+}
