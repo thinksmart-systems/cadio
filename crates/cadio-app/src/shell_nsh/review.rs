@@ -307,10 +307,11 @@ fn render_change_row(w: Window, item: ChangeRow) -> View {
         ChangeTone::Removed => BadgeVariant::Ink,
         ChangeTone::Changed | ChangeTone::Info => BadgeVariant::Outline,
     };
+    let has_detail = !item.detail.is_empty();
     let mut line = view()
         .flex()
         .flex_row()
-        .items_center()
+        .items_start()
         .w_full()
         .gap(px(8.))
         .px(px(8.))
@@ -320,16 +321,17 @@ fn render_change_row(w: Window, item: ChangeRow) -> View {
         .child(ely::status_badge(item.badge, variant, Size::Small))
         .child(
             text(item.subject)
-                .flex_1()
-                .truncate()
+                .style_when(move || !has_detail, |v| v.flex_1().min_w_0())
+                .style_when(move || has_detail, |v| v.flex_shrink_0())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(t.text_ui))
                 .text_color(crate::theme::nsh::foreground),
         );
-    if !item.detail.is_empty() {
+    if has_detail {
         line = line.child(
             text(item.detail)
-                .flex_shrink_0()
+                .flex_1()
+                .min_w_0()
                 .font_family("monospace")
                 .text_size(px(t.text_caption))
                 .text_color(crate::theme::nsh::dim),
