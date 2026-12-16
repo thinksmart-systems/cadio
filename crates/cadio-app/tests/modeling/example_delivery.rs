@@ -56,19 +56,51 @@ fn example_exports_include_each_placed_member_once() {
                 .unwrap_or_else(|| panic!("{name} lost {} at {pose:?}", member.id));
             placed.swap_remove(index);
         }
-        let hub = match name {
-            "benchmarks/enclosure_shell" | "gallery/heatsink_housing" => "f2",
-            "gallery/hinge_assembly" => "f5",
-            _ => continue,
-        };
         let lint = driver
             .call("observe.lint", json!({"include_contacts": true}))
             .unwrap()
             .result;
+        let pairs = lint["contacts"].as_array().unwrap();
+        assert_eq!(pairs.len(), count * (count - 1) / 2, "{name}");
+        assert!(
+            pairs.iter().all(|pair| pair["state"] != "UNVERIFIED"),
+            "{name}: {lint}"
+        );
+        let hub = match name {
+            "benchmarks/enclosure_shell" | "gallery/heatsink_housing" => "f2",
+            "gallery/hinge_assembly" => "f5",
+            "gallery/stepped_shaft" => {
+                assert_eq!(lint["clean"], true, "{name}: {lint}");
+                assert_eq!(pairs.iter().filter(|p| p["state"] == "CONTACT").count(), 4);
+                // The spindle still touches the inside of the collar when
+                // lifted. The missing shoulder seat must fail independently.
+                driver
+                    .call("doc.place", json!({"id":"f4","z":56.}))
+                    .unwrap();
+                let floating = driver.call("observe.lint", json!({})).unwrap().result;
+                assert_eq!(floating["clean"], false, "{floating}");
+                assert!(
+                    floating["findings"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|f| f["code"] == "fit_mismatch"
+                            && f["bodies"] == json!(["f2", "f4"])
+                            && f["value"] == 2.),
+                    "{floating}"
+                );
+                continue;
+            }
+            // These are editable layouts with forbidden overlaps. Exporting
+            // all the bodies cannot by itself certify the assembly.
+            _ => {
+                assert_eq!(lint["clean"], false, "{name}: {lint}");
+                assert!(pairs.iter().any(|p| p["state"] == "INTERSECTING"), "{name}");
+                continue;
+            }
+        };
         assert_eq!(lint["clean"], true, "{name}: {lint}");
-        let seats = lint["contacts"]
-            .as_array()
-            .unwrap()
+        let seats = pairs
             .iter()
             .filter(|pair| (pair["a"] == hub || pair["b"] == hub) && pair["state"] == "CONTACT")
             .count();
