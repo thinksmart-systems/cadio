@@ -15,8 +15,11 @@ success rate drops.
 | Can two blends share a support? | Track signed contact separation and analytical added volume through the loss of the flat. Retain infeasible requests as negative controls. |
 | Can an imported part be edited? | Report import, topology, mesh, named edit and round trip separately on pinned external inputs. |
 
-Start with [Blend Lab](product/blend-lab.md) and the [NIST controls](../fixtures/exchange/README.md#nist-geometry-controls).
-Next, evaluate the full housing and reserve unseen families before tuning.
+For [verified design edits](product/roadmap.md#current-priority-verified-design-edits),
+start with the [NIST controls](../fixtures/exchange/README.md#nist-geometry-controls)
+and compare the original and re-exported geometry in independent readers.
+In parallel, extend [Blend Lab](product/blend-lab.md) from sections to the full
+housing and reserve unseen families before tuning.
 Use the [review checklist](agents/testing.md#kernel-eval) when extending any
 capability. These are engineering milestones. Product qualification still
 depends on evidence from the actual command and host being claimed.

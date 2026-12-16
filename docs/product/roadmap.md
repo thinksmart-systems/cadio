@@ -1,12 +1,96 @@
 # Product roadmap
 
-The [vision](vision.md) starts with reliable, open-source 3D CAD. Use one
-gearbox housing to find out how much of a team's design method a person and an
-agent can share, test and reuse. The four priorities below guide research.
-The [product ladder](../roadmap.md#product-ladder) tracks delivery dependencies
-separately. Its rung numbers identify steps.
+The [vision](vision.md) starts with reliable, open-source 3D CAD. A person and
+an agent should be able to change an existing design together, understand the
+change, verify it, undo it and deliver the result to another engineer.
+
+## Current priority: verified design edits
+
+Finish any related work in flight, then choose the first unmet criterion below
+that no one is covering. Reproduce it on the current revision and pair the
+smallest fix with a regression test. The dates are planning targets. The
+[product ladder](../roadmap.md#product-ladder) describes dependencies, the
+[gearbox study](#research-priorities) guides parallel research and the competitive
+stages below describe longer-term coverage.
+
+### Week 1 — Eliminate false passes
+
+1. **Check STEP geometry first.** Reproduce FTC 08 on the current revision
+   using the [pinned NIST controls](../../fixtures/exchange/README.md#nist-geometry-controls).
+   Positive rescaling of `AXIS2_PLACEMENT_3D` direction ratios must preserve
+   the frame, dimensions, volume and exportability. Preserve explicit `VECTOR`
+   magnitudes. Reject zero or non-finite directions. For FTC 06, isolate the
+   reader disagreement by measuring the original and the re-export in Cadio,
+   SolidCraft and OCCT. Record versions, units, tolerances and the first
+   divergent stage. Keep external readers out of the runtime.
+2. **Check downstream edits.** Change the source height in
+   [the enclosure](../../examples/benchmarks/enclosure_shell.cadio). Compare
+   the live shell, a clean replay and a reopened document for dimensions,
+   volume and persistent references. Exercise direct and bound parameter edits.
+   An unsupported edit must explain its refusal and leave the design intact.
+3. **Check assembly intent and delivery.** For all three [benchmarks](../../examples/benchmarks)
+   and seven [gallery designs](../../examples/gallery), declare the modeling
+   stage, simplifications, required contacts, clearances, allowed interference
+   and export scope. Separate display layout from engineering placement.
+   Read back the expected parts or assembly, including counts and placements.
+
+Require a valid control for each supported case and **zero false passes** on
+wrong placement, a floating lid, forbidden overlap, stale geometry and missing
+exported bodies. Report the affected entity, expected and measured values or
+why a check is unverified. Allow drafts. Only claim a verified delivery when
+every required check passes, including independent readback.
+
+### Week 2 — Demonstrate one enclosure edit
+
+Use a dimensioned PCB, USB opening, mounting posts and fasteners. Record one
+continuous 90-second run in the native desktop at normal speed.
+
+1. Select a face and highlight its occurrence, configuration and driving
+   parameter. Increase the enclosure height from 30 to 38 mm while preserving
+   the base plane, wall thickness, four mounting holes and USB position.
+2. Let a user or screen assistant such as Skydive operate accessible native
+   controls. Hand off to Alan through typed CLI or MCP commands in the same
+   document. Share selection and revision. Interrupt the proposal with a
+   user edit, reject the stale patch and replan. Keep the candidate separate
+   until the user approves it.
+3. Show the interference with the lid at its old height. Lift it 2 mm above
+   its seat and show the failed fit even though part volumes are unchanged.
+   Seat it correctly and verify post alignment, contact and port clearance.
+4. Review the diff, apply once and demonstrate single-step undo. Replay the
+   approved change, check drawing dimensions and the computed BOM, then open
+   the STEP assembly in another reader. Publish editable source, checks, raw
+   recording, attempt count and human corrections. Identify scripted steps
+   and which input channels, including voice, were actually exercised.
+
+### Weeks 3–4 — Compare repeatable outcomes
+
+Freeze 30 tasks before tuning, ten each for new parts, edits to existing
+designs and local edits to imported STEP. Reserve unseen variants in each
+group. Compare Cadio and SolidCraft with the same inputs, prompts, context,
+model, budget and time limit. Score GUI, typed commands and mixed use separately.
+Keep [offline replay](../../scripts/agent-bench/README.md) separate from live
+trials, which require explicit opt-in and a spending limit.
+
+Report first-attempt and within-three success over all scheduled tasks.
+Require the specified dimensions, references, fits and clearances to survive
+rebuild and reopen. Independently check the delivered geometry. Retain timeouts,
+refusals and missing checks in the denominator. Report correct refusals, false
+passes, human interventions and median and p95 elapsed time separately.
+
+### Month 2 — Validate a robot joint
+
+Change shaft diameter or bolt spacing across motor, reducer, flange and bracket
+variants. Reuse versioned Rust features. Verify references, hole and shaft fits,
+travel, clearance, interference, drawings and BOM across configurations.
+Assemble one physical joint and turn discrepancies into regression cases before
+attempting a whole robot. Prioritize downloadable examples, inspection without
+installation and reproducible failures over a dedicated voice model or a
+rendered showcase.
 
 ## Research priorities
+
+Use one gearbox housing to test how much of a design method a person and an
+agent can share, verify and reuse.
 
 | Priority | Work | First decision on the gearbox |
 | --- | --- | --- |
