@@ -624,6 +624,11 @@ impl Workbench {
             self.cancel_source_scrub();
         }
 
+        if id == "observe.lint" {
+            let tab = &mut self.tabs[self.active];
+            tab.reports
+                .record_lint(&tab.session, result.as_ref().ok().map(|out| &out.result));
+        }
         if let Ok(out) = &result
             && matches!(
                 id,

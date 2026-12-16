@@ -933,6 +933,7 @@ fn properties(w: Window) -> View {
             if sketching.get() {
                 return panel;
             }
+            panel = panel.child(super::inspector::advanced::assembly_check(w));
             if !compact || !w.read(inspection::inspect_step) {
                 panel = panel.child(metrics::card(w, compact));
             }
