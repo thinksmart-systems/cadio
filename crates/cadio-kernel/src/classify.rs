@@ -21,13 +21,13 @@ use cadio_model::{
     Vector3,
 };
 
-use std::collections::BTreeMap;
-
 use crate::capability::Capability;
 use crate::error::KernelError;
 use crate::spatial::{Aabb3, Bvh};
 use crate::surface_eval::SurfaceEval;
 
+mod point;
+pub(crate) use point::PointClassifier;
 mod trim;
 pub(crate) use trim::{PreparedFaceTrim, validate_openings};
 
@@ -337,8 +337,7 @@ pub fn classify_point(
     tolerance: Tolerance,
 ) -> Result<PointLocation, KernelError> {
     refuse_unless_solid(body)?;
-    let faces: Vec<&Face> = body.shells.iter().flat_map(|shell| &shell.faces).collect();
-    classify_faces(body, &faces, point, tolerance)
+    PointClassifier::new(body, tolerance).classify(point)
 }
 
 pub(crate) fn classify_faces(
@@ -347,104 +346,7 @@ pub(crate) fn classify_faces(
     point: Point3,
     tolerance: Tolerance,
 ) -> Result<PointLocation, KernelError> {
-    if faces.is_empty() {
-        return Ok(PointLocation::Outside);
-    }
-    let charts: Vec<Option<Chart>> = faces
-        .iter()
-        .map(|face| chart_of(body, face, tolerance))
-        .collect();
-    let boxes: Vec<(usize, Aabb3)> = faces
-        .iter()
-        .enumerate()
-        .filter_map(|(index, face)| {
-            let surface = body.surface(face.surface)?;
-            let chart = charts[index].as_ref()?;
-            Some((index, face_bounds(surface, chart, tolerance)))
-        })
-        .collect();
-    let tree = Bvh::build(&boxes);
-
-    // The boundary first: a face whose box the probe touches is asked for its exact distance.
-    let probe = Aabb3::new(point, point).expanded(linear(tolerance) * 4.0);
-    for index in tree.query_aabb(probe) {
-        let Some(face) = faces.get(index) else {
-            continue;
-        };
-        let Some(chart) = charts[index].as_ref() else {
-            continue;
-        };
-        let Some(surface) = body.surface(face.surface) else {
-            continue;
-        };
-        let Some(extrema) = face_extrema(surface, chart, point, tolerance) else {
-            continue;
-        };
-        if extrema.distance <= linear(tolerance) {
-            return Ok(PointLocation::OnBoundary {
-                face: face.id,
-                distance: extrema.distance,
-            });
-        }
-    }
-
-    // Which smooth surface each face is drawn on, for telling a seam from an edge.
-    let mut surfaces: BTreeMap<EntityId, usize> = BTreeMap::new();
-    for face in faces {
-        surfaces.insert(face.id, face.surface.0);
-    }
-
-    // Then the parity count, one vote per ray that met nothing on an edge, a vertex or a silhouette.
-    let mut votes: Vec<bool> = Vec::new();
-    for direction in PROBE_DIRECTIONS {
-        let Some(direction) =
-            cadio_model::Vector3::new(direction[0], direction[1], direction[2]).normalized()
-        else {
-            continue;
-        };
-        let mut found: Vec<RayFaceHit> = Vec::new();
-        for face in faces {
-            found.extend(ray_face_hits(body, face, point, direction, tolerance));
-        }
-        found.sort_by(|a, b| a.t.total_cmp(&b.t));
-        if found.iter().any(|hit| hit.grazing) {
-            continue;
-        }
-        let mut crossings: Vec<RayFaceHit> = Vec::new();
-        let mut trustworthy = true;
-        for hit in found {
-            if let Some(last) = crossings.last()
-                && (hit.t - last.t).abs() <= linear(tolerance).max(GRAZE * hit.t.abs())
-            {
-                // One point, reached by two faces: one smooth surface drawn as two patches is one
-                // crossing, and two surfaces is an edge the ray threaded rather than crossed.
-                if surfaces.get(&last.face) == surfaces.get(&hit.face) {
-                    continue;
-                }
-                trustworthy = false;
-                break;
-            }
-            crossings.push(hit);
-        }
-        if !trustworthy {
-            continue;
-        }
-        votes.push(crossings.len() % 2 == 1);
-    }
-    match (votes.iter().filter(|vote| **vote).count(), votes.len()) {
-        (_, 0) => Err(KernelError::Ambiguous {
-            predicate: "point in solid",
-        }),
-        (inside, total) if inside * 2 > total => Ok(PointLocation::Inside),
-        (inside, total) if inside * 2 < total => Ok(PointLocation::Outside),
-        // A tie is not a majority, so the first ray that could be trusted answers: the votes are
-        // generated in a fixed order, and this keeps the answer a function of the input.
-        _ => Ok(if votes[0] {
-            PointLocation::Inside
-        } else {
-            PointLocation::Outside
-        }),
-    }
+    PointClassifier::from_faces(body, faces.iter().copied(), tolerance).classify(point)
 }
 
 /// The exact closest point of a body to `point`, over every face of a solid or a sheet.

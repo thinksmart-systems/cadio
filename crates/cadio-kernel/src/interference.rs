@@ -12,7 +12,7 @@
 use cadio_model::{Body, BodyKind, Point3, Tolerance};
 
 use crate::capability::{BooleanOperation, Capability};
-use crate::classify::{PointLocation, classify_point, sample_interior_point};
+use crate::classify::{PointClassifier, PointLocation, sample_interior_point};
 use crate::error::KernelError;
 use crate::fuse::general_fuse;
 use crate::gap::bodies_gap;
@@ -520,7 +520,7 @@ fn meshes_cross(one: &[Triangle], other: &[Triangle]) -> bool {
 ///
 /// Runs AABB/BVH + [`bodies_gap`] broad-phase, exact [`general_fuse`] intersection +
 /// [`mass::volume`](volume), and falls back to 64³ ray-grid estimation only when `general_fuse`
-/// refuses a singular pair that [`classify_point`] confirms has genuine interior overlap.
+/// refuses a singular pair that [`crate::classify::classify_point`] confirms has genuine interior overlap.
 pub fn exact_interference(
     a: &Body,
     b: &Body,
@@ -703,26 +703,13 @@ fn has_interior_overlap(
         return false;
     }
 
+    let left = PointClassifier::new(a, tolerance);
+    let right = PointClassifier::new(b, tolerance);
     // Any face interior point of one solid strictly inside the other proves shared interior.
-    for shell in &a.shells {
-        for face in &shell.faces {
-            if let Some((point, _)) = sample_interior_point(a, face, tolerance)
-                && matches!(
-                    classify_point(b, point, tolerance),
-                    Ok(PointLocation::Inside)
-                )
-            {
-                return true;
-            }
-        }
-    }
-    for shell in &b.shells {
-        for face in &shell.faces {
-            if let Some((point, _)) = sample_interior_point(b, face, tolerance)
-                && matches!(
-                    classify_point(a, point, tolerance),
-                    Ok(PointLocation::Inside)
-                )
+    for (body, other) in [(a, &right), (b, &left)] {
+        for face in body.shells.iter().flat_map(|s| &s.faces) {
+            if let Some((point, _)) = sample_interior_point(body, face, tolerance)
+                && matches!(other.classify(point), Ok(PointLocation::Inside))
             {
                 return true;
             }
@@ -752,13 +739,9 @@ fn has_interior_overlap(
             for k in 0..steps {
                 let z = low[2] + (k as f64 + 0.5) * (high[2] - low[2]) / steps as f64;
                 let point = Point3::new(x, y, z);
-                if matches!(
-                    classify_point(a, point, tolerance),
-                    Ok(PointLocation::Inside)
-                ) && matches!(
-                    classify_point(b, point, tolerance),
-                    Ok(PointLocation::Inside)
-                ) {
+                if matches!(left.classify(point), Ok(PointLocation::Inside))
+                    && matches!(right.classify(point), Ok(PointLocation::Inside))
+                {
                     return true;
                 }
             }
