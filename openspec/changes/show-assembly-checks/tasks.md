@@ -1,0 +1,4 @@
+- [x] Connect the inspector to the same diagnostic command used by the CLI.
+- [x] Scope results to a tab and a document revision.
+- [x] Operate the native window with a floating, seated and intersecting lid.
+- [x] Verify configuration invalidation and missing partners through the mounted inspector.

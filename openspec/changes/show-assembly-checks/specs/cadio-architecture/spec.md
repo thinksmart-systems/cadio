@@ -1,0 +1,22 @@
+## ADDED Requirements
+
+### Requirement: Current assembly findings in the native inspector
+
+The native inspector SHALL offer an explicit assembly check when a fit declaration is active. It SHALL display the result of the shared diagnostic command only for the checked document and revision. A failed or unverified check SHALL NOT be shown as a clean result.
+
+#### Scenario: A lid sits above its declared seat
+
+- **WHEN** the user checks a lid 2 mm above a required zero clearance seat
+- **THEN** the inspector reports the measured excess clearance even without a collision
+- **AND** the user can continue editing the draft
+
+#### Scenario: The active configuration changes
+
+- **WHEN** a checked assembly changes configuration or another tab becomes active
+- **THEN** the previous result is absent from the new view
+- **AND** a new check on an interfering configuration reports overlap
+
+#### Scenario: No measurement is available
+
+- **WHEN** the partner of a declared fit is hidden
+- **THEN** the inspector reports the missing pair without claiming success

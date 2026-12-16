@@ -9,10 +9,28 @@ pub(in crate::shell_nsh) struct Reports {
     recognized: Option<(u64, RecognizedFeaturesInfo)>,
     healed: Option<(u64, HealResult)>,
     clash: Option<(u64, String, String, bool)>,
+    lint: Option<(u64, Vec<String>)>,
     generation: u64,
 }
 
 impl Reports {
+    pub(in crate::shell_nsh) fn record_lint(&mut self, session: &Session, result: Option<&Value>) {
+        self.lint = result.and_then(|value| {
+            let checked: crate::session::builtin::LintResult =
+                serde_json::from_value(value.clone()).ok()?;
+            let lines = if checked.clean {
+                vec!["No assembly issues found".to_owned()]
+            } else {
+                checked
+                    .findings
+                    .into_iter()
+                    .map(|finding| finding.message)
+                    .collect()
+            };
+            Some((session.revision(), lines))
+        });
+    }
+
     pub(in crate::shell_nsh) fn clash(&self, d: &Session) -> Option<bool> {
         let (revision, a, b, hit) = self.clash.as_ref()?;
         if *revision != d.revision() || !d.view().clash_highlight() {
@@ -73,6 +91,60 @@ impl Reports {
         }
         self.generation = self.generation.wrapping_add(1);
     }
+}
+
+/// Checking is explicit. A redraw must never run a geometric query or
+/// present a previous configuration's findings as the current result.
+pub(in crate::shell_nsh) fn assembly_check(w: Window) -> impl IntoElement {
+    let model = computed(move || {
+        w.changed.get();
+        w.read(|state| {
+            let s = state.session();
+            if !s.computed_features().iter().any(|f| {
+                !f.suppressed
+                    && f.recipe
+                        .as_ref()
+                        .is_some_and(|r| r.command == cadio_model::commands::FIT)
+            }) {
+                return None;
+            }
+            Some(
+                state
+                    .reports()
+                    .lint
+                    .as_ref()
+                    .filter(|(rev, _)| *rev == s.revision())
+                    .map(|(_, messages)| messages.clone())
+                    .unwrap_or_default(),
+            )
+        })
+    });
+    dynamic(move || {
+        let Some(messages) = model.get() else {
+            return view();
+        };
+        let t = w.colors();
+        let mut section = view()
+            .flex()
+            .flex_col()
+            .min_w(px(0.))
+            .gap(px(4.))
+            .child(button(
+                w,
+                "inspector:check_assembly",
+                "Check assembly",
+                "observe.lint",
+                json!({}),
+            ));
+        for message in messages {
+            section = section.child(
+                text(message)
+                    .text_size(px(t.text_caption))
+                    .text_color(color!(t, ink)),
+            );
+        }
+        section
+    })
 }
 
 pub(in crate::shell_nsh) fn panel(w: Window) -> impl IntoElement {
