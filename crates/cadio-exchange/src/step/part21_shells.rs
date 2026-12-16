@@ -1438,11 +1438,15 @@ fn bounded_spline(
             }
             let steps = 4 * curve.degree;
             let at = |i: usize| a + (b - a) * (i as f64 / steps as f64);
-            let i = (0..=steps)
-                .min_by(|&i, &j| distance(at(i)).total_cmp(&distance(at(j))))
-                .unwrap();
-            if distance(at(i)) < best.0 {
-                best = (distance(at(i)), at(i));
+            let (mut i, mut nearest) = (0, distance(a));
+            for j in 1..=steps {
+                let d = distance(at(j));
+                if d < nearest {
+                    (i, nearest) = (j, d);
+                }
+            }
+            if nearest < best.0 {
+                best = (nearest, at(i));
             }
             let (mut left, mut right) = (at(i.saturating_sub(1)), at((i + 1).min(steps)));
             for _ in 0..80 {
