@@ -440,6 +440,12 @@ impl Assembly {
         let mut by_name = BTreeMap::new();
         let mut referenced = BTreeSet::new();
         for (index, assembly) in assemblies.iter().enumerate() {
+            if !cadio_model::document::is_valid_feature_component(assembly.name()) {
+                return Err(format!(
+                    "invalid assembly name `{}`: expected one document path component",
+                    assembly.name()
+                ));
+            }
             if by_name.insert(assembly.name(), index).is_some() {
                 return Err(format!("duplicate assembly {}", assembly.name()));
             }

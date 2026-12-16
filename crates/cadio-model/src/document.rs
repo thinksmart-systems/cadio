@@ -1067,11 +1067,20 @@ pub fn is_valid_config_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
 }
 
-fn is_valid_anchor_feature_id(name: &str) -> bool {
-    !name.is_empty()
-        && name
+/// One component of a qualified design identity. Document fields are tokens:
+/// whitespace separates fields and a slash separates path components.
+/// A hash can introduce a generated name (sketch#constraints) or an occurrence
+/// (stock#1). Anchors preserve the whole name without interpreting the suffix.
+pub fn is_valid_feature_component(name: &str) -> bool {
+    !matches!(name, "." | "..")
+        && !name
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+            .any(|c| c == '/' || c.is_whitespace() || c.is_control())
+        && name.split('#').all(|piece| !piece.is_empty())
+}
+
+fn is_valid_anchor_feature_id(name: &str) -> bool {
+    name.split('/').all(is_valid_feature_component)
 }
 
 fn parse_i64_triple(

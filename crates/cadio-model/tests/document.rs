@@ -306,19 +306,55 @@ fn signature_anchors_round_trip_in_sorted_canonical_order() {
 }
 
 #[test]
+fn signature_anchors_keep_the_whole_qualified_occurrence_identity() {
+    let mut doc = sample();
+    for id in [
+        "plate/stock",
+        "plate/底板:v2#aux#1",
+        "root/holder#0/plate/stock#1",
+        "root/holder#0/plate/stock#2",
+    ] {
+        doc.anchors.push(SignatureAnchor {
+            feature_id: id.into(),
+            entity_id: 3,
+            kind: AnchorKind::Vertex,
+            at: [0; 3],
+            normal: [0; 3],
+            size: 0,
+        });
+    }
+    let saved = doc.to_text();
+    let reopened = Document::parse(&saved).unwrap();
+    assert_eq!(reopened.anchors, doc.anchors);
+    assert_eq!(reopened.digest(), doc.digest());
+}
+
+#[test]
 fn malformed_or_duplicate_signature_anchors_are_refused() {
     let header = "# cadio-document 2\n! id a\n! name b\n! units mm\n";
 
-    let bad_feature = format!(
-        "{header}! anchor bad/id 1 {{\"at\":[0,0,0],\"kind\":\"vertex\",\"normal\":[0,0,0],\"size\":0}}\n"
-    );
-    assert_eq!(
-        Document::parse(&bad_feature).expect_err("bad feature id"),
-        DocumentError::InvalidValue {
-            what: "anchor feature id",
-            line: 5,
-        }
-    );
+    for invalid in [
+        "/part",
+        "part/",
+        "part//edge",
+        "part/../edge",
+        "part/#2",
+        "part/edge#",
+        "part/edge##2",
+        "part/ed\tge",
+    ] {
+        let bad_feature = format!(
+            "{header}! anchor {invalid} 1 {{\"at\":[0,0,0],\"kind\":\"vertex\",\"normal\":[0,0,0],\"size\":0}}\n"
+        );
+        assert_eq!(
+            Document::parse(&bad_feature).expect_err("bad feature id"),
+            DocumentError::InvalidValue {
+                what: "anchor feature id",
+                line: 5
+            },
+            "{invalid}"
+        );
+    }
 
     let bad_entity = format!(
         "{header}! anchor box_1 nope {{\"at\":[0,0,0],\"kind\":\"vertex\",\"normal\":[0,0,0],\"size\":0}}\n"
