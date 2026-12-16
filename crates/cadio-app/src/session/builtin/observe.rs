@@ -790,20 +790,10 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
     }
 
     let tolerance = cadio_model::Tolerance::default();
-    let mut instances = std::collections::BTreeMap::<&str, Vec<&str>>::new();
-    let placed_bodies: Vec<(String, Cow<'_, cadio_model::Body>)> = session
-        .computed_features()
+    let placed = session.visible_placements();
+    let placed_bodies: Vec<(String, Cow<'_, cadio_model::Body>)> = placed
         .iter()
-        .filter(|f| !f.suppressed && !f.hidden)
-        .filter_map(|f| {
-            crate::session::links::placed_body(session, f, |feat| feat.placement).map(|pb| {
-                instances
-                    .entry(pb.definition)
-                    .or_default()
-                    .push(&pb.feature.id);
-                (pb.feature.id.clone(), pb.placement.apply_body(pb.body))
-            })
-        })
+        .map(|pb| (pb.feature.id.clone(), pb.placement.apply_body(pb.body)))
         .collect();
 
     let mut findings = Vec::new();
@@ -865,18 +855,18 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
         let fit: cadio_model::commands::FitParams =
             serde_json::from_value(recipe.params.clone())
                 .map_err(|error| CommandError::Refused(error.to_string()))?;
-        // A declared definition applies to every visible placement. Keep
-        // explicit instance IDs and missing partners as individual endpoints.
-        let [a, b] = [&fit.a, &fit.b].map(|id| session.resolve_feature_alias(id));
-        let left = instances
-            .get(a)
-            .map_or(std::slice::from_ref(&a), Vec::as_slice);
-        let right = instances
-            .get(b)
-            .map_or(std::slice::from_ref(&b), Vec::as_slice);
-        for &first in left {
-            for &second in right {
-                let mut pair = [first.to_owned(), second.to_owned()];
+        let [left, right] = [&fit.a, &fit.b].map(|name| {
+            let targets = session.resolve_fit_targets(&placed, name);
+            if targets.is_empty() {
+                // Leave unmatched declarations in the index for fit_unverified.
+                vec![name]
+            } else {
+                targets.into_iter().map(|p| &p.feature.id).collect()
+            }
+        });
+        for first in left {
+            for &second in &right {
+                let mut pair = [first.clone(), second.clone()];
                 pair.sort();
                 fits.entry(pair)
                     .or_insert_with(Vec::new)

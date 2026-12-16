@@ -684,5 +684,17 @@ pub fn product()->Result<Assembly,String> {
                 json!(["product/base#1", "product/cap#2"])
             );
         }
+        call_headless(
+            &registry,
+            &mut reopened,
+            "doc.place",
+            json!({"id":"product/cap#2","x":9.}),
+        );
+        let highlights = reopened.interfering_entities();
+        if single {
+            assert!(highlights.is_empty());
+        } else {
+            assert_eq!(highlights, ["product/base#1", "product/cap#2"]);
+        }
     }
 }
