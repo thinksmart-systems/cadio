@@ -1188,22 +1188,33 @@ fn project_extrusion(
         return (u_low, v_at(along_at(u_low).1));
     }
     const STEPS: usize = 32;
-    let mut best = u_low;
-    let mut best_value = f64::INFINITY;
-    for step in 0..=STEPS {
-        let u = u_low + span * step as f64 / STEPS as f64;
-        let value = squared(u);
-        if value < best_value {
-            best_value = value;
-            best = u;
+    let width = span / STEPS as f64;
+    let at = |i: usize| u_low + i as f64 * width;
+    let samples: [_; STEPS + 1] = std::array::from_fn(|i| squared(at(i)));
+    // A single winning sample can be on the wrong side of a tight turn.
+    // Refine each local minimum, including both ends of a closing seam.
+    let mut u = u_low;
+    let mut distance = samples[0];
+    for (i, &value) in samples.iter().enumerate() {
+        if value < distance {
+            u = at(i);
+            distance = value;
+        }
+        let left = i.saturating_sub(1);
+        let right = (i + 1).min(STEPS);
+        if value > samples[left]
+            || value > samples[right]
+            || (value == samples[left] && value == samples[right])
+        {
+            continue;
+        }
+        let candidate = golden_section(squared, at(left), at(right));
+        let residual = squared(candidate);
+        if residual < distance {
+            u = candidate;
+            distance = residual;
         }
     }
-    let width = span / STEPS as f64;
-    let u = golden_section(
-        squared,
-        (best - width).max(u_low),
-        (best + width).min(u_high),
-    );
     let (_, along) = along_at(u);
     (u, v_at(along))
 }

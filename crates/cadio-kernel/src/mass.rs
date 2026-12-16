@@ -295,13 +295,13 @@ fn spherical_arc_terms(
 }
 
 /// `(1/3) * surface integral of x . n dA` for one face.
-fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
-    match surface {
+fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> Result<f64, KernelError> {
+    Ok(match surface {
         SurfaceDef::Plane { normal, .. } => {
             let Some(point) = any_boundary_point(body, face) else {
-                return 0.0;
+                return Ok(0.0);
             };
-            (normal.dot(Vector3::from(point)) * surface_area(body, face, surface)) / 3.0
+            (normal.dot(Vector3::from(point)) * surface_area(body, face, surface)?) / 3.0
         }
         SurfaceDef::Sphere { radius, .. } if face.is_pure_seam_loop() => {
             4. * std::f64::consts::PI * radius.powi(3) / 3.
@@ -327,15 +327,15 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
         // using the actual arcs before trying a great-circle polygon.
         SurfaceDef::Sphere { centre, radius } => {
             if let Some((_, term)) = spherical_arc_terms(body, face, *centre, *radius) {
-                return term;
+                return Ok(term);
             }
             let corners = corner_points(body, face);
             let Some(area) = crate::sphere::patch_area(*centre, *radius, &corners) else {
-                return 0.0;
+                return Ok(0.0);
             };
             let Some(integral) = crate::sphere::patch_normal_integral(*centre, *radius, &corners)
             else {
-                return 0.0;
+                return Ok(0.0);
             };
             let mid = corners
                 .iter()
@@ -377,10 +377,14 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
             (radius * area + Vector3::from(*origin).dot(normal)) / 3.0
         }
         SurfaceDef::Cone { apex, axis, slope } => {
-            let (_, normal) = cone_integrals(body, face, *apex, *axis, *slope);
+            let (_, normal) = ruled::cone_integrals(body, face, *apex, *axis, *slope)?;
             Vector3::from(*apex).dot(normal) / 3.0
         }
-        SurfaceDef::Extrusion { direction, .. } => ruled::linear(body, face, surface, *direction).1,
+        SurfaceDef::Extrusion { direction, .. } => {
+            ruled::linear(body, face, surface, *direction)
+                .ok_or_else(ruled::unresolved)?
+                .1
+        }
         // A torus: exact closed-form over rectangular patches (including whole rings and
         // periodic bands), or Green's-theorem 16-point Gauss-Legendre boundary integration over
         // trimmed/hole `(u, v)` loops.
@@ -394,7 +398,7 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
         // the same divergence integral over the same box.
         SurfaceDef::Revolution { .. } => parameter_integrals(surface, face).1 * (1.0 / 3.0),
         SurfaceDef::Offset { .. } => offset_integrals(body, face, surface).1,
-    }
+    })
 }
 
 pub(crate) fn try_face_area(
@@ -405,12 +409,16 @@ pub(crate) fn try_face_area(
     if let Some((area, _)) = regular::terms(body, face, surface)? {
         return Ok(area);
     }
-    Ok(surface_area(body, face, surface))
+    surface_area(body, face, surface)
 }
 
-fn surface_area(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
-    match surface {
-        SurfaceDef::Extrusion { direction, .. } => ruled::linear(body, face, surface, *direction).0,
+fn surface_area(body: &Body, face: &Face, surface: &SurfaceDef) -> Result<f64, KernelError> {
+    Ok(match surface {
+        SurfaceDef::Extrusion { direction, .. } => {
+            ruled::linear(body, face, surface, *direction)
+                .ok_or_else(ruled::unresolved)?
+                .0
+        }
         SurfaceDef::Plane { normal, .. } => {
             // The first loop bounds the face; every loop after it is a hole, so
             // its area is subtracted rather than added. Each loop is integrated over
@@ -449,10 +457,10 @@ fn surface_area(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
         // Use the same boundary classification as the volume integral.
         SurfaceDef::Sphere { centre, radius } => {
             if let Some((belt_area, _)) = sphere_belt_terms(body, face, *centre, *radius) {
-                return belt_area;
+                return Ok(belt_area);
             }
             if let Some((area, _)) = spherical_arc_terms(body, face, *centre, *radius) {
-                return area;
+                return Ok(area);
             }
             let corners = corner_points(body, face);
             crate::sphere::patch_area(*centre, *radius, &corners).unwrap_or(0.0)
@@ -463,7 +471,7 @@ fn surface_area(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
             radius,
         } => cylinder_integrals(body, face, *origin, *axis, *radius).0,
         SurfaceDef::Cone { apex, axis, slope } => {
-            cone_integrals(body, face, *apex, *axis, *slope).0
+            ruled::cone_integrals(body, face, *apex, *axis, *slope)?.0
         }
         // A torus's area: exact closed-form over rectangular patches, or Green's-theorem
         // 16-point Gauss-Legendre boundary integration over trimmed/hole `(u, v)` loops.
@@ -475,7 +483,7 @@ fn surface_area(body: &Body, face: &Face, surface: &SurfaceDef) -> f64 {
         } => torus_integrals(body, face, *centre, *axis, *major_radius, *minor_radius).0,
         SurfaceDef::Revolution { .. } => parameter_integrals(surface, face).0,
         SurfaceDef::Offset { .. } => offset_integrals(body, face, surface).0,
-    }
+    })
 }
 
 /// Whether a face's parameter box is the whole of a doubly periodic surface.
@@ -943,29 +951,6 @@ fn vector_area(body: &Body, face: &Face) -> Vector3 {
         .iter()
         .map(|ring| loop_vector_area(body, ring))
         .fold(Vector3::ZERO, |a, b| a + b)
-}
-
-/// On a cone the forward unit normal has constant axial component, and every tangent
-/// plane contains the apex. Both the area and the divergence flux therefore follow
-/// from the same vector area, including for a single sector ending at the apex.
-fn cone_integrals(
-    body: &Body,
-    face: &Face,
-    apex: Point3,
-    axis: Vector3,
-    slope: f64,
-) -> (f64, Vector3) {
-    if slope == 0.0 {
-        return (0.0, Vector3::ZERO);
-    }
-    if has_fitted_trim(body, face)
-        && let Some(terms) = ruled::cone(body, face, apex, axis, slope)
-    {
-        return terms;
-    }
-    let normal = vector_area(body, face);
-    let signed_area = normal.dot(axis) * (-slope.hypot(1.0) / slope);
-    (signed_area.abs(), normal * signed_area.signum())
 }
 
 fn has_fitted_trim(body: &Body, face: &Face) -> bool {

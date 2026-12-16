@@ -23,3 +23,9 @@ The kernel SHALL integrate the bounded wall of a linear sweep, including the wal
 
 - **WHEN** a fitted quarter-circle has a radial residual inside the declared linear tolerance
 - **THEN** the measured wall area and volume stay within the fit error of the analytic frustum even with a distant apex
+
+#### Scenario: A sweep follows a tight turn
+
+- **WHEN** the boundary of a 10 mm high sweep is an ellipse with semiaxes 10 mm and 1 mm
+- **THEN** the perimeter inferred from the wall area agrees with 40.639741801 mm within 0.000001 mm
+- **AND** projections near the seam remain on the correct side of the profile

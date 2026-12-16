@@ -14,19 +14,23 @@ const A: f64 = 3.0;
 const B: f64 = 2.0;
 const H: f64 = 10.0;
 
-fn ellipse(z: f64) -> CurveDef {
+fn ellipse(z: f64, major: f64, minor: f64) -> CurveDef {
     CurveDef::Ellipse {
         centre: Point3::new(0.0, 0.0, z),
         normal: Vector3::new(0.0, 0.0, 1.0),
         x_axis: Vector3::new(1.0, 0.0, 0.0),
-        major: A,
-        minor: B,
+        major,
+        minor,
         start: 0.0,
         span: std::f64::consts::TAU,
     }
 }
 
 fn prism() -> Body {
+    prism_with_axes(A, B)
+}
+
+fn prism_with_axes(a: f64, b: f64) -> Body {
     let cap = |id: u64, surface: usize, sense: Sense, edge: u64| Face {
         id: EntityId::new(id),
         surface: SurfaceRef(surface),
@@ -94,30 +98,30 @@ fn prism() -> Body {
         vertices: vec![
             Vertex {
                 id: EntityId::new(10),
-                point: Point3::new(A, 0.0, 0.0),
+                point: Point3::new(a, 0.0, 0.0),
                 tolerance: cadio_model::Tolerance::default(),
             },
             Vertex {
                 id: EntityId::new(11),
-                point: Point3::new(A, 0.0, H),
+                point: Point3::new(a, 0.0, H),
                 tolerance: cadio_model::Tolerance::default(),
             },
         ],
         surfaces: vec![
             SurfaceDef::Plane {
                 origin: Point3::new(0.0, 0.0, 0.0),
-                normal: Vector3::new(0.0, 0.0, -1.0),
+                normal: Vector3::new(0.0, 0.0, 1.0),
             },
             SurfaceDef::Plane {
                 origin: Point3::new(0.0, 0.0, H),
                 normal: Vector3::new(0.0, 0.0, 1.0),
             },
             SurfaceDef::Extrusion {
-                generator: Box::new(ellipse(0.0)),
+                generator: Box::new(ellipse(0.0, a, b)),
                 direction: Vector3::new(0.0, 0.0, 1.0),
             },
         ],
-        curves: vec![ellipse(0.0), ellipse(H)],
+        curves: vec![ellipse(0.0, a, b), ellipse(H, a, b)],
         tolerance: Tolerance::default(),
     }
 }
@@ -195,4 +199,42 @@ fn an_elliptical_prism_answers_its_closed_form_inertia() {
         worst < 1e-9,
         "the closed form is exact to rounding: it is {worst:e} off"
     );
+}
+
+#[test]
+fn eccentric_sweep_measures_the_whole_wall() {
+    // P = 4a E(1 - b²/a²), with E the complete elliptic integral (parameter form).
+    for (a, b, perimeter) in [(10., 1., 40.63974180100896), (100., 1., 400.1098329722652)] {
+        let body = prism_with_axes(a, b);
+        let caps = 2. * std::f64::consts::PI * a * b;
+        let area = mass::try_area(&body).unwrap_or_else(|e| panic!("{a}:{b} {e:?}"));
+        let measured = (area - caps) / H;
+        assert!(
+            (measured - perimeter).abs() < 1e-9,
+            "{a}:{b} rim {measured}"
+        );
+        let volume = mass::try_volume(&body).expect("elliptical prism");
+        assert!(
+            (volume - caps * H / 2.).abs() < 1e-9,
+            "{a}:{b} volume {volume}"
+        );
+    }
+}
+
+#[test]
+fn a_swept_rim_inverts_on_both_sides_of_the_seam_and_turns() {
+    use cadio_kernel::surface_eval::SurfaceEval;
+    let body = prism_with_axes(100., 1.);
+    let wall = &body.surfaces[2];
+    for k in 0..=4096 {
+        let t = k as f64 / 4096.;
+        let p = wall.eval(t, H).point;
+        let hit = wall.closest_point(p, None, 1e-9).unwrap();
+        assert!(
+            hit.distance < 1e-9,
+            "u={t}, got {} at {}",
+            hit.distance,
+            hit.u
+        );
+    }
 }
