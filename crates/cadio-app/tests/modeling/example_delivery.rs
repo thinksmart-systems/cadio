@@ -103,7 +103,7 @@ fn the_lid_can_only_slide_and_must_land_on_the_resized_rim() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|e| e["a"] == "f2" && e["b"] == "f4")
+            .find(|e| e["a"] == "f2" && e["b"] == "f5")
             .unwrap();
         assert_eq!(seat["state"], expected, "{lint}");
         assert_eq!(seat["gap"], gap);
@@ -111,13 +111,13 @@ fn the_lid_can_only_slide_and_must_land_on_the_resized_rim() {
     }
     // A nonzero lateral shift or twist would still have zero minimum gap.
     driver
-        .call("doc.place", json!({"id":"f4","x":1.,"spin":10.,"z":24.5}))
+        .call("doc.place", json!({"id":"f5","x":1.,"spin":10.,"z":24.5}))
         .unwrap();
     let lid = driver
         .session()
         .features()
         .iter()
-        .find(|f| f.id == "f4")
+        .find(|f| f.id == "f5")
         .unwrap()
         .placement;
     assert_eq!((lid.x, lid.y, lid.z, lid.spin), (0., 0., 24.5, 0.));

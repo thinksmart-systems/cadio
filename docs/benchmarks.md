@@ -79,16 +79,16 @@ Five benchmarks author their parts in memory (nothing is added to `examples/`) a
 - **`f1` (`Enclosure Blank`, suppressed) → `f2` (`f1 shelled`)**: `doc.create_profile` (`100.0 × 65.0 × 30.0 mm`, `below: 15.0`, `above: 15.0`) + 7 Wave 13 `doc.set_constraints` (`fixed` at `(-50.0, -32.5)`, `horizontal` ×2, `vertical` ×2, `distance` ×2), hollowed by `doc.shell` (`wall: 2.5 mm`, `open: "top"`).
   - Measured `f1` (suppressed): `faces: 6`, `edges: 12`, `volume: 195000.0000 mm³`, `area: 22900.0000 mm²`, `constraints: 7`.
   - Measured `f2` (active shell): `faces: 11`, `edges: 24`, `volume: 38250.0000 mm³`, `area: 31425.0000 mm²`.
-- **`f3` (`Enclosure Lid`, hidden) + `f4` (occurrence)**: `doc.create_profile` (`100.0 × 65.0 × 3.0 mm`) + 7 `doc.set_constraints` + `doc.fillet` (`radius: 4.0 mm`) + `doc.occurrence` (`z: 16.5`, `quantity: 1`).
+- **`f3` (`Enclosure Lid`, hidden) + `f5` (occurrence)**: `doc.create_profile` (`100.0 × 65.0 × 3.0 mm`) + 7 `doc.set_constraints` + `doc.fillet` (`radius: 4.0 mm`) + `doc.occurrence` (`z: 16.5`, `quantity: 1`).
   - Measured: `faces: 10`, `edges: 24`, `volume: 19458.7964 mm³`, `area: 13941.9292 mm²`.
-- **`f5` (`PCB Standoff M3`, hidden) + `f6..f9` (occurrences)**: `doc.create_body` (`8.0 × 8.0 × 6.0 mm`) + `doc.cut_hole` (`radius: 1.6 mm`) + 4 × `doc.occurrence` on `80.0 × 45.0 mm` inner mounting pattern (`(±40.0, ±22.5, -9.5)`).
+- **`f4` (`PCB Standoff M3`, hidden) + `f6..f9` (occurrences)**: `doc.create_body` (`8.0 × 8.0 × 6.0 mm`) + `doc.cut_hole` (`radius: 1.6 mm`) + 4 × `doc.occurrence` on `80.0 × 45.0 mm` inner mounting pattern (`(±40.0, ±22.5, -9.5)`).
   - Measured per standoff: `faces: 7`, `edges: 14`, `volume: 335.7451 mm³`, `area: 364.2336 mm²` (BOM total: `1342.9805 mm³`).
 
 **Placement and edits**
 
 The floor and walls share the parameter `wall`. The base lies at z = −15 mm. Each 6 mm post has its center at `wall - 12` so its foot stays on the inner floor. A slider mate keeps the lid centered and aligned. Set its offset to H − 13.5 for a blank of height H. Five zero-gap fits require the lid and every post to touch the shell.
 
-The benchmark exports `f2`, `f3` and `f5` individually and checks the closed solids and meshes. Its patch resizes the blank and lid to 110 × 70 mm and raises the wall thickness to 3 mm. The existing `f2` then measures 51288 mm³. The lid measures 23058.7964 mm³ and all four posts move to z = −9 mm.
+The benchmark exports `f2`, `f3` and `f4` individually and checks the closed solids and meshes. Its patch resizes the blank and lid to 110 × 70 mm and raises the wall thickness to 3 mm. The existing `f2` then measures 51288 mm³. The lid measures 23058.7964 mm³ and all four posts move to z = −9 mm.
 
 ---
 

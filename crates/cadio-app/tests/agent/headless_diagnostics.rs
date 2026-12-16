@@ -361,7 +361,7 @@ fn offline_mcp_benchmark_replay_verifies_geometry_and_token_budgets() {
     let file_cases = [
         ("nema17_bracket.cadio", "f1", nema17_f1_expected),
         ("flanged_coupling.cadio", "f1", coupling_f1_expected),
-        ("enclosure_shell.cadio", "f4", enclosure_lid_expected),
+        ("enclosure_shell.cadio", "f5", enclosure_lid_expected),
     ];
 
     let mut turn_counts = Vec::new();

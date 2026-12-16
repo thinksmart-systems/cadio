@@ -3,10 +3,10 @@
 ! name Electronics Enclosure Shell
 ! units mm
 ! param wall = 2.5
-! bind h12.z = wall - 12
 ! bind h13.z = wall - 12
 ! bind h14.z = wall - 12
 ! bind h15.z = wall - 12
+! bind h16.z = wall - 12
 ! bind h3.wall = wall
 ! anchor f2 2 {"at":[-50000000,-32500000,-15000000],"kind":"vertex","normal":[0,0,0],"size":0}
 ! anchor f2 3 {"at":[-50000000,-32500000,15000000],"kind":"vertex","normal":[0,0,0],"size":0}
@@ -92,18 +92,18 @@
 + h5 doc.set_constraints {"constraints":[{"kind":"fixed","vertex":0,"x":-50.0,"y":-32.5},{"kind":"horizontal","segment":0},{"kind":"vertical","segment":1},{"kind":"horizontal","segment":2},{"kind":"vertical","segment":3},{"a":0,"b":1,"kind":"distance","value":100.0},{"a":1,"b":2,"kind":"distance","value":65.0}],"id":"f3"} -> {"target":["f3"]}
 + h6 doc.fillet {"id":"f3","radius":4.0} -> {"target":["f3"]}
 + h7 doc.set_hidden {"hidden":true,"id":"f3"} -> {"target":["f3"]}
-+ h8 doc.occurrence {"definition":"f3","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":16.5} -> {"created":["f4"],"target":["f4"]}
-+ h9 doc.create_body {"above":3.0,"below":3.0,"height":8.0,"name":"PCB Standoff M3","width":8.0} -> {"beside":["f4"],"created":["f5"],"target":["f5"]}
-+ h10 doc.cut_hole {"id":"f5","radius":1.6} -> {"target":["f5"]}
-+ h11 doc.set_hidden {"hidden":true,"id":"f5"} -> {"target":["f5"]}
-+ h12 doc.occurrence {"definition":"f5","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":40.0,"y":22.5,"z":-9.5} -> {"created":["f6"],"target":["f6"]}
-+ h13 doc.occurrence {"definition":"f5","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":-40.0,"y":22.5,"z":-9.5} -> {"created":["f7"],"target":["f7"]}
-+ h14 doc.occurrence {"definition":"f5","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":-40.0,"y":-22.5,"z":-9.5} -> {"created":["f8"],"target":["f8"]}
-+ h15 doc.occurrence {"definition":"f5","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":40.0,"y":-22.5,"z":-9.5} -> {"created":["f9"],"target":["f9"]}
-+ h16 doc.place {"id":"f2","x":0.0} -> {"target":["f2"]}
-+ h17 doc.fit {"a":"f2","b":"f4","declared":0.0,"tolerance":0.001} -> {"created":["f10"],"target":["f10"]}
++ h8 doc.create_body {"above":3.0,"below":3.0,"height":8.0,"name":"PCB Standoff M3","width":8.0} -> {"beside":["f3"],"created":["f4"],"target":["f4"]}
++ h9 doc.cut_hole {"id":"f4","radius":1.6} -> {"target":["f4"]}
++ h10 doc.set_hidden {"hidden":true,"id":"f4"} -> {"target":["f4"]}
++ h11 doc.place {"id":"f2","roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":0.0} -> {"target":["f2"]}
++ h12 doc.occurrence {"definition":"f3","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":16.5} -> {"created":["f5"],"target":["f5"]}
++ h13 doc.occurrence {"definition":"f4","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":40.0,"y":22.5,"z":-9.5} -> {"created":["f6"],"target":["f6"]}
++ h14 doc.occurrence {"definition":"f4","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":-40.0,"y":22.5,"z":-9.5} -> {"created":["f7"],"target":["f7"]}
++ h15 doc.occurrence {"definition":"f4","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":-40.0,"y":-22.5,"z":-9.5} -> {"created":["f8"],"target":["f8"]}
++ h16 doc.occurrence {"definition":"f4","quantity":1,"roll":0.0,"spin":0.0,"tilt":0.0,"x":40.0,"y":-22.5,"z":-9.5} -> {"created":["f9"],"target":["f9"]}
++ h17 doc.fit {"a":"f2","b":"f5","declared":0.0,"tolerance":0.001} -> {"created":["f10"],"target":["f10"]}
 + h18 doc.fit {"a":"f2","b":"f6","declared":0.0,"tolerance":0.001} -> {"created":["f11"],"target":["f11"]}
 + h19 doc.fit {"a":"f2","b":"f7","declared":0.0,"tolerance":0.001} -> {"created":["f12"],"target":["f12"]}
 + h20 doc.fit {"a":"f2","b":"f8","declared":0.0,"tolerance":0.001} -> {"created":["f13"],"target":["f13"]}
 + h21 doc.fit {"a":"f2","b":"f9","declared":0.0,"tolerance":0.001} -> {"created":["f14"],"target":["f14"]}
-+ h22 doc.mate {"child":{"entity":"f4","label":"center","normal":[0.0,0.0,1.0],"origin":[0.0,0.0,0.0],"ref_axis":[1.0,0.0,0.0]},"id":"lid_axis","kind":{"kind":"slider","offset":16.5},"parent":{"entity":"f2","label":"center","normal":[0.0,0.0,1.0],"origin":[0.0,0.0,0.0],"ref_axis":[1.0,0.0,0.0]}} -> {"target":["lid_axis"]}
++ h22 doc.mate {"child":{"entity":"f5","label":"center","normal":[0.0,0.0,1.0],"origin":[0.0,0.0,0.0],"ref_axis":[1.0,0.0,0.0]},"id":"lid_axis","kind":{"kind":"slider","offset":16.5},"parent":{"entity":"f2","label":"center","normal":[0.0,0.0,1.0],"origin":[0.0,0.0,0.0],"ref_axis":[1.0,0.0,0.0]}} -> {"target":["lid_axis"]}

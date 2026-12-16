@@ -471,7 +471,7 @@ fn build_enclosure_shell_document(dir: &Path) -> String {
         }),
     );
 
-    // f3: Corner-filleted enclosure lid (100 x 65 x 3.0 mm, R4 corners), placed as f4
+    // f3: Corner-filleted enclosure lid (100 x 65 x 3.0 mm, R4 corners), placed as f5
     let f3 = call_strict(
         &registry,
         &mut session,
@@ -515,15 +515,8 @@ fn build_enclosure_shell_document(dir: &Path) -> String {
         json!({ "id": f3, "hidden": true }),
     );
 
-    call_strict(
-        &registry,
-        &mut session,
-        "doc.occurrence",
-        json!({"definition":f3,"quantity":1,"x":0.,"y":0.,"z":16.5,"spin":0.,"tilt":0.,"roll":0.}),
-    );
-
-    // f5: Internal PCB M3 standoff boss (8 x 8 x 6 mm with Ø3.2 mm bore), placed 4x on 80 x 45 mm pattern
-    let f5 = call_strict(
+    // f4: Internal PCB M3 standoff boss (8 x 8 x 6 mm with Ø3.2 mm bore), placed 4x on 80 x 45 mm pattern
+    let f4 = call_strict(
         &registry,
         &mut session,
         cadio_model::commands::CREATE_BODY,
@@ -536,7 +529,7 @@ fn build_enclosure_shell_document(dir: &Path) -> String {
         }),
     )["id"]
         .as_str()
-        .expect("f5 id")
+        .expect("f4 id")
         .to_owned();
 
     call_strict(
@@ -544,7 +537,7 @@ fn build_enclosure_shell_document(dir: &Path) -> String {
         &mut session,
         "doc.cut_hole",
         json!({
-            "id": f5,
+            "id": f4,
             "radius": 1.6
         }),
     );
@@ -553,16 +546,26 @@ fn build_enclosure_shell_document(dir: &Path) -> String {
         &registry,
         &mut session,
         "doc.set_hidden",
-        json!({ "id": f5, "hidden": true }),
+        json!({ "id": f4, "hidden": true }),
+    );
+
+    let mut call = |cmd, params| call_strict(&registry, &mut session, cmd, params);
+    // Build all definitions before instancing. A solved lid cannot supply
+    // the local layout of the post definition in the part DSL.
+    call(
+        "doc.place",
+        json!({"id":"f2","x":0.,"y":0.,"z":0.,"spin":0.,"tilt":0.,"roll":0.}),
+    );
+    call(
+        "doc.occurrence",
+        json!({"definition":f3,"quantity":1,"x":0.,"y":0.,"z":16.5,"spin":0.,"tilt":0.,"roll":0.}),
     );
 
     for (x, y) in [(40.0, 22.5), (-40.0, 22.5), (-40.0, -22.5), (40.0, -22.5)] {
-        call_strict(
-            &registry,
-            &mut session,
+        call(
             "doc.occurrence",
             json!({
-                "definition": f5,
+                "definition": f4,
                 "x": x,
                 "y": y,
                 "z": -9.5,
@@ -574,21 +577,18 @@ fn build_enclosure_shell_document(dir: &Path) -> String {
         );
     }
 
-    // Place the shell in the assembly frame. The floor carries all four posts.
-    let mut call = |cmd, params| call_strict(&registry, &mut session, cmd, params);
-    call("doc.place", json!({"id":"f2","x":0.}));
     call("doc.set_parameter", json!({"name":"wall","expr":"2.5"}));
     call(
         "doc.bind_parameter",
         json!({"target":"h3.wall","expr":"wall"}),
     );
-    for h in 12..=15 {
+    for h in 13..=16 {
         call(
             "doc.bind_parameter",
             json!({"target":format!("h{h}.z"),"expr":"wall - 12"}),
         );
     }
-    for partner in ["f4", "f6", "f7", "f8", "f9"] {
+    for partner in ["f5", "f6", "f7", "f8", "f9"] {
         call(
             "doc.fit",
             json!({"a":"f2","b":partner,"declared":0.,"tolerance":0.001}),
@@ -603,7 +603,7 @@ fn build_enclosure_shell_document(dir: &Path) -> String {
     call(
         "doc.mate",
         json!({
-            "id":"lid_axis","parent":anchor("f2"),"child":anchor("f4"),
+            "id":"lid_axis","parent":anchor("f2"),"child":anchor("f5"),
             "kind":{"kind":"slider","offset":16.5}
         }),
     );
@@ -1140,13 +1140,13 @@ fn enclosure_shell_benchmark_runs_exports_and_patches() {
         assert!((f2_vol - 38250.0).abs() < 1e-2, "{f2_vol}");
         let expected_lid_vol =
             (100.0 * 65.0 - 4.0 * 16.0 * (1.0 - std::f64::consts::FRAC_PI_4)) * 3.0;
-        let f4_vol = features[3]["volume"].as_f64().expect("f4 lid volume");
-        assert!((f4_vol - expected_lid_vol).abs() < 1e-2, "{f4_vol}");
+        let f5_vol = features[4]["volume"].as_f64().expect("f5 lid volume");
+        assert!((f5_vol - expected_lid_vol).abs() < 1e-2, "{f5_vol}");
         let bom_rows = bom.as_array().expect("bom rows");
         assert_eq!(bom_rows.len(), 2);
         assert_eq!(bom_rows[0]["definition"], json!("f3"));
         assert_eq!(bom_rows[0]["quantity"], json!(1));
-        assert_eq!(bom_rows[1]["definition"], json!("f5"));
+        assert_eq!(bom_rows[1]["definition"], json!("f4"));
         assert_eq!(bom_rows[1]["quantity"], json!(4));
     }
 
@@ -1169,12 +1169,12 @@ fn enclosure_shell_benchmark_runs_exports_and_patches() {
 
         let expected_lid_vol =
             (110.0 * 70.0 - 4.0 * 16.0 * (1.0 - std::f64::consts::FRAC_PI_4)) * 3.0;
-        let f4 = patched
+        let f5 = patched
             .features()
             .iter()
-            .find(|f| f.id == "f4")
-            .expect("f4 lid occurrence in patched session");
-        let patched_lid_vol = f4.volume().expect("f4 lid occurrence refreshed volume");
+            .find(|f| f.id == "f5")
+            .expect("f5 lid occurrence in patched session");
+        let patched_lid_vol = f5.volume().expect("f5 lid occurrence refreshed volume");
         assert!(
             (patched_lid_vol - expected_lid_vol).abs() < 1e-2,
             "expected lid {expected_lid_vol}, got {patched_lid_vol}"
@@ -1184,7 +1184,7 @@ fn enclosure_shell_benchmark_runs_exports_and_patches() {
     verify_benchmark_end_to_end(
         "enclosure_shell",
         build_enclosure_shell_document,
-        &["f2", "f3", "f5"],
+        &["f2", "f3", "f4"],
         check_base,
         edit_plan,
         check_edit,
