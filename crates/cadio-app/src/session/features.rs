@@ -393,43 +393,14 @@ impl Session {
             cadio_model::commands::SHELL,
             &serde_json::to_value(params).map_err(|error| error.to_string())?,
         )?;
+        let mut params = params.clone();
+        params.id = self.resolve_feature_alias(&params.id).to_owned();
         let target = params.id.as_str();
         let body = self.operand(target)?;
-        let (hollow, journal) = if let Some(selector) = &params.selector {
-            let resolved_id = self.resolve_feature_alias(target);
-            let open_faces = cadio_kernel::selector::select_faces_required(
-                &body,
-                self.brep_scope.feature_journal(resolved_id),
-                selector,
-            )
-            .map_err(|error| error.to_string())?;
-            cadio_kernel::shell::shell_faces_journalled(
-                &body,
-                &open_faces,
-                params.wall,
-                cadio_model::Tolerance::default(),
-            )
-            .map_err(|error| error.to_string())?
-        } else if let Some(face_ids) = &params.face_ids {
-            let open_faces: Vec<cadio_model::EntityId> = face_ids
-                .iter()
-                .copied()
-                .map(cadio_model::EntityId::new)
-                .collect();
-            cadio_kernel::shell::shell_faces_journalled(
-                &body,
-                &open_faces,
-                params.wall,
-                cadio_model::Tolerance::default(),
-            )
-            .map_err(|error| error.to_string())?
-        } else {
-            cadio_kernel::shell::shell_journalled(&body, params, cadio_model::Tolerance::default())
-                .map_err(|error| error.to_string())?
-        };
+        let (hollow, journal) = self.evaluate_shell(&body, &params)?;
         let recipe = Recipe::new(
             cadio_model::commands::SHELL,
-            serde_json::to_value(params).map_err(|error| error.to_string())?,
+            serde_json::to_value(&params).map_err(|error| error.to_string())?,
         );
         self.checkpoint();
         let made = self.push_feature(recipe, hollow, Some(format!("{target} shelled")));
@@ -462,6 +433,44 @@ impl Session {
             .position(|feature| feature.id == made)
             .map(|index| &self.document.features[index])
             .ok_or_else(|| "the shelled body vanished".to_owned())
+    }
+
+    pub(super) fn evaluate_shell(
+        &self,
+        body: &cadio_model::Body,
+        params: &cadio_model::commands::ShellParams,
+    ) -> Result<(cadio_model::Body, cadio_model::TopologyJournal), String> {
+        if let Some(selector) = &params.selector {
+            let open_faces = cadio_kernel::selector::select_faces_required(
+                body,
+                self.brep_scope.feature_journal(&params.id),
+                selector,
+            )
+            .map_err(|error| error.to_string())?;
+            cadio_kernel::shell::shell_faces_journalled(
+                body,
+                &open_faces,
+                params.wall,
+                cadio_model::Tolerance::default(),
+            )
+            .map_err(|error| error.to_string())
+        } else if let Some(face_ids) = &params.face_ids {
+            let open_faces: Vec<cadio_model::EntityId> = face_ids
+                .iter()
+                .copied()
+                .map(cadio_model::EntityId::new)
+                .collect();
+            cadio_kernel::shell::shell_faces_journalled(
+                body,
+                &open_faces,
+                params.wall,
+                cadio_model::Tolerance::default(),
+            )
+            .map_err(|error| error.to_string())
+        } else {
+            cadio_kernel::shell::shell_journalled(body, params, cadio_model::Tolerance::default())
+                .map_err(|error| error.to_string())
+        }
     }
 
     /// Build a slot with the kernel: a rounded profile, two offset limits. The first
