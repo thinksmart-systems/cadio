@@ -452,6 +452,7 @@ fn resolve_occurrence<'a>(
 /// comes from a leaf several placements below it.
 pub(crate) struct PlacedBody<'a> {
     pub feature: &'a Feature,
+    pub definition: &'a str,
     pub body: &'a Arc<Body>,
     pub placement: Placement,
 }
@@ -461,22 +462,23 @@ pub(crate) fn placed_body<'a>(
     feature: &'a Feature,
     placement: impl Fn(&Feature) -> Placement,
 ) -> Option<PlacedBody<'a>> {
-    let (body, placement) = if feature.occurrence_definition().is_some() {
+    let (definition, placement) = if feature.occurrence_definition().is_some() {
         let (leaf, joined) = resolve_occurrence(session, feature, |f, _| Ok(placement(f))).ok()?;
         if leaf.suppressed {
             return None;
         }
         let p = joined.at;
         (
-            leaf.body.as_ref()?,
+            leaf,
             Placement::from_degrees(p.x, p.y, p.z, p.spin, p.tilt, p.roll),
         )
     } else {
-        (feature.body.as_ref()?, placement(feature))
+        (feature, placement(feature))
     };
     Some(PlacedBody {
         feature,
-        body,
+        definition: &definition.id,
+        body: definition.body.as_ref()?,
         placement,
     })
 }

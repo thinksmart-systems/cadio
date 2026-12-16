@@ -18,3 +18,9 @@ The document lint command SHALL evaluate each active fit against its placed pair
 
 - **WHEN** the pair cannot be measured or an endpoint has no evaluated placement
 - **THEN** the result is unverified and the draft remains intact
+
+#### Scenario: A definition has multiple placements
+
+- **WHEN** a fit names two part definitions
+- **THEN** it is measured on each visible pair of their instances and identifies the specific pair outside the band
+- **AND** a fit naming an individual occurrence applies only to that occurrence

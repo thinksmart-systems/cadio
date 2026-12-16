@@ -790,13 +790,19 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
     }
 
     let tolerance = cadio_model::Tolerance::default();
+    let mut instances = std::collections::BTreeMap::<&str, Vec<&str>>::new();
     let placed_bodies: Vec<(String, Cow<'_, cadio_model::Body>)> = session
         .computed_features()
         .iter()
         .filter(|f| !f.suppressed && !f.hidden)
         .filter_map(|f| {
-            crate::session::links::placed_body(session, f, |feat| feat.placement)
-                .map(|pb| (pb.feature.id.clone(), pb.placement.apply_body(pb.body)))
+            crate::session::links::placed_body(session, f, |feat| feat.placement).map(|pb| {
+                instances
+                    .entry(pb.definition)
+                    .or_default()
+                    .push(&pb.feature.id);
+                (pb.feature.id.clone(), pb.placement.apply_body(pb.body))
+            })
         })
         .collect();
 
@@ -859,12 +865,24 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
         let fit: cadio_model::commands::FitParams =
             serde_json::from_value(recipe.params.clone())
                 .map_err(|error| CommandError::Refused(error.to_string()))?;
-        let mut pair = [
-            session.resolve_feature_alias(&fit.a).to_owned(),
-            session.resolve_feature_alias(&fit.b).to_owned(),
-        ];
-        pair.sort();
-        fits.entry(pair).or_insert_with(Vec::new).push(fit);
+        // A declared definition applies to every visible placement. Keep
+        // explicit instance IDs and missing partners as individual endpoints.
+        let [a, b] = [&fit.a, &fit.b].map(|id| session.resolve_feature_alias(id));
+        let left = instances
+            .get(a)
+            .map_or(std::slice::from_ref(&a), Vec::as_slice);
+        let right = instances
+            .get(b)
+            .map_or(std::slice::from_ref(&b), Vec::as_slice);
+        for &first in left {
+            for &second in right {
+                let mut pair = [first.to_owned(), second.to_owned()];
+                pair.sort();
+                fits.entry(pair)
+                    .or_insert_with(Vec::new)
+                    .push((fit.declared, fit.tolerance));
+            }
+        }
     }
 
     use cadio_kernel::contact::ContactState;
@@ -941,14 +959,14 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
             edge.state,
             ContactState::Unverified | ContactState::Intersecting
         ) {
-            for fit in declared {
-                if (fit.declared - edge.gap).abs() > fit.tolerance + tolerance.linear {
+            for (required, allowed) in declared {
+                if (required - edge.gap).abs() > allowed + tolerance.linear {
                     findings.push(LintFinding {
                         code: "fit_mismatch".to_owned(),
                         severity: "error".to_owned(),
                         message: format!(
                             "fit `{}` to `{}` needs {} ± {} but measures {}",
-                            edge.a, edge.b, fit.declared, fit.tolerance, edge.gap
+                            edge.a, edge.b, required, allowed, edge.gap
                         ),
                         bodies: pair.to_vec(),
                         value: Some(edge.gap),
