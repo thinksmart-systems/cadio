@@ -175,3 +175,9 @@ The hang P2 fixed is worth being able to see, because it looks like a test that 
 
 That is why the window host was proven by live runs before this: the only way to observe it in process
 was to stop the window from driving its own clock.
+
+## Prompt-free Alan attachment
+
+Launch a document with `CADIO_ALAN=1` and an unused private `ALAN_INSTANCE_RUNTIME_DIR` shared by the window and the local Alan CLI. Use `alan ns cat /mnt/cadio/doc/revision` to read its revision. The mount is read-write. Send typed requests with `if_revision` through `/mnt/cadio/ctl`. The host belongs to the window and starts without a model request. By default it starts lazily on the first prompt.
+
+Run `python3 scripts/tests/native-agent.py /path/to/cadio --alan` with Alan on PATH. On macOS arm64 with Alan beta.20261216.195 this read the selected face through Alan, the CLI and MCP. A stale write failed, a different tab was inaccessible, returning to the launch tab restored access and replacing the document revoked access. The same test without `--alan` checked lazy startup. The scripted checks exercise transport and document ownership. They do not assess generated plans.
