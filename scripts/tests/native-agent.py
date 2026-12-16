@@ -17,7 +17,7 @@ def run(exe, base):
     proc = sp.Popen([exe,"--nsh"],env=env,stderr=sp.DEVNULL,stdout=sp.DEVNULL)
     try:
         deadline = time.monotonic()+25
-        while not (agent/"agent.sock").is_socket():
+        while not ((agent/"agent.sock").is_socket() and (agent/"agent.token").is_file()):
             if proc.poll() is not None or time.monotonic()>deadline: raise RuntimeError("No listening window")
             time.sleep(.1)
         def rpc(id, params=None, **fields):
