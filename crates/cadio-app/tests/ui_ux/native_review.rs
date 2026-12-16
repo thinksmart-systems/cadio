@@ -307,3 +307,28 @@ fn assembly_checks_follow_the_active_revision_and_show_a_missing_seat() {
     assert!(!app.has("inspector:check_assembly"));
     assert_eq!(app.text_count("no pair of visible placed bodies"), 0);
 }
+
+#[test]
+fn a_clean_fit_before_the_rollback_bar_cannot_clear_a_later_clash() {
+    let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
+    let block = json!({"width":10.,"height":10.,"below":1.,"above":1.});
+    app.call("doc.create_body", block.clone()).unwrap();
+    app.call("doc.create_body", block.clone()).unwrap();
+    app.call("doc.place", json!({"id":"f2","x":10.})).unwrap();
+    app.call(
+        "doc.fit",
+        json!({"a":"f1","b":"f2","declared":0.,"tolerance":0.001}),
+    )
+    .unwrap();
+    app.call("doc.create_body", block).unwrap();
+    app.call("doc.place", json!({"id":"f4","x":-4.})).unwrap();
+    app.call("doc.rollback", json!({"index":3})).unwrap();
+    app.press("inspector:check_assembly").unwrap();
+    assert_eq!(app.text_count("No assembly issues found"), 1);
+    app.call("doc.rollback", json!({"index":4})).unwrap();
+    assert_eq!(app.text_count("No assembly issues found"), 0);
+    app.press("inspector:check_assembly").unwrap();
+    assert_eq!(app.text_count("overlap volume"), 1);
+    app.call("doc.rollback", json!({"index":3})).unwrap();
+    assert_eq!(app.text_count("overlap volume"), 0);
+}
