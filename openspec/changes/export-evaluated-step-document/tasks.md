@@ -1,0 +1,3 @@
+- [x] Reproduce lost members on the stepped shaft and L-bracket.
+- [x] Use a single document membership calculation and retain explicit part export.
+- [x] Verify the public command and independently check the exported placements.
