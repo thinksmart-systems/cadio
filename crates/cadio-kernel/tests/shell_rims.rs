@@ -184,3 +184,32 @@ fn creased_loft_opens_the_whole_cap_and_keeps_its_curved_walls() {
         .is_err()
     );
 }
+
+#[test]
+fn an_open_shell_needs_a_cavity_inside_the_stock() {
+    let tol = Tolerance::default();
+    for opening in ["top", "bottom"] {
+        let params = ShellParams::new("stock", 2.5, Some(opening.to_owned()));
+        for height in [2., 2.5, 2.52, 4.] {
+            let stock = extrude(
+                &Profile::rectangle(24., 20.),
+                Limit::offset(height / 2.),
+                Limit::offset(height / 2.),
+                tol,
+            )
+            .unwrap();
+            let result = shell(&stock, &params, tol);
+            if height <= params.wall {
+                assert!(
+                    result.is_err(),
+                    "{opening} opens no cavity at height {height}"
+                );
+            } else {
+                let body = result.unwrap();
+                validate(&body).unwrap();
+                let expected = 24. * 20. * height - 19. * 15. * (height - params.wall);
+                assert!((mass::try_volume(&body).unwrap() - expected).abs() < 1e-7);
+            }
+        }
+    }
+}

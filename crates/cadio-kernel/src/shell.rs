@@ -1087,23 +1087,18 @@ fn shell_planar_faces(
     refuse: &impl Fn(String) -> KernelError,
 ) -> Result<Body, KernelError> {
     if is_convex_planar(body, tolerance) {
-        let faces: Vec<&Face> = body.shells.iter().flat_map(|s| &s.faces).collect();
-        let mut half_spaces = Vec::with_capacity(faces.len());
-        for face in faces {
-            let Some(SurfaceDef::Plane { origin, normal }) = body.surface(face.surface) else {
-                continue;
-            };
-            let outward = if face.sense == Sense::Forward {
-                *normal
-            } else {
-                *normal * -1.0
-            };
-            let step = if open_set.contains(&face.id) {
-                wall
-            } else {
-                -wall
-            };
-            half_spaces.push((*origin + outward * step, outward));
+        // Bound the cavity by the actual openings. Extending it past the stock
+        // can leave a perfectly valid cutter entirely outside a shallow part.
+        let mut half_spaces = planar_half_spaces(body)?;
+        for (face, (origin, outward)) in body
+            .shells
+            .iter()
+            .flat_map(|s| &s.faces)
+            .zip(&mut half_spaces)
+        {
+            if !open_set.contains(&face.id) {
+                *origin = *origin + *outward * -wall;
+            }
         }
         let inner = convex_body(&half_spaces, tolerance, refuse)?;
         return combine_bodies(body, &inner, BooleanOperation::Removal, tolerance);
