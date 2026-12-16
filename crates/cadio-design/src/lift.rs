@@ -150,9 +150,9 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
     let mut part_records: BTreeMap<String, Vec<(usize, &Record, String)>> = BTreeMap::new();
     let mut assembly_records: Vec<(usize, &Record)> = Vec::new();
 
-    let projected = identity::projection_sources(document);
+    let local = identity::local_sources(document);
     for (index, record) in document.program.iter().enumerate() {
-        if identity::is_assembly_record(record, &projected) {
+        if identity::is_assembly_record(record, &local) {
             assembly_records.push((index, record));
             continue;
         }
@@ -1333,8 +1333,8 @@ fn emit_part_feature(
                 return Err("a projected mount cannot become a local occurrence".into());
             }
             let (p, quantity) = PlaceParams::read(&record.command, &record.params)?;
+            identity::require_local(&p.id, part_name, emitted)?;
             let method = if quantity.is_some() {
-                identity::require_local(&p.id, part_name, emitted)?;
                 "occurrence"
             } else {
                 "place_feature"

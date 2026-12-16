@@ -3,12 +3,25 @@
 use super::*;
 
 pub(super) fn seeds(document: &Document) -> BTreeMap<usize, (usize, &Record)> {
+    let mut instances = BTreeSet::new();
     let mut places = BTreeMap::new();
     let mut seeds = BTreeMap::new();
     for (i, r) in document.program.iter().enumerate() {
         match r.command.as_str() {
+            OCCURRENCE => {
+                let id = r
+                    .resolved
+                    .get("created")
+                    .and_then(|ids| ids.first())
+                    .unwrap_or(&r.id);
+                instances.insert(id.as_str());
+            }
             PLACE => {
-                if let Some(id) = r.params["id"].as_str() {
+                // A nested seed contributes its own transform when the
+                // assembly is composed. Only a raw body needs a starting pose.
+                if let Some(id) = r.params["id"].as_str()
+                    && !instances.contains(id)
+                {
                     places.insert(id, (i, r));
                 }
             }
