@@ -32,6 +32,12 @@ impl Session {
         if recipe.is_boolean() {
             return self.rebuild_boolean(recipe, &boolean_params(recipe)?);
         }
+        if recipe.command == cadio_model::commands::SHELL {
+            let params: cadio_model::commands::ShellParams =
+                serde_json::from_value(recipe.params.clone()).map_err(|error| error.to_string())?;
+            let source = self.operand(&params.id)?;
+            return self.evaluate_shell(&source, &params).map(|(body, _)| body);
+        }
         let datum_planes = self.datum_planes_map();
         let datum_axes = self.datum_axes_map();
         let unavailable = self.unavailable_datums_map();

@@ -1,0 +1,4 @@
+- [x] Reproduce the stale shell and collapsed cavity at the command and kernel boundaries.
+- [x] Use the physical opening planes and check top and bottom openings at and around collapse.
+- [x] Rebuild shells from staged operands, including downstream occurrences and deletion protection.
+- [x] Compare direct and bound edits to clean replay, undo, redo, reopen and independent STEP readback.

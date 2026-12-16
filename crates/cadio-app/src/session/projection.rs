@@ -411,13 +411,10 @@ impl Session {
             let Some(recipe) = &feature.recipe else {
                 continue;
             };
-            if recipe.is_boolean() {
-                let params = super::boolean_params(recipe)?;
-                if let Some(input) = params
-                    .inputs()
-                    .find(|id| ids.iter().any(|deleted| deleted == id))
-                {
-                    return Err(format!("boolean `{}` uses `{input}`", feature.id));
+            if let Some(operation) = solid_operation(recipe) {
+                let inputs = solid_inputs(recipe)?;
+                if let Some(input) = inputs.iter().find(|id| ids.contains(id)) {
+                    return Err(format!("{operation} `{}` uses `{input}`", feature.id));
                 }
             } else if let Some(link) = profile_projections(recipe)?
                 .into_iter()
@@ -594,23 +591,19 @@ impl Session {
     }
 
     pub(super) fn install_dependent_bodies(&mut self, updates: DependentRebuild) {
-        for (index, recipe, body) in updates.profiles {
-            self.replace_profile_body(index, recipe, body);
+        for (index, recipe, body) in updates.recipes {
+            self.replace_recipe_body(index, recipe, body);
         }
         for (index, body) in updates.bodies {
-            if self.document.features[index]
-                .recipe
-                .as_ref()
-                .is_some_and(Recipe::is_boolean)
-            {
-                self.document.features[index].size = Self::body_extent(&body) as f32;
-            }
             self.replace_feature_body(index, body, None);
         }
         self.refresh_occurrence_bodies();
     }
 
-    pub(super) fn replace_profile_body(&mut self, index: usize, recipe: Recipe, body: Arc<Body>) {
+    pub(super) fn replace_recipe_body(&mut self, index: usize, recipe: Recipe, body: Arc<Body>) {
+        if solid_operation(&recipe).is_some() {
+            self.document.features[index].size = Self::body_extent(&body) as f32;
+        }
         self.replace_feature_body(index, body, None);
         self.document.features[index].recipe = Some(recipe);
     }
@@ -638,7 +631,7 @@ impl Session {
 
 #[derive(Default)]
 pub(super) struct DependentRebuild {
-    profiles: Vec<(usize, Recipe, Arc<Body>)>,
+    recipes: Vec<(usize, Recipe, Arc<Body>)>,
     bodies: Vec<(usize, Arc<Body>)>,
 }
 
@@ -665,26 +658,25 @@ impl DependencyEvaluation {
         if !self.visiting.insert(index) {
             return Err(format!("cyclic body dependency at `{}`", feature.id));
         }
-        if recipe.is_boolean() {
-            let params = super::boolean_params(&recipe)?;
+        if let Some(operation) = solid_operation(&recipe) {
             let mut inputs_changed = false;
-            for input in params.inputs() {
-                inputs_changed |= self.evaluate(staged, self.source_index(input)?)?;
+            for input in solid_inputs(&recipe)? {
+                inputs_changed |= self.evaluate(staged, self.source_index(&input)?)?;
             }
             if inputs_changed && !edited {
-                let body = Session::with_four_edge(
-                    Session::with_top_fillet(
-                        staged.rebuild_boolean(&recipe, &params),
+                let mut recipe = recipe;
+                let body = staged
+                    .rounded_body(
+                        &mut recipe,
                         feature.fillet,
                         feature.top_fillet,
-                    ),
-                    &recipe,
-                    feature.four_edge,
-                )
-                .map_err(|e| format!("rebuild boolean `{}`: {e}", feature.id))?;
+                        feature.four_edge,
+                        false,
+                    )
+                    .map_err(|e| format!("rebuild {operation} `{}`: {e}", feature.id))?;
                 let body = Arc::new(body);
-                staged.replace_feature_body(index, body.clone(), None);
-                self.updates.bodies.push((index, body));
+                staged.replace_recipe_body(index, recipe.clone(), body.clone());
+                self.updates.recipes.push((index, recipe, body));
             }
             changed |= inputs_changed;
         } else if let Some(source) = source_definition(&feature, &recipe) {
@@ -714,8 +706,8 @@ impl DependencyEvaluation {
             if changed && !edited && driven {
                 let (recipe, body) =
                     staged.rebuild_projected_profile(index, recipe, feature.placement)?;
-                staged.replace_profile_body(index, recipe.clone(), body.clone());
-                self.updates.profiles.push((index, recipe, body));
+                staged.replace_recipe_body(index, recipe.clone(), body.clone());
+                self.updates.recipes.push((index, recipe, body));
             }
         }
         self.visiting.remove(&index);
@@ -745,8 +737,31 @@ fn source_definition(feature: &Feature, recipe: &Recipe) -> Option<String> {
     }
 }
 
+fn solid_operation(recipe: &Recipe) -> Option<&'static str> {
+    if recipe.is_boolean() {
+        Some("boolean")
+    } else if recipe.command == cadio_model::commands::SHELL {
+        Some("shell")
+    } else {
+        None
+    }
+}
+
+/// Deletion and regeneration must follow the same solid operands.
+fn solid_inputs(recipe: &Recipe) -> Result<Vec<String>, String> {
+    if recipe.is_boolean() {
+        return Ok(super::boolean_params(recipe)?
+            .inputs()
+            .map(str::to_owned)
+            .collect());
+    }
+    let params: cadio_model::commands::ShellParams =
+        serde_json::from_value(recipe.params.clone()).map_err(|e| e.to_string())?;
+    Ok(vec![params.id])
+}
+
 fn has_body_dependencies(recipe: &Recipe) -> bool {
-    recipe.is_boolean() || has_projections(recipe)
+    solid_operation(recipe).is_some() || has_projections(recipe)
 }
 
 pub(super) fn has_projections(recipe: &Recipe) -> bool {
