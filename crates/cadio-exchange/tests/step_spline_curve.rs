@@ -328,6 +328,15 @@ fn adjacent_edges_bound_distinct_intervals_of_one_extended_spline() {
         let detached = input.replace("(-12.,-5.,-5.)", "(-12.,-5.,-6.)");
         let err = try_read(&detached, "detached").unwrap_err();
         assert!(err.to_string().contains("EDGE_CURVE"), "{err}");
+        // The same basis with contradictory endpoints outside this
+        // solid's topology must not affect the referenced edges.
+        let input = input.replace(
+            "DATA;",
+            &format!(
+                "DATA;\n#900005=EDGE_CURVE('',{},{},#900004,.{sense}.);",
+                vertices[2], vertices[0]
+            ),
+        );
         let body = read(&input, "bounded");
         for b in [
             &body,

@@ -139,7 +139,26 @@ impl Part21 {
         let mut edge_same_sense: BTreeMap<u64, bool> = BTreeMap::new();
         let mut edge_ids = BTreeMap::new();
 
+        // Bound only the curves used by this definition. A remote edge
+        // must neither invalidate this shell nor change its tolerances.
+        // The shell walk below diagnoses missing references.
+        let used_edges: BTreeSet<_> = shell_refs
+            .iter()
+            .map(|shell| self.oriented_shells.get(shell).map_or(*shell, |s| s.0))
+            .filter_map(|shell| self.shells.get(&shell))
+            .flatten()
+            .filter_map(|face| self.faces.get(face))
+            .flat_map(|face| &face.bounds)
+            .filter_map(|bound| self.bounds.get(bound))
+            .filter_map(|bound| self.loops.get(&bound.loop_of_coedges))
+            .flatten()
+            .filter_map(|oriented| self.oriented.get(oriented).map(|e| e.0))
+            .collect();
         for edge in &self.edges {
+            let id = builder.id();
+            if !used_edges.contains(&edge.number) {
+                continue;
+            }
             let [one, two] = edge.vertices;
             let from = point_of(one)?;
             let to = point_of(two)?;
@@ -382,7 +401,6 @@ impl Part21 {
                 reference
             };
 
-            let id = builder.id();
             let mut edge_tol = Tolerance::default();
             if let Some(&needed) = widened_curve_tols.get(&curve.0) {
                 edge_tol = widen_tol(edge_tol, needed);
