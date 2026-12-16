@@ -253,7 +253,17 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
             caret=wait(lambda:handle("toolbar:dropdown:boolean"))
             display.scroll_right()
             wait(lambda:sum(ImageStat.Stat(ImageChops.difference(before,tools())).mean)>15)
-            moved=wait(lambda: (h if (h:=handle("toolbar:dropdown:boolean")) and h["x"]<caret["x"]-8 else None))
+            last_x = None
+            def settled_caret():
+                nonlocal last_x
+                h = handle("toolbar:dropdown:boolean")
+                if not h or h["x"] >= caret["x"] - 8:
+                    return None
+                if last_x is not None and abs(h["x"] - last_x) < 0.5:
+                    return h
+                last_x = h["x"]
+                return None
+            moved = wait(settled_caret)
             assert 0 < moved["x"]+moved["width"]/2 < 930, moved
             click_handle("toolbar:dropdown:boolean")
             check_popup_anchor("ribbon:menu:boolean",moved)
