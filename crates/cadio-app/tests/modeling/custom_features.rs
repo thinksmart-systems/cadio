@@ -447,3 +447,83 @@ fn sdk_authored_part_qualified_custom_feature_can_be_edited_in_session() {
         "edited qualified volume mismatch"
     );
 }
+
+#[test]
+fn background_rebuild_preserves_custom_feature_suppression() {
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let mut session = Session::new();
+    let ui = UiSnapshot::default();
+
+    registry
+        .call(
+            "doc.create_body",
+            json!({ "name": "plate", "width": 30.0, "height": 30.0, "above": 2.0, "below": 2.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("create plate");
+    registry
+        .call(
+            "doc.apply_custom_feature",
+            json!({
+                "type_id": "cadio.std/mounting_boss",
+                "id": "boss_1",
+                "params": { "outer_diameter": 10.0, "inner_diameter": 4.0, "height": 8.0 }
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("apply boss");
+    registry
+        .call(
+            "doc.set_custom_feature_suppressed",
+            json!({ "id": "boss_1", "suppressed": true }),
+            &mut session,
+            &ui,
+        )
+        .expect("suppress boss");
+
+    let doc = cadio_app::session::program::save(&session);
+    let sink = cadio_app::session::rebuild::RebuildSink::new_for_test(
+        1,
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    );
+    let rebuilt =
+        cadio_app::session::rebuild::replay_document_cancellable(&registry, &doc, &sink, 0)
+            .expect("background rebuild should succeed");
+    let evaluated = cadio_app::session::rebuild::EvaluatedDocument::from_session(rebuilt);
+    session.apply_evaluated(evaluated);
+
+    let inst = session
+        .custom_features()
+        .iter()
+        .find(|cf| cf.id == "boss_1")
+        .expect("boss_1 metadata retained");
+    assert!(inst.suppressed, "boss_1 metadata must remain suppressed");
+    let member_features: Vec<_> = session
+        .features()
+        .iter()
+        .filter(|f| inst.member_records.iter().any(|m| m == &f.id))
+        .collect();
+    assert!(
+        !member_features.is_empty(),
+        "expected lowered member features for boss_1"
+    );
+    for feat in member_features {
+        assert!(
+            feat.suppressed,
+            "member {} must stay suppressed after background rebuild",
+            feat.id
+        );
+    }
+    for entity in session.scene() {
+        let entity_id = entity.id.to_string();
+        if inst.member_records.iter().any(|m| m == &entity_id) {
+            assert!(
+                !entity.visible,
+                "suppressed member {} must remain hidden in scene after background rebuild",
+                entity.id
+            );
+        }
+    }
+}

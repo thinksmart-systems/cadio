@@ -350,6 +350,7 @@ pub fn replay_document_cancellable_with_prior_scope(
     }
     session.set_recording(true);
     session.set_program(resolved_doc.program);
+    session.apply_persisted_custom_feature_suppressions();
     Ok(session)
 }
 
