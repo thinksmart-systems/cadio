@@ -1,10 +1,11 @@
 //! Lightweight `⌘K` Alan floating command bar state, live `/mnt/cadio` `aP` window bridge,
 //! and lazy `alan-app-sdk` runtime attach (Phase 2 of `expose-cadio-ap-fileserver`).
 //!
-//! Zero background processes are spawned at startup: `cadio.ap.sock` and `AlanRuntime`
+//! By default `cadio.ap.sock` and `AlanRuntime`
 //! (`alan host serve --app-id cadio --mount /mnt/cadio=<sock>:rw`) start lazily on the
 //! first user intent submitted from the `⌘K` floating command bar and tear down cleanly
-//! when the window closes.
+//! when the window closes. `CADIO_ALAN=1` opens the same mount at startup
+//! for typed commands without submitting a prompt.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1111,6 +1112,11 @@ pub(super) fn mount(
         close_worker.borrow_mut().take();
     });
 
+    let attach = std::cell::Cell::new(std::env::var("CADIO_ALAN").as_deref() == Ok("1"));
+    if attach.get() {
+        let mut wb = workbench.borrow_mut();
+        wb.alan_bar.target_origin = Some(wb.document_origin());
+    }
     effect(move || {
         changed.get();
         let (pending_submit, pending_stop, revision) = {
@@ -1121,7 +1127,7 @@ pub(super) fn mount(
                 wb.session().revision(),
             )
         };
-        if let Some(prompt) = pending_submit {
+        if attach.replace(false) || pending_submit.is_some() {
             let mut slot = worker.borrow_mut();
             // Drop any dead worker whose async startup failed so the next submission retries cleanly.
             if slot.as_ref().is_some_and(|w| w.cmd_tx.is_closed()) {
@@ -1139,7 +1145,8 @@ pub(super) fn mount(
                     }
                 }
             }
-            if let Some(w) = slot.as_ref()
+            if let Some(prompt) = pending_submit
+                && let Some(w) = slot.as_ref()
                 && w.cmd_tx
                     .send_blocking(WorkerCommand::Submit { prompt, revision })
                     .is_err()

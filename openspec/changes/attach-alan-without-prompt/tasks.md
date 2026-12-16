@@ -1,0 +1,3 @@
+- [x] Reproduce the absent mount and verify that an unbound mount refuses access.
+- [x] Reuse the window worker and bind its initial document identity before accepting requests.
+- [x] Exercise default and explicit startup, live selection, stale writes, tab ownership and document replacement with an isolated native window.
