@@ -1,12 +1,56 @@
-# Product Competitive Roadmap
+# Product roadmap
 
-This document defines Cadio's staged product roadmap from open-source CAD parity (FreeCAD, SolveSpace, CadQuery, OpenSCAD-class tools) to modern cloud/direct-modeling challengers (Shapr3D, Onshape) and industrial mechanical suites (SolidWorks, CATIA, NX).
+The [vision](vision.md) starts with reliable, open-source 3D CAD. Use one
+gearbox housing to find out how much of a team's design method a person and an
+agent can share, test and reuse. The four priorities below guide research.
+The [product ladder](../roadmap.md#product-ladder) tracks delivery dependencies
+separately. Its rung numbers identify steps.
 
-It complements — and never replaces — the crate-level [tracer-bullet roadmap](../roadmap.md) and the geometric foundation plan in [kernel-roadmap.md](../kernel-roadmap.md).
+## Research priorities
+
+| Priority | Work | First decision on the gearbox |
+| --- | --- | --- |
+| P0 | Kernel | Which precise constructions preserve the bore, mounting plane and downstream references as ribs approach contact? |
+| P0 | Kernel Eval | Can an independent check detect a wrong radius or crossed contacts even when the body validates? Can another engineer reproduce the verdict? |
+| P1 | Computational Geometry | Does a solver written for this housing meet more briefs than a fixed sequence or bounded search under the same budget? |
+| P1 | Computational Engineering | Can a versioned method generate a second housing from changed requirements and predict a measurable property within a declared error? |
+
+Kernel and Kernel Eval have equal priority. Review the supported operation,
+its limits and its [independent evidence](../kernel-roadmap.md#kernel-feature-and-kernel-eval)
+together. A counterexample that narrows a claim is a useful deliverable.
+
+## Gearbox milestones
+
+1. **Reproduce two failure modes.** Today `just kernel-eval` scores a narrow
+   bar and a two-rib section. Keep strict radius errors separate from contact
+   order violations. Next, give a second engineer a [reproducible run](../kernel-roadmap.md#reproducing-a-result)
+   and check that they can recover the same case outcomes.
+2. **Build the housing.** Freeze the [two design briefs](blend-lab.md#build-the-gearbox-in-stages),
+   reference sections, protected interfaces, budget and unseen families before
+   tuning. Compare fixed construction, bounded search and a joint Rust solver.
+   Count all scheduled cases, including refusals. Require the accepted patch to
+   replay with its references intact and check STEP exchange separately.
+3. **Decide what to generalize.** Keep the solver beside the design until a
+   rule transfers to unseen families. Compare native Rust and Wasm outside the
+   product before considering a plugin host. Only try a [local field](blend-lab.md#when-to-test-a-field)
+   if the precise approach leaves a documented gap. Each experiment can stop
+   independently without blocking CAD delivery.
+4. **Test a design method.** Change the shaft spacing and installation envelope.
+   Require a new housing or an explained infeasibility. Check fit, clearances,
+   minimum walls and process allowances. Predict finished mass from volume and
+   material density before weighing the finished, bare housing. Freeze the
+   allowed error, units and measurement conditions first. Review residuals,
+   version any calibration change and test it on a reserved variant. Without
+   a physical measurement the mass prediction remains unverified.
+
+Only the two section experiments and separate [NIST exchange controls](../../fixtures/exchange/README.md#nist-geometry-controls)
+are in place for this study. Track implementation in the [Blend Lab tasks](../../openspec/changes/evaluate-blend-intent/tasks.md).
+The competitive stages below give product benchmarks for individual workflows.
+Their scores do not establish the research milestones above.
 
 ## 1. Positioning & Verified Baseline
 
-Cadio's mission in [vision.md](vision.md) is to make an engineering model a deterministic, inspectable, diffable computational object rather than an opaque binary file.
+The CAD baseline supports the [mission](vision.md#mission) through a deterministic, inspectable and diffable engineering model.
 
 ### Architectural Differentiators Already Built
 

@@ -1,15 +1,17 @@
 # Tracer-bullet roadmap
 
-The long-term target is a complete independent CAD stack, not merely enough
-geometry to decode one file. The following sequence is a delivery strategy,
-not an implemented-format or platform matrix.
+The long-term target is a complete independent CAD stack. The
+[product roadmap](product/roadmap.md#research-priorities) sets research
+priorities and the [kernel roadmap](kernel-roadmap.md#kernel-feature-and-kernel-eval)
+pairs geometric operations with independent checks. This document tracks
+delivery dependencies. Each capability needs separate evidence of support.
 
 ## Product ladder
 
-`docs/product/vision.md` states the mission and the deliberate omissions;
-`docs/adr/0005-document-is-a-typed-command-program.md` records the shape. This
-ladder is the order in which those claims become true. Each rung is gated on the
-previous one being real, and no rung is a time estimate.
+The [vision](product/vision.md) states the mission and deliberate omissions.
+[ADR 0005](adr/0005-document-is-a-typed-command-program.md) records the
+document design. The P numbers below identify successive rungs in delivery
+order. Each rung depends on the previous one and carries no time estimate.
 
 | Rung | Capability | Gate |
 | --- | --- | --- |
