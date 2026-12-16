@@ -695,15 +695,18 @@ fn lifted_fits_and_mates_follow_the_same_placed_copy_after_replay() {
         "doc.create_body",
         json!({"width":10.,"height":10.,"above":2.,"below":2.}),
     );
-    for z in [-4., 4.] {
-        call(
-            "doc.occurrence",
-            json!({"definition":"f1","quantity":1,"z":z}),
-        );
-    }
+    call(
+        "doc.pattern_linear",
+        json!({"definition":"f1","direction":[0.,0.,1.],"count":2,
+        "spacing":4.,"offset":[0.,0.,-8.]}),
+    );
+    call(
+        "doc.occurrence",
+        json!({"definition":"f1","quantity":1,"z":4.}),
+    );
     call(
         "doc.fit",
-        json!({"a":"f1","b":"f3","declared":0.,"tolerance":0.001}),
+        json!({"a":"f3","b":"f4","declared":4.,"tolerance":0.001}),
     );
     let anchor = |entity: &str| {
         json!({"entity":entity,"label":"center","origin":[0.,0.,0.],
@@ -711,7 +714,7 @@ fn lifted_fits_and_mates_follow_the_same_placed_copy_after_replay() {
     };
     call(
         "doc.mate",
-        json!({"id":"slide","parent":anchor("f1"),"child":anchor("f3"),
+        json!({"id":"slide","parent":anchor("f1"),"child":anchor("f4"),
         "kind":{"kind":"slider","offset":4.}}),
     );
     let lifted = cadio_design::lift_document(&program::save(original.session()));
@@ -724,13 +727,14 @@ fn lifted_fits_and_mates_follow_the_same_placed_copy_after_replay() {
         .call("doc.set_mate_value", json!({"id":"slide","value":6.}))
         .unwrap();
     let parts = replayed.session().features();
-    assert_eq!((parts[1].placement.z, parts[2].placement.z), (-4., 6.));
+    assert_eq!(parts[1].placement.z, -8.);
+    assert_eq!((parts[2].placement.z, parts[3].placement.z), (-4., 6.));
     let fit = replayed
         .session()
         .program()
         .iter()
         .find(|r| r.command == "doc.fit")
         .unwrap();
-    assert_eq!(fit.params["a"], parts[0].id);
-    assert_eq!(fit.params["b"], parts[2].id);
+    assert_eq!(fit.params["a"], parts[2].id);
+    assert_eq!(fit.params["b"], parts[3].id);
 }
