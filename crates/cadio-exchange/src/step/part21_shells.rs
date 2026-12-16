@@ -132,7 +132,7 @@ impl Part21 {
             body.surfaces.push(definition);
         }
 
-        type EdgeCurveKey = (u64, bool, Option<(EntityId, EntityId)>);
+        type EdgeCurveKey = (u64, bool, EntityId, EntityId);
         let mut widened_curve_tols: BTreeMap<usize, f64> = BTreeMap::new();
         let mut built_edge_curves: BTreeMap<EdgeCurveKey, CurveRef> = BTreeMap::new();
         let mut edge_curve_numbers: BTreeMap<u64, u64> = BTreeMap::new();
@@ -166,17 +166,8 @@ impl Part21 {
                     edge.number
                 ))
             })?;
-            let is_intrinsic_param = matches!(
-                curve_entity,
-                CurveEntity::Nurbs { .. }
-                    | CurveEntity::Polyline { .. }
-                    | CurveEntity::CompositeCurve { .. }
-            );
-            let cache_key = (
-                root,
-                edge.same_sense,
-                (!is_intrinsic_param).then_some((v_from, v_to)),
-            );
+            // EDGE_CURVEs may bound different intervals of one basis curve.
+            let cache_key = (root, edge.same_sense, v_from, v_to);
             let curve = if let Some(&existing) = built_edge_curves.get(&cache_key) {
                 existing
             } else {
@@ -377,6 +368,12 @@ impl Part21 {
                     }
                 };
                 let reference = CurveRef(body.curves.len());
+                let definition = match definition {
+                    CurveDef::Nurbs(spline) if v_from != v_to => {
+                        CurveDef::Nurbs(bounded_spline(spline, from, to, bounded_tol, edge.number)?)
+                    }
+                    other => other,
+                };
                 body.curves.push(definition);
                 if let Some(tol) = curve_edge_tol {
                     widened_curve_tols.insert(reference.0, tol);
@@ -1396,4 +1393,76 @@ impl Part21 {
         }
         self.colors.values().next().copied()
     }
+}
+
+/// The curve already follows EDGE_CURVE.same_sense. Keep its exact
+/// rational geometry between the vertices, including interior knots.
+fn bounded_spline(
+    mut curve: cadio_model::NurbsCurve,
+    from: Point3,
+    to: Point3,
+    tolerance: f64,
+    edge: u64,
+) -> Result<cadio_model::NurbsCurve, StepError> {
+    let [low, high] = curve.domain();
+    let parameter = |point: Point3, end: f64| {
+        let distance = |u| curve.point_at(u).distance(point);
+        let mut best = (distance(end), end);
+        if best.0 <= f64::EPSILON * 32. * Vector3::from(point).length().max(1.) {
+            return end;
+        }
+        // Bracket in each non-empty span. A short span can disappear
+        // altogether in a uniform subdivision of the full domain.
+        for pair in curve.knots.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if a < low || b > high || a == b {
+                continue;
+            }
+            let steps = 4 * curve.degree;
+            let at = |i: usize| a + (b - a) * (i as f64 / steps as f64);
+            let i = (0..=steps)
+                .min_by(|&i, &j| distance(at(i)).total_cmp(&distance(at(j))))
+                .unwrap();
+            if distance(at(i)) < best.0 {
+                best = (distance(at(i)), at(i));
+            }
+            let (mut left, mut right) = (at(i.saturating_sub(1)), at((i + 1).min(steps)));
+            for _ in 0..80 {
+                let delta = (right - left) / 3.;
+                if distance(left + delta) < distance(right - delta) {
+                    right -= delta;
+                } else {
+                    left += delta;
+                }
+            }
+            let u = (left + right) * 0.5;
+            if distance(u) < best.0 {
+                best = (distance(u), u);
+            }
+        }
+        best.1
+    };
+    let (a, b) = (parameter(from, low), parameter(to, high));
+    let invalid = || {
+        StepError::Unsupported(format!(
+            "EDGE_CURVE #{edge} does not bound an oriented spline interval within tolerance"
+        ))
+    };
+    if a >= b
+        || curve.point_at(a).distance(from) > tolerance
+        || curve.point_at(b).distance(to) > tolerance
+    {
+        return Err(invalid());
+    }
+    if b < high {
+        curve = cadio_kernel::nurbs_ops::split_curve(&curve, b)
+            .map_err(|_| invalid())?
+            .0;
+    }
+    if a > low {
+        curve = cadio_kernel::nurbs_ops::split_curve(&curve, a)
+            .map_err(|_| invalid())?
+            .1;
+    }
+    Ok(curve)
 }

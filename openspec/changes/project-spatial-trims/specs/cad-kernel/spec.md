@@ -13,3 +13,14 @@ A bounded spline face without a complete parameter curve SHALL be measured over 
 
 - **WHEN** the boundary of a regular spline face cannot be projected within its declared tolerance
 - **THEN** the solid has no reported area or volume
+
+#### Scenario: Two edges share a longer spline
+
+- **WHEN** two adjacent STEP edges use different intervals of one spline and their common vertex lies at an interior knot
+- **THEN** each edge follows its own oriented interval after import and re-export, and the measured solid retains its volume
+
+#### Scenario: Adjacent fitted curves leave a small gap
+
+- **WHEN** adjacent spatial curves end within the declared fit of a shared vertex
+- **THEN** the projected boundary closes at that vertex independently of the stored curve direction
+- **AND** an endpoint outside the declared fit prevents measurement
