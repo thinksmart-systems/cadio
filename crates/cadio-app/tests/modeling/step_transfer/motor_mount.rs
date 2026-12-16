@@ -376,3 +376,64 @@ fn one_motor_plate_file_can_supply_two_distinct_sizes_to_an_assembly() {
         20160.
     );
 }
+
+#[test]
+fn gallery_mount_keeps_the_base_seated_in_both_sizes_without_hiding_bolt_clashes() {
+    let dir = TempDirGuard::new("mount-seat");
+    let source = dir.path("mount.cadio");
+    std::fs::write(
+        &source,
+        include_str!("../../../../../examples/gallery/nema17_mount.cadio"),
+    )
+    .unwrap();
+    let saved = dir.path("saved.cadio");
+    for (size, width, thickness) in [("standard", 42.3, 5.), ("heavy_duty", 46., 8.)] {
+        let step = dir.path(&format!("{size}.step"));
+        let result = run_plan(
+            &dir.path(""),
+            json!([
+                {"id":"doc.open","params":{"path":source}},
+                {"id":"doc.activate_configuration","params":{"name":size}},
+                {"id":"doc.save","params":{"path":saved}},
+                {"id":"doc.open","params":{"path":saved}},
+                {"id":"observe.lint","params":{"include_contacts":true}},
+                {"id":"doc.export_step","params":{"path":step}}
+            ]),
+        );
+        let lint = &result["steps"][4]["result"];
+        let pairs = lint["contacts"].as_array().unwrap();
+        let base = pairs
+            .iter()
+            .find(|p| p["a"] == "f1" && p["b"] == "f2")
+            .unwrap();
+        assert_eq!(base["state"], "CONTACT", "{size}: {base}");
+        assert_eq!(lint["clean"], false);
+        let clashes: Vec<_> = pairs
+            .iter()
+            .filter(|p| p["state"] == "INTERSECTING")
+            .map(|p| (p["a"].as_str().unwrap(), p["b"].as_str().unwrap()))
+            .collect();
+        for bolt in ["f4", "f5", "f6", "f7"] {
+            assert!(clashes.contains(&("f1", bolt)), "{size}: {clashes:?}");
+        }
+        assert_eq!(clashes.len(), 4);
+        let pi = std::f64::consts::PI;
+        let volume = (width * width - pi * 11. * 11.) * thickness
+            + 42.3 * 42.3 * 6.
+            + 4. * pi * 1.5 * 1.5 * 10.;
+        let base_y = -(width + 6.) / 2.;
+        let base_z = (thickness - 42.3) / 2.;
+        let mut args = vec!["25".to_owned(), volume.to_string()];
+        for center in [
+            [0., 0., 0.],
+            [0., base_y, base_z],
+            [15.5, 15.5, 0.],
+            [-15.5, 15.5, 0.],
+            [-15.5, -15.5, 0.],
+            [15.5, -15.5, 0.],
+        ] {
+            args.extend(center.map(|v| v.to_string()));
+        }
+        check_transfer(&step, &args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+}
