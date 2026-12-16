@@ -1,0 +1,223 @@
+//! Offline Blend Lab diagnostics. See docs/product/blend-lab.md for the scope of each measurement.
+use cadio_kernel::{
+    KernelError, Limit,
+    blend::{OverflowMode, fillet_edges, fillet_edges_with_overflow},
+    extrude, is_closed, mass, pcurve, tessellate, validate,
+};
+use cadio_model::{Body, EntityId, Point2, Point3, Profile, SurfaceDef, Tolerance};
+use serde_json::{Value, json};
+use std::f64::consts::FRAC_PI_4;
+
+const RADIUS_TOL_MM: f64 = 1e-6;
+const VOLUME_TOL_MM3: f64 = 1e-5;
+const LENGTH: f64 = 10.0;
+
+fn prism(profile: Profile) -> Body {
+    let half = Limit::offset(LENGTH / 2.0);
+    let mut body = extrude(&profile, half, half, Tolerance::default()).expect("lab fixture");
+    body.sweep = None;
+    body
+}
+
+// Re-select on the intermediate body, never by a stale edge index.
+fn longitudinal(body: &Body, x: f64, y: f64) -> Result<EntityId, String> {
+    let mut edges = body.edges.iter().filter(|edge| {
+        [-LENGTH / 2., LENGTH / 2.].into_iter().all(|z| {
+            edge.vertices.iter().any(|&id| {
+                body.vertex(id).is_some_and(|v| {
+                    v.point.distance(Point3::new(x, y, z)) <= body.tolerance.linear
+                })
+            })
+        })
+    });
+    match (edges.next(), edges.next()) {
+        (Some(edge), None) => Ok(edge.id),
+        _ => Err(format!("expected one longitudinal edge at ({x}, {y})")),
+    }
+}
+
+fn circumradius(a: Point3, b: Point3, c: Point3) -> f64 {
+    let (x, y, z) = (a.distance(b), b.distance(c), c.distance(a));
+    let h = (x + y + z) * 0.5;
+    x * y * z / (4.0 * (h * (h - x) * (h - y) * (h - z)).sqrt())
+}
+
+// Both stocks have only plane faces. Measure the new faces, excluding unused surfaces.
+fn radii(body: &Body) -> Option<(usize, f64, f64)> {
+    let mut samples = Vec::new();
+    let mut count = 0;
+    for face in body.shells.iter().flat_map(|s| &s.faces) {
+        let surface = body.surface(face.surface)?;
+        match surface {
+            SurfaceDef::Plane { .. } => continue,
+            SurfaceDef::Cylinder { radius, .. } => samples.push(*radius),
+            SurfaceDef::Nurbs(_) => {
+                // These rollover ribbons run along u and have a unit v section domain.
+                for u in [0.1, 0.3, 0.5, 0.7, 0.9] {
+                    let at = |v| pcurve::point_at(surface, (u, v));
+                    for mid in [0.25, 0.5, 0.75] {
+                        samples.push(circumradius(at(mid - 0.15)?, at(mid)?, at(mid + 0.15)?));
+                    }
+                }
+            }
+            _ => return None,
+        }
+        count += 1;
+    }
+    if samples.is_empty() || samples.iter().any(|r| !r.is_finite()) {
+        return None;
+    }
+    let min = samples.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = samples.into_iter().fold(0., f64::max);
+    Some((count, min, max))
+}
+
+// Label each contact by the rib wall its curved face reaches. Sorting the
+// contacts by x would hide the reversal we are trying to detect.
+fn signed_land(body: &Body) -> Option<f64> {
+    let mut contacts = [None; 2];
+    for face in body.shells.iter().flat_map(|s| &s.faces) {
+        if !matches!(body.surface(face.surface)?, SurfaceDef::Cylinder { .. }) {
+            continue;
+        }
+        let mut side = None;
+        let mut contact = None;
+        for coedge in face.loops.iter().flat_map(|l| &l.coedges) {
+            for v in body.edge(coedge.edge)?.vertices {
+                let p = body.vertex(v)?.point;
+                if p.y.abs() <= body.tolerance.linear {
+                    contact = Some(p.x);
+                } else if (p.x.abs() - 3.).abs() <= body.tolerance.linear {
+                    side = Some(usize::from(p.x > 0.));
+                }
+            }
+        }
+        if contacts[side?].replace(contact?).is_some() {
+            return None;
+        }
+    }
+    Some(contacts[1]? - contacts[0]?)
+}
+
+fn observe(result: Result<Body, String>, r: f64, ribs: bool) -> Value {
+    let body = match result {
+        Err(reason) => return json!({"built": false, "reason": reason}),
+        Ok(body) => body,
+    };
+    if let Err(error) = validate::validate(&body) {
+        return json!({"built": true, "valid": false, "reason": format!("{error:?}")});
+    }
+    let mesh = tessellate(&body, body.tolerance);
+    let mut row = json!({"built": true, "valid": true,
+        "mesh_closed": mesh.as_deref().ok().map(is_closed),
+        "mesh_error": mesh.err().map(|e| e.to_string())});
+    if let Some((count, min, max)) = radii(&body) {
+        row["curved_faces"] = json!(count);
+        row["radius_mm"] = json!([min, max]);
+        row["radius_matches"] = json!((min - r).abs().max((max - r).abs()) <= RADIUS_TOL_MM);
+    }
+    if ribs {
+        let land = signed_land(&body);
+        row["land_mm"] = json!(land);
+        row["ordered_contacts"] = json!(land.map(|d| d >= -body.tolerance.linear));
+    }
+    if ribs && 2. * r <= 6. {
+        // Two 4 x 8 ribs on a 24 x 4 base, each inside round adds a square less a quadrant.
+        let expected = LENGTH * (24. * 4. + 2. * 4. * 8. + 2. * r * r * (1. - FRAC_PI_4));
+        match mass::try_volume(&body) {
+            Ok(actual) if actual.is_finite() => {
+                row["volume_error_mm3"] = json!(actual - expected);
+                row["volume_matches"] = json!((actual - expected).abs() <= VOLUME_TOL_MM3);
+            }
+            _ => row["volume_matches"] = Value::Null,
+        }
+    }
+    row
+}
+
+fn report(case: &str, strategy: &str, r: f64, result: Result<Body, String>) {
+    let mut row = observe(result, r, case == "rib_roots");
+    row["case"] = json!(case);
+    row["strategy"] = json!(strategy);
+    row["requested_mm"] = json!(r);
+    println!("{row}");
+}
+
+fn solve_error(error: KernelError) -> String {
+    error.to_string()
+}
+
+fn narrow_face() -> Result<(), String> {
+    let tol = Tolerance::default();
+    // Same 2 mm transverse span as blend_l5::narrow_face_overflow_rollover_and_absorption_refusal.
+    let bar = prism(Profile::rectangle(2., 10.));
+    let edge = longitudinal(&bar, 1., 5.)?;
+    let keep = longitudinal(&bar, -1., 5.)?;
+    for r in [1., 1.5, 1.9, 1.99, 2., 2.01, 2.1, 2.5, 3., 5.] {
+        let result = fillet_edges_with_overflow(
+            &bar,
+            &[edge],
+            &[keep],
+            r,
+            OverflowMode::RollOverKeepEdge,
+            tol,
+        );
+        report(
+            "narrow_face",
+            "rollover",
+            r,
+            result.map(|s| s.body).map_err(solve_error),
+        );
+    }
+
+    Ok(())
+}
+
+fn rib_roots() -> Result<(), String> {
+    let tol = Tolerance::default();
+    // An independently drawn section of a gearbox flange. Opposing rib roots share no vertex.
+    let points = [
+        (-12., -4.),
+        (12., -4.),
+        (12., 0.),
+        (7., 0.),
+        (7., 8.),
+        (3., 8.),
+        (3., 0.),
+        (-3., 0.),
+        (-3., 8.),
+        (-7., 8.),
+        (-7., 0.),
+        (-12., 0.),
+    ]
+    .map(|(x, y)| Point2::new(x, y));
+    let stock = prism(Profile::polyline(&points).expect("rib section"));
+    let left = longitudinal(&stock, -3., 0.)?;
+    let right = longitudinal(&stock, 3., 0.)?;
+    for r in [1., 2.9, 2.99, 3., 3.01, 3.1, 4.] {
+        let together = fillet_edges(&stock, &[left, right], r, tol);
+        report(
+            "rib_roots",
+            "together",
+            r,
+            together.map(|s| s.body).map_err(solve_error),
+        );
+        for (order, first, x) in [("left_first", left, 3.), ("right_first", right, -3.)] {
+            let result = fillet_edges(&stock, &[first], r, tol)
+                .map_err(solve_error)
+                .and_then(|step| {
+                    let second = longitudinal(&step.body, x, 0.)?;
+                    fillet_edges(&step.body, &[second], r, tol)
+                        .map(|s| s.body)
+                        .map_err(solve_error)
+                });
+            report("rib_roots", order, r, result);
+        }
+    }
+    Ok(())
+}
+
+fn main() -> Result<(), String> {
+    rib_roots()?;
+    narrow_face()
+}

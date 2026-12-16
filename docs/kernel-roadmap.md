@@ -1,5 +1,8 @@
 # Cadio Geometric Kernel Maturity Audit & Foundation Roadmap
 
+For the proposed evaluation of design intent, see
+[Blend Lab](product/blend-lab.md) and its external STEP controls.
+
 **Audit baseline:** `2026-11-20`
 **Scope:** `cadio-model`, `cadio-kernel`, and `cadio-exchange` (inspected directly against source at the recorded baseline).
 

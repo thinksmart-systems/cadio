@@ -10,6 +10,13 @@ Cadio is not a faster editor for the same black box. It changes what the unit of
 work is: a document whose geometry, structure and product data share one
 identity, computed by a kernel that states exactly what it can and cannot do.
 
+## Research direction
+
+A designer should be able to keep the shape they want and change the
+modeling algorithm. An agent could write a solver for one product while
+Cadio independently checks its geometry and shows exactly which requirements
+it met. [Blend Lab](blend-lab.md) tests this idea on a gearbox housing.
+
 ## Three claims, each testable
 
 1. **One model.** Geometry, document structure and product data share identity.

@@ -11,3 +11,42 @@ is a third-party proprietary sample. See `docs/provenance.md`.
 | `bored-bspline-cap.step` | the same plate with a Ø6 bore through it and the **top cap** — a face with two loops, its boundary and the bore — carried by a degree-1 B-spline surface. The trimmed measurement reads **1717.2578 mm³ / 1131.9476 mm²** by quadrature over the region the window draws, against the closed forms **1717.2567 / 1131.9469** which the test asserts to 0.01: the hole in a free-form face is honoured, not measured as the patch. |
 
 `mitered-sector.step` is an independently designed quarter of a solid of revolution. Its axial profile goes from a cone apex at (0, 0, 3) to a rim of radius 3 at z = 7 and continues as a cylinder. The upper cut is the plane z = 9 + x. The sector spans the first quadrant. The fixture was generated with Open CASCADE 7.9 using a revolved polyline and a planar cut, then transferred as STEP AP214. The volume is 9 + 15π/2 mm³.
+
+## NIST geometry controls
+
+The [digest manifest](nist-ftc.sha256) pins the six geometry-only STEP AP203
+files in the [NIST MBE PMI FTC Definitions](https://www.nist.gov/ctl/smart-connected-systems-division/smart-connected-manufacturing-systems-group/mbe-pmi-0)
+archive. Credit goes to NIST. Its bundled README identifies the test system
+as public domain and permits unrestricted use without implying endorsement.
+Keep the archive and extracted models outside Git. The corresponding STC
+variants reuse FTC geometry and should not inflate geometry coverage.
+
+From the repository root, set `FTC_ZIP` to the downloaded [definitions archive](https://www.nist.gov/document/nist-ftc-test-case-definitions).
+The following checks all six members in a fresh directory before evaluation.
+
+```sh
+(
+  set -eu
+  corpus=$(mktemp -d)
+  trap 'rm -rf "$corpus"' EXIT
+  manifest="$PWD/fixtures/exchange/nist-ftc.sha256"
+  while read -r digest file; do
+    unzip -p "$FTC_ZIP" "NIST_MBE_PMI_FTC_Definitions/$file" > "$corpus/$file"
+  done < "$manifest"
+  (cd "$corpus" && shasum -a 256 -c "$manifest" >&2)
+  cargo run --profile ci --offline --locked -p cadio-exchange --example step_corpus_bench -- \
+    --corpus-dir "$corpus" --format json
+)
+```
+
+Read each file's import, validation, watertightness, edit kind, offset, shell
+and round-trip outcomes separately. A secondary edit can succeed by cutting
+a hole. This does not measure fillet accuracy, PMI conformance or the
+[Blend Lab](../../docs/product/blend-lab.md) housing experiment.
+
+At kernel revision `a7f0189c` on macOS arm64, all six files read as solids
+with zero reported open edges and passed structural validation. Only FTC 08,
+09 and 11 produced closed triangle meshes with the body tolerance. FTC 06,
+07 and 10 expose a gap between what the imported topology states and what
+the mesher delivers. Investigate trims, shared edge sampling and triangle
+incidence before assigning the cause to either subsystem.

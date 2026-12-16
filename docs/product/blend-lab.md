@@ -1,0 +1,127 @@
+# Cadio Blend Lab
+
+Can a designer keep the shape they want by changing the solver for one part?
+The first experiment uses two sections. The complete gearbox, search and
+plugin host are research proposals. See the [proposal](../../openspec/changes/evaluate-blend-intent/proposal.md),
+[evaluation requirements](../../openspec/changes/evaluate-blend-intent/specs/cad-kernel/spec.md)
+and [implementation tasks](../../openspec/changes/evaluate-blend-intent/tasks.md).
+
+## Why the distinction matters
+
+In [Nick Kallen's experiment](https://x.com/nk/status/2132542324978966948)
+([interactive housing](https://www.plasticity.xyz/experiments/gearbox.html)),
+the author reports 4/92 circular fillets versus 92/92 blended solids. The new
+solver could move contacts and change width. Parasolid still assembled and
+checked the B-Rep. A smooth field can also silently add material to a rib or
+move the underside of a flange. A valid solid, a pleasing transition and a
+machining requirement answer three different questions.
+
+On eight NIST models at nine sizes the author improved from 18/72 to 63/72
+after working on the same set. The scripted comparison gave 60/72. On 369
+unequal-radius cases the respective build rates were 88% and 99%. These
+self-reported results motivate separate contracts and unseen families.
+They establish neither a NIST fillet standard nor a Cadio performance target.
+
+## Reproduce two counterexamples
+
+Run from the repository root with dependencies cached. The [Rust example](../../crates/cadio-kernel/examples/blend_lab.rs)
+writes one JSON line per attempt. Check for all 31 distinct case, size and
+strategy combinations before interpreting a run. Missing or null checks are
+unmeasured. Process success only means the sweep completed.
+
+```sh
+cargo run --offline --locked -p cadio-kernel --example blend_lab
+```
+
+Observations on kernel `a7f0189c` (macOS arm64, Rust 1.99.1, mm) give two
+useful regression targets. These observations describe that revision only.
+
+| Stock | Request | Observed result | Independent question |
+| --- | --- | --- | --- |
+| 2 mm wide bar | R1.99 then R2.00, rollover enabled | Section radius jumps from 1.99 to 1.00. All ten solids validate and mesh closed. | Does the delivered section keep the requested radius? |
+| Gearbox flange with 6 mm between rib walls | Both roots at R2.99, R3.00, R3.01 | Signed land goes from +0.02 to 0 to −0.02. The simultaneous result still validates at R3.01. Both sequential orders refuse it. | Do the two contacts still occur in wall order? |
+
+The [rollover path](../../crates/cadio-kernel/src/blend/overflow.rs) can replace
+the top face with a three-face solution whose radius follows from the supports.
+Read analytic cylinder radii directly. On this NURBS ribbon sample five
+longitudinal stations and three circumcircles per station. A discrepancy
+falsifies a strict radius claim. Agreement at the samples cannot certify the
+whole surface. The radius comparison uses 0.000001 mm.
+
+The independently drawn rib section has a 24 × 4 base, two 4 × 8 ribs and
+10 mm depth. Label each cylinder by the wall it contacts, then subtract the
+left floor contact's x from the right one's. Two independent tangent quarters
+need a land of `6 − 2r`. While this is nonnegative the expected volume in mm³
+is `10 × (24 × 4 + 2 × 4 × 8 + 2r² × (1 − π/4))` within 0.00001 mm³.
+Beyond contact this formula no longer applies. A refusal can be correct.
+Reversing the contacts does not resolve the collision. Of the 21 attempts,
+12 satisfy the volume and contact checks, three reverse the contacts and six
+refuse. Of the ten rollovers, six miss the nominal radius. Keep these two
+denominators separate.
+
+## Build the gearbox in stages
+
+1. Extend the section into an original housing with a bolt boss, bore,
+   mounting flange and crossing ribs. Freeze reference sections and selectors.
+   Vary rib pitch, wall thickness and boss distance on both sides of contact.
+   Track the disappearing flat, the rib flowing onto a convex boss and the
+   transition crossing the flange edge. Protect the bore and mounting plane.
+2. Freeze two briefs. A strict fillet specifies the rolling ball, support faces
+   and tolerance. A design blend specifies target width, allowed contact
+   intervals, minimum wall and seam continuity. Both protect interfaces.
+   Report adjusted widths and displacement. Let a person judge highlight
+   flow with sections and zebra stripes after the hard checks.
+3. Compare a fixed operation sequence, bounded search over equivalent orders
+   and a solver written for the housing. The current [multi-ribbon path](../../crates/cadio-kernel/src/blend/variable.rs)
+   groups by shared vertices. Try grouping by overlapping trim regions, even
+   across disjoint edges. Solve each interacting patch network together and
+   remove a consumed face only when the brief permits it.
+4. Give each strategy the same budget. Keep the attempts and time separately
+   from the winning recipe. Break ties deterministically. Rebuild the selected
+   result without search, compare geometry, identities and downstream
+   references across every declared configuration, then review a patch.
+
+## What counts as evidence
+
+Pre-register the input hashes, family split, selector, operation, tolerance,
+oracle, budget and kernel revision. Record platform, build profile and seed.
+Report construction, topology, self-intersection, edge and pcurve agreement,
+contact, normal and curvature residuals, protected-face deviation, wall
+thickness, replay and export separately. Include extrema and sampling coverage.
+Probe either side of topology changes. Preserve minimal failing cases.
+
+For each contract report **all hard checks met / scheduled cases** and a
+breakdown of refused, mismatched, unmeasured, timed out and crashed cases.
+Count a search once per case. Report false acceptance and justified refusal
+against known negative controls separately. Group by part family before
+aggregating so a dense sweep on one part cannot dominate the result.
+
+Start with analytical sections, then the housing, then [NIST STEP controls](../../fixtures/exchange/README.md#nist-geometry-controls).
+Keep all revisions and parameter variants of one geometry in the same split.
+A held-out family used for tuning becomes development data. For fillet trials
+publish the sharp stock reconstruction, reviewed edge mapping, dimensions
+and expected properties. Keep exchange failures visible upstream. Imported
+geometry alone does not establish the original feature history.
+
+## A solver that belongs to the design
+
+First write the algorithm as Rust beside a single design. Compare the same
+algorithm compiled to Wasm in a separate host experiment. A useful first
+guest would propose contact curves and spline patches for the two ribs.
+Pass a versioned, bounded description of local geometry, entity references,
+units, tolerances and allowed movement. Batch inputs and outputs. Compare
+marshalling cost, numerical deviation and total solve time with native Rust.
+
+The guest proposes geometry. Cadio owns identity, trimming, sewing, validation,
+rule evaluation and review. Reject stale references, nonfinite values,
+oversized answers, invalid joins and edits outside the permitted region.
+Test traps, memory and execution limits, denied ambient I/O and reproducibility
+across supported hosts. Opening a document must never execute a guest.
+[Wasmtime's isolation model](https://docs.wasmtime.dev/security.html) is one
+candidate to evaluate. No runtime or ABI has been selected.
+
+Record source and module digests, toolchain, interface version and parameters.
+For the first experiment accept only proposals expressible as existing typed
+records that replay without the plugin. Keep novel patches in the lab until
+their representation and replay have a reviewed contract. Promote a solver
+into the kernel only when a general geometric rule survives new families.
