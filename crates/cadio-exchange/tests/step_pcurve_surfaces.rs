@@ -947,10 +947,10 @@ fn a_revolution_and_a_torus_are_read_as_the_surfaces_they_state() {
         "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n\
          FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
          #1=CARTESIAN_POINT('',(0.,0.,2.));\n\
-         #2=DIRECTION('',(0.,1.,0.));\n\
+         #2=DIRECTION('',(0.,2.,0.));\n\
          #3=AXIS1_PLACEMENT('',#1,#2);\n\
          #4=CARTESIAN_POINT('',(1.,0.,0.));\n\
-         #5=DIRECTION('',(1.,0.,0.));\n\
+         #5=DIRECTION('',(-3.,0.,4.));\n\
          #6=VECTOR('',#5,3.);\n\
          #7=LINE('',#4,#6);\n\
          #8=SURFACE_OF_REVOLUTION('',#7,#3);\n\
@@ -968,9 +968,7 @@ fn a_revolution_and_a_torus_are_read_as_the_surfaces_they_state() {
         panic!("SURFACE_OF_REVOLUTION is a revolution");
     };
     assert!((axis_origin - Point3::new(0.0, 0.0, 2.0)).length() < 1e-12);
-    assert!(
-        (axis_dir.normalized().expect("an axis") - Vector3::new(0.0, 1.0, 0.0)).length() < 1e-12
-    );
+    assert!((axis_dir - Vector3::new(0.0, 1.0, 0.0)).length() < 1e-12);
     let CurveDef::Line {
         origin,
         direction,
@@ -980,7 +978,8 @@ fn a_revolution_and_a_torus_are_read_as_the_surfaces_they_state() {
         panic!("the generator is the line the file states");
     };
     assert!((origin - Point3::new(1.0, 0.0, 0.0)).length() < 1e-12);
-    assert!(length == 3.0 && direction.x == 1.0);
+    assert_eq!(length, 3.0);
+    assert!((direction - Vector3::new(-0.6, 0., 0.8)).length() < 1e-12);
 
     let torus = scratch("torus-surface.step");
     std::fs::write(

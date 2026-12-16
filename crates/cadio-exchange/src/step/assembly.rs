@@ -1157,7 +1157,7 @@ impl Part21 {
                 "AXIS2_PLACEMENT_3D #{placement} names a point the file does not hold"
             ))
         })?;
-        let axis = match references[1] {
+        let z = match references[1] {
             Some(id) => self.directions.get(&id).copied().ok_or_else(|| {
                 unsupported(format!(
                     "AXIS2_PLACEMENT_3D #{placement} names an axis the file does not hold"
@@ -1165,9 +1165,6 @@ impl Part21 {
             })?,
             None => Vector3::new(0.0, 0.0, 1.0),
         };
-        let z = unit(axis).ok_or_else(|| {
-            unsupported(format!("AXIS2_PLACEMENT_3D #{placement} has no direction"))
-        })?;
         let x = match references[2] {
             Some(id) => {
                 let reference = self.directions.get(&id).copied().ok_or_else(|| {

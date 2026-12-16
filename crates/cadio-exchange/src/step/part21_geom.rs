@@ -720,7 +720,7 @@ impl Part21 {
 
     /// The unit direction a `VECTOR` states, or the direction of a bare `DIRECTION` reference.
     pub(super) fn vector_direction(&self, reference: u64) -> Result<Vector3, StepError> {
-        let direction = match self.vectors.get(&reference).copied() {
+        match self.vectors.get(&reference).copied() {
             Some((direction, magnitude)) => {
                 if !(magnitude.is_finite() && magnitude != 0.0) {
                     return Err(StepError::Unsupported(format!(
@@ -728,15 +728,10 @@ impl Part21 {
                          direction"
                     )));
                 }
-                self.axis_at(direction)?
+                self.axis_at(direction)
             }
-            None => self.axis_at(reference)?,
-        };
-        direction.normalized().ok_or_else(|| {
-            StepError::Unsupported(format!(
-                "the sweep direction #{reference} has no length, so it names no direction"
-            ))
-        })
+            None => self.axis_at(reference),
+        }
     }
 
     /// A placement's origin and axis, in the document's unit.
@@ -755,11 +750,7 @@ impl Part21 {
             .ok_or_else(|| Self::missing(reference, "placement"))?;
         let origin_ref = placement[0].ok_or_else(|| Self::missing(reference, "placement point"))?;
         let normal = match placement[1] {
-            Some(id) => self.axis_at(id)?.normalized().ok_or_else(|| {
-                StepError::Unsupported(format!(
-                    "AXIS2_PLACEMENT_3D #{reference} has a zero-length axis"
-                ))
-            })?,
+            Some(id) => self.axis_at(id)?,
             None => Vector3::new(0.0, 0.0, 1.0),
         };
         let x_axis = match placement[2] {
@@ -902,8 +893,7 @@ impl Part21 {
                 let Some((reference, magnitude)) = self.vectors.get(&vector).copied() else {
                     return Ok(None);
                 };
-                // A DIRECTION is not promised to be unit length, so the run is measured along the
-                // unit direction and the vector's magnitude is the basis parameter's span.
+                // The 2D run uses the vector magnitude independently of its direction.
                 let Some(direction) = self.directions.get(&reference).and_then(|direction| {
                     let length = (direction.x * direction.x + direction.y * direction.y).sqrt();
                     (length.is_finite() && length > 1e-12)
