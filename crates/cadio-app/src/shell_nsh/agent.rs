@@ -134,6 +134,7 @@ impl Drop for Listener {
 pub(super) fn mount(
     workbench: Rc<RefCell<Workbench>>,
     core: Rc<RefCell<AgentCore>>,
+    sdk_registry: nsh_ui_agent::AgentRegistry,
     changed: Signal<u64>,
 ) {
     let (sender, receiver) = async_channel::bounded::<Call>(32);
@@ -150,7 +151,12 @@ pub(super) fn mount(
             }
             let mut core = dispatch.borrow_mut();
             core.clients(call.clients.load(Ordering::Relaxed));
-            let response = ui.borrow_mut().answer_agent(&mut core, call.request);
+            let response = super::state::answer_agent_with_sdk(
+                &ui,
+                &mut core,
+                Some(&sdk_registry),
+                call.request,
+            );
             let _ = call.reply.send(response);
             drop(core);
             changed.update(|version| *version = version.wrapping_add(1));

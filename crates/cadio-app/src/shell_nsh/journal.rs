@@ -275,7 +275,7 @@ pub(super) fn panel(w: Window) -> View {
                                     && e.revision_after == revision
                                     && e.mutated
                                     && e.ok
-                                    && e.command != "plan.run"
+                                    && !matches!(e.command.as_str(), "plan.run" | "ui.sdk_act")
                                 {
                                     row = row.child(ui::command_button(
                                         w,

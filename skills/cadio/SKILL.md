@@ -23,7 +23,7 @@ Two doors, the same verbs:
   sends one command, `cadio agent status` and `cadio agent journal` read the channel.
 
 **Done when** `agent.status` answers `listening: true` and `cmd_catalog` (or `tools/list` in
-`--raw-tools` mode) answers with the registry's own count (270 today). A bridge that cannot find a
+`--raw-tools` mode) answers with the registry's own count (272 today). A bridge that cannot find a
 window says so in one sentence and exits 2; read the socket path it names rather than starting a
 second session.
 

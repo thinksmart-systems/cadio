@@ -3995,9 +3995,9 @@ fn contract_matrix() -> Vec<ContractSpec> {
         },
     ];
     specs.extend(super::custom_feature_contracts::specs());
+    specs.extend(super::sdk_bridge_contracts::specs());
     specs
 }
-
 fn validate_schema_and_metadata(cmd: &Value) {
     let id = cmd["id"].as_str().expect("command id string");
     assert!(!id.is_empty() && id.contains('.'), "bad command id `{id}`");
