@@ -92,6 +92,7 @@ pub struct EvaluatedDocument {
     /// unchanged: a drawing is not derived from the program, it is authored beside it.
     pub drawing_sheets: std::collections::BTreeMap<String, cadio_model::drawing::DrawingSheet>,
     pub custom_features: Vec<cadio_model::CustomFeatureInstance>,
+    pub entity_materials: std::collections::BTreeMap<String, String>,
 }
 
 impl EvaluatedDocument {
@@ -110,6 +111,7 @@ impl EvaluatedDocument {
             && self.active_configuration == live.active_configuration
             && self.drawing_sheets == live.drawing_sheets
             && self.custom_features == live.custom_features
+            && self.entity_materials == live.entity_materials
             && self.features == live.features
     }
 
@@ -138,6 +140,7 @@ impl EvaluatedDocument {
             brep_scope: Box::new(session.brep_scope),
             drawing_sheets: session.document.drawing_sheets,
             custom_features: session.document.custom_features,
+            entity_materials: session.document.entity_materials,
         }
     }
 }

@@ -120,7 +120,7 @@ pub(super) fn inputs(session: &Session) -> Document {
     document.bindings = session.bindings().clone();
     document.links = component_links(session);
     document.custom_features = session.custom_features().to_vec();
-    document.entity_materials = session.view().entity_materials().clone();
+    document.entity_materials = session.entity_materials().clone();
     copy_configurations(session, &mut document);
     document
 }
@@ -668,11 +668,7 @@ pub(super) fn prepare_replay_session(document: &Document) -> Session {
         document.active_configuration.clone(),
     );
     session.set_custom_features(document.custom_features.clone());
-    for (entity_id, material) in &document.entity_materials {
-        session
-            .view_mut()
-            .set_entity_material(entity_id.clone(), Some(material.clone()));
-    }
+    session.set_entity_materials_from_document(document.entity_materials.clone());
     session
 }
 

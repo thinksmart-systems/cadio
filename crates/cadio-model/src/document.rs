@@ -990,7 +990,7 @@ impl Document {
                                 reason: "a material declaration is written <entity> <material>",
                             });
                         };
-                        if !is_valid_custom_feature_id(entity_id) {
+                        if !is_valid_anchor_feature_id(entity_id) {
                             return Err(DocumentError::InvalidValue {
                                 what: "material entity id",
                                 line: number,
@@ -1137,11 +1137,11 @@ pub fn is_valid_feature_component(name: &str) -> bool {
         && name.split('#').all(|piece| !piece.is_empty())
 }
 
-fn is_valid_anchor_feature_id(name: &str) -> bool {
+pub fn is_valid_anchor_feature_id(name: &str) -> bool {
     name.split('/').all(is_valid_feature_component)
 }
 
-fn is_valid_material_name(name: &str) -> bool {
+pub fn is_valid_material_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()

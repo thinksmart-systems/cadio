@@ -924,7 +924,6 @@ fn inspector_appearance_panel_assigns_and_resets_per_body_pbr_materials() {
         ui.state
             .borrow()
             .session()
-            .view()
             .entity_materials()
             .get("f1")
             .map(String::as_str),
@@ -938,7 +937,6 @@ fn inspector_appearance_panel_assigns_and_resets_per_body_pbr_materials() {
         !ui.state
             .borrow()
             .session()
-            .view()
             .entity_materials()
             .contains_key("f1")
     );

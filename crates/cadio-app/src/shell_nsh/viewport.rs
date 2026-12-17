@@ -201,7 +201,7 @@ impl Snapshot {
         highlights.truncate(gpu::MAX_HIGHLIGHTS);
         let gizmos = wb.gizmo_primitives(&geometry.scene);
         let material_override = v.material_override().map(str::to_owned);
-        let entity_materials = v.entity_materials().clone();
+        let entity_materials = session.entity_materials().clone();
         let pbr_packs = v.pbr_packs().clone();
         let unit_scale_mm = session.unit().millimetres_per_unit() as f32;
         let paint_revision = old.map_or(1, |s| {

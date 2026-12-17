@@ -37,7 +37,7 @@ pub(super) fn inspector_panel(w: Window) -> impl IntoElement {
             let global = view.material_name().to_owned();
             let override_mat = selected
                 .as_deref()
-                .and_then(|id| view.entity_materials().get(id))
+                .and_then(|id| session.entity_materials().get(id))
                 .cloned();
             let loaded_packs: Vec<String> = view.pbr_packs().keys().cloned().collect();
             (selected, global, override_mat, loaded_packs)

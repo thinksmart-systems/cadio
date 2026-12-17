@@ -849,7 +849,7 @@ fn triplanar_pbr_presets_per_entity_materials_and_external_pack_render_distinctl
             display: DisplayStyle::Shaded,
             material: view.material(),
             material_override: view.material_override().map(str::to_owned),
-            entity_materials: view.entity_materials().clone(),
+            entity_materials: host.session().entity_materials().clone(),
             pbr_packs: view.pbr_packs().clone(),
             ..Default::default()
         },
@@ -886,7 +886,7 @@ fn triplanar_pbr_presets_per_entity_materials_and_external_pack_render_distinctl
             display: DisplayStyle::Shaded,
             material: view.material(),
             material_override: view.material_override().map(str::to_owned),
-            entity_materials: view.entity_materials().clone(),
+            entity_materials: host.session().entity_materials().clone(),
             pbr_packs: view.pbr_packs().clone(),
             ..Default::default()
         },
@@ -937,7 +937,7 @@ fn triplanar_pbr_presets_per_entity_materials_and_external_pack_render_distinctl
     );
     assert!(reset_left.ok, "reset per-entity material: {reset_left:?}");
     assert_eq!(reset_left.result.as_ref().unwrap()["changed"], json!(true));
-    assert!(!host.session().view().entity_materials().contains_key(&id1));
+    assert!(!host.session().entity_materials().contains_key(&id1));
 
     // Persisting and reopening a document preserves per-entity materials in `# cadio-document 2`.
     let assign_again = call(
@@ -955,6 +955,49 @@ fn triplanar_pbr_presets_per_entity_materials_and_external_pack_render_distinctl
         allow_paths: vec![pack_dir.clone()],
     });
     assert!(saved.ok, "save document with materials: {saved:?}");
+    assert!(!host.session().is_dirty(), "doc.save clears dirty flag");
+
+    // Per-entity material edits mark the document dirty, bump revision, and participate in undo/redo.
+    let rev_before = host.session().revision();
+    let edit_mat = call(
+        &mut host,
+        "view.material",
+        json!({ "material": "anodized_black", "entity": id1 }),
+    );
+    assert!(edit_mat.ok);
+    assert!(
+        host.session().is_dirty(),
+        "per-entity material change must mark document dirty"
+    );
+    assert!(
+        host.session().revision() > rev_before,
+        "per-entity material change must advance revision"
+    );
+    assert_eq!(
+        host.session()
+            .entity_materials()
+            .get(&id1)
+            .map(String::as_str),
+        Some("anodized_black")
+    );
+    assert!(call(&mut host, "doc.undo", json!({})).ok);
+    assert_eq!(
+        host.session()
+            .entity_materials()
+            .get(&id1)
+            .map(String::as_str),
+        Some("brushed_aluminum"),
+        "undo must restore previous per-entity material"
+    );
+    assert!(call(&mut host, "doc.redo", json!({})).ok);
+    assert_eq!(
+        host.session()
+            .entity_materials()
+            .get(&id1)
+            .map(String::as_str),
+        Some("anodized_black"),
+        "redo must reapply per-entity material"
+    );
 
     let mut reopened = Host::new();
     let opened = reopened.call(Request {
@@ -968,11 +1011,60 @@ fn triplanar_pbr_presets_per_entity_materials_and_external_pack_render_distinctl
     assert_eq!(
         reopened
             .session()
-            .view()
             .entity_materials()
             .get(&id1)
             .map(String::as_str),
         Some("brushed_aluminum")
+    );
+
+    // Adopting a `.cadio` patch that updates `! material` carries the new material into live state.
+    let original_text = std::fs::read_to_string(&doc_path).expect("read saved cadio doc");
+    let patched_text = original_text.replace(
+        &format!("! material {id1} brushed_aluminum"),
+        &format!("! material {id1} knurled_steel"),
+    );
+    assert_ne!(original_text, patched_text);
+    let patched_path = pack_dir.join("pbr_patched.cadio");
+    std::fs::write(&patched_path, &patched_text).expect("write patched cadio doc");
+    let reviewed = reopened.call(Request {
+        id: "doc.patch".to_owned(),
+        params: json!({ "path": patched_path.display().to_string() }),
+        token: String::new(),
+        if_revision: None,
+        allow_paths: vec![pack_dir.clone()],
+    });
+    assert!(reviewed.ok, "doc.patch updating material: {reviewed:?}");
+    let review_res = reviewed.result.as_ref().unwrap();
+    let patched = reopened.call(Request {
+        id: "doc.apply_patch".to_owned(),
+        params: json!({
+            "path": patched_path.display().to_string(),
+            "base_digest": review_res["base_digest"],
+            "expected_digest": review_res["digest"],
+        }),
+        token: String::new(),
+        if_revision: None,
+        allow_paths: vec![pack_dir.clone()],
+    });
+    assert!(patched.ok, "doc.apply_patch updating material: {patched:?}");
+    assert_eq!(
+        reopened
+            .session()
+            .entity_materials()
+            .get(&id1)
+            .map(String::as_str),
+        Some("knurled_steel"),
+        "doc.apply_patch must adopt replayed entity_materials"
+    );
+    assert!(call(&mut reopened, "doc.undo", json!({})).ok);
+    assert_eq!(
+        reopened
+            .session()
+            .entity_materials()
+            .get(&id1)
+            .map(String::as_str),
+        Some("brushed_aluminum"),
+        "undoing doc.apply_patch must restore prior entity_materials"
     );
     let _ = std::fs::remove_dir_all(&pack_dir);
 }

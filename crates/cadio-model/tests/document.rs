@@ -412,10 +412,16 @@ fn entity_materials_round_trip_canonically_and_reject_invalid_lines() {
         .insert("plate.v2/f2".to_owned(), "carbon_fiber".to_owned());
     doc.entity_materials
         .insert("f1".to_owned(), "brushed_aluminum".to_owned());
+    doc.entity_materials
+        .insert("stock#1".to_owned(), "anodized_black".to_owned());
+    doc.entity_materials
+        .insert("sub/bolt#2".to_owned(), "knurled_steel".to_owned());
 
     let text = doc.to_text();
     assert!(text.contains("! material f1 brushed_aluminum\n"));
     assert!(text.contains("! material plate.v2/f2 carbon_fiber\n"));
+    assert!(text.contains("! material stock#1 anodized_black\n"));
+    assert!(text.contains("! material sub/bolt#2 knurled_steel\n"));
 
     let parsed = Document::parse(&text).expect("valid material lines parse");
     assert_eq!(parsed.entity_materials, doc.entity_materials);
@@ -440,4 +446,14 @@ fn entity_materials_round_trip_canonically_and_reject_invalid_lines() {
             line: 5,
         }
     );
+    for bad_id in ["#1", "stock#", ".."] {
+        assert_eq!(
+            Document::parse(&format!("{header}! material {bad_id} clay\n"))
+                .expect_err("invalid entity id"),
+            DocumentError::InvalidValue {
+                what: "material entity id",
+                line: 5,
+            }
+        );
+    }
 }

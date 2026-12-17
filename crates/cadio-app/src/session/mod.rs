@@ -791,6 +791,8 @@ struct Document {
     drawing_sheets: std::collections::BTreeMap<String, cadio_model::drawing::DrawingSheet>,
     /// Custom feature instances persisted alongside their lowered program records.
     custom_features: Vec<cadio_model::CustomFeatureInstance>,
+    /// Persisted per-entity material assignments (entity id -> preset or loaded pack name).
+    entity_materials: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Document {
@@ -818,6 +820,7 @@ impl Default for Document {
             title_block: cadio_kernel::hlr::TitleBlock::default(),
             drawing_sheets: std::collections::BTreeMap::new(),
             custom_features: Vec::new(),
+            entity_materials: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -986,8 +989,6 @@ pub struct ViewState {
     material: MaterialPreset,
     /// Optional custom global PBR pack name overriding `material`.
     material_override: Option<String>,
-    /// Per-entity material assignments (entity id -> built-in preset or loaded PBR pack name).
-    entity_materials: BTreeMap<String, String>,
     /// Loaded external PBR texture packs (canonical name -> cached decoded pack + generation).
     pbr_packs: BTreeMap<String, LoadedPbrPack>,
     next_pbr_generation: u64,
@@ -1017,7 +1018,6 @@ impl Default for ViewState {
             display: DisplayStyle::default(),
             material: MaterialPreset::default(),
             material_override: None,
-            entity_materials: BTreeMap::new(),
             pbr_packs: BTreeMap::new(),
             next_pbr_generation: 1,
             section: SectionPlane::default(),
@@ -1095,24 +1095,6 @@ impl ViewState {
         }
         self.material_override = Some(name);
         true
-    }
-
-    pub fn entity_materials(&self) -> &BTreeMap<String, String> {
-        &self.entity_materials
-    }
-
-    /// Assign (or clear with `None`) a material for a specific entity id; returns whether it changed.
-    pub fn set_entity_material(&mut self, entity: String, material: Option<String>) -> bool {
-        match material {
-            Some(mat) => {
-                if self.entity_materials.get(&entity) == Some(&mat) {
-                    return false;
-                }
-                self.entity_materials.insert(entity, mat);
-                true
-            }
-            None => self.entity_materials.remove(&entity).is_some(),
-        }
     }
 
     pub fn pbr_packs(&self) -> &BTreeMap<String, LoadedPbrPack> {
