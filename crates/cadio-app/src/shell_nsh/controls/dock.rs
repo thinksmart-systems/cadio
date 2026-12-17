@@ -39,6 +39,7 @@ pub(super) fn resolve_side(input: DockInputs) -> Side {
     }
     match input.override_tab {
         Some(Side::Diff) if input.diff_open => return Side::Diff,
+        Some(Side::Source) if input.source_side => return Side::Source,
         Some(Side::Review) if input.agent_open => return Side::Review,
         Some(Side::Properties) if input.diff_open || input.agent_open => return Side::Properties,
         _ => {}
@@ -76,19 +77,24 @@ pub(super) fn default_width(side: Side, window_width: f32, review_mode: bool) ->
 pub(super) fn install_auto_focus(
     diff_state: Memo<(bool, bool, u64)>,
     agent_open: Memo<bool>,
+    source_side: Memo<bool>,
     dock_override: Signal<Option<Side>>,
 ) {
-    let prev = std::cell::Cell::new((false, 0u64, false));
+    let prev = std::cell::Cell::new((false, 0u64, false, false));
     effect(move || {
         let (d_open, _, d_gen) = diff_state.get();
         let a_open = agent_open.get();
-        let (was_d, was_gen, was_a) = prev.replace((d_open, d_gen, a_open));
+        let s_open = source_side.get();
+        let (was_d, was_gen, was_a, was_s) = prev.replace((d_open, d_gen, a_open, s_open));
         if d_open && (!was_d || d_gen != was_gen) {
             dock_override.set(Some(Side::Diff));
+        } else if s_open && !was_s {
+            dock_override.set(Some(Side::Source));
         } else if a_open && !was_a {
             dock_override.set(Some(Side::Review));
         } else if (!d_open && !a_open)
             || (matches!(dock_override.get_untracked(), Some(Side::Diff)) && !d_open)
+            || (matches!(dock_override.get_untracked(), Some(Side::Source)) && !s_open)
             || (matches!(dock_override.get_untracked(), Some(Side::Review)) && !a_open)
         {
             dock_override.set(None);
@@ -96,12 +102,13 @@ pub(super) fn install_auto_focus(
     });
 }
 
-/// Renders the compact right-dock tab bar when Patch/Compare or Agent coexists with Inspector.
+/// Renders the compact right-dock tab bar when Patch/Compare or Agent coexists with Inspector/Code.
 pub(super) fn tab_bar(
     _w: Window,
     active: Side,
     diff_open: bool,
     patch_pending: bool,
+    source_side: bool,
     agent_open: bool,
     dock_override: Signal<Option<Side>>,
 ) -> View {
@@ -143,6 +150,9 @@ pub(super) fn tab_bar(
     if diff_open {
         let label = if patch_pending { "Patch" } else { "Compare" };
         tabs = tabs.child(tab_btn("diff", label, Side::Diff));
+    }
+    if source_side {
+        tabs = tabs.child(tab_btn("source", "Code", Side::Source));
     }
     if agent_open {
         tabs = tabs.child(tab_btn("agent", "Agent", Side::Review));
@@ -214,6 +224,17 @@ mod tests {
                 side_open: true,
                 source_side: true,
                 override_tab: Some(Side::Properties),
+                ..Default::default()
+            }),
+            Side::Source
+        );
+        // Entering Code while Diff is open can select Source via override.
+        assert_eq!(
+            resolve_side(DockInputs {
+                side_open: true,
+                diff_open: true,
+                source_side: true,
+                override_tab: Some(Side::Source),
                 ..Default::default()
             }),
             Side::Source

@@ -1189,8 +1189,9 @@ pub fn workbench(
     });
     let diff_open = computed(move || diff_state.get().0);
     let patch_pending = computed(move || diff_state.get().1);
+    let source_side = computed(move || source_open.get().0 && !split.get());
     let dock_override = signal(None::<dock::Side>);
-    dock::install_auto_focus(diff_state, agent_open, dock_override);
+    dock::install_auto_focus(diff_state, agent_open, source_side, dock_override);
     let task_open = computed(move || {
         changed.get();
         w.read(workspace::has_task)
@@ -1202,7 +1203,7 @@ pub fn workbench(
             agent_open: agent_open.get(),
             drawing_open: drawing_open.get(),
             task_open: task_open.get(),
-            source_side: source_open.get().0 && !split.get(),
+            source_side: source_side.get(),
             design_open: design_open.get(),
             override_tab: dock_override.get(),
         })
@@ -1455,6 +1456,7 @@ pub fn workbench(
                             active,
                             diff_open.get(),
                             patch_pending.get(),
+                            source_side.get(),
                             agent_open.get(),
                             dock_override,
                         ));
