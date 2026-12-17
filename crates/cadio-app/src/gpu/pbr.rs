@@ -621,6 +621,23 @@ pub fn load_pbr_pack_from_dir(
     }
     files.sort_by(|a, b| a.0.cmp(&b.0));
 
+    let matches_role = |stem: &str, pat: &str| -> bool {
+        let tokens: Vec<&str> = stem
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let pat_tokens: Vec<&str> = pat
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .collect();
+        if pat_tokens.is_empty() || tokens.len() < pat_tokens.len() {
+            return false;
+        }
+        tokens
+            .windows(pat_tokens.len())
+            .any(|w| w == pat_tokens.as_slice())
+    };
+
     let find_map = |patterns: &[&str]| -> Option<PathBuf> {
         for pat in patterns {
             if let Some((_, p)) = files.iter().find(|(stem, _)| stem == pat) {
@@ -628,7 +645,7 @@ pub fn load_pbr_pack_from_dir(
             }
         }
         for pat in patterns {
-            if let Some((_, p)) = files.iter().find(|(stem, _)| stem.contains(pat)) {
+            if let Some((_, p)) = files.iter().find(|(stem, _)| matches_role(stem, pat)) {
                 return Some(p.clone());
             }
         }
@@ -719,9 +736,9 @@ pub fn load_pbr_pack_from_dir(
     Ok(PbrTexturePack {
         name,
         source_dir: Some(dir.to_path_buf()),
-        albedo_mips: build_mip_chain(&albedo_base, false),
-        normal_mips: build_mip_chain(&normal_base, true),
-        mra_mips: build_mip_chain(&mra_base, false),
+        albedo_mips: build_mip_chain(&albedo_base, MipFilter::Srgb),
+        normal_mips: build_mip_chain(&normal_base, MipFilter::Normal),
+        mra_mips: build_mip_chain(&mra_base, MipFilter::Linear),
         base_tint: manifest.base_tint.unwrap_or([1.0, 1.0, 1.0]),
         roughness_scale: manifest.roughness_scale.unwrap_or(1.0),
         metallic: manifest.metallic.unwrap_or(0.0),
@@ -757,8 +774,34 @@ fn fill_texels(r: u8, g: u8, b: u8, a: u8) -> Vec<u8> {
     out
 }
 
+#[derive(Clone, Copy)]
+enum MipFilter {
+    Linear,
+    Srgb,
+    Normal,
+}
+
+fn srgb_u8_to_linear(byte: u8) -> f32 {
+    let s = byte as f32 / 255.0;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb_u8(linear: f32) -> u8 {
+    let c = linear.clamp(0.0, 1.0);
+    let s = if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
 /// Generate a 5-level mipmap chain from a `PBR_TEX_SIZE × PBR_TEX_SIZE` RGBA8 base image.
-fn build_mip_chain(base: &[u8], renormalize_normals: bool) -> Vec<u8> {
+fn build_mip_chain(base: &[u8], filter: MipFilter) -> Vec<u8> {
     let mut total_bytes = 0usize;
     for level in 0..PBR_MIP_LEVELS {
         let d = (PBR_TEX_SIZE >> level) as usize;
@@ -778,26 +821,46 @@ fn build_mip_chain(base: &[u8], renormalize_normals: bool) -> Vec<u8> {
                 for dy in 0..2 {
                     for dx in 0..2 {
                         let idx = ((y * 2 + dy) * prev_dim + (x * 2 + dx)) * 4;
-                        for c in 0..4 {
-                            acc[c] += prev[idx + c] as f32;
+                        match filter {
+                            MipFilter::Srgb => {
+                                for c in 0..3 {
+                                    acc[c] += srgb_u8_to_linear(prev[idx + c]);
+                                }
+                                acc[3] += prev[idx + 3] as f32;
+                            }
+                            MipFilter::Linear | MipFilter::Normal => {
+                                for c in 0..4 {
+                                    acc[c] += prev[idx + c] as f32;
+                                }
+                            }
                         }
                     }
                 }
                 let dst = (y * next_dim + x) * 4;
-                if renormalize_normals {
-                    let nx = acc[0] * 0.25 / 255.0 * 2.0 - 1.0;
-                    let ny = acc[1] * 0.25 / 255.0 * 2.0 - 1.0;
-                    let nz = acc[2] * 0.25 / 255.0 * 2.0 - 1.0;
-                    let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-5);
-                    next[dst] = ((nx / len * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
-                    next[dst + 1] =
-                        ((ny / len * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
-                    next[dst + 2] =
-                        ((nz / len * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
-                    next[dst + 3] = 255;
-                } else {
-                    for c in 0..4 {
-                        next[dst + c] = (acc[c] * 0.25).round().clamp(0.0, 255.0) as u8;
+                match filter {
+                    MipFilter::Normal => {
+                        let nx = acc[0] * 0.25 / 255.0 * 2.0 - 1.0;
+                        let ny = acc[1] * 0.25 / 255.0 * 2.0 - 1.0;
+                        let nz = acc[2] * 0.25 / 255.0 * 2.0 - 1.0;
+                        let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-5);
+                        next[dst] =
+                            ((nx / len * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+                        next[dst + 1] =
+                            ((ny / len * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+                        next[dst + 2] =
+                            ((nz / len * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+                        next[dst + 3] = 255;
+                    }
+                    MipFilter::Srgb => {
+                        for c in 0..3 {
+                            next[dst + c] = linear_to_srgb_u8(acc[c] * 0.25);
+                        }
+                        next[dst + 3] = (acc[3] * 0.25).round().clamp(0.0, 255.0) as u8;
+                    }
+                    MipFilter::Linear => {
+                        for c in 0..4 {
+                            next[dst + c] = (acc[c] * 0.25).round().clamp(0.0, 255.0) as u8;
+                        }
                     }
                 }
             }
@@ -896,9 +959,9 @@ fn pack_procedural(
     PbrTexturePack {
         name: preset.as_str().to_owned(),
         source_dir: None,
-        albedo_mips: build_mip_chain(&albedo, false),
-        normal_mips: build_mip_chain(&normals, true),
-        mra_mips: build_mip_chain(&mra, false),
+        albedo_mips: build_mip_chain(&albedo, MipFilter::Srgb),
+        normal_mips: build_mip_chain(&normals, MipFilter::Normal),
+        mra_mips: build_mip_chain(&mra, MipFilter::Linear),
         base_tint: [1.0, 1.0, 1.0],
         roughness_scale: 1.0,
         metallic: gpu.params[0],
@@ -1177,5 +1240,44 @@ mod tests {
             "unexpected error: {err}"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn role_matching_respects_token_boundaries_and_srgb_mips_filter_in_linear_space() {
+        let dir = std::env::temp_dir().join(format!("cadio-pbr-token-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Prefix `nordic` contains substring `nor`; diffuse must not be picked as normal map.
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([200, 100, 50, 255]))
+            .save(dir.join("nordic_wood_diff_1k.png"))
+            .unwrap();
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([128, 128, 255, 255]))
+            .save(dir.join("nordic_wood_nor_1k.png"))
+            .unwrap();
+        image::GrayImage::from_pixel(16, 16, image::Luma([150]))
+            .save(dir.join("nordic_wood_rough_1k.png"))
+            .unwrap();
+
+        let pack = load_pbr_pack_from_dir(&dir, Some("nordic_wood")).expect("pack loads");
+        assert_eq!(&pack.albedo_mips[0..3], &[200, 100, 50]);
+        assert_eq!(&pack.normal_mips[0..3], &[128, 128, 255]);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Black/white checker averaged in linear space produces sRGB ~188 (0.5 linear), not 128.
+        let dim = PBR_TEX_SIZE as usize;
+        let mut checker = Vec::with_capacity(dim * dim * 4);
+        for y in 0..dim {
+            for x in 0..dim {
+                let v = if (x + y) % 2 == 0 { 255 } else { 0 };
+                checker.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let mips = build_mip_chain(&checker, MipFilter::Srgb);
+        let mip1_first = mips[dim * dim * 4];
+        assert!(
+            (185..=190).contains(&mip1_first),
+            "expected sRGB linear-averaged mip1 ~188, got {mip1_first}"
+        );
     }
 }
