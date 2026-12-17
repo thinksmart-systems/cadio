@@ -7,12 +7,13 @@
 //! panic-safe policy stack, and section-filtered snapshots.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use nsh_ui_sdk::{
-    ActOptions, AgentStep, LiveAgentBridge, LiveBridgeError, LiveSnapshotOptions,
-    MAX_SNAPSHOT_COMPONENTS, current_bridge_policy,
+    ActOptions, AgentComponent, AgentStep, LiveAgentBridge, LiveBridgeError, LiveSnapshotOptions,
+    MAX_SNAPSHOT_COMPONENTS, ObservedChange, current_bridge_policy,
 };
 use serde_json::Value;
 
@@ -103,6 +104,61 @@ fn execute_sdk_snapshot(
     serde_json::to_value(info).map_err(|err| CommandError::Refused(err.to_string()))
 }
 
+fn diff_sdk_snapshots(
+    before: &[AgentComponent],
+    after: &[AgentComponent],
+) -> Result<(Vec<String>, Vec<AnyJson>), CommandError> {
+    let before_by_ref: BTreeMap<&str, &AgentComponent> =
+        before.iter().map(|c| (c.r#ref.as_str(), c)).collect();
+    let mut appeared = Vec::new();
+    let mut changes = Vec::new();
+
+    for comp in after {
+        let Some(prev) = before_by_ref.get(comp.r#ref.as_str()) else {
+            appeared.push(comp.r#ref.clone());
+            continue;
+        };
+        let mut keys = BTreeMap::new();
+        for (k, v) in &prev.state {
+            keys.insert(k.as_str(), (v.clone(), Value::Null));
+        }
+        for (k, v) in &comp.state {
+            keys.entry(k.as_str())
+                .and_modify(|entry| entry.1 = v.clone())
+                .or_insert_with(|| (Value::Null, v.clone()));
+        }
+        let id = comp
+            .state
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or(comp.r#ref.as_str())
+            .to_string();
+        for (key, (previous, value)) in keys {
+            if previous != value {
+                let change = ObservedChange {
+                    r#ref: comp.r#ref.clone(),
+                    component: comp.component.clone(),
+                    id: id.clone(),
+                    label: comp.label.clone(),
+                    section: comp.section.clone(),
+                    key: key.to_string(),
+                    value,
+                    previous,
+                    reason: "changed".to_string(),
+                    source: nsh_ui_agent::ChangeSource::Agent,
+                };
+                changes.push(
+                    serde_json::to_value(change)
+                        .map(AnyJson)
+                        .map_err(|err| CommandError::Refused(err.to_string()))?,
+                );
+            }
+        }
+    }
+
+    Ok((appeared, changes))
+}
+
 fn execute_sdk_act(
     bridge: Option<&LiveAgentBridge>,
     params: SdkActParams,
@@ -110,6 +166,28 @@ fn execute_sdk_act(
 ) -> Result<Value, CommandError> {
     let info = match bridge {
         Some(bridge) => {
+            let full_snapshot = LiveSnapshotOptions {
+                include_off_page: false,
+                section: None,
+                limit: Some(0),
+            };
+            let before = match bridge.snapshot(full_snapshot.clone()) {
+                Ok(components) => components,
+                Err(LiveBridgeError::Detached) => {
+                    return serde_json::to_value(SdkActInfo {
+                        mounted: false,
+                        ok: false,
+                        stopped_at: Some(0),
+                        appeared: Vec::new(),
+                        changes: Vec::new(),
+                        results: Vec::new(),
+                    })
+                    .map_err(|err| CommandError::Refused(err.to_string()));
+                }
+                Err(err @ LiveBridgeError::Reentrant) => {
+                    return Err(CommandError::Refused(err.to_string()));
+                }
+            };
             let steps: Vec<AgentStep> = params
                 .steps
                 .into_iter()
@@ -135,6 +213,8 @@ fn execute_sdk_act(
             };
             match outcome {
                 Ok(step_results) => {
+                    let after = bridge.snapshot(full_snapshot).unwrap_or_default();
+                    let (appeared, changes) = diff_sdk_snapshots(&before, &after)?;
                     let ok = step_results.iter().all(|result| result.ok);
                     let stopped_at = if params.continue_on_error {
                         None
@@ -153,8 +233,8 @@ fn execute_sdk_act(
                         mounted: true,
                         ok,
                         stopped_at,
-                        appeared: Vec::new(),
-                        changes: Vec::new(),
+                        appeared,
+                        changes,
                         results,
                     }
                 }
@@ -530,6 +610,58 @@ mod tests {
         assert!(
             active_sdk_policy().is_none(),
             "policy stack must be popped after execute_sdk_act returns"
+        );
+    }
+
+    #[test]
+    fn live_bridge_act_reports_state_changes_and_appeared_controls() {
+        use nsh_core::prelude::signal;
+        use nsh_ui_sdk::{InputPartsConfig, use_input_parts};
+
+        let rt = nsh_core::element::Runtime::default();
+        let _guard = rt.enter();
+        let mut bridge_out: Option<LiveAgentBridge> = None;
+        let value = signal("initial".to_string());
+
+        let _root = create_root(|| {
+            let bridge = use_live_agent_bridge();
+            let _ = use_input_parts(InputPartsConfig::new(
+                "cadio:search_input",
+                "Search",
+                move || value.get(),
+                move |next| {
+                    value.set(next.to_string());
+                    Ok(())
+                },
+            ));
+            bridge_out = Some(bridge);
+        });
+
+        let bridge = bridge_out.expect("bridge initialized");
+        let result = execute_sdk_act(
+            Some(&bridge),
+            SdkActParams {
+                steps: vec![SdkActStepParams {
+                    target: "cadio:search_input".into(),
+                    row: None,
+                    action: "setValue".into(),
+                    args: vec![super::AnyJson(serde_json::json!("housing"))],
+                    confirm_token: None,
+                    approval_id: None,
+                }],
+                continue_on_error: false,
+            },
+            None,
+        )
+        .expect("act succeeds");
+
+        assert_eq!(result["ok"], serde_json::json!(true));
+        let changes = result["changes"].as_array().expect("changes array");
+        assert!(
+            changes.iter().any(|c| {
+                c["key"] == "value" && c["previous"] == "initial" && c["value"] == "housing"
+            }),
+            "expected value change in {changes:?}"
         );
     }
 }
