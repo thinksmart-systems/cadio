@@ -458,21 +458,19 @@ impl Session {
         let target_id = self.resolve_target_body_id(id, "recognize features")?;
         let (_, body) = self.feature_body_index(&target_id, "recognize features")?;
         let mut tolerance: Tolerance = body.tolerance;
-        if let Some(linear) = linear_tolerance {
-            if !linear.is_finite() || linear <= 0.0 {
-                return Err(format!(
-                    "`linear_tolerance` is {linear}; recognition tolerance must be finite and positive"
-                ));
-            }
-            tolerance.set_linear(linear);
+        if let Some(linear) = linear_tolerance
+            && !tolerance.set_linear(linear)
+        {
+            return Err(format!(
+                "`linear_tolerance` is {linear}; recognition tolerance must be finite and positive"
+            ));
         }
-        if let Some(angular) = angular_tolerance {
-            if !angular.is_finite() || angular <= 0.0 {
-                return Err(format!(
-                    "`angular_tolerance` is {angular}; recognition angular tolerance must be finite and positive"
-                ));
-            }
-            tolerance.set_angular(angular);
+        if let Some(angular) = angular_tolerance
+            && !tolerance.set_angular(angular)
+        {
+            return Err(format!(
+                "`angular_tolerance` is {angular}; recognition angular tolerance must be finite and positive"
+            ));
         }
 
         let report = recognize_features(&body, tolerance).map_err(|error| error.to_string())?;
@@ -625,11 +623,19 @@ impl Session {
         validate_record(DEFEATURE, &params_value)?;
         let (index, body) = self.feature_body_index(&params.id, "defeature")?;
         let mut tolerance = body.tolerance;
-        if let Some(linear) = params.linear_tolerance {
-            tolerance.set_linear(linear);
+        if let Some(linear) = params.linear_tolerance
+            && !tolerance.set_linear(linear)
+        {
+            return Err(format!(
+                "`linear_tolerance` is {linear}; defeature tolerance must be finite and positive"
+            ));
         }
-        if let Some(angular) = params.angular_tolerance {
-            tolerance.set_angular(angular);
+        if let Some(angular) = params.angular_tolerance
+            && !tolerance.set_angular(angular)
+        {
+            return Err(format!(
+                "`angular_tolerance` is {angular}; defeature angular tolerance must be finite and positive"
+            ));
         }
         let mut rebinds = Vec::new();
         let (next_body, journal) = match params.mode {

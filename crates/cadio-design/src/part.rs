@@ -3073,36 +3073,33 @@ impl Part {
                     cadio_model::commands::validate_record(DEFEATURE, &feature.params)
                         .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
                     let params: DefeatureParams = serde_json::from_value(feature.params.clone())
-                        .map_err(|error| {
-                            self.refusal(
-                                "params",
-                                feature,
-                                format!("`{}`: {error}", feature.id.qualified()),
-                            )
+                        .map_err(|err| {
+                            let msg = format!("`{}`: {err}", feature.id.qualified());
+                            self.refusal("params", feature, msg)
                         })?;
                     let target = self.built_body(&built, feature, &params.id)?;
                     let mut tolerance = target.tolerance;
-                    if let Some(linear) = params.linear_tolerance {
-                        tolerance.set_linear(linear);
+                    if let Some(v) = params.linear_tolerance
+                        && !tolerance.set_linear(v)
+                    {
+                        let msg = format!("`linear_tolerance` {v} must be finite and positive");
+                        return Err(self.refusal(&feature.command, feature, msg));
                     }
-                    if let Some(angular) = params.angular_tolerance {
-                        tolerance.set_angular(angular);
+                    if let Some(v) = params.angular_tolerance
+                        && !tolerance.set_angular(v)
+                    {
+                        let msg = format!("`angular_tolerance` {v} must be finite and positive");
+                        return Err(self.refusal(&feature.command, feature, msg));
                     }
+                    use cadio_kernel::recognition as rec;
                     match params.mode {
-                        DefeatureMode::Holes => {
-                            cadio_kernel::recognition::defeature_holes(target, tolerance)
-                        }
-                        DefeatureMode::Chamfers => {
-                            cadio_kernel::recognition::defeature_chamfers(target, tolerance)
-                        }
-                        DefeatureMode::Pockets => {
-                            cadio_kernel::recognition::defeature_pockets(target, tolerance)
-                        }
+                        DefeatureMode::Holes => rec::defeature_holes(target, tolerance),
+                        DefeatureMode::Chamfers => rec::defeature_chamfers(target, tolerance),
+                        DefeatureMode::Pockets => rec::defeature_pockets(target, tolerance),
                         DefeatureMode::Faces => {
-                            let face_ids = resolve_face_selectors(target, &params.faces).map_err(
-                                |reason| self.refusal(&feature.command, feature, reason),
-                            )?;
-                            cadio_kernel::recognition::defeature_faces(target, &face_ids)
+                            let face_ids = resolve_face_selectors(target, &params.faces)
+                                .map_err(|r| self.refusal(&feature.command, feature, r))?;
+                            rec::defeature_faces(target, &face_ids)
                         }
                     }
                     .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))?
