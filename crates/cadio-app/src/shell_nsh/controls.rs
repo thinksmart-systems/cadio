@@ -1191,7 +1191,13 @@ pub fn workbench(
     let patch_pending = computed(move || diff_state.get().1);
     let source_side = computed(move || source_open.get().0 && !split.get());
     let dock_override = signal(None::<dock::Side>);
-    dock::install_auto_focus(diff_state, agent_open, source_side, dock_override);
+    dock::install_auto_focus(
+        diff_state,
+        agent_open,
+        source_side,
+        design_open,
+        dock_override,
+    );
     let task_open = computed(move || {
         changed.get();
         w.read(workspace::has_task)
@@ -1452,11 +1458,11 @@ pub fn workbench(
                     let mut shell = col().w(move || px(side_width())).h_full().flex_shrink_0();
                     if show_tabs {
                         shell = shell.child(dock::tab_bar(
-                            w,
                             active,
                             diff_open.get(),
                             patch_pending.get(),
                             source_side.get(),
+                            design_open.get(),
                             agent_open.get(),
                             dock_override,
                         ));

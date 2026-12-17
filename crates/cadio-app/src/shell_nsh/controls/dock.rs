@@ -2,7 +2,6 @@
 //! Patch Review, Compare, and Agent Journal all live in the right dock so the
 //! bottom of the workbench never stacks multiple drawers above the status bar.
 
-use super::Window;
 use ely_nsh_base::{ButtonVariant, Size};
 use nsh_core::prelude::*;
 use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
@@ -41,6 +40,7 @@ pub(super) fn resolve_side(input: DockInputs) -> Side {
         Some(Side::Diff) if input.diff_open => return Side::Diff,
         Some(Side::Source) if input.source_side => return Side::Source,
         Some(Side::Review) if input.agent_open => return Side::Review,
+        Some(Side::Design) if input.design_open => return Side::Design,
         Some(Side::Properties) if input.diff_open || input.agent_open => return Side::Properties,
         _ => {}
     }
@@ -78,6 +78,7 @@ pub(super) fn install_auto_focus(
     diff_state: Memo<(bool, bool, u64)>,
     agent_open: Memo<bool>,
     source_side: Memo<bool>,
+    design_open: Memo<bool>,
     dock_override: Signal<Option<Side>>,
 ) {
     let prev = std::cell::Cell::new((false, 0u64, false, false));
@@ -85,6 +86,7 @@ pub(super) fn install_auto_focus(
         let (d_open, _, d_gen) = diff_state.get();
         let a_open = agent_open.get();
         let s_open = source_side.get();
+        let des_open = design_open.get();
         let (was_d, was_gen, was_a, was_s) = prev.replace((d_open, d_gen, a_open, s_open));
         if d_open && (!was_d || d_gen != was_gen) {
             dock_override.set(Some(Side::Diff));
@@ -96,19 +98,20 @@ pub(super) fn install_auto_focus(
             || (matches!(dock_override.get_untracked(), Some(Side::Diff)) && !d_open)
             || (matches!(dock_override.get_untracked(), Some(Side::Source)) && !s_open)
             || (matches!(dock_override.get_untracked(), Some(Side::Review)) && !a_open)
+            || (matches!(dock_override.get_untracked(), Some(Side::Design)) && !des_open)
         {
             dock_override.set(None);
         }
     });
 }
 
-/// Renders the compact right-dock tab bar when Patch/Compare or Agent coexists with Inspector/Code.
+/// Renders the compact right-dock tab bar when Patch/Compare or Agent coexists with other panels.
 pub(super) fn tab_bar(
-    _w: Window,
     active: Side,
     diff_open: bool,
     patch_pending: bool,
     source_side: bool,
+    design_open: bool,
     agent_open: bool,
     dock_override: Signal<Option<Side>>,
 ) -> View {
@@ -137,6 +140,7 @@ pub(super) fn tab_bar(
     let mut tabs = view()
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .w_full()
         .flex_shrink_0()
@@ -153,6 +157,9 @@ pub(super) fn tab_bar(
     }
     if source_side {
         tabs = tabs.child(tab_btn("source", "Code", Side::Source));
+    }
+    if design_open {
+        tabs = tabs.child(tab_btn("design", "Design", Side::Design));
     }
     if agent_open {
         tabs = tabs.child(tab_btn("agent", "Agent", Side::Review));
@@ -238,6 +245,18 @@ mod tests {
                 ..Default::default()
             }),
             Side::Source
+        );
+        // Design panel stays reachable via override while auxiliary panels are open.
+        assert_eq!(
+            resolve_side(DockInputs {
+                side_open: true,
+                diff_open: true,
+                agent_open: true,
+                design_open: true,
+                override_tab: Some(Side::Design),
+                ..Default::default()
+            }),
+            Side::Design
         );
     }
 }
