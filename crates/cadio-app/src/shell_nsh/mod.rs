@@ -64,8 +64,9 @@ pub fn native_workbench(
     let agent_core = Rc::new(RefCell::new(crate::agent::AgentCore::new()));
     agent::mount(state.clone(), agent_core.clone(), changed);
     alan_bar::mount(state.clone(), agent_core, changed);
-    let viewport = viewport::viewport(state.clone(), changed);
-    controls::workbench(state, changed, viewport)
+    let camera_rev = signal(0_u64);
+    let viewport = viewport::viewport(state.clone(), changed, camera_rev);
+    controls::workbench_with_camera(state, changed, camera_rev, viewport)
 }
 
 #[cfg(feature = "nsh")]

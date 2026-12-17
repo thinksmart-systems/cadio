@@ -14,8 +14,9 @@ fn KeyboardRoot() -> impl IntoElement {
     let _agent = nsh_ui_sdk::use_agent_root();
     let w = WORK.with(|s| s.borrow().as_ref().unwrap().clone());
     let changed = signal(0);
-    let scene = crate::shell_nsh::viewport::viewport(w.clone(), changed);
-    crate::shell_nsh::workbench(w, changed, scene)
+    let camera_rev = signal(0);
+    let scene = crate::shell_nsh::viewport::viewport(w.clone(), changed, camera_rev);
+    crate::shell_nsh::controls::workbench_with_camera(w, changed, camera_rev, scene)
 }
 struct Keyboard {
     core: Core<ApproxTextEngine>,

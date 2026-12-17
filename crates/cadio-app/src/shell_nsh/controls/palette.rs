@@ -67,8 +67,10 @@ pub(super) fn render(w: Window) -> View {
         )
         .on_change(move |v: &str| {
             change_parts.set_query(v);
-            query_rev.update(|n| *n = n.wrapping_add(1));
-            let _ = w.run("ui.picker_query", json!({"query": v}));
+            batch(|| {
+                query_rev.update(|n| *n = n.wrapping_add(1));
+                let _ = w.run("ui.picker_query", json!({"query": v}));
+            });
         });
     let alan_strip = dynamic(move || {
         w.changed.get();
@@ -118,13 +120,15 @@ pub(super) fn render(w: Window) -> View {
                 "palette:alan_undo",
                 "Undo Alan",
                 move || {
-                    for _ in 0..rollback_steps {
-                        let _ = w.run("edit.undo", json!({}));
-                    }
-                    w.workbench_event(|s| {
-                        let rev = s.session().revision();
-                        s.alan_bar.mark_undone(rev);
-                        Ok(())
+                    batch(|| {
+                        for _ in 0..rollback_steps {
+                            let _ = w.run("edit.undo", json!({}));
+                        }
+                        w.workbench_event(|s| {
+                            let rev = s.session().revision();
+                            s.alan_bar.mark_undone(rev);
+                            Ok(())
+                        });
                     });
                 },
             ));

@@ -227,7 +227,7 @@ fn vs_highlight_edge(in: In) -> HOut {
 
 struct IdOut {
     @builtin(position) clip: vec4<f32>,
-    @location(0) id: u32,
+    @location(0) @interpolate(flat) id: u32,
     @location(1) world_pos: vec3<f32>,
 };
 

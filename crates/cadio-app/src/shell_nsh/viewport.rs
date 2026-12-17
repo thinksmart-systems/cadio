@@ -32,6 +32,7 @@ struct Geometry {
     reference: bool,
     scene: Vec<SceneEntity>,
     ids: Vec<EntityId>,
+    id_strings: Vec<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -84,16 +85,18 @@ impl Snapshot {
             .map(|s| s.geometry.clone())
             .unwrap_or_else(|| {
                 let scene = displayed_scene(wb).into_owned();
-                let ids = scene
+                let ids: Vec<EntityId> = scene
                     .iter()
                     .filter(|e| gpu::drawn(e))
                     .map(|e| e.id.clone())
                     .collect();
+                let id_strings = ids.iter().map(ToString::to_string).collect();
                 Arc::new(Geometry {
                     key,
                     reference,
                     scene,
                     ids,
+                    id_strings,
                 })
             });
         let view = CameraView {
@@ -109,16 +112,24 @@ impl Snapshot {
         let epoch = old.map_or(1, |s| s.epoch + u64::from(s.view != view));
         let selection = v.selection();
         let t = crate::theme::tokens(dark);
-        let diagnostics = Diagnostics::read(wb, geometry.ids.iter());
+        let diagnostics = Diagnostics::read(
+            wb,
+            geometry
+                .id_strings
+                .iter()
+                .map(|s| Cow::Borrowed(s.as_str())),
+        );
         let mut highlights = Vec::new();
-        for (i, id) in geometry.ids.iter().enumerate() {
-            if let Some((c, alpha)) = diagnostics.tint(&id.to_string(), &t) {
-                highlights.push(gpu::Highlight {
-                    kind: gpu::HighlightKind::Entity,
-                    entity: i as u32,
-                    index: 0,
-                    rgba: gpu::linear(c.r, c.g, c.b, alpha),
-                });
+        if !diagnostics.is_empty() {
+            for (i, id) in geometry.id_strings.iter().enumerate() {
+                if let Some((c, alpha)) = diagnostics.tint(id, &t) {
+                    highlights.push(gpu::Highlight {
+                        kind: gpu::HighlightKind::Entity,
+                        entity: i as u32,
+                        index: 0,
+                        rgba: gpu::linear(c.r, c.g, c.b, alpha),
+                    });
+                }
             }
         }
         if let Some(bore) = review.rollback_preview.as_ref().and_then(|p| p.bore) {
@@ -166,17 +177,21 @@ impl Snapshot {
                 })
                 .take(gpu::MAX_HIGHLIGHTS),
         );
-        for (i, id) in geometry.ids.iter().enumerate() {
-            let id = id.to_string();
-            let tint = source_tint(wb, &id, &t)
-                .or_else(|| review.pending.as_ref().and_then(|p| patch_tint(p, &id, &t)));
-            if let Some((c, alpha)) = tint {
-                highlights.push(gpu::Highlight {
-                    kind: gpu::HighlightKind::Entity,
-                    entity: i as u32,
-                    index: 0,
-                    rgba: gpu::linear(c.r, c.g, c.b, alpha),
-                });
+        if !wb.source_tints().0.is_empty()
+            || !wb.source_hover_ids().is_empty()
+            || review.pending.is_some()
+        {
+            for (i, id) in geometry.id_strings.iter().enumerate() {
+                let tint = source_tint(wb, id, &t)
+                    .or_else(|| review.pending.as_ref().and_then(|p| patch_tint(p, id, &t)));
+                if let Some((c, alpha)) = tint {
+                    highlights.push(gpu::Highlight {
+                        kind: gpu::HighlightKind::Entity,
+                        entity: i as u32,
+                        index: 0,
+                        rgba: gpu::linear(c.r, c.g, c.b, alpha),
+                    });
+                }
             }
         }
         highlights.truncate(gpu::MAX_HIGHLIGHTS);
@@ -228,6 +243,7 @@ struct ModelRenderer {
     shared: SharedFrame,
     renderer: Option<gpu::Renderer>,
     mesh: Option<(Arc<Geometry>, usize, usize, gpu::Mesh)>,
+    last_paint: Option<(u64, u32, u32, u32)>,
     first: bool,
 }
 
@@ -254,49 +270,64 @@ impl GpuRenderer for ModelRenderer {
             return;
         };
         let geometry = &snapshot.geometry;
-        let density = gpu::Renderer::density(&geometry.scene, camera, vp);
-        let edges = gpu::Renderer::edge_density(&geometry.scene, camera, vp);
-        if self
-            .mesh
-            .as_ref()
-            .is_none_or(|(g, d, e, _)| !Arc::ptr_eq(g, geometry) || *d != density || *e != edges)
-        {
-            self.mesh = Some((
-                geometry.clone(),
-                density,
-                edges,
-                renderer.upload_studio(&geometry.scene, camera, vp, geometry.reference),
-            ));
-        }
-        let mesh = &self.mesh.as_ref().expect("uploaded mesh").3;
-        let style = snapshot.display;
-        renderer.set_line_scale(frame.scale());
-        renderer.set_camera(camera);
-        renderer.set_material(match snapshot.material {
-            MaterialPreset::Clay => gpu::MaterialPreset::Clay,
-            MaterialPreset::Slate => gpu::MaterialPreset::Slate,
-            MaterialPreset::Aluminum => gpu::MaterialPreset::Aluminum,
-            MaterialPreset::Acrylic => gpu::MaterialPreset::Acrylic,
-        });
-        renderer.set_parts(style.paints_faces(), style.paints_edges());
-        renderer.set_ghost(style.see_through());
-        let t = crate::theme::tokens(snapshot.dark);
-        let edge = if style.paints_faces() {
-            t.body_edge
-        } else {
-            t.ink
-        };
-        let byte = |x: f32| (255. * x).round() as u8;
-        renderer.set_edge_colour((byte(edge.r), byte(edge.g), byte(edge.b)));
-        renderer.set_section_plane(snapshot.view.plane);
-        renderer.set_ground_shadow(
-            style.paints_faces() && !style.see_through() && snapshot.view.plane == [0.; 4],
+        let paint_key = (
+            snapshot.paint_revision,
+            width,
+            height,
+            frame.scale().to_bits(),
         );
-        renderer.set_highlights(&snapshot.highlights);
-        renderer.set_gizmos(&snapshot.gizmos);
         let target = frame.target().clone();
         let format = frame.format();
-        renderer.encode_display(mesh, matrix, &target, format, frame.encoder());
+        if self.last_paint == Some(paint_key)
+            && self
+                .mesh
+                .as_ref()
+                .is_some_and(|(g, _, _, _)| Arc::ptr_eq(g, geometry))
+        {
+            renderer.encode_present(&target, format, frame.encoder());
+        } else {
+            let density = gpu::Renderer::density(&geometry.scene, camera, vp);
+            let edges = gpu::Renderer::edge_density(&geometry.scene, camera, vp);
+            if self.mesh.as_ref().is_none_or(|(g, d, e, _)| {
+                !Arc::ptr_eq(g, geometry) || *d != density || *e != edges
+            }) {
+                self.mesh = Some((
+                    geometry.clone(),
+                    density,
+                    edges,
+                    renderer.upload_studio(&geometry.scene, camera, vp, geometry.reference),
+                ));
+            }
+            let mesh = &self.mesh.as_ref().expect("uploaded mesh").3;
+            let style = snapshot.display;
+            renderer.set_line_scale(frame.scale());
+            renderer.set_camera(camera);
+            renderer.set_material(match snapshot.material {
+                MaterialPreset::Clay => gpu::MaterialPreset::Clay,
+                MaterialPreset::Slate => gpu::MaterialPreset::Slate,
+                MaterialPreset::Aluminum => gpu::MaterialPreset::Aluminum,
+                MaterialPreset::Acrylic => gpu::MaterialPreset::Acrylic,
+            });
+            renderer.set_parts(style.paints_faces(), style.paints_edges());
+            renderer.set_ghost(style.see_through());
+            let t = crate::theme::tokens(snapshot.dark);
+            let edge = if style.paints_faces() {
+                t.body_edge
+            } else {
+                t.ink
+            };
+            let byte = |x: f32| (255. * x).round() as u8;
+            renderer.set_edge_colour((byte(edge.r), byte(edge.g), byte(edge.b)));
+            renderer.set_section_plane(snapshot.view.plane);
+            renderer.set_ground_shadow(
+                style.paints_faces() && !style.see_through() && snapshot.view.plane == [0.; 4],
+            );
+            renderer.set_highlights(&snapshot.highlights);
+            renderer.set_gizmos(&snapshot.gizmos);
+            renderer.encode_display(mesh, matrix, &target, format, frame.encoder());
+            self.last_paint = Some(paint_key);
+        }
+        let mesh = &self.mesh.as_ref().expect("uploaded mesh").3;
         if self.first {
             frame.emit("ready", json!({"width":width,"height":height,"entities":geometry.ids.len(),"format":format!("{format:?}")}));
             self.first = false;
@@ -422,6 +453,21 @@ impl Interaction {
         if request.click && std::env::var_os("CADIO_TRACE_VIEW").is_some() {
             eprintln!("CADIO_VIEWPORT id-pick {:?} edge={edge}", hit);
         }
+        if !request.click && !edge {
+            let preselect = s.view().selection().preselect();
+            let unchanged = match (&hit, preselect) {
+                (None, None) => true,
+                (Some((entity, index)), Some(p)) => {
+                    p.kind == PickKind::Face
+                        && p.index == *index as usize
+                        && p.entity.to_string() == *entity
+                }
+                _ => false,
+            };
+            if unchanged {
+                return;
+            }
+        }
         drop(wb);
         match hit {
             Some((entity, index)) if !edge => {
@@ -461,7 +507,11 @@ impl Interaction {
     }
 }
 
-pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement {
+pub(super) fn viewport(
+    state: Shared,
+    changed: Signal<u64>,
+    camera_rev: Signal<u64>,
+) -> impl IntoElement {
     let ready = signal(false);
     let software = std::env::var("CADIO_SOFTWARE_RENDERING").as_deref() == Ok("1");
     let fallback = signal(software);
@@ -489,6 +539,7 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
             shared: frame.clone(),
             renderer: None,
             mesh: None,
+            last_paint: None,
             first: true,
         }
     });
@@ -545,6 +596,7 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
     // scene invalidate a GPU frame. Pointer picks have their own serial and still wake it.
     let paint_revision = computed(move || {
         changed.get();
+        camera_rev.get();
         let size = bounds.get();
         let mut wb = publish.borrow_mut();
         if size[0] > 0. && size[1] > 0. {
@@ -557,7 +609,12 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
             .clone();
         let next = Snapshot::new(&wb, size, Some(&old));
         let revision = next.paint_revision;
-        old_frame.lock().unwrap_or_else(|e| e.into_inner()).snapshot = Arc::new(next);
+        if next.paint_revision != old.paint_revision
+            || next.epoch != old.epoch
+            || !Arc::ptr_eq(&next.geometry, &old.geometry)
+        {
+            old_frame.lock().unwrap_or_else(|e| e.into_inner()).snapshot = Arc::new(next);
+        }
         revision
     });
     let gpu = gpu
@@ -589,8 +646,10 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
         let size = [b.size.width.0, b.size.height.0];
         if bounds.get_untracked() != size {
             size_state.borrow_mut().resize_viewport(size[0], size[1]);
-            bounds.set(size);
-            changed.update(|n| *n = n.wrapping_add(1));
+            batch(|| {
+                bounds.set(size);
+                changed.update(|n| *n = n.wrapping_add(1));
+            });
         }
         let state = size_state.clone();
         spawn(async move {
@@ -664,13 +723,13 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
             }
             Some(Motion::Pan([dx, dy])) => command(
                 &move_input.state,
-                changed,
+                camera_rev,
                 "view.pan",
                 json!({"dx":dx,"dy":dy}),
             ),
             Some(Motion::Orbit([dx, dy])) => command(
                 &move_input.state,
-                changed,
+                camera_rev,
                 "view.orbit",
                 json!({"yaw":-dx*0.01,"pitch":-dy*0.01}),
             ),
@@ -745,7 +804,7 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
         if lines != 0. {
             command(
                 &wheel_state,
-                changed,
+                camera_rev,
                 "view.zoom",
                 json!({"factor":(-lines*0.12).exp(),"x":e.position.x.0,"y":e.position.y.0}),
             );
@@ -755,7 +814,7 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
         if e.delta.0 != 0.0 {
             command(
                 &pinch,
-                changed,
+                camera_rev,
                 "view.zoom",
                 json!({"factor":1./(1.+e.delta.0).max(0.01),"x":e.position.x.0,"y":e.position.y.0}),
             );
@@ -763,21 +822,32 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
     });
     let gpu = gpu.on_native_event(move |e: &NativeEvent| events.result(e));
     let overlay_state = state.clone();
-    let under = canvas(move || {
-        changed.get();
+    let under_key_state = state.clone();
+    let under_key = computed(move || {
+        let tick = changed.get();
         let size = bounds.get();
-        let wb = state.borrow();
-        let s = wb.session();
-        let t = colors();
+        let software_active = fallback.get() && !ready.get();
+        let wb = under_key_state.borrow();
+        (
+            size,
+            wb.dark,
+            wb.session().view().grid(),
+            wb.sketch_open(),
+            software_active.then(|| (tick, camera_rev.get())),
+        )
+    });
+    let under = canvas(move || {
+        let (size, is_dark, grid_enabled, sketch_open, software_tick) = under_key.get();
+        let t = crate::theme::tokens(is_dark);
         let vp = Viewport::new(size[0], size[1]);
         let mut paint = Painter::new();
-        if s.view().grid() {
+        if grid_enabled {
             let spacing = 20.;
             paint = paint
                 .begin_path()
                 .stroke_color(color!(t, grid_major))
                 .line_width(1.25);
-            if wb.sketch_open() {
+            if sketch_open {
                 paint = paint.stroke_color(color!(t, sketch_grid)).line_width(1.);
                 let [cx, cy] = size.map(|span| (span * 0.5 + spacing * 0.5) % spacing);
                 for i in 0..=(size[0].max(size[1]) / spacing) as usize {
@@ -799,8 +869,9 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
             }
             paint = paint.stroke();
         }
-        if fallback.get() && !ready.get() {
-            paint = software_model(paint, &wb, vp, dark.get());
+        if software_tick.is_some() {
+            let wb = state.borrow();
+            paint = software_model(paint, &wb, vp, is_dark);
             paint = super::gizmo::paint(paint, &wb);
             if size[0] > 0.
                 && size[1] > 0.
@@ -818,42 +889,56 @@ pub(super) fn viewport(state: Shared, changed: Signal<u64>) -> impl IntoElement 
     .right(px(0.))
     .bottom(px(0.))
     .pointer_events(PointerEvents::None);
+    let marker_key_state = overlay_state.clone();
+    let marker_key = computed(move || {
+        let tick = changed.get();
+        let wb = marker_key_state.borrow();
+        let has_patch = wb.review().pending.is_some();
+        (
+            has_patch.then(|| (tick, camera_rev.get(), bounds.get())),
+            marquee.get(),
+            wb.dark,
+        )
+    });
     let marker = canvas(move || {
-        changed.get();
-        let wb = overlay_state.borrow();
-        let [w, h] = bounds.get();
+        let (patch_state, marquee_rect, is_dark) = marker_key.get();
         let mut p = Painter::new();
-        if let Some(patch) = wb.review().pending.as_ref() {
-            p = p
-                .begin_path()
-                .line_dash(&[px(4.), px(3.)])
-                .stroke_color(color!(colors(), axis_x));
-            for wire in &patch.removed_wireframes {
-                let mut start = true;
-                for v in wire {
-                    if let Some(projected) = wb
-                        .session()
-                        .view()
-                        .camera()
-                        .project(*v, Viewport::new(w, h))
-                    {
-                        let a = projected.screen;
-                        p = if start {
-                            p.move_to(a.x, a.y)
+        if let Some((_, _, [w, h])) = patch_state {
+            let wb = overlay_state.borrow();
+            if let Some(patch) = wb.review().pending.as_ref() {
+                let t = crate::theme::tokens(is_dark);
+                p = p
+                    .begin_path()
+                    .line_dash(&[px(4.), px(3.)])
+                    .stroke_color(color!(t, axis_x));
+                for wire in &patch.removed_wireframes {
+                    let mut start = true;
+                    for v in wire {
+                        if let Some(projected) = wb
+                            .session()
+                            .view()
+                            .camera()
+                            .project(*v, Viewport::new(w, h))
+                        {
+                            let a = projected.screen;
+                            p = if start {
+                                p.move_to(a.x, a.y)
+                            } else {
+                                p.line_to(a.x, a.y)
+                            };
+                            start = false;
                         } else {
-                            p.line_to(a.x, a.y)
-                        };
-                        start = false;
-                    } else {
-                        start = true;
+                            start = true;
+                        }
                     }
                 }
+                p = p.stroke().line_dash(&[]);
             }
-            p = p.stroke().line_dash(&[]);
         }
-        if let Some(([x, y], [u, v])) = marquee.get() {
+        if let Some(([x, y], [u, v])) = marquee_rect {
+            let t = crate::theme::tokens(is_dark);
             p.begin_path()
-                .stroke_color(color!(colors(), accent))
+                .stroke_color(color!(t, accent))
                 .move_to(x, y)
                 .line_to(u, y)
                 .line_to(u, v)
@@ -984,7 +1069,13 @@ fn software_model(mut paint: Painter, wb: &Workbench, vp: Viewport, dark: bool) 
     let style = v.display();
     let patch = wb.review().pending.as_ref();
     let scene = displayed_scene(wb);
-    let diagnostics = Diagnostics::read(wb, scene.iter().filter(|e| gpu::drawn(e)).map(|e| &e.id));
+    let diagnostics = Diagnostics::read(
+        wb,
+        scene
+            .iter()
+            .filter(|e| gpu::drawn(e))
+            .map(|e| Cow::Owned(e.id.to_string())),
+    );
     let frame = if style.paints_faces() {
         cadio_viewer::Frame::build(&scene, v.camera(), vp)
     } else {

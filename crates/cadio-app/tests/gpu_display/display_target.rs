@@ -130,7 +130,7 @@ fn read_display(
     let slice = result.slice(..);
     slice.map_async(wgpu::MapMode::Read, |status| status.unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    let mapped = slice.get_mapped_range();
+    let mapped = slice.get_mapped_range().unwrap();
     mapped
         .as_chunks::<4>()
         .0

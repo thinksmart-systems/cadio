@@ -468,7 +468,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_surface"),
                 compilation_options: Default::default(),
-                buffers: &[VERTEX_LAYOUT],
+                buffers: &[Some(VERTEX_LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -523,7 +523,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_surface"),
                 compilation_options: Default::default(),
-                buffers: &[VERTEX_LAYOUT],
+                buffers: &[Some(VERTEX_LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -571,7 +571,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_edge"),
                 compilation_options: Default::default(),
-                buffers: &[VERTEX_LAYOUT],
+                buffers: &[Some(VERTEX_LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -620,7 +620,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_surface"),
                 compilation_options: Default::default(),
-                buffers: &[VERTEX_LAYOUT],
+                buffers: &[Some(VERTEX_LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -678,7 +678,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_edge"),
                 compilation_options: Default::default(),
-                buffers: &[VERTEX_LAYOUT],
+                buffers: &[Some(VERTEX_LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -729,7 +729,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_face_identity"),
                 compilation_options: Default::default(),
-                buffers: &[VERTEX_LAYOUT],
+                buffers: &[Some(VERTEX_LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -775,7 +775,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_highlight_edge"),
                 compilation_options: Default::default(),
-                buffers: &[VERTEX_LAYOUT],
+                buffers: &[Some(VERTEX_LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -821,7 +821,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_surface"),
                 compilation_options: Default::default(),
-                buffers: &[VERTEX_LAYOUT],
+                buffers: &[Some(VERTEX_LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -875,7 +875,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_section_cap"),
                 compilation_options: Default::default(),
-                buffers: &[VERTEX_LAYOUT],
+                buffers: &[Some(VERTEX_LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -929,7 +929,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_shadow"),
                 compilation_options: Default::default(),
-                buffers: &[VERTEX_LAYOUT],
+                buffers: &[Some(VERTEX_LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -968,7 +968,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_gizmo"),
                 compilation_options: Default::default(),
-                buffers: &[GIZMO_VERTEX_LAYOUT],
+                buffers: &[Some(GIZMO_VERTEX_LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -1007,7 +1007,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_gizmo"),
                 compilation_options: Default::default(),
-                buffers: &[GIZMO_VERTEX_LAYOUT],
+                buffers: &[Some(GIZMO_VERTEX_LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -1046,7 +1046,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_gizmo"),
                 compilation_options: Default::default(),
-                buffers: &[GIZMO_VERTEX_LAYOUT],
+                buffers: &[Some(GIZMO_VERTEX_LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -1087,7 +1087,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_id"),
                 compilation_options: Default::default(),
-                buffers: &[VERTEX_LAYOUT],
+                buffers: &[Some(VERTEX_LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -1139,7 +1139,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_id"),
                 compilation_options: Default::default(),
-                buffers: &[VERTEX_LAYOUT],
+                buffers: &[Some(VERTEX_LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -1623,10 +1623,8 @@ impl Renderer {
 
     /// Which face is under this pixel, or `None` where there is nothing.
     ///
-    /// The identity is the face, not the triangle: every vertex of a curved wall carries its
-    /// face's id, so a pointer anywhere on that wall answers with the same number.
-    /// The full identity image is cached per `(mesh.generation, view_projection)` so repeated
-    /// queries with a stationary camera and mesh need no GPU pass or blocking poll.
+    /// Caches the full identity image per `(mesh.generation, view_projection, clip_plane)` so
+    /// repeated queries on a stationary camera need no GPU pass or blocking poll.
     pub fn pick(
         &self,
         mesh: &Mesh,
@@ -1639,6 +1637,7 @@ impl Renderer {
         }
         let bits = matrix_bits(view_projection);
         let clip_bits = self.section_plane.get().map(f32::to_bits);
+        let pixels = (self.width as usize) * (self.height as usize);
         let pixel_index = (y as usize) * (self.width as usize) + (x as usize);
         if let Some(cache) = self.pick_cache.borrow().as_ref()
             && cache.mesh_generation == mesh.generation
@@ -1648,39 +1647,68 @@ impl Renderer {
             return unpack_pick(cache.ids[pixel_index]);
         }
 
-        if mesh.count == 0 {
-            *self.pick_cache.borrow_mut() = Some(PickCache {
-                mesh_generation: mesh.generation,
-                matrix_bits: bits,
-                clip_bits,
-                ids: vec![0; (self.width as usize) * (self.height as usize)],
+        let mut ids = self
+            .pick_cache
+            .borrow_mut()
+            .take()
+            .map_or_else(Vec::new, |mut c| {
+                c.ids.clear();
+                c.ids
             });
-            return None;
-        }
+        let answer = if mesh.count == 0 {
+            ids.resize(pixels, 0);
+            None
+        } else {
+            self.queue.write_buffer(
+                &self.uniforms,
+                0,
+                bytemuck::bytes_of(&self.uniforms(mesh, view_projection)),
+            );
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("cadio ids"),
+                });
+            self.encode_ids(mesh, &mut encoder);
+            ids.reserve(pixels);
+            self.readback_texture(
+                self.targets.ids.texture(),
+                &self.pick_readback,
+                "cadio id readback",
+                encoder,
+                |row| ids.extend_from_slice(bytemuck::cast_slice(row)),
+            );
+            self.pick_passes.set(self.pick_passes.get() + 1);
+            ids.get(pixel_index).copied().and_then(unpack_pick)
+        };
+        *self.pick_cache.borrow_mut() = Some(PickCache {
+            mesh_generation: mesh.generation,
+            matrix_bits: bits,
+            clip_bits,
+            ids,
+        });
+        answer
+    }
 
-        self.queue.write_buffer(
-            &self.uniforms,
-            0,
-            bytemuck::bytes_of(&self.uniforms(mesh, view_projection)),
-        );
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("cadio ids"),
-            });
-        self.encode_ids(mesh, &mut encoder);
-
+    fn readback_texture(
+        &self,
+        texture: &wgpu::Texture,
+        slot: &std::cell::RefCell<Option<wgpu::Buffer>>,
+        label: &'static str,
+        mut encoder: wgpu::CommandEncoder,
+        mut on_chunk: impl FnMut(&[u8]),
+    ) {
         let unpadded = self.width * 4;
         let bytes_per_row = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let readback = self.ensure_readback(
-            &self.pick_readback,
-            "cadio id readback",
+            slot,
+            label,
             u64::from(bytes_per_row) * u64::from(self.height),
         );
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: self.targets.ids.texture(),
+                texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -1703,27 +1731,17 @@ impl Renderer {
         let slice = readback.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        let mut ids = Vec::with_capacity((self.width as usize) * (self.height as usize));
-        {
-            let mapped = slice.get_mapped_range();
-            let row_bytes = unpadded as usize;
-            for row in 0..self.height as usize {
-                let start = row * (bytes_per_row as usize);
-                for &chunk in mapped[start..start + row_bytes].as_chunks::<4>().0 {
-                    ids.push(u32::from_le_bytes(chunk));
+        if let Ok(mapped) = slice.get_mapped_range() {
+            if bytes_per_row == unpadded {
+                on_chunk(&mapped[..(unpadded * self.height) as usize]);
+            } else {
+                for row in 0..self.height as usize {
+                    let start = row * (bytes_per_row as usize);
+                    on_chunk(&mapped[start..start + unpadded as usize]);
                 }
             }
         }
         readback.unmap();
-        self.pick_passes.set(self.pick_passes.get() + 1);
-        let answer = unpack_pick(ids[pixel_index]);
-        *self.pick_cache.borrow_mut() = Some(PickCache {
-            mesh_generation: mesh.generation,
-            matrix_bits: bits,
-            clip_bits,
-            ids,
-        });
-        answer
     }
 
     /// The size the target actually is, which is **not** always the size that was asked for: an adapter
@@ -1922,7 +1940,6 @@ impl Renderer {
     }
 
     /// Encode a CAD frame into an RGBA8 or BGRA8 UNORM native compositor attachment.
-    /// The caller owns submission. All colour pixels stay on the GPU.
     pub fn encode_display(
         &self,
         mesh: &Mesh,
@@ -1932,6 +1949,16 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
     ) {
         self.encode_scene(mesh, view_projection, encoder);
+        self.encode_present(target, format, encoder);
+    }
+
+    /// Re-present the last encoded scene without re-running the 3D scene pass.
+    pub fn encode_present(
+        &self,
+        target: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
         debug_assert!(matches!(
             format,
             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
@@ -1955,51 +1982,16 @@ impl Renderer {
             &target.create_view(&Default::default()),
             presentation::CAPTURE_FORMAT,
         );
-        // A texture copy's row pitch must be a multiple of 256 bytes, so the readback buffer is
-        // padded and the padding is stripped when the frame becomes an image.
-        let unpadded = width * 4;
-        let bytes_per_row = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let readback = self.ensure_readback(
+        let mut frame = Vec::with_capacity((width * height * 4) as usize);
+        self.readback_texture(
+            target,
             &self.frame_readback,
             "cadio readback",
-            u64::from(bytes_per_row) * u64::from(height),
-        );
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: target,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bytes_per_row),
-                    rows_per_image: Some(height),
-                },
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
+            encoder,
+            |chunk| {
+                frame.extend_from_slice(chunk);
             },
         );
-        self.queue.submit(Some(encoder.finish()));
-
-        let slice = readback.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        let mut frame = Vec::with_capacity((unpadded * height) as usize);
-        {
-            let mapped = slice.get_mapped_range();
-            for row in 0..height {
-                let start = (row * bytes_per_row) as usize;
-                frame.extend_from_slice(&mapped[start..start + unpadded as usize]);
-            }
-        }
-        readback.unmap();
         frame
     }
 }
@@ -2096,12 +2088,14 @@ fn shared_device() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
                     power_preference: wgpu::PowerPreference::HighPerformance,
                     compatible_surface: None,
                     force_fallback_adapter: false,
+                    ..Default::default()
                 }))
                 .or_else(|_| {
                     pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                         power_preference: wgpu::PowerPreference::LowPower,
                         compatible_surface: None,
                         force_fallback_adapter: true,
+                        ..Default::default()
                     }))
                 }) {
                     Ok(adapter) => adapter,

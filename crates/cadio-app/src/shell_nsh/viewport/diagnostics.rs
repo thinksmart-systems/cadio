@@ -8,7 +8,7 @@ pub(super) struct Diagnostics {
 }
 
 impl Diagnostics {
-    pub(super) fn read<'a>(w: &Workbench, ids: impl Iterator<Item = &'a EntityId>) -> Self {
+    pub(super) fn read<'a>(w: &Workbench, ids: impl Iterator<Item = Cow<'a, str>>) -> Self {
         let mut clashes: BTreeSet<_> = w.session().interfering_entities().into_iter().collect();
         clashes.extend(w.sweep_clashes().iter().cloned());
         let mut warnings = BTreeSet::new();
@@ -18,7 +18,7 @@ impl Diagnostics {
         if !w.findings_dismissed()
             && let Some(project) = w.session().design()
         {
-            let drawn: Vec<_> = ids.map(ToString::to_string).collect();
+            let drawn: Vec<_> = ids.collect();
             for finding in project.findings.iter().filter(|f| f.outcome != "ok") {
                 let set = if finding.subject == "interference" {
                     &mut clashes
@@ -27,12 +27,16 @@ impl Diagnostics {
                 };
                 for id in &drawn {
                     if check_names_entity(&finding.entity, id) {
-                        set.insert(id.clone());
+                        set.insert(id.as_ref().to_owned());
                     }
                 }
             }
         }
         Self { clashes, warnings }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.clashes.is_empty() && self.warnings.is_empty()
     }
 
     pub(super) fn tint(&self, id: &str, t: &crate::theme::Tokens) -> Option<(nsh_core::Rgba, f32)> {
