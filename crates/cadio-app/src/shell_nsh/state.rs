@@ -752,14 +752,13 @@ impl Workbench {
                 }
                 if id == "ui.agent_undo"
                     && let Some(seq) = params["sequence"].as_u64()
-                    && self
-                        .agent
-                        .journal
-                        .iter()
-                        .any(|entry| entry.sequence == seq && entry.command == "plan.run")
+                    && self.agent.journal.iter().any(|entry| {
+                        entry.sequence == seq
+                            && matches!(entry.command.as_str(), "plan.run" | "ui.sdk_act")
+                    })
                 {
                     return Err(refusal(
-                        "A plan may contain several edits. Review task restoration instead.",
+                        "A multi-step plan or UI action batch may contain several edits. Undo individual steps or review task restoration instead.",
                     ));
                 }
                 let ui = self.command_snapshot();

@@ -159,6 +159,22 @@ fn mounted_window_exposes_live_sdk_controls_and_executes_actions_over_socket() {
         "pressing the live nsh-ui-sdk Cylinder button via ui.sdk_act must create a body in the running window"
     );
 
+    // Single-step journal undo must refuse ui.sdk_act batches (which may contain multiple edits).
+    let status = ui.call("agent.status", json!({})).unwrap();
+    let sdk_seq = status["journal"]
+        .as_array()
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| entry["command"] == json!("ui.sdk_act"))
+                .and_then(|entry| entry["sequence"].as_u64())
+        })
+        .expect("ui.sdk_act journal entry");
+    let undo_err = ui
+        .call("ui.agent_undo", json!({ "sequence": sdk_seq }))
+        .expect_err("single-step ui.agent_undo must refuse ui.sdk_act batches");
+    assert_eq!(undo_err["kind"], json!("refused"), "{undo_err}");
+
     // 4. Closed schema rejects unknown parameters on both commands.
     let bad_sock = socket.clone();
     let bad_token = token.clone();
