@@ -1,7 +1,9 @@
 //! The window displays the same authenticated command history returned by agent.status.
-use super::controls::{Window, ely, named, pane};
+use super::controls::{
+    Window, named, pane,
+    ui::{self, BadgeVariant, ButtonVariant},
+};
 use crate::session::builtin::AgentFilterName;
-use ely_nsh_base::{BadgeVariant, ButtonVariant, Size};
 use nsh_core::prelude::*;
 use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
 use serde_json::json;
@@ -28,29 +30,29 @@ pub(super) fn filters(w: Window) -> View {
             w.read(|s| s.agent_filter == value)
         });
         let params = json!({"filter": filter});
-        let parts = use_button_parts(ButtonPartsConfig::new(format!("cadio.{name}"), label, {
-            let params = params.clone();
-            move || w.run("ui.agent_filter", params.clone())
-        }));
-        let btn = ely_nsh_base::button()
-            .label(label)
-            .size(Size::Small)
-            .variant(move || {
+        let btn = ui::reactive_button(
+            w,
+            format!("cadio.{name}"),
+            label,
+            move || {
                 if active.get() {
                     ButtonVariant::Primary
                 } else {
                     ButtonVariant::Quiet
                 }
-            })
-            .on_press(move || {
-                let _ = parts.press();
-            });
+            },
+            || false,
+            {
+                let params = params.clone();
+                move || w.run("ui.agent_filter", params.clone())
+            },
+        );
         tools = tools.child(named(
             w,
             name.to_owned(),
             Some("ui.agent_filter".into()),
             Some(params),
-            view().child(btn),
+            btn,
         ));
     }
     tools
@@ -81,7 +83,7 @@ pub(super) fn panel(w: Window) -> View {
     });
     tools = tools.child(dynamic(move || {
         if listening.get() {
-            ely::command_button(
+            ui::command_button(
                 w,
                 "agent.close",
                 "Disable",
@@ -90,7 +92,7 @@ pub(super) fn panel(w: Window) -> View {
                 ButtonVariant::Outline,
             )
         } else {
-            ely::command_button(
+            ui::command_button(
                 w,
                 "agent.listen",
                 "Enable",
@@ -173,9 +175,9 @@ pub(super) fn panel(w: Window) -> View {
                     )
                     .child(dynamic(move || {
                         if listening.get() {
-                            ely::status_badge("Agent connected", BadgeVariant::Live, Size::Small)
+                            ui::status_badge(w, "Agent connected", BadgeVariant::Live)
                         } else {
-                            ely::status_badge("Agent offline", BadgeVariant::Outline, Size::Small)
+                            ui::status_badge(w, "Agent offline", BadgeVariant::Outline)
                         }
                     })),
             )
@@ -240,7 +242,7 @@ pub(super) fn panel(w: Window) -> View {
                                             .text_size(px(t.text_caption))
                                             .text_color(crate::theme::nsh::dim),
                                     )
-                                    .child(ely::status_badge(outcome, badge_variant, Size::Small))
+                                    .child(ui::status_badge(w, outcome, badge_variant))
                                     .child(
                                         text(detail)
                                             .flex_1()
@@ -249,7 +251,7 @@ pub(super) fn panel(w: Window) -> View {
                                             .text_color(crate::theme::nsh::foreground),
                                     );
                                 if let Some(id) = e.locate_target().filter(|_| here) {
-                                    row = row.child(ely::command_button(
+                                    row = row.child(ui::command_button(
                                         w,
                                         format!("agent:locate:{}", e.sequence),
                                         "Locate",
@@ -276,7 +278,7 @@ pub(super) fn panel(w: Window) -> View {
                                     && e.ok
                                     && e.command != "plan.run"
                                 {
-                                    row = row.child(ely::command_button(
+                                    row = row.child(ui::command_button(
                                         w,
                                         format!("agent:undo:{}", e.sequence),
                                         "Undo",

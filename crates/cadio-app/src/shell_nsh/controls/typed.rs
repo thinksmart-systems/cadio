@@ -242,21 +242,21 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 .child(
                     row()
                         .gap(px(6.))
-                        .child(ely::command_button(
+                        .child(ui::command_button(
                             w,
                             format!("task:{short}:confirm"),
                             "Apply",
                             id,
                             json!({"commit":true}),
-                            ely_nsh_base::ButtonVariant::Accent,
+                            ui::ButtonVariant::Accent,
                         ))
-                        .child(ely::command_button(
+                        .child(ui::command_button(
                             w,
                             format!("task:{short}:cancel"),
                             "Cancel",
                             id,
                             json!({"cancel":true}),
-                            ely_nsh_base::ButtonVariant::Outline,
+                            ui::ButtonVariant::Outline,
                         )),
                 ),
         )
@@ -348,22 +348,22 @@ fn mate_preview_buttons(w: Window) -> View {
                                 let Some((id, value)) = active.get() else {
                                     return view();
                                 };
-                                ely::command_button(
+                                ui::command_button(
                                     w,
                                     "mate:commit",
                                     "Apply",
                                     "ui.mate_preview",
                                     json!({"id":id,"value":value,"commit":true}),
-                                    ely_nsh_base::ButtonVariant::Accent,
+                                    ui::ButtonVariant::Accent,
                                 )
                             }))
-                            .child(ely::command_button(
+                            .child(ui::command_button(
                                 w,
                                 "mate:cancel",
                                 "Cancel",
                                 "ui.mate_preview",
                                 json!({"id":id,"cancel":true}),
-                                ely_nsh_base::ButtonVariant::Outline,
+                                ui::ButtonVariant::Outline,
                             )),
                     ),
             )

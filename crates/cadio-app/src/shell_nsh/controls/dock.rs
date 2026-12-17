@@ -2,9 +2,11 @@
 //! Patch Review, Compare, and Agent Journal all live in the right dock so the
 //! bottom of the workbench never stacks multiple drawers above the status bar.
 
-use ely_nsh_base::{ButtonVariant, Size};
+use super::{
+    Window,
+    ui::{self, ButtonVariant},
+};
 use nsh_core::prelude::*;
-use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Side {
@@ -112,37 +114,35 @@ pub(super) fn install_auto_focus(
     });
 }
 
+pub(super) struct TabBarProps {
+    pub(super) active: Side,
+    pub(super) diff_open: bool,
+    pub(super) patch_pending: bool,
+    pub(super) source_side: bool,
+    pub(super) design_open: bool,
+    pub(super) agent_open: bool,
+    pub(super) dock_override: Signal<Option<Side>>,
+}
+
 /// Renders the compact right-dock tab bar when Patch/Compare or Agent coexists with other panels.
-pub(super) fn tab_bar(
-    active: Side,
-    diff_open: bool,
-    patch_pending: bool,
-    source_side: bool,
-    design_open: bool,
-    agent_open: bool,
-    dock_override: Signal<Option<Side>>,
-) -> View {
+pub(super) fn tab_bar(w: Window, props: TabBarProps) -> View {
+    let dock_override = props.dock_override;
     let tab_btn = |id: &'static str, label: &'static str, target: Side| {
-        let is_active = active == target;
-        let parts = use_button_parts(ButtonPartsConfig::new(
+        let variant = if props.active == target {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Quiet
+        };
+        ui::action_button(
+            w,
             format!("cadio.dock:tab:{id}"),
             label,
+            variant,
             move || {
                 dock_override.set(Some(target));
                 Ok(())
             },
-        ));
-        ely_nsh_base::button()
-            .label(label)
-            .size(Size::Small)
-            .variant(if is_active {
-                ButtonVariant::Primary
-            } else {
-                ButtonVariant::Quiet
-            })
-            .on_press(move || {
-                let _ = parts.press();
-            })
+        )
     };
     let mut tabs = view()
         .flex()
@@ -158,17 +158,21 @@ pub(super) fn tab_bar(
         .border_l(px(1.))
         .border_b(px(1.))
         .border_color(crate::theme::nsh::border);
-    if diff_open {
-        let label = if patch_pending { "Patch" } else { "Compare" };
+    if props.diff_open {
+        let label = if props.patch_pending {
+            "Patch"
+        } else {
+            "Compare"
+        };
         tabs = tabs.child(tab_btn("diff", label, Side::Diff));
     }
-    if source_side {
+    if props.source_side {
         tabs = tabs.child(tab_btn("source", "Code", Side::Source));
     }
-    if design_open {
+    if props.design_open {
         tabs = tabs.child(tab_btn("design", "Design", Side::Design));
     }
-    if agent_open {
+    if props.agent_open {
         tabs = tabs.child(tab_btn("agent", "Agent", Side::Review));
     }
     tabs.child(tab_btn("inspector", "Inspector", Side::Properties))

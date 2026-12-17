@@ -339,7 +339,6 @@ dependencies = [
  "cadio-model",
  "cadio-viewer",
  "dispatch2",
- "ely-nsh-base",
  "image",
  "nsh-agent-mcp",
  "nsh-base",
@@ -743,20 +742,6 @@ name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
-
-[[package]]
-name = "ely-nsh-base"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "462096aae7b05534e2dbf3ff44baad28c2c74eaab924d7ee2f7fcc74dbebe30b"
-dependencies = [
- "chrono",
- "inotify",
- "log",
- "nsh-base",
- "nsh-core",
- "serde_json",
-]
 
 [[package]]
 name = "encoding_rs"
@@ -1673,28 +1658,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "inotify"
-version = "0.11.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4cc00ea907cab49550b7da656f80ebb97be1b997d931fbcd28d39734e17ce592"
-dependencies = [
- "bitflags 2.13.2",
- "futures-util",
- "inotify-sys",
- "libc",
- "tokio",
-]
-
-[[package]]
-name = "inotify-sys"
-version = "0.1.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c033f80b2c113cdf91ab7a33faa9cbc014726dcad99880c8609af2a370edf37d"
-dependencies = [
- "libc",
-]
-
-[[package]]
 name = "io-extras"
 version = "0.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2088,7 +2051,6 @@ dependencies = [
  "unicode-linebreak",
  "unicode-segmentation",
  "unicode-width",
- "vte",
 ]
 
 [[package]]
@@ -2282,7 +2244,6 @@ name = "nsh-ui-sdk"
 version = "0.14.0"
 source = "git+https://github.com/realmorrisliu/nsh-ui-sdk?rev=648d829e1bfaf96109163317ca74e5b9277afd1b#648d829e1bfaf96109163317ca74e5b9277afd1b"
 dependencies = [
- "ely-nsh-base",
  "nsh-core",
  "nsh-ui-agent",
  "nsh-ui-behaviors",
@@ -3856,16 +3817,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "vte"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5924018406ce0063cd67f8e008104968b74b563ee1b85dde3ed1f7cb87d3dbd"
-dependencies = [
- "arrayvec",
- "memchr",
-]
 
 [[package]]
 name = "wait-timeout"
