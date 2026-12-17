@@ -18,6 +18,14 @@ struct Location {
 
 impl Session {
     pub(super) fn checkpoint(&mut self) {
+        self.checkpoint_with_authored_source(true);
+    }
+
+    pub(super) fn checkpoint_preserving_authored_source(&mut self) {
+        self.checkpoint_with_authored_source(false);
+    }
+
+    fn checkpoint_with_authored_source(&mut self, clear_authored_source: bool) {
         // Replay has no matching program prefix to restore. A live drag
         // records the state before its first change only.
         if self.recording && (!self.editing || !self.edit_snapshot) {
@@ -30,8 +38,10 @@ impl Session {
             self.redo.clear();
             self.edit_snapshot = self.editing;
         }
-        self.document.authored_rust_source = None;
-        self.document.ast_bindings = None;
+        if clear_authored_source {
+            self.document.authored_rust_source = None;
+            self.document.ast_bindings = None;
+        }
         if self.editing {
             self.edit_dirty = true;
         } else {

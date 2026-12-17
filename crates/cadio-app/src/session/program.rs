@@ -868,6 +868,7 @@ pub(crate) fn rust_edit(
     let mut document = evaluated.document;
     document.id = session.document.id.clone();
     document.units = session.unit();
+    document.entity_materials = session.entity_materials().clone();
     copy_configurations(session, &mut document);
     Ok((document, evaluated.bindings))
 }

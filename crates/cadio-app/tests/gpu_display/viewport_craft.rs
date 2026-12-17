@@ -1068,3 +1068,92 @@ fn triplanar_pbr_presets_per_entity_materials_and_external_pack_render_distinctl
     );
     let _ = std::fs::remove_dir_all(&pack_dir);
 }
+
+#[test]
+fn per_entity_materials_preserve_authored_rust_source_and_survive_rust_edits() {
+    let mut host = Host::new();
+    let created = call(
+        &mut host,
+        "doc.create_body",
+        json!({ "name": "plate", "width": 20.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+    );
+    assert!(created.ok, "doc.create_body: {created:?}");
+    let id = created.result.as_ref().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let lifted = call(&mut host, "observe.rust_dsl", json!({}));
+    assert!(lifted.ok, "observe.rust_dsl: {lifted:?}");
+    let base_source = lifted.result.as_ref().unwrap()["source"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let authored_v1 = format!("// authored-comment-v1\n{base_source}");
+    let applied_v1 = call(
+        &mut host,
+        "doc.apply_rust_dsl",
+        json!({ "source": authored_v1 }),
+    );
+    assert!(applied_v1.ok, "doc.apply_rust_dsl v1: {applied_v1:?}");
+    assert_eq!(
+        host.session().authored_rust_source(),
+        Some(authored_v1.as_str())
+    );
+
+    // Assigning and resetting a per-body material must preserve authored Rust source & AST bindings.
+    let assigned = call(
+        &mut host,
+        "view.material",
+        json!({ "material": "carbon_fiber", "entity": id }),
+    );
+    assert!(assigned.ok, "assign material: {assigned:?}");
+    assert_eq!(
+        host.session().authored_rust_source(),
+        Some(authored_v1.as_str()),
+        "assigning per-entity material must not discard authored Rust source"
+    );
+    assert!(
+        host.session().ast_bindings().is_some(),
+        "assigning per-entity material must not discard AST bindings"
+    );
+
+    let reset = call(
+        &mut host,
+        "view.material",
+        json!({ "material": "default", "entity": id }),
+    );
+    assert!(reset.ok, "reset material: {reset:?}");
+    assert_eq!(
+        host.session().authored_rust_source(),
+        Some(authored_v1.as_str()),
+        "resetting per-entity material must not discard authored Rust source"
+    );
+
+    // Re-assign material, then edit Rust source: material assignment must survive doc.apply_rust_dsl.
+    let reassigned = call(
+        &mut host,
+        "view.material",
+        json!({ "material": "brushed_aluminum", "entity": id }),
+    );
+    assert!(reassigned.ok);
+    let authored_v2 = format!("// authored-comment-v2\n{base_source}");
+    let applied_v2 = call(
+        &mut host,
+        "doc.apply_rust_dsl",
+        json!({ "source": authored_v2 }),
+    );
+    assert!(applied_v2.ok, "doc.apply_rust_dsl v2: {applied_v2:?}");
+    assert_eq!(
+        host.session().authored_rust_source(),
+        Some(authored_v2.as_str())
+    );
+    assert_eq!(
+        host.session()
+            .entity_materials()
+            .get(&id)
+            .map(String::as_str),
+        Some("brushed_aluminum"),
+        "doc.apply_rust_dsl must retain enclosing document entity_materials"
+    );
+}

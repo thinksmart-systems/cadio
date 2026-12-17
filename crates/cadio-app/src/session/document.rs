@@ -546,7 +546,7 @@ impl Session {
                 if self.document.entity_materials.get(&entity) == Some(&mat) {
                     return false;
                 }
-                self.checkpoint();
+                self.checkpoint_preserving_authored_source();
                 self.document.entity_materials.insert(entity, mat);
                 true
             }
@@ -554,7 +554,7 @@ impl Session {
                 if !self.document.entity_materials.contains_key(&entity) {
                     return false;
                 }
-                self.checkpoint();
+                self.checkpoint_preserving_authored_source();
                 self.document.entity_materials.remove(&entity);
                 true
             }
