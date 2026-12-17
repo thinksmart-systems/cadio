@@ -1,0 +1,14 @@
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('box'),'2;1');
+FILE_NAME('box.stp','2026-01-01T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=CARTESIAN_POINT('origin',(0.0,0.0,0.0));
+#2=DIRECTION('z',(0.0,0.0,1.0));
+#3=DIRECTION('x',(1.0,0.0,0.0));
+#4=AXIS2_PLACEMENT_3D('frame',#1,#2,#3);
+#5=PLANE('p',#4);
+ENDSEC;
+END-ISO-10303-21;
