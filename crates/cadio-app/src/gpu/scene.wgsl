@@ -369,9 +369,9 @@ fn exterior(in: Out) -> vec4<f32> {
     let tn_y = unpack_normal(textureSample(pbr_normal, pbr_sampler, uv_y, layer).rgb, flip_y, n_str);
     let tn_z = unpack_normal(textureSample(pbr_normal, pbr_sampler, uv_z, layer).rgb, flip_y, n_str);
 
-    let wn_x = vec3<f32>(n.x, tn_x.x + n.y, tn_x.y + n.z);
-    let wn_y = vec3<f32>(tn_y.x + n.x, n.y, tn_y.y + n.z);
-    let wn_z = vec3<f32>(tn_z.x + n.x, tn_z.y + n.y, n.z);
+    let wn_x = vec3<f32>(tn_x.z * n.x, tn_x.x + n.y, tn_x.y + n.z);
+    let wn_y = vec3<f32>(tn_y.x + n.x, tn_y.z * n.y, tn_y.y + n.z);
+    let wn_z = vec3<f32>(tn_z.x + n.x, tn_z.y + n.y, tn_z.z * n.z);
     let perturbed_n = normalize(wn_x * blend.x + wn_y * blend.y + wn_z * blend.z);
 
     return vec4<f32>(shade_studio_ao(perturbed_n, v, albedo, roughness, pbr.params.x, ao), 1.0);
