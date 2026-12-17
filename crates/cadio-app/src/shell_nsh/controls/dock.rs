@@ -1,0 +1,211 @@
+//! Right-dock slot resolution and lightweight context switcher.
+//! Patch Review, Compare, and Agent Journal all live in the right dock so the
+//! bottom of the workbench never stacks multiple drawers above the status bar.
+
+use super::Window;
+use ely_nsh_base::{ButtonVariant, Size};
+use nsh_core::prelude::*;
+use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Side {
+    Closed,
+    Source,
+    Diff,
+    Review,
+    Design,
+    Properties,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct DockInputs {
+    pub(super) side_open: bool,
+    pub(super) diff_open: bool,
+    pub(super) agent_open: bool,
+    pub(super) drawing_open: bool,
+    pub(super) task_open: bool,
+    pub(super) source_side: bool,
+    pub(super) design_open: bool,
+    pub(super) override_tab: Option<Side>,
+}
+
+/// Pure right-dock resolution so active panel selection is deterministic and testable.
+pub(super) fn resolve_side(input: DockInputs) -> Side {
+    if !(input.side_open || input.diff_open || input.agent_open) {
+        return Side::Closed;
+    }
+    if input.drawing_open || input.task_open {
+        return Side::Properties;
+    }
+    match input.override_tab {
+        Some(Side::Diff) if input.diff_open => return Side::Diff,
+        Some(Side::Review) if input.agent_open => return Side::Review,
+        Some(Side::Properties) => return Side::Properties,
+        _ => {}
+    }
+    if input.diff_open {
+        Side::Diff
+    } else if input.source_side {
+        Side::Source
+    } else if input.agent_open {
+        Side::Review
+    } else if input.design_open {
+        Side::Design
+    } else {
+        Side::Properties
+    }
+}
+
+pub(super) fn default_width(side: Side, window_width: f32, review_mode: bool) -> f32 {
+    let outer = match side {
+        Side::Diff => (window_width * 0.24).clamp(320., 380.),
+        Side::Review => (window_width * 0.20).clamp(270., 330.),
+        Side::Design => return 540.,
+        Side::Source => (window_width * 0.34).clamp(365., 570.),
+        _ => {
+            if review_mode {
+                (window_width * 0.20).clamp(270., 330.)
+            } else {
+                (window_width * 0.17).clamp(235., 282.)
+            }
+        }
+    };
+    outer.round() - 1.
+}
+
+pub(super) fn install_auto_focus(
+    diff_state: Memo<(bool, bool, u64)>,
+    agent_open: Memo<bool>,
+    dock_override: Signal<Option<Side>>,
+) {
+    let prev = std::cell::Cell::new((false, 0u64, false));
+    effect(move || {
+        let (d_open, _, d_gen) = diff_state.get();
+        let a_open = agent_open.get();
+        let (was_d, was_gen, was_a) = prev.replace((d_open, d_gen, a_open));
+        if d_open && (!was_d || d_gen != was_gen) {
+            dock_override.set(Some(Side::Diff));
+        } else if a_open && !was_a {
+            dock_override.set(Some(Side::Review));
+        } else if (matches!(dock_override.get_untracked(), Some(Side::Diff)) && !d_open)
+            || (matches!(dock_override.get_untracked(), Some(Side::Review)) && !a_open)
+        {
+            dock_override.set(None);
+        }
+    });
+}
+
+/// Renders the compact right-dock tab bar when Patch/Compare or Agent coexists with Inspector.
+pub(super) fn tab_bar(
+    _w: Window,
+    active: Side,
+    diff_open: bool,
+    patch_pending: bool,
+    agent_open: bool,
+    dock_override: Signal<Option<Side>>,
+) -> View {
+    let tab_btn = |id: &'static str, label: &'static str, target: Side| {
+        let is_active = active == target;
+        let parts = use_button_parts(ButtonPartsConfig::new(
+            format!("cadio.dock:tab:{id}"),
+            label,
+            move || {
+                dock_override.set(Some(target));
+                Ok(())
+            },
+        ));
+        ely_nsh_base::button()
+            .label(label)
+            .size(Size::Small)
+            .variant(if is_active {
+                ButtonVariant::Primary
+            } else {
+                ButtonVariant::Quiet
+            })
+            .on_press(move || {
+                let _ = parts.press();
+            })
+    };
+    let mut tabs = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .w_full()
+        .flex_shrink_0()
+        .gap(px(4.))
+        .px(px(8.))
+        .py(px(4.))
+        .bg(crate::theme::nsh::muted)
+        .border_l(px(1.))
+        .border_b(px(1.))
+        .border_color(crate::theme::nsh::border);
+    if diff_open {
+        let label = if patch_pending { "Patch" } else { "Compare" };
+        tabs = tabs.child(tab_btn("diff", label, Side::Diff));
+    }
+    if agent_open {
+        tabs = tabs.child(tab_btn("agent", "Agent", Side::Review));
+    }
+    tabs.child(tab_btn("inspector", "Inspector", Side::Properties))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_only_when_inspector_diff_and_agent_are_all_closed() {
+        assert_eq!(resolve_side(DockInputs::default()), Side::Closed);
+        assert_eq!(
+            resolve_side(DockInputs {
+                diff_open: true,
+                ..Default::default()
+            }),
+            Side::Diff
+        );
+        assert_eq!(
+            resolve_side(DockInputs {
+                agent_open: true,
+                ..Default::default()
+            }),
+            Side::Review
+        );
+    }
+
+    #[test]
+    fn user_override_switches_between_diff_agent_and_inspector() {
+        let base = DockInputs {
+            side_open: true,
+            diff_open: true,
+            agent_open: true,
+            ..Default::default()
+        };
+        assert_eq!(resolve_side(base), Side::Diff);
+        assert_eq!(
+            resolve_side(DockInputs {
+                override_tab: Some(Side::Properties),
+                ..base
+            }),
+            Side::Properties
+        );
+        assert_eq!(
+            resolve_side(DockInputs {
+                override_tab: Some(Side::Review),
+                ..base
+            }),
+            Side::Review
+        );
+    }
+
+    #[test]
+    fn stale_override_falls_back_cleanly() {
+        assert_eq!(
+            resolve_side(DockInputs {
+                side_open: true,
+                override_tab: Some(Side::Diff),
+                ..Default::default()
+            }),
+            Side::Properties
+        );
+    }
+}
