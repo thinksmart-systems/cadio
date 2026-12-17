@@ -501,7 +501,6 @@ fn browser(w: Window) -> View {
             scroll()
                 .flex_1()
                 .px(px(t.card_padding))
-                .pt(px(4.))
                 .child(dynamic(move || {
                     let (document, rows) = rows.get();
                     tree_state.get();
