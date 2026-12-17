@@ -23,7 +23,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
             .gap(px(4.))
             .pt(px(4.))
             .border_t(px(1.))
-            .border_color(color!(t, rule))
+            .border_color(crate::theme::nsh::border)
             .child(dynamic(move || {
                 let Some(s) = info.get() else { return view() };
                 pane(
@@ -33,7 +33,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         .h(px(28.))
                         .gap(px(4.))
                         .px(px(6.))
-                        .bg(color!(t, status))
+                        .bg(crate::theme::nsh::card)
                         .rounded(px(t.radius_control))
                         .child(
                             text("KINEMATIC SWEEP")
@@ -41,7 +41,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                                 .truncate()
                                 .text_size(px(t.text_micro))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color!(t, muted)),
+                                .text_color(crate::theme::nsh::muted_foreground),
                         )
                         .child(control(w, "target", s.target).h(px(18.)).px(px(4.)))
                         .child(
@@ -54,8 +54,8 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                                 .h(px(18.))
                                 .px(px(5.))
                                 .border(px(1.))
-                                .border_color(color!(t, accent))
-                                .bg(color!(t, accent_soft)),
+                                .border_color(crate::theme::nsh::accent)
+                                .bg(crate::theme::nsh::accent_soft),
                         ),
                 )
             }))
@@ -84,7 +84,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     view()
                         .w_full()
                         .h(px(t.control_height))
-                        .bg(color!(t, chip))
+                        .bg(crate::theme::nsh::secondary)
                         .justify_center()
                         .child(
                             text(move || {
@@ -92,7 +92,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                                     .map(|v| format!("Waypoint {} / {}", v.index + 1, v.count))
                                     .unwrap_or_default()
                             })
-                            .text_color(color!(t, ink)),
+                            .text_color(crate::theme::nsh::foreground),
                         )
                         .on_press_down(move |e: &PressEvent| seek(e.position.x.0))
                         .on_mouse_move(move |e: &MouseEvent| {
@@ -130,7 +130,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                                     })
                                     .unwrap_or_default()
                             })
-                            .text_color(color!(t, dim)),
+                            .text_color(crate::theme::nsh::dim),
                         ),
                     ))
                     .child(pane(
@@ -142,7 +142,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                                     .map(|s| format!("Interfering pairs: {}", s.collisions))
                                     .unwrap_or_default()
                             })
-                            .text_color(color!(t, ink)),
+                            .text_color(crate::theme::nsh::foreground),
                         ),
                     ))
             }))

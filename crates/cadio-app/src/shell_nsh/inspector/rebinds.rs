@@ -51,7 +51,7 @@ pub(super) fn panel(w: Window) -> View {
         let mut group = view().flex().flex_col().gap(px(2.)).child(
             text(format!("Topology reattachments ({})", rows.len()))
                 .text_size(px(t.text_caption))
-                .text_color(color!(t, dim)),
+                .text_color(crate::theme::nsh::dim),
         );
         for (index, (target, label)) in rows.into_iter().enumerate() {
             group = group.child(

@@ -44,7 +44,7 @@ pub(super) fn press(w: Window, name: &str, label: &str, body: View) -> View {
         Some("system.press".into()),
         Some(json!({"name":name})),
         parts.bind_trigger(
-            body.hover(move |v| v.bg(color!(t, hover)))
+            body.hover(move |v| v.bg(crate::theme::nsh::secondary))
                 .tooltip(tooltip_text(t, label.into())),
         ),
     )
@@ -58,10 +58,10 @@ pub(super) fn section(w: Window, title: &str, meta: &str, open: bool) -> View {
         .pl(px(9.))
         .pr(px(10.))
         .gap(px(6.))
-        .bg(color!(t, card_header))
+        .bg(crate::theme::nsh::muted)
         .border_t(px(1.))
         .border_b(px(1.))
-        .border_color(color!(t, rule))
+        .border_color(crate::theme::nsh::border)
         .child(ribbon::glyph(
             &t,
             if open {
@@ -77,13 +77,13 @@ pub(super) fn section(w: Window, title: &str, meta: &str, open: bool) -> View {
                 .flex_1()
                 .text_size(px(t.text_body))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color!(t, ink)),
+                .text_color(crate::theme::nsh::foreground),
         )
         .child(
             text(meta.to_owned())
                 .font_family("monospace")
                 .text_size(px(t.text_caption))
-                .text_color(color!(t, dim)),
+                .text_color(crate::theme::nsh::dim),
         )
 }
 
@@ -177,7 +177,7 @@ fn blank_row(w: Window, doc: &Session, id: &str, title: &str, value: f64) -> Vie
             text(title.to_owned())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(t.text_body))
-                .text_color(color!(t, ink))
+                .text_color(crate::theme::nsh::foreground)
                 .flex_1(),
         )
         .child(
@@ -186,7 +186,7 @@ fn blank_row(w: Window, doc: &Session, id: &str, title: &str, value: f64) -> Vie
                 .element_ref(&field)
                 .font_family("monospace")
                 .text_size(px(t.text_ui))
-                .text_color(color!(t, ink))
+                .text_color(crate::theme::nsh::foreground)
                 .w(px((reading.len() as f32 * 7.2).clamp(22., 90.)))
                 .h(px(22.))
                 .value(move || reading.clone())
@@ -209,7 +209,7 @@ fn blank_row(w: Window, doc: &Session, id: &str, title: &str, value: f64) -> Vie
                 .ml(px(3.))
                 .font_family("monospace")
                 .text_size(px(t.text_ui))
-                .text_color(color!(t, ink)),
+                .text_color(crate::theme::nsh::foreground),
         )
         .child(edit)
 }
@@ -229,20 +229,20 @@ fn heading(w: Window, title: &str, detail: &str) -> View {
         .w_full()
         .h(px(t.row_height))
         .px(px(5.))
-        .bg(color!(t, card))
+        .bg(crate::theme::nsh::card)
         .border_t(px(1.))
-        .border_color(color!(t, rule))
+        .border_color(crate::theme::nsh::border)
         .child(
             text(title.to_owned())
                 .flex_1()
                 .text_size(px(t.text_body))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color!(t, ink)),
+                .text_color(crate::theme::nsh::foreground),
         )
         .child(
             text(detail.to_owned())
                 .text_size(px(t.text_caption))
-                .text_color(color!(t, dim)),
+                .text_color(crate::theme::nsh::dim),
         )
 }
 
@@ -254,14 +254,14 @@ pub(super) fn pair(w: Window, label: &str, value: String) -> View {
         .child(
             text(label.to_owned())
                 .text_size(px(t.text_body))
-                .text_color(color!(t, dim))
+                .text_color(crate::theme::nsh::dim)
                 .flex_1(),
         )
         .child(
             text(value)
                 .font_family("monospace")
                 .text_size(px(t.text_caption))
-                .text_color(color!(t, ink)),
+                .text_color(crate::theme::nsh::foreground),
         )
 }
 
@@ -311,15 +311,19 @@ pub(super) fn tree(w: Window) -> View {
                     )
                     .h(px(t.row_height))
                     .border_l(px(3.))
-                    .border_color(if chosen {
-                        color!(t, accent)
-                    } else {
-                        color!(t, card)
+                    .border_color(move || {
+                        if chosen {
+                            crate::theme::nsh::accent()
+                        } else {
+                            crate::theme::nsh::card()
+                        }
                     })
-                    .bg(if chosen {
-                        color!(t, accent_soft)
-                    } else {
-                        color!(t, card)
+                    .bg(move || {
+                        if chosen {
+                            crate::theme::nsh::accent_soft()
+                        } else {
+                            crate::theme::nsh::card()
+                        }
                     }),
                 );
             }
@@ -347,7 +351,7 @@ pub(super) fn tree(w: Window) -> View {
                             json!({"entity":f.id,"index":face}),
                         )
                         .h(px(t.row_height))
-                        .bg(color!(t, card)),
+                        .bg(crate::theme::nsh::card),
                     )
                 }
             }
@@ -381,7 +385,7 @@ pub(super) fn tree(w: Window) -> View {
                     "ui.source_mode",
                     json!({"mode":"rust"}),
                 )
-                .bg(color!(t, card)),
+                .bg(crate::theme::nsh::card),
             )
             .child(
                 button(
@@ -391,7 +395,7 @@ pub(super) fn tree(w: Window) -> View {
                     "ui.source_mode",
                     json!({"mode":"program"}),
                 )
-                .bg(color!(t, card)),
+                .bg(crate::theme::nsh::card),
             )
     })
 }
@@ -468,7 +472,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     .child(
                         text(label)
                             .px(px(5.))
-                            .text_color(color!(t, dim))
+                            .text_color(crate::theme::nsh::dim)
                             .text_size(px(t.text_body)),
                     )
                     .child(
@@ -478,7 +482,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                             .letter_spacing(px(-1.))
                             .text_size(px(type_scale::DIMENSION))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color!(t, ink)),
+                            .text_color(crate::theme::nsh::foreground),
                     );
             }
             if imported {
@@ -519,20 +523,20 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         text("Bore")
                             .flex_1()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color!(t, ink))
+                            .text_color(crate::theme::nsh::foreground)
                             .text_size(px(type_scale::PANEL_TITLE)),
                     )
                     .child(
                         text(format!("{record}  /  Through all"))
                             .font_family("monospace")
                             .text_size(px(t.text_caption))
-                            .text_color(color!(t, dim)),
+                            .text_color(crate::theme::nsh::dim),
                     ),
             );
             let mut field = row().px(px(4.)).h(px(39.)).child(
                 text("Ø")
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color!(t, ink))
+                    .text_color(crate::theme::nsh::foreground)
                     .text_size(px(type_scale::DIMENSION)),
             );
             let editable = drive.filter(|(_, key)| literal(d, key));
@@ -547,7 +551,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         .font_weight(FontWeight::SEMIBOLD)
                         .letter_spacing(px(-1.))
                         .text_size(px(type_scale::DIMENSION))
-                        .text_color(color!(t, ink))
+                        .text_color(crate::theme::nsh::foreground)
                         .w(px(reading_width))
                         .h(px(39.))
                         .select_text_on_focus(true)
@@ -565,7 +569,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     text(reading)
                         .font_weight(FontWeight::SEMIBOLD)
                         .letter_spacing(px(-1.))
-                        .text_color(color!(t, ink))
+                        .text_color(crate::theme::nsh::foreground)
                         .text_size(px(type_scale::DIMENSION)),
                 )
             }
@@ -574,7 +578,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     .ml(px(if editable.is_some() { 0. } else { 3. }))
                     .pt(px(12.))
                     .text_size(px(t.text_body))
-                    .text_color(color!(t, dim)),
+                    .text_color(crate::theme::nsh::dim),
             );
             if editable.is_some() {
                 field =
@@ -603,7 +607,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     .mx(px(4.))
                     .mt(px(3.))
                     .h(px(25.))
-                    .bg(color!(t, card_header)),
+                    .bg(crate::theme::nsh::muted),
                 );
             }
             group = group.child(pair(
@@ -624,13 +628,19 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         .mb(px(2.)),
                 );
                 if fit {
-                    let (status, glyph, ink) = if clearance < 0. {
-                        ("Interference", WARNING, t.warning)
-                    } else if clearance > 0. {
-                        ("Clearance", CHECK, t.ok)
-                    } else {
-                        ("Line to line", CHECK, t.ok)
-                    };
+                    let (status, glyph, ink, text_ink): (&str, &str, Rgba, fn() -> AdaptiveColor) =
+                        if clearance < 0. {
+                            (
+                                "Interference",
+                                WARNING,
+                                t.warning,
+                                crate::theme::nsh::warning,
+                            )
+                        } else if clearance > 0. {
+                            ("Clearance", CHECK, t.ok, crate::theme::nsh::ok)
+                        } else {
+                            ("Line to line", CHECK, t.ok, crate::theme::nsh::ok)
+                        };
                     group = group
                         .child(pair(w, "Reference", format!("Ø{pilot:.2} {unit}")))
                         .child(pair(
@@ -648,7 +658,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                                     text(status)
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_size(px(t.text_body))
-                                        .text_color(ink),
+                                        .text_color(text_ink),
                                 ),
                         );
                 }
@@ -698,7 +708,7 @@ fn slider(w: Window, key: String, value: f64) -> View {
                 .top(px(9.))
                 .w_full()
                 .h(px(2.))
-                .bg(color!(t, ink)),
+                .bg(crate::theme::nsh::foreground),
         )
         .child(
             view()
@@ -709,7 +719,7 @@ fn slider(w: Window, key: String, value: f64) -> View {
                 })
                 .w(px(8.))
                 .h(px(14.))
-                .bg(color!(t, accent)),
+                .bg(crate::theme::nsh::accent),
         )
         .claim_touches(TouchClaim::on_start())
         .on_responder_grant(move |e: &ResponderEvent| start.set(Some(e.page.x.0)))
@@ -748,12 +758,13 @@ fn slider(w: Window, key: String, value: f64) -> View {
                     text("18")
                         .font_family("monospace")
                         .text_size(px(t.text_caption))
-                        .text_color(color!(t, dim)),
+                        .text_color(crate::theme::nsh::dim),
                 )
                 .child(dynamic(move || {
                     if start.get().is_some() {
                         view().child(
-                            text(format!("Ø{:.2}", preview.get())).text_color(color!(t, ink)),
+                            text(format!("Ø{:.2}", preview.get()))
+                                .text_color(crate::theme::nsh::foreground),
                         )
                     } else {
                         button(
@@ -767,14 +778,14 @@ fn slider(w: Window, key: String, value: f64) -> View {
                         .w(px(56.))
                         .h(px(22.))
                         .justify_center()
-                        .bg(color!(t, card))
+                        .bg(crate::theme::nsh::card)
                     }
                 }))
                 .child(
                     text("26.0")
                         .font_family("monospace")
                         .text_size(px(t.text_caption))
-                        .text_color(color!(t, dim)),
+                        .text_color(crate::theme::nsh::dim),
                 ),
         )
 }
@@ -888,14 +899,14 @@ pub(super) fn annotation(w: Window) -> View {
                 .absolute()
                 .left(px((a.x + b.x) * 0.5 - 40.))
                 .top(px((a.y + b.y) * 0.5 - 13.))
-                .bg(color!(t, accent))
+                .bg(crate::theme::nsh::accent)
                 .px(px(9.))
                 .h(px(26.))
                 .child(
                     text(label)
                         .font_family("monospace")
                         .text_size(px(t.text_ui))
-                        .text_color(color!(t, on_accent)),
+                        .text_color(crate::theme::nsh::accent_foreground),
                 )
         }))
 }

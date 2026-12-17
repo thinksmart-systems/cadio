@@ -152,7 +152,7 @@ fn label(w: Window, word: impl Into<String>) -> View {
     view().flex_shrink_0().child(
         text(word.into())
             .text_size(px(t.text_caption))
-            .text_color(color!(t, ink)),
+            .text_color(crate::theme::nsh::foreground),
     )
 }
 fn literal(w: Window, n: usize, from: &str, base: &Value) -> View {
@@ -170,7 +170,7 @@ fn literal(w: Window, n: usize, from: &str, base: &Value) -> View {
     };
     let token = view()
         .px(px(6.))
-        .bg(color!(t, chip))
+        .bg(crate::theme::nsh::secondary)
         .claim_touches(TouchClaim::on_start())
         .on_responder_grant(move |e: &ResponderEvent| drag.set(Some((e.page.x.0, 0))))
         .on_responder_move(move |e: &ResponderEvent| {
@@ -197,7 +197,7 @@ fn literal(w: Window, n: usize, from: &str, base: &Value) -> View {
                 )
             })
             .text_size(px(t.text_ui))
-            .text_color(color!(t, accent_ink)),
+            .text_color(crate::theme::nsh::accent_ink),
         );
     view()
         .flex()
@@ -331,7 +331,7 @@ pub(super) fn panel(w: Window) -> View {
                         view().child(
                             text(move || format!("{:.2} mm", amount.get()))
                                 .text_size(px(t.text_ui))
-                                .text_color(color!(t, ink)),
+                                .text_color(crate::theme::nsh::foreground),
                         ),
                     ))
                     .child(super::controls::local_button(
@@ -360,16 +360,18 @@ pub(super) fn panel(w: Window) -> View {
                     view()
                         .h(px(22.))
                         .flex_shrink_0()
-                        .bg(if revealed_line == Some(n) {
-                            color!(t, accent_soft)
-                        } else {
-                            color!(t, card)
+                        .bg(move || {
+                            if revealed_line == Some(n) {
+                                crate::theme::nsh::accent_soft()
+                            } else {
+                                crate::theme::nsh::card()
+                            }
                         })
                         .child(
                             text(format!("{n:>3}  {line}"))
                                 .number_of_lines(1)
                                 .text_size(px(t.text_caption))
-                                .text_color(color!(t, ink)),
+                                .text_color(crate::theme::nsh::foreground),
                         )
                         .on_press(move |_: &PressEvent| {
                             w.workbench_event(|s| {

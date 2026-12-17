@@ -201,7 +201,7 @@ pub(super) fn panel(w: Window) -> View {
                                 list = list.child(
                                     text("No matching agent activity")
                                         .text_size(px(t.text_caption))
-                                        .text_color(color!(t, dim)),
+                                        .text_color(crate::theme::nsh::dim),
                                 );
                             }
                             for (e, here, revision, failure, restore) in rows {
@@ -354,22 +354,28 @@ fn switch(w: Window, sequence: u64, revision: u64, preview: Option<u64>) -> View
             .flex_1()
             .items_center()
             .justify_center()
-            .bg(if active {
-                color!(t, ink)
-            } else {
-                color!(t, card)
+            .bg(move || {
+                if active {
+                    crate::theme::nsh::foreground()
+                } else {
+                    crate::theme::nsh::card()
+                }
             })
             .hover(move |v| {
-                v.bg(if active {
-                    color!(t, ink)
-                } else {
-                    color!(t, hover)
+                v.bg(move || {
+                    if active {
+                        crate::theme::nsh::foreground()
+                    } else {
+                        crate::theme::nsh::secondary()
+                    }
                 })
             })
-            .child(text(label).text_size(px(t.text_ui)).text_color(if active {
-                color!(t, card)
-            } else {
-                color!(t, ink)
+            .child(text(label).text_size(px(t.text_ui)).text_color(move || {
+                if active {
+                    crate::theme::nsh::card()
+                } else {
+                    crate::theme::nsh::foreground()
+                }
             }));
         row = row.child(named(
             w,
@@ -396,12 +402,12 @@ fn result(
         .py(px(11.))
         .gap(px(5.))
         .border_b(px(1.))
-        .border_color(color!(t, rule));
+        .border_color(crate::theme::nsh::border);
     let heading = |label: &str| {
         text(label.to_owned())
             .text_size(px(t.text_body))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(color!(t, ink))
+            .text_color(crate::theme::nsh::foreground)
     };
     let field = |key: &str, value: String| {
         view()
@@ -413,20 +419,20 @@ fn result(
                 text(key.to_owned())
                     .flex_1()
                     .text_size(px(t.text_ui))
-                    .text_color(color!(t, dim)),
+                    .text_color(crate::theme::nsh::dim),
             )
             .child(
                 text(value)
                     .font_family("monospace")
                     .text_size(px(t.text_ui))
-                    .text_color(color!(t, ink)),
+                    .text_color(crate::theme::nsh::foreground),
             )
     };
     body = body.child(
         text(format!("AGENT     /     APPLIED     #{sequence}"))
             .font_family("monospace")
             .text_size(px(t.text_caption))
-            .text_color(color!(t, dim)),
+            .text_color(crate::theme::nsh::dim),
     );
     body = w.read(|s| {
         let Some((changes, volume)) = s.task_result(sequence) else {
@@ -456,12 +462,12 @@ fn result(
                 text(title)
                     .text_size(px(crate::theme::type_scale::TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color!(t, ink)),
+                    .text_color(crate::theme::nsh::foreground),
             )
             .child(
                 text(subtitle)
                     .text_size(px(t.text_body))
-                    .text_color(color!(t, dim))
+                    .text_color(crate::theme::nsh::dim)
                     .mb(px(10.)),
             );
         if delta.is_ok() {
@@ -472,7 +478,7 @@ fn result(
                 .mt(px(8.))
                 .pt(px(10.))
                 .border_t(px(1.))
-                .border_color(color!(t, rule))
+                .border_color(crate::theme::nsh::border)
                 .child(heading("Task result")),
         );
         for (key, (before, after)) in changes {
@@ -498,7 +504,7 @@ fn result(
                     "Dashed outline · Original bore"
                 })
                 .text_size(px(t.text_body))
-                .text_color(color!(t, dim)),
+                .text_color(crate::theme::nsh::dim),
             );
         }
         body = body.child(
@@ -506,7 +512,7 @@ fn result(
                 .mt(px(8.))
                 .pt(px(10.))
                 .border_t(px(1.))
-                .border_color(color!(t, rule))
+                .border_color(crate::theme::nsh::border)
                 .child(heading("Current model")),
         );
         for (key, value) in doc.parameters() {
@@ -532,25 +538,25 @@ fn result(
             .mt(px(8.))
             .pt(px(10.))
             .border_t(px(1.))
-            .border_color(color!(t, rule))
+            .border_color(crate::theme::nsh::border)
             .child(heading("Task rollback")),
     );
     match delta {
         Ok(label) => body
             .child(
                 text("Keep edits to other parameters.")
-                    .text_color(color!(t, dim))
+                    .text_color(crate::theme::nsh::dim)
                     .text_size(px(t.text_ui)),
             )
             .child(
                 restore_button(w, sequence, revision, &label)
                     .border_l(px(3.))
-                    .border_color(color!(t, accent)),
+                    .border_color(crate::theme::nsh::accent),
             ),
         Err(reason) => body.child(
             text(format!("Kept current · {reason}"))
                 .text_size(px(t.text_ui))
-                .text_color(color!(t, warning)),
+                .text_color(crate::theme::nsh::warning),
         ),
     }
 }

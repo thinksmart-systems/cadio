@@ -35,7 +35,7 @@ fn field(w: Window, row: ParamRow) -> View {
                     .map(|r| format!("{label}   {:.2}", r.value))
                     .unwrap_or_default()
             })
-            .text_color(color!(t, ink)),
+            .text_color(crate::theme::nsh::foreground),
         )
         .on_press_down(move |e: &PressEvent| {
             focus.focus();
@@ -106,7 +106,7 @@ fn field(w: Window, row: ParamRow) -> View {
                         })
                     })
                 })
-                .text_color(color!(t, ink)),
+                .text_color(crate::theme::nsh::foreground),
         )
         .on_submit(move |text: &str| {
             let _ = submit_parts.set_value(text);
@@ -185,7 +185,7 @@ pub(super) fn ready(w: Window) -> impl IntoElement {
             .gap(px(3.))
             .pt(px(6.))
             .border_t(px(1.))
-            .border_color(color!(t, rule))
+            .border_color(crate::theme::nsh::border)
             .child(
                 row_container()
                     .gap(px(t.gap))
@@ -217,7 +217,7 @@ pub(super) fn ready(w: Window) -> impl IntoElement {
             .child(
                 text(hints)
                     .text_size(px(t.text_micro))
-                    .text_color(color!(t, muted))
+                    .text_color(crate::theme::nsh::muted_foreground)
                     .self_center(),
             )
     })

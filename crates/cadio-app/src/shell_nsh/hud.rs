@@ -140,8 +140,8 @@ fn compass_body(w: Window) -> View {
         .h(px(76.))
         .rounded(px(t.radius_card))
         .border(px(1.))
-        .border_color(color!(t, card_border))
-        .bg(color!(t, card))
+        .border_color(crate::theme::nsh::border)
+        .bg(crate::theme::nsh::card)
         .child(
             drawing
                 .absolute()
@@ -192,8 +192,8 @@ fn compass_body(w: Window) -> View {
         .p(px(2.))
         .rounded(px(t.radius_card))
         .border(px(1.))
-        .border_color(color!(t, rule))
-        .bg(color!(t, card));
+        .border_color(crate::theme::nsh::border)
+        .bg(crate::theme::nsh::card);
     for (label, name, v) in [
         ("Iso", "iso", NamedView::Iso),
         ("Top", "top", NamedView::Top),
@@ -219,9 +219,9 @@ fn compass_body(w: Window) -> View {
                 if (target.yaw() - c.yaw()).cos() > 0.9999
                     && (target.pitch() - c.pitch()).abs() < 0.01
                 {
-                    color!(t, accent_soft)
+                    crate::theme::nsh::accent_soft()
                 } else {
-                    color!(t, card)
+                    crate::theme::nsh::card()
                 }
             }),
         );
@@ -237,9 +237,9 @@ fn compass_body(w: Window) -> View {
         .flex()
         .flex_col()
         .p(px(2.))
-        .bg(color!(t, card))
+        .bg(crate::theme::nsh::card)
         .border(px(1.))
-        .border_color(color!(t, rule));
+        .border_color(crate::theme::nsh::border);
     for (name, label, id, params) in [
         ("nav:zoom_in", "+", "view.zoom", json!({"factor":0.8})),
         ("nav:zoom_out", "−", "view.zoom", json!({"factor":1.25})),
@@ -251,7 +251,7 @@ fn compass_body(w: Window) -> View {
                 .h(px(25.))
                 .px(px(0.))
                 .justify_center()
-                .bg(color!(t, card)),
+                .bg(crate::theme::nsh::card),
         );
     }
     view()
@@ -297,13 +297,12 @@ fn view_number(
     key: &'static str,
     value: f64,
 ) -> impl IntoElement {
-    let t = w.colors();
     nsh_core::element::input()
         .test_id(name)
         .w(px(56.))
         .h(px(23.))
-        .bg(color!(t, chip))
-        .text_color(color!(t, ink))
+        .bg(crate::theme::nsh::secondary)
+        .text_color(crate::theme::nsh::foreground)
         .value(move || format!("{value:.2}"))
         .on_submit(move |v: &str| {
             if let Ok(n) = v.parse::<f64>()
@@ -377,8 +376,8 @@ fn nav(w: Window) -> View {
                 .w_full()
                 .h(px(25.))
                 .items_center()
-                .bg(color!(t, card))
-                .hover(move |v| v.bg(color!(t, hover)));
+                .bg(crate::theme::nsh::card)
+                .hover(move |v| v.bg(crate::theme::nsh::secondary));
             return view()
                 .flex()
                 .flex_col()
@@ -390,11 +389,11 @@ fn nav(w: Window) -> View {
                         .h(px(29.))
                         .px(px(11.))
                         .justify_center()
-                        .bg(color!(t, ink))
+                        .bg(crate::theme::nsh::foreground)
                         .child(
                             text("Before · Read only")
                                 .text_size(px(t.text_caption))
-                                .text_color(color!(t, card)),
+                                .text_color(crate::theme::nsh::card),
                         ),
                 )
                 .child(pane(
@@ -405,17 +404,19 @@ fn nav(w: Window) -> View {
                         .h(px(31.))
                         .p(px(2.))
                         .border(px(1.))
-                        .border_color(color!(t, rule))
-                        .bg(color!(t, card))
+                        .border_color(crate::theme::nsh::border)
+                        .bg(crate::theme::nsh::card)
                         .child(back),
                 ));
         }
         let ortho = projection == cadio_viewer::Projection::Orthographic;
         let active = |control: View, on| {
-            control.bg(if on {
-                color!(t, accent_soft)
-            } else {
-                color!(t, card)
+            control.bg(move || {
+                if on {
+                    crate::theme::nsh::accent_soft()
+                } else {
+                    crate::theme::nsh::card()
+                }
             })
         };
         let mut column = view()
@@ -433,8 +434,8 @@ fn nav(w: Window) -> View {
                 .p(px(4.))
                 .rounded(px(t.radius_card))
                 .border(px(1.))
-                .border_color(color!(t, card_border))
-                .bg(color!(t, card));
+                .border_color(crate::theme::nsh::border)
+                .bg(crate::theme::nsh::card);
             for axis in ["x", "y", "z"] {
                 tools = tools.child(active(
                     button(
@@ -494,8 +495,8 @@ fn nav(w: Window) -> View {
                 .p(px(4.))
                 .rounded(px(t.radius_card))
                 .border(px(1.))
-                .border_color(color!(t, card_border))
-                .bg(color!(t, card))
+                .border_color(crate::theme::nsh::border)
+                .bg(crate::theme::nsh::card)
                 .child(view_number(
                     w,
                     "explode:factor",
@@ -506,7 +507,7 @@ fn nav(w: Window) -> View {
                 .child(
                     text("%")
                         .text_size(px(t.text_caption))
-                        .text_color(color!(t, ink))
+                        .text_color(crate::theme::nsh::foreground)
                         .px(px(4.)),
                 )
                 .child(button(
@@ -547,8 +548,8 @@ fn nav(w: Window) -> View {
             .p(px(4.))
             .rounded(px(t.radius_card))
             .border(px(1.))
-            .border_color(color!(t, card_border))
-            .bg(color!(t, card))
+            .border_color(crate::theme::nsh::border)
+            .bg(crate::theme::nsh::card)
             .child(active(
                 button(
                     w,
@@ -604,11 +605,11 @@ fn nav(w: Window) -> View {
                 .h(px(31.))
                 .justify_center()
                 .border(px(1.))
-                .border_color(color!(t, rule))
-                .bg(color!(t, card))
+                .border_color(crate::theme::nsh::border)
+                .bg(crate::theme::nsh::card)
                 .child(
                     actions::command(w, "context:edit_bore", "Edit bore")
-                        .bg(color!(t, card))
+                        .bg(crate::theme::nsh::card)
                         .h(px(25.))
                         .w(px(80.))
                         .justify_center(),
@@ -623,7 +624,7 @@ fn nav(w: Window) -> View {
                     )
                     .w(px(72.))
                     .h(px(25.))
-                    .bg(color!(t, card))
+                    .bg(crate::theme::nsh::card)
                     .justify_center(),
                 );
             if !more.get() {
@@ -631,7 +632,7 @@ fn nav(w: Window) -> View {
                     button(w, "nav:measure", "Measure", "ui.toggle_measure", json!({}))
                         .h(px(25.))
                         .w(px(26.))
-                        .bg(color!(t, card)),
+                        .bg(crate::theme::nsh::card),
                 );
             }
             strip = strip.child(actions::navigation(w));
@@ -663,8 +664,8 @@ fn nav(w: Window) -> View {
                 .h(px(31.))
                 .w(px(242.))
                 .border(px(1.))
-                .border_color(color!(t, rule))
-                .bg(color!(t, card))
+                .border_color(crate::theme::nsh::border)
+                .bg(crate::theme::nsh::card)
                 .child(
                     text(label)
                         .flex_1()
@@ -672,7 +673,7 @@ fn nav(w: Window) -> View {
                         .truncate()
                         .px(px(4.))
                         .text_size(px(t.text_caption))
-                        .text_color(color!(t, ink)),
+                        .text_color(crate::theme::nsh::foreground),
                 )
                 .child(actions::navigation(w));
             strip = strip.child(
@@ -684,7 +685,7 @@ fn nav(w: Window) -> View {
                     json!({}),
                 )
                 .tooltip(super::controls::tooltip_text(t, "Close measurement".into()))
-                .bg(color!(t, card)),
+                .bg(crate::theme::nsh::card),
             );
         }
         column.child(pane(w, "viewport:nav", strip))

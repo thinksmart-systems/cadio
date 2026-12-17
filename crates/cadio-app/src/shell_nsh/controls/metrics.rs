@@ -83,7 +83,7 @@ pub(super) fn card(w: Window, compact: bool) -> impl IntoElement {
             Some(json!({})),
             accordion.bind_trigger(
                 inspection::section(w, heading, &label, open)
-                    .hover(move |v| v.bg(color!(t, hover))),
+                    .hover(move |v| v.bg(crate::theme::nsh::secondary)),
                 "metrics",
                 format!("Toggle {heading}"),
             ),
@@ -132,7 +132,7 @@ pub(super) fn card(w: Window, compact: bool) -> impl IntoElement {
                         .mx(px(5.))
                         .pt(px(6.))
                         .border_t(px(1.))
-                        .border_color(color!(t, rule))
+                        .border_color(crate::theme::nsh::border)
                         .child(badge(&t, counts[1], "Faces"))
                         .child(badge(&t, counts[2], "Edges"))
                         .child(badge(&t, counts[3], "Vertices")),
@@ -161,16 +161,16 @@ fn badge(t: &crate::theme::Tokens, value: usize, title: &str) -> View {
         .min_w_0()
         .h(px(33.))
         .style_when(title != "Faces", |v| v.border_l(px(1.)))
-        .border_color(color!(t, rule))
+        .border_color(crate::theme::nsh::border)
         .child(
             text(title.to_owned())
                 .text_size(px(t.text_micro))
-                .text_color(color!(t, muted)),
+                .text_color(crate::theme::nsh::muted_foreground),
         )
         .child(
             text(value.to_string())
                 .text_size(px(t.text_ui))
-                .text_color(color!(t, ink)),
+                .text_color(crate::theme::nsh::foreground),
         )
 }
 
@@ -183,7 +183,7 @@ fn data(t: &crate::theme::Tokens, key: &str, value: String) -> View {
             text(key.to_owned())
                 .flex_1()
                 .text_size(px(t.text_caption))
-                .text_color(color!(t, dim)),
+                .text_color(crate::theme::nsh::dim),
         )
         .child(
             text(value)
@@ -191,7 +191,7 @@ fn data(t: &crate::theme::Tokens, key: &str, value: String) -> View {
                 .min_w_0()
                 .truncate()
                 .text_size(px(t.text_caption))
-                .text_color(color!(t, ink)),
+                .text_color(crate::theme::nsh::foreground),
         )
 }
 
@@ -242,7 +242,7 @@ pub(super) fn body_card(w: Window) -> impl IntoElement {
                     .font_weight(FontWeight::MEDIUM)
                     .truncate()
                     .text_size(px(t.text_caption))
-                    .text_color(color!(t, dim)),
+                    .text_color(crate::theme::nsh::dim),
                 ),
             ))
             .child(

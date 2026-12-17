@@ -23,7 +23,7 @@ pub(super) fn editor(w: Window) -> View {
     };
     let mut fields = col()
         .gap(px(4.))
-        .child(text(picked).text_color(color!(t, dim)));
+        .child(text(picked).text_color(crate::theme::nsh::dim));
     for pair in [
         ("Coincident", MateKind::Coincident),
         ("Concentric", MateKind::Concentric),
@@ -70,7 +70,7 @@ pub(super) fn editor(w: Window) -> View {
             "angle" | "revolute" => format!("{kind} (degrees)"),
             _ => kind.to_owned(),
         };
-        let mut field = col().child(text(label.clone()).text_color(color!(t, ink)));
+        let mut field = col().child(text(label.clone()).text_color(crate::theme::nsh::foreground));
         if matches!(
             kind,
             "distance" | "slider" | "angle" | "revolute" | "fastened"
@@ -121,8 +121,8 @@ pub(super) fn editor(w: Window) -> View {
                                 })
                             })
                             .h(px(t.control_height))
-                            .text_color(color!(t, ink))
-                            .bg(color!(t, chip)),
+                            .text_color(crate::theme::nsh::foreground)
+                            .bg(crate::theme::nsh::secondary),
                     )
                     .on_submit(move |v: &str| {
                         let _ = submit_parts.set_value(v);

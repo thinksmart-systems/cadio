@@ -219,7 +219,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
             text(label)
                 .text_size(px(t.text_micro))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color!(t, muted))
+                .text_color(crate::theme::nsh::muted_foreground)
         };
         list = list.child(
             view()
@@ -235,8 +235,8 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         .px(px(4.))
                         .text_size(px(t.text_micro))
                         .rounded(px(t.radius_chip))
-                        .text_color(color!(t, accent_ink))
-                        .bg(color!(t, accent_soft)),
+                        .text_color(crate::theme::nsh::accent_ink)
+                        .bg(crate::theme::nsh::accent_soft),
                 ),
         );
         let mut first_editable = true;
@@ -337,7 +337,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     text(row_label)
                         .truncate()
                         .text_size(px(t.text_caption))
-                        .text_color(color!(t, dim)),
+                        .text_color(crate::theme::nsh::dim),
                 );
             if let Some(expr) = formula {
                 label = label.child(pane(
@@ -347,12 +347,12 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         .min_w_0()
                         .px(px(3.))
                         .rounded(px(t.radius_chip))
-                        .bg(color!(t, chip))
+                        .bg(crate::theme::nsh::secondary)
                         .child(
                             text(format!("= {expr}"))
                                 .truncate()
                                 .text_size(px(t.text_micro))
-                                .text_color(color!(t, accent_ink)),
+                                .text_color(crate::theme::nsh::accent_ink),
                         ),
                 ));
             }
@@ -396,9 +396,9 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 .overflow_hidden()
                 .rounded(px(t.radius_control))
                 .border(px(1.))
-                .border_color(color!(t, rule))
-                .bg(color!(t, status))
-                .hover(move |v| v.border_color(color!(t, dim)))
+                .border_color(crate::theme::nsh::border)
+                .bg(crate::theme::nsh::card)
+                .hover(move |v| v.border_color(crate::theme::nsh::dim))
                 .child(
                     view()
                         .absolute()
@@ -407,10 +407,12 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         .bottom(px(0.))
                         .w(move || percentage(preview_fraction()))
                         .pointer_events(nsh_core::PointerEvents::None)
-                        .bg(if editable {
-                            color!(t, accent_soft)
-                        } else {
-                            color!(t, chip)
+                        .bg(move || {
+                            if editable {
+                                crate::theme::nsh::accent_soft()
+                            } else {
+                                crate::theme::nsh::secondary()
+                            }
                         }),
                 )
                 .child(label);
@@ -425,7 +427,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                                 .w(px(14.))
                                 .px(px(0.))
                                 .justify_center()
-                                .bg(color!(t, status)),
+                                .bg(crate::theme::nsh::card),
                         );
                     }
                 }
@@ -457,9 +459,9 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         .h(px(t.control_height - 2.))
                         .px(px(0.))
                         .text_size(px(t.text_caption))
-                        .text_color(color!(t, ink))
+                        .text_color(crate::theme::nsh::foreground)
                         .text_right()
-                        .bg(color!(t, status))
+                        .bg(crate::theme::nsh::card)
                         .on_submit(move |text: &str| {
                             let _ = submit_parts.set_value(text);
                         }),
@@ -470,9 +472,9 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                             .absolute()
                             .top(px(0.))
                             .right(px(0.))
-                            .bg(color!(t, status))
+                            .bg(crate::theme::nsh::card)
                             .text_size(px(t.text_caption))
-                            .text_color(color!(t, ink))
+                            .text_color(crate::theme::nsh::foreground)
                             .pointer_events(nsh_core::PointerEvents::None)
                     } else {
                         text("").hidden()
@@ -482,7 +484,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 content = content.child(
                     text(format!("{current:.2} · Source"))
                         .text_size(px(t.text_caption))
-                        .text_color(color!(t, dim)),
+                        .text_color(crate::theme::nsh::dim),
                 );
             }
             list = list.child(pane(w, &key, content));

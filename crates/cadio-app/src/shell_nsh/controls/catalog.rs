@@ -54,7 +54,7 @@ pub(super) fn panel(w: Window, prefix: &'static str) -> View {
             id,
             view().child(
                 text(label)
-                    .text_color(color!(t, dim))
+                    .text_color(crate::theme::nsh::dim)
                     .text_size(px(t.text_caption)),
             ),
         )
@@ -65,7 +65,7 @@ pub(super) fn panel(w: Window, prefix: &'static str) -> View {
         if !c.links.is_empty() {
             let mut links = col().gap(px(2.)).child(
                 text("Linked parts")
-                    .text_color(color!(t, ink))
+                    .text_color(crate::theme::nsh::foreground)
                     .text_size(px(t.text_body)),
             );
             for link in c.links {
@@ -104,7 +104,7 @@ pub(super) fn panel(w: Window, prefix: &'static str) -> View {
             };
             let mut sheets = col().gap(px(2.)).child(
                 text("Drawing sheets")
-                    .text_color(color!(t, ink))
+                    .text_color(crate::theme::nsh::foreground)
                     .text_size(px(t.text_body)),
             );
             for sheet in c.sheets {

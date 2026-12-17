@@ -123,7 +123,7 @@ pub(in crate::shell_nsh) fn panel(w: Window) -> impl IntoElement {
         let label = |s: String| {
             text(s)
                 .text_size(px(t.text_caption))
-                .text_color(color!(t, ink))
+                .text_color(crate::theme::nsh::foreground)
         };
         let col = || view().flex().flex_col().gap(px(3.)).min_w(px(0.));
         let mut section = col().child(
@@ -138,7 +138,7 @@ pub(in crate::shell_nsh) fn panel(w: Window) -> impl IntoElement {
                         .flex_1()
                         .text_size(px(t.text_micro))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color!(t, muted)),
+                        .text_color(crate::theme::nsh::muted_foreground),
                 )
                 .child(
                     button(
@@ -151,8 +151,8 @@ pub(in crate::shell_nsh) fn panel(w: Window) -> impl IntoElement {
                     .h(px(18.))
                     .px(px(5.))
                     .border(px(1.))
-                    .border_color(color!(t, accent))
-                    .bg(color!(t, accent_soft)),
+                    .border_color(crate::theme::nsh::accent)
+                    .bg(crate::theme::nsh::accent_soft),
                 ),
         );
         if recognized.is_none() {

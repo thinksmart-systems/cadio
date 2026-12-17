@@ -265,8 +265,8 @@ pub(in crate::shell_nsh) fn bar(w: Window, model: Actions, width: f32) -> View {
         .p(px(2.))
         .h(px(31.))
         .border(px(1.))
-        .border_color(color!(t, rule))
-        .bg(color!(t, card));
+        .border_color(crate::theme::nsh::border)
+        .bg(crate::theme::nsh::card);
     let small = width < model.items.len() as f32 * 112. + 136.;
     if !small && !model.title.is_empty() {
         bar = bar.child(
@@ -275,7 +275,7 @@ pub(in crate::shell_nsh) fn bar(w: Window, model: Actions, width: f32) -> View {
                 .truncate()
                 .px(px(6.))
                 .text_size(px(t.text_caption))
-                .text_color(color!(t, dim)),
+                .text_color(crate::theme::nsh::dim),
         );
     }
     for (key, label, id, p) in model.items {
@@ -284,10 +284,12 @@ pub(in crate::shell_nsh) fn bar(w: Window, model: Actions, width: f32) -> View {
         let icon = small && key != "variable" && (!confirm || width < 350.);
         let b = command_button(w, format!("context:action:{key}"), label, id, p, icon)
             .h(px(25.))
-            .bg(if key == "apply" {
-                color!(t, accent_soft)
-            } else {
-                color!(t, card)
+            .bg(move || {
+                if key == "apply" {
+                    crate::theme::nsh::accent_soft()
+                } else {
+                    crate::theme::nsh::card()
+                }
             });
         bar = bar.child(if icon {
             b.w(px(29.)).px(px(0.))
@@ -318,7 +320,7 @@ pub(in crate::shell_nsh) fn command(w: Window, id: &str, label: &str) -> View {
         row().justify_center().h(px(25.)).child(
             text(label.to_owned())
                 .text_size(px(t.text_ui))
-                .text_color(color!(t, ink)),
+                .text_color(crate::theme::nsh::foreground),
         ),
     )
 }

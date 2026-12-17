@@ -156,7 +156,7 @@ impl Updater {
     }
     pub(super) fn control(
         self,
-        ink: impl Fn() -> nsh_core::Rgba + Copy + 'static,
+        ink: impl Fn() -> AdaptiveColor + Copy + 'static,
         size: f32,
     ) -> View {
         if !self.installed {

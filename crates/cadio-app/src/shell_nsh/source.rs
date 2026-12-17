@@ -160,7 +160,7 @@ fn literal(w: Window, id: String, tok: Literal) -> View {
             .flex_shrink_0()
             .px(px(4.))
             .rounded(px(t.radius_chip))
-            .bg(color!(t, chip))
+            .bg(crate::theme::nsh::secondary)
             .claim_touches(TouchClaim::on_start())
             .on_responder_grant(move |e: &ResponderEvent| {
                 if w.run("ui.source_scrub", json!({"line":line,"nth":nth}))
@@ -207,7 +207,7 @@ fn literal(w: Window, id: String, tok: Literal) -> View {
                     format!("{} {v}", tok.label)
                 })
                 .text_size(px(t.text_micro))
-                .text_color(color!(t, accent_ink)),
+                .text_color(crate::theme::nsh::accent_ink),
             ),
     )
 }
@@ -230,7 +230,7 @@ fn lines(w: Window) -> View {
             .gap(px(11.))
             .pl(px(4.))
             .border_l(px(3.))
-            .border_color(color!(t, card))
+            .border_color(crate::theme::nsh::card)
             .h(px(21.))
             .flex_shrink_0()
             .on_mouse_enter(move |_: &MouseEvent| {
@@ -240,10 +240,12 @@ fn lines(w: Window) -> View {
                 text(format!("{line:>3}"))
                     .font_family("monospace")
                     .text_size(px(t.text_micro))
-                    .text_color(color!(t, muted)),
+                    .text_color(crate::theme::nsh::muted_foreground),
             );
         if r.selected || jump == Some(line) {
-            v = v.bg(color!(t, accent_soft)).border_color(color!(t, accent));
+            v = v
+                .bg(crate::theme::nsh::accent_soft)
+                .border_color(crate::theme::nsh::accent);
         }
         // Keep number scrubbing reachable even for long statements and narrow docks.
         // Program records lead with controls. Rust keeps its natural indentation.
@@ -269,14 +271,14 @@ fn lines(w: Window) -> View {
         let label = if rust {
             use cadio_design::DslTokenKind::*;
             text("").children(r.syntax.into_iter().map(|(kind, word)| {
-                let ink = match kind {
-                    Keyword => color!(t, accent),
-                    TypeOrBuilder => color!(t, accent_ink),
-                    Number => color!(t, warning),
-                    String => color!(t, ok),
-                    Comment => color!(t, muted),
-                    Operator => color!(t, dim),
-                    Identifier | Whitespace => color!(t, ink),
+                let ink: fn() -> AdaptiveColor = match kind {
+                    Keyword => crate::theme::nsh::accent,
+                    TypeOrBuilder => crate::theme::nsh::accent_ink,
+                    Number => crate::theme::nsh::warning,
+                    String => crate::theme::nsh::ok,
+                    Comment => crate::theme::nsh::muted_foreground,
+                    Operator => crate::theme::nsh::dim,
+                    Identifier | Whitespace => crate::theme::nsh::foreground,
                 };
                 text(word).text_color(ink)
             }))
@@ -286,7 +288,7 @@ fn lines(w: Window) -> View {
         let label = label
             .font_family("monospace")
             .text_size(px(t.text_body))
-            .text_color(color!(t, ink));
+            .text_color(crate::theme::nsh::foreground);
         v = if !has_tools {
             v.child(label)
         } else if rust {
@@ -344,11 +346,11 @@ fn lines(w: Window) -> View {
             .py(px(12.))
             .gap(px(8.))
             .border_t(px(1.))
-            .border_color(color!(t, rule))
-            .bg(color!(t, card))
+            .border_color(crate::theme::nsh::border)
+            .bg(crate::theme::nsh::card)
             .child(
                 text("Derived from document · Drag the bore literal to preview.")
-                    .text_color(color!(t, dim))
+                    .text_color(crate::theme::nsh::dim)
                     .text_size(px(t.text_body)),
             );
         for (key, value) in [
@@ -363,13 +365,13 @@ fn lines(w: Window) -> View {
                         text(key)
                             .flex_1()
                             .text_size(px(t.text_body))
-                            .text_color(color!(t, dim)),
+                            .text_color(crate::theme::nsh::dim),
                     )
                     .child(
                         text(value)
                             .font_family("monospace")
                             .text_size(px(t.text_body))
-                            .text_color(color!(t, ink)),
+                            .text_color(crate::theme::nsh::foreground),
                     ),
             );
         }
@@ -394,7 +396,6 @@ fn lines(w: Window) -> View {
 }
 
 pub(super) fn modes(w: Window) -> View {
-    let t = w.colors();
     let mode = computed(move || {
         w.changed.get();
         w.read(|s| s.source().mode)
@@ -405,16 +406,11 @@ pub(super) fn modes(w: Window) -> View {
             .flex()
             .flex_row()
             .border(px(1.))
-            .border_color(color!(t, rule));
+            .border_color(crate::theme::nsh::border);
         for (key, label, active) in [
             ("rust", "Rust DSL", mode == SourceMode::Rust),
             ("program", "Program", mode == SourceMode::Program),
         ] {
-            let fill = if active {
-                color!(t, ink)
-            } else {
-                color!(t, card)
-            };
             tabs = tabs.child(
                 button(
                     w,
@@ -425,8 +421,22 @@ pub(super) fn modes(w: Window) -> View {
                 )
                 .justify_center()
                 .h(px(25.))
-                .bg(fill)
-                .hover(move |v| v.bg(if active { fill } else { color!(t, hover) })),
+                .bg(move || {
+                    if active {
+                        crate::theme::nsh::foreground()
+                    } else {
+                        crate::theme::nsh::card()
+                    }
+                })
+                .hover(move |v| {
+                    v.bg(move || {
+                        if active {
+                            crate::theme::nsh::foreground()
+                        } else {
+                            crate::theme::nsh::secondary()
+                        }
+                    })
+                }),
             );
         }
         tabs
@@ -545,7 +555,7 @@ pub(super) fn panel(w: Window) -> View {
                 .px(px(9.))
                 .py(px(4.))
                 .border_t(px(1.))
-                .border_color(color!(t, rule))
+                .border_color(crate::theme::nsh::border)
                 .child(
                     text(move || {
                         if layout.get().0 == SourceMode::Rust {
@@ -556,7 +566,7 @@ pub(super) fn panel(w: Window) -> View {
                     })
                     .font_family("monospace")
                     .text_size(px(t.text_caption))
-                    .text_color(color!(t, ink)),
+                    .text_color(crate::theme::nsh::foreground),
                 )
                 .child(view().flex_1())
                 .child(dynamic(move || {
@@ -622,8 +632,8 @@ pub(super) fn panel(w: Window) -> View {
                     .child(
                         input()
                             .w(px(76.))
-                            .text_color(color!(t, ink))
-                            .bg(color!(t, card))
+                            .text_color(crate::theme::nsh::foreground)
+                            .bg(crate::theme::nsh::card)
                             .default_value(w.read(|s| {
                                 s.scrub_target()
                                     .map(|(_, _, v)| v.to_string())
@@ -670,8 +680,8 @@ pub(super) fn panel(w: Window) -> View {
                     view().flex().flex_1().h_full().child(
                         nsh_base::editor()
                             .accessibility_label("Rust DSL source")
-                            .text_color(color!(t, ink))
-                            .bg(color!(t, card))
+                            .text_color(crate::theme::nsh::foreground)
+                            .bg(crate::theme::nsh::card)
                             .language("rust")
                             .soft_wrap(false)
                             .tab_size(4u32)
@@ -689,7 +699,7 @@ pub(super) fn panel(w: Window) -> View {
                             .h_full()
                             .multiline(true)
                             .value(move || content.get())
-                            .text_color(color!(t, ink))
+                            .text_color(crate::theme::nsh::foreground)
                             .on_change(move |value: &str| {
                                 let _ = w.run("ui.set_text", json!({"text":value}));
                             }),
@@ -716,7 +726,7 @@ pub(super) fn panel(w: Window) -> View {
         .flex()
         .flex_col()
         .w_full()
-        .bg(color!(t, card))
+        .bg(crate::theme::nsh::card)
         .child(header)
         .child(dynamic(move || {
             content_version.get();
@@ -725,7 +735,7 @@ pub(super) fn panel(w: Window) -> View {
             if imported {
                 pane(w,"source:step", view().py(px(4.)).child(
                     text("Imported STEP · Original feature history unavailable. Inspect the import in Program.")
-                        .text_size(px(t.text_body)).text_color(color!(t,dim))))
+                        .text_size(px(t.text_body)).text_color(crate::theme::nsh::dim)))
             } else {view()}
         }))
         .child(dynamic(move || {
@@ -746,7 +756,7 @@ pub(super) fn panel(w: Window) -> View {
                     },
                     view().child(
                         text(reason)
-                            .text_color(color!(t, warning))
+                            .text_color(crate::theme::nsh::warning)
                             .text_size(px(t.text_micro)),
                     ),
                 )

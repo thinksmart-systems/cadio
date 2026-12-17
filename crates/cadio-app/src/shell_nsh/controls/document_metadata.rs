@@ -20,7 +20,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
         let t = w.colors();
         let title = |label| {
             text(label)
-                .text_color(color!(t, muted))
+                .text_color(crate::theme::nsh::muted_foreground)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(t.text_micro))
                 .flex_1()
@@ -28,7 +28,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
         let caption = |label: String| {
             text(label)
                 .truncate()
-                .text_color(color!(t, dim))
+                .text_color(crate::theme::nsh::dim)
                 .text_size(px(t.text_caption))
         };
         let header = pane(
@@ -86,7 +86,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
             .gap(px(2.))
             .pt(px(5.))
             .border_t(px(1.))
-            .border_color(color!(t, rule))
+            .border_color(crate::theme::nsh::border)
             .child(
                 row()
                     .h(px(t.row_height))
@@ -138,8 +138,8 @@ fn parameter(w: Window, n: String, expr: String, value: Option<String>) -> View 
             input()
                 .test_id(&format!("{name}:input"))
                 .value(expr)
-                .text_color(color!(t, ink))
-                .bg(color!(t, status))
+                .text_color(crate::theme::nsh::foreground)
+                .bg(crate::theme::nsh::card)
                 .text_size(px(t.text_body))
                 .flex_1()
                 .min_w_0()
@@ -153,20 +153,20 @@ fn parameter(w: Window, n: String, expr: String, value: Option<String>) -> View 
         .h(px(t.control_height))
         .px(px(4.))
         .rounded(px(t.radius_control))
-        .bg(color!(t, status))
+        .bg(crate::theme::nsh::card)
         .child(
             text(n)
                 .w(px(90.))
                 .truncate()
                 .text_size(px(t.text_caption))
-                .text_color(color!(t, ink)),
+                .text_color(crate::theme::nsh::foreground),
         )
         .child(edit);
     if let Some(value) = value {
         line = line.child(
             text(value)
                 .text_size(px(t.text_caption))
-                .text_color(color!(t, dim)),
+                .text_color(crate::theme::nsh::dim),
         );
     }
     pane(w, name, line)
@@ -188,13 +188,12 @@ pub(super) fn tree_mates(w: Window) -> impl IntoElement {
         if ids.is_empty() {
             return view();
         }
-        let t = w.colors();
-        let mut list = col().child(text("Mates").text_color(color!(t, dim)));
+        let mut list = col().child(text("Mates").text_color(crate::theme::nsh::dim));
         for id in ids {
             list = list.child(pane(
                 w,
                 format!("tree:mate:{id}"),
-                view().child(text(id).text_color(color!(t, ink))),
+                view().child(text(id).text_color(crate::theme::nsh::foreground)),
             ));
         }
         pane(w, "tree:mates", list)
@@ -211,7 +210,7 @@ pub(super) fn mate_slider(w: Window, id: String, value: f64) -> View {
         view()
             .h(px(t.control_height))
             .focusable(true)
-            .child(text(format!("Adjust  {value}")).text_color(color!(t, ink)))
+            .child(text(format!("Adjust  {value}")).text_color(crate::theme::nsh::foreground))
             .on_press_down(move |e: &PressEvent| {
                 origin.set(Some(e.position.x.0));
                 target.with(|id| {
@@ -278,7 +277,7 @@ pub(super) fn provenance(w: Window) -> impl IntoElement {
         let line = |v: String| {
             view().child(
                 text(v)
-                    .text_color(color!(t, dim))
+                    .text_color(crate::theme::nsh::dim)
                     .text_size(px(t.text_caption)),
             )
         };

@@ -33,7 +33,7 @@ pub(super) fn tools(w: Window, active: RibbonTab) -> impl IntoElement {
                 .w(px(1.))
                 .h(px(15.))
                 .mx(px(if small { 1. } else { 4. }))
-                .bg(color!(t, rule))
+                .bg(crate::theme::nsh::border)
         };
         let tool =
             |name: &'static str, label: &'static str, id: &'static str, p: Value, icon: bool| {
@@ -56,9 +56,9 @@ pub(super) fn tools(w: Window, active: RibbonTab) -> impl IntoElement {
                     .justify_center()
                     .bg(move || {
                         if selected.get() {
-                            color!(t, accent_soft)
+                            crate::theme::nsh::accent_soft()
                         } else {
-                            color!(t, card)
+                            crate::theme::nsh::card()
                         }
                     });
                 if icon {
@@ -191,7 +191,7 @@ pub(super) fn tools(w: Window, active: RibbonTab) -> impl IntoElement {
                             .w(px(29.))
                             .h(px(25.))
                             .justify_center()
-                            .bg(color!(t, card))
+                            .bg(crate::theme::nsh::card)
                             .tooltip(tooltip_text(t, "Find a command".into())),
                     )
                     .child(divider())
