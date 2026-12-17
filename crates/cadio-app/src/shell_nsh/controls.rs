@@ -280,12 +280,21 @@ fn command_button(
             }
             _ => false,
         };
+        let standard_text = ui::is_standard_text_button(
+            &name,
+            appbar || history || nav || status_filter || detail || primary || inverse,
+        );
+        if standard_text {
+            body = ui::style_standard_text_button(t, body, allowed);
+        }
         let mut caption = text(label.clone())
             .text_color(move || {
                 if inverse {
                     crate::theme::nsh::card()
                 } else if primary {
                     crate::theme::nsh::accent_foreground()
+                } else if standard_text {
+                    crate::theme::nsh::foreground()
                 } else if allowed.get() {
                     crate::theme::nsh::secondary_foreground()
                 } else {
@@ -301,6 +310,9 @@ fn command_button(
             } else {
                 t.text_ui
             }));
+        if standard_text {
+            caption = caption.font_weight(FontWeight::MEDIUM);
+        }
         if name == "dimension:try" {
             caption = caption.font_weight(FontWeight::SEMIBOLD).underline();
         }
@@ -347,32 +359,18 @@ pub(super) fn local_button(
     title: &str,
     act: impl Fn() + Send + Sync + 'static,
 ) -> View {
-    let t = w.colors();
-    let label = title.to_owned();
-    let parts = use_button_parts(ButtonPartsConfig::new(
-        format!("cadio.{id}"),
-        title.to_owned(),
-        move || {
-            act();
-            Ok(())
-        },
-    ));
     pane(
         w,
         id,
-        parts.bind_trigger(
-            view()
-                .flex_shrink_0()
-                .h(px(t.control_height))
-                .px(px(6.))
-                .justify_center()
-                .rounded(px(t.radius_control))
-                .bg(crate::theme::nsh::secondary)
-                .child(
-                    text(label)
-                        .text_size(px(t.text_ui))
-                        .text_color(crate::theme::nsh::secondary_foreground),
-                ),
+        ui::action_button(
+            w,
+            format!("cadio.{id}"),
+            title,
+            ui::ButtonVariant::Outline,
+            move || {
+                act();
+                Ok(())
+            },
         ),
     )
 }
@@ -492,114 +490,96 @@ fn browser(w: Window) -> View {
             )
         })
     });
+    let item_count = ui::count_chip(t, move || {
+        w.command_context.get();
+        match w.read(custom_features::logical_item_count) {
+            1 => "1 item".to_owned(),
+            count => format!("{count} items"),
+        }
+    });
     col()
         .h_full()
-        .px(px(t.card_padding))
-        .gap(px(4.))
         .bg(crate::theme::nsh::card)
+        .child(ui::panel_header(w, "Model", None, Some(item_count)))
         .child(
-            row()
-                .gap(px(5.))
-                .h(px(28.))
-                .border_b(px(1.))
-                .border_color(crate::theme::nsh::border)
-                .child(ribbon::glyph(
-                    &t,
-                    crate::icons::CadioIcon::DisplayLayers,
-                    false,
-                    14.,
-                ))
-                .child(
-                    text("Model")
-                        .text_size(px(t.text_ui))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(crate::theme::nsh::foreground)
-                        .flex_1(),
-                )
-                .child(
-                    text(move || {
-                        w.command_context.get();
-                        match w.read(custom_features::logical_item_count) {
-                            1 => "1 item".to_owned(),
-                            count => format!("{count} items"),
-                        }
-                    })
-                    .text_size(px(t.text_micro))
-                    .text_color(crate::theme::nsh::secondary_foreground)
-                    .px(px(4.))
-                    .rounded(px(t.radius_chip))
-                    .bg(crate::theme::nsh::secondary),
-                ),
-        )
-        .child(scroll().flex_1().child(dynamic(move || {
-            let (document, rows) = rows.get();
-            tree_state.get();
-            let tree = assembly_browser::tree_parts(&document, &rows, tree_expanded, tree_selected);
-            let show_bodies = tree_expanded.get().iter().any(|k| k == "bodies");
-            let tree_label = |s| {
-                text(s)
-                    .truncate()
-                    .text_size(px(t.text_body))
-                    .text_color(crate::theme::nsh::foreground)
-            };
-            let mut list = col()
-                .gap(px(2.))
-                .child(
-                    row()
-                        .gap(px(6.))
-                        .h(px(24.))
-                        .child(ribbon::glyph(
-                            &t,
-                            crate::icons::CadioIcon::FolderOpen,
-                            true,
-                            14.,
-                        ))
-                        .child(tree_label(document)),
-                )
-                .child(pane(
-                    w,
-                    "tree:bodies",
-                    row()
-                        .gap(px(5.))
-                        .px(px(10.))
-                        .h(px(22.))
-                        .child(ribbon::glyph(
-                            &t,
-                            crate::icons::CadioIcon::DisplayLayers,
-                            false,
-                            12.,
-                        ))
-                        .child(tree_label("Bodies".into())),
-                ));
-            if rows.is_empty() && !w.read(Workbench::sketch_open) {
-                list = list.child(
-                    text("Start a document or open an example")
-                        .text_color(crate::theme::nsh::muted_foreground),
-                );
-                for example in crate::gallery::GALLERY_EXAMPLES {
-                    let path = crate::gallery::resolve_gallery_path(example.file);
-                    if std::path::Path::new(&path).is_file() {
-                        list = list.child(button(
+            scroll()
+                .flex_1()
+                .px(px(t.card_padding))
+                .child(dynamic(move || {
+                    let (document, rows) = rows.get();
+                    tree_state.get();
+                    let tree = assembly_browser::tree_parts(
+                        &document,
+                        &rows,
+                        tree_expanded,
+                        tree_selected,
+                    );
+                    let show_bodies = tree_expanded.get().iter().any(|k| k == "bodies");
+                    let tree_label = |s| {
+                        text(s)
+                            .truncate()
+                            .text_size(px(t.text_body))
+                            .text_color(crate::theme::nsh::foreground)
+                    };
+                    let mut list = col()
+                        .gap(px(2.))
+                        .child(
+                            row()
+                                .gap(px(6.))
+                                .h(px(24.))
+                                .child(ribbon::glyph(
+                                    &t,
+                                    crate::icons::CadioIcon::FolderOpen,
+                                    true,
+                                    14.,
+                                ))
+                                .child(tree_label(document)),
+                        )
+                        .child(pane(
                             w,
-                            format!("start:gallery:{}", example.slug),
-                            example.title,
-                            "ui.open_tab",
-                            json!({"path":path}),
+                            "tree:bodies",
+                            row()
+                                .gap(px(5.))
+                                .px(px(10.))
+                                .h(px(22.))
+                                .child(ribbon::glyph(
+                                    &t,
+                                    crate::icons::CadioIcon::DisplayLayers,
+                                    false,
+                                    12.,
+                                ))
+                                .child(tree_label("Bodies".into())),
                         ));
+                    if rows.is_empty() && !w.read(Workbench::sketch_open) {
+                        list = list.child(
+                            text("Start a document or open an example")
+                                .text_color(crate::theme::nsh::muted_foreground),
+                        );
+                        for example in crate::gallery::GALLERY_EXAMPLES {
+                            let path = crate::gallery::resolve_gallery_path(example.file);
+                            if std::path::Path::new(&path).is_file() {
+                                list = list.child(button(
+                                    w,
+                                    format!("start:gallery:{}", example.slug),
+                                    example.title,
+                                    "ui.open_tab",
+                                    json!({"path":path}),
+                                ));
+                            }
+                        }
                     }
-                }
-            }
-            if show_bodies {
-                list = list.child(custom_features::tree_entries(w, rows, tree_expanded));
-            }
-            tree.bind_root(
-                list.child(custom_features::insert_panel(w))
-                    .child(inspection::tree(w))
-                    .child(document_metadata::tree_mates(w))
-                    .child(catalog::panel(w, "tree")),
-                "Feature browser",
-            )
-        })))
+                    if show_bodies {
+                        list = list.child(custom_features::tree_entries(w, rows, tree_expanded));
+                    }
+                    tree.bind_root(
+                        list.child(custom_features::insert_panel(w))
+                            .child(inspection::tree(w))
+                            .child(document_metadata::tree_mates(w))
+                            .child(catalog::panel(w, "tree")),
+                        "Feature browser",
+                    )
+                })),
+        )
 }
 
 fn properties(w: Window) -> View {

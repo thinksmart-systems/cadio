@@ -126,6 +126,80 @@ pub(in super::super) fn status_badge(
     )
 }
 
+/// Unified 32 px sidebar panel header with 1 px bottom hairline border,
+/// semibold title, optional badge, and optional trailing actions.
+pub(in super::super) fn panel_header(
+    w: Window,
+    title: impl Into<SharedString>,
+    badge: Option<View>,
+    trailing: Option<View>,
+) -> View {
+    let t = w.colors();
+    let mut bar = row()
+        .flex_shrink_0()
+        .w_full()
+        .h(px(32.))
+        .px(px(10.))
+        .gap(px(8.))
+        .bg(crate::theme::nsh::card)
+        .border_b(px(1.))
+        .border_color(crate::theme::nsh::border)
+        .child(
+            text(title.into())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(t.text_ui))
+                .text_color(crate::theme::nsh::foreground),
+        );
+    if let Some(badge) = badge {
+        bar = bar.child(badge);
+    }
+    bar = bar.child(view().flex_1());
+    if let Some(trailing) = trailing {
+        bar = bar.child(trailing);
+    }
+    bar
+}
+
+/// Returns whether a non-icon command button should receive standard Cadio sharp-corner button chrome.
+pub(super) fn is_standard_text_button(name: &str, special_prefix: bool) -> bool {
+    !(special_prefix
+        || name.starts_with("source:mode:")
+        || name.starts_with("compass:")
+        || name.starts_with("start:")
+        || name == "dimension:try"
+        || name == "bore:source")
+}
+
+/// Applies Cadio sharp-corner outline button styling to a standard text command button.
+pub(super) fn style_standard_text_button(
+    t: crate::theme::Tokens,
+    body: View,
+    allowed: Memo<bool>,
+) -> View {
+    body.h(px(t.control_height + 1.))
+        .border(px(1.))
+        .border_color(crate::theme::nsh::border)
+        .bg(crate::theme::nsh::card)
+        .hover(move |v| v.bg(crate::theme::nsh::secondary))
+        .opacity(move || if allowed.get() { 1_f32 } else { 0.42_f32 })
+}
+
+/// Monospace count pill for panel headers (e.g. Model item count).
+pub(super) fn count_chip(t: crate::theme::Tokens, label: impl Fn() -> String + 'static) -> View {
+    view().child(
+        text(label)
+            .font_family("monospace")
+            .text_size(px(t.text_micro))
+            .text_color(crate::theme::nsh::secondary_foreground)
+            .px(px(5.))
+            .py(px(1.))
+            .rounded(px(t.radius_chip))
+            .border(px(1.))
+            .border_color(crate::theme::nsh::border)
+            .bg(crate::theme::nsh::card),
+    )
+}
+
 /// Reactive 0 px sharp-corner, 1 px hairline, 24 px desktop-density button
 /// wired directly to `nsh-ui-sdk` `use_button_parts`.
 pub(in super::super) fn reactive_button(

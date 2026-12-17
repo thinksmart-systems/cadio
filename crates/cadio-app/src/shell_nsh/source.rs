@@ -1,6 +1,6 @@
 //! Native text inputs own editing, including IME, selection and the clipboard.
 use super::{
-    controls::{Window, button, local_button, pane},
+    controls::{Window, button, local_button, pane, ui},
     state::Workbench,
 };
 use crate::{
@@ -487,51 +487,42 @@ pub(super) fn panel(w: Window) -> View {
         .flex_col()
         .flex_shrink_0()
         .w_full()
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .h(px(31.))
-                .px(px(9.))
-                .border_b(px(1.))
-                .border_color(color!(t, rule))
-                .child(
-                    text("Source")
-                        .text_size(px(t.text_ui))
-                        .text_color(color!(t, ink))
-                        .font_weight(FontWeight::BOLD),
-                )
-                .child(view().flex_1())
-                .child(
-                    button(
-                        w,
-                        "dock:split",
-                        if w.read(|s| s.dock_split) {
-                            "Unsplit"
-                        } else {
-                            "Split"
-                        },
-                        "ui.right_dock_split",
-                        json!({}),
+        .child(ui::panel_header(
+            w,
+            "Source",
+            None,
+            Some(
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        button(
+                            w,
+                            "dock:split",
+                            if w.read(|s| s.dock_split) {
+                                "Unsplit"
+                            } else {
+                                "Split"
+                            },
+                            "ui.right_dock_split",
+                            json!({}),
+                        )
+                        .tooltip(super::controls::tooltip_text(
+                            t,
+                            "Toggle split with Inspector".into(),
+                        )),
                     )
-                    .bg(color!(t, card))
-                    .tooltip(super::controls::tooltip_text(
-                        t,
-                        "Toggle split with Inspector".into(),
-                    )),
-                )
-                .child(
-                    button(
+                    .child(button(
                         w,
                         "source:inspector",
                         "Inspector",
                         "ui.source_mode",
                         json!({"mode":"inspector"}),
-                    )
-                    .bg(color!(t, card)),
-                ),
-        )
+                    )),
+            ),
+        ))
         .child({
             let in_bar = computed(move || {
                 w.changed.get();
