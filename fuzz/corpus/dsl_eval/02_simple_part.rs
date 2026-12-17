@@ -1,4 +1,4 @@
 pub fn box_part() -> Part {
     Part::new("box")
-        .box_feature("b1", mm(10.0), mm(20.0), mm(5.0))
+        .box_("b1", 10.0, 20.0, 5.0, 1.0)
 }
