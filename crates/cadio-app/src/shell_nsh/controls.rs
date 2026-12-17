@@ -4,11 +4,11 @@ pub(super) mod context;
 mod custom_features;
 mod dock;
 mod document_metadata;
-pub(super) mod ely;
 mod inspection;
 mod kinematics;
 mod pending;
 mod start;
+pub(super) mod ui;
 mod workspace;
 use super::{Shared, state::Workbench};
 use crate::session::HandleInfo;
@@ -890,7 +890,7 @@ fn properties(w: Window) -> View {
                         continue;
                     }
                     if let crate::session::params::TaskFieldKind::Number { integer, row } = f.kind {
-                        panel = panel.child(ely::task_number_field(w, key, f.label, integer, row));
+                        panel = panel.child(ui::task_number_field(w, key, f.label, integer, row));
                         continue;
                     }
                     let field = key.clone();
@@ -919,21 +919,21 @@ fn properties(w: Window) -> View {
                 panel = panel.child(
                     row()
                         .gap(px(6.))
-                        .child(ely::command_button(
+                        .child(ui::command_button(
                             w,
                             "task:commit",
                             "Apply",
                             "ui.task_commit",
                             json!({}),
-                            ely_nsh_base::ButtonVariant::Accent,
+                            ui::ButtonVariant::Accent,
                         ))
-                        .child(ely::command_button(
+                        .child(ui::command_button(
                             w,
                             "task:cancel",
                             "Cancel",
                             "ui.task_cancel",
                             json!({}),
-                            ely_nsh_base::ButtonVariant::Outline,
+                            ui::ButtonVariant::Outline,
                         )),
                 );
             }
@@ -1246,32 +1246,28 @@ pub(super) fn workbench_with_camera(
                     .bg(crate::theme::nsh::secondary)
                     .border_b(px(1.))
                     .border_color(crate::theme::nsh::border)
-                    .child(ely::status_badge(
-                        "Recovery",
-                        ely_nsh_base::BadgeVariant::Ink,
-                        ely_nsh_base::Size::Small,
-                    ))
+                    .child(ui::status_badge(w, "Recovery", ui::BadgeVariant::Ink))
                     .child(
                         text("Unsaved work is available for recovery")
                             .flex_1()
                             .text_size(px(t.text_caption))
                             .text_color(crate::theme::nsh::foreground),
                     )
-                    .child(ely::command_button(
+                    .child(ui::command_button(
                         w,
                         "recovery:recover",
                         "Recover",
                         "doc.recover",
                         json!({}),
-                        ely_nsh_base::ButtonVariant::Accent,
+                        ui::ButtonVariant::Accent,
                     ))
-                    .child(ely::command_button(
+                    .child(ui::command_button(
                         w,
                         "recovery:discard",
                         "Discard recovery",
                         "doc.discard_recovery",
                         json!({}),
-                        ely_nsh_base::ButtonVariant::Outline,
+                        ui::ButtonVariant::Outline,
                     ))
             } else {
                 view()
@@ -1456,13 +1452,16 @@ pub(super) fn workbench_with_camera(
                     let mut shell = col().w(move || px(side_width())).h_full().flex_shrink_0();
                     if show_tabs {
                         shell = shell.child(dock::tab_bar(
-                            active,
-                            diff_open.get(),
-                            patch_pending.get(),
-                            source_side.get() && !p_focus,
-                            design_open.get() && !p_focus,
-                            agent_open.get(),
-                            dock_override,
+                            w,
+                            dock::TabBarProps {
+                                active,
+                                diff_open: diff_open.get(),
+                                patch_pending: patch_pending.get(),
+                                source_side: source_side.get() && !p_focus,
+                                design_open: design_open.get() && !p_focus,
+                                agent_open: agent_open.get(),
+                                dock_override,
+                            },
                         ));
                     }
                     shell.child(view().w_full().flex_1().min_h(px(0.)).child(content))

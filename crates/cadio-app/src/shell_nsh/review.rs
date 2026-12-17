@@ -1,9 +1,10 @@
 //! The native panel presents exactly the comparison or patch that the registry returned.
-use super::controls::{Window, ely, pane};
+use super::controls::{
+    Window, pane,
+    ui::{self, BadgeVariant, ButtonVariant},
+};
 use crate::review::PendingPatchReview;
-use ely_nsh_base::{BadgeVariant, ButtonVariant, Size};
 use nsh_core::prelude::*;
-use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -70,9 +71,11 @@ fn split_path(raw: &str) -> (String, String) {
 }
 
 fn choose(w: Window, id: &'static str, title: &'static str, error: Signal<String>) -> View {
-    let parts = use_button_parts(ButtonPartsConfig::new(
+    ui::action_button(
+        w,
         format!("cadio.diff:choose_{id}"),
         title,
+        ButtonVariant::Outline,
         move || {
             let started = w.read(|s| s.active_tab_id());
             spawn(async move {
@@ -93,15 +96,6 @@ fn choose(w: Window, id: &'static str, title: &'static str, error: Signal<String
             });
             Ok(())
         },
-    ));
-    view().flex_shrink_0().child(
-        ely_nsh_base::button()
-            .label(title)
-            .variant(ButtonVariant::Outline)
-            .size(Size::Small)
-            .on_press(move || {
-                let _ = parts.press();
-            }),
     )
 }
 
@@ -111,7 +105,7 @@ fn patch_actions(w: Window, accept: &'static str, reject: &'static str) -> View 
         .flex_row()
         .items_center()
         .gap(px(6.))
-        .child(ely::command_button(
+        .child(ui::command_button(
             w,
             accept,
             "Accept",
@@ -119,7 +113,7 @@ fn patch_actions(w: Window, accept: &'static str, reject: &'static str) -> View 
             json!({}),
             ButtonVariant::Accent,
         ))
-        .child(ely::command_button(
+        .child(ui::command_button(
             w,
             reject,
             "Reject",
@@ -318,7 +312,7 @@ fn render_change_row(w: Window, item: ChangeRow) -> View {
         .py(px(4.))
         .border_b(px(1.))
         .border_color(crate::theme::nsh::border)
-        .child(ely::status_badge(item.badge, variant, Size::Small))
+        .child(ui::status_badge(w, item.badge, variant))
         .child(
             text(item.subject)
                 .style_when(move || !has_detail, |v| v.flex_1().min_w_0())
@@ -440,14 +434,6 @@ pub(super) fn viewport_banner(
                     .unwrap_or_default()
             });
             let open_details = on_details.clone();
-            let details_parts = use_button_parts(ButtonPartsConfig::new(
-                "cadio.diff:open",
-                "Details",
-                move || {
-                    open_details();
-                    Ok(())
-                },
-            ));
             pane(
                 w,
                 "patch:bar",
@@ -463,11 +449,7 @@ pub(super) fn viewport_banner(
                     .bg(crate::theme::nsh::card)
                     .border(px(1.))
                     .border_color(crate::theme::nsh::border)
-                    .child(ely::status_badge(
-                        "Patch preview",
-                        BadgeVariant::Live,
-                        Size::Small,
-                    ))
+                    .child(ui::status_badge(w, "Patch preview", BadgeVariant::Live))
                     .child(
                         text(file_name)
                             .font_weight(FontWeight::SEMIBOLD)
@@ -475,15 +457,16 @@ pub(super) fn viewport_banner(
                             .text_color(crate::theme::nsh::foreground),
                     )
                     .child(patch_actions(w, "patch:accept", "patch:reject"))
-                    .child(
-                        ely_nsh_base::button()
-                            .label("Details")
-                            .variant(ButtonVariant::Quiet)
-                            .size(Size::Small)
-                            .on_press(move || {
-                                let _ = details_parts.press();
-                            }),
-                    ),
+                    .child(ui::action_button(
+                        w,
+                        "cadio.diff:open",
+                        "Details",
+                        ButtonVariant::Quiet,
+                        move || {
+                            open_details();
+                            Ok(())
+                        },
+                    )),
             )
         }))
 }
@@ -545,17 +528,17 @@ pub(super) fn side_panel(w: Window) -> View {
             .bg(crate::theme::nsh::muted)
             .border_b(px(1.))
             .border_color(crate::theme::nsh::border)
-            .child(ely::status_badge(
+            .child(ui::status_badge(
+                w,
                 if is_patch { "Patch preview" } else { "Compare" },
                 if is_patch {
                     BadgeVariant::Live
                 } else {
                     BadgeVariant::Outline
                 },
-                Size::Small,
             ))
             .child(view().flex_1())
-            .child(ely::command_button(
+            .child(ui::command_button(
                 w,
                 "diff:close",
                 "Close",
@@ -622,11 +605,7 @@ pub(super) fn side_panel(w: Window) -> View {
                         .flex_row()
                         .items_start()
                         .gap(px(6.))
-                        .child(ely::status_badge(
-                            "Drift",
-                            BadgeVariant::Accent,
-                            Size::Small,
-                        ))
+                        .child(ui::status_badge(w, "Drift", BadgeVariant::Accent))
                         .child(
                             text(drift)
                                 .flex_1()
