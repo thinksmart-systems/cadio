@@ -1,14 +1,20 @@
-//! Live `nsh-ui-sdk` [`AgentRegistry`] bridge for the mounted native workbench.
+//! Live `nsh-ui-sdk` [`LiveAgentBridge`] adapter for the mounted native workbench.
 //!
 //! Executing `ui.sdk_snapshot` and `ui.sdk_act` over the window agent channel
-//! drops the [`RefCell<Workbench>`] borrow before invoking `AgentRegistry`
+//! drops the [`RefCell<Workbench>`] borrow before invoking [`LiveAgentBridge`]
 //! handlers so semantic controls (buttons, inputs, tabs) can safely borrow the
-//! workbench on the UI thread without re-entrancy panics.
+//! workbench on the UI thread while sharing the SDK's re-entrancy guard,
+//! panic-safe policy stack, and section-filtered snapshots.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use nsh_ui_agent::{ActOptions, AgentRegistry, AgentSnapshotOptions, AgentStep};
+use nsh_ui_sdk::{
+    ActOptions, AgentComponent, AgentStep, LiveAgentBridge, LiveBridgeError, LiveSnapshotOptions,
+    MAX_SNAPSHOT_COMPONENTS, ObservedChange, current_bridge_policy,
+};
 use serde_json::Value;
 
 use super::{Workbench, done, parsed, restore};
@@ -21,32 +27,8 @@ use crate::session::{
     },
 };
 
-thread_local! {
-    static ACTIVE_SDK_POLICY: RefCell<Option<Policy>> = const { RefCell::new(None) };
-}
-
-pub(super) fn active_sdk_policy() -> Option<Policy> {
-    ACTIVE_SDK_POLICY.with(|slot| slot.borrow().clone())
-}
-
-struct SdkPolicyGuard {
-    previous: Option<Policy>,
-}
-
-impl SdkPolicyGuard {
-    fn enter(policy: Option<&Policy>) -> Self {
-        let previous = ACTIVE_SDK_POLICY.with(|slot| slot.replace(policy.cloned()));
-        Self { previous }
-    }
-}
-
-impl Drop for SdkPolicyGuard {
-    fn drop(&mut self) {
-        let previous = self.previous.take();
-        ACTIVE_SDK_POLICY.with(|slot| {
-            *slot.borrow_mut() = previous;
-        });
-    }
+pub(super) fn active_sdk_policy() -> Option<Arc<Policy>> {
+    current_bridge_policy::<Policy>()
 }
 
 enum SdkCommand {
@@ -67,29 +49,50 @@ fn parse_sdk_command(id: &str, params: Value) -> Result<SdkCommand, CommandError
 }
 
 fn execute_sdk_snapshot(
-    registry: Option<&AgentRegistry>,
+    bridge: Option<&LiveAgentBridge>,
     params: SdkSnapshotParams,
 ) -> Result<Value, CommandError> {
-    let info = match registry {
-        Some(registry) => {
-            let page = registry.snapshot_page(&AgentSnapshotOptions {
+    let info = match bridge {
+        Some(bridge) => {
+            let options = LiveSnapshotOptions {
                 section: params.section,
-                include_off_page: params.include_off_page,
-                limit: params.limit,
-            });
-            let components = page
-                .components
-                .into_iter()
-                .map(|component| {
-                    serde_json::to_value(component)
-                        .map(AnyJson)
-                        .map_err(|err| CommandError::Refused(err.to_string()))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            SdkSnapshotInfo {
-                mounted: true,
-                components,
-                more: page.more,
+                include_off_page: params.include_off_page.unwrap_or(true),
+                // Fetch unlimited matching components so `more` counts omitted
+                // items accurately after section filtering.
+                limit: Some(0),
+            };
+            match bridge.snapshot(options) {
+                Ok(mut raw) => {
+                    let effective_limit = params.limit.unwrap_or(MAX_SNAPSHOT_COMPONENTS);
+                    let more = if effective_limit > 0 && raw.len() > effective_limit {
+                        let omitted = raw.len() - effective_limit;
+                        raw.truncate(effective_limit);
+                        Some(omitted)
+                    } else {
+                        None
+                    };
+                    let components = raw
+                        .into_iter()
+                        .map(|component| {
+                            serde_json::to_value(component)
+                                .map(AnyJson)
+                                .map_err(|err| CommandError::Refused(err.to_string()))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    SdkSnapshotInfo {
+                        mounted: true,
+                        components,
+                        more,
+                    }
+                }
+                Err(LiveBridgeError::Detached) => SdkSnapshotInfo {
+                    mounted: false,
+                    components: Vec::new(),
+                    more: None,
+                },
+                Err(err @ LiveBridgeError::Reentrant) => {
+                    return Err(CommandError::Refused(err.to_string()));
+                }
             }
         }
         None => SdkSnapshotInfo {
@@ -101,13 +104,90 @@ fn execute_sdk_snapshot(
     serde_json::to_value(info).map_err(|err| CommandError::Refused(err.to_string()))
 }
 
+fn diff_sdk_snapshots(
+    before: &[AgentComponent],
+    after: &[AgentComponent],
+) -> Result<(Vec<String>, Vec<AnyJson>), CommandError> {
+    let before_by_ref: BTreeMap<&str, &AgentComponent> =
+        before.iter().map(|c| (c.r#ref.as_str(), c)).collect();
+    let mut appeared = Vec::new();
+    let mut changes = Vec::new();
+
+    for comp in after {
+        let Some(prev) = before_by_ref.get(comp.r#ref.as_str()) else {
+            appeared.push(comp.r#ref.clone());
+            continue;
+        };
+        let mut keys = BTreeMap::new();
+        for (k, v) in &prev.state {
+            keys.insert(k.as_str(), (v.clone(), Value::Null));
+        }
+        for (k, v) in &comp.state {
+            keys.entry(k.as_str())
+                .and_modify(|entry| entry.1 = v.clone())
+                .or_insert_with(|| (Value::Null, v.clone()));
+        }
+        let id = comp
+            .state
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or(comp.r#ref.as_str())
+            .to_string();
+        for (key, (previous, value)) in keys {
+            if previous != value {
+                let change = ObservedChange {
+                    r#ref: comp.r#ref.clone(),
+                    component: comp.component.clone(),
+                    id: id.clone(),
+                    label: comp.label.clone(),
+                    section: comp.section.clone(),
+                    key: key.to_string(),
+                    value,
+                    previous,
+                    reason: "changed".to_string(),
+                    source: nsh_ui_agent::ChangeSource::Agent,
+                };
+                changes.push(
+                    serde_json::to_value(change)
+                        .map(AnyJson)
+                        .map_err(|err| CommandError::Refused(err.to_string()))?,
+                );
+            }
+        }
+    }
+
+    Ok((appeared, changes))
+}
+
 fn execute_sdk_act(
-    registry: Option<&AgentRegistry>,
+    bridge: Option<&LiveAgentBridge>,
     params: SdkActParams,
     policy: Option<&Policy>,
 ) -> Result<Value, CommandError> {
-    let info = match registry {
-        Some(registry) => {
+    let info = match bridge {
+        Some(bridge) => {
+            let full_snapshot = LiveSnapshotOptions {
+                include_off_page: false,
+                section: None,
+                limit: Some(0),
+            };
+            let before = match bridge.snapshot(full_snapshot.clone()) {
+                Ok(components) => components,
+                Err(LiveBridgeError::Detached) => {
+                    return serde_json::to_value(SdkActInfo {
+                        mounted: false,
+                        ok: false,
+                        stopped_at: Some(0),
+                        appeared: Vec::new(),
+                        changes: Vec::new(),
+                        results: Vec::new(),
+                    })
+                    .map_err(|err| CommandError::Refused(err.to_string()));
+                }
+                Err(err @ LiveBridgeError::Reentrant) => {
+                    return Err(CommandError::Refused(err.to_string()));
+                }
+            };
             let steps: Vec<AgentStep> = params
                 .steps
                 .into_iter()
@@ -120,42 +200,55 @@ fn execute_sdk_act(
                     approval_id: step.approval_id,
                 })
                 .collect();
-            let _policy_guard = SdkPolicyGuard::enter(policy);
-            let batch = registry.act_batch(
-                &steps,
-                ActOptions {
-                    allow: None,
-                    allow_decision: None,
-                    settle: None,
-                    cancel: None,
-                    continue_on_error: params.continue_on_error,
+            let options = ActOptions {
+                allow: None,
+                allow_decision: None,
+                settle: None,
+                cancel: None,
+                continue_on_error: params.continue_on_error,
+            };
+            let outcome = match policy {
+                Some(policy) => bridge.act_with_policy(&steps, options, Arc::new(policy.clone())),
+                None => bridge.act_with_options(&steps, options),
+            };
+            match outcome {
+                Ok(step_results) => {
+                    let after = bridge.snapshot(full_snapshot).unwrap_or_default();
+                    let (appeared, changes) = diff_sdk_snapshots(&before, &after)?;
+                    let ok = step_results.iter().all(|result| result.ok);
+                    let stopped_at = if params.continue_on_error {
+                        None
+                    } else {
+                        step_results.iter().position(|result| !result.ok)
+                    };
+                    let results = step_results
+                        .into_iter()
+                        .map(|result| {
+                            serde_json::to_value(result)
+                                .map(AnyJson)
+                                .map_err(|err| CommandError::Refused(err.to_string()))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    SdkActInfo {
+                        mounted: true,
+                        ok,
+                        stopped_at,
+                        appeared,
+                        changes,
+                        results,
+                    }
+                }
+                Err(LiveBridgeError::Detached) => SdkActInfo {
+                    mounted: false,
+                    ok: false,
+                    stopped_at: Some(0),
+                    appeared: Vec::new(),
+                    changes: Vec::new(),
+                    results: Vec::new(),
                 },
-            );
-            let changes = batch
-                .changes
-                .into_iter()
-                .map(|change| {
-                    serde_json::to_value(change)
-                        .map(AnyJson)
-                        .map_err(|err| CommandError::Refused(err.to_string()))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let results = batch
-                .results
-                .into_iter()
-                .map(|result| {
-                    serde_json::to_value(result)
-                        .map(AnyJson)
-                        .map_err(|err| CommandError::Refused(err.to_string()))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            SdkActInfo {
-                mounted: true,
-                ok: batch.ok,
-                stopped_at: batch.stopped_at,
-                appeared: batch.appeared,
-                changes,
-                results,
+                Err(err @ LiveBridgeError::Reentrant) => {
+                    return Err(CommandError::Refused(err.to_string()));
+                }
             }
         }
         None => SdkActInfo {
@@ -171,30 +264,32 @@ fn execute_sdk_act(
 }
 
 fn execute_sdk_command(
-    registry: Option<&AgentRegistry>,
+    bridge: Option<&LiveAgentBridge>,
     command: SdkCommand,
     policy: Option<&Policy>,
 ) -> Result<Value, CommandError> {
     match command {
-        SdkCommand::Snapshot(params) => execute_sdk_snapshot(registry, params),
-        SdkCommand::Act(params) => execute_sdk_act(registry, params, policy),
+        SdkCommand::Snapshot(params) => execute_sdk_snapshot(bridge, params),
+        SdkCommand::Act(params) => execute_sdk_act(bridge, params, policy),
     }
 }
 
 impl Workbench {
-    /// Attach the mounted window's live `nsh-ui-sdk` [`AgentRegistry`].
-    pub(in crate::shell_nsh) fn attach_sdk_registry(&mut self, registry: AgentRegistry) {
-        self.sdk_registry = Some(registry);
+    /// Attach the mounted window's live `nsh-ui-sdk` [`LiveAgentBridge`].
+    pub(in crate::shell_nsh) fn attach_sdk_bridge(&mut self, bridge: LiveAgentBridge) {
+        self.sdk_bridge = Some(bridge);
     }
 
-    /// Detach the `nsh-ui-sdk` [`AgentRegistry`] when the native root unmounts.
-    pub(in crate::shell_nsh) fn detach_sdk_registry(&mut self) {
-        self.sdk_registry = None;
+    /// Detach the `nsh-ui-sdk` [`LiveAgentBridge`] when the native root unmounts.
+    pub(in crate::shell_nsh) fn detach_sdk_bridge(&mut self) {
+        if let Some(bridge) = self.sdk_bridge.take() {
+            bridge.detach();
+        }
     }
 
-    /// Return the attached `nsh-ui-sdk` [`AgentRegistry`], if any.
-    pub(in crate::shell_nsh) fn sdk_registry(&self) -> Option<AgentRegistry> {
-        self.sdk_registry.clone()
+    /// Return the attached `nsh-ui-sdk` [`LiveAgentBridge`], if any.
+    pub(in crate::shell_nsh) fn sdk_bridge(&self) -> Option<LiveAgentBridge> {
+        self.sdk_bridge.clone()
     }
 
     pub(super) fn sdk_agent_command(
@@ -203,7 +298,11 @@ impl Workbench {
         params: Value,
     ) -> Result<CallOutcome, CommandError> {
         let command = parse_sdk_command(id, params)?;
-        if self.sdk_registry.is_some() {
+        if self
+            .sdk_bridge
+            .as_ref()
+            .is_some_and(LiveAgentBridge::is_attached)
+        {
             return Err(CommandError::Refused(format!(
                 "{id} requires the borrow-safe window agent channel and cannot run while the workbench is already borrowed"
             )));
@@ -268,7 +367,7 @@ impl Workbench {
 pub(in crate::shell_nsh) fn answer_agent_with_sdk(
     ui: &Rc<RefCell<Workbench>>,
     core: &mut AgentCore,
-    sdk: Option<&AgentRegistry>,
+    sdk: Option<&LiveAgentBridge>,
     request: Request,
 ) -> Response {
     if !matches!(request.id.as_str(), "ui.sdk_snapshot" | "ui.sdk_act") {
@@ -315,7 +414,7 @@ pub(in crate::shell_nsh) fn answer_agent_with_sdk(
                     })
                     .and_then(|()| parse_sdk_command(&request.id, request.params.clone()));
                 match checked {
-                    Ok(command) => Ok((command, sdk.cloned().or_else(|| w.sdk_registry()), policy)),
+                    Ok(command) => Ok((command, sdk.cloned().or_else(|| w.sdk_bridge()), policy)),
                     Err(err) => Err(Response::error(err.to_json())),
                 }
             }
@@ -324,8 +423,8 @@ pub(in crate::shell_nsh) fn answer_agent_with_sdk(
     };
 
     let response = match prepared {
-        Ok((command, registry, policy)) => {
-            match execute_sdk_command(registry.as_ref(), command, Some(&policy)) {
+        Ok((command, bridge, policy)) => {
+            match execute_sdk_command(bridge.as_ref(), command, Some(&policy)) {
                 Ok(result) => Response::ok(result),
                 Err(err) => Response::error(err.to_json()),
             }
@@ -355,4 +454,214 @@ pub(in crate::shell_nsh) fn answer_agent_with_sdk(
     }
     w.finish_task(&request, &response, parameters);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use nsh_core::element::{Runtime, create_root};
+    use nsh_ui_sdk::{
+        AgentScope, ButtonPartsConfig, LiveAgentBridge, MAX_SNAPSHOT_COMPONENTS, use_button_parts,
+        use_live_agent_bridge, with_agent_scope,
+    };
+
+    use super::{active_sdk_policy, execute_sdk_act, execute_sdk_snapshot};
+    use crate::agent::Policy;
+    use crate::session::{
+        CommandError,
+        builtin::{SdkActParams, SdkActStepParams, SdkSnapshotParams},
+    };
+
+    #[test]
+    fn live_bridge_section_snapshot_survives_more_than_100_controls_and_reports_more() {
+        let rt = Runtime::default();
+        let _guard = rt.enter();
+        let mut bridge_out: Option<LiveAgentBridge> = None;
+
+        let root = create_root(|| {
+            let bridge = use_live_agent_bridge();
+            with_agent_scope(AgentScope::section("Bulk"), || {
+                for idx in 0..(MAX_SNAPSHOT_COMPONENTS + 10) {
+                    let _ = use_button_parts(ButtonPartsConfig::new(
+                        format!("bulk:{idx}"),
+                        format!("Bulk {idx}"),
+                        || Ok(()),
+                    ));
+                }
+            });
+            with_agent_scope(AgentScope::section("Inspector"), || {
+                let _ = use_button_parts(ButtonPartsConfig::new("insp:a", "Alpha", || Ok(())));
+                let _ = use_button_parts(ButtonPartsConfig::new("insp:b", "Beta", || Ok(())));
+                let _ = use_button_parts(ButtonPartsConfig::new("insp:c", "Gamma", || Ok(())));
+            });
+            bridge_out = Some(bridge);
+        });
+
+        let bridge = bridge_out.expect("bridge initialized");
+        let full = execute_sdk_snapshot(
+            Some(&bridge),
+            SdkSnapshotParams {
+                section: Some("Inspector".into()),
+                include_off_page: Some(true),
+                limit: None,
+            },
+        )
+        .expect("section snapshot succeeds");
+        assert_eq!(full["mounted"], serde_json::json!(true));
+        assert_eq!(full["components"].as_array().expect("components").len(), 3);
+        assert!(full.get("more").is_none());
+
+        let paged = execute_sdk_snapshot(
+            Some(&bridge),
+            SdkSnapshotParams {
+                section: Some("Inspector".into()),
+                include_off_page: Some(true),
+                limit: Some(2),
+            },
+        )
+        .expect("paged section snapshot succeeds");
+        assert_eq!(paged["components"].as_array().expect("components").len(), 2);
+        assert_eq!(paged["more"], serde_json::json!(1));
+
+        root.0.dispose();
+        let detached = execute_sdk_snapshot(Some(&bridge), SdkSnapshotParams::default())
+            .expect("detached snapshot returns mounted=false");
+        assert_eq!(detached["mounted"], serde_json::json!(false));
+        assert!(
+            detached["components"]
+                .as_array()
+                .expect("components")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn live_bridge_act_propagates_policy_and_refuses_reentrancy() {
+        let rt = Runtime::default();
+        let _guard = rt.enter();
+        let observed_allowed = Arc::new(Mutex::new(None::<Vec<PathBuf>>));
+        let reentrant_err = Arc::new(Mutex::new(None::<String>));
+        let mut bridge_out: Option<LiveAgentBridge> = None;
+
+        let _root = create_root(|| {
+            let bridge = use_live_agent_bridge();
+            let bridge_for_btn = bridge.clone();
+            let observed = Arc::clone(&observed_allowed);
+            let reentrant = Arc::clone(&reentrant_err);
+            let _ = use_button_parts(ButtonPartsConfig::new(
+                "cadio:test_save",
+                "Save",
+                move || {
+                    *observed.lock().expect("lock") =
+                        active_sdk_policy().map(|policy| policy.allowed.clone());
+                    let err =
+                        execute_sdk_snapshot(Some(&bridge_for_btn), SdkSnapshotParams::default())
+                            .err()
+                            .map(|e| match e {
+                                CommandError::Refused(msg) => msg,
+                                other => format!("unexpected: {other:?}"),
+                            });
+                    *reentrant.lock().expect("lock") = err;
+                    Ok(())
+                },
+            ));
+            bridge_out = Some(bridge);
+        });
+
+        let bridge = bridge_out.expect("bridge initialized");
+        let allowed_dir = std::env::temp_dir();
+        let policy = Policy::new(vec![allowed_dir]);
+        let expected_allowed = policy.allowed.clone();
+
+        let result = execute_sdk_act(
+            Some(&bridge),
+            SdkActParams {
+                steps: vec![SdkActStepParams {
+                    target: "cadio:test_save".into(),
+                    row: None,
+                    action: "press".into(),
+                    args: Vec::new(),
+                    confirm_token: None,
+                    approval_id: None,
+                }],
+                continue_on_error: false,
+            },
+            Some(&policy),
+        )
+        .expect("act succeeds");
+
+        assert_eq!(result["mounted"], serde_json::json!(true));
+        assert_eq!(result["ok"], serde_json::json!(true));
+        assert_eq!(
+            *observed_allowed.lock().expect("lock"),
+            Some(expected_allowed)
+        );
+        let err_msg = reentrant_err
+            .lock()
+            .expect("lock")
+            .clone()
+            .expect("re-entrant call must be refused");
+        assert!(
+            err_msg.contains("re-entrant"),
+            "unexpected refusal message: {err_msg}"
+        );
+        assert!(
+            active_sdk_policy().is_none(),
+            "policy stack must be popped after execute_sdk_act returns"
+        );
+    }
+
+    #[test]
+    fn live_bridge_act_reports_state_changes_and_appeared_controls() {
+        use nsh_core::prelude::signal;
+        use nsh_ui_sdk::{InputPartsConfig, use_input_parts};
+
+        let rt = nsh_core::element::Runtime::default();
+        let _guard = rt.enter();
+        let mut bridge_out: Option<LiveAgentBridge> = None;
+        let value = signal("initial".to_string());
+
+        let _root = create_root(|| {
+            let bridge = use_live_agent_bridge();
+            let _ = use_input_parts(InputPartsConfig::new(
+                "cadio:search_input",
+                "Search",
+                move || value.get(),
+                move |next| {
+                    value.set(next.to_string());
+                    Ok(())
+                },
+            ));
+            bridge_out = Some(bridge);
+        });
+
+        let bridge = bridge_out.expect("bridge initialized");
+        let result = execute_sdk_act(
+            Some(&bridge),
+            SdkActParams {
+                steps: vec![SdkActStepParams {
+                    target: "cadio:search_input".into(),
+                    row: None,
+                    action: "setValue".into(),
+                    args: vec![super::AnyJson(serde_json::json!("housing"))],
+                    confirm_token: None,
+                    approval_id: None,
+                }],
+                continue_on_error: false,
+            },
+            None,
+        )
+        .expect("act succeeds");
+
+        assert_eq!(result["ok"], serde_json::json!(true));
+        let changes = result["changes"].as_array().expect("changes array");
+        assert!(
+            changes.iter().any(|c| {
+                c["key"] == "value" && c["previous"] == "initial" && c["value"] == "housing"
+            }),
+            "expected value change in {changes:?}"
+        );
+    }
 }

@@ -120,7 +120,7 @@ pub struct Workbench {
     pub(super) agent_open: bool,
     pub(super) agent: AgentState,
     pub(super) agent_directory: Option<std::path::PathBuf>,
-    sdk_registry: Option<nsh_ui_agent::AgentRegistry>,
+    sdk_bridge: Option<nsh_ui_sdk::LiveAgentBridge>,
     pub(super) alan_bar: super::alan_bar::AlanBarState,
     pub(super) agent_filter: builtin::AgentFilterName,
     journal_tabs: BTreeMap<u64, (u64, u64)>,
@@ -211,7 +211,7 @@ impl Workbench {
             handles: BTreeMap::new(),
             agent: AgentState::default(),
             agent_directory: None,
-            sdk_registry: None,
+            sdk_bridge: None,
             agent_filter: Default::default(),
             journal_tabs: BTreeMap::new(),
             restores: BTreeMap::new(),
@@ -569,7 +569,7 @@ impl Workbench {
         policy: Option<&Policy>,
     ) -> Result<CallOutcome, CommandError> {
         let sdk_policy = sdk_agent::active_sdk_policy();
-        let policy = policy.or(sdk_policy.as_ref());
+        let policy = policy.or(sdk_policy.as_deref());
         let before = (self.active_tab_id(), self.session().revision());
         if self.previewed_task().is_some()
             && !id.starts_with("observe.")

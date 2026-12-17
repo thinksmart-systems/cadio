@@ -50,20 +50,12 @@ pub fn native_workbench(
     changed: Signal<u64>,
 ) -> impl IntoElement {
     crate::theme::nsh::apply_default();
-    let sdk_registry = match nsh_ui_sdk::use_agent_registry() {
-        Some(existing) => existing,
-        None => {
-            if let Some(attached) = state.borrow().sdk_registry() {
-                nsh_ui_sdk::provide_agent_registry(attached);
-            }
-            nsh_ui_sdk::use_agent_root()
-        }
-    };
-    state.borrow_mut().attach_sdk_registry(sdk_registry.clone());
+    let sdk_bridge = nsh_ui_sdk::use_live_agent_bridge();
+    state.borrow_mut().attach_sdk_bridge(sdk_bridge.clone());
     let detach_state = Rc::downgrade(&state);
     cleanup(move || {
         if let Some(state) = detach_state.upgrade() {
-            state.borrow_mut().detach_sdk_registry();
+            state.borrow_mut().detach_sdk_bridge();
         }
     });
     let (wake, ready) = async_channel::bounded(1);
@@ -78,7 +70,7 @@ pub fn native_workbench(
         }
     });
     let agent_core = Rc::new(RefCell::new(crate::agent::AgentCore::new()));
-    agent::mount(state.clone(), agent_core.clone(), sdk_registry, changed);
+    agent::mount(state.clone(), agent_core.clone(), sdk_bridge, changed);
     alan_bar::mount(state.clone(), agent_core, changed);
     let camera_rev = signal(0_u64);
     let viewport = viewport::viewport(state.clone(), changed, camera_rev);
@@ -94,9 +86,9 @@ struct LaunchProps {
 #[cfg(feature = "nsh")]
 #[component]
 fn WorkbenchRoot(props: LaunchProps, _cx: Scope<NoEvent>) -> impl IntoElement {
-    let registry = nsh_ui_sdk::use_agent_root();
+    let bridge = nsh_ui_sdk::use_live_agent_bridge();
     let mut workbench = state::Workbench::at_start();
-    workbench.attach_sdk_registry(registry);
+    workbench.attach_sdk_bridge(bridge);
     workbench.follow_system = !std::env::args().any(|arg| arg == "--light");
     workbench.system_dark = nsh_core::element::dark();
     if workbench.follow_system {
@@ -154,6 +146,14 @@ fn WorkbenchRoot(props: LaunchProps, _cx: Scope<NoEvent>) -> impl IntoElement {
     }
 }
 
+#[cfg(any(all(feature = "nsh", target_os = "macos"), test))]
+const CADIO_BACKGROUND_ENV: &str = "CADIO_NSH_BACKGROUND";
+
+#[cfg(any(all(feature = "nsh", target_os = "macos"), test))]
+fn background_launch_requested() -> bool {
+    nsh_ui_sdk::is_background_launch_requested(Some(CADIO_BACKGROUND_ENV))
+}
+
 /// Opens Cadio's native desktop host, optionally loading a saved document.
 #[cfg(feature = "nsh")]
 pub fn launch(path: Option<PathBuf>) -> ExitCode {
@@ -193,8 +193,38 @@ pub fn launch(path: Option<PathBuf>) -> ExitCode {
             title: "Cadio".to_owned(),
             app_id: "systems.thinksmart.cadio".to_owned(),
             size: (1440, 900),
-            background: std::env::var("CADIO_NSH_BACKGROUND").as_deref() == Ok("1"),
+            background: background_launch_requested(),
             ..Default::default()
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CADIO_BACKGROUND_ENV, background_launch_requested};
+
+    #[test]
+    fn background_launch_accepts_global_and_cadio_env_flags() {
+        assert_eq!(nsh_ui_sdk::ENV_AGENT_BACKGROUND, "NSH_AGENT_BACKGROUND");
+        assert_eq!(CADIO_BACKGROUND_ENV, "CADIO_NSH_BACKGROUND");
+
+        assert!(!nsh_ui_sdk::eval_background_launch(None, None));
+        assert!(!nsh_ui_sdk::eval_background_launch(
+            Some("0"),
+            Some("false")
+        ));
+        assert!(nsh_ui_sdk::eval_background_launch(Some("1"), None));
+        assert!(nsh_ui_sdk::eval_background_launch(Some("true"), None));
+        assert!(nsh_ui_sdk::eval_background_launch(None, Some("1")));
+        assert!(nsh_ui_sdk::eval_background_launch(None, Some("yes")));
+        assert!(nsh_ui_sdk::eval_background_launch(Some("0"), Some("1")));
+
+        let expected = nsh_ui_sdk::eval_background_launch(
+            std::env::var(nsh_ui_sdk::ENV_AGENT_BACKGROUND)
+                .ok()
+                .as_deref(),
+            std::env::var(CADIO_BACKGROUND_ENV).ok().as_deref(),
+        );
+        assert_eq!(background_launch_requested(), expected);
+    }
 }

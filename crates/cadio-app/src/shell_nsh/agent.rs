@@ -134,7 +134,7 @@ impl Drop for Listener {
 pub(super) fn mount(
     workbench: Rc<RefCell<Workbench>>,
     core: Rc<RefCell<AgentCore>>,
-    sdk_registry: nsh_ui_agent::AgentRegistry,
+    sdk_bridge: nsh_ui_sdk::LiveAgentBridge,
     changed: Signal<u64>,
 ) {
     let (sender, receiver) = async_channel::bounded::<Call>(32);
@@ -154,7 +154,7 @@ pub(super) fn mount(
             let response = super::state::answer_agent_with_sdk(
                 &ui,
                 &mut core,
-                Some(&sdk_registry),
+                Some(&sdk_bridge),
                 call.request,
             );
             let _ = call.reply.send(response);
