@@ -129,6 +129,7 @@ pub(super) fn overlay(w: Window) -> View {
     });
     let camera = computed(move || {
         w.changed.get();
+        w.camera_rev.get();
         w.read(|s| {
             let v = s.session().view();
             (*v.camera(), v.viewport())

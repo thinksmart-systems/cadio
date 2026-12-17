@@ -30,6 +30,7 @@ pub(super) struct Window {
     pub(super) feature_edit: Stored<super::parameters::FeatureEdit>,
     state: Stored<Shared>,
     pub(super) changed: Signal<u64>,
+    pub(super) camera_rev: Signal<u64>,
     pub(super) command_context: Memo<CommandContext>,
     pub(super) sketch_context: Memo<Option<super::state::SketchContext>>,
     catalog: Memo<catalog::Catalog>,
@@ -48,7 +49,7 @@ pub(super) struct CommandContext {
     pending: bool,
     file_undo: bool,
     review: u64,
-    picks: Vec<cadio_viewer::Pick>,
+    picks: std::sync::Arc<[cadio_viewer::Pick]>,
 }
 
 impl Window {
@@ -58,10 +59,15 @@ impl Window {
         f(&state.borrow())
     }
     pub(super) fn run(self, id: &str, params: Value) -> Result<(), String> {
-        let result = self
-            .state
-            .with(|s| s.borrow_mut().press_control(id, params, None));
-        self.changed.update(|n| *n = n.wrapping_add(1));
+        let (menu, result) = self.state.with(|s| {
+            let mut s = s.borrow_mut();
+            (s.ribbon_menu.is_some(), s.press_control(id, params, None))
+        });
+        if matches!(id, "view.orbit" | "view.pan" | "view.zoom") && !menu && result.is_ok() {
+            self.camera_rev.update(|n| *n = n.wrapping_add(1));
+        } else {
+            self.changed.update(|n| *n = n.wrapping_add(1));
+        }
         result.map(|_| ()).map_err(|e| e.to_string())
     }
     fn notify(self) {
@@ -964,12 +970,30 @@ pub fn workbench(
     changed: Signal<u64>,
     viewport: impl IntoElement,
 ) -> impl IntoElement {
+    workbench_with_camera(state, changed, signal(0_u64), viewport)
+}
+
+pub(super) fn workbench_with_camera(
+    state: Shared,
+    changed: Signal<u64>,
+    camera_rev: Signal<u64>,
+    viewport: impl IntoElement,
+) -> impl IntoElement {
     let state = stored(state);
+    let last_picks = std::cell::RefCell::new(std::sync::Arc::<[cadio_viewer::Pick]>::from([]));
     let command_context = computed(move || {
         changed.get();
         state.with(|state| {
             let wb = state.borrow();
             let doc = wb.session();
+            let cur = doc.view().selection().picks();
+            let picks = {
+                let mut cached = last_picks.borrow_mut();
+                if cached.as_ref() != cur {
+                    *cached = std::sync::Arc::from(cur);
+                }
+                cached.clone()
+            };
             CommandContext {
                 tab: wb.active_tab_id(),
                 revision: doc.revision(),
@@ -980,7 +1004,7 @@ pub fn workbench(
                 pending: doc.pending().is_some(),
                 file_undo: doc.has_design_undo(),
                 review: wb.review().generation,
-                picks: doc.view().selection().picks().to_vec(),
+                picks,
             }
         })
     });
@@ -1018,6 +1042,7 @@ pub fn workbench(
         catalog,
         state,
         changed,
+        camera_rev,
         command_context,
     };
     effect(move || {
@@ -1088,11 +1113,11 @@ pub fn workbench(
         if pending {
             spawn(async move {
                 match pick_paths(nsh_core::file_dialog::OpenDialog::files()).await {
-                    Ok(Some(paths)) => {
+                    Ok(Some(paths)) => batch(|| {
                         for path in paths {
                             let _ = w.run("ui.open_tab", json!({"path":path}));
                         }
-                    }
+                    }),
                     Ok(None) => {}
                     Err(e) => {
                         w.state.with(|s| s.borrow_mut().status = e);
@@ -1102,10 +1127,15 @@ pub fn workbench(
             });
         }
     });
-    let dark = computed(move || {
-        changed.get();
-        w.read(|s| s.dark)
-    });
+    fn watch_state<T: PartialEq + Clone + 'static>(w: Window, f: fn(&Workbench) -> T) -> Memo<T> {
+        let changed = w.changed;
+        computed(move || {
+            changed.get();
+            w.read(f)
+        })
+    }
+    let watch = move |f: fn(&Workbench) -> bool| watch_state(w, f);
+    let dark = watch(|s| s.dark);
     let colors = move || crate::theme::tokens(dark.get());
     let dock = workspace::layout(w);
     let left_width = computed(move || dock.get().left_width.unwrap_or(208.));
@@ -1113,86 +1143,47 @@ pub fn workbench(
     let browser_open = computed(move || dock.get().browser);
     let side_open = computed(move || dock.get().side);
     let history_open = computed(move || dock.get().history);
-    let bar_state = computed(move || {
-        changed.get();
-        w.read(|s| {
-            (
-                s.mode(),
-                s.window_width,
-                s.follow_system,
-                s.start,
-                s.tabs().tabs.len(),
-            )
-        })
+    let bar_state = watch_state(w, |s| {
+        (
+            s.mode(),
+            s.window_width,
+            s.follow_system,
+            s.start,
+            s.tabs().tabs.len(),
+        )
     });
-
-    let drawing_open = computed(move || {
-        changed.get();
-        w.read(|s| s.drawing().is_open())
+    let drawing_open = watch(|s| s.drawing().is_open());
+    let split = watch(|s| s.dock_split);
+    let selected_ribbon = watch_state(w, |s| {
+        (
+            s.ribbon.clone(),
+            s.sketch_open(),
+            s.drawing().is_open(),
+            s.workspace.expanded,
+        )
     });
-    let split = computed(move || {
-        changed.get();
-        w.read(|s| s.dock_split)
+    let design_open = watch(|s| s.session().design().is_some());
+    let source_open = watch_state(w, |s| (s.panels().source, s.active_tab_id()));
+    let sketch_open = watch(Workbench::sketch_open);
+    let sketch_paint_key = computed(move || {
+        let tick = changed.get();
+        w.read(|s| s.sketch_open().then(|| (tick, camera_rev.get(), s.dark)))
     });
-    let selected_ribbon = computed(move || {
-        changed.get();
-        w.read(|s| {
-            (
-                s.ribbon.clone(),
-                s.sketch_open(),
-                s.drawing().is_open(),
-                s.workspace.expanded,
-            )
-        })
-    });
-    let design_open = computed(move || {
-        w.changed.get();
-        w.read(|s| s.session().design().is_some())
-    });
-    let source_open = computed(move || {
-        changed.get();
-        w.read(|s| (s.panels().source, s.active_tab_id()))
-    });
-    let sketch_open = computed(move || {
-        changed.get();
-        w.read(Workbench::sketch_open)
-    });
-    let recovery_open = computed(move || {
-        changed.get();
-        w.read(|s| s.recovery_offered())
-    });
-    let start = computed(move || {
-        changed.get();
-        w.read(|s| s.start && !s.recovery_offered())
-    });
-    let palette_open = computed(move || {
-        changed.get();
-        w.read(|s| s.palette)
-    });
-    let review_mode = computed(move || {
-        changed.get();
-        w.read(|s| s.mode() == crate::workspace::Mode::Review)
-    });
-    let agent_open = computed(move || {
-        changed.get();
-        w.read(|s| s.agent_open)
-    });
-    let diff_state = computed(move || {
-        changed.get();
-        w.read(|s| {
-            (
-                s.review().open,
-                s.review().pending.is_some(),
-                s.review().generation,
-            )
-        })
+    let recovery_open = watch(|s| s.recovery_offered());
+    let start = watch(|s| s.start && !s.recovery_offered());
+    let palette_open = watch(|s| s.palette);
+    let review_mode = watch(|s| s.mode() == crate::workspace::Mode::Review);
+    let agent_open = watch(|s| s.agent_open);
+    let diff_state = watch_state(w, |s| {
+        (
+            s.review().open,
+            s.review().pending.is_some(),
+            s.review().generation,
+        )
     });
     let diff_open = computed(move || diff_state.get().0);
     let patch_pending = computed(move || diff_state.get().1);
-    let task_open = computed(move || {
-        changed.get();
-        w.read(workspace::has_task)
-    });
+    let task_open = watch(workspace::has_task);
     let prop_focus = computed(move || drawing_open.get() || task_open.get());
     let source_side = computed(move || source_open.get().0 && !split.get());
     let dock_override = signal(None::<dock::Side>);
@@ -1369,13 +1360,19 @@ pub fn workbench(
                                 .relative()
                                 .child(viewport)
                                 .child(
-                                    canvas(move || sketch::paint(w))
-                                        .absolute()
-                                        .top(px(0.))
-                                        .left(px(0.))
-                                        .w_full()
-                                        .h_full()
-                                        .pointer_events(nsh_core::PointerEvents::None),
+                                    canvas(move || {
+                                        if sketch_paint_key.get().is_some() {
+                                            sketch::paint(w)
+                                        } else {
+                                            Painter::new()
+                                        }
+                                    })
+                                    .absolute()
+                                    .top(px(0.))
+                                    .left(px(0.))
+                                    .w_full()
+                                    .h_full()
+                                    .pointer_events(nsh_core::PointerEvents::None),
                                 )
                                 .child(sketch::overlay(w))
                                 .child(super::gizmo::overlay(w))

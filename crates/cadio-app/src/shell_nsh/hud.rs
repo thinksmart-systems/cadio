@@ -36,6 +36,7 @@ pub(super) fn compass(w: Window) -> View {
 fn compass_body(w: Window) -> View {
     let camera = computed(move || {
         w.changed.get();
+        w.camera_rev.get();
         w.read(|wb| *wb.session().view().camera())
     });
     let t = w.colors();

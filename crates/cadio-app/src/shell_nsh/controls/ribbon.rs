@@ -271,6 +271,9 @@ fn resolved(w: Window, info: ribbon::ResolvedTile, tier: Tier, contextual: bool)
     };
     let active = computed(move || {
         w.changed.get();
+        if id == "view.named" {
+            w.camera_rev.get();
+        }
         if contextual {
             info.chosen
         } else {

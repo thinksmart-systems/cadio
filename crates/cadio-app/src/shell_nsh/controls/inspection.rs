@@ -789,6 +789,7 @@ pub(super) fn annotation(w: Window) -> View {
         w.changed.get();
         w.read(|s| {
             let radius = s.comparison_bore()?.1 * 0.5;
+            w.camera_rev.get();
             let d = s.session();
             let v = d.view();
             let z = *d.evaluated_parameters().get("thickness")? as f32 * 0.5;
@@ -811,6 +812,7 @@ pub(super) fn annotation(w: Window) -> View {
             if !s.panels().measure {
                 return None;
             }
+            w.camera_rev.get();
             let d = s.session();
             let [a, b] = metrics::centres(s)?;
             let v = d.view();

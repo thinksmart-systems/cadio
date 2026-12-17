@@ -516,17 +516,20 @@ pub(super) fn overlay(w: Window) -> View {
     let badges = computed(move || {
         w.changed.get();
         w.read(|s| {
+            let Some(d) = s.sketch_draft() else {
+                return Vec::new();
+            };
+            w.camera_rev.get();
             let v = s.session().view();
-            s.sketch_draft()
-                .map(|d| d.badges(v.camera(), v.viewport()))
-                .unwrap_or_default()
+            d.badges(v.camera(), v.viewport())
         })
     });
     let dimension = computed(move || {
         w.changed.get();
         w.read(|s| {
-            let v = s.session().view();
             let d = s.sketch_draft()?;
+            w.camera_rev.get();
+            let v = s.session().view();
             if let Some((width, height)) = d.rectangle()
                 && let Some([l, top, r, b]) = aligned_rect(&d.hud(v.camera(), v.viewport()).contour)
                 && top > 45.
@@ -600,7 +603,6 @@ pub(super) fn overlay(w: Window) -> View {
 }
 
 pub(super) fn paint(w: Window) -> Painter {
-    w.changed.get();
     let t = w.colors();
     let hud = w.read(|s| {
         s.sketch_draft()
