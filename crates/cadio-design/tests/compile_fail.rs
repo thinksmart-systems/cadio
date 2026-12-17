@@ -5,6 +5,7 @@
 //! the diagnostic asserted from the compiler's own words. A compile error is the only proof
 //! that a combination is unexpressible.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

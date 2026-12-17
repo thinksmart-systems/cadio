@@ -238,25 +238,19 @@ impl DrawingViewState {
             section_axis: self.section_axis,
             section_offset_bits: self.section_offset.map(f64::to_bits),
         };
-        let stale = self
-            .cached
-            .as_deref()
-            .is_none_or(|cached| cached.quick_key != Some(key) || cached.quick.is_none());
-        if stale {
-            let drawing = build_drawing_from_session(
+        let cache = self.cached.get_or_insert_with(Box::default);
+        if cache.quick_key != Some(key) {
+            cache.quick_key = Some(key);
+            cache.quick = None;
+        }
+        cache.quick.get_or_insert_with(|| {
+            build_drawing_from_session(
                 session,
                 self.include_section,
                 self.section_axis,
                 self.section_offset,
-            );
-            let cache = self.cached.get_or_insert_with(Box::default);
-            cache.quick_key = Some(key);
-            cache.quick = Some(drawing);
-        }
-        self.cached
-            .as_deref()
-            .and_then(|cached| cached.quick.as_ref())
-            .expect("drawing populated immediately above")
+            )
+        })
     }
 }
 

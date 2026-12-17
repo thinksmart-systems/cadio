@@ -1,5 +1,6 @@
 //! A swept face is meshed from the body: the extent comes from the face's own vertices.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::tessellate::tessellate;
 use cadio_model::{
     Body, Coedge, CurveDef, CurveRef, Edge, EntityId, Face, Loop, Point3, Sense, Shell, SurfaceDef,

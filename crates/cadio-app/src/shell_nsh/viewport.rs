@@ -320,7 +320,9 @@ impl GpuRenderer for ModelRenderer {
                     renderer.upload_studio(&geometry.scene, camera, vp, geometry.reference),
                 ));
             }
-            let mesh = &self.mesh.as_ref().expect("uploaded mesh").3;
+            let Some((_, _, _, mesh)) = self.mesh.as_ref() else {
+                return;
+            };
             let style = snapshot.display;
             renderer.set_line_scale(frame.scale());
             renderer.set_camera(camera);
@@ -351,7 +353,9 @@ impl GpuRenderer for ModelRenderer {
             renderer.encode_display(mesh, matrix, &target, format, frame.encoder());
             self.last_paint = Some(paint_key);
         }
-        let mesh = &self.mesh.as_ref().expect("uploaded mesh").3;
+        let Some((_, _, _, mesh)) = self.mesh.as_ref() else {
+            return;
+        };
         if self.first {
             frame.emit("ready", json!({"width":width,"height":height,"entities":geometry.ids.len(),"format":format!("{format:?}")}));
             self.first = false;

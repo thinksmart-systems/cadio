@@ -1076,7 +1076,9 @@ fn recognize_fillets(
             continue;
         }
 
-        let anchor = *chain.first().expect("a chain has a first face");
+        let Some(&anchor) = chain.first() else {
+            continue;
+        };
         let Some(radius) = body.surface(faces[anchor].surface).and_then(blend_radius) else {
             continue;
         };

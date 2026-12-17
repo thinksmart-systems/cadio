@@ -6,6 +6,7 @@
 //! read: a boundary, not a history. Each defeature test then compares the healed body's volume with
 //! the body the feature was cut from.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::collections::BTreeMap;
 
 use cadio_kernel::Limit;

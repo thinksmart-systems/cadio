@@ -1,5 +1,6 @@
 //! A ball as a body of two hemispheres, and what a bore through it shares with it.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::interference::interference;
 use cadio_kernel::tessellate::{is_closed, tessellate};
 use cadio_kernel::{Limit, extrude_on};

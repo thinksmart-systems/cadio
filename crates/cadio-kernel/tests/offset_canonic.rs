@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::heal::{HealOptions, heal_body};
 use cadio_kernel::nurbs_ops::surface_to_canonic;
 use cadio_kernel::shell::simplify_offset;

@@ -1,5 +1,6 @@
 //! The distance between two bodies' surfaces.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use cadio_kernel::gap::bodies_gap;
 use cadio_kernel::{Limit, extrude_on};
 use cadio_model::{Body, Plane, Point3, Profile, Tolerance, Vector3};

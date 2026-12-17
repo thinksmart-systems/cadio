@@ -5,6 +5,7 @@
 //! the test states itself: where the fuse records only that it created and deleted cells, the caller
 //! that knows the pre-image appends the split it can prove from geometry.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::collections::BTreeSet;
 
 use cadio_kernel::blend::chamfer_edges;

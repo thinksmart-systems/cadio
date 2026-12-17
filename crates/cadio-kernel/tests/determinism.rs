@@ -5,6 +5,7 @@
 //! loop / coedge / edge / vertex counts, and the mass properties. No serialised form
 //! is involved; the comparison walks the in-memory structures.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::capability::{BooleanOperation, Limit};
 use cadio_kernel::fillet::{fillet_vertical_edges, vertical_edges};
 use cadio_kernel::{

@@ -1,5 +1,6 @@
 //! Resolved-sheet export: DXF layers and linetypes, SVG layers, and vector PDF 1.4 fidelity.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_exchange::{
     DxfEntity, LAYER_CALLOUT, LAYER_CENTER, LAYER_DIMENSIONS, LAYER_GDT, LAYER_HATCH, LAYER_HIDDEN,
     LAYER_SHEET, LAYER_SILHOUETTE, dxf_resolved_sheet_text, pdf_resolved_sheet_bytes, read_dxf_str,

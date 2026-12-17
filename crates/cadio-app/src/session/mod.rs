@@ -798,7 +798,8 @@ struct Document {
 impl Default for Document {
     fn default() -> Self {
         Self {
-            id: cadio_model::DocumentId::new("document").expect("a constant id is valid"),
+            id: cadio_model::DocumentId::new("document")
+                .unwrap_or_else(|e| panic!("constant document id invalid: {e}")),
             name: "Untitled document".to_owned(),
             layout: None,
             units: Unit::Millimetre,

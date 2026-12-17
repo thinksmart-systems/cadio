@@ -1,5 +1,6 @@
 //! Whether two bodies share space, and how much of it.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::interference::{exact_interference, interference, interference_with};
 use cadio_kernel::loft::{LoftSection, loft_sections};
 use cadio_kernel::validate::validate;

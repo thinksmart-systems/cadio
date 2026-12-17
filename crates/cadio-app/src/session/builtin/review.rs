@@ -389,10 +389,9 @@ fn compare_features(
     shared.sort_by(|left, right| left.id.cmp(&right.id));
 
     for old in shared {
-        let new = after
-            .iter()
-            .find(|candidate| candidate.id == old.id)
-            .expect("shared ids were filtered above");
+        let Some(new) = after.iter().find(|candidate| candidate.id == old.id) else {
+            continue;
+        };
 
         let old_command = old.recipe.as_ref().map(|recipe| recipe.command.clone());
         let new_command = new.recipe.as_ref().map(|recipe| recipe.command.clone());
@@ -503,10 +502,9 @@ fn volume_changes(
 
     let mut changes = Vec::new();
     for old in shared {
-        let new = after
-            .iter()
-            .find(|candidate| candidate.id == old.id)
-            .expect("shared ids were filtered above");
+        let Some(new) = after.iter().find(|candidate| candidate.id == old.id) else {
+            continue;
+        };
         if old.recipe == new.recipe && old.suppressed == new.suppressed {
             continue;
         }

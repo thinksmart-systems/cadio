@@ -5,6 +5,7 @@
 //! fifty parameters, on both surfaces. A branch that is right in space but wrong in a parameter
 //! plane would place a trim on the face in the wrong place, so agreement is what "the answer" means.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use cadio_kernel::ssi::{SsiBranch, SsiOutcome, intersect_surfaces};

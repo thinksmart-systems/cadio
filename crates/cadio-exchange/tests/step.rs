@@ -1,5 +1,6 @@
 //! A written STEP file is checked by reading it back and measuring the body it states.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::path::PathBuf;
 
 use cadio_kernel::capability::Limit;

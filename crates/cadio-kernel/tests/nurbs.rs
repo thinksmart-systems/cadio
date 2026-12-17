@@ -1,5 +1,6 @@
 //! The free-form evaluator, held to the analytic surfaces it has to agree with.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::FRAC_PI_2;
 
 use cadio_kernel::nurbs::{evaluate, normal};

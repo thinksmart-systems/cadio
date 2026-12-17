@@ -1,5 +1,6 @@
 //! The document diff is an artifact, not a message: these tests read the structure.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use cadio_model::{
     DiffError, Document, DocumentDiff, DocumentId, ParameterChange, Record, Unit, diff,
 };

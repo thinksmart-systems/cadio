@@ -1,5 +1,6 @@
 //! A plane square to a cylinder's axis cuts it in a circle; two parallel planes do not meet at all.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::intersect::surface_intersection;
 use cadio_model::{Point3, SurfaceDef, Tolerance, Vector3};
 

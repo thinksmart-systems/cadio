@@ -1,5 +1,6 @@
 //! Falsifiable tests for industrial-preset B-Rep topology healing (`heal.rs`).
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::heal::{HealOptions, heal_body};
 use cadio_kernel::validate::validate;
 use cadio_kernel::{Limit, extrude};

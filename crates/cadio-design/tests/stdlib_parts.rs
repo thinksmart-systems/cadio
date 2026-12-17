@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use std::f64::consts::PI;
 
 use cadio_design::stdlib::{

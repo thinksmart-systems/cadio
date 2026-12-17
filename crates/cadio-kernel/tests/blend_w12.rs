@@ -6,6 +6,7 @@
 //! - Tritangent 3-face (`fillet_tritangent`) fillet
 //! - Asymmetric `D1 x D2` and `D x Angle` chamfers
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::blend::{
     OverflowMode, RadiusLaw, chamfer_edges_asymmetric, chamfer_edges_distance_angle, fillet_edges,
     fillet_edges_chordal, fillet_edges_variable, fillet_edges_with_overflow, fillet_tritangent,

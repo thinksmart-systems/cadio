@@ -1,5 +1,5 @@
 //! General 3D shelling, curved-solid offsetting, and sheet thickening tests.
-
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use cadio_kernel::blend::fillet_edges;

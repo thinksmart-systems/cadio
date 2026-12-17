@@ -383,174 +383,174 @@ pub fn svg_engineering_drawing_annotated(
     let mut gdt_elems = Vec::new();
     let mut view_labels = Vec::new();
 
-    let (sheet_w, sheet_h, tb_x, tb_y, tb_w) = if let Some(sec_proj) = &drawing.section {
-        let sec_b = sec_box.expect("section box present");
-        let right_col_w = sec_b.width().max(110.0);
-        let eff_top_h = top_h.max(sec_b.height());
-        let eff_bot_h = bot_h.max(title_block_h + 10.0);
+    let (sheet_w, sheet_h, tb_x, tb_y, tb_w) =
+        if let (Some(sec_proj), Some(sec_b)) = (&drawing.section, sec_box) {
+            let right_col_w = sec_b.width().max(110.0);
+            let eff_top_h = top_h.max(sec_b.height());
+            let eff_bot_h = bot_h.max(title_block_h + 10.0);
 
-        let col0_x = margin;
-        let col1_x = margin + left_w + gap;
-        let col2_x = col1_x + mid_w + gap;
-        let row0_y = margin;
-        let row1_y = margin + eff_top_h + gap;
+            let col0_x = margin;
+            let col1_x = margin + left_w + gap;
+            let col2_x = col1_x + mid_w + gap;
+            let row0_y = margin;
+            let row1_y = margin + eff_top_h + gap;
 
-        let cells = [
-            (
-                "TOP",
-                &drawing.sheet.top,
-                Some(&drawing.top_annotations),
-                Some(&overlay.top),
-                top_box,
-                col0_x,
-                row0_y,
-                left_w,
-                eff_top_h,
-            ),
-            (
-                "ISO",
-                &drawing.sheet.iso,
-                None,
-                None,
-                iso_box,
-                col1_x,
-                row0_y,
-                mid_w,
-                eff_top_h,
-            ),
-            (
-                "SECTION",
-                sec_proj,
-                drawing.section_annotations.as_ref(),
-                Some(&overlay.section),
-                sec_b,
-                col2_x,
-                row0_y,
-                right_col_w,
-                eff_top_h,
-            ),
-            (
-                "FRONT",
-                &drawing.sheet.front,
-                Some(&drawing.front_annotations),
-                Some(&overlay.front),
-                front_box,
-                col0_x,
-                row1_y,
-                left_w,
-                eff_bot_h,
-            ),
-            (
-                "RIGHT",
-                &drawing.sheet.right,
-                Some(&drawing.right_annotations),
-                Some(&overlay.right),
-                right_box,
-                col1_x,
-                row1_y,
-                mid_w,
-                eff_bot_h,
-            ),
-        ];
+            let cells = [
+                (
+                    "TOP",
+                    &drawing.sheet.top,
+                    Some(&drawing.top_annotations),
+                    Some(&overlay.top),
+                    top_box,
+                    col0_x,
+                    row0_y,
+                    left_w,
+                    eff_top_h,
+                ),
+                (
+                    "ISO",
+                    &drawing.sheet.iso,
+                    None,
+                    None,
+                    iso_box,
+                    col1_x,
+                    row0_y,
+                    mid_w,
+                    eff_top_h,
+                ),
+                (
+                    "SECTION",
+                    sec_proj,
+                    drawing.section_annotations.as_ref(),
+                    Some(&overlay.section),
+                    sec_b,
+                    col2_x,
+                    row0_y,
+                    right_col_w,
+                    eff_top_h,
+                ),
+                (
+                    "FRONT",
+                    &drawing.sheet.front,
+                    Some(&drawing.front_annotations),
+                    Some(&overlay.front),
+                    front_box,
+                    col0_x,
+                    row1_y,
+                    left_w,
+                    eff_bot_h,
+                ),
+                (
+                    "RIGHT",
+                    &drawing.sheet.right,
+                    Some(&drawing.right_annotations),
+                    Some(&overlay.right),
+                    right_box,
+                    col1_x,
+                    row1_y,
+                    mid_w,
+                    eff_bot_h,
+                ),
+            ];
 
-        for (label, proj, ann, gdt, vbox, cx, cy, cw, ch) in cells {
-            place_svg_view(
-                label,
-                proj,
-                ann,
-                gdt,
-                vbox,
-                [cx, cy, cw, ch],
-                scale,
-                &mut buckets,
-                &mut dim_elems,
-                &mut gdt_elems,
-                &mut view_labels,
-            );
-        }
+            for (label, proj, ann, gdt, vbox, cx, cy, cw, ch) in cells {
+                place_svg_view(
+                    label,
+                    proj,
+                    ann,
+                    gdt,
+                    vbox,
+                    [cx, cy, cw, ch],
+                    scale,
+                    &mut buckets,
+                    &mut dim_elems,
+                    &mut gdt_elems,
+                    &mut view_labels,
+                );
+            }
 
-        let total_w = (col2_x + right_col_w + margin).max(210.0);
-        let total_h = row1_y + eff_bot_h + margin;
-        let tb_w = right_col_w.min(total_w - 8.0);
-        let tb_x = total_w - 4.0 - tb_w;
-        let tb_y = total_h - 4.0 - title_block_h;
-        (total_w, total_h, tb_x, tb_y, tb_w)
-    } else {
-        let col0_x = margin;
-        let col1_x = margin + left_w + gap;
-        let row0_y = margin;
-        let row1_y = margin + top_h + gap;
+            let total_w = (col2_x + right_col_w + margin).max(210.0);
+            let total_h = row1_y + eff_bot_h + margin;
+            let tb_w = right_col_w.min(total_w - 8.0);
+            let tb_x = total_w - 4.0 - tb_w;
+            let tb_y = total_h - 4.0 - title_block_h;
+            (total_w, total_h, tb_x, tb_y, tb_w)
+        } else {
+            let col0_x = margin;
+            let col1_x = margin + left_w + gap;
+            let row0_y = margin;
+            let row1_y = margin + top_h + gap;
 
-        let cells = [
-            (
-                "TOP",
-                &drawing.sheet.top,
-                Some(&drawing.top_annotations),
-                Some(&overlay.top),
-                top_box,
-                col0_x,
-                row0_y,
-                left_w,
-                top_h,
-            ),
-            (
-                "ISO",
-                &drawing.sheet.iso,
-                None,
-                None,
-                iso_box,
-                col1_x,
-                row0_y,
-                mid_w,
-                top_h,
-            ),
-            (
-                "FRONT",
-                &drawing.sheet.front,
-                Some(&drawing.front_annotations),
-                Some(&overlay.front),
-                front_box,
-                col0_x,
-                row1_y,
-                left_w,
-                bot_h,
-            ),
-            (
-                "RIGHT",
-                &drawing.sheet.right,
-                Some(&drawing.right_annotations),
-                Some(&overlay.right),
-                right_box,
-                col1_x,
-                row1_y,
-                mid_w,
-                bot_h,
-            ),
-        ];
+            let cells = [
+                (
+                    "TOP",
+                    &drawing.sheet.top,
+                    Some(&drawing.top_annotations),
+                    Some(&overlay.top),
+                    top_box,
+                    col0_x,
+                    row0_y,
+                    left_w,
+                    top_h,
+                ),
+                (
+                    "ISO",
+                    &drawing.sheet.iso,
+                    None,
+                    None,
+                    iso_box,
+                    col1_x,
+                    row0_y,
+                    mid_w,
+                    top_h,
+                ),
+                (
+                    "FRONT",
+                    &drawing.sheet.front,
+                    Some(&drawing.front_annotations),
+                    Some(&overlay.front),
+                    front_box,
+                    col0_x,
+                    row1_y,
+                    left_w,
+                    bot_h,
+                ),
+                (
+                    "RIGHT",
+                    &drawing.sheet.right,
+                    Some(&drawing.right_annotations),
+                    Some(&overlay.right),
+                    right_box,
+                    col1_x,
+                    row1_y,
+                    mid_w,
+                    bot_h,
+                ),
+            ];
 
-        for (label, proj, ann, gdt, vbox, cx, cy, cw, ch) in cells {
-            place_svg_view(
-                label,
-                proj,
-                ann,
-                gdt,
-                vbox,
-                [cx, cy, cw, ch],
-                scale,
-                &mut buckets,
-                &mut dim_elems,
-                &mut gdt_elems,
-                &mut view_labels,
-            );
-        }
+            for (label, proj, ann, gdt, vbox, cx, cy, cw, ch) in cells {
+                place_svg_view(
+                    label,
+                    proj,
+                    ann,
+                    gdt,
+                    vbox,
+                    [cx, cy, cw, ch],
+                    scale,
+                    &mut buckets,
+                    &mut dim_elems,
+                    &mut gdt_elems,
+                    &mut view_labels,
+                );
+            }
 
-        let total_w = (2.0 * margin + left_w + gap + mid_w).max(175.0);
-        let total_h = row1_y + bot_h + gap + title_block_h + 6.0;
-        let tb_w = (total_w * 0.56).max(120.0).min(total_w - 8.0);
-        let tb_x = total_w - 4.0 - tb_w;
-        let tb_y = total_h - 4.0 - title_block_h;
-        (total_w, total_h, tb_x, tb_y, tb_w)
-    };
+            let total_w = (2.0 * margin + left_w + gap + mid_w).max(175.0);
+            let total_h = row1_y + bot_h + gap + title_block_h + 6.0;
+            let tb_w = (total_w * 0.56).max(120.0).min(total_w - 8.0);
+            let tb_x = total_w - 4.0 - tb_w;
+            let tb_y = total_h - 4.0 - title_block_h;
+            (total_w, total_h, tb_x, tb_y, tb_w)
+        };
 
     let mut out = svg_header(sheet_w, sheet_h);
     out.push_str(&format!(
@@ -2021,10 +2021,9 @@ pub fn read_svg_str(text: &str) -> Result<SvgDrawing, SvgError> {
             "missing <svg> root element".to_owned(),
         ));
     }
-    if !stack.is_empty() {
+    if let Some(unclosed) = stack.last() {
         return Err(SvgError::MalformedXml(format!(
-            "unclosed SVG element <{}>",
-            stack.last().expect("non-empty")
+            "unclosed SVG element <{unclosed}>"
         )));
     }
 

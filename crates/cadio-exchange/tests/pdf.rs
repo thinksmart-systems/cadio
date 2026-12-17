@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::path::PathBuf;
 
 use cadio_exchange::{PdfError, pdf_drawing_bytes, pdf_sheet_bytes, write_pdf_drawing};

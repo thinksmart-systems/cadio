@@ -1,5 +1,6 @@
 //! Multi-SKU `[configurations.<name>]` manifest parsing, override evaluation, and all-or-nothing export.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 

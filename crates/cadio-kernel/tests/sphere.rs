@@ -1,5 +1,6 @@
 //! A spherical patch's area and its share of a volume, against closed forms.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::sphere::{patch_area, patch_normal_integral, patch_volume_term};
 use cadio_model::Point3;
 

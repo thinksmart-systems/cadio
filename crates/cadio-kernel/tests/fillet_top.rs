@@ -1,5 +1,6 @@
 //! A constant-radius fillet on one convex top edge of a prism.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::capability::Limit;
 use cadio_kernel::fillet_top::fillet_top_edge;
 use cadio_kernel::{extrude, mass, validate};

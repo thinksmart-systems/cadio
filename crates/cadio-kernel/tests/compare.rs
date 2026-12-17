@@ -1,5 +1,6 @@
 //! How much material two versions of a body gained and lost.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::capability::BooleanOperation;
 use cadio_kernel::compare::{difference_volumes, difference_volumes_at};
 use cadio_kernel::solid_boolean::combine_bodies;

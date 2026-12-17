@@ -5,6 +5,7 @@
 //! - `manifoldise`
 //! - `HealReport.rule_stats` & `TopologyJournal`
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use cadio_kernel::heal::{HealOptions, HealRuleStats, heal_body};

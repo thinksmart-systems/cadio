@@ -1,5 +1,6 @@
 //! A face's holes travel through the file as bounds, in either order — and a band's rims are not holes.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::path::Path;
 
 use cadio_exchange::{read_step, step_text};

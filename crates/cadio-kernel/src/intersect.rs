@@ -822,7 +822,9 @@ fn sphere_sphere(
     {
         return Ok(None);
     }
-    let axis = between.normalized().expect("two distinct centres");
+    let Some(axis) = between.normalized() else {
+        return Ok(None);
+    };
     let along = (distance * distance + first_radius * first_radius - second_radius * second_radius)
         / (2.0 * distance);
     let ring_radius = (first_radius * first_radius - along * along)

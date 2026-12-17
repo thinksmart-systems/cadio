@@ -1,5 +1,6 @@
 //! A face states the parameter box it was built over, and a body written without one still loads.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_model::{
     Body, Coedge, CurveDef, CurveRef, Domain, Edge, EntityId, Face, Loop, Point3, Sense, Shell,
     SurfaceDef, SurfaceRef, Tolerance, Vector3, Vertex,

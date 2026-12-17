@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::FRAC_PI_2;
 
 use cadio_kernel::validate::distance_to_curve;

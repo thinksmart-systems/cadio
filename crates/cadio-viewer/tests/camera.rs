@@ -1,5 +1,6 @@
 //! Camera state and projection, exercised through the crate's public interface.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_viewer::{Bounds, CameraState, NamedView, Point2, Projected, Projection, Vec3, Viewport};
 
 const VIEWPORT: Viewport = Viewport::new(800.0, 600.0);

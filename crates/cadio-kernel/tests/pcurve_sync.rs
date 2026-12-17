@@ -2,6 +2,7 @@
 //! coedge's pcurve in the face's own parameters. This is the judge that says so, and the
 //! falsification that says the judge can fail.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::fillet_four_body::body as four_edge_body;
 use cadio_kernel::pcurve;
 use cadio_kernel::validate::{ValidationError, validate};

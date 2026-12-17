@@ -1,5 +1,5 @@
 //! Where a body balances, and how it resists being turned — measured, never guessed.
-
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::collections::BTreeMap;
 
 use cadio_kernel::capability::Limit;

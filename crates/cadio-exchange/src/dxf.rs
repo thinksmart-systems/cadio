@@ -1503,13 +1503,9 @@ fn push_dxf_polyline(
             .map_err(DxfError::InvalidProfile)?;
         segs.append(&mut piece);
     }
-    if is_closed {
-        let mut closing = segments_from_bulge(
-            *scaled_pts.last().expect("non-empty"),
-            scaled_pts[0],
-            vertices.last().expect("non-empty").bulge,
-        )
-        .map_err(DxfError::InvalidProfile)?;
+    if is_closed && let (Some(&last_pt), Some(last_v)) = (scaled_pts.last(), vertices.last()) {
+        let mut closing = segments_from_bulge(last_pt, scaled_pts[0], last_v.bulge)
+            .map_err(DxfError::InvalidProfile)?;
         segs.append(&mut closing);
         if segs.len() < 2 {
             return Err(DxfError::InvalidProfile(

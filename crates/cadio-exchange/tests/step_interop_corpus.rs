@@ -11,7 +11,7 @@
 //! (d) Dirty imported shells (micro-gap seams, duplicate/unshared boundary vertices, tiny sliver
 //!     faces) repaired via `cadio_kernel::heal::heal_body` -> secondary feature edits -> closed
 //!     B-Rep mass validation -> re-export valid STEP & 3MF.
-
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

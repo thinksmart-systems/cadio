@@ -6,6 +6,7 @@
 //! below as `1/N²`; the test prints three refinements and extrapolates, which is enough to tell
 //! two candidate closed forms apart.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_model::Vector3;
 
 /// What the four top edges remove, computed from the boundary's own integrals — no mesh.

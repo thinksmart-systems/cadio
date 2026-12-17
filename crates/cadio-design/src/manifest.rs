@@ -239,11 +239,9 @@ impl Manifest {
                 reason: format!("`{text}` is not `key = value`"),
             })?;
             let (key, value) = (key.trim(), value.trim());
-            if let Some(cfg_name) = active_config.as_deref() {
-                let cfg = manifest
-                    .configurations
-                    .get_mut(cfg_name)
-                    .expect("active configuration exists");
+            if let Some(cfg_name) = active_config.as_deref()
+                && let Some(cfg) = manifest.configurations.get_mut(cfg_name)
+            {
                 if key == "meta.description" {
                     if cfg.description.is_some() {
                         return Err(ManifestError {
@@ -464,7 +462,7 @@ pub fn rename_entry(text: &str, from: &str, to: &str) -> Result<String, Manifest
 pub fn project_cargo_manifest(package: &str, crates_root: &std::path::Path) -> String {
     let literal = |name: &str| {
         serde_json::to_string(&crates_root.join(name).to_string_lossy())
-            .expect("a path string serializes")
+            .unwrap_or_else(|_| "\"\"".to_owned())
     };
     format!(
         "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\

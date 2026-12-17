@@ -1,4 +1,5 @@
 //! Spherical STEP faces and their parameter frames.
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::path::Path;
 
 use cadio_exchange::read_step;

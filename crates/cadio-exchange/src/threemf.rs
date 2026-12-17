@@ -1386,10 +1386,9 @@ fn parse_model_xml(xml: &str) -> Result<ThreeMfModel, ThreeMfError> {
             "`3D/3dmodel.model` is missing `<model>` root".to_owned(),
         ));
     }
-    if !stack.is_empty() {
+    if let Some(unclosed) = stack.last() {
         return Err(ThreeMfError::MalformedXml(format!(
-            "unclosed XML element <{}>",
-            stack.last().expect("non-empty")
+            "unclosed XML element <{unclosed}>"
         )));
     }
 

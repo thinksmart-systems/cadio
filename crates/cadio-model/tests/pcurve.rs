@@ -1,5 +1,6 @@
 //! A coedge states its rim in its face's parameter plane, over the same unit interval as its 3D edge.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_model::{
     Coedge, EntityId, NurbsCurve, NurbsCurve2, PCurve, Point2, Point3, Sense, Vector2,
 };

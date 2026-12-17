@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, reason = "integration test fixtures fail fast")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration test fixtures fail fast"
+)]
 
 mod definition;
 mod design_pane;

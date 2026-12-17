@@ -1,5 +1,6 @@
 //! Moving a body: the same shape, somewhere else.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use cadio_kernel::mass::volume;
 use cadio_kernel::{Limit, extrude};
 use cadio_model::{Profile, Tolerance};

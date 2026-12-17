@@ -128,11 +128,16 @@ pub(super) fn app_bar(w: Window) -> View {
     } else {
         bar = bar
             .child(dynamic(move || {
-                let tab = tabs.get().into_iter().next().expect("active document");
+                let (name, dirty) = tabs
+                    .get()
+                    .into_iter()
+                    .next()
+                    .map(|tab| (tab.name, tab.dirty))
+                    .unwrap_or_else(|| ("Untitled".to_owned(), false));
                 button(
                     w,
                     "appbar:switcher",
-                    format!("{}{}   ⌄", tab.name, if tab.dirty { " •" } else { "" }),
+                    format!("{}{}   ⌄", name, if dirty { " •" } else { "" }),
                     "ui.switcher",
                     json!({}),
                 )

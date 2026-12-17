@@ -37,9 +37,10 @@ pub(super) fn triangulate_rings(
                 clean.push(*point);
             }
         }
-        if clean.len() > 3 {
+        if clean.len() > 3
+            && let Some(&last) = clean.last()
+        {
             let first = clean[0];
-            let last = *clean.last().expect("three points");
             if (last.x - first.x).abs() < 1e-12
                 && (last.y - first.y).abs() < 1e-12
                 && (last.z - first.z).abs() < 1e-12
@@ -138,9 +139,10 @@ pub(super) fn bridge_and_ear_clip(
                 clean.push(*point);
             }
         }
-        if clean.len() > 3 {
+        if clean.len() > 3
+            && let Some(&last) = clean.last()
+        {
             let first = clean[0];
-            let last = *clean.last().expect("three points");
             if (last.x - first.x).abs() < 1e-12
                 && (last.y - first.y).abs() < 1e-12
                 && (last.z - first.z).abs() < 1e-12
@@ -261,13 +263,13 @@ pub(super) fn bridge_and_ear_clip(
             continue;
         }
         orient(&mut ring, false);
-        let (right_idx, right_pt) = ring
-            .iter()
-            .enumerate()
-            .max_by(|(_, (_, a)), (_, (_, b))| {
+        let Some((right_idx, right_pt)) =
+            ring.iter().enumerate().max_by(|(_, (_, a)), (_, (_, b))| {
                 a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1))
             })
-            .expect("ring has >= 3 verts");
+        else {
+            continue;
+        };
         holes.push((right_pt.1.0, right_idx, ring));
     }
     holes.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -486,9 +488,10 @@ pub(super) fn bridge_and_ear_clip(
             points.push((pt3, pt2));
         }
     }
-    if points.len() > 3 {
+    if points.len() > 3
+        && let Some(&(last, _)) = points.last()
+    {
         let (first, _) = points[0];
-        let (last, _) = *points.last().expect("three points");
         if (last.x - first.x).abs() < 1e-12
             && (last.y - first.y).abs() < 1e-12
             && (last.z - first.z).abs() < 1e-12
@@ -936,19 +939,25 @@ fn triangulate_monotone_face<F, G>(
 
     for idx in 2..m - 1 {
         let (u, u_left) = sorted[idx];
-        let (_, top_left) = *stack.last().expect("non-empty stack");
+        let Some(&(_, top_left)) = stack.last() else {
+            break;
+        };
         if u_left != top_left {
             while stack.len() > 1 {
-                let (v1, _) = stack.pop().expect("v1");
-                let (v2, _) = *stack.last().expect("v2");
-                out.push((u, v1, v2));
+                if let Some((v1, _)) = stack.pop()
+                    && let Some(&(v2, _)) = stack.last()
+                {
+                    out.push((u, v1, v2));
+                }
             }
             stack.pop();
             let prev_v = sorted[idx - 1];
             stack.push(prev_v);
             stack.push((u, u_left));
         } else {
-            let mut last = stack.pop().expect("last");
+            let Some(mut last) = stack.pop() else {
+                break;
+            };
             while let Some(&prev) = stack.last() {
                 // Diagonal (u, prev.0) is inside iff:
                 // - on left chain (`u_left == true`): `orient2d(prev.0, last.0, u) > 0`
@@ -959,7 +968,10 @@ fn triangulate_monotone_face<F, G>(
                     break;
                 }
                 out.push((u, last.0, prev.0));
-                last = stack.pop().expect("popped");
+                let Some(popped) = stack.pop() else {
+                    break;
+                };
+                last = popped;
             }
             stack.push(last);
             stack.push((u, u_left));
@@ -968,8 +980,10 @@ fn triangulate_monotone_face<F, G>(
 
     let (bot, _) = sorted[m - 1];
     while stack.len() > 1 {
-        let (v1, _) = stack.pop().expect("v1");
-        let (v2, _) = *stack.last().expect("v2");
-        out.push((bot, v1, v2));
+        if let Some((v1, _)) = stack.pop()
+            && let Some(&(v2, _)) = stack.last()
+        {
+            out.push((bot, v1, v2));
+        }
     }
 }

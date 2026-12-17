@@ -2385,7 +2385,10 @@ fn slice_face_loops_at_angle(
             let first_offset = pts[0] - origin;
             let first_axial = first_offset.dot(unit_axis);
             let first_raw = first_offset.dot(uc).atan2(first_offset.dot(rc));
-            let prev = unwrapped.last().expect("non-empty").0;
+            let Some(prev_entry) = unwrapped.last() else {
+                continue;
+            };
+            let prev = prev_entry.0;
             let mut delta = (first_raw - prev).rem_euclid(TAU);
             if delta > PI {
                 delta -= TAU;
@@ -2908,8 +2911,8 @@ fn classify_coplanar_circle(
     if is_full
         && intervals.len() > 1
         && intervals.first().map(|x| x.2) == intervals.last().map(|x| x.2)
+        && let Some(last) = intervals.pop()
     {
-        let last = intervals.pop().expect("len > 1");
         intervals[0].0 = last.0 - 1.0;
     }
 
@@ -4253,11 +4256,10 @@ fn clip_triangle_to_halfspace(
         return Vec::new();
     }
 
-    if below_count == 1 && above_count == 1 {
-        let b_idx = sides
-            .iter()
-            .position(|s| matches!(s, PlaneSide::Below))
-            .expect("one below");
+    if below_count == 1
+        && above_count == 1
+        && let Some(b_idx) = sides.iter().position(|s| matches!(s, PlaneSide::Below))
+    {
         let i1 = (b_idx + 1) % 3;
         let i2 = (b_idx + 2) % 3;
         if matches!(sides[i1], PlaneSide::On) {
@@ -4277,11 +4279,10 @@ fn clip_triangle_to_halfspace(
         }
     }
 
-    if below_count == 1 && above_count == 2 {
-        let b_idx = sides
-            .iter()
-            .position(|s| matches!(s, PlaneSide::Below))
-            .expect("one below");
+    if below_count == 1
+        && above_count == 2
+        && let Some(b_idx) = sides.iter().position(|s| matches!(s, PlaneSide::Below))
+    {
         let i1 = (b_idx + 1) % 3;
         let i2 = (b_idx + 2) % 3;
         let x1 = plane_crossing(verts[b_idx], dists[b_idx], verts[i1], dists[i1]);
@@ -4294,10 +4295,9 @@ fn clip_triangle_to_halfspace(
     }
 
     // Two Below, one Above.
-    let a_idx = sides
-        .iter()
-        .position(|s| matches!(s, PlaneSide::Above))
-        .expect("one above");
+    let Some(a_idx) = sides.iter().position(|s| matches!(s, PlaneSide::Above)) else {
+        return Vec::new();
+    };
     let i1 = (a_idx + 1) % 3;
     let i2 = (a_idx + 2) % 3;
     let x1 = plane_crossing(verts[a_idx], dists[a_idx], verts[i1], dists[i1]);

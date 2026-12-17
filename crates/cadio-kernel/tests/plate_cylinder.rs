@@ -1,5 +1,6 @@
 //! A plate met by a cylinder: the curves are circles, and each face keeps the part inside the other.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::capability::BooleanOperation;
 use cadio_kernel::solid_boolean::combine_bodies;
 use cadio_kernel::tessellate::{is_closed, mesh_volume, tessellate};

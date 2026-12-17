@@ -1,5 +1,6 @@
 //! A feature's identity is the id written in the source, qualified by its part.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_design::Part;
 
 fn body(width: f64) -> cadio_model::commands::Command {

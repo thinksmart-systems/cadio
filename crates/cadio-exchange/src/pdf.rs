@@ -378,8 +378,7 @@ fn render_content_stream(
     let pad = 24.0;
     let gap = 28.0;
 
-    if let Some(sec_proj) = &drawing.section {
-        let sec_nat = natural.section.expect("section extent");
+    if let (Some(sec_proj), Some(sec_nat)) = (&drawing.section, natural.section) {
         let left_w_nat = natural.top.width().max(natural.front.width());
         let mid_w_nat = natural.iso.width().max(natural.right.width());
         let sec_w_nat = sec_nat.width();
@@ -419,7 +418,7 @@ fn render_content_stream(
         let front_e = natural.front.scaled(eff_fit);
         let right_e = natural.right.scaled(eff_fit);
         let iso_e = natural.iso.scaled(eff_fit);
-        let sec_e = natural.section.expect("sec").scaled(eff_fit);
+        let sec_e = sec_nat.scaled(eff_fit);
 
         let top_h = top_e.height().max(iso_e.height()).max(sec_e.height());
         let bot_h = front_e

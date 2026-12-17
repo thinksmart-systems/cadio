@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::PI;
 
 use cadio_kernel::constraint::{

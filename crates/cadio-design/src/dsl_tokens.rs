@@ -70,7 +70,9 @@ pub fn tokenize_rust_dsl(source: &str) -> Vec<DslToken> {
 
     while pos < source.len() {
         let rest = &source[pos..];
-        let ch = rest.chars().next().expect("pos < source.len()");
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
 
         if ch.is_whitespace() {
             let end = scan_whitespace(source, pos);
@@ -238,7 +240,9 @@ fn scan_line_comment(source: &str, start: usize) -> usize {
         if bytes[pos] == b'\n' || (bytes[pos] == b'\r' && bytes.get(pos + 1) == Some(&b'\n')) {
             break;
         }
-        let ch = source[pos..].chars().next().expect("pos < bytes.len()");
+        let Some(ch) = source[pos..].chars().next() else {
+            break;
+        };
         pos += ch.len_utf8();
     }
     pos
@@ -256,7 +260,9 @@ fn scan_block_comment(source: &str, start: usize) -> usize {
             depth -= 1;
             pos += 2;
         } else {
-            let ch = rest.chars().next().expect("pos < source.len()");
+            let Some(ch) = rest.chars().next() else {
+                break;
+            };
             pos += ch.len_utf8();
         }
     }
@@ -285,7 +291,9 @@ fn scan_raw_string(source: &str, start: usize) -> Option<usize> {
     cursor += 1;
 
     while cursor < source.len() {
-        let ch = source[cursor..].chars().next().expect("cursor < len");
+        let Some(ch) = source[cursor..].chars().next() else {
+            break;
+        };
         cursor += ch.len_utf8();
         if ch == '"'
             && bytes
@@ -301,11 +309,12 @@ fn scan_raw_string(source: &str, start: usize) -> Option<usize> {
 
 fn scan_quoted_string(source: &str, mut pos: usize) -> usize {
     while pos < source.len() {
-        let ch = source[pos..].chars().next().expect("pos < source.len()");
+        let Some(ch) = source[pos..].chars().next() else {
+            break;
+        };
         pos += ch.len_utf8();
         if ch == '\\' {
-            if pos < source.len() {
-                let escaped = source[pos..].chars().next().expect("pos < source.len()");
+            if let Some(escaped) = source[pos..].chars().next() {
                 pos += escaped.len_utf8();
             }
         } else if ch == '"' {

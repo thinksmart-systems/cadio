@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::collections::BTreeSet;
 
 use cadio_kernel::cellular_partition::{

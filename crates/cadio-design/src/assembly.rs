@@ -428,7 +428,8 @@ impl Assembly {
     /// records.
     pub fn program(&self, units: Unit) -> Result<Document, String> {
         let id = DocumentId::new(&self.name)
-            .unwrap_or_else(|_| DocumentId::new("assembly").expect("valid fallback assembly id"));
+            .or_else(|_| DocumentId::new("assembly"))
+            .map_err(|e| e.to_string())?;
         let mut document = Document::new(id, self.name.clone(), units);
         crate::emit_assemblies_into(&mut document, std::slice::from_ref(self), &|_| None)?;
         Ok(document)
@@ -506,18 +507,17 @@ impl Assembly {
                 }
                 let mut source = path.clone();
                 source.push((index, i));
-                leaves.push(Leaf {
-                    id: names
-                        .reserve(&here, &occ.definition, 1)
-                        .next()
-                        .expect("one placement"),
-                    definition: occ.definition.clone(),
-                    placement: placed,
-                    local: occ.placement,
-                    quantity,
-                    at: occ.at.clone(),
-                    path: source,
-                });
+                if let Some(id) = names.reserve(&here, &occ.definition, 1).next() {
+                    leaves.push(Leaf {
+                        id,
+                        definition: occ.definition.clone(),
+                        placement: placed,
+                        local: occ.placement,
+                        quantity,
+                        at: occ.at.clone(),
+                        path: source,
+                    });
+                }
             }
         }
         if let Some((index, _)) = assemblies

@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_exchange::step::{read_step_with_report, write_step};
 use cadio_model::{
     Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Edge, Face, Loop, NurbsSurface, Point3,

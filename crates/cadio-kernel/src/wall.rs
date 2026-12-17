@@ -334,7 +334,10 @@ impl Rays<'_> {
             let end = start + direction * limit;
             // The segment's box, whichever way the ray runs: a ray along -x, -y or -z is the one a
             // box built from its two corners the wrong way round would drop.
-            let segment = Aabb3::from_points([start, end]).expect("two points form a box");
+            let segment = Aabb3::new(
+                Point3::new(start.x.min(end.x), start.y.min(end.y), start.z.min(end.z)),
+                Point3::new(start.x.max(end.x), start.y.max(end.y), start.z.max(end.z)),
+            );
             self.tree
                 .query_aabb(segment.expanded(self.tolerance.linear * 4.0))
         } else {

@@ -6,6 +6,7 @@
 //! because a sheet is exactly what a face split produces: one face of a few curves, with no other
 //! face in the way.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::TAU;
 
 use cadio_kernel::face_split::{FaceSplitError, SplitCurve, split_face};

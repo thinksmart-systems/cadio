@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use cadio_design::{
     AstOwnership, Cache, DslTokenKind, LoftSection, Part, Plane, Sketch, SweepCurve, SweepOptions,
     eval_rust_dsl, lift_document, rewrite_ast_binding, tokenize_rust_dsl,

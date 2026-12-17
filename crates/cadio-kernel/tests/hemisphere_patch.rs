@@ -1,5 +1,6 @@
 //! A sphere built of two rational hemisphere patches: what it weighs, and where its mesh is open.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use cadio_kernel::{is_closed, mass, tessellate};
 use cadio_model::nurbs::NurbsSurface;
 use cadio_model::{

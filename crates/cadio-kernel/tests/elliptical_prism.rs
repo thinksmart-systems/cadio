@@ -3,6 +3,7 @@
 //! Built here rather than read from a file so the geometry is unambiguous; the reader's `ELLIPSE` and
 //! `SURFACE_OF_LINEAR_EXTRUSION` are pinned separately in `cadio-exchange/tests/swept_surface.rs`.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::mass;
 use cadio_kernel::tessellate::{is_closed, mesh_volume, tessellate};
 use cadio_model::{

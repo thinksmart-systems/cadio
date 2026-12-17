@@ -5,6 +5,7 @@
 //! are adversarial: each one first shows the plain `f64` determinant giving a wrong answer or
 //! zero, then requires the exact predicate to give the true sign.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::time::Instant;
 
 use cadio_kernel::spatial::{

@@ -1325,25 +1325,24 @@ fn assemble_non_manifold_from_bodies(
                                 } else {
                                     c.sense
                                 };
-                                let merged_edge = edges
-                                    .iter()
-                                    .find(|ed| ed.id == merged_edge_id)
-                                    .expect("merged edge exists");
-                                let merged_curve = &curves[merged_edge.curve.0];
-                                let pcurve = c.pcurve.as_ref().and_then(|pc| {
-                                    let candidate = if flipped {
-                                        reverse_pcurve(pc)
-                                    } else {
-                                        pc.clone()
-                                    };
-                                    pcurve::agrees(
-                                        src_surface,
-                                        merged_curve,
-                                        &candidate,
-                                        merged_edge.tolerance.linear,
-                                    )
-                                    .then_some(candidate)
-                                });
+                                let pcurve = c
+                                    .pcurve
+                                    .as_ref()
+                                    .zip(edges.iter().find(|ed| ed.id == merged_edge_id))
+                                    .and_then(|(pc, merged_edge)| {
+                                        let candidate = if flipped {
+                                            reverse_pcurve(pc)
+                                        } else {
+                                            pc.clone()
+                                        };
+                                        pcurve::agrees(
+                                            src_surface,
+                                            &curves[merged_edge.curve.0],
+                                            &candidate,
+                                            merged_edge.tolerance.linear,
+                                        )
+                                        .then_some(candidate)
+                                    });
                                 Coedge {
                                     edge: merged_edge_id,
                                     sense,

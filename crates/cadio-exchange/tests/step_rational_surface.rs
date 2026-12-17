@@ -1,5 +1,6 @@
 //! Regression tests for rational `B_SPLINE_SURFACE` STEP import and round-trip.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 

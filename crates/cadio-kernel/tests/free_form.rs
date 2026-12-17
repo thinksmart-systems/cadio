@@ -4,6 +4,7 @@
 //! produce a closed surface, and the volume the mesh encloses must agree with what the mass
 //! properties say and converge as the tolerance tightens.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use cadio_kernel::nurbs::normal;
 use cadio_kernel::{is_closed, mass, mesh_volume, tessellate};
 use cadio_model::{

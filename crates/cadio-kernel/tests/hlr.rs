@@ -1,5 +1,6 @@
 //! Integration tests for deterministic B-Rep Hidden-Line Removal (HLR).
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::boolean::{Hole, combine_cylinder, cut_through_hole};
 use cadio_kernel::capability::BooleanOperation;
 use cadio_kernel::hlr::{

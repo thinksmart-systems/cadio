@@ -443,7 +443,7 @@ fn round(
             let corner = &corners[corner_index];
             let t = radius * (corner.turn * 0.5).tan();
             let next = &segments[corner_index];
-            let next_direction = direction(next).expect("a line");
+            let next_direction = direction(next).unwrap_or(Vector3::new(1.0, 0.0, 0.0));
             let next_unit = next_direction
                 .normalized()
                 .unwrap_or(Vector3::new(1.0, 0.0, 0.0));

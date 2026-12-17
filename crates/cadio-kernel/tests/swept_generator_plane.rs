@@ -1,5 +1,6 @@
 //! A wall is placed by the face's trims, not by where the generator happens to sit.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::tessellate::tessellate;
 use cadio_model::{
     Body, Coedge, CurveDef, CurveRef, Edge, EntityId, Face, Loop, Point3, Sense, Shell, SurfaceDef,

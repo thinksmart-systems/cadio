@@ -4,7 +4,11 @@
 //! 3. Post-split micro-edge cleaner & `FuseOptions` toggles
 //! 4. `BodyKind::Sheet` x `Solid` cellular splitting
 
-#![allow(clippy::unwrap_used, reason = "integration test fixtures fail fast")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration test fixtures fail fast"
+)]
 
 use std::f64::consts::{PI, TAU};
 

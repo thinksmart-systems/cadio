@@ -5,6 +5,7 @@
 //! promising it — so the page's block is read here and compared with the arms of the reader's own
 //! dispatch. Both directions, because either half can be the wrong one.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 

@@ -369,11 +369,13 @@ pub(super) fn apply_radial_explode(scene: &mut [cadio_viewer::SceneEntity], expl
             acc + *center
         })
         * (1.0 / count as f32);
-    let assembly_bounds = visible
+    let Some(assembly_bounds) = visible
         .iter()
         .map(|(_, bounds, _)| *bounds)
         .reduce(cadio_viewer::Bounds::union)
-        .expect("visible has at least two entries");
+    else {
+        return;
+    };
     let radius = ((assembly_bounds.max - assembly_bounds.min).length() * 0.5).max(1e-3);
     let t = (explode / 100.0).clamp(0.0, 1.0);
     for (rank, (index, _, center)) in visible.into_iter().enumerate() {

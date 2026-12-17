@@ -1,5 +1,6 @@
 //! A rule is declared on the part; evaluation answers it and states what it measured at.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use std::collections::BTreeMap;
 
 use cadio_design::rules::{Refusal, check};

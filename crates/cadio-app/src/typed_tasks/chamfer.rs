@@ -192,7 +192,7 @@ impl TypedTasks {
         let info = self
             .chamfer_task
             .as_ref()
-            .expect("chamfer_task initialized")
+            .ok_or_else(|| CommandError::Refused("chamfer task not initialized".to_owned()))?
             .info();
         Ok(crate::session::CallOutcome {
             result: serde_json::to_value(info).unwrap_or_else(|_| json!({ "active": true })),

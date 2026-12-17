@@ -1,5 +1,6 @@
 //! The project file, and the program a project emits.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_design::{ExportFormat, Manifest, Part, emit, manifest_template};
 use cadio_model::Unit;
 

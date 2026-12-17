@@ -1,5 +1,6 @@
 //! Falsifiable tests for pure analytic B-Rep HLR splitting and SurfaceEval occlusion.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use cadio_kernel::hlr::{
     ProjectedCurve2D, ProjectedEdgeKind, ProjectedSegment, ProjectionView, project_body,
     project_scene,

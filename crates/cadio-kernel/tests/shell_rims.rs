@@ -1,4 +1,5 @@
 //! A rim on an open shell must bound the same material for mass, mesh and exchange.
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::{
     Limit,
     blend::chamfer_edges,

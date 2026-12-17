@@ -1,6 +1,7 @@
 //! Independent STEP AP214/AP242 import tolerance and placement tests.
 //! All STEP payloads in this file are self-authored synthetic test cases.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 

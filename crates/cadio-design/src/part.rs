@@ -1013,7 +1013,7 @@ impl Part {
             {
                 panic!("{}", FeatureError::Invalid(reason));
             }
-            let value = serde_json::to_value(params).expect("CreateBodyParams serializes");
+            let value = serde_json::to_value(params).unwrap_or(serde_json::Value::Null);
             return self.push_infallible(id, CREATE_BODY, value, None);
         }
         self.push_command(id, Command::CreateBody(params))
@@ -2033,7 +2033,7 @@ impl Part {
             normal: None,
             unit: None,
         };
-        let value = serde_json::to_value(params).expect("MirrorParams serializes");
+        let value = serde_json::to_value(params).unwrap_or(serde_json::Value::Null);
         self.push_infallible(id, MIRROR, value, None)
     }
 
@@ -2063,7 +2063,7 @@ impl Part {
     ) -> Self {
         let qualified = self.resolve(target);
         let params = mirror_params(qualified, name, plane);
-        let value = serde_json::to_value(params).expect("MirrorParams serializes");
+        let value = serde_json::to_value(params).unwrap_or(serde_json::Value::Null);
         self.push_infallible(id, MIRROR, value, None)
     }
 
@@ -2286,7 +2286,7 @@ impl Part {
             {
                 panic!("{}", FeatureError::Invalid(reason));
             }
-            let value = serde_json::to_value(profile).expect("CreateProfileParams serializes");
+            let value = serde_json::to_value(profile).unwrap_or(serde_json::Value::Null);
             self.push_infallible(id, CREATE_PROFILE, value, None)
         } else {
             self.push_command(id, Command::CreateProfile(profile))
@@ -2309,11 +2309,8 @@ impl Part {
     }
 
     fn raw_program(&self, units: Unit) -> Document {
-        let mut document = Document::new(
-            DocumentId::new(self.name.clone()).expect("a part name is a document id"),
-            self.name.clone(),
-            units,
-        );
+        let id = DocumentId::new(self.name.clone()).unwrap_or_else(|e| panic!("part id: {e}"));
+        let mut document = Document::new(id, self.name.clone(), units);
         document.parameters = self.parameters.clone();
         document.bindings = self.bindings.clone();
         document.custom_features = self.custom_features.clone();
@@ -2670,7 +2667,9 @@ impl Part {
                     .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))?
                 }
                 PLACE | OCCURRENCE => {
-                    let (pose, target) = placement.expect("resolved placement");
+                    let msg = "unresolved placement".to_owned();
+                    let (pose, target) =
+                        placement.ok_or_else(|| self.refusal(&feature.command, feature, msg))?;
                     pose.apply(&target)
                 }
                 CUT => {

@@ -467,11 +467,9 @@ pub fn inspect_mate_graph(
             let comp_set: BTreeSet<&str> = comp_nodes.iter().copied().collect();
             let chosen = mates
                 .iter()
-                .map(|m| m.parent.entity.as_str())
-                .find(|p| comp_set.contains(p))
-                .or_else(|| comp_nodes.iter().copied().min())
-                .expect("component is non-empty");
-            grounded.push(chosen.to_owned());
+                .find_map(|m| comp_set.get(m.parent.entity.as_str()).copied())
+                .or_else(|| comp_nodes.iter().copied().min());
+            grounded.extend(chosen.map(str::to_owned));
         } else {
             for r in comp_roots {
                 grounded.push(r.to_owned());

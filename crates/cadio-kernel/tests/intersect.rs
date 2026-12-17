@@ -3,6 +3,7 @@
 //! Every returned point is checked twice: against the closed-form curve this case
 //! has on paper, and against the implicit equation of both surfaces.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::{SQRT_2, TAU};
 
 use cadio_kernel::intersect::{IntersectError, IntersectionCurve, surface_intersection};

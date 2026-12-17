@@ -6,7 +6,7 @@
 //! - complete coedge pcurves across every shell/face/loop,
 //! - closed watertight tessellation (`is_closed == true`),
 //! - analytical closed-form volume, surface area, centroid, and bounding box.
-
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 

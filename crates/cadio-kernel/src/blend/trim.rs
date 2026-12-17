@@ -942,18 +942,16 @@ impl<'a> Cutter<'a> {
             let next = (i + 1) % n_sides;
             let c_u0 = &loop_.coedges[2 * i];
             let c_v1 = &loop_.coedges[2 * i + 1];
-            let e_u0 = self
-                .sink
-                .edges
-                .iter()
-                .find(|e| e.id == c_u0.edge)
-                .expect("edge u0");
-            let e_v1 = self
-                .sink
-                .edges
-                .iter()
-                .find(|e| e.id == c_v1.edge)
-                .expect("edge v1");
+            let e_u0 = self.sink.edges.iter().find(|e| e.id == c_u0.edge).ok_or(
+                KernelError::Degenerate {
+                    what: "missing corner patch u0 edge",
+                },
+            )?;
+            let e_v1 = self.sink.edges.iter().find(|e| e.id == c_v1.edge).ok_or(
+                KernelError::Degenerate {
+                    what: "missing corner patch v1 edge",
+                },
+            )?;
             let curve_u0 = self.sink.curves[e_u0.curve.0].clone();
             let curve_v1 = self.sink.curves[e_v1.curve.0].clone();
             let quad_curves = [
@@ -1092,15 +1090,14 @@ impl<'a> Cutter<'a> {
                 .coedges
                 .iter()
                 .map(|c| {
-                    let edge = self
-                        .sink
-                        .edges
-                        .iter()
-                        .find(|e| e.id == c.edge)
-                        .expect("minted edge");
-                    (self.sink.curves[edge.curve.0].clone(), c.sense)
+                    let edge = self.sink.edges.iter().find(|e| e.id == c.edge).ok_or(
+                        KernelError::Degenerate {
+                            what: "missing minted corner patch edge",
+                        },
+                    )?;
+                    Ok((self.sink.curves[edge.curve.0].clone(), c.sense))
                 })
-                .collect();
+                .collect::<Result<Vec<_>, KernelError>>()?;
             let mut nurbs = coons_patch_surface_4(&curves, self.sink.tolerance)?;
             for side in [
                 crate::nurbs_ops::SurfaceSide::LowU,

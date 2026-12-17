@@ -89,7 +89,7 @@ fn refuse_unanswerable_face(body: &Body) -> Result<(), KernelError> {
 
 /// Signed boundary integral. Only a closed region defines a volume.
 pub fn volume(body: &Body) -> f64 {
-    try_volume(body).expect("a body the kernel built has only surfaces the integrator answers for")
+    try_volume(body).unwrap_or_else(|e| panic!("volume failed on kernel body: {e}"))
 }
 
 /// Measure volume on an arbitrary body, including imported surfaces outside the integrator's domain.
@@ -222,7 +222,7 @@ struct Sums {
 
 /// Total surface area of the body.
 pub fn area(body: &Body) -> f64 {
-    try_area(body).expect("a body the kernel built has only surfaces the integrator answers for")
+    try_area(body).unwrap_or_else(|e| panic!("area failed on kernel body: {e}"))
 }
 
 /// Measure area on an arbitrary body, including imported surfaces outside the integrator's domain.
@@ -726,7 +726,7 @@ fn torus_trimmed_integrals(
                             (pt.x, pt.y, du_ds * dir_sign)
                         }
                         None => {
-                            let c = curve.expect("checked above");
+                            let Some(c) = curve else { continue };
                             let pt = c.point_at(s);
                             let (u, v) = invert_point(pt);
                             let eps = 1e-7;

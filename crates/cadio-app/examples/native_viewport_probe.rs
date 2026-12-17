@@ -41,7 +41,8 @@ fn main() -> std::process::ExitCode {
                 };
                 DispatchQueue::main().exec_async(move ||{
                     use nsh_platform_macos::objc2_foundation::NSString;
-                    let app=NSApplication::sharedApplication(MainThreadMarker::new().expect("main queue"));
+                    let Some(mtm) = MainThreadMarker::new() else { return };
+                let app = NSApplication::sharedApplication(mtm);
                     let Some(window)=app.windowWithWindowNumber(number) else{return};
                     let value=NSString::from_str(&chars);
                     let make=NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode;
@@ -66,7 +67,8 @@ fn main() -> std::process::ExitCode {
                 continue;
             };
             DispatchQueue::main().exec_async(move || {
-                let app=NSApplication::sharedApplication(MainThreadMarker::new().expect("main queue"));
+                let Some(mtm) = MainThreadMarker::new() else { return };
+                let app = NSApplication::sharedApplication(mtm);
                 let Some(window)=app.windowWithWindowNumber(number) else {return};
                 if inspect_surface {
                     if let Some(layer) = window.contentView().and_then(|v| v.layer()) {

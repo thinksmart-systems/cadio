@@ -1,5 +1,6 @@
 //! A binary export is checked the way the ASCII one is: against the body it came from.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::path::PathBuf;
 
 use cadio_kernel::capability::Limit;

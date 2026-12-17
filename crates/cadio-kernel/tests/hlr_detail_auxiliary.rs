@@ -1,5 +1,6 @@
 //! Detail views, auxiliary views, associative dimensions, and formal sheet resolution.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::capability::Limit;
 use cadio_kernel::hlr::{
     ProjectedCurve2D, ProjectedEdgeKind, ProjectionView, SectionPlane, TitleBlock,

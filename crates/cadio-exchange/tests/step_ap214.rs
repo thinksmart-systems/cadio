@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use std::f64::consts::FRAC_1_SQRT_2;
 use std::path::PathBuf;
 

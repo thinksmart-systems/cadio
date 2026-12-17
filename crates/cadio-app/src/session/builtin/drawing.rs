@@ -984,7 +984,10 @@ pub(super) fn sheets(commands: &mut Vec<Command>) {
                 ctx.session
                     .create_drawing_sheet(&params.name, size, placement)?;
                 let name = params.name.trim();
-                let sheet = ctx.session.drawing_sheet(name).expect("the stated sheet");
+                let sheet = ctx
+                    .session
+                    .drawing_sheet(name)
+                    .ok_or_else(|| CommandError::Refused(format!("drawing sheet `{name}` not found")))?;
                 Ok(describe_drawing_sheet(name, sheet))
             },
         )
@@ -999,7 +1002,10 @@ pub(super) fn sheets(commands: &mut Vec<Command>) {
             |ctx, params| {
                 ctx.session.add_drawing_view(&params)?;
                 let name = params.sheet.trim();
-                let sheet = ctx.session.drawing_sheet(name).expect("the stated sheet");
+                let sheet = ctx
+                    .session
+                    .drawing_sheet(name)
+                    .ok_or_else(|| CommandError::Refused(format!("drawing sheet `{name}` not found")))?;
                 Ok(describe_drawing_sheet(name, sheet))
             },
         )
@@ -1016,7 +1022,11 @@ pub(super) fn sheets(commands: &mut Vec<Command>) {
                 let target = annotation
                     .associative
                     .as_ref()
-                    .expect("a stated annotation always follows a body");
+                    .ok_or_else(|| {
+                        CommandError::Refused(
+                            "drawing annotation is missing associative target".to_owned(),
+                        )
+                    })?;
                 let label = cadio_kernel::hlr::annotation_label(
                     &annotation.geometry,
                     annotation.tolerance,

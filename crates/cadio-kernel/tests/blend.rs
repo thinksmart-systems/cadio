@@ -3,7 +3,7 @@
 //! Every body these tests blend has `sweep` cleared first: a blend that leaned on the profile a
 //! body was swept from would refuse every solid a boolean rebuilt, and the measurements below would
 //! then be measurements of the sweep rather than of the boundary the blend was given.
-
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::blend::{chamfer_edges, fillet_edges, fillet_faces, propagate_tangent_chain};
 use cadio_kernel::capability::{BooleanOperation, Limit};
 use cadio_kernel::fuse::general_fuse;

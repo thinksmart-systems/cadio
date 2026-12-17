@@ -49,12 +49,14 @@ impl Session {
         let first = operands[0].as_ref();
         self.checkpoint();
         let id = self.push_feature(recipe, body, Some(name));
-        let made = self
+        let Some(made_body) = self
             .document
             .features
             .last()
-            .expect("pushed boolean result");
-        let made_body = made.body.as_deref().expect("boolean result has a body");
+            .and_then(|made| made.body.as_deref())
+        else {
+            return Err("pushed boolean result missing body".to_owned());
+        };
         self.brep_scope
             .link_derived_feature(&params.a, &id, first, made_body, Some(&journal));
         // Derive faces introduced by every tool operand (`params.b` plus `params.tools`) by
@@ -88,11 +90,10 @@ impl Session {
                 feature.suppressed = true;
             }
         }
-        Ok(self
-            .document
+        self.document
             .features
             .last()
-            .expect("pushed boolean result"))
+            .ok_or_else(|| "pushed boolean result missing".to_owned())
     }
 
     pub(super) fn boolean_operands(

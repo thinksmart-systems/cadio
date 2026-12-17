@@ -5,6 +5,7 @@
 //! never finished. Two curves that run along each other state no crossing, so the imprint must
 //! leave the pair alone and the partition must report its cells in bounded time.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::cellular_partition::{SelectiveKeepRule, partition_mixed_bodies, select_cells};
 use cadio_kernel::fuse::FuseOptions;
 use cadio_kernel::{Limit, extrude_on, mass};

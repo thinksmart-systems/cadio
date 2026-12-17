@@ -259,85 +259,50 @@ impl EvalCtx<'_> {
                     fields,
                 }))
             }
-            "Command::CreateBody" | "cadio_model::commands::Command::CreateBody" => {
+            "Command::CreateBody"
+            | "cadio_model::commands::Command::CreateBody"
+            | "Command::CreateProfile"
+            | "cadio_model::commands::Command::CreateProfile"
+            | "Command::Boolean"
+            | "cadio_model::commands::Command::Boolean"
+            | "Command::Fillet"
+            | "cadio_model::commands::Command::Fillet"
+            | "Command::Dimension"
+            | "cadio_model::commands::Command::Dimension"
+            | "Command::Shell"
+            | "cadio_model::commands::Command::Shell"
+            | "Command::DatumPlane"
+            | "cadio_model::commands::Command::DatumPlane"
+            | "Command::DatumAxis"
+            | "cadio_model::commands::Command::DatumAxis"
+            | "Command::Chamfer"
+            | "cadio_model::commands::Command::Chamfer"
+            | "Command::FilletVariable"
+            | "cadio_model::commands::Command::FilletVariable"
+            | "Command::Partition"
+            | "cadio_model::commands::Command::Partition"
+            | "Command::Draft"
+            | "cadio_model::commands::Command::Draft"
+            | "Command::Sweep"
+            | "cadio_model::commands::Command::Sweep"
+            | "Command::Loft"
+            | "cadio_model::commands::Command::Loft"
+            | "Command::OffsetFaces"
+            | "cadio_model::commands::Command::OffsetFaces"
+            | "Command::MoveFaces"
+            | "cadio_model::commands::Command::MoveFaces"
+            | "Command::ReplaceFace"
+            | "cadio_model::commands::Command::ReplaceFace"
+            | "Command::DeleteFaces"
+            | "cadio_model::commands::Command::DeleteFaces"
+            | "Command::Defeature"
+            | "cadio_model::commands::Command::Defeature"
+            | "Command::Heal"
+            | "cadio_model::commands::Command::Heal" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::CreateProfile" | "cadio_model::commands::Command::CreateProfile" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::Boolean" | "cadio_model::commands::Command::Boolean" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::Fillet" | "cadio_model::commands::Command::Fillet" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::Dimension" | "cadio_model::commands::Command::Dimension" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::Shell" | "cadio_model::commands::Command::Shell" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::DatumPlane" | "cadio_model::commands::Command::DatumPlane" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::DatumAxis" | "cadio_model::commands::Command::DatumAxis" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::Chamfer" | "cadio_model::commands::Command::Chamfer" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::FilletVariable" | "cadio_model::commands::Command::FilletVariable" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::Partition" | "cadio_model::commands::Command::Partition" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::Draft" | "cadio_model::commands::Command::Draft" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::Sweep" | "cadio_model::commands::Command::Sweep" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::Loft" | "cadio_model::commands::Command::Loft" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::OffsetFaces" | "cadio_model::commands::Command::OffsetFaces" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::MoveFaces" | "cadio_model::commands::Command::MoveFaces" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::ReplaceFace" | "cadio_model::commands::Command::ReplaceFace" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::DeleteFaces" | "cadio_model::commands::Command::DeleteFaces" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::Defeature" | "cadio_model::commands::Command::Defeature" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Command::Heal" | "cadio_model::commands::Command::Heal" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
+                args.into_iter()
+                    .next()
+                    .ok_or_else(|| self.source.err(span, "missing argument"))
             }
             "FilletParams::new" | "cadio_model::commands::FilletParams::new" => {
                 check_arity(&fn_name, &args, 3, span, self.source)?;
@@ -441,17 +406,21 @@ impl EvalCtx<'_> {
             }
             "Some" | "Option::Some" | "std::option::Option::Some" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(Value::Option(Some(Box::new(
-                    args.into_iter().next().expect("arity 1"),
-                ))))
+                let arg = args
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| self.source.err(span, "missing argument"))?;
+                Ok(Value::Option(Some(Box::new(arg))))
             }
-            "Box::new" | "std::boxed::Box::new" => {
+            "Box::new"
+            | "std::boxed::Box::new"
+            | "Ok"
+            | "Result::Ok"
+            | "std::result::Result::Ok" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
-            }
-            "Ok" | "Result::Ok" | "std::result::Result::Ok" => {
-                check_arity(&fn_name, &args, 1, span, self.source)?;
-                Ok(args.into_iter().next().expect("arity 1"))
+                args.into_iter()
+                    .next()
+                    .ok_or_else(|| self.source.err(span, "missing argument"))
             }
             "Err" | "Result::Err" | "std::result::Result::Err" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;

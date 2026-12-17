@@ -1,5 +1,6 @@
 //! A file whose corners do not stand on its own curves is refused, not read into a body.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::path::Path;
 
 use cadio_exchange::{read_step, step_text};

@@ -5,6 +5,7 @@
 //! (docs/adr/0038). These tests are the two-sided reading of every verdict: the body that must pass, and
 //! the one edit that makes it fail by name.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::collections::BTreeMap;
 
 use cadio_kernel::pcurve;

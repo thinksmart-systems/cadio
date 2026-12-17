@@ -1,5 +1,6 @@
 //! An edit from the window writes one statement, and the result still parses.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_design::{
     EditError, append_feature, locate, remove_feature, rename_identity, replace_literal,
 };

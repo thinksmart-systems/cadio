@@ -3,6 +3,7 @@
 //! The volumes are closed forms: a 20 x 20 x 4 plate is 1600, and a radius-5 cylinder standing
 //! 3 above the plate's top face is 75π — added by a union, taken away by a pocket.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::PI;
 
 use cadio_kernel::boolean::{combine_cylinder, cut};

@@ -3,6 +3,7 @@
 //! observation stays `invariant-only`, and a capability with an observation that
 //! disagrees is a failure, not a note.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::path::{Path, PathBuf};
 
 use cadio_kernel::capability::{Capability, Evidence, Limit, Support};

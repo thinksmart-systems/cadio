@@ -4306,8 +4306,9 @@ mod decomp {
                     if sum > l
                         && let Some(&u) = verts.iter().find(|v| pebbles[v] > 0)
                         && let Some(&v) = verts.iter().find(|&&x| x != u)
+                        && let Some(p) = pebbles.get_mut(&u)
                     {
-                        *pebbles.get_mut(&u).expect("pebble entry") -= 1;
+                        *p -= 1;
                         adj.entry(u).or_default().push(v);
                     }
                 }
@@ -4444,12 +4445,11 @@ mod decomp {
                         fallback_entity = Some(e);
                     }
                 }
-                let chosen = fallback_entity.unwrap_or_else(|| {
-                    *all_entities
-                        .iter()
-                        .find(|e| !solved.contains(e))
-                        .expect("unsolved entity exists")
-                });
+                let Some(chosen) = fallback_entity
+                    .or_else(|| all_entities.iter().find(|e| !solved.contains(e)).copied())
+                else {
+                    break;
+                };
                 solved.insert(chosen);
                 steps.push(PlanStep::Frontier {
                     entities: vec![chosen],

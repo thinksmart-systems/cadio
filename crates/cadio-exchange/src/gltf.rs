@@ -847,7 +847,11 @@ impl<'a> JsonParser<'a> {
             } else {
                 let rest = std::str::from_utf8(&self.bytes[self.pos - 1..])
                     .map_err(|_| GltfError::Malformed("invalid UTF-8 in JSON string".to_owned()))?;
-                let ch = rest.chars().next().expect("non-empty");
+                let Some(ch) = rest.chars().next() else {
+                    return Err(GltfError::Malformed(
+                        "unexpected end of JSON string".to_owned(),
+                    ));
+                };
                 out.push(ch);
                 self.pos += ch.len_utf8() - 1;
             }

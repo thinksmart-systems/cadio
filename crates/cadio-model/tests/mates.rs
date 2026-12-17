@@ -1,5 +1,6 @@
 //! Behavioural tests for assembly mate schemas, validation, and deterministic tree solving.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::collections::BTreeMap;
 
 use cadio_model::commands::{

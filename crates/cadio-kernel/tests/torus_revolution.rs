@@ -5,6 +5,7 @@
 //! that parameterisation, and an inversion with the point it came from. The intersection tests read a
 //! branch back through all three of its curves, and the body test weighs a whole ring against `2π²Rr²`.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use cadio_kernel::mass;

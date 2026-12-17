@@ -1,5 +1,6 @@
 //! Reading an assembly we did not write: a product chain, one part, and where each instance sits.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::path::{Path, PathBuf};
 
 use cadio_exchange::{StepError, read_assembly};

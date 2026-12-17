@@ -2,6 +2,7 @@
 //! the two walls of a rounded corner, and each of its points is solved rather than searched, so
 //! the only error is where a sample sits along the curve.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::intersect::{IntersectError, surface_intersection};
 use cadio_model::{Point3, SurfaceDef, Vector3};
 

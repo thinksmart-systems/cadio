@@ -1,5 +1,6 @@
 //! A design exports only after its rules held, and the files hold the body the check measured.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use std::collections::BTreeMap;
 
 use cadio_design::rules::check;

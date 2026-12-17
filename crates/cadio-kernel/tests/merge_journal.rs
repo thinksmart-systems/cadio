@@ -1,5 +1,6 @@
 //! A merge says what it joined, and says it without changing the body.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::Limit;
 use cadio_kernel::capability::BooleanOperation;
 use cadio_kernel::extrude::extrude_on;

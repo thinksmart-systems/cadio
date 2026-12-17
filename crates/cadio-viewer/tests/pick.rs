@@ -1,5 +1,6 @@
 //! Picking, exercised through the crate's public interface.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use cadio_viewer::{
     CameraState, Emphasis, EntityId, NamedView, Pick, PickFilter, PickKind, Point2, SceneEntity,
     Vec3, Viewport,

@@ -1,5 +1,6 @@
 //! An extruded profile with a hole says so on both caps.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::{Limit, extrude};
 use cadio_model::{Point2, Profile, Segment, SurfaceDef, Tolerance};
 

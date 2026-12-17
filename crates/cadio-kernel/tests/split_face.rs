@@ -1,5 +1,6 @@
 //! A sampled loop splitting a planar face in two: a step that changes no volume.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::mass;
 use cadio_kernel::tessellate::{is_closed, tessellate};
 use cadio_kernel::trim::split_face_with_loop;

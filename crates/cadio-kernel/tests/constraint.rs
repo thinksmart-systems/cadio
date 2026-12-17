@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, reason = "integration test fixtures fail fast")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration test fixtures fail fast"
+)]
 
 use cadio_kernel::constraint::{
     AssemblySystem3, ConstraintError, ConstraintStatus, Point2, Point3, RigidBody3, SketchSystem2,

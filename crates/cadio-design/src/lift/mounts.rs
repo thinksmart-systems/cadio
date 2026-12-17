@@ -264,15 +264,16 @@ fn collect<'a>(
         if let Some(key) = fields.keys().next() {
             return Err(format!("cannot lift placement binding `{}.{key}`", r.id));
         }
-        groups[parent.expect("non-empty mount path")]
-            .1
-            .push(Step::Place {
-                definition,
-                at,
-                quantity,
-                fields: local,
-                sources: vec![(index, r)],
-            });
+        let Some(parent_idx) = parent else {
+            return Err(format!("empty mount path for `{}`", r.id));
+        };
+        groups[parent_idx].1.push(Step::Place {
+            definition,
+            at,
+            quantity,
+            fields: local,
+            sources: vec![(index, r)],
+        });
     }
     let mut products: Vec<Group<'a>> = Vec::new();
     for (name, steps) in groups {

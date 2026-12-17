@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 

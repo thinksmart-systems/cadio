@@ -394,7 +394,9 @@ pub(super) fn unseam_nurbs_face(
     if seam_ids.len() != 1 {
         return Vec::new();
     }
-    let seam_id = *seam_ids.iter().next().expect("nonempty");
+    let Some(&seam_id) = seam_ids.iter().next() else {
+        return Vec::new();
+    };
     let coedges = &face.loops[0].coedges;
     let seam_positions: Vec<usize> = coedges
         .iter()

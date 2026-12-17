@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use cadio_model::{Document, DocumentId, Record, SourceLocation, Unit, merge::merge};
 use serde_json::{Value, json};
 

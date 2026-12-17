@@ -954,7 +954,9 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
                 rib_0.weights[0].clone(),
                 rib_0.knots_v.clone(),
             )
-            .expect("seam_0"),
+            .map_err(|_| KernelError::Degenerate {
+                what: "invalid seam_0 NURBS curve",
+            })?,
         );
         let last_u = rib_0.control.len() - 1;
         let seam_1_curve = CurveDef::Nurbs(
@@ -964,7 +966,9 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
                 rib_0.weights[last_u].clone(),
                 rib_0.knots_v.clone(),
             )
-            .expect("seam_1"),
+            .map_err(|_| KernelError::Degenerate {
+                what: "invalid seam_1 NURBS curve",
+            })?,
         );
         let es0 = sink.push_edge(seam_0_curve, [va0, vb0]);
         let es1 = sink.push_edge(seam_1_curve, [va1, vb1]);

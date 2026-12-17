@@ -1,6 +1,7 @@
 //! M0's acceptance: a face says which of its loops are holes, so a band whose two loops are both its
 //! boundary is not read as a plate with a bore.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::Limit;
 use cadio_kernel::boolean::cut;
 use cadio_kernel::extrude_on;
