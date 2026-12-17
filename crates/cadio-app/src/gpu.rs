@@ -20,56 +20,17 @@
 //! look faceted; that is its geometry, and the CPU path drew it the same way.
 
 mod environment;
+pub mod pbr;
 mod presentation;
 mod studio;
 
 use crate::session::Capture;
+pub use pbr::{MaterialPreset, PbrPackManifest, PbrTexturePack, load_pbr_pack_from_dir};
 use presentation::{Presentation, SCENE_FORMAT, Targets};
 use wgpu::util::DeviceExt as _;
 
 /// Maximum number of simultaneous highlights uploaded to the GPU uniform table.
 pub const MAX_HIGHLIGHTS: usize = 64;
-
-/// Studio surface material preset used by the GPU viewport shader.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MaterialPreset {
-    #[default]
-    Clay,
-    Aluminum,
-    Slate,
-    Acrylic,
-}
-
-impl MaterialPreset {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Clay => "clay",
-            Self::Aluminum => "aluminum",
-            Self::Slate => "slate",
-            Self::Acrylic => "acrylic",
-        }
-    }
-
-    pub fn parse(word: &str) -> Option<Self> {
-        match word.trim().to_ascii_lowercase().as_str() {
-            "clay" => Some(Self::Clay),
-            "aluminum" => Some(Self::Aluminum),
-            "slate" => Some(Self::Slate),
-            "acrylic" => Some(Self::Acrylic),
-            _ => None,
-        }
-    }
-
-    /// Linear base colour and perceptual roughness, then metallic fraction.
-    fn studio_uniforms(self) -> ([f32; 4], f32) {
-        match self {
-            Self::Clay => ([0.65, 0.66, 0.69, 0.88], 0.),
-            Self::Aluminum => ([0.7305, 0.7529, 0.7758, 0.38], 1.),
-            Self::Slate => ([0.16, 0.19, 0.24, 0.49], 0.),
-            Self::Acrylic => ([0.28, 0.50, 0.76, 0.22], 0.),
-        }
-    }
-}
 
 /// Geometric kind of a 3D viewport gizmo primitive tessellated by the GPU renderer.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -282,6 +243,7 @@ pub struct Renderer {
     capture_target: std::cell::OnceCell<wgpu::Texture>,
     pick_passes: std::cell::Cell<u64>,
     uniforms: wgpu::Buffer,
+    pbr: std::cell::RefCell<pbr::PbrLibrary>,
     bind_group: wgpu::BindGroup,
     width: u32,
     height: u32,
@@ -316,12 +278,8 @@ pub fn capture_styled(
     style: crate::session::CaptureStyle,
 ) -> Option<Capture> {
     let renderer = Renderer::new_culling(width, height)?;
-    let material = match style.material {
-        crate::session::MaterialPreset::Clay => MaterialPreset::Clay,
-        crate::session::MaterialPreset::Aluminum => MaterialPreset::Aluminum,
-        crate::session::MaterialPreset::Slate => MaterialPreset::Slate,
-        crate::session::MaterialPreset::Acrylic => MaterialPreset::Acrylic,
-    };
+    let material = MaterialPreset::parse(style.material.label()).unwrap_or_default();
+    renderer.sync_pbr_packs(&style.pbr_packs, style.unit_scale_mm);
     let dark_theme = style.dark_theme.unwrap_or_else(|| {
         ((u16::from(background[0]) + u16::from(background[1]) + u16::from(background[2])) / 3) < 128
     });
@@ -336,6 +294,10 @@ pub fn capture_styled(
     renderer.set_ghost(style.display.see_through());
     renderer.set_parts(style.display.paints_faces(), style.display.paints_edges());
     renderer.set_material(material);
+    if let Some(ref custom_global) = style.material_override {
+        renderer.set_material_by_name(custom_global);
+    }
+    renderer.apply_entity_materials(scene, &style.entity_materials);
     renderer.set_camera(camera);
     renderer.set_section_plane(style.section_plane);
     renderer.set_ground_shadow(style.ground_shadow);
@@ -1185,7 +1147,8 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bind_group = environment::bind(device, queue, &bind_group_layout, &uniforms);
+        let pbr = pbr::PbrLibrary::new(device, queue);
+        let bind_group = environment::bind(device, queue, &bind_group_layout, &uniforms, &pbr);
         let targets = Targets::new(device, width, height);
         Self {
             device: device.clone(),
@@ -1225,6 +1188,7 @@ impl Renderer {
             capture_target: std::cell::OnceCell::new(),
             pick_passes: std::cell::Cell::new(0),
             uniforms,
+            pbr: std::cell::RefCell::new(pbr),
             bind_group,
             width,
             height,
@@ -1449,6 +1413,38 @@ impl Renderer {
     /// Select the studio material preset used for surface shading (defaults to [`MaterialPreset::Clay`]).
     pub fn set_material(&self, preset: MaterialPreset) {
         self.material.set(preset);
+        self.pbr.borrow_mut().set_global_preset(preset);
+    }
+
+    /// Select the global viewport material by canonical name (built-in preset or loaded PBR pack).
+    pub fn set_material_by_name(&self, name: &str) -> bool {
+        if let Some(preset) = MaterialPreset::parse(name) {
+            self.set_material(preset);
+            return true;
+        }
+        self.pbr.borrow_mut().set_global_by_name(name)
+    }
+
+    /// Reconcile dynamic GPU texture layers and document unit scale with the active session.
+    pub fn sync_pbr_packs(
+        &self,
+        packs: &std::collections::BTreeMap<String, crate::session::LoadedPbrPack>,
+        unit_scale_mm: f32,
+    ) {
+        self.pbr
+            .borrow_mut()
+            .sync_packs(&self.queue, packs, unit_scale_mm);
+    }
+
+    /// Synchronize per-entity material overrides for `scene` (keyed by `entity.id.to_string()`).
+    pub fn apply_entity_materials(
+        &self,
+        scene: &[cadio_viewer::SceneEntity],
+        overrides: &std::collections::BTreeMap<String, String>,
+    ) {
+        self.pbr
+            .borrow_mut()
+            .apply_entity_materials(scene, overrides);
     }
 
     /// Keep reflection rays consistent with the viewer projection.
@@ -1659,6 +1655,7 @@ impl Renderer {
             ids.resize(pixels, 0);
             None
         } else {
+            self.pbr.borrow_mut().sync(&self.queue);
             self.queue.write_buffer(
                 &self.uniforms,
                 0,
@@ -1793,6 +1790,7 @@ impl Renderer {
         view_projection: [[f32; 4]; 4],
         encoder: &mut wgpu::CommandEncoder,
     ) {
+        self.pbr.borrow_mut().sync(&self.queue);
         self.queue.write_buffer(
             &self.uniforms,
             0,
@@ -2913,24 +2911,6 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuHighlight>(), 32);
         assert_eq!(std::mem::offset_of!(Uniforms, highlights), 176);
         assert_eq!(std::mem::size_of::<Uniforms>(), 2224);
-    }
-
-    #[test]
-    fn material_preset_roundtrips_and_parses_case_insensitively() {
-        for preset in [
-            MaterialPreset::Clay,
-            MaterialPreset::Aluminum,
-            MaterialPreset::Slate,
-            MaterialPreset::Acrylic,
-        ] {
-            assert_eq!(MaterialPreset::parse(preset.as_str()), Some(preset));
-            assert_eq!(
-                MaterialPreset::parse(&format!("  {}  ", preset.as_str().to_ascii_uppercase())),
-                Some(preset)
-            );
-        }
-        assert_eq!(MaterialPreset::parse("unknown"), None);
-        assert_eq!(MaterialPreset::default(), MaterialPreset::Clay);
     }
 
     #[test]

@@ -145,6 +145,7 @@ fn wave21_scoped_commands_schemas_and_channel_path_policy() {
         "design.append",
         "design.edit",
         "design.rename",
+        "view.material",
     ]
     .into_iter()
     .map(str::to_owned)

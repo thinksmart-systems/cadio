@@ -158,6 +158,7 @@ fn wave22_command_schemas_and_scoped_commands_are_reviewed() {
         "design.append",
         "design.edit",
         "design.rename",
+        "view.material",
     ]
     .into_iter()
     .map(str::to_owned)

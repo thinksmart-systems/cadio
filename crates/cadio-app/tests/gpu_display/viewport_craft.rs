@@ -558,6 +558,7 @@ fn triangulated_sphere_shades_smoothly_across_curvature_in_capture() {
         section_plane: [0.0; 4],
         ground_shadow: true,
         dark_theme: Some(true),
+        ..Default::default()
     };
     let Some(captured) =
         cadio_app::gpu::capture_styled(&[entity], &camera, CAPTURE_W, CAPTURE_H, DARK_BG, style)
@@ -655,4 +656,277 @@ fn parallel_view_rays_give_a_flat_panel_uniform_reflections() {
             }
         }
     }
+}
+
+#[test]
+fn triplanar_pbr_presets_per_entity_materials_and_external_pack_render_distinctly() {
+    use cadio_app::session::{CaptureStyle, DisplayStyle, MaterialPreset};
+    use cadio_viewer::{CameraState, NamedView, Viewport};
+
+    let mut host = Host::new();
+    let b1 = call(
+        &mut host,
+        "doc.create_body",
+        json!({ "name": "left_block", "width": 30.0, "height": 30.0, "above": 15.0, "below": 15.0 }),
+    );
+    assert!(b1.ok, "create left_block: {b1:?}");
+    let id1 = b1.result.as_ref().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let b2 = call(
+        &mut host,
+        "doc.create_body",
+        json!({ "name": "right_block", "width": 30.0, "height": 30.0, "above": 15.0, "below": 15.0 }),
+    );
+    assert!(b2.ok, "create right_block: {b2:?}");
+    let id2 = b2.result.as_ref().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        call(
+            &mut host,
+            "doc.place",
+            json!({ "id": id2, "x": 42.0, "y": 0.0, "z": 0.0 })
+        )
+        .ok
+    );
+
+    let scene = host.session().scene();
+    let viewport = Viewport::new(384.0, 288.0);
+    let mut camera = CameraState::new(cadio_viewer::Vec3::ZERO, 120.0);
+    camera.set_named_view(NamedView::Iso);
+    if let Some(bounds) = cadio_viewer::scene_bounds(&scene) {
+        camera.fit(bounds, viewport);
+    }
+
+    // 1. Built-in textured triplanar PBR presets render distinctly from scalar Clay.
+    let clay = cadio_app::gpu::capture_styled(
+        &scene,
+        &camera,
+        384,
+        288,
+        DARK_BG,
+        CaptureStyle {
+            display: DisplayStyle::Shaded,
+            material: MaterialPreset::Clay,
+            ..Default::default()
+        },
+    )
+    .expect("clay capture");
+    let knurled = cadio_app::gpu::capture_styled(
+        &scene,
+        &camera,
+        384,
+        288,
+        DARK_BG,
+        CaptureStyle {
+            display: DisplayStyle::Shaded,
+            material: MaterialPreset::KnurledSteel,
+            ..Default::default()
+        },
+    )
+    .expect("knurled steel capture");
+    let carbon = cadio_app::gpu::capture_styled(
+        &scene,
+        &camera,
+        384,
+        288,
+        DARK_BG,
+        CaptureStyle {
+            display: DisplayStyle::Shaded,
+            material: MaterialPreset::CarbonFiber,
+            ..Default::default()
+        },
+    )
+    .expect("carbon fiber capture");
+
+    let diff_ratio = |a: &[u8], b: &[u8]| -> f64 {
+        let ia = image::load_from_memory(a).unwrap().to_rgba8();
+        let ib = image::load_from_memory(b).unwrap().to_rgba8();
+        let changed = ia
+            .pixels()
+            .zip(ib.pixels())
+            .filter(|(pa, pb)| {
+                pa.0[0].abs_diff(pb.0[0]) > 4
+                    || pa.0[1].abs_diff(pb.0[1]) > 4
+                    || pa.0[2].abs_diff(pb.0[2]) > 4
+            })
+            .count();
+        changed as f64 / (ia.width() * ia.height()) as f64
+    };
+    assert!(
+        diff_ratio(&clay.png, &knurled.png) > 0.05,
+        "knurled_steel must differ visibly from clay"
+    );
+    assert!(
+        diff_ratio(&knurled.png, &carbon.png) > 0.05,
+        "carbon_fiber must differ visibly from knurled_steel"
+    );
+
+    // 2. Per-entity material assignment + external Comfy Tatami / CC0 pack loading via view.material.
+    let pack_dir = std::env::temp_dir().join(format!("cadio-gpu-pbr-ext-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&pack_dir);
+    std::fs::create_dir_all(&pack_dir).unwrap();
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([215, 110, 60, 255]))
+        .save(pack_dir.join("albedo.png"))
+        .unwrap();
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([128, 128, 255, 255]))
+        .save(pack_dir.join("normal.png"))
+        .unwrap();
+    image::GrayImage::from_pixel(64, 64, image::Luma([80]))
+        .save(pack_dir.join("roughness.png"))
+        .unwrap();
+    image::GrayImage::from_pixel(64, 64, image::Luma([240]))
+        .save(pack_dir.join("ao.png"))
+        .unwrap();
+    std::fs::write(
+        pack_dir.join("material.json"),
+        r#"{"name":"copper_ext","metallic":0.95,"tile_mm":30.0,"normal_convention":"dx"}"#,
+    )
+    .unwrap();
+
+    let set_left = call(
+        &mut host,
+        "view.material",
+        json!({ "material": "carbon_fiber", "entity": id1 }),
+    );
+    assert!(set_left.ok, "set per-entity carbon_fiber: {set_left:?}");
+
+    // Policy check: pack_dir must be refused when allow_paths does not permit it.
+    let denied = call(
+        &mut host,
+        "view.material",
+        json!({
+            "material": "copper_ext",
+            "entity": id2,
+            "pack_dir": pack_dir.display().to_string()
+        }),
+    );
+    assert!(!denied.ok, "pack_dir without allow_paths must be refused");
+
+    // Reserved built-in preset names cannot be overwritten by an external pack_dir.
+    let reserved = host.call(Request {
+        id: "view.material".to_owned(),
+        params: json!({
+            "material": "clay",
+            "entity": id2,
+            "pack_dir": pack_dir.display().to_string()
+        }),
+        token: String::new(),
+        if_revision: None,
+        allow_paths: vec![pack_dir.clone()],
+    });
+    assert!(
+        !reserved.ok,
+        "registering pack_dir under reserved preset name `clay` must be refused"
+    );
+
+    // With allow_paths permitting pack_dir, loading and assigning succeeds.
+    let set_right = host.call(Request {
+        id: "view.material".to_owned(),
+        params: json!({
+            "material": "copper_ext",
+            "entity": id2,
+            "pack_dir": pack_dir.display().to_string()
+        }),
+        token: String::new(),
+        if_revision: None,
+        allow_paths: vec![pack_dir.clone()],
+    });
+    assert!(set_right.ok, "load + assign external pack: {set_right:?}");
+
+    let view = host.session().view();
+    let mixed = cadio_app::gpu::capture_styled(
+        &scene,
+        &camera,
+        384,
+        288,
+        DARK_BG,
+        CaptureStyle {
+            display: DisplayStyle::Shaded,
+            material: view.material(),
+            material_override: view.material_override().map(str::to_owned),
+            entity_materials: view.entity_materials().clone(),
+            pbr_packs: view.pbr_packs().clone(),
+            ..Default::default()
+        },
+    )
+    .expect("mixed per-entity capture");
+    assert!(
+        diff_ratio(&carbon.png, &mixed.png) > 0.04,
+        "per-entity external copper pack on right_block must visibly differ from uniform carbon_fiber"
+    );
+
+    // Hiding the first entity must not shift the second entity's material slot.
+    let mut hidden_scene = scene.clone();
+    hidden_scene[0].visible = false;
+    let only_right_clay = cadio_app::gpu::capture_styled(
+        &hidden_scene,
+        &camera,
+        384,
+        288,
+        DARK_BG,
+        CaptureStyle {
+            display: DisplayStyle::Shaded,
+            material: MaterialPreset::Clay,
+            ..Default::default()
+        },
+    )
+    .expect("hidden_scene clay capture");
+    let only_right_copper = cadio_app::gpu::capture_styled(
+        &hidden_scene,
+        &camera,
+        384,
+        288,
+        DARK_BG,
+        CaptureStyle {
+            display: DisplayStyle::Shaded,
+            material: view.material(),
+            material_override: view.material_override().map(str::to_owned),
+            entity_materials: view.entity_materials().clone(),
+            pbr_packs: view.pbr_packs().clone(),
+            ..Default::default()
+        },
+    )
+    .expect("hidden_scene copper capture");
+    assert!(
+        diff_ratio(&only_right_clay.png, &only_right_copper.png) > 0.02,
+        "hiding left_block must preserve right_block's copper_ext material override"
+    );
+
+    // Enforcing GPU dynamic pack capacity (10): filling 9 more distinct names succeeds,
+    // and the 11th distinct name is refused before mutating session state.
+    for idx in 1..cadio_app::gpu::pbr::PBR_MAX_DYNAMIC_PACKS {
+        let extra = host.call(Request {
+            id: "view.material".to_owned(),
+            params: json!({
+                "material": format!("copper_extra_{idx}"),
+                "entity": id2,
+                "pack_dir": pack_dir.display().to_string()
+            }),
+            token: String::new(),
+            if_revision: None,
+            allow_paths: vec![pack_dir.clone()],
+        });
+        assert!(extra.ok, "slot {idx} should fit within capacity: {extra:?}");
+    }
+    let overflow = host.call(Request {
+        id: "view.material".to_owned(),
+        params: json!({
+            "material": "copper_overflow",
+            "entity": id2,
+            "pack_dir": pack_dir.display().to_string()
+        }),
+        token: String::new(),
+        if_revision: None,
+        allow_paths: vec![pack_dir.clone()],
+    });
+    assert!(
+        !overflow.ok,
+        "11th distinct external pack must be refused at capacity"
+    );
+    let _ = std::fs::remove_dir_all(&pack_dir);
 }

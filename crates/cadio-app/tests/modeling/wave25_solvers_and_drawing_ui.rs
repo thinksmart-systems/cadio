@@ -439,6 +439,7 @@ fn wave25_import_subassembly_cadio_step_policy_and_scoped_allowlist() {
         "doc.patch",
         "doc.recover",
         "doc.save",
+        "view.material",
     ]
     .into_iter()
     .map(str::to_owned)

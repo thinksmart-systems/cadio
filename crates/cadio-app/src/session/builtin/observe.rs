@@ -394,7 +394,7 @@ pub(super) fn system(commands: &mut Vec<Command>) {
                     pick_filter: selection_info(ctx.session).filter,
                     grid: ctx.ui.grid,
                     display: ctx.ui.display.label().to_owned(),
-                    material: ctx.session.view().material().label().to_owned(),
+                    material: ctx.session.view().material_name().to_owned(),
                     explode: ctx.session.view().explode(),
                     isolated: ctx.session.view().isolated().map(str::to_owned),
                     handle_count: ctx.ui.handles.len(),

@@ -1,6 +1,8 @@
 //! Document state, undo, and the read-only interface snapshot a command may
 //! observe. No windowing type appears in this module tree on purpose.
 
+use std::collections::BTreeMap;
+
 use cadio_model::{Unit, commands::CUT};
 use cadio_viewer::{CameraState, NamedView, Pick, PickFilter, Selection, Viewport};
 use schemars::JsonSchema;
@@ -166,6 +168,12 @@ pub enum MaterialPreset {
     Aluminum,
     Slate,
     Acrylic,
+    BrushedAluminum,
+    AnodizedBlack,
+    CarbonFiber,
+    MatteAbs,
+    KnurledSteel,
+    RubberGrip,
 }
 
 impl MaterialPreset {
@@ -175,6 +183,28 @@ impl MaterialPreset {
             MaterialPreset::Aluminum => "aluminum",
             MaterialPreset::Slate => "slate",
             MaterialPreset::Acrylic => "acrylic",
+            MaterialPreset::BrushedAluminum => "brushed_aluminum",
+            MaterialPreset::AnodizedBlack => "anodized_black",
+            MaterialPreset::CarbonFiber => "carbon_fiber",
+            MaterialPreset::MatteAbs => "matte_abs",
+            MaterialPreset::KnurledSteel => "knurled_steel",
+            MaterialPreset::RubberGrip => "rubber_grip",
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<Self> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "clay" => Some(Self::Clay),
+            "aluminum" => Some(Self::Aluminum),
+            "slate" => Some(Self::Slate),
+            "acrylic" => Some(Self::Acrylic),
+            "brushed_aluminum" | "brushed-aluminum" => Some(Self::BrushedAluminum),
+            "anodized_black" | "anodized-black" => Some(Self::AnodizedBlack),
+            "carbon_fiber" | "carbon-fiber" => Some(Self::CarbonFiber),
+            "matte_abs" | "matte-abs" => Some(Self::MatteAbs),
+            "knurled_steel" | "knurled-steel" => Some(Self::KnurledSteel),
+            "rubber_grip" | "rubber-grip" => Some(Self::RubberGrip),
+            _ => None,
         }
     }
 }
@@ -927,6 +957,19 @@ impl SectionPlane {
     }
 }
 
+/// Cached decoded external PBR texture pack with monotonic registration generation.
+#[derive(Clone, Debug)]
+pub struct LoadedPbrPack {
+    pub generation: u64,
+    pub pack: std::sync::Arc<crate::gpu::PbrTexturePack>,
+}
+
+impl PartialEq for LoadedPbrPack {
+    fn eq(&self, other: &Self) -> bool {
+        self.generation == other.generation
+    }
+}
+
 /// Not part of the document and not an undo step: orbiting and fitting are how
 /// a person moves, not what they changed. Commands mutate it directly so an
 /// agent can drive the view without a pointer.
@@ -941,6 +984,13 @@ pub struct ViewState {
     display: DisplayStyle,
     /// Studio shading material preset. A look, not a document fact.
     material: MaterialPreset,
+    /// Optional custom global PBR pack name overriding `material`.
+    material_override: Option<String>,
+    /// Per-entity material assignments (entity id -> built-in preset or loaded PBR pack name).
+    entity_materials: BTreeMap<String, String>,
+    /// Loaded external PBR texture packs (canonical name -> cached decoded pack + generation).
+    pbr_packs: BTreeMap<String, LoadedPbrPack>,
+    next_pbr_generation: u64,
     /// Interactive GPU section plane configuration.
     section: SectionPlane,
     /// Display-only isolated feature ID; hides all other features without mutating `feature.hidden`.
@@ -966,6 +1016,10 @@ impl Default for ViewState {
             grid: true,
             display: DisplayStyle::default(),
             material: MaterialPreset::default(),
+            material_override: None,
+            entity_materials: BTreeMap::new(),
+            pbr_packs: BTreeMap::new(),
+            next_pbr_generation: 1,
             section: SectionPlane::default(),
             isolated: None,
             explode: 0.0,
@@ -1013,13 +1067,68 @@ impl ViewState {
         self.material
     }
 
+    /// Active global material name (loaded pack override if set, otherwise built-in preset label).
+    pub fn material_name(&self) -> &str {
+        self.material_override
+            .as_deref()
+            .unwrap_or_else(|| self.material.label())
+    }
+
+    pub fn material_override(&self) -> Option<&str> {
+        self.material_override.as_deref()
+    }
+
     /// Switch the viewport studio material preset; returns whether it changed.
     pub fn set_material(&mut self, material: MaterialPreset) -> bool {
-        if self.material == material {
+        if self.material == material && self.material_override.is_none() {
             return false;
         }
         self.material = material;
+        self.material_override = None;
         true
+    }
+
+    /// Switch the global viewport material to a loaded external PBR pack name.
+    pub fn set_material_override(&mut self, name: String) -> bool {
+        if self.material_override.as_deref() == Some(name.as_str()) {
+            return false;
+        }
+        self.material_override = Some(name);
+        true
+    }
+
+    pub fn entity_materials(&self) -> &BTreeMap<String, String> {
+        &self.entity_materials
+    }
+
+    /// Assign (or clear with `None`) a material for a specific entity id; returns whether it changed.
+    pub fn set_entity_material(&mut self, entity: String, material: Option<String>) -> bool {
+        match material {
+            Some(mat) => {
+                if self.entity_materials.get(&entity) == Some(&mat) {
+                    return false;
+                }
+                self.entity_materials.insert(entity, mat);
+                true
+            }
+            None => self.entity_materials.remove(&entity).is_some(),
+        }
+    }
+
+    pub fn pbr_packs(&self) -> &BTreeMap<String, LoadedPbrPack> {
+        &self.pbr_packs
+    }
+
+    /// Cache a decoded external PBR texture pack under `name` with a fresh generation counter.
+    pub fn register_pbr_pack(
+        &mut self,
+        name: String,
+        pack: std::sync::Arc<crate::gpu::PbrTexturePack>,
+    ) {
+        let generation = self.next_pbr_generation;
+        self.next_pbr_generation = self.next_pbr_generation.wrapping_add(1).max(1);
+        self.pbr_packs
+            .insert(name, LoadedPbrPack { generation, pack });
     }
 
     /// Turn the grid on or off; returns whether it changed.

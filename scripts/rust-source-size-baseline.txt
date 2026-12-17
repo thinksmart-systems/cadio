@@ -1,8 +1,8 @@
 # Cadio Rust source-size ratchet baseline.
 # New or untouched Rust files must stay <= 1500 lines.
 # Existing files above 1500 lines are recorded here and may only shrink, never grow.
-crates/cadio-app/src/gpu.rs 3038
-crates/cadio-app/src/session/command/tests.rs 3734
+crates/cadio-app/src/gpu.rs 3018
+crates/cadio-app/src/session/command/tests.rs 3683
 crates/cadio-app/src/session/m4.rs 2316
 crates/cadio-app/src/session/mate_solver.rs 2225
 crates/cadio-app/src/session/sketch_constraints.rs 3526

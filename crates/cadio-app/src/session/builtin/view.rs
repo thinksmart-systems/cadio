@@ -394,8 +394,18 @@ pub struct StyleResult {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialParams {
-    /// Viewport studio material preset (`clay`, `aluminum`, `slate`, or `acrylic`).
-    pub material: MaterialPreset,
+    /// Viewport studio material preset or loaded PBR pack name (`clay`, `aluminum`, `slate`,
+    /// `acrylic`, `brushed_aluminum`, `anodized_black`, `carbon_fiber`, `matte_abs`,
+    /// `knurled_steel`, `rubber_grip`, or a custom loaded pack name).
+    pub material: String,
+    /// Optional entity id to assign the material to (omit to set the global viewport preset).
+    #[serde(default)]
+    pub entity: Option<String>,
+    /// Optional local directory containing PBR texture maps (`albedo`, `normal`, `roughness`, `ao`)
+    /// to load and register under `material` before applying it.
+    #[serde(default)]
+    #[schemars(extend("format" = "path"))]
+    pub pack_dir: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -806,11 +816,82 @@ pub(super) fn navigation(commands: &mut Vec<Command>) {
             Group::Display,
             None,
             |ctx, params| {
-                let changed = ctx.session.view_mut().set_material(params.material);
-                Ok(MaterialResult {
-                    material: params.material.label().to_owned(),
-                    changed,
-                })
+                let raw_name = params.material.trim().to_ascii_lowercase();
+                if let Some(ref pack_dir) = params.pack_dir {
+                    let dir = std::path::PathBuf::from(pack_dir);
+                    let pack = crate::gpu::load_pbr_pack_from_dir(
+                        &dir,
+                        (!raw_name.is_empty()).then_some(raw_name.as_str()),
+                    )
+                    .map_err(CommandError::InvalidParams)?;
+                    let canonical = pack.name.clone();
+                    if MaterialPreset::parse(&canonical).is_some() {
+                        return Err(CommandError::InvalidParams(format!(
+                            "cannot overwrite built-in material preset `{canonical}`"
+                        )));
+                    }
+                    if !ctx.session.view().pbr_packs().contains_key(&canonical)
+                        && ctx.session.view().pbr_packs().len()
+                            >= crate::gpu::pbr::PBR_MAX_DYNAMIC_PACKS
+                    {
+                        return Err(CommandError::Refused(format!(
+                            "PBR texture pack capacity ({}) reached",
+                            crate::gpu::pbr::PBR_MAX_DYNAMIC_PACKS
+                        )));
+                    }
+                    ctx.session
+                        .view_mut()
+                        .register_pbr_pack(canonical.clone(), std::sync::Arc::new(pack));
+                    let changed = if let Some(entity) = params.entity {
+                        ctx.session
+                            .view_mut()
+                            .set_entity_material(entity, Some(canonical.clone()))
+                    } else {
+                        ctx.session
+                            .view_mut()
+                            .set_material_override(canonical.clone())
+                    };
+                    return Ok(MaterialResult {
+                        material: canonical,
+                        changed,
+                    });
+                }
+
+                if let Some(preset) = MaterialPreset::parse(&raw_name) {
+                    let label = preset.label().to_owned();
+                    let changed = if let Some(entity) = params.entity {
+                        ctx.session
+                            .view_mut()
+                            .set_entity_material(entity, Some(label.clone()))
+                    } else {
+                        ctx.session.view_mut().set_material(preset)
+                    };
+                    return Ok(MaterialResult {
+                        material: label,
+                        changed,
+                    });
+                }
+
+                if ctx.session.view().pbr_packs().contains_key(&raw_name) {
+                    let changed = if let Some(entity) = params.entity {
+                        ctx.session
+                            .view_mut()
+                            .set_entity_material(entity, Some(raw_name.clone()))
+                    } else {
+                        ctx.session
+                            .view_mut()
+                            .set_material_override(raw_name.clone())
+                    };
+                    return Ok(MaterialResult {
+                        material: raw_name,
+                        changed,
+                    });
+                }
+
+                Err(CommandError::InvalidParams(format!(
+                    "unknown material preset `{}`",
+                    params.material
+                )))
             },
         )
         .preset("Clay", "material", "clay")
@@ -1222,6 +1303,10 @@ pub(super) fn capture(commands: &mut Vec<Command>) {
                 let style = crate::session::CaptureStyle {
                     display: view.display(),
                     material: view.material(),
+                    material_override: view.material_override().map(str::to_owned),
+                    entity_materials: view.entity_materials().clone(),
+                    pbr_packs: view.pbr_packs().clone(),
+                    unit_scale_mm: ctx.session.unit().millimetres_per_unit() as f32,
                     section_plane: section.clip_plane_equation(),
                     ground_shadow: view.display().paints_faces()
                         && !view.display().see_through()
@@ -1287,7 +1372,7 @@ pub(super) fn capture(commands: &mut Vec<Command>) {
                                 ))
                             })?
                         } else if let Some(render) = ctx.ui.capture
-                            && let Some(gpu_cap) = crate::session::with_capture_style(style, || {
+                            && let Some(gpu_cap) = crate::session::with_capture_style(style.clone(), || {
                                 render(&scene, &camera, width, height, background)
                             })
                         {
