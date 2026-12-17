@@ -58,11 +58,12 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
         };
         let mut rows = col()
             .gap(px(4.))
-            .child(text(label).text_color(color!(t, ink)));
+            .child(text(label).text_color(crate::theme::nsh::foreground));
         let modes = mode_choices(id);
         if !modes.is_empty() {
             let mut choices = row().gap(px(2.));
             for &(value, caption) in modes {
+                let selected = mode == value;
                 choices = choices.child(
                     button(
                         w,
@@ -72,10 +73,12 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         json!({"mode":value}),
                     )
                     .px(px(5.))
-                    .bg(if mode == value {
-                        color!(t, accent_soft)
-                    } else {
-                        color!(t, chip)
+                    .bg(move || {
+                        if selected {
+                            crate::theme::nsh::accent_soft()
+                        } else {
+                            crate::theme::nsh::secondary()
+                        }
                     }),
                 );
             }
@@ -108,7 +111,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         })
                     })
                     .truncate()
-                    .text_color(color!(t, dim)),
+                    .text_color(crate::theme::nsh::dim),
                 );
         }
         if let Some(fields) = schema["properties"].as_object() {
@@ -202,26 +205,28 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 rows = rows.child(pane(
                     w,
                     format!("task:{short}:{key}"),
-                    col().child(text(title).text_color(color!(t, dim))).child(
-                        input_parts
-                            .bind_text_input(
-                                input()
-                                    .test_id(&format!("task:{short}:{key}:input"))
-                                    .value(move || {
-                                        value.with(|value| match value {
-                                            Value::Null => String::new(),
-                                            Value::String(text) => text.clone(),
-                                            value => value.to_string(),
+                    col()
+                        .child(text(title).text_color(crate::theme::nsh::dim))
+                        .child(
+                            input_parts
+                                .bind_text_input(
+                                    input()
+                                        .test_id(&format!("task:{short}:{key}:input"))
+                                        .value(move || {
+                                            value.with(|value| match value {
+                                                Value::Null => String::new(),
+                                                Value::String(text) => text.clone(),
+                                                value => value.to_string(),
+                                            })
                                         })
-                                    })
-                                    .h(px(t.control_height))
-                                    .text_color(color!(t, ink))
-                                    .bg(color!(t, chip)),
-                            )
-                            .on_submit(move |v: &str| {
-                                let _ = submit_parts.set_value(v);
-                            }),
-                    ),
+                                        .h(px(t.control_height))
+                                        .text_color(crate::theme::nsh::foreground)
+                                        .bg(crate::theme::nsh::secondary),
+                                )
+                                .on_submit(move |v: &str| {
+                                    let _ = submit_parts.set_value(v);
+                                }),
+                        ),
                 ));
             }
         }
@@ -237,20 +242,21 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
             });
             rows = rows.child(dynamic(move || {
                 let (error, ready) = state.get();
-                let (key, message, ink) = if let Some(error) = error {
-                    ("refusal", error, color!(t, warning))
-                } else {
-                    (
-                        "preview",
-                        if ready {
-                            "Live preview ready"
-                        } else {
-                            "No preview yet"
-                        }
-                        .into(),
-                        color!(t, dim),
-                    )
-                };
+                let (key, message, ink): (&str, String, fn() -> AdaptiveColor) =
+                    if let Some(error) = error {
+                        ("refusal", error, crate::theme::nsh::warning)
+                    } else {
+                        (
+                            "preview",
+                            if ready {
+                                "Live preview ready"
+                            } else {
+                                "No preview yet"
+                            }
+                            .into(),
+                            crate::theme::nsh::dim,
+                        )
+                    };
                 pane(
                     w,
                     format!("task:{short}:{key}"),
@@ -364,7 +370,7 @@ fn mate_preview_buttons(w: Window) -> View {
                 w,
                 "mate:preview",
                 col()
-                    .child(text(id.clone()).text_color(color!(t, ink)))
+                    .child(text(id.clone()).text_color(crate::theme::nsh::foreground))
                     .child(
                         input_parts
                             .bind_text_input(
@@ -383,7 +389,7 @@ fn mate_preview_buttons(w: Window) -> View {
                                         })
                                     })
                                     .h(px(t.control_height))
-                                    .text_color(color!(t, ink)),
+                                    .text_color(crate::theme::nsh::foreground),
                             )
                             .on_submit(move |v: &str| {
                                 let _ = submit_parts.set_value(v);

@@ -214,14 +214,12 @@ pub(super) fn menu_button(w: Window, menu: RibbonMenu, name: &str, label: &str) 
         .rounded(px(t.radius_control))
         .bg(move || {
             if open.get() {
-                color!(t, accent_soft)
-            } else if menu == RibbonMenu::Export {
-                color!(t, app_bar)
+                crate::theme::nsh::accent_soft()
             } else {
-                color!(t, card)
+                crate::theme::nsh::card()
             }
         })
-        .hover(move |v| v.bg(color!(t, hover)));
+        .hover(move |v| v.bg(crate::theme::nsh::secondary));
     if menu == RibbonMenu::Export {
         body = body
             .w(px(34.))
@@ -234,7 +232,7 @@ pub(super) fn menu_button(w: Window, menu: RibbonMenu, name: &str, label: &str) 
         body = body.child(
             text(label.to_owned())
                 .text_size(px(t.text_ui))
-                .text_color(color!(t, ink)),
+                .text_color(crate::theme::nsh::foreground),
         );
     }
     let control = parts.bind_trigger(body);
@@ -320,20 +318,20 @@ fn resolved(w: Window, info: ribbon::ResolvedTile, tier: Tier, contextual: bool)
         .rounded(px(t.radius_control))
         .bg(move || {
             if active.get() {
-                color!(t, accent_soft)
+                crate::theme::nsh::accent_soft()
             } else {
-                color!(t, card)
+                crate::theme::nsh::card()
             }
         })
         .border(px(1.))
         .border_color(move || {
             if active.get() {
-                color!(t, accent)
+                crate::theme::nsh::accent()
             } else {
-                color!(t, card)
+                crate::theme::nsh::card()
             }
         })
-        .hover(move |v| v.bg(color!(t, hover)))
+        .hover(move |v| v.bg(crate::theme::nsh::secondary))
         .child(dynamic(move || {
             let chosen = active.get();
             let enabled = enabled.get();
@@ -353,11 +351,11 @@ fn resolved(w: Window, info: ribbon::ResolvedTile, tier: Tier, contextual: bool)
             text(info.label)
                 .text_color(move || {
                     if active.get() {
-                        color!(t, accent_ink)
+                        crate::theme::nsh::accent_ink()
                     } else if enabled.get() {
-                        color!(t, ink)
+                        crate::theme::nsh::foreground()
                     } else {
-                        color!(t, muted)
+                        crate::theme::nsh::muted_foreground()
                     }
                 })
                 .text_size(px(if hero || menu {
@@ -436,12 +434,12 @@ fn section_container(w: Window, key: &str, label: &str, strip: View) -> View {
             .flex_shrink_0()
             .h(px(t.ribbon_tiles_height - 6.))
             .px(px(6.))
-            .bg(color!(t, card))
+            .bg(crate::theme::nsh::card)
             .child(strip)
             .child(
                 text(label.to_owned())
                     .text_size(px(t.text_micro))
-                    .text_color(color!(t, muted)),
+                    .text_color(crate::theme::nsh::muted_foreground),
             ),
     )
 }
@@ -461,7 +459,13 @@ pub(super) fn render(w: Window, inspector: Memo<bool>) -> View {
     });
     let full = w.read(|s| s.workspace.expanded);
     let layout = workspace::layout(w);
-    let divider = || view().w(px(1.)).h(px(15.)).mx(px(4.)).bg(color!(t, rule));
+    let divider = || {
+        view()
+            .w(px(1.))
+            .h(px(15.))
+            .mx(px(4.))
+            .bg(crate::theme::nsh::border)
+    };
     let mut pages = (0..ribbon::TABS.len())
         .map(RibbonTab::from_base_index)
         .collect::<Vec<_>>();
@@ -489,9 +493,9 @@ pub(super) fn render(w: Window, inspector: Memo<bool>) -> View {
             .gap(px(2.))
             .px(px(7.))
             .border_b(px(1.))
-            .border_color(color!(t, rule))
+            .border_color(crate::theme::nsh::border)
             .flex_shrink_0()
-            .bg(color!(t, card))
+            .bg(crate::theme::nsh::card)
             .child(dynamic(move || {
                 workspace::action(w, "workspace:browser", "◧", layout.get().browser).w(px(29.))
             }))
@@ -533,12 +537,8 @@ pub(super) fn render(w: Window, inspector: Memo<bool>) -> View {
                 RibbonTab::Drawing => 70.,
             }))
             .flex_shrink_0()
-            .bg(if chosen {
-                color!(t, card)
-            } else {
-                color!(t, status)
-            })
-            .hover(move |v| v.bg(color!(t, hover)))
+            .bg(crate::theme::nsh::card)
+            .hover(move |v| v.bg(crate::theme::nsh::secondary))
             .child(
                 row().flex_1().justify_center().px(px(12.)).child(
                     text(label)
@@ -550,13 +550,15 @@ pub(super) fn render(w: Window, inspector: Memo<bool>) -> View {
                                 FontWeight::NORMAL
                             },
                         )
-                        .text_color(color!(t, ink)),
+                        .text_color(crate::theme::nsh::foreground),
                 ),
             )
-            .child(view().w_full().h(px(2.)).bg(if chosen {
-                color!(t, accent)
-            } else {
-                color!(t, status)
+            .child(view().w_full().h(px(2.)).bg(move || {
+                if chosen {
+                    crate::theme::nsh::accent()
+                } else {
+                    crate::theme::nsh::card()
+                }
             }));
         tabs = tabs.child(named(
             w,
@@ -595,7 +597,7 @@ pub(super) fn render(w: Window, inspector: Memo<bool>) -> View {
         return col().child(tabs).child(
             row()
                 .px(px(8.))
-                .bg(color!(t, card))
+                .bg(crate::theme::nsh::card)
                 .child(super::super::drawing::tools(w)),
         );
     }
@@ -635,7 +637,7 @@ pub(super) fn render(w: Window, inspector: Memo<bool>) -> View {
                         .w(px(1.))
                         .h(px(t.ribbon_tiles_height - 8.))
                         .mt(px(4.))
-                        .bg(color!(t, rule))
+                        .bg(crate::theme::nsh::border)
                         .flex_shrink_0(),
                 )
             } else {
@@ -688,9 +690,9 @@ pub(super) fn render(w: Window, inspector: Memo<bool>) -> View {
     col()
         .flex_shrink_0()
         .w_full()
-        .bg(color!(t, card))
+        .bg(crate::theme::nsh::card)
         .border_b(px(1.))
-        .border_color(color!(t, card_border))
+        .border_color(crate::theme::nsh::border)
         .child(tabs)
         .child(
             view().py(px(4.)).child(
@@ -776,8 +778,8 @@ pub(super) fn menu_overlay(w: Window) -> impl IntoElement {
                         .p(px(3.))
                         .rounded(px(t.radius_card))
                         .border_1()
-                        .border_color(color!(t, card_border))
-                        .bg(color!(t, card)),
+                        .border_color(crate::theme::nsh::border)
+                        .bg(crate::theme::nsh::card),
                     View::child,
                 ),
         );

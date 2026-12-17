@@ -147,12 +147,12 @@ pub(super) fn feature(w: Window, feature: FeatureRow) -> View {
     } = feature;
     let context_id = id.clone();
     let t = w.colors();
-    let text_ink = if status.is_some() {
-        color!(t, muted)
+    let text_ink: fn() -> AdaptiveColor = if status.is_some() {
+        crate::theme::nsh::muted_foreground
     } else if selected {
-        color!(t, accent_ink)
+        crate::theme::nsh::accent_ink
     } else {
-        color!(t, ink)
+        crate::theme::nsh::foreground
     };
     let title_row = row()
         .flex_1()
@@ -161,22 +161,26 @@ pub(super) fn feature(w: Window, feature: FeatureRow) -> View {
         .gap(px(4.))
         .px(px(4.))
         .rounded(px(t.radius_control))
-        .bg(if selected {
-            color!(t, accent_soft)
-        } else {
-            color!(t, card)
+        .bg(move || {
+            if selected {
+                crate::theme::nsh::accent_soft()
+            } else {
+                crate::theme::nsh::card()
+            }
         })
-        .hover(move |v| v.bg(color!(t, hover)))
+        .hover(move |v| v.bg(crate::theme::nsh::secondary))
         .child(
             view()
                 .w(px(2.))
                 .h(px(14.))
                 .rounded_full()
                 .flex_shrink_0()
-                .bg(if selected {
-                    color!(t, accent)
-                } else {
-                    color!(t, card)
+                .bg(move || {
+                    if selected {
+                        crate::theme::nsh::accent()
+                    } else {
+                        crate::theme::nsh::card()
+                    }
                 }),
         )
         .child(ribbon::glyph(&t, icon, selected, 14.))
@@ -191,7 +195,7 @@ pub(super) fn feature(w: Window, feature: FeatureRow) -> View {
         .child(
             text(id.clone())
                 .text_size(px(t.text_micro))
-                .text_color(color!(t, dim)),
+                .text_color(crate::theme::nsh::dim),
         )
         .tooltip(tooltip_text(t, title.clone()));
     let body = super::super::parameters::feature_button(w, &id, None, title, title_row)
@@ -285,11 +289,12 @@ pub(super) fn bill(w: Window) -> View {
         ));
         let mut list = col().gap(px(2.)).child(
             text("Bill of materials")
-                .text_color(color!(t, ink))
+                .text_color(crate::theme::nsh::foreground)
                 .text_size(px(t.text_body)),
         );
         if rows.is_empty() {
-            list = list.child(text("No occurrences yet").text_color(color!(t, muted)));
+            list = list
+                .child(text("No occurrences yet").text_color(crate::theme::nsh::muted_foreground));
         }
         for r in rows {
             let volume = r
@@ -302,7 +307,7 @@ pub(super) fn bill(w: Window) -> View {
                 table.bind_row(
                     row().min_h(px(t.row_height)).child(
                         text(label.clone())
-                            .text_color(color!(t, ink))
+                            .text_color(crate::theme::nsh::foreground)
                             .text_size(px(t.text_caption)),
                     ),
                     r.definition,

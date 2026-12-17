@@ -117,7 +117,7 @@ pub(super) fn inspector(w: Window, catalog: View) -> View {
     });
     let label = move |value: String| {
         text(value)
-            .text_color(color!(t, ink))
+            .text_color(crate::theme::nsh::foreground)
             .text_size(px(t.text_body))
     };
     let body = dynamic(move || {
@@ -152,10 +152,12 @@ pub(super) fn inspector(w: Window, catalog: View) -> View {
                         "ui.drawing_view",
                         json!({"section_axis":a}),
                     )
-                    .bg(if a == axis {
-                        color!(t, accent_soft)
-                    } else {
-                        color!(t, chip)
+                    .bg(move || {
+                        if a == axis {
+                            crate::theme::nsh::accent_soft()
+                        } else {
+                            crate::theme::nsh::secondary()
+                        }
                     }),
                 );
             }
@@ -227,7 +229,7 @@ pub(super) fn tools(w: Window) -> View {
                     z * 100.
                 ))
                 .text_size(px(t.text_ui))
-                .text_color(color!(t, ink)),
+                .text_color(crate::theme::nsh::foreground),
             );
         for (name, label, id, params) in [
             (
@@ -269,10 +271,12 @@ pub(super) fn tools(w: Window) -> View {
                 button(w, name, label, id, params)
                     .px(px(if small { 4. } else { 8. }))
                     .h(px(25.))
-                    .bg(if name == "drawing:toggle_section" && section {
-                        color!(t, accent_soft)
-                    } else {
-                        color!(t, chip)
+                    .bg(move || {
+                        if name == "drawing:toggle_section" && section {
+                            crate::theme::nsh::accent_soft()
+                        } else {
+                            crate::theme::nsh::secondary()
+                        }
                     }),
             );
         }
@@ -282,7 +286,7 @@ pub(super) fn tools(w: Window) -> View {
                     text(sheet.clone())
                         .max_w(px(140.))
                         .truncate()
-                        .text_color(color!(t, ink)),
+                        .text_color(crate::theme::nsh::foreground),
                 );
             }
             if let Some(path) = path {
@@ -319,7 +323,10 @@ pub(super) fn tools(w: Window) -> View {
                             disabled: true,
                             ..Default::default()
                         })
-                        .child(text("Save first to export").text_color(color!(t, muted))),
+                        .child(
+                            text("Save first to export")
+                                .text_color(crate::theme::nsh::muted_foreground),
+                        ),
                 ));
             }
         } else {
@@ -347,10 +354,12 @@ pub(super) fn tools(w: Window) -> View {
                     button(w, name, label, id, params)
                         .px(px(if small { 4. } else { 8. }))
                         .h(px(25.))
-                        .bg(if name == "drawing:toggle_section" && section {
-                            color!(t, accent_soft)
-                        } else {
-                            color!(t, chip)
+                        .bg(move || {
+                            if name == "drawing:toggle_section" && section {
+                                crate::theme::nsh::accent_soft()
+                            } else {
+                                crate::theme::nsh::secondary()
+                            }
                         }),
                 );
             }
@@ -360,7 +369,6 @@ pub(super) fn tools(w: Window) -> View {
     view().child(tools)
 }
 pub(super) fn panel(w: Window) -> View {
-    let t = w.colors();
     let source = computed(move || {
         w.changed.get();
         w.drawing_markup()
@@ -384,7 +392,7 @@ pub(super) fn panel(w: Window) -> View {
         .min_h(px(0.))
         .w_full()
         .overflow_hidden()
-        .bg(color!(t, viewport))
+        .bg(crate::theme::nsh::background)
         .on_wheel(move |e: &WheelEvent| {
             let lines = match e.delta {
                 WheelDelta::Points(v) => v.y.0 / 40.,
@@ -443,7 +451,7 @@ pub(super) fn panel(w: Window) -> View {
                 .or_else(|| s.drawing().error.clone())
         });
         match message {
-            Some(message) => view().child(text(message).text_color(color!(t, warning))),
+            Some(message) => view().child(text(message).text_color(crate::theme::nsh::warning)),
             None => view(),
         }
     });

@@ -24,7 +24,7 @@ pub(super) fn summary(w: Window, d: &Session) -> View {
             text("IMPORTED B-REP")
                 .font_family("monospace")
                 .text_size(px(t.text_caption))
-                .text_color(color!(t, dim))
+                .text_color(crate::theme::nsh::dim)
                 .mt(px(7.))
                 .px(px(5.)),
         )
@@ -37,7 +37,7 @@ pub(super) fn summary(w: Window, d: &Session) -> View {
             .font_weight(FontWeight::SEMIBOLD)
             .mt(px(5.))
             .text_size(px(type_scale::TITLE))
-            .text_color(color!(t, ink))
+            .text_color(crate::theme::nsh::foreground)
             .px(px(5.)),
         )
         .child(
@@ -46,7 +46,7 @@ pub(super) fn summary(w: Window, d: &Session) -> View {
             } else {
                 "Original feature history unavailable"
             })
-            .text_color(color!(t, dim))
+            .text_color(crate::theme::nsh::dim)
             .text_size(px(t.text_body))
             .px(px(5.))
             .mt(px(10.))
@@ -96,7 +96,7 @@ pub(super) fn actions(w: Window, d: &Session) -> View {
                 row()
                     .w(px(126.))
                     .h(px(25.))
-                    .bg(color!(t, ink))
+                    .bg(crate::theme::nsh::foreground)
                     .justify_center()
                     .gap(px(6.))
                     .child(ribbon::glyph(
@@ -109,10 +109,10 @@ pub(super) fn actions(w: Window, d: &Session) -> View {
                         text(label)
                             .font_weight(FontWeight::MEDIUM)
                             .text_size(px(t.text_body))
-                            .text_color(color!(t, card)),
+                            .text_color(crate::theme::nsh::card),
                     ),
             )
-            .hover(move |v| v.bg(color!(t, dim))),
+            .hover(move |v| v.bg(crate::theme::nsh::dim)),
         );
     }
     let isolate = if isolated {
@@ -133,5 +133,5 @@ pub(super) fn actions(w: Window, d: &Session) -> View {
         .opacity(if ids.len() == 1 { 1. } else { 0.5 })
         .tooltip(tooltip_text(t, "Select one body to isolate".into()))
     };
-    actions.child(isolate.h(px(25.)).bg(color!(t, card)))
+    actions.child(isolate.h(px(25.)).bg(crate::theme::nsh::card))
 }

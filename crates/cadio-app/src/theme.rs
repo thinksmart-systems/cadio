@@ -554,13 +554,18 @@ pub mod nsh {
                 assert_color_matches(parsed.background, dark, legacy.viewport);
                 assert_color_matches(parsed.foreground, dark, legacy.ink);
                 assert_color_matches(parsed.card, dark, legacy.card);
+                assert_color_matches(parsed.card, dark, legacy.status);
+                assert_color_matches(parsed.card, dark, legacy.app_bar);
                 assert_color_matches(parsed.popover, dark, legacy.card);
                 assert_color_matches(parsed.secondary, dark, legacy.chip);
+                assert_color_matches(parsed.secondary, dark, legacy.hover);
+                assert_color_matches(parsed.secondary_foreground, dark, legacy.chip_ink);
                 assert_color_matches(parsed.muted, dark, legacy.card_header);
                 assert_color_matches(parsed.muted_foreground, dark, legacy.muted);
                 assert_color_matches(parsed.accent, dark, legacy.accent);
                 assert_color_matches(parsed.accent_foreground, dark, legacy.on_accent);
                 assert_color_matches(parsed.border, dark, legacy.card_border);
+                assert_color_matches(parsed.border, dark, legacy.rule);
                 assert_color_matches(parsed.ring, dark, legacy.accent);
                 assert_color_matches(
                     parsed.color("cadio-dim").expect("cadio-dim"),
@@ -584,7 +589,165 @@ pub mod nsh {
                     dark,
                     legacy.accent_ink,
                 );
+                assert_color_matches(
+                    parsed.color("cadio-warning").expect("cadio-warning"),
+                    dark,
+                    legacy.warning,
+                );
+                assert_color_matches(parsed.color("cadio-ok").expect("cadio-ok"), dark, legacy.ok);
             }
+        }
+
+        #[test]
+        fn apply_json_live_switches_dynamic_nsh_token_accessors() {
+            use nsh_core::{
+                ApproxTextEngine, Core,
+                element::{Component, Root, Scope, effect},
+                prelude::*,
+            };
+            use std::cell::RefCell;
+
+            #[derive(Default)]
+            struct Observed {
+                mounts: usize,
+                samples: Option<[AdaptiveColor; 16]>,
+            }
+
+            thread_local! {
+                static OBSERVED: RefCell<Observed> = RefCell::new(Observed::default());
+            }
+
+            OBSERVED.with(|o| *o.borrow_mut() = Observed::default());
+
+            struct TokenProbe;
+            impl Component for TokenProbe {
+                type Props = ();
+                type Event = nsh_core::element::NoEvent;
+                fn view(_: (), _: Scope<Self::Event>) -> impl IntoElement {
+                    OBSERVED.with(|o| o.borrow_mut().mounts += 1);
+                    effect(move || {
+                        let snapshot = [
+                            super::background(),
+                            foreground(),
+                            card(),
+                            secondary(),
+                            secondary_foreground(),
+                            muted(),
+                            muted_foreground(),
+                            accent(),
+                            accent_foreground(),
+                            border(),
+                            dim(),
+                            pressed(),
+                            accent_soft(),
+                            accent_ink(),
+                            warning(),
+                            ok(),
+                        ];
+                        OBSERVED.with(|o| o.borrow_mut().samples = Some(snapshot));
+                    });
+                    view()
+                        .bg(card)
+                        .border_color(border)
+                        .child(text("probe").text_color(foreground))
+                }
+            }
+
+            let mut core = Core::new(ApproxTextEngine, size(px(400.), px(300.)));
+            core.set_tokens(default_tokens());
+            core.mount_root(&Root::new::<TokenProbe>(|| ()));
+            let _ = core.commit();
+
+            let (mounts, initial) = OBSERVED.with(|o| {
+                let o = o.borrow();
+                (o.mounts, o.samples.expect("initial token effect ran"))
+            });
+            assert_eq!(mounts, 1);
+            for dark in [false, true] {
+                let legacy = crate::theme::tokens(dark);
+                assert_color_matches(initial[0], dark, legacy.viewport);
+                assert_color_matches(initial[1], dark, legacy.ink);
+                assert_color_matches(initial[2], dark, legacy.card);
+                assert_color_matches(initial[3], dark, legacy.chip);
+                assert_color_matches(initial[4], dark, legacy.chip_ink);
+                assert_color_matches(initial[5], dark, legacy.card_header);
+                assert_color_matches(initial[6], dark, legacy.muted);
+                assert_color_matches(initial[7], dark, legacy.accent);
+                assert_color_matches(initial[8], dark, legacy.on_accent);
+                assert_color_matches(initial[9], dark, legacy.card_border);
+                assert_color_matches(initial[10], dark, legacy.dim);
+                assert_color_matches(initial[11], dark, legacy.pressed);
+                assert_color_matches(initial[12], dark, legacy.accent_soft);
+                assert_color_matches(initial[13], dark, legacy.accent_ink);
+                assert_color_matches(initial[14], dark, legacy.warning);
+                assert_color_matches(initial[15], dark, legacy.ok);
+            }
+
+            let alternate = r##"{
+                "cssVars": {
+                    "theme": { "radius": "0px" },
+                    "light": {
+                        "background": "#e8e6de",
+                        "foreground": "#101210",
+                        "card": "#faf9f5",
+                        "secondary": "#dfe0d8",
+                        "secondary-foreground": "#242622",
+                        "muted": "#ecebe4",
+                        "muted-foreground": "#595b54",
+                        "accent": "#0066cc",
+                        "accent-foreground": "#ffffff",
+                        "border": "#c5c4bc",
+                        "cadio-dim": "#474944",
+                        "cadio-pressed": "#c5c4bc",
+                        "cadio-accent-soft": "#d6e8ff",
+                        "cadio-accent-ink": "#004499",
+                        "cadio-warning": "#b45309",
+                        "cadio-ok": "#15803d"
+                    },
+                    "dark": {
+                        "background": "#101210",
+                        "foreground": "#f0efe8",
+                        "card": "#1a1c19",
+                        "secondary": "#282a26",
+                        "secondary-foreground": "#d8d8d0",
+                        "muted": "#222420",
+                        "muted-foreground": "#989a93",
+                        "accent": "#3399ff",
+                        "accent-foreground": "#0d1117",
+                        "border": "#323430",
+                        "cadio-dim": "#a8aaa4",
+                        "cadio-pressed": "#3e403b",
+                        "cadio-accent-soft": "#17324d",
+                        "cadio-accent-ink": "#80c0ff",
+                        "cadio-warning": "#f59e0b",
+                        "cadio-ok": "#4ade80"
+                    }
+                }
+            }"##;
+            let alt_tokens = parse_theme(alternate)
+                .expect("alternate theme.json parses")
+                .into_tokens();
+            core.set_tokens(alt_tokens);
+            let _ = core.commit();
+
+            // Live switch updates reactive theme::nsh::* readers without remounting the view.
+            let (mounts, updated) = OBSERVED.with(|o| {
+                let o = o.borrow();
+                (o.mounts, o.samples.expect("updated token effect ran"))
+            });
+            assert_eq!(mounts, 1);
+            assert_color_matches(updated[2], false, crate::theme::rgb(0xfaf9f5));
+            assert_color_matches(updated[2], true, crate::theme::rgb(0x1a1c19));
+            assert_color_matches(updated[7], false, crate::theme::rgb(0x0066cc));
+            assert_color_matches(updated[7], true, crate::theme::rgb(0x3399ff));
+            assert_color_matches(updated[10], false, crate::theme::rgb(0x474944));
+            assert_color_matches(updated[10], true, crate::theme::rgb(0xa8aaa4));
+            assert_color_matches(updated[12], false, crate::theme::rgb(0xd6e8ff));
+            assert_color_matches(updated[12], true, crate::theme::rgb(0x17324d));
+            assert_color_matches(updated[14], false, crate::theme::rgb(0xb45309));
+            assert_color_matches(updated[14], true, crate::theme::rgb(0xf59e0b));
+            assert_color_matches(updated[15], false, crate::theme::rgb(0x15803d));
+            assert_color_matches(updated[15], true, crate::theme::rgb(0x4ade80));
         }
 
         #[test]

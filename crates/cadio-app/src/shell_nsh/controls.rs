@@ -1102,7 +1102,6 @@ pub(super) fn workbench_with_camera(
     }
     let watch = move |f: fn(&Workbench) -> bool| watch_state(w, f);
     let dark = watch(|s| s.dark);
-    let colors = move || crate::theme::tokens(dark.get());
     let dock = workspace::layout(w);
     let left_width = computed(move || dock.get().left_width.unwrap_or(208.));
     let right_width = computed(move || dock.get().right_width);
@@ -1447,7 +1446,7 @@ pub(super) fn workbench_with_camera(
                 w,
                 dark,
                 status,
-                updater.control(move || color!(colors(), dim), t.text_caption),
+                updater.control(crate::theme::nsh::dim, t.text_caption),
             )
             .style_when(move || start.get(), |v| v.hidden()),
         )

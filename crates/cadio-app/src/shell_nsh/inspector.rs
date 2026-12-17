@@ -61,12 +61,11 @@ pub(super) fn context(w: Window) -> View {
                 f64::from(vh),
                 0.0,
             );
-            let t = w.colors();
             let mut items = view()
                 .flex()
                 .flex_col()
                 .w(px(145.))
-                .bg(color!(t, card))
+                .bg(crate::theme::nsh::card)
                 .p(px(5.));
             if let Some(id) = target {
                 if w.read(|s| s.session().sketch_edit_data(&id).is_ok()) {
@@ -157,7 +156,7 @@ pub(super) fn header(w: Window) -> View {
         ))
         .child(
             text(move || title.get())
-                .text_color(color!(t, dim))
+                .text_color(crate::theme::nsh::dim)
                 .text_size(px(t.text_caption)),
         )
         .child(rebinds::panel(w))
@@ -323,14 +322,14 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                         .w(px(6.))
                         .h(px(4.))
                         .rounded_full()
-                        .bg(color!(t, accent)),
+                        .bg(crate::theme::nsh::accent),
                 )
                 .child(
                     view()
                         .w(px(2.))
                         .flex_1()
                         .rounded_full()
-                        .bg(color!(t, accent)),
+                        .bg(crate::theme::nsh::accent),
                 )
         };
         let mut chips = view().flex().flex_row().items_center().gap(px(4.));
@@ -338,7 +337,7 @@ pub(super) fn history(w: Window) -> impl IntoElement {
             chips = chips.child(
                 text("No features yet — Add body builds the first one")
                     .text_size(px(t.text_body))
-                    .text_color(color!(t, muted)),
+                    .text_color(crate::theme::nsh::muted_foreground),
             );
         }
         if at == 0 {
@@ -346,18 +345,27 @@ pub(super) fn history(w: Window) -> impl IntoElement {
         }
         for (raw_idx, id, name, badge, icon, selected, bore, bore_active) in features.iter() {
             let i = *raw_idx;
-            let picked = &(*selected && !*bore_active);
+            let picked = *selected && !*bore_active;
             let rolled_back = i >= at;
-            let (background, ink, border) = if rolled_back {
-                (color!(t, card), color!(t, muted), color!(t, rule))
-            } else if *picked {
+            type TokenColor = fn() -> AdaptiveColor;
+            let (background, ink, border): (TokenColor, TokenColor, TokenColor) = if rolled_back {
                 (
-                    color!(t, accent_soft),
-                    color!(t, accent_ink),
-                    color!(t, accent),
+                    crate::theme::nsh::card,
+                    crate::theme::nsh::muted_foreground,
+                    crate::theme::nsh::border,
+                )
+            } else if picked {
+                (
+                    crate::theme::nsh::accent_soft,
+                    crate::theme::nsh::accent_ink,
+                    crate::theme::nsh::accent,
                 )
             } else {
-                (color!(t, card), color!(t, chip_ink), color!(t, rule))
+                (
+                    crate::theme::nsh::card,
+                    crate::theme::nsh::secondary_foreground,
+                    crate::theme::nsh::border,
+                )
             };
             let body = view()
                 .flex()
@@ -374,8 +382,8 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                 .border(px(1.))
                 .border_color(border)
                 .bg(background)
-                .hover(move |v| v.bg(color!(t, pressed)))
-                .child(glyph(&t, *icon, *picked, 13.))
+                .hover(move |v| v.bg(crate::theme::nsh::pressed))
+                .child(glyph(&t, *icon, picked, 13.))
                 .child(
                     text(name.clone())
                         .flex_1()
@@ -389,10 +397,10 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                         .max_w(px(56.))
                         .truncate()
                         .text_size(px(t.text_micro))
-                        .text_color(if *picked {
-                            color!(t, accent_ink)
+                        .text_color(if picked {
+                            crate::theme::nsh::accent_ink as fn() -> AdaptiveColor
                         } else {
-                            color!(t, muted)
+                            crate::theme::nsh::muted_foreground
                         }),
                 );
             chips = chips.child(super::parameters::feature_button(
@@ -403,8 +411,9 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                 body,
             ));
             if let Some(face) = bore.filter(|_| !rolled_back) {
+                let bore_active = *bore_active;
                 chips = chips
-                    .child(view().w(px(12.)).h(px(1.)).bg(color!(t, rule)))
+                    .child(view().w(px(12.)).h(px(1.)).bg(crate::theme::nsh::border))
                     .child(
                         button(
                             w,
@@ -415,10 +424,12 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                         )
                         .h(px(t.history_chip_height))
                         .border_b(px(2.))
-                        .border_color(if *bore_active {
-                            color!(t, accent)
-                        } else {
-                            color!(t, card)
+                        .border_color(move || {
+                            if bore_active {
+                                crate::theme::nsh::accent()
+                            } else {
+                                crate::theme::nsh::card()
+                            }
                         }),
                     );
             }
@@ -433,8 +444,8 @@ pub(super) fn history(w: Window) -> impl IntoElement {
             .p(px(1.))
             .rounded(px(t.radius_control))
             .border(px(1.))
-            .border_color(color!(t, rule))
-            .bg(color!(t, card))
+            .border_color(crate::theme::nsh::border)
+            .bg(crate::theme::nsh::card)
             .child(item(
                 "start",
                 "Go to start",
@@ -442,7 +453,13 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                 json!({"index":0}),
             ))
             .child(item("back", "Undo", "edit.undo", json!({})))
-            .child(view().w(px(1.)).h(px(12.)).mx(px(1.)).bg(color!(t, rule)))
+            .child(
+                view()
+                    .w(px(1.))
+                    .h(px(12.))
+                    .mx(px(1.))
+                    .bg(crate::theme::nsh::border),
+            )
             .child(item("forward", "Redo", "doc.redo", json!({})))
             .child(item(
                 "finish",
@@ -463,8 +480,8 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                 .px(px(8.))
                 .gap(px(8.))
                 .border_t(px(1.))
-                .border_color(color!(t, rule))
-                .bg(color!(t, status))
+                .border_color(crate::theme::nsh::border)
+                .bg(crate::theme::nsh::card)
                 .child(scroll().horizontal().flex_1().min_w_0().child(chips))
                 .child(
                     text(if features.is_empty() {
@@ -473,11 +490,11 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                         format!("{logical_at}/{}", features.len())
                     })
                     .text_size(px(t.text_micro))
-                    .text_color(color!(t, chip_ink))
+                    .text_color(crate::theme::nsh::secondary_foreground)
                     .px(px(5.))
                     .py(px(1.))
                     .rounded(px(t.radius_chip))
-                    .bg(color!(t, chip)),
+                    .bg(crate::theme::nsh::secondary),
                 )
                 .child(transport),
         )

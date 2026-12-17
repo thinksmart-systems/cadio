@@ -42,17 +42,15 @@ fn finish(w: Window, extrude: bool) -> View {
                 json!({"value":v}),
             )
         };
-        let t = w.colors();
         commit
-            .bg(color!(t, ink))
-            .hover(move |v| v.bg(color!(t, dim)))
+            .bg(crate::theme::nsh::foreground)
+            .hover(move |v| v.bg(crate::theme::nsh::dim))
             .h(px(25.))
             .w(px(90.))
             .justify_center()
     }))
 }
 pub(super) fn bar(w: Window, inspector: Memo<bool>) -> View {
-    let t = w.colors();
     let layout = computed(move || {
         w.changed.get();
         w.read(|s| {
@@ -113,10 +111,12 @@ pub(super) fn bar(w: Window, inspector: Memo<bool>) -> View {
             }
             let mut b = command_button(w, name, label, id, p, compact)
                 .h(px(25.))
-                .bg(if on {
-                    color!(t, accent_soft)
-                } else {
-                    color!(t, card)
+                .bg(move || {
+                    if on {
+                        crate::theme::nsh::accent_soft()
+                    } else {
+                        crate::theme::nsh::card()
+                    }
                 });
             if compact {
                 b = b.w(px(26.))
@@ -135,10 +135,12 @@ pub(super) fn bar(w: Window, inspector: Memo<bool>) -> View {
                 if auto { "Auto on" } else { "Auto off" },
             )
             .h(px(25.))
-            .bg(if auto {
-                color!(t, accent_soft)
-            } else {
-                color!(t, card)
+            .bg(move || {
+                if auto {
+                    crate::theme::nsh::accent_soft()
+                } else {
+                    crate::theme::nsh::card()
+                }
             }),
         )
     });
@@ -170,12 +172,12 @@ pub(super) fn bar(w: Window, inspector: Memo<bool>) -> View {
     )
 }
 
-fn divider(w: Window) -> View {
+fn divider(_w: Window) -> View {
     view()
         .w(px(1.))
         .h(px(15.))
         .mx(px(4.))
-        .bg(color!(w.colors(), rule))
+        .bg(crate::theme::nsh::border)
         .flex_shrink_0()
 }
 
@@ -235,10 +237,10 @@ fn numeric_field(w: Window, panel: bool) -> View {
             } else {
                 "x, y  /  W × H  /  =expr"
             })
-            .bg(color!(t, chip))
+            .bg(crate::theme::nsh::secondary)
             .border(px(if panel { 1. } else { 0. }))
-            .border_color(color!(t, accent))
-            .text_color(color!(t, ink))
+            .border_color(crate::theme::nsh::accent)
+            .text_color(crate::theme::nsh::foreground)
             .on_submit(move |v: &str| {
                 let _ = w.run("sketch.input", json!({"value":v}));
             });
@@ -285,8 +287,8 @@ pub(in crate::shell_nsh) fn context_bar(w: Window, c: SketchContext, width: f32)
         .p(px(2.))
         .gap(px(2.))
         .border(px(1.))
-        .border_color(color!(t, rule))
-        .bg(color!(t, card));
+        .border_color(crate::theme::nsh::border)
+        .bg(crate::theme::nsh::card);
     let mut title = c.title;
     if c.can_switch_plane {
         title = "Plane".into();
@@ -299,6 +301,7 @@ pub(in crate::shell_nsh) fn context_bar(w: Window, c: SketchContext, width: f32)
         title.push_str(" · select one or two");
     }
     if width >= 520. || c.phase == Conflict || (width >= 405. && c.phase == Selection) {
+        let is_conflict = c.phase == Conflict;
         strip = strip.child(
             text(title)
                 .max_w(px((width - 380.).clamp(90., 300.)))
@@ -306,10 +309,12 @@ pub(in crate::shell_nsh) fn context_bar(w: Window, c: SketchContext, width: f32)
                 .min_w_0()
                 .px(px(6.))
                 .text_size(px(t.text_ui))
-                .text_color(if c.phase == Conflict {
-                    color!(t, warning)
-                } else {
-                    color!(t, ink)
+                .text_color(move || {
+                    if is_conflict {
+                        crate::theme::nsh::warning()
+                    } else {
+                        crate::theme::nsh::foreground()
+                    }
                 }),
         );
     }
@@ -328,10 +333,12 @@ pub(in crate::shell_nsh) fn context_bar(w: Window, c: SketchContext, width: f32)
                     json!({"plane":plane}),
                 )
                 .px(px(6.))
-                .bg(if selected {
-                    color!(t, accent_soft)
-                } else {
-                    color!(t, card)
+                .bg(move || {
+                    if selected {
+                        crate::theme::nsh::accent_soft()
+                    } else {
+                        crate::theme::nsh::card()
+                    }
                 }),
             );
         }
@@ -348,7 +355,7 @@ pub(in crate::shell_nsh) fn context_bar(w: Window, c: SketchContext, width: f32)
                 "sketch.select_segment",
                 json!({"clear":true}),
             )
-            .bg(color!(t, card)),
+            .bg(crate::theme::nsh::card),
         );
     }
     if matches!(c.phase, Profile | Depth | Drawing)
@@ -389,14 +396,15 @@ pub(in crate::shell_nsh) fn context_bar(w: Window, c: SketchContext, width: f32)
                 json!({}),
                 c.phase != Conflict,
             )
-            .bg(color!(t, card))
+            .bg(crate::theme::nsh::card)
             .h(px(25.)),
         );
     }
     strip = strip.child(context::navigation(w));
     if c.phase != Selection {
         strip = strip.child(
-            button(w, "sketch:cancel", "Cancel", "sketch.cancel", json!({})).bg(color!(t, card)),
+            button(w, "sketch:cancel", "Cancel", "sketch.cancel", json!({}))
+                .bg(crate::theme::nsh::card),
         );
         if (c.can_finish || c.has_input) && c.phase != Conflict {
             strip = strip.child(finish(w, c.phase == Profile && !c.editing_body));
@@ -406,7 +414,6 @@ pub(in crate::shell_nsh) fn context_bar(w: Window, c: SketchContext, width: f32)
 }
 
 fn feedback(w: Window) -> View {
-    let t = w.colors();
     let readout = pane(
         w,
         "sketch:readout",
@@ -415,7 +422,7 @@ fn feedback(w: Window) -> View {
                 w.changed.get();
                 w.read(|s| s.sketch_draft().map(|d| d.readout()).unwrap_or_default())
             })
-            .text_color(color!(t, muted)),
+            .text_color(crate::theme::nsh::muted_foreground),
         ),
     );
 
@@ -477,13 +484,13 @@ fn local(w: Window, name: String, label: impl Into<String>) -> View {
                 .h(px(t.control_height))
                 .px(px(5.))
                 .rounded(px(t.radius_control))
-                .bg(color!(t, chip))
+                .bg(crate::theme::nsh::secondary)
                 .child(
                     text(label)
                         .text_size(px(t.text_ui))
                         .min_w_0()
                         .truncate()
-                        .text_color(color!(t, chip_ink)),
+                        .text_color(crate::theme::nsh::secondary_foreground),
                 ),
         ),
     )
@@ -579,7 +586,7 @@ pub(super) fn overlay(w: Window) -> View {
                             text(label)
                                 .font_family("monospace")
                                 .text_size(px(t.text_body))
-                                .text_color(color!(t, ink)),
+                                .text_color(crate::theme::nsh::foreground),
                         ),
                     )
                     .absolute()
@@ -734,7 +741,7 @@ fn telemetry(w: Window, name: &'static str, field: &'static str) -> View {
                         .unwrap_or_default()
                 })
             })
-            .text_color(color!(t, muted))
+            .text_color(crate::theme::nsh::muted_foreground)
             .text_size(px(t.text_ui)),
         ),
     )
@@ -751,7 +758,7 @@ fn selection_details(w: Window, c: SketchContext) -> View {
     ) {
         group = group.child(
             text(c.title)
-                .text_color(color!(t, ink))
+                .text_color(crate::theme::nsh::foreground)
                 .text_size(px(t.text_body))
                 .font_weight(FontWeight::SEMIBOLD),
         );
@@ -770,15 +777,15 @@ fn selection_details(w: Window, c: SketchContext) -> View {
         group = group.child(
             text("Applied constraints")
                 .mt(px(6.))
-                .text_color(color!(t, dim))
+                .text_color(crate::theme::nsh::dim)
                 .text_size(px(t.text_ui)),
         );
         for (index, label, implicated) in c.applied {
             let locate = local(w, format!("sketch:relation:locate:{index}"), label.clone())
                 .flex_1()
                 .min_w_0()
-                .bg(color!(t, card))
-                .hover(move |v| v.bg(color!(t, hover)))
+                .bg(crate::theme::nsh::card)
+                .hover(move |v| v.bg(crate::theme::nsh::secondary))
                 .tooltip(tooltip_text(t, format!("Locate · {label}")));
             let remove = local(w, format!("sketch:relation:remove:{index}"), "Remove")
                 .tooltip(tooltip_text(t, format!("Remove · {label}")));
@@ -791,7 +798,7 @@ fn selection_details(w: Window, c: SketchContext) -> View {
                         .child(
                             text("!")
                                 .text_size(px(t.text_body))
-                                .text_color(color!(t, warning))
+                                .text_color(crate::theme::nsh::warning)
                                 .font_weight(FontWeight::BOLD),
                         )
                         .tooltip(tooltip_text(t, "Conflicting constraint".into())),
@@ -836,7 +843,7 @@ pub(super) fn inspection(w: Window) -> View {
                         col().child(
                             text(report)
                                 .text_size(px(t.text_ui))
-                                .text_color(color!(t, warning)),
+                                .text_color(crate::theme::nsh::warning),
                         ),
                     );
                 }
@@ -845,7 +852,7 @@ pub(super) fn inspection(w: Window) -> View {
                         w.changed.get();
                         w.read(|s| s.sketch_draft().map(|d| d.title()).unwrap_or_default())
                     })
-                    .text_color(color!(t, dim))
+                    .text_color(crate::theme::nsh::dim)
                     .text_size(px(t.text_ui)),
                 )
             }))
@@ -866,7 +873,7 @@ pub(super) fn inspection(w: Window) -> View {
                             })
                         })
                         .text_size(px(t.text_ui))
-                        .text_color(color!(t, ink)),
+                        .text_color(crate::theme::nsh::foreground),
                     )
                     .child(pane(w, "sketch:typed", numeric_field(w, true).w_full()))
             }))
@@ -908,7 +915,7 @@ pub(super) fn inspection(w: Window) -> View {
                     .gap(px(1.))
                     .pt(px(10.))
                     .border_t(px(1.))
-                    .border_color(color!(t, rule))
+                    .border_color(crate::theme::nsh::border)
                     .child(inspection::pair(w, "Plane", plane).px(px(0.)))
                     .child(inspection::pair(w, "Area", format!("{:.2} mm²", a * b)).px(px(0.)))
                     .child(inspection::pair(w, "Visible bodies", bodies.to_string()).px(px(0.)))
