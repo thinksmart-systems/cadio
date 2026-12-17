@@ -57,7 +57,7 @@ fn euler_rejects_negative_genus_or_odd_parity() {
 
     let lhs = (vertices as i128) + (faces as i128) - (inner_loops as i128);
     let rhs = (edges as i128) + 2 * (shells as i128);
-    kani::assume(lhs > rhs || (rhs - lhs) % 2 != 0);
+    kani::assume(lhs > rhs || (rhs - lhs) & 1 != 0);
 
     assert_eq!(
         check_euler_characteristic(vertices, edges, faces, inner_loops, shells),
@@ -152,6 +152,7 @@ fn aabb3_union_commutative_and_contains_operands() {
 
 /// `orient2d` returns `NaN` whenever any input coordinate is non-finite.
 #[kani::proof]
+#[kani::unwind(6)]
 fn orient2d_non_finite_returns_nan() {
     let ax: f64 = kani::any();
     let ay: f64 = kani::any();
@@ -179,6 +180,7 @@ fn orient2d_non_finite_returns_nan() {
 
 /// `orient3d` returns `NaN` whenever any input coordinate is non-finite.
 #[kani::proof]
+#[kani::unwind(6)]
 fn orient3d_non_finite_returns_nan() {
     let ax: f64 = kani::any();
     let ay: f64 = kani::any();

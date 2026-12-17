@@ -168,7 +168,7 @@ pub(crate) fn check_euler_characteristic(
     let lhs = (vertices as i128) + (faces as i128) - (inner_loops as i128);
     let rhs = (edges as i128) + 2 * (shells as i128);
     // The genus has to come out as a whole number of handles, and it cannot be negative.
-    if lhs > rhs || (rhs - lhs) % 2 != 0 {
+    if lhs > rhs || (rhs - lhs) & 1 != 0 {
         return Err(ValidationError::Euler);
     }
     Ok(())
