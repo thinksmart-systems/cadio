@@ -2679,35 +2679,7 @@ fn wave11_command_schemas_off_tile_and_scoped_commands_invariant() {
     }
 
     // Preserve `the_scoped_commands_are_the_reviewed_ones`: zero new path-taking commands.
-    let reviewed: std::collections::BTreeSet<String> = [
-        "doc.save",
-        "doc.open",
-        "doc.recover",
-        "doc.compare",
-        "doc.patch",
-        "doc.apply_patch",
-        "doc.export_stl",
-        "doc.export_step",
-        "doc.export_3mf",
-        "doc.export_drawing_sheet",
-        "doc.export_dxf",
-        "doc.export_svg",
-        "doc.export_pdf",
-        "doc.export_gltf",
-        "doc.import_step",
-        "doc.import_assembly",
-        "doc.import_subassembly",
-        "doc.import_dxf",
-        "doc.import_svg",
-        "design.open",
-        "design.add",
-        "design.append",
-        "design.edit",
-        "design.rename",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
+    let reviewed = reviewed_scoped_commands();
     assert_eq!(crate::agent::policy::scoped_commands(&registry), reviewed);
 
     // Check enum schemas for ui.agent_filter and ui.refusal_recover.
@@ -3508,35 +3480,7 @@ fn wave12_async_rebuild_commands_schemas_off_tile_and_scoped_commands_invariant(
         );
     }
 
-    let reviewed: std::collections::BTreeSet<String> = [
-        "doc.save",
-        "doc.open",
-        "doc.recover",
-        "doc.compare",
-        "doc.patch",
-        "doc.apply_patch",
-        "doc.export_stl",
-        "doc.export_step",
-        "doc.export_3mf",
-        "doc.export_drawing_sheet",
-        "doc.export_dxf",
-        "doc.export_svg",
-        "doc.export_pdf",
-        "doc.export_gltf",
-        "doc.import_step",
-        "doc.import_assembly",
-        "doc.import_subassembly",
-        "doc.import_dxf",
-        "doc.import_svg",
-        "design.open",
-        "design.add",
-        "design.append",
-        "design.edit",
-        "design.rename",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
+    let reviewed = reviewed_scoped_commands();
     assert_eq!(crate::agent::policy::scoped_commands(&registry), reviewed);
 
     let before = (
@@ -3640,35 +3584,7 @@ fn wave13_set_constraints_schema_off_tile_selection_and_scoped_commands_invarian
     );
     assert!(cmd.result_schema().is_object());
 
-    let reviewed: std::collections::BTreeSet<String> = [
-        "doc.save",
-        "doc.open",
-        "doc.recover",
-        "doc.compare",
-        "doc.patch",
-        "doc.apply_patch",
-        "doc.export_stl",
-        "doc.export_step",
-        "doc.export_3mf",
-        "doc.export_drawing_sheet",
-        "doc.export_dxf",
-        "doc.export_svg",
-        "doc.export_pdf",
-        "doc.export_gltf",
-        "doc.import_step",
-        "doc.import_assembly",
-        "doc.import_subassembly",
-        "doc.import_dxf",
-        "doc.import_svg",
-        "design.open",
-        "design.add",
-        "design.append",
-        "design.edit",
-        "design.rename",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
+    let reviewed = reviewed_scoped_commands();
     assert_eq!(crate::agent::policy::scoped_commands(&registry), reviewed);
 
     registry
@@ -3731,4 +3647,37 @@ fn wave13_set_constraints_schema_off_tile_selection_and_scoped_commands_invarian
         before, after,
         "negative controls must leave session untouched"
     );
+}
+
+fn reviewed_scoped_commands() -> std::collections::BTreeSet<String> {
+    [
+        "doc.save",
+        "doc.open",
+        "doc.recover",
+        "doc.compare",
+        "doc.patch",
+        "doc.apply_patch",
+        "doc.export_stl",
+        "doc.export_step",
+        "doc.export_3mf",
+        "doc.export_drawing_sheet",
+        "doc.export_dxf",
+        "doc.export_svg",
+        "doc.export_pdf",
+        "doc.export_gltf",
+        "doc.import_step",
+        "doc.import_assembly",
+        "doc.import_subassembly",
+        "doc.import_dxf",
+        "doc.import_svg",
+        "design.open",
+        "design.add",
+        "design.append",
+        "design.edit",
+        "design.rename",
+        "view.material",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
 }

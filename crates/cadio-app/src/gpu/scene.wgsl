@@ -38,6 +38,49 @@ fn view_dir(world_pos: vec3<f32>) -> vec3<f32> {
 @group(0) @binding(1) var studio: texture_cube<f32>;
 @group(0) @binding(2) var studio_filter: sampler;
 
+struct PbrMaterial {
+    base_color_roughness: vec4<f32>,
+    params: vec4<f32>,       // x: metallic, y: tile_mm, z: normal_strength, w: ao_strength
+    layer_flags: vec4<u32>,  // x: texture_layer, y: flags (bit0=textured, bit1=flip_normal_y)
+};
+
+struct PbrTable {
+    materials: array<PbrMaterial, 32u>,
+    entity_slot: array<vec4<u32>, 64u>,
+};
+
+@group(0) @binding(3) var pbr_albedo: texture_2d_array<f32>;
+@group(0) @binding(4) var pbr_normal: texture_2d_array<f32>;
+@group(0) @binding(5) var pbr_mra: texture_2d_array<f32>;
+@group(0) @binding(6) var pbr_sampler: sampler;
+@group(0) @binding(7) var<uniform> pbr_table: PbrTable;
+
+fn entity_material_slot(entity_index: u32) -> u32 {
+    if (entity_index >= 256u) {
+        return 0u;
+    }
+    let word = pbr_table.entity_slot[entity_index >> 2u];
+    let lane = entity_index & 3u;
+    if (lane == 0u) {
+        return word.x;
+    } else if (lane == 1u) {
+        return word.y;
+    } else if (lane == 2u) {
+        return word.z;
+    }
+    return word.w;
+}
+
+fn unpack_normal(sample: vec3<f32>, flip_y: bool, strength: f32) -> vec3<f32> {
+    var n = sample * 2.0 - vec3<f32>(1.0);
+    if (flip_y) {
+        n.y = -n.y;
+    }
+    n.x = n.x * strength;
+    n.y = n.y * strength;
+    return normalize(n);
+}
+
 fn radiance(direction: vec3<f32>, roughness: f32) -> vec3<f32> {
     let lod = roughness * f32(textureNumLevels(studio) - 1u);
     return 3.0 * textureSampleLevel(studio, studio_filter, direction, lod).rgb;
@@ -61,18 +104,23 @@ fn key_specular(n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> ve
 
 // Schlick Fresnel with a roughness-limited grazing response. Metals tint
 // reflected light and contribute no diffuse term.
-fn shade_studio(n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, roughness: f32, metal: f32) -> vec3<f32> {
+fn shade_studio_ao(n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, roughness: f32, metal: f32, ao: f32) -> vec3<f32> {
     let f0 = mix(vec3<f32>(0.04), base, metal);
     let grazing = pow(1.0 - clamp(dot(n, v),0.0,1.0), 5.0);
     let fresnel = mix(f0, max(f0, vec3<f32>(1.0 - roughness)), grazing);
     let reflected = radiance(reflect(-v, n), roughness);
     // A neutral diffuse return from the studio walls softens the broadest lobe.
-    let bounce = mix(vec3<f32>(0.76), radiance(n, 1.0), 0.55);
-    let lit = 1.25 * key_specular(n, v, roughness, f0) + fresnel * reflected
+    let bounce = mix(vec3<f32>(0.76), radiance(n, 1.0), 0.55) * ao;
+    let spec_ao = mix(0.55, 1.0, ao);
+    let lit = 1.25 * key_specular(n, v, roughness, f0) + fresnel * reflected * spec_ao
             + (1.0 - fresnel) * (1.0 - metal) * base * bounce;
     // Roll high radiance into the display range without clipping bright panels.
     let high = max(lit - 0.65, vec3<f32>(0.0));
     return min(lit, vec3<f32>(0.65)) + high / (1.0 + high / 0.35);
+}
+
+fn shade_studio(n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, roughness: f32, metal: f32) -> vec3<f32> {
+    return shade_studio_ao(n, v, base, roughness, metal, 1.0);
 }
 
 struct In {
@@ -89,6 +137,7 @@ struct Out {
     @location(0) normal: vec3<f32>,
     @location(1) world_pos: vec3<f32>,
     @location(2) tint: vec3<f32>,
+    @location(3) @interpolate(flat) entity_index: u32,
 };
 
 struct HOut {
@@ -172,6 +221,7 @@ fn vs_surface(in: In) -> Out {
     out.normal = in.normal;
     out.tint = select(vec3<f32>(0.0), in.other, in.id == 0u);
     out.world_pos = in.position;
+    out.entity_index = in.id >> 16u;
     return out;
 }
 
@@ -273,9 +323,56 @@ fn exterior(in: Out) -> vec4<f32> {
     let n = normalize(in.normal);
     let v = view_dir(in.world_pos);
     let reference = any(in.tint > vec3<f32>(0.0));
-    let mat = select(uniforms.material, vec4<f32>(in.tint, 0.38), reference);
-    let metallic = select(uniforms.metallic, 1.0, reference);
-    return vec4<f32>(shade_studio(n, v, mat.rgb, mat.a, metallic), 1.0);
+    if (reference) {
+        return vec4<f32>(shade_studio(n, v, in.tint, 0.38, 1.0), 1.0);
+    }
+    let slot = entity_material_slot(in.entity_index);
+    let pbr = pbr_table.materials[min(slot, 31u)];
+    let flags = pbr.layer_flags.y;
+    let is_textured = (flags & 1u) != 0u;
+    if (!is_textured) {
+        if (slot == 0u) {
+            return vec4<f32>(shade_studio(n, v, uniforms.material.rgb, uniforms.material.a, uniforms.metallic), 1.0);
+        }
+        return vec4<f32>(shade_studio(n, v, pbr.base_color_roughness.rgb, pbr.base_color_roughness.a, pbr.params.x), 1.0);
+    }
+
+    // Physical-scale triplanar projection (world millimetres / tile_mm).
+    let inv_tile = 1.0 / max(pbr.params.y, 1.0);
+    let uv_x = in.world_pos.yz * inv_tile;
+    let uv_y = in.world_pos.xz * inv_tile;
+    let uv_z = in.world_pos.xy * inv_tile;
+
+    var blend = pow(abs(n), vec3<f32>(4.0));
+    blend = blend / max(blend.x + blend.y + blend.z, 1.0e-5);
+
+    let layer = i32(pbr.layer_flags.x);
+    let alb_x = textureSample(pbr_albedo, pbr_sampler, uv_x, layer).rgb;
+    let alb_y = textureSample(pbr_albedo, pbr_sampler, uv_y, layer).rgb;
+    let alb_z = textureSample(pbr_albedo, pbr_sampler, uv_z, layer).rgb;
+    let albedo = (alb_x * blend.x + alb_y * blend.y + alb_z * blend.z) * pbr.base_color_roughness.rgb;
+
+    let mra_x = textureSample(pbr_mra, pbr_sampler, uv_x, layer).rg;
+    let mra_y = textureSample(pbr_mra, pbr_sampler, uv_y, layer).rg;
+    let mra_z = textureSample(pbr_mra, pbr_sampler, uv_z, layer).rg;
+    let mra = mra_x * blend.x + mra_y * blend.y + mra_z * blend.z;
+
+    let roughness = clamp(mra.x * pbr.base_color_roughness.a, 0.04, 1.0);
+    let ao = mix(1.0, mra.y, pbr.params.w);
+
+    // Whiteout triplanar normal perturbation (no UV tangents needed on B-Rep surfaces).
+    let flip_y = (flags & 2u) != 0u;
+    let n_str = pbr.params.z;
+    let tn_x = unpack_normal(textureSample(pbr_normal, pbr_sampler, uv_x, layer).rgb, flip_y, n_str);
+    let tn_y = unpack_normal(textureSample(pbr_normal, pbr_sampler, uv_y, layer).rgb, flip_y, n_str);
+    let tn_z = unpack_normal(textureSample(pbr_normal, pbr_sampler, uv_z, layer).rgb, flip_y, n_str);
+
+    let wn_x = vec3<f32>(n.x, tn_x.x + n.y, tn_x.y + n.z);
+    let wn_y = vec3<f32>(tn_y.x + n.x, n.y, tn_y.y + n.z);
+    let wn_z = vec3<f32>(tn_z.x + n.x, tn_z.y + n.y, n.z);
+    let perturbed_n = normalize(wn_x * blend.x + wn_y * blend.y + wn_z * blend.z);
+
+    return vec4<f32>(shade_studio_ao(perturbed_n, v, albedo, roughness, pbr.params.x, ao), 1.0);
 }
 
 @fragment

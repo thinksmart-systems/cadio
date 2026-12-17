@@ -136,10 +136,13 @@ pub fn software_capture(
 }
 
 /// Studio rendering options active during a `view.capture` call.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CaptureStyle {
     pub display: DisplayStyle,
     pub material: MaterialPreset,
+    pub material_override: Option<String>,
+    pub entity_materials: std::collections::BTreeMap<String, String>,
+    pub pbr_packs: std::collections::BTreeMap<String, super::LoadedPbrPack>,
     pub section_plane: [f32; 4],
     pub ground_shadow: bool,
     pub dark_theme: Option<bool>,
@@ -150,6 +153,9 @@ impl Default for CaptureStyle {
         Self {
             display: DisplayStyle::default(),
             material: MaterialPreset::default(),
+            material_override: None,
+            entity_materials: std::collections::BTreeMap::new(),
+            pbr_packs: std::collections::BTreeMap::new(),
             section_plane: [0.0; 4],
             ground_shadow: true,
             dark_theme: None,
@@ -158,7 +164,7 @@ impl Default for CaptureStyle {
 }
 
 std::thread_local! {
-    static CAPTURE_STYLE: std::cell::Cell<Option<CaptureStyle>> = const { std::cell::Cell::new(None) };
+    static CAPTURE_STYLE: std::cell::RefCell<Option<CaptureStyle>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Run `f` with `style` scoped as the active headless `view.capture` configuration on this thread.
@@ -166,17 +172,17 @@ pub fn with_capture_style<R>(style: CaptureStyle, f: impl FnOnce() -> R) -> R {
     struct Reset(Option<CaptureStyle>);
     impl Drop for Reset {
         fn drop(&mut self) {
-            CAPTURE_STYLE.with(|slot| slot.set(self.0));
+            CAPTURE_STYLE.with(|slot| *slot.borrow_mut() = self.0.take());
         }
     }
-    let previous = CAPTURE_STYLE.with(|slot| slot.replace(Some(style)));
+    let previous = CAPTURE_STYLE.with(|slot| slot.borrow_mut().replace(style));
     let _reset = Reset(previous);
     f()
 }
 
 /// Active [`CaptureStyle`] for the in-progress `view.capture` call on this thread, if any.
 pub fn active_capture_style() -> Option<CaptureStyle> {
-    CAPTURE_STYLE.with(|slot| slot.get())
+    CAPTURE_STYLE.with(|slot| slot.borrow().clone())
 }
 
 /// Interface state at the moment of a call. Read-only for commands, and empty in

@@ -81,6 +81,42 @@ pub(super) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 2,
                 wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             ),
+            fragment(
+                3,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+            ),
+            fragment(
+                4,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+            ),
+            fragment(
+                5,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+            ),
+            fragment(
+                6,
+                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            ),
+            fragment(
+                7,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            ),
         ],
     })
 }
@@ -90,6 +126,7 @@ pub(super) fn bind(
     queue: &wgpu::Queue,
     layout: &wgpu::BindGroupLayout,
     uniforms: &wgpu::Buffer,
+    pbr: &super::pbr::PbrLibrary,
 ) -> wgpu::BindGroup {
     static MAP: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(studio);
     let cube = device
@@ -137,6 +174,26 @@ pub(super) fn bind(
             wgpu::BindGroupEntry {
                 binding: 2,
                 resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(pbr.albedo_view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(pbr.normal_view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(pbr.mra_view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::Sampler(pbr.sampler()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: pbr.table_buffer().as_entire_binding(),
             },
         ],
     })
