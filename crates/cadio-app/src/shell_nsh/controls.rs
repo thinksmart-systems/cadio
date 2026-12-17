@@ -1189,6 +1189,11 @@ pub fn workbench(
     });
     let diff_open = computed(move || diff_state.get().0);
     let patch_pending = computed(move || diff_state.get().1);
+    let task_open = computed(move || {
+        changed.get();
+        w.read(workspace::has_task)
+    });
+    let prop_focus = computed(move || drawing_open.get() || task_open.get());
     let source_side = computed(move || source_open.get().0 && !split.get());
     let dock_override = signal(None::<dock::Side>);
     dock::install_auto_focus(
@@ -1196,12 +1201,9 @@ pub fn workbench(
         agent_open,
         source_side,
         design_open,
+        prop_focus,
         dock_override,
     );
-    let task_open = computed(move || {
-        changed.get();
-        w.read(workspace::has_task)
-    });
     let side = computed(move || {
         dock::resolve_side(dock::DockInputs {
             side_open: side_open.get(),
@@ -1428,9 +1430,8 @@ pub fn workbench(
                     if active == dock::Side::Closed {
                         return view();
                     }
-                    let show_tabs = (diff_open.get() || agent_open.get())
-                        && !drawing_open.get()
-                        && !task_open.get();
+                    let show_tabs = diff_open.get() || agent_open.get();
+                    let p_focus = prop_focus.get();
                     let content = match active {
                         dock::Side::Closed => view(),
                         dock::Side::Source => super::source::panel(w),
@@ -1461,8 +1462,8 @@ pub fn workbench(
                             active,
                             diff_open.get(),
                             patch_pending.get(),
-                            source_side.get(),
-                            design_open.get(),
+                            source_side.get() && !p_focus,
+                            design_open.get() && !p_focus,
                             agent_open.get(),
                             dock_override,
                         ));

@@ -33,16 +33,17 @@ pub(super) fn resolve_side(input: DockInputs) -> Side {
     if !(input.side_open || input.diff_open || input.agent_open) {
         return Side::Closed;
     }
-    if input.drawing_open || input.task_open {
-        return Side::Properties;
-    }
+    let prop_focus = input.drawing_open || input.task_open;
     match input.override_tab {
         Some(Side::Diff) if input.diff_open => return Side::Diff,
-        Some(Side::Source) if input.source_side => return Side::Source,
+        Some(Side::Source) if input.source_side && !prop_focus => return Side::Source,
         Some(Side::Review) if input.agent_open => return Side::Review,
-        Some(Side::Design) if input.design_open => return Side::Design,
+        Some(Side::Design) if input.design_open && !prop_focus => return Side::Design,
         Some(Side::Properties) if input.diff_open || input.agent_open => return Side::Properties,
         _ => {}
+    }
+    if prop_focus {
+        return Side::Properties;
     }
     if input.diff_open {
         Side::Diff
@@ -79,26 +80,32 @@ pub(super) fn install_auto_focus(
     agent_open: Memo<bool>,
     source_side: Memo<bool>,
     design_open: Memo<bool>,
+    prop_focus: Memo<bool>,
     dock_override: Signal<Option<Side>>,
 ) {
-    let prev = std::cell::Cell::new((false, 0u64, false, false));
+    let prev = std::cell::Cell::new((false, 0u64, false, false, false));
     effect(move || {
         let (d_open, _, d_gen) = diff_state.get();
         let a_open = agent_open.get();
         let s_open = source_side.get();
         let des_open = design_open.get();
-        let (was_d, was_gen, was_a, was_s) = prev.replace((d_open, d_gen, a_open, s_open));
-        if d_open && (!was_d || d_gen != was_gen) {
+        let p_focus = prop_focus.get();
+        let (was_d, was_gen, was_a, was_s, was_p) =
+            prev.replace((d_open, d_gen, a_open, s_open, p_focus));
+        if p_focus && !was_p {
+            dock_override.set(None);
+        } else if d_open && (!was_d || d_gen != was_gen) {
             dock_override.set(Some(Side::Diff));
-        } else if s_open && !was_s {
+        } else if s_open && !was_s && !p_focus {
             dock_override.set(Some(Side::Source));
         } else if a_open && !was_a {
             dock_override.set(Some(Side::Review));
         } else if (!d_open && !a_open)
             || (matches!(dock_override.get_untracked(), Some(Side::Diff)) && !d_open)
-            || (matches!(dock_override.get_untracked(), Some(Side::Source)) && !s_open)
+            || (matches!(dock_override.get_untracked(), Some(Side::Source)) && (!s_open || p_focus))
             || (matches!(dock_override.get_untracked(), Some(Side::Review)) && !a_open)
-            || (matches!(dock_override.get_untracked(), Some(Side::Design)) && !des_open)
+            || (matches!(dock_override.get_untracked(), Some(Side::Design))
+                && (!des_open || p_focus))
         {
             dock_override.set(None);
         }
@@ -257,6 +264,26 @@ mod tests {
                 ..Default::default()
             }),
             Side::Design
+        );
+        // Drawing/task mode defaults to Properties but still allows switching to Diff/Agent.
+        assert_eq!(
+            resolve_side(DockInputs {
+                side_open: true,
+                drawing_open: true,
+                agent_open: true,
+                ..Default::default()
+            }),
+            Side::Properties
+        );
+        assert_eq!(
+            resolve_side(DockInputs {
+                side_open: true,
+                drawing_open: true,
+                agent_open: true,
+                override_tab: Some(Side::Review),
+                ..Default::default()
+            }),
+            Side::Review
         );
     }
 }
