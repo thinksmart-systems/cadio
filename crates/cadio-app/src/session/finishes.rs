@@ -174,7 +174,7 @@ impl Session {
             &body,
             top.segment,
             top.radius,
-            cadio_model::Tolerance::for_scale(body.tolerance.linear.max(1e-6)),
+            cadio_model::Tolerance::for_scale(body.tolerance.linear().max(1e-6)),
         )
         .map_err(|error| error.to_string())
     }

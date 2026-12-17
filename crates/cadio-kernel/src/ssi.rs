@@ -104,10 +104,10 @@ pub fn intersect_surfaces(
     domain_b: Domain,
     tolerance: Tolerance,
 ) -> Result<SsiOutcome, SsiError> {
-    if !tolerance.linear.is_finite()
-        || tolerance.linear <= 0.0
-        || !tolerance.angular.is_finite()
-        || tolerance.angular <= 0.0
+    if !tolerance.linear().is_finite()
+        || tolerance.linear() <= 0.0
+        || !tolerance.angular().is_finite()
+        || tolerance.angular() <= 0.0
     {
         return Err(SsiError::InvalidTolerance);
     }
@@ -130,8 +130,8 @@ pub fn intersect_surfaces(
         Some(SurfaceRelation::TangentPoint { point, normal }) => {
             // A tangency of the unbounded surfaces is an intersection only where both patches
             // carry the touching point.
-            if on_patch(a, domain_a, point, tolerance.linear)
-                && on_patch(b, domain_b, point, tolerance.linear)
+            if on_patch(a, domain_a, point, tolerance.linear())
+                && on_patch(b, domain_b, point, tolerance.linear())
             {
                 Ok(SsiOutcome::TangentPoint { point, normal })
             } else {
@@ -178,7 +178,7 @@ fn refused(what: &'static str) -> SsiError {
 /// The distance the march itself solves to: two orders below the stated tolerance, so the samples
 /// a fit interpolates are far more accurate than the agreement the caller asked for.
 fn precision(tolerance: Tolerance) -> f64 {
-    tolerance.linear * 0.01
+    tolerance.linear() * 0.01
 }
 
 fn checked_surface(surface: &SurfaceDef) -> Result<(), SsiError> {
@@ -344,8 +344,8 @@ fn transverse_or_tangent(
                     }
                     Some(TangencyKind::Elliptic { point, normal }) => {
                         if tangent_outcome.is_none()
-                            && on_patch(a, domain_a, point, tolerance.linear)
-                            && on_patch(b, domain_b, point, tolerance.linear)
+                            && on_patch(a, domain_a, point, tolerance.linear())
+                            && on_patch(b, domain_b, point, tolerance.linear())
                         {
                             tangent_outcome = Some(SsiOutcome::TangentPoint { point, normal });
                         }
@@ -353,8 +353,8 @@ fn transverse_or_tangent(
                     }
                     Some(TangencyKind::Parabolic { point, direction }) => {
                         if tangent_outcome.is_none()
-                            && on_patch(a, domain_a, point, tolerance.linear)
-                            && on_patch(b, domain_b, point, tolerance.linear)
+                            && on_patch(a, domain_a, point, tolerance.linear())
+                            && on_patch(b, domain_b, point, tolerance.linear())
                         {
                             tangent_outcome = Some(SsiOutcome::TangentLine {
                                 origin: point,
@@ -377,15 +377,15 @@ fn transverse_or_tangent(
                 if tangent_outcome.is_none() {
                     match kind {
                         TangencyKind::Elliptic { point, normal } => {
-                            if on_patch(a, domain_a, point, tolerance.linear)
-                                && on_patch(b, domain_b, point, tolerance.linear)
+                            if on_patch(a, domain_a, point, tolerance.linear())
+                                && on_patch(b, domain_b, point, tolerance.linear())
                             {
                                 tangent_outcome = Some(SsiOutcome::TangentPoint { point, normal });
                             }
                         }
                         TangencyKind::Parabolic { point, direction } => {
-                            if on_patch(a, domain_a, point, tolerance.linear)
-                                && on_patch(b, domain_b, point, tolerance.linear)
+                            if on_patch(a, domain_a, point, tolerance.linear())
+                                && on_patch(b, domain_b, point, tolerance.linear())
                             {
                                 tangent_outcome = Some(SsiOutcome::TangentLine {
                                     origin: point,
@@ -408,8 +408,8 @@ fn transverse_or_tangent(
                     parabolic_line_trace(a, b, &trace, tolerance)
             {
                 if tangent_outcome.is_none()
-                    && on_patch(a, domain_a, point, tolerance.linear)
-                    && on_patch(b, domain_b, point, tolerance.linear)
+                    && on_patch(a, domain_a, point, tolerance.linear())
+                    && on_patch(b, domain_b, point, tolerance.linear())
                 {
                     tangent_outcome = Some(SsiOutcome::TangentLine {
                         origin: point,
@@ -497,7 +497,7 @@ fn on_trail(
     tolerance: Tolerance,
     scale: f64,
 ) -> bool {
-    let reach = (tolerance.linear * 16.0).max(scale * 1e-5);
+    let reach = (tolerance.linear() * 16.0).max(scale * 1e-5);
     let point = a.eval(seed.get(U_A), seed.get(V_A)).point;
     let (distance, along_trail) = trail_distance(trace, point);
     if distance > reach {
@@ -599,7 +599,7 @@ fn patches_overlap(
                 let u = lerp(patch_a.domain.u0, patch_a.domain.u1, row, PATCH_SAMPLES);
                 for column in 0..=PATCH_SAMPLES {
                     let v = lerp(patch_a.domain.v0, patch_a.domain.v1, column, PATCH_SAMPLES);
-                    if on_patch(b, patch_b.domain, a.eval(u, v).point, tolerance.linear) {
+                    if on_patch(b, patch_b.domain, a.eval(u, v).point, tolerance.linear()) {
                         return true;
                     }
                 }
@@ -625,7 +625,7 @@ fn patches(surface: &SurfaceDef, domain: Domain, tolerance: Tolerance) -> Vec<Pa
             // A patch's samples do not reach its corner of a curved patch, and a branch crossing
             // near a patch edge must still be found: the margin is the caller's tolerance plus a
             // fraction of the patch's own size.
-            let margin = tolerance.linear * 4.0 + 0.05 * bounds.diagonal();
+            let margin = tolerance.linear() * 4.0 + 0.05 * bounds.diagonal();
             patches.push(Patch {
                 domain: patch_domain,
                 bounds: bounds.expanded(margin),
@@ -1061,7 +1061,7 @@ fn trace_branch(
     backward.reverse();
     backward.push(start);
     backward.extend(forward);
-    let min_sep = (scale * 1e-6).max(tolerance.linear * 1e-2);
+    let min_sep = (scale * 1e-6).max(tolerance.linear() * 1e-2);
     let mut deduped: Vec<Sample> = Vec::with_capacity(backward.len());
     for (idx, sample) in backward.iter().enumerate() {
         let count = deduped.len();
@@ -1176,7 +1176,7 @@ fn walk(
             }
             Some(Advanced::Boundary(next)) => {
                 let next_sample = sample_at(a, b, next);
-                let min_sep = (scale * 1e-6).max(tolerance.linear * 1e-2);
+                let min_sep = (scale * 1e-6).max(tolerance.linear() * 1e-2);
                 if next_sample.point.distance(point) > min_sep || samples.is_empty() {
                     samples.push(next_sample);
                 } else if let Some(last) = samples.last_mut() {
@@ -1270,7 +1270,7 @@ fn advance(
         _ => None,
     };
     let mut along_tangent = params;
-    if frame_a.normal.cross(frame_b.normal).length() <= tolerance.angular.max(1e-12) {
+    if frame_a.normal.cross(frame_b.normal).length() <= tolerance.angular().max(1e-12) {
         for index in [U_A, V_A, U_B, V_B] {
             along_tangent.set(index, params.get(index) + rates[index] * reach);
         }
@@ -1327,7 +1327,7 @@ fn intersection_tangent(
     let frame_b = b.eval(params.get(U_B), params.get(V_B));
     let cross = frame_a.normal.cross(frame_b.normal);
     let length = cross.length();
-    if !length.is_finite() || length <= tolerance.angular.max(1e-12) {
+    if !length.is_finite() || length <= tolerance.angular().max(1e-12) {
         return None;
     }
     cross.normalized()
@@ -1355,7 +1355,7 @@ fn curvature_step(
         params.get(V_B),
     ));
     if curvature > 0.0 {
-        let chord = (8.0 * tolerance.linear / curvature).sqrt();
+        let chord = (8.0 * tolerance.linear() / curvature).sqrt();
         chord.max(base_step.min(1.0 / (256.0 * curvature)))
     } else {
         f64::INFINITY
@@ -1467,7 +1467,7 @@ fn correct_on_boundary(
     pinned.set(fixed, value);
     // Solve boundary endpoints to near machine precision so adjacent seam-patched faces meet at
     // the exact same point regardless of which side the march approached the seam from.
-    let tight = (tolerance.linear * 1e-6).max(1e-13);
+    let tight = (tolerance.linear() * 1e-6).max(1e-13);
     let end = correct_holding_to(a, b, pinned, fixed, tight)
         .or_else(|| correct_holding(a, b, pinned, fixed, tolerance))?;
     for index in (0..4).filter(|index| *index != fixed) {
@@ -1989,7 +1989,7 @@ fn fit_branch(
         return Err(SsiError::Fitting("a branch of fewer than three samples"));
     }
     let ts = chord_params(&points);
-    let target = tolerance.linear;
+    let target = tolerance.linear();
     let mut fallback: Option<SsiBranch> = None;
     let mut previous = 0;
     for budget in ANCHOR_BUDGET {
@@ -2218,7 +2218,7 @@ fn classify_tangent_point(
     params: Params,
     tolerance: Tolerance,
 ) -> Option<TangencyKind> {
-    classify_tangent_point_with_ang(a, b, params, tolerance.angular.max(1e-5))
+    classify_tangent_point_with_ang(a, b, params, tolerance.angular().max(1e-5))
 }
 
 fn classify_tangent_point_with_ang(
@@ -2317,8 +2317,8 @@ fn tangent_loop_center(
     trace: &Trace,
     tolerance: Tolerance,
 ) -> Option<TangencyKind> {
-    let ang_tol = tolerance.angular.max(1e-3);
-    let dist_tol = tolerance.linear * 10.0;
+    let ang_tol = tolerance.angular().max(1e-3);
+    let dist_tol = tolerance.linear() * 10.0;
     for s in [&trace.samples[0], &trace.samples[trace.samples.len() / 2]] {
         let da = evaluate_d2(a, s.ua, s.va);
         let db = evaluate_d2(b, s.ub, s.vb);
@@ -2342,7 +2342,7 @@ fn tangent_loop_center(
     let center = Params([sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n]);
     let da = evaluate_d2(a, center.get(U_A), center.get(V_A));
     let db = evaluate_d2(b, center.get(U_B), center.get(V_B));
-    if da.point.distance(db.point) > tolerance.linear * 100.0 {
+    if da.point.distance(db.point) > tolerance.linear() * 100.0 {
         return None;
     }
     match classify_tangent_point_with_ang(a, b, center, ang_tol) {
@@ -2357,8 +2357,8 @@ fn parabolic_line_trace(
     trace: &Trace,
     tolerance: Tolerance,
 ) -> Option<TangencyKind> {
-    let ang_tol = tolerance.angular.max(1e-3);
-    let dist_tol = tolerance.linear * 10.0;
+    let ang_tol = tolerance.angular().max(1e-3);
+    let dist_tol = tolerance.linear() * 10.0;
     for s in [
         &trace.samples[0],
         &trace.samples[trace.samples.len() / 2],
@@ -2443,7 +2443,7 @@ mod tests {
                     on_b.distance(point)
                 );
                 assert!(
-                    on_a.distance(on_b) <= tolerance.linear,
+                    on_a.distance(on_b) <= tolerance.linear(),
                     "the parameter curves agree: {:e}",
                     on_a.distance(on_b)
                 );
@@ -2625,12 +2625,7 @@ mod tests {
     fn a_bad_tolerance_or_domain_is_refused_by_name() {
         let plane = cross_section(1.0);
         let domain = Domain::new(-1.0, 1.0, -1.0, 1.0);
-        let mut tolerance = Tolerance::for_scale(1.0);
-        tolerance.linear = 0.0;
-        assert_eq!(
-            intersect_surfaces(&plane, domain, &plane, domain, tolerance),
-            Err(SsiError::InvalidTolerance)
-        );
+        assert!(Tolerance::for_scale(1.0).with_linear(0.0).is_none());
         assert_eq!(
             intersect_surfaces(
                 &plane,

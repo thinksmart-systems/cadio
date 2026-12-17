@@ -50,7 +50,7 @@ pub(super) fn cut_sources(
 ) -> Result<Vec<Source>, FaceSplitError> {
     let mut sources = Vec::with_capacity(splits.len());
     for (index, split) in splits.iter().enumerate() {
-        if !pcurve::agrees(surface, &split.curve_3d, &split.pcurve, tolerance.linear) {
+        if !pcurve::agrees(surface, &split.curve_3d, &split.pcurve, tolerance.linear()) {
             return Err(FaceSplitError::SplitCurveOffSurface { index });
         }
         let crossings = seam_crossings(&split.pcurve, chart);

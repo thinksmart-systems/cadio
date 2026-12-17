@@ -280,7 +280,7 @@ fn shell_topology_journal(
     let sig_after = signatures_of(after, &after_ids);
 
     let mut matched_after_faces: BTreeSet<EntityId> = BTreeSet::new();
-    let plane_tol = (tolerance.linear * 10.0).max(1e-5);
+    let plane_tol = (tolerance.linear() * 10.0).max(1e-5);
 
     for face in &before_faces {
         if open_set.contains(&face.id) {
@@ -838,10 +838,10 @@ pub fn thicken_sheet(
 // -------------------------------------------------------------------------------------------------
 
 fn check_tolerance(tolerance: Tolerance) -> Result<(), KernelError> {
-    if !(tolerance.linear.is_finite()
-        && tolerance.linear > 0.0
-        && tolerance.angular.is_finite()
-        && tolerance.angular > 0.0)
+    if !(tolerance.linear().is_finite()
+        && tolerance.linear() > 0.0
+        && tolerance.angular().is_finite()
+        && tolerance.angular() > 0.0)
     {
         return Err(KernelError::Degenerate {
             what: "tolerance must be positive and finite",
@@ -918,7 +918,7 @@ fn select_extreme_faces(
             let centroid = face_centroid(body, face);
             let mut normal = match surface {
                 SurfaceDef::Plane { normal, .. } => *normal,
-                SurfaceDef::Nurbs(ns) => crate::nurbs::support_plane(ns, tolerance.linear)
+                SurfaceDef::Nurbs(ns) => crate::nurbs::support_plane(ns, tolerance.linear())
                     .map_or(Vector3::ZERO, |(_, normal)| normal),
                 _ => pcurve::parameters(surface, centroid)
                     .map_or(Vector3::ZERO, |(u, v)| surface.eval(u, v).normal),
@@ -949,7 +949,7 @@ fn select_extreme_faces(
             .unwrap_or(0.0);
         let ids: Vec<EntityId> = scored
             .iter()
-            .filter(|s| s.1 > 1.0 - 1e-6 && (s.2 - top_height).abs() <= tolerance.linear * 10.0)
+            .filter(|s| s.1 > 1.0 - 1e-6 && (s.2 - top_height).abs() <= tolerance.linear() * 10.0)
             .map(|s| s.0)
             .collect();
         if !ids.is_empty() {
@@ -1052,7 +1052,7 @@ fn is_convex_planar(body: &Body, tolerance: Tolerance) -> bool {
     for vertex in &body.vertices {
         for (origin, outward) in &planes {
             let distance = (Vector3::from(vertex.point) - Vector3::from(*origin)).dot(*outward);
-            if distance > tolerance.linear {
+            if distance > tolerance.linear() {
                 return false;
             }
         }
@@ -1176,7 +1176,7 @@ fn concave_planar_shell(
     for edge in &body.edges {
         let p0 = new_vertex_pts[&edge.vertices[0]];
         let p1 = new_vertex_pts[&edge.vertices[1]];
-        if p0.distance(p1) <= tolerance.linear {
+        if p0.distance(p1) <= tolerance.linear() {
             return Err(KernelError::Degenerate {
                 what: "wall is thicker than a feature edge",
             });
@@ -1407,7 +1407,7 @@ fn assemble_curved_shell(
                 if let Some((plane_origin, plane_normal)) = rim_plane
                     && let Some(unit_n) = plane_normal.normalized()
                 {
-                    let plane_tol = (tolerance.linear * 10.0).max(1e-6);
+                    let plane_tol = (tolerance.linear() * 10.0).max(1e-6);
                     all_rim_in_one_plane = face.loops[0].coedges.iter().all(|coedge| {
                         let Some(&in_eid) = map.edge_map.get(&coedge.edge) else {
                             return false;
@@ -1656,7 +1656,7 @@ fn offset_solid_mapped_with_open_step(
         // A planar spline can end at a pole. Its offset is still a plane,
         // even when the new trim crosses the old patch's radial boundaries.
         let plane = match surface {
-            SurfaceDef::Nurbs(ns) => crate::nurbs::support_plane(ns, tolerance.linear)
+            SurfaceDef::Nurbs(ns) => crate::nurbs::support_plane(ns, tolerance.linear())
                 .map(|(p, n)| SurfaceDef::plane(p, n)),
             _ => None,
         };
@@ -1721,7 +1721,7 @@ fn offset_solid_mapped_with_open_step(
         }
         // Only retain tangent extension on faces whose solved vertices actually fall outside
         // the unextended carrier surface's domain or miss it beyond residual tolerance.
-        let residual_limit = (tolerance.linear * 10.0).max(1e-5);
+        let residual_limit = (tolerance.linear() * 10.0).max(1e-5);
         for (idx, (fid, orig_surf, _, _)) in face_offsets.iter_mut().enumerate() {
             let Some(face) = find_face(body, *fid) else {
                 continue;
@@ -1745,7 +1745,7 @@ fn offset_solid_mapped_with_open_step(
                             let ok = if let Some(([u0, u1], [v0, v1])) = orig_domain {
                                 extended_offsets[idx]
                                     .1
-                                    .closest_point(pt, None, tolerance.linear)
+                                    .closest_point(pt, None, tolerance.linear())
                                     .is_some_and(|p| {
                                         p.distance <= residual_limit
                                             && p.u >= u0 - 1e-7
@@ -1755,7 +1755,7 @@ fn offset_solid_mapped_with_open_step(
                                     })
                             } else {
                                 orig_surf
-                                    .closest_point(pt, None, tolerance.linear)
+                                    .closest_point(pt, None, tolerance.linear())
                                     .is_some_and(|p| p.distance <= residual_limit)
                             };
                             if !ok {
@@ -1798,7 +1798,7 @@ fn offset_solid_mapped_with_open_step(
             }
         }
     }
-    let tol_lin = tolerance.linear.max(body.tolerance.linear);
+    let tol_lin = tolerance.linear().max(body.tolerance.linear());
     let collapsed =
         crate::direct::detect_collapsed_faces(body, &working_body, &new_vertex_pts, tol_lin);
 
@@ -1904,7 +1904,7 @@ fn fill_nurbs_trim_pcurves(body: &mut Body) {
                         && let Some(edge) = body.edge(coedge.edge)
                         && let Some(curve) = body.curve(edge.curve)
                         && let Some(trim) =
-                            crate::nurbs::fit::on_surface(surf, curve, edge.tolerance.linear)
+                            crate::nurbs::fit::on_surface(surf, curve, edge.tolerance.linear())
                     {
                         updates.push((s_idx, f_idx, l_idx, c_idx, trim));
                     }
@@ -1924,7 +1924,7 @@ fn offset_surface_def(
     distance: f64,
     tolerance: Tolerance,
 ) -> Result<(SurfaceDef, Option<Domain>), KernelError> {
-    let min_r = tolerance.linear.max(1e-9);
+    let min_r = tolerance.linear().max(1e-9);
     let sense_sign = match face.sense {
         Sense::Forward => 1.0,
         Sense::Reversed => -1.0,
@@ -2299,10 +2299,10 @@ fn offset_nurbs_surface_or_exact(
     }
 
     // Interpolate on a clamped cubic B-spline grid over `[u_low, u_high] x [v_low, v_high]`,
-    // refining if mid-span deviation exceeds `tolerance.linear`.
+    // refining if mid-span deviation exceeds `tolerance.linear()`.
     let mut n_u = (patch.control.len() + 2).clamp(6, 16);
     let mut n_v = (patch.control[0].len() + 2).clamp(6, 16);
-    let tol_limit = (tolerance.linear * 100.0).max(1e-4);
+    let tol_limit = (tolerance.linear() * 100.0).max(1e-4);
 
     loop {
         let knots_u = clamped_uniform_knots(u_low, u_high, 3, n_u);
@@ -2372,7 +2372,7 @@ fn offset_nurbs_surface_or_exact(
             }
         })?;
 
-        // Check mid-span fit accuracy against `tolerance.linear`.
+        // Check mid-span fit accuracy against `tolerance.linear()`.
         let mut max_err = 0.0_f64;
         let eval_steps = 12usize;
         for i in 0..=eval_steps {
@@ -2478,7 +2478,7 @@ fn compute_offset_vertex(
     for (_, _, old_s, new_s) in &incident {
         if let (SurfaceDef::Cone { apex: old_a, .. }, SurfaceDef::Cone { apex: new_a, .. }) =
             (old_s, new_s)
-            && vertex.point.distance(*old_a) <= tolerance.linear.max(1e-9)
+            && vertex.point.distance(*old_a) <= tolerance.linear().max(1e-9)
         {
             return Ok(*new_a);
         }
@@ -2500,9 +2500,9 @@ fn compute_offset_vertex(
             for j in (i + 1)..planes.len() {
                 for k in (j + 1)..planes.len() {
                     if let Some(pt) = intersect_three(planes[i], planes[j], planes[k]) {
-                        let ok = planes
-                            .iter()
-                            .all(|(o, n)| ((pt - *o).dot(*n)).abs() <= tolerance.linear.max(1e-6));
+                        let ok = planes.iter().all(|(o, n)| {
+                            ((pt - *o).dot(*n)).abs() <= tolerance.linear().max(1e-6)
+                        });
                         if ok {
                             return Ok(pt);
                         }
@@ -2569,11 +2569,9 @@ fn compute_offset_vertex(
     let mut seed_g = [0.0_f64; 3];
     for (_, face, old_s, new_s) in &incident {
         let n = surface_normal_at(old_s, face.sense, vertex.point);
-        let signed = if let Some(proj) = new_s.closest_point(vertex.point, None, tolerance.linear) {
-            (proj.point - vertex.point).dot(n)
-        } else {
-            distance
-        };
+        let signed = new_s
+            .closest_point(vertex.point, None, tolerance.linear())
+            .map_or(distance, |proj| (proj.point - vertex.point).dot(n));
         let nv = [n.x, n.y, n.z];
         for r in 0..3 {
             seed_g[r] += signed * nv[r];
@@ -2600,7 +2598,7 @@ fn compute_offset_vertex(
         let mut max_err = 0.0_f64;
 
         for (_, _, _, new_s) in &incident {
-            let Some(proj) = new_s.closest_point(x, None, tolerance.linear) else {
+            let Some(proj) = new_s.closest_point(x, None, tolerance.linear()) else {
                 continue;
             };
             let diff = x - proj.point;
@@ -2640,7 +2638,7 @@ fn compute_offset_vertex(
     }
 
     // Snap softly onto any incident analytic planes so coplanar vertices stay within strict plane tolerance.
-    let residual_limit = (tolerance.linear * 10.0).max(1e-5);
+    let residual_limit = (tolerance.linear() * 10.0).max(1e-5);
     let mut snapped = x;
     for _ in 0..2 {
         for (_, _, _, new_s) in &incident {
@@ -2654,7 +2652,7 @@ fn compute_offset_vertex(
     if snapped.distance(x) <= residual_limit
         && incident.iter().all(|(_, _, _, new_s)| {
             new_s
-                .closest_point(snapped, None, tolerance.linear)
+                .closest_point(snapped, None, tolerance.linear())
                 .is_some_and(|p| p.distance <= residual_limit)
         })
     {
@@ -2663,7 +2661,7 @@ fn compute_offset_vertex(
 
     // Verify final point lies on every incident offset surface within tolerance.
     for (_, _, _, new_s) in &incident {
-        let Some(proj) = new_s.closest_point(x, None, tolerance.linear) else {
+        let Some(proj) = new_s.closest_point(x, None, tolerance.linear()) else {
             return Err(KernelError::Degenerate {
                 what: "offset vertex projection failed",
             });
@@ -2733,7 +2731,7 @@ fn compute_offset_edge_curve(
 
     match old_curve {
         CurveDef::Line { .. } => {
-            if p0.distance(p1) <= tolerance.linear {
+            if p0.distance(p1) <= tolerance.linear() {
                 return Err(KernelError::Degenerate {
                     what: "edge collapsed during offset",
                 });
@@ -2752,7 +2750,7 @@ fn compute_offset_edge_curve(
                 let n = normal.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0));
                 let new_c = *centre + n * ((p0 - *centre).dot(n));
                 let new_r = p0.distance(new_c);
-                if new_r <= tolerance.linear {
+                if new_r <= tolerance.linear() {
                     return Err(KernelError::Degenerate {
                         what: "circle edge collapsed during offset",
                     });
@@ -2769,11 +2767,11 @@ fn compute_offset_edge_curve(
                 let q3 = circ.point_at(0.75);
                 let fits_surfs = adj_surfs.iter().all(|(_, _, new_s)| {
                     new_s
-                        .closest_point(q1, None, tolerance.linear)
-                        .is_some_and(|p| p.distance <= tolerance.linear)
+                        .closest_point(q1, None, tolerance.linear())
+                        .is_some_and(|p| p.distance <= tolerance.linear())
                         && new_s
-                            .closest_point(q3, None, tolerance.linear)
-                            .is_some_and(|p| p.distance <= tolerance.linear)
+                            .closest_point(q3, None, tolerance.linear())
+                            .is_some_and(|p| p.distance <= tolerance.linear())
                 });
                 if fits_surfs {
                     return Ok(circ);
@@ -2834,7 +2832,7 @@ fn project_point_onto_surfaces_with_seed(
     if surfs.len() == 1 {
         let proj = surfs[0]
             .2
-            .closest_point(seed, None, tolerance.linear)
+            .closest_point(seed, None, tolerance.linear())
             .ok_or(KernelError::Degenerate {
                 what: "offset curve point projection failed",
             })?;
@@ -2846,7 +2844,7 @@ fn project_point_onto_surfaces_with_seed(
         let mut g_vec = [0.0_f64; 3];
         let mut max_err = 0.0_f64;
         for (_, _, new_s) in surfs {
-            let Some(proj) = new_s.closest_point(x, None, tolerance.linear) else {
+            let Some(proj) = new_s.closest_point(x, None, tolerance.linear()) else {
                 continue;
             };
             let diff = x - proj.point;
@@ -2887,9 +2885,9 @@ fn project_point_onto_surfaces_with_seed(
             break;
         }
     }
-    let residual_limit = (tolerance.linear * 10.0).max(1e-5);
+    let residual_limit = (tolerance.linear() * 10.0).max(1e-5);
     for (_, _, new_s) in surfs {
-        let Some(proj) = new_s.closest_point(x, None, tolerance.linear) else {
+        let Some(proj) = new_s.closest_point(x, None, tolerance.linear()) else {
             return Err(KernelError::Degenerate {
                 what: "offset curve point projection failed",
             });
@@ -2984,8 +2982,8 @@ fn fit_offset_nurbs_curve(
             let p = curve.point_at(t);
             adj_surfs.iter().all(|(_, _, surface)| {
                 surface
-                    .closest_point(p, None, tolerance.linear)
-                    .is_some_and(|q| q.distance <= tolerance.linear * 0.5)
+                    .closest_point(p, None, tolerance.linear())
+                    .is_some_and(|q| q.distance <= tolerance.linear() * 0.5)
             })
         },
     )
@@ -3011,8 +3009,8 @@ fn build_open_rim_surface(
     let plane_fits = |origin: Point3, unit_n: Vector3| -> bool {
         (0..=4).all(|step| {
             let t = step as f64 / 4.0;
-            (c0.point_at(t) - origin).dot(unit_n).abs() <= tolerance.linear
-                && (c1.point_at(t) - origin).dot(unit_n).abs() <= tolerance.linear
+            (c0.point_at(t) - origin).dot(unit_n).abs() <= tolerance.linear()
+                && (c1.point_at(t) - origin).dot(unit_n).abs() <= tolerance.linear()
         })
     };
     // Check if both curves are lines and lie on a common plane within tolerance.
@@ -3021,7 +3019,7 @@ fn build_open_rim_surface(
         let v = p10 - p00;
         let n = u.cross(v);
         if let Some(unit_n) = n.normalized()
-            && ((p11 - p00).dot(unit_n)).abs() <= tolerance.linear
+            && ((p11 - p00).dot(unit_n)).abs() <= tolerance.linear()
             && plane_fits(p00, unit_n)
         {
             return Ok((SurfaceDef::plane(p00, unit_n), None));
@@ -3042,7 +3040,7 @@ fn build_open_rim_surface(
     ) = (c0, c1)
     {
         let ax = n0.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0));
-        if (*cen1 - *cen0).dot(ax).abs() <= tolerance.linear
+        if (*cen1 - *cen0).dot(ax).abs() <= tolerance.linear()
             && n0.dot(*n1).abs() > 1.0 - 1e-12
             && plane_fits(*cen0, ax)
         {
@@ -3050,16 +3048,16 @@ fn build_open_rim_surface(
         }
         // Check if coaxial cylinder (same radius, shifted along axis).
         if let (CurveDef::Circle { radius: r0, .. }, CurveDef::Circle { radius: r1, .. }) = (c0, c1)
-            && (r0 - r1).abs() <= tolerance.linear
+            && (r0 - r1).abs() <= tolerance.linear()
             && n0.dot(*n1).abs() > 1.0 - 1e-12
         {
             let radial_shift = (*cen1 - *cen0) - ax * ((*cen1 - *cen0).dot(ax));
-            let cyl_fits = radial_shift.length() <= tolerance.linear
+            let cyl_fits = radial_shift.length() <= tolerance.linear()
                 && (0..=4).all(|step| {
                     let t = step as f64 / 4.0;
                     let on_cyl = |pt: Point3| {
                         let out = pt - *cen0;
-                        ((out - ax * out.dot(ax)).length() - *r0).abs() <= tolerance.linear
+                        ((out - ax * out.dot(ax)).length() - *r0).abs() <= tolerance.linear()
                     };
                     on_cyl(c0.point_at(t)) && on_cyl(c1.point_at(t))
                 });
@@ -3489,7 +3487,7 @@ fn convex_body(
                 };
                 let inside = half_spaces.iter().all(|(origin, outward)| {
                     (Vector3::from(point) - Vector3::from(*origin)).dot(*outward)
-                        <= tolerance.linear
+                        <= tolerance.linear()
                 });
                 if !inside {
                     continue;
@@ -3741,7 +3739,7 @@ fn profile_hollow_any_plane(
         Ok(points) => points,
         Err(reason) => return Some(Err(refuse(reason))),
     };
-    let sagitta = (wall * 1e-3).max(tolerance.linear);
+    let sagitta = (wall * 1e-3).max(tolerance.linear());
     let Some(eroded) = erode_profile(&points, wall, sagitta) else {
         return Some(Err(refuse(
             "the wall is thicker than the body somewhere: the profile moved in by the wall crosses \
@@ -3768,7 +3766,7 @@ fn profile_hollow_any_plane(
     } else {
         top - wall
     };
-    if high - low <= tolerance.linear {
+    if high - low <= tolerance.linear() {
         return Some(Err(refuse(
             "the wall is thicker than the body: no height is left between the two faces it moves \
              in"
@@ -3849,10 +3847,10 @@ fn loop_points_in_basis(
                 if *radius <= 0.0 {
                     return Err("the cap's profile has an arc of no radius".to_owned());
                 }
-                let each = if tolerance.linear >= *radius {
+                let each = if tolerance.linear() >= *radius {
                     std::f64::consts::PI
                 } else {
-                    2.0 * (1.0 - tolerance.linear / *radius).acos()
+                    2.0 * (1.0 - tolerance.linear() / *radius).acos()
                 };
                 let sweep = span.abs();
                 let steps = ((sweep / each).ceil() as usize).clamp(1, 1024);

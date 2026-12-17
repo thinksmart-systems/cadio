@@ -236,11 +236,7 @@ fn refuse(reason: &'static str) -> KernelError {
 }
 
 fn max_tol(a: Tolerance, b: Tolerance) -> Tolerance {
-    Tolerance {
-        linear: a.linear.max(b.linear),
-        angular: a.angular.max(b.angular),
-        resolution: a.resolution.max(b.resolution),
-    }
+    a.union(b)
 }
 
 /// Apply a variable-radius rolling-ball fillet to a straight `edge` of a solid `body`, with radius
@@ -268,8 +264,8 @@ pub fn fillet_edge_variable(
             "the fillet radius must be a positive finite distance at both ends of the edge",
         ));
     }
-    if !(tolerance.linear.is_finite() && tolerance.linear > 0.0)
-        || !(tolerance.angular.is_finite() && tolerance.angular > 0.0)
+    if !(tolerance.linear().is_finite() && tolerance.linear() > 0.0)
+        || !(tolerance.angular().is_finite() && tolerance.angular() > 0.0)
     {
         return Err(KernelError::Degenerate {
             what: "a variable-radius fillet needs positive finite linear and angular tolerances",
@@ -277,7 +273,7 @@ pub fn fillet_edge_variable(
     }
 
     let op_tol = max_tol(tolerance, body.tolerance);
-    let reach = op_tol.linear;
+    let reach = op_tol.linear();
     let index = body.index();
 
     let target_edge = body.edge(edge).ok_or(KernelError::Degenerate {
@@ -576,7 +572,7 @@ fn inward_of_face(
     } else {
         0.0
     };
-    let slack = body.tolerance.linear.max(1e-12);
+    let slack = body.tolerance.linear().max(1e-12);
     let step = (extent * 1e-3).clamp(slack * 32.0, from.distance(to).max(1.0) * 0.1);
     let pos_in = point_in_loops_2d(&loops, Point2::new(0.0, step));
     let neg_in = point_in_loops_2d(&loops, Point2::new(0.0, -step));
@@ -706,7 +702,7 @@ fn build_canal_geometry(
                 "the two end-cap intersection curves cross each other on the canal surface",
             ));
         }
-        if radius_at(u0) <= op_tol.linear || radius_at(u1) <= op_tol.linear {
+        if radius_at(u0) <= op_tol.linear() || radius_at(u1) <= op_tol.linear() {
             return Err(refuse(
                 "the variable-radius fillet shrinks to zero before reaching an end-cap plane",
             ));
@@ -747,7 +743,7 @@ fn build_canal_geometry(
         knots_v: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
     };
 
-    let fit_tol = (op_tol.linear * 0.05).clamp(1e-11, 1e-5);
+    let fit_tol = (op_tol.linear() * 0.05).clamp(1e-11, 1e-5);
     let u0_at_0 = solve_u(&caps[0], 0.0)?;
     let u0_at_1 = solve_u(&caps[0], 1.0)?;
     let u1_at_0 = solve_u(&caps[1], 0.0)?;
@@ -819,7 +815,7 @@ fn validate_trim_bounds(
     canal: &CanalGeometry,
     op_tol: Tolerance,
 ) -> Result<(), KernelError> {
-    let reach = op_tol.linear;
+    let reach = op_tol.linear();
     for (k, cap) in caps.iter().enumerate() {
         let cap_edge_len = canal.contact_points[k][0].distance(canal.contact_points[k][1]);
         if cap_edge_len <= reach {

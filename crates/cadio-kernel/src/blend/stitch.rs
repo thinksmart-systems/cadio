@@ -180,7 +180,7 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
                             let u = if rev { 1.0 - t } else { t };
                             err = err.max(cv.point_at(t).distance(ribbon_surf.eval(u, 1.0).point));
                         }
-                        if err <= tolerance.linear {
+                        if err <= tolerance.linear() {
                             pc = Some(if rev {
                                 cadio_model::PCurve::Line2 {
                                     from: Point2::new(1.0, 1.0),
@@ -197,7 +197,7 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
                     } else {
                         f64::INFINITY
                     };
-                    if pc.is_none() || max_err > tolerance.linear {
+                    if pc.is_none() || max_err > tolerance.linear() {
                         pc = parting::PartingContext::project_curve_pcurve(
                             &ribbon_surf,
                             Some(Domain::new(0.0, 1.0, 0.0, 1.0)),
@@ -251,10 +251,18 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
     let rib_dom = Domain::new(r_du[0], r_du[1], r_dv[0], r_dv[1]);
     let rib_surf_ext = SurfaceDef::Nurbs(Box::new(rib_nurbs_ext));
     let v_low = rib_surf_ext
-        .closest_point(rail_a_curve.point_at(0.5), Some(rib_dom), tolerance.linear)
+        .closest_point(
+            rail_a_curve.point_at(0.5),
+            Some(rib_dom),
+            tolerance.linear(),
+        )
         .map_or(r_dv[0], |p| p.v);
     let v_high = rib_surf_ext
-        .closest_point(rail_b_curve.point_at(0.5), Some(rib_dom), tolerance.linear)
+        .closest_point(
+            rail_b_curve.point_at(0.5),
+            Some(rib_dom),
+            tolerance.linear(),
+        )
         .map_or(r_dv[1], |p| p.v);
 
     let rib_surf_ref = sink.push_surface(rib_surf_ext);
@@ -531,7 +539,7 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
                                vx_k: EntityId,
                                px_k: Point3|
          -> Result<(EntityId, bool, CurveDef), KernelError> {
-            let reach = tolerance.linear * 64.0;
+            let reach = tolerance.linear() * 64.0;
             let p_vk = sink
                 .point_of(v_k)
                 .or_else(|| body.vertex(v_k).map(|v| v.point))
@@ -1161,8 +1169,8 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
                                         .find(|&&v| v != kept_v)
                                         .and_then(|&v| sink.point_of(v))
                                     && end_arcs.iter().any(|a| {
-                                        new_other.distance(a.pa) <= tolerance.linear * 32.0
-                                            || new_other.distance(a.pb) <= tolerance.linear * 32.0
+                                        new_other.distance(a.pa) <= tolerance.linear() * 32.0
+                                            || new_other.distance(a.pb) <= tolerance.linear() * 32.0
                                     })
                                     && let Some(cc) = sink.curves.get(ce.curve.0)
                                 {
@@ -1233,16 +1241,16 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
                                     let p_ns =
                                         sink.vertices.iter().find(|v| v.id == ns).map(|v| v.point);
                                     if let (Some(p0), Some(p1)) = (p_ce, p_ns) {
-                                        if p0.distance(arc.pa) <= tolerance.linear * 16.0
-                                            && p1.distance(arc.pb) <= tolerance.linear * 16.0
+                                        if p0.distance(arc.pa) <= tolerance.linear() * 16.0
+                                            && p1.distance(arc.pb) <= tolerance.linear() * 16.0
                                         {
                                             patched.push(Coedge {
                                                 edge: arc.arc_edge,
                                                 sense: Sense::Forward,
                                                 pcurve: None,
                                             });
-                                        } else if p0.distance(arc.pb) <= tolerance.linear * 16.0
-                                            && p1.distance(arc.pa) <= tolerance.linear * 16.0
+                                        } else if p0.distance(arc.pb) <= tolerance.linear() * 16.0
+                                            && p1.distance(arc.pa) <= tolerance.linear() * 16.0
                                         {
                                             patched.push(Coedge {
                                                 edge: arc.arc_edge,

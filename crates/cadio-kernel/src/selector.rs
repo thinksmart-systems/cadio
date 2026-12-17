@@ -156,7 +156,7 @@ fn eval_faces(
         FaceSelector::MaxAxis { axis } => Ok(extreme_axis_faces(body, all_faces, *axis, true)),
         FaceSelector::MinAxis { axis } => Ok(extreme_axis_faces(body, all_faces, *axis, false)),
         FaceSelector::CoordGt { axis, value } => {
-            let tol = body.tolerance.linear.max(1e-6);
+            let tol = body.tolerance.linear().max(1e-6);
             let mut out = BTreeSet::new();
             for face in all_faces {
                 if let Some(centroid) = face_centroid(body, face)
@@ -168,7 +168,7 @@ fn eval_faces(
             Ok(out)
         }
         FaceSelector::CoordLt { axis, value } => {
-            let tol = body.tolerance.linear.max(1e-6);
+            let tol = body.tolerance.linear().max(1e-6);
             let mut out = BTreeSet::new();
             for face in all_faces {
                 if let Some(centroid) = face_centroid(body, face)
@@ -479,7 +479,7 @@ fn extreme_axis_faces(
     axis: Axis,
     is_max: bool,
 ) -> BTreeSet<EntityId> {
-    let tol = body.tolerance.linear.max(1e-5);
+    let tol = body.tolerance.linear().max(1e-5);
     let mut scored: Vec<(EntityId, f64)> = Vec::with_capacity(all_faces.len());
     let mut best = if is_max {
         f64::NEG_INFINITY
@@ -617,7 +617,7 @@ fn is_horizontal_edge(body: &Body, edge_id: EntityId) -> bool {
             .normalized()
             .is_some_and(|n| n.z.abs() >= 1.0 - DIR_TOL),
         CurveDef::Nurbs(_) | CurveDef::CylinderSeam { .. } => {
-            let tol = body.tolerance.linear.max(1e-5);
+            let tol = body.tolerance.linear().max(1e-5);
             let z0 = curve.point_at(0.0).z;
             [0.25, 0.5, 0.75, 1.0]
                 .iter()
@@ -894,7 +894,7 @@ fn inward_planar_face(
     perp: Vector3,
     mid: Point3,
 ) -> Option<Vector3> {
-    let slack = body.tolerance.linear.max(1e-9);
+    let slack = body.tolerance.linear().max(1e-9);
     let mut rings: Vec<(Vec<Point2>, bool)> = Vec::with_capacity(face.loops.len());
     let mut min_u = f64::INFINITY;
     let mut max_u = f64::NEG_INFINITY;
@@ -983,7 +983,7 @@ fn inward_curved_face(
     perp: Vector3,
     mid: Point3,
 ) -> Option<Vector3> {
-    let tol = body.tolerance.linear.max(1e-6);
+    let tol = body.tolerance.linear().max(1e-6);
     if let Some(domain) = face.domain {
         let step = tol * 100.0;
         let pos_in = surface

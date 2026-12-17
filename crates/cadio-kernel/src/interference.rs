@@ -1,10 +1,10 @@
 //! Whether two bodies occupy the same space, and how much of it.
 //!
 //! [`exact_interference`] runs a three-stage exact B-Rep pipeline:
-//! 1. Broad-phase: per-face [`Aabb3`] + [`Bvh`] and [`crate::gap::bodies_gap`] (`distance > tol.linear`
+//! 1. Broad-phase: per-face [`Aabb3`] + [`Bvh`] and [`crate::gap::bodies_gap`] (`distance > tol.linear()`
 //!    means no interference).
 //! 2. Exact boolean: [`crate::fuse::general_fuse`] with [`BooleanOperation::Intersection`] and
-//!    analytic [`crate::mass::volume`] (touching-only `vol <= tol.linear^3` returns `None`).
+//!    analytic [`crate::mass::volume`] (touching-only `vol <= tol.linear()^3` returns `None`).
 //! 3. Fallback: if `general_fuse` refuses a degenerate/singular pair and interior point sampling
 //!    via [`crate::classify::classify_point`] detects genuine overlap, fall back to high-resolution
 //!    ray-grid estimation (`fallback_used: true`).
@@ -573,10 +573,10 @@ fn exact_interference_inner(
     b: &IndexedBody<'_>,
     tolerance: Tolerance,
 ) -> Result<Option<(ExactHit, Option<Hit>)>, KernelError> {
-    if !(tolerance.linear.is_finite()
-        && tolerance.linear > 0.0
-        && tolerance.angular.is_finite()
-        && tolerance.angular > 0.0)
+    if !(tolerance.linear().is_finite()
+        && tolerance.linear() > 0.0
+        && tolerance.angular().is_finite()
+        && tolerance.angular() > 0.0)
     {
         return Err(KernelError::unsupported(
             Capability::Boolean(BooleanOperation::Intersection),
@@ -593,23 +593,23 @@ fn exact_interference_inner(
     };
 
     let (a, b) = (a.body, b.body);
-    if !box_a.expanded(tolerance.linear).intersects(box_b) {
+    if !box_a.expanded(tolerance.linear()).intersects(box_b) {
         return Ok(None);
     }
     if bvh_a.overlap_pairs(bvh_b).is_empty()
-        && !aabb_contains(box_a, box_b, tolerance.linear)
-        && !aabb_contains(box_b, box_a, tolerance.linear)
+        && !aabb_contains(box_a, box_b, tolerance.linear())
+        && !aabb_contains(box_b, box_a, tolerance.linear())
     {
         return Ok(None);
     }
 
     let gap = bodies_gap(a, b, tolerance)?;
-    if gap.distance > tolerance.linear {
+    if gap.distance > tolerance.linear() {
         return Ok(None);
     }
 
     // Stage 2: Exact B-Rep intersection and analytic volume.
-    let vol_threshold = tolerance.linear.powi(3);
+    let vol_threshold = tolerance.linear().powi(3);
     match general_fuse(a, b, BooleanOperation::Intersection, tolerance) {
         Ok(res) => {
             if res.body.shells.is_empty() || res.body.shells.iter().all(|s| s.faces.is_empty()) {
@@ -673,7 +673,7 @@ fn body_bounds_and_bvh(body: &Body, tolerance: Tolerance) -> Option<(Aabb3, Bvh)
                     Some(acc) => acc.union(bounds),
                     None => bounds,
                 });
-                items.push((index, bounds.expanded(tolerance.linear)));
+                items.push((index, bounds.expanded(tolerance.linear())));
             }
             index += 1;
         }
@@ -763,7 +763,7 @@ pub fn interference(a: &Body, b: &Body, tolerance: Tolerance) -> Result<Option<H
                 } else {
                     Hit {
                         overlap: exact.overlap_volume,
-                        resolution: tolerance.linear,
+                        resolution: tolerance.linear(),
                         samples: 1,
                     }
                 }
@@ -908,7 +908,7 @@ fn sample(
     let spacing = (0..3)
         .map(|axis| (high[axis] - low[axis]) / steps as f64)
         .fold(0.0, f64::max)
-        .max(tolerance.linear);
+        .max(tolerance.linear());
     let mut inside_both = 0usize;
     for i in 0..steps {
         for j in 0..steps {

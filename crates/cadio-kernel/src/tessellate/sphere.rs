@@ -37,7 +37,7 @@ pub(crate) fn sphere_cap(
         sum + Vector3::from(*point)
     }) * (1.0 / trim.len() as f64);
     let from_centre = middle - Vector3::from(centre);
-    let thin = from_centre.length() <= tolerance.linear;
+    let thin = from_centre.length() <= tolerance.linear();
     // A ring that passes through the centre still names which half it bounds: its own winding about
     // the sphere's outward side. The face's sense says which way that is, so a ball is two
     // hemispheres whose loops wind the same way and whose poles point opposite.

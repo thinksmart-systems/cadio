@@ -91,7 +91,7 @@ pub(super) fn terminal(
     let base1 = point + plan.sides[1].inward * plan.setbacks[1];
     let t1 = (*origin - base1).dot(normal) / dot;
     let second = base1 + plan.direction * t1;
-    let slack = tolerance.linear.max(point.distance(first) * 1e-9);
+    let slack = tolerance.linear().max(point.distance(first) * 1e-9);
     if (first - *origin).dot(normal).abs() > slack {
         return Err(refuse(format!(
             "the trim Edge({}) needs at Vertex({}) does not lie on Face({})",
@@ -122,7 +122,7 @@ pub(super) fn terminal(
             None => first.midpoint(second),
         };
         let holds = frame_of(body, far)
-            .is_some_and(|frame| inside_face(body, far, frame, middle, tolerance.linear * 32.0));
+            .is_some_and(|frame| inside_face(body, far, frame, middle, tolerance.linear() * 32.0));
         if !holds {
             return Err(refuse(format!(
                 "a convex blend on Edge({}) ends at Vertex({}) where the material carries on past \
@@ -144,7 +144,7 @@ pub(super) fn curve_is_straight(curve: &CurveDef, tolerance: Tolerance) -> bool 
             let first = nurbs.control[0];
             let last = nurbs.control[nurbs.control.len() - 1];
             let line = line_between(first, last);
-            let slack = tolerance.linear * 16.0;
+            let slack = tolerance.linear() * 16.0;
             nurbs
                 .control
                 .iter()
@@ -170,7 +170,7 @@ fn try_tangent_cap(
 ) -> Option<TangentCap> {
     use crate::surface_eval::SurfaceEval;
 
-    let proj_tol = tolerance.linear.max(1e-5);
+    let proj_tol = tolerance.linear().max(1e-5);
     let proj = far_surf
         .closest_point(point, far_face.domain, proj_tol)
         .or_else(|| far_surf.closest_point(point, None, proj_tol))?;
@@ -178,7 +178,7 @@ fn try_tangent_cap(
         return None;
     }
     let far_outward = outward_normal_at(far_surf, far_face.sense, proj.u, proj.v)?;
-    let ang_tol = tolerance.angular.max(1e-4);
+    let ang_tol = tolerance.angular().max(1e-4);
     if far_outward.dot(plan.direction).abs() > ang_tol {
         return None;
     }
@@ -216,7 +216,7 @@ fn try_tangent_cap(
         if dir.dot(plan.sides[tangent_side].inward) < 1.0 - ang_tol {
             continue;
         }
-        if point.distance(other_pt) <= plan.setbacks[tangent_side] + tolerance.linear * 16.0 {
+        if point.distance(other_pt) <= plan.setbacks[tangent_side] + tolerance.linear() * 16.0 {
             return None;
         }
         seam_edge = Some(eid);
@@ -470,7 +470,7 @@ pub(super) fn corner_n_sided_of(
         })?;
         for row in &planes[3..] {
             let res = (row[0] * apex.x + row[1] * apex.y + row[2] * apex.z - row[3]).abs();
-            if res > tolerance.linear * 64.0 {
+            if res > tolerance.linear() * 64.0 {
                 return Err(refuse(
                     "the chamfer planes at an N-sided corner do not meet at a single apex",
                 ));

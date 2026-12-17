@@ -208,11 +208,7 @@ fn open_patch(interior: f64, bow: f64) -> Body {
 }
 
 fn linear_tolerance(tolerance: f64) -> Tolerance {
-    Tolerance {
-        linear: tolerance,
-        angular: 1e-9,
-        resolution: 1e-4,
-    }
+    Tolerance::stated(tolerance, 1e-9, 1e-4).expect("valid linear tolerance")
 }
 
 #[test]
@@ -294,16 +290,8 @@ fn the_layers_come_from_the_boundary_curve_alone() {
 fn the_meshed_volume_converges_as_the_tolerance_tightens() {
     let body = pillow(2.0, 1.0);
     let analytic = mass::volume(&body);
-    let coarse_tolerance = Tolerance {
-        linear: 0.5,
-        angular: 1e-9,
-        resolution: 1e-4,
-    };
-    let fine_tolerance = Tolerance {
-        linear: 0.01,
-        angular: 1e-9,
-        resolution: 1e-4,
-    };
+    let coarse_tolerance = Tolerance::stated(0.5, 1e-9, 1e-4).expect("valid coarse tol");
+    let fine_tolerance = Tolerance::stated(0.01, 1e-9, 1e-4).expect("valid fine tol");
     let coarse_mesh = tessellate(&body, coarse_tolerance).expect("meshed");
     let fine_mesh = tessellate(&body, fine_tolerance).expect("meshed");
     assert!(is_closed(&coarse_mesh) && is_closed(&fine_mesh));

@@ -75,7 +75,7 @@ pub(super) fn plan_of(
     let (Some(a), Some(b)) = (body.vertex(first), body.vertex(second)) else {
         return Err(refuse("the edge names a corner the body does not have"));
     };
-    let reach = tolerance.linear;
+    let reach = tolerance.linear();
     if curve.point_at(0.0).distance(a.point) > reach
         || curve.point_at(1.0).distance(b.point) > reach
     {
@@ -260,7 +260,7 @@ pub(super) fn inward_of(
     let perpendicular = outward.cross(along).normalized()?;
     let frame = frame_of(body, face.id)?;
     let middle = from.midpoint(to);
-    let slack = body.tolerance.linear.max(1e-12);
+    let slack = body.tolerance.linear().max(1e-12);
     // The probe must stand clear of the band the inside test calls the boundary, and well inside the
     // face's own extent, or the two steps would give the same answer.
     let mut step = slack * 1024.0;
@@ -390,7 +390,7 @@ pub(super) fn model(
         }
     }
 
-    let reach = tolerance.linear;
+    let reach = tolerance.linear();
     let mut knots: BTreeMap<EntityId, Knot> = BTreeMap::new();
     let mut corners: BTreeMap<EntityId, Corner> = BTreeMap::new();
     let mut tangent_caps: BTreeMap<EntityId, TangentCap> = BTreeMap::new();
@@ -539,7 +539,7 @@ pub(super) fn model(
     // Every trim has to land on the face it trims. A setback longer than the face is a blend that
     // would cut its own boundary in two, and the polygon it leaves is not the shape anybody asked
     // for — so it is refused here rather than built and measured.
-    let slack = tolerance.linear * 16.0;
+    let slack = tolerance.linear() * 16.0;
     for plan in plans {
         for side in plan.sides {
             let Some(frame) = frames.get(&side.face.value()).copied() else {

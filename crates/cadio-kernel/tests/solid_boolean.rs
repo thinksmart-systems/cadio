@@ -497,7 +497,7 @@ fn counts(body: &cadio_model::Body) -> (usize, usize, usize, usize) {
 /// body stood in space.
 #[test]
 fn a_boolean_is_the_same_solid_translated_by_a_fraction_of_the_tolerance() {
-    let linear = Tolerance::default().linear;
+    let linear = Tolerance::default().linear();
     let offsets = [
         Vector3::new(0.0, 0.0, 0.0),
         Vector3::new(0.5 * linear, 0.5 * linear, 0.5 * linear),
@@ -549,7 +549,7 @@ fn a_boolean_is_the_same_solid_translated_by_a_fraction_of_the_tolerance() {
 /// The same translation invariance through a concave body, whose cells are not all quads.
 #[test]
 fn a_concave_boolean_is_the_same_solid_translated_by_a_fraction_of_the_tolerance() {
-    let linear = Tolerance::default().linear;
+    let linear = Tolerance::default().linear();
     let offsets = [
         Vector3::new(0.0, 0.0, 0.0),
         Vector3::new(0.5 * linear, 0.5 * linear, 0.5 * linear),

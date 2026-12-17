@@ -24,7 +24,7 @@ fn a_plane_square_to_the_axis_cuts_a_circle() {
     let found = surface_intersection(
         &plane(2.0, Vector3::new(0.0, 0.0, 1.0)),
         &cylinder(Point3::new(0.0, 0.0, -10.0), 3.0),
-        Tolerance::default().linear,
+        Tolerance::default().linear(),
     )
     .expect("a plane and a cylinder meet");
     eprintln!(
@@ -48,7 +48,7 @@ fn two_parallel_planes_do_not_meet() {
     let found = surface_intersection(
         &plane(2.0, Vector3::new(0.0, 0.0, 1.0)),
         &plane(-10.0, Vector3::new(0.0, 0.0, -1.0)),
-        Tolerance::default().linear,
+        Tolerance::default().linear(),
     );
     let refused = found.expect_err("parallel planes are refused by name");
     eprintln!("parallel planes: {refused}");

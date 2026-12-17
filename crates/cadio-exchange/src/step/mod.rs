@@ -509,9 +509,9 @@ pub fn step_text_with_pmi(
         "FILE_DESCRIPTION(('Cadio STEP subset: {faces}; \
          {DESCRIPTION_UNIT}{}{DESCRIPTION_TOLERANCE}{},{},{}'),'2;1');\n",
         unit.as_str(),
-        body.tolerance.linear,
-        body.tolerance.angular,
-        body.tolerance.resolution
+        body.tolerance.linear(),
+        body.tolerance.angular(),
+        body.tolerance.resolution()
     ));
     text.push_str("FILE_NAME('cadio.step','',(''),(''),'cadio','cadio-exchange','');\n");
     text.push_str("FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\n");
@@ -535,7 +535,7 @@ pub fn write_surface(path: &Path, surface: &cadio_model::NurbsSurface) -> Result
         &mut entities,
         &SurfaceDef::nurbs(surface.clone()),
         1.0,
-        cadio_model::Tolerance::default().linear,
+        cadio_model::Tolerance::default().linear(),
         None,
     )?;
     let mut text = String::from(

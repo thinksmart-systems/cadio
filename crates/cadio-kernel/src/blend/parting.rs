@@ -54,7 +54,7 @@ impl PartingContext {
                 for step in 0..=8 {
                     let t = step as f64 / 8.0;
                     let pt = curve.point_at(t);
-                    if let Some(proj) = surface.closest_point(pt, None, body.tolerance.linear) {
+                    if let Some(proj) = surface.closest_point(pt, None, body.tolerance.linear()) {
                         u0 = u0.min(proj.u);
                         u1 = u1.max(proj.u);
                         v0 = v0.min(proj.v);
@@ -163,7 +163,7 @@ impl PartingContext {
         for i in 0..=n {
             let t = i as f64 / n as f64;
             let p3 = curve.point_at(t);
-            let proj = surface.closest_point(p3, domain, tolerance.linear * 0.01)?;
+            let proj = surface.closest_point(p3, domain, tolerance.linear() * 0.01)?;
             let mut u = proj.u;
             let mut v = proj.v;
             if let Some(&prev) = pts_2d.last() {

@@ -98,16 +98,16 @@ pub(super) fn solve_ribbon_data_with_continuity(
         (face_a, face_b, surf_a, surf_b)
     };
     let closed = edge.vertices[0] == edge.vertices[1]
-        || curve.point_at(0.0).distance(curve.point_at(1.0)) <= tolerance.linear * 16.0;
+        || curve.point_at(0.0).distance(curve.point_at(1.0)) <= tolerance.linear() * 16.0;
     let p_mid = curve.point_at(0.5);
     let t_mid = (curve.point_at(0.501) - curve.point_at(0.499))
         .normalized()
         .ok_or_else(|| refuse(format!("Edge({}) has degenerate tangent", edge_id.value())))?;
     let proj_a_mid = surf_a
-        .closest_point(p_mid, face_a.domain, tolerance.linear)
+        .closest_point(p_mid, face_a.domain, tolerance.linear())
         .ok_or_else(|| refuse("Edge midpoint projection failed on face_a"))?;
     let proj_b_mid = surf_b
-        .closest_point(p_mid, face_b.domain, tolerance.linear)
+        .closest_point(p_mid, face_b.domain, tolerance.linear())
         .ok_or_else(|| refuse("Edge midpoint projection failed on face_b"))?;
     let n_a_mid = outward_normal_at(&surf_a, face_a.sense, proj_a_mid.u, proj_a_mid.v)
         .ok_or_else(|| refuse("degenerate normal on face_a"))?;
@@ -117,7 +117,7 @@ pub(super) fn solve_ribbon_data_with_continuity(
         .cross(t_mid)
         .normalized()
         .ok_or_else(|| refuse("edge tangent parallel to face_a normal"))?;
-    let step = (radius * 0.05).max(tolerance.linear * 64.0);
+    let step = (radius * 0.05).max(tolerance.linear() * 64.0);
     let in_pos = point_inside_face_uv(
         body,
         &face_a,
@@ -180,10 +180,10 @@ pub(super) fn solve_ribbon_data_with_continuity(
                 pc
             } else {
                 let pa0 = surf_a
-                    .closest_point(pk, None, tolerance.linear)
+                    .closest_point(pk, None, tolerance.linear())
                     .ok_or_else(|| refuse("closest_point failed on face_a"))?;
                 let pb0 = surf_b
-                    .closest_point(pk, None, tolerance.linear)
+                    .closest_point(pk, None, tolerance.linear())
                     .ok_or_else(|| refuse("closest_point failed on face_b"))?;
                 let na0 = outward_normal_at(&surf_a, face_a.sense, pa0.u, pa0.v).unwrap_or(n_a_mid);
                 let nb0 = outward_normal_at(&surf_b, face_b.sense, pb0.u, pb0.v).unwrap_or(n_b_mid);
@@ -199,10 +199,10 @@ pub(super) fn solve_ribbon_data_with_continuity(
             let mut converged = false;
             for _ in 0..24 {
                 let pa = surf_a
-                    .closest_point(c, None, tolerance.linear * 0.01)
+                    .closest_point(c, None, tolerance.linear() * 0.01)
                     .ok_or_else(|| refuse("closest_point failed during Newton on face_a"))?;
                 let pb = surf_b
-                    .closest_point(c, None, tolerance.linear * 0.01)
+                    .closest_point(c, None, tolerance.linear() * 0.01)
                     .ok_or_else(|| refuse("closest_point failed during Newton on face_b"))?;
                 let na = outward_normal_at(&surf_a, face_a.sense, pa.u, pa.v)
                     .ok_or_else(|| refuse("degenerate normal on face_a"))?;
@@ -214,7 +214,7 @@ pub(super) fn solve_ribbon_data_with_continuity(
                 let f1 = (c - qb).dot(nb) - sign * r_k;
                 let f2 = (c - pk).dot(tk);
                 let err = f0.abs().max(f1.abs()).max(f2.abs());
-                if err <= tolerance.linear * 1e-2 {
+                if err <= tolerance.linear() * 1e-2 {
                     converged = true;
                     break;
                 }
@@ -231,8 +231,8 @@ pub(super) fn solve_ribbon_data_with_continuity(
                 for _ in 0..5 {
                     let cand = c + delta * alpha;
                     if let (Some(pa2), Some(pb2)) = (
-                        surf_a.closest_point(cand, None, tolerance.linear * 0.01),
-                        surf_b.closest_point(cand, None, tolerance.linear * 0.01),
+                        surf_a.closest_point(cand, None, tolerance.linear() * 0.01),
+                        surf_b.closest_point(cand, None, tolerance.linear() * 0.01),
                     ) {
                         let na2 =
                             outward_normal_at(&surf_a, face_a.sense, pa2.u, pa2.v).unwrap_or(na);
@@ -266,10 +266,10 @@ pub(super) fn solve_ribbon_data_with_continuity(
         let c_hint = prev_c.map(|pc| pc + (pk - curve.point_at((k - 1) as f64 / n_samples as f64)));
         let (r_k, (c, qa, qb)) = if let Some(w) = chord_width {
             let pa0 = surf_a
-                .closest_point(pk, None, tolerance.linear)
+                .closest_point(pk, None, tolerance.linear())
                 .ok_or_else(|| refuse("closest_point failed on face_a"))?;
             let pb0 = surf_b
-                .closest_point(pk, None, tolerance.linear)
+                .closest_point(pk, None, tolerance.linear())
                 .ok_or_else(|| refuse("closest_point failed on face_b"))?;
             let na0 = outward_normal_at(&surf_a, face_a.sense, pa0.u, pa0.v).unwrap_or(n_a_mid);
             let nb0 = outward_normal_at(&surf_b, face_b.sense, pb0.u, pb0.v).unwrap_or(n_b_mid);
@@ -278,18 +278,18 @@ pub(super) fn solve_ribbon_data_with_continuity(
             let mut sol0 = solve_station(r0, c_hint)?;
             let mut g0 = sol0.1.distance(sol0.2) - w;
             let mut r_final = r0;
-            if g0.abs() > tolerance.linear * 1e-2 {
+            if g0.abs() > tolerance.linear() * 1e-2 {
                 let mut r1 = r0 * 1.02;
                 let mut sol1 = solve_station(r1, Some(sol0.0))?;
                 let mut g1 = sol1.1.distance(sol1.2) - w;
                 r_final = r1;
                 for _ in 0..16 {
-                    if g1.abs() <= tolerance.linear * 1e-2 || (g1 - g0).abs() <= 1e-14 {
+                    if g1.abs() <= tolerance.linear() * 1e-2 || (g1 - g0).abs() <= 1e-14 {
                         sol0 = sol1;
                         r_final = r1;
                         break;
                     }
-                    let r_next = (r1 - g1 * (r1 - r0) / (g1 - g0)).max(tolerance.linear * 4.0);
+                    let r_next = (r1 - g1 * (r1 - r0) / (g1 - g0)).max(tolerance.linear() * 4.0);
                     r0 = r1;
                     g0 = g1;
                     sol0 = sol1;
@@ -297,7 +297,7 @@ pub(super) fn solve_ribbon_data_with_continuity(
                     sol1 = solve_station(r1, Some(sol0.0))?;
                     g1 = sol1.1.distance(sol1.2) - w;
                     r_final = r1;
-                    if g1.abs() <= tolerance.linear * 1e-2 {
+                    if g1.abs() <= tolerance.linear() * 1e-2 {
                         sol0 = sol1;
                         break;
                     }
@@ -368,7 +368,7 @@ pub(super) fn fit_contacts(
     } else {
         (samples[0].len() - 1).clamp(8, 32)
     };
-    let tol = tolerance.linear;
+    let tol = tolerance.linear();
     crate::nurbs::fit::cubic(
         spans,
         |t| {
@@ -477,7 +477,7 @@ pub(super) fn build_ribbon_from_samples_with_continuity(
     let mut ctrl_mid = Vec::with_capacity(n_u);
     let mut w_mid = Vec::with_capacity(n_u);
     for i in 0..n_u {
-        let r_i = ctrl_a[i].distance(ctrl_c[i]).max(tolerance.linear);
+        let r_i = ctrl_a[i].distance(ctrl_c[i]).max(tolerance.linear());
         let d0 = (ctrl_a[i] - ctrl_c[i]).normalized().unwrap_or(n_a_mid);
         let d2 = (ctrl_b[i] - ctrl_c[i]).normalized().unwrap_or(n_b_mid);
         let cos_half = (0.5 * (1.0 + d0.dot(d2))).max(1e-6).sqrt();

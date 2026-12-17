@@ -468,7 +468,7 @@ fn an_angle_inside_the_angular_tolerance_is_refused() {
     let body = make_box(10.0, 10.0, 10.0);
     let wall = face_by_normal(&body, Vector3::new(1.0, 0.0, 0.0));
     let tolerance = body.tolerance;
-    for angle in [0.0, tolerance.angular * 0.5, -tolerance.angular] {
+    for angle in [0.0, tolerance.angular() * 0.5, -tolerance.angular()] {
         assert!(
             is_degenerate(draft_faces(
                 &body,
@@ -487,7 +487,7 @@ fn an_angle_inside_the_angular_tolerance_is_refused() {
 fn a_right_angle_is_not_a_draft() {
     let body = make_box(10.0, 10.0, 10.0);
     let wall = face_by_normal(&body, Vector3::new(1.0, 0.0, 0.0));
-    for angle in [FRAC_PI_2, -FRAC_PI_2, FRAC_PI_2 - body.tolerance.angular] {
+    for angle in [FRAC_PI_2, -FRAC_PI_2, FRAC_PI_2 - body.tolerance.angular()] {
         assert!(
             is_degenerate(draft_faces(
                 &body,
@@ -643,19 +643,10 @@ fn nonsense_inputs_are_refused_before_any_geometry_is_touched() {
         0.2,
         body.tolerance
     )));
-    let zero_tolerance = Tolerance {
-        linear: 0.0,
-        angular: 1e-9,
-        resolution: 1e-4,
-    };
-    assert!(is_degenerate(draft_faces(
-        &body,
-        &[wall],
-        neutral_at(0.0),
-        PULL,
-        0.2,
-        zero_tolerance
-    )));
+    assert!(
+        Tolerance::stated(0.0, 1e-9, 1e-4).is_none(),
+        "zero linear tolerance is refused at construction"
+    );
 }
 
 fn find_shared_edge(body: &Body, face_a: EntityId, face_b: EntityId) -> EntityId {

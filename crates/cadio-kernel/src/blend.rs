@@ -706,13 +706,13 @@ fn blend(
 /// already states so the order `tol(vertex) >= tol(edge) >= tol(face)` holds against the faces a
 /// blend keeps.
 fn stated(body: &Body, tolerance: Tolerance) -> Tolerance {
-    let mut linear = tolerance.linear.max(body.tolerance.linear);
-    let mut angular = tolerance.angular.max(body.tolerance.angular);
-    let mut resolution = tolerance.resolution.max(body.tolerance.resolution);
+    let mut linear = tolerance.linear().max(body.tolerance.linear());
+    let mut angular = tolerance.angular().max(body.tolerance.angular());
+    let mut resolution = tolerance.resolution().max(body.tolerance.resolution());
     let mut take = |other: Tolerance| {
-        linear = linear.max(other.linear);
-        angular = angular.max(other.angular);
-        resolution = resolution.max(other.resolution);
+        linear = linear.max(other.linear());
+        angular = angular.max(other.angular());
+        resolution = resolution.max(other.resolution());
     };
     for vertex in &body.vertices {
         take(vertex.tolerance);
@@ -734,11 +734,7 @@ fn stated(body: &Body, tolerance: Tolerance) -> Tolerance {
     if !resolution.is_finite() || resolution <= 0.0 {
         resolution = 1e-4;
     }
-    Tolerance {
-        linear,
-        angular,
-        resolution,
-    }
+    Tolerance::stated(linear, angular, resolution).unwrap_or(tolerance)
 }
 
 fn refuse(reason: impl Into<std::borrow::Cow<'static, str>>) -> KernelError {

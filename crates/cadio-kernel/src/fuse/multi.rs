@@ -24,7 +24,7 @@ pub(super) fn fuzzy_align_bodies(a: &mut Body, b: &mut Body, ft: f64, tolerance:
     update_line_edges_from_vertices(b, &snapped_vertices);
 
     // 2. Align nearly-coplanar planes and nearly-coaxial cylinders within angular tol & gap <= ft.
-    let ang_tol = tolerance.angular.max(1e-6);
+    let ang_tol = tolerance.angular().max(1e-6);
     let a_faces: Vec<(Aabb3, SurfaceDef)> = a
         .shells
         .iter()
@@ -289,10 +289,10 @@ pub fn general_fuse_many(
     tolerance: Tolerance,
 ) -> Result<FuseResult, KernelError> {
     let refuse = |reason: String| KernelError::unsupported(Capability::Boolean(operation), reason);
-    if !(tolerance.linear.is_finite()
-        && tolerance.linear > 0.0
-        && tolerance.angular.is_finite()
-        && tolerance.angular > 0.0)
+    if !(tolerance.linear().is_finite()
+        && tolerance.linear() > 0.0
+        && tolerance.angular().is_finite()
+        && tolerance.angular() > 0.0)
     {
         return Err(refuse(
             "the tolerance is not a positive finite distance".to_owned(),
@@ -315,7 +315,10 @@ pub fn general_fuse_many(
             journal: TopologyJournal::default(),
         });
     }
-    let expand = options.fuzzy_tolerance.unwrap_or(tolerance.linear).max(0.0);
+    let expand = options
+        .fuzzy_tolerance
+        .unwrap_or(tolerance.linear())
+        .max(0.0);
     let aabbs: Vec<Aabb3> = bodies
         .iter()
         .map(|b| body_aabb(b).expanded(expand))
@@ -799,10 +802,11 @@ pub(super) fn merge_disjoint_results(results: &[FuseResult]) -> FuseResult {
     }
 
     let mut tolerance = results[0].body.tolerance;
-    tolerance.linear = results
+    let max_linear = results
         .iter()
-        .map(|r| r.body.tolerance.linear)
-        .fold(tolerance.linear, f64::max);
+        .map(|r| r.body.tolerance.linear())
+        .fold(tolerance.linear(), f64::max);
+    tolerance.set_linear(max_linear);
     let body = Body {
         id: builder.id(),
         kind: BodyKind::Solid,

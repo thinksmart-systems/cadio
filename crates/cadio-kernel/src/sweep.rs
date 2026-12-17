@@ -51,7 +51,7 @@ pub fn sweep_along(
     // plane would need the frame to turn with it, which is a different sweep.
     let height = Vector3::from(path[0]).dot(up);
     for point in path {
-        if (Vector3::from(*point).dot(up) - height).abs() > tolerance.linear {
+        if (Vector3::from(*point).dot(up) - height).abs() > tolerance.linear() {
             return Err(refuse(
                 "the path leaves its plane: a sweep along a path that bends out of one plane needs \
                  the profile's frame to turn with it, which this closure does not carry"
@@ -74,7 +74,7 @@ pub fn sweep_along(
     let mut body: Option<Body> = None;
     for (index, direction) in directions.iter().enumerate() {
         let (start, end) = (path[index], path[index + 1]);
-        let reach = (end.distance(start)).max(tolerance.linear) * SLACK.max(1.0);
+        let reach = (end.distance(start)).max(tolerance.linear()) * SLACK.max(1.0);
         let (low, high) = (
             Vector3::from(start) - *direction * reach,
             Vector3::from(end) + *direction * reach,
@@ -220,7 +220,7 @@ pub fn sweep_with_guides(
             frames[0].tangent,
             guide,
             0.0,
-            tolerance.linear,
+            tolerance.linear(),
         )?;
         prev_params[g_idx] = t0;
         let offset = Vector3::from(hit) - Vector3::from(frames[0].point);
@@ -230,7 +230,7 @@ pub fn sweep_with_guides(
         ));
     }
 
-    if guides.len() == 1 && anchors[0].x.hypot(anchors[0].y) <= tolerance.linear {
+    if guides.len() == 1 && anchors[0].x.hypot(anchors[0].y) <= tolerance.linear() {
         return Err(KernelError::Degenerate {
             what: "single guide curve passes through the spine origin at start station",
         });
@@ -241,8 +241,13 @@ pub fn sweep_with_guides(
         let mut targets = Vec::with_capacity(guides.len());
         for (g_idx, guide) in guides.iter().enumerate() {
             let guess = prev_params[g_idx];
-            let (t_hit, hit) =
-                intersect_plane_curve(frame.point, frame.tangent, guide, guess, tolerance.linear)?;
+            let (t_hit, hit) = intersect_plane_curve(
+                frame.point,
+                frame.tangent,
+                guide,
+                guess,
+                tolerance.linear(),
+            )?;
             prev_params[g_idx] = t_hit;
             let offset = Vector3::from(hit) - Vector3::from(frame.point);
             targets.push(Point2::new(
@@ -255,7 +260,7 @@ pub fn sweep_with_guides(
             let a0 = anchors[0];
             let b0 = targets[0];
             let len_b = b0.x.hypot(b0.y);
-            if len_b <= tolerance.linear {
+            if len_b <= tolerance.linear() {
                 return Err(KernelError::Degenerate {
                     what: "guide curve intersects the spine at an intermediate station",
                 });
@@ -271,7 +276,7 @@ pub fn sweep_with_guides(
         } else {
             let (c, s, tx, ty) = solve_similarity_2d(&anchors, &targets)?;
             let scale = c.hypot(s);
-            if !scale.is_finite() || scale <= tolerance.linear {
+            if !scale.is_finite() || scale <= tolerance.linear() {
                 return Err(KernelError::Degenerate {
                     what: "guide curves collapse the profile scale to zero",
                 });

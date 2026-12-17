@@ -94,8 +94,8 @@ pub(super) fn assemble_cells(
 ) -> Result<FuseResult, KernelError> {
     let entity = cells
         .iter()
-        .map(|cell| cell.tolerance.linear)
-        .fold(tolerance.linear, f64::max);
+        .map(|cell| cell.tolerance.linear())
+        .fold(tolerance.linear(), f64::max);
     let mut builder = Builder::starting_at(next_id.max(1)).journalled();
     let mut surfaces: Vec<SurfaceDef> = Vec::new();
     let mut curves: Vec<CurveDef> = Vec::new();
@@ -214,7 +214,7 @@ pub(super) fn assemble_cells(
                         &cell.surface,
                         &edges[edge_index].curve,
                         source,
-                        tolerance.linear,
+                        tolerance.linear(),
                     ) {
                         Some(source.clone())
                     } else {
@@ -223,7 +223,7 @@ pub(super) fn assemble_cells(
                             &cell.surface,
                             &edges[edge_index].curve,
                             &reversed,
-                            tolerance.linear,
+                            tolerance.linear(),
                         ) {
                             Some(reversed)
                         } else {
@@ -270,10 +270,7 @@ pub(super) fn assemble_cells(
             surface,
             sense: cell.sense,
             domain: cell.domain,
-            tolerance: Tolerance {
-                linear: entity,
-                ..tolerance
-            },
+            tolerance: tolerance.with_linear(entity).unwrap_or(tolerance),
             probe: cell.probe,
             loops: built_loops,
             edges: Vec::new(),
@@ -343,10 +340,7 @@ pub(super) fn assemble_cells(
         .map(|(point, id)| Vertex {
             id: *id,
             point: *point,
-            tolerance: Tolerance {
-                linear: vertices.merge,
-                ..tolerance
-            },
+            tolerance: tolerance.with_linear(vertices.merge).unwrap_or(tolerance),
         })
         .collect();
     vertices_out.sort_by_key(|vertex| vertex.id.value());
@@ -356,10 +350,7 @@ pub(super) fn assemble_cells(
             id: edge.id,
             curve: CurveRef(curve_index(&mut curves, &edge.curve)),
             vertices: edge.vertices,
-            tolerance: Tolerance {
-                linear: entity,
-                ..tolerance
-            },
+            tolerance: tolerance.with_linear(entity).unwrap_or(tolerance),
         })
         .collect();
     let mut edges_out = edges_out;
@@ -389,7 +380,7 @@ pub(super) fn assemble_cells(
     }
     orient_loops(&mut body, &probes);
     pcurve::fill_pcurves(&mut body);
-    let micro_tol = options.micro_edge_tol.unwrap_or(tolerance.resolution);
+    let micro_tol = options.micro_edge_tol.unwrap_or(tolerance.resolution());
     if micro_tol.is_finite() && micro_tol > 0.0 {
         collapse_micro_edges(&mut body, micro_tol);
     }
@@ -397,7 +388,7 @@ pub(super) fn assemble_cells(
         if matches!(body.surfaces[face.surface.0], SurfaceDef::Cylinder { .. })
             && let [ring] = face.loops.as_mut_slice()
         {
-            mark_band_turn(ring, tolerance.angular);
+            mark_band_turn(ring, tolerance.angular());
         }
     }
     // Simplification can replace several arcs with one shared closed rim.
@@ -585,7 +576,7 @@ pub(super) fn collapse_micro_edges(body: &mut Body, micro_tol: f64) {
                     edge.vertices[0],
                     edge.vertices[1],
                     chord,
-                    edge.tolerance.linear,
+                    edge.tolerance.linear(),
                 ));
                 break;
             }
@@ -593,7 +584,7 @@ pub(super) fn collapse_micro_edges(body: &mut Body, micro_tol: f64) {
         let Some((edge_id, v_keep, v_drop, chord, base_edge_tol)) = candidate else {
             break;
         };
-        let drop_tol = body.vertex(v_drop).map_or(0.0, |v| v.tolerance.linear);
+        let drop_tol = body.vertex(v_drop).map_or(0.0, |v| v.tolerance.linear());
         for shell in &mut body.shells {
             for face in &mut shell.faces {
                 for loop_ in &mut face.loops {
@@ -612,13 +603,15 @@ pub(super) fn collapse_micro_edges(body: &mut Body, micro_tol: f64) {
                 }
             }
             if touched {
-                edge.tolerance.linear = (edge.tolerance.linear + chord * 1.1).max(base_edge_tol);
-                max_incident_edge_tol = max_incident_edge_tol.max(edge.tolerance.linear);
+                edge.tolerance
+                    .set_linear((edge.tolerance.linear() + chord * 1.1).max(base_edge_tol));
+                max_incident_edge_tol = max_incident_edge_tol.max(edge.tolerance.linear());
             }
         }
         if let Some(keep_v) = body.vertices.iter_mut().find(|v| v.id == v_keep) {
-            keep_v.tolerance.linear =
-                (keep_v.tolerance.linear.max(drop_tol) + chord * 1.1).max(max_incident_edge_tol);
+            keep_v.tolerance.set_linear(
+                (keep_v.tolerance.linear().max(drop_tol) + chord * 1.1).max(max_incident_edge_tol),
+            );
         }
         let still_used = body
             .edges
@@ -768,7 +761,7 @@ pub(super) fn collapse_circular_loops(body: &mut Body, tolerance: Tolerance) {
                     && let Some((_, circle)) = loop_circle(body, loop_, tolerance)
                     && let Some(surface) = surface
                     && let Some(stated_pcurve) = pcurve::curve_on(surface, &circle)
-                        .filter(|pc| pcurve::agrees(surface, &circle, pc, tolerance.linear))
+                        .filter(|pc| pcurve::agrees(surface, &circle, pc, tolerance.linear()))
                         .or_else(|| sampled_pcurve(surface, &circle, tolerance))
                 {
                     for coedge in &loop_.coedges {
@@ -809,10 +802,9 @@ pub(super) fn collapse_circular_loops(body: &mut Body, tolerance: Tolerance) {
                 body.vertices.push(Vertex {
                     id: vertex,
                     point: circle.point_at(0.0),
-                    tolerance: Tolerance {
-                        linear: tolerance.linear * 10.0,
-                        ..tolerance
-                    },
+                    tolerance: tolerance
+                        .with_linear(tolerance.linear() * 10.0)
+                        .unwrap_or(tolerance),
                 });
                 let index = body.curves.len();
                 body.curves.push(circle.clone());
@@ -898,7 +890,7 @@ pub(super) fn edge_curve_match(
     if let Some(same) = circle_direction(one, other, tolerance) {
         return Some(same);
     }
-    let admitted = (tolerance.linear * 100.0).max(1e-6);
+    let admitted = (tolerance.linear() * 100.0).max(1e-6);
     let samples = |curve: &CurveDef| -> Vec<Point3> {
         (0..=32)
             .map(|step| curve.point_at(step as f64 / 32.0))
@@ -947,7 +939,7 @@ pub(super) fn circle_direction(a: &CurveDef, b: &CurveDef, tolerance: Tolerance)
     if !whole(a) || !whole(b) {
         return curve_direction(a, b, tolerance);
     }
-    let close = (tolerance.linear * 100.0).max(1e-9);
+    let close = (tolerance.linear() * 100.0).max(1e-9);
     let n1 = one_normal.normalized()?;
     let n2 = other_normal.normalized()?;
     if one_centre.distance(*other_centre) > close
@@ -1037,9 +1029,9 @@ pub(super) fn loop_circle(
                 if all_circles {
                     match (centre, normal) {
                         (Some(known), Some(known_axis)) => {
-                            if known.distance(*at) > tolerance.linear * 100.0
+                            if known.distance(*at) > tolerance.linear() * 100.0
                                 || (known_axis.normalized()? - axis.normalized()?).length() > 1e-9
-                                || (radius - arc).abs() > tolerance.linear * 100.0
+                                || (radius - arc).abs() > tolerance.linear() * 100.0
                             {
                                 all_circles = false;
                             }
@@ -1070,7 +1062,7 @@ pub(super) fn loop_circle(
             let point = curve.point_at(t);
             if points
                 .last()
-                .is_none_or(|last: &Point3| last.distance(point) > tolerance.linear)
+                .is_none_or(|last: &Point3| last.distance(point) > tolerance.linear())
             {
                 points.push(point);
             }
@@ -1090,10 +1082,10 @@ pub(super) fn loop_circle(
             .iter()
             .map(|pt| pt.distance(points[0]))
             .fold(0.0_f64, f64::max);
-        if fit_r <= tolerance.linear || extent <= tolerance.linear || fit_r > extent * 1e3 {
+        if fit_r <= tolerance.linear() || extent <= tolerance.linear() || fit_r > extent * 1e3 {
             return None;
         }
-        let admitted = (tolerance.linear * 100.0).max(fit_r * 1e-6);
+        let admitted = (tolerance.linear() * 100.0).max(fit_r * 1e-6);
         if !points
             .iter()
             .all(|pt| on_circle(*pt, fit_c, unit_n, fit_r, admitted))
@@ -1252,7 +1244,7 @@ pub(super) fn orient_loops(body: &mut Body, probes: &BTreeMap<EntityId, Point3>)
                 signed
             };
         }
-        let flip_all = if oriented_area.abs() > body.tolerance.linear.powi(2) {
+        let flip_all = if oriented_area.abs() > body.tolerance.linear().powi(2) {
             oriented_area < 0.
         } else {
             let flipped = members.iter().filter(|index| turn[**index]).count();

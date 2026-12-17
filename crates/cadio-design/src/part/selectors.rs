@@ -218,7 +218,7 @@ fn propagate_ancestor_lineage(
     parent_body: Option<&Body>,
     result_body: &Body,
 ) {
-    let tol = result_body.tolerance.linear.max(1e-4);
+    let tol = result_body.tolerance.linear().max(1e-4);
     let result_ids: std::collections::BTreeSet<EntityId> =
         body_face_ids(result_body).into_iter().collect();
     for feature_id in parent_journal.feature_ids() {
@@ -267,7 +267,7 @@ fn propagate_tool_ancestor_lineage(
     let Some(tool) = tool_body else {
         return;
     };
-    let tol = result_body.tolerance.linear.max(1e-4);
+    let tol = result_body.tolerance.linear().max(1e-4);
     let parent_surfaces: Vec<&SurfaceDef> = parent_body
         .map(|p| {
             p.shells
@@ -331,7 +331,7 @@ fn detect_tool_faces(
     result: &Body,
     allow_fallback: bool,
 ) -> Vec<EntityId> {
-    let tol = result.tolerance.linear.max(1e-4);
+    let tol = result.tolerance.linear().max(1e-4);
     let parent_surfaces: Vec<&SurfaceDef> = parent
         .map(|p| {
             p.shells
@@ -389,7 +389,7 @@ fn detect_introduced_faces(parent: Option<&Body>, result: &Body) -> Vec<EntityId
     let Some(parent) = parent else {
         return body_face_ids(result);
     };
-    let tol = result.tolerance.linear.max(1e-4);
+    let tol = result.tolerance.linear().max(1e-4);
     let parent_ids: std::collections::BTreeSet<EntityId> =
         body_face_ids(parent).into_iter().collect();
     let parent_surfaces: Vec<&SurfaceDef> = parent

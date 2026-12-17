@@ -163,10 +163,10 @@ pub fn split_face(
     splits: &[SplitCurve],
     tolerance: Tolerance,
 ) -> Result<FaceSplitResult, FaceSplitError> {
-    if !(tolerance.linear.is_finite()
-        && tolerance.linear > 0.0
-        && tolerance.angular.is_finite()
-        && tolerance.angular > 0.0)
+    if !(tolerance.linear().is_finite()
+        && tolerance.linear() > 0.0
+        && tolerance.angular().is_finite()
+        && tolerance.angular() > 0.0)
     {
         return Err(FaceSplitError::InvalidTolerance);
     }
@@ -343,8 +343,8 @@ impl Chart {
         };
         Self {
             period: surface.period(),
-            u_tol: tolerance.linear / metric(along_u),
-            v_tol: tolerance.linear / metric(along_v),
+            u_tol: tolerance.linear() / metric(along_u),
+            v_tol: tolerance.linear() / metric(along_v),
             window: (u0, u1, v0, v1),
         }
     }
@@ -1352,8 +1352,8 @@ fn invert_curve_pcurve(
     tolerance: Tolerance,
 ) -> Option<PCurve> {
     const STEPS: usize = 32;
-    let invert_tol = (tolerance.linear * 0.1).max(1e-12);
-    let admit_tol = (tolerance.linear * 100.0).max(1e-6);
+    let invert_tol = (tolerance.linear() * 0.1).max(1e-12);
+    let admit_tol = (tolerance.linear() * 100.0).max(1e-6);
     let mut control = Vec::with_capacity(STEPS + 1);
     let mut previous: Option<(f64, f64)> = None;
     for step in 0..=STEPS {

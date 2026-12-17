@@ -711,9 +711,9 @@ pub(super) fn emit_edge_curves(
             curve = match reversed_curve_refs.get(&edge.curve.0).copied() {
                 Some(existing) => existing,
                 None => {
-                    let reversed = reverse_curve_def(definition, body.tolerance.linear)?;
+                    let reversed = reverse_curve_def(definition, body.tolerance.linear())?;
                     let rev_ref =
-                        curve_reference(entities, &reversed, scale, body.tolerance.linear)?;
+                        curve_reference(entities, &reversed, scale, body.tolerance.linear())?;
                     reversed_curve_refs.insert(edge.curve.0, rev_ref);
                     rev_ref
                 }
@@ -807,7 +807,7 @@ pub(super) fn edge_geometry(
                 definition,
                 &write.body.curves[edge.curve.0],
                 pcurve,
-                edge.tolerance.linear,
+                edge.tolerance.linear(),
             ) {
                 continue;
             }

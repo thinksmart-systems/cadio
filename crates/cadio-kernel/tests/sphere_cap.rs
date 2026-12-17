@@ -168,10 +168,9 @@ fn a_finer_mesh_closes_the_gap_at_the_declared_rate() {
     let closed_area = 2.0 * std::f64::consts::PI * radius * height + flat;
     let measured = |linear: f64| {
         let mut body = cap_solid(radius, height);
-        body.tolerance = Tolerance {
-            linear,
-            ..Tolerance::default()
-        };
+        body.tolerance = Tolerance::default()
+            .with_linear(linear)
+            .expect("valid linear tolerance");
         let mesh = tessellate(&body, body.tolerance).expect("a mesh");
         assert!(is_closed(&mesh), "the {linear:e} mesh closes");
         let area: f64 = mesh

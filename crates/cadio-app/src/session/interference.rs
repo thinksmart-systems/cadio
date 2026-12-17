@@ -147,7 +147,7 @@ impl Session {
                     a: fa.id.clone(),
                     b: fb.id.clone(),
                     overlap: hit.overlap_volume,
-                    resolution: hit.resolution.unwrap_or(tolerance.linear),
+                    resolution: hit.resolution.unwrap_or(tolerance.linear()),
                     samples: 0,
                     overlap_volume: hit.overlap_volume,
                     fallback_used: hit.fallback_used,

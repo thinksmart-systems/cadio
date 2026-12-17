@@ -31,7 +31,7 @@ fn assert_pcurves_agree(body: &cadio_model::Body) {
             let curve = body.curve(edge.curve).expect("curve");
             if let Some(pc) = &coedge.pcurve {
                 assert!(
-                    pcurve::agrees(surface, curve, pc, edge.tolerance.linear),
+                    pcurve::agrees(surface, curve, pc, edge.tolerance.linear()),
                     "pcurve must agree with 3D curve"
                 );
             }

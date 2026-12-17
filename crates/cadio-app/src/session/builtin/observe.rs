@@ -951,7 +951,7 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
             ContactState::Unverified | ContactState::Intersecting
         ) {
             for (required, allowed) in declared {
-                if (required - edge.gap).abs() > allowed + tolerance.linear {
+                if (required - edge.gap).abs() > allowed + tolerance.linear() {
                     findings.push(LintFinding {
                         code: "fit_mismatch".to_owned(),
                         severity: "error".to_owned(),

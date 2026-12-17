@@ -27,15 +27,17 @@ fn offset_surface_for_ball(
             radius: r,
         } => {
             let r_new = *r + signed_d;
-            (r_new.is_finite() && r_new > tolerance.linear * 4.0).then_some(SurfaceDef::Cylinder {
-                origin: *origin,
-                axis: *axis,
-                radius: r_new,
-            })
+            (r_new.is_finite() && r_new > tolerance.linear() * 4.0).then_some(
+                SurfaceDef::Cylinder {
+                    origin: *origin,
+                    axis: *axis,
+                    radius: r_new,
+                },
+            )
         }
         SurfaceDef::Sphere { centre, radius: r } => {
             let r_new = *r + signed_d;
-            (r_new.is_finite() && r_new > tolerance.linear * 4.0).then_some(SurfaceDef::Sphere {
+            (r_new.is_finite() && r_new > tolerance.linear() * 4.0).then_some(SurfaceDef::Sphere {
                 centre: *centre,
                 radius: r_new,
             })
@@ -311,8 +313,8 @@ pub(super) fn face_to_face_rolling_ball(
                 }?;
                 let c0 = c;
                 for _ in 0..16 {
-                    let pa = surf_a.closest_point(c, None, tol.linear * 0.01)?;
-                    let pb = surf_b.closest_point(c, None, tol.linear * 0.01)?;
+                    let pa = surf_a.closest_point(c, None, tol.linear() * 0.01)?;
+                    let pb = surf_b.closest_point(c, None, tol.linear() * 0.01)?;
                     let na = outward_normal_at(&surf_a, fa.sense, pa.u, pa.v)?;
                     let nb = outward_normal_at(&surf_b, fb.sense, pb.u, pb.v)?;
                     let qa = pa.point;
@@ -320,7 +322,7 @@ pub(super) fn face_to_face_rolling_ball(
                     let f0 = (c - qa).dot(na) - sign * radius;
                     let f1 = (c - qb).dot(nb) - sign * radius;
                     let f2 = (c - c0).dot(tk);
-                    if f0.abs().max(f1.abs()).max(f2.abs()) <= tol.linear * 1e-2 {
+                    if f0.abs().max(f1.abs()).max(f2.abs()) <= tol.linear() * 1e-2 {
                         return Some((c, qa, qb, na, nb));
                     }
                     let dc = solve3([
@@ -342,8 +344,8 @@ pub(super) fn face_to_face_rolling_ball(
                     let t = i as f64 / probe_cnt as f64;
                     let ok = if let Some((_, qa, qb, na, nb)) = refine_station(t) {
                         na.dot(nb).abs() < 1.0 - 1e-4
-                            && point_on_face(fa, &surf_a, qa, tol.linear * 32.0)
-                            && point_on_face(fb, &surf_b, qb, tol.linear * 32.0)
+                            && point_on_face(fa, &surf_a, qa, tol.linear() * 32.0)
+                            && point_on_face(fb, &surf_b, qb, tol.linear() * 32.0)
                     } else {
                         false
                     };
@@ -360,8 +362,8 @@ pub(super) fn face_to_face_rolling_ball(
                     for _ in 0..24 {
                         let tm = 0.5 * (t_in + t_out);
                         let ok = if let Some((_, qa, qb, _, _)) = refine_station(tm) {
-                            point_on_face(fa, &surf_a, qa, tol.linear * 0.1)
-                                && point_on_face(fb, &surf_b, qb, tol.linear * 0.1)
+                            point_on_face(fa, &surf_a, qa, tol.linear() * 0.1)
+                                && point_on_face(fb, &surf_b, qb, tol.linear() * 0.1)
                         } else {
                             false
                         };
@@ -423,8 +425,8 @@ pub(super) fn face_to_face_rolling_ball(
                 continue;
             }
             let mid_idx = n_samples / 2;
-            if !point_on_face(fa, &surf_a, qa_pts[mid_idx], tolerance.linear * 32.0)
-                || !point_on_face(fb, &surf_b, qb_pts[mid_idx], tolerance.linear * 32.0)
+            if !point_on_face(fa, &surf_a, qa_pts[mid_idx], tolerance.linear() * 32.0)
+                || !point_on_face(fb, &surf_b, qb_pts[mid_idx], tolerance.linear() * 32.0)
             {
                 continue;
             }
@@ -539,7 +541,8 @@ pub(super) fn face_to_face_rolling_ball(
         if !is_seam {
             let split = crate::face_split::SplitCurve::new(rail.clone(), pc.clone(), closed);
             if let Ok(res) = ctx.relimit_face(&split_body, face.id, &[split], tol)
-                && let Some(kept) = pick_relimit_subface(&res, bridge_curve, bridge_mid, tol.linear)
+                && let Some(kept) =
+                    pick_relimit_subface(&res, bridge_curve, bridge_mid, tol.linear())
             {
                 return Ok((kept, res.sheet));
             }
@@ -659,10 +662,10 @@ pub(super) fn face_to_face_rolling_ball(
     let rib_dom = Domain::new(r_du[0], r_du[1], r_dv[0], r_dv[1]);
     let rib_surf = SurfaceDef::Nurbs(Box::new(rib_nurbs.clone()));
     let v_low = rib_surf
-        .closest_point(rib.rail_a_curve.point_at(0.5), Some(rib_dom), tol.linear)
+        .closest_point(rib.rail_a_curve.point_at(0.5), Some(rib_dom), tol.linear())
         .map_or(r_dv[0], |p| p.v);
     let _v_high = rib_surf
-        .closest_point(rib.rail_b_curve.point_at(0.5), Some(rib_dom), tol.linear)
+        .closest_point(rib.rail_b_curve.point_at(0.5), Some(rib_dom), tol.linear())
         .map_or(r_dv[1], |p| p.v);
 
     let ra_sense = new_fa
@@ -1015,8 +1018,8 @@ pub(super) fn face_to_face_rolling_ball(
                         .find(|&&v| v != kept_v)
                         .and_then(|&v| sink.point_of(v))
                     && end_arcs.iter().any(|&(_, pa, pb)| {
-                        new_other.distance(pa) <= tol.linear * 32.0
-                            || new_other.distance(pb) <= tol.linear * 32.0
+                        new_other.distance(pa) <= tol.linear() * 32.0
+                            || new_other.distance(pb) <= tol.linear() * 32.0
                     })
                 {
                     let same_dir = (orig_e.vertices[0] == kept_v && ce.vertices[0] == kept_v)
@@ -1104,16 +1107,16 @@ pub(super) fn face_to_face_rolling_ball(
                                     && let (Some(p0), Some(p1)) =
                                         (sink.point_of(ce), sink.point_of(ns))
                                 {
-                                    if p0.distance(pa) <= tol.linear * 32.0
-                                        && p1.distance(pb) <= tol.linear * 32.0
+                                    if p0.distance(pa) <= tol.linear() * 32.0
+                                        && p1.distance(pb) <= tol.linear() * 32.0
                                     {
                                         patched.push(Coedge {
                                             edge: arc_edge,
                                             sense: Sense::Forward,
                                             pcurve: None,
                                         });
-                                    } else if p0.distance(pb) <= tol.linear * 32.0
-                                        && p1.distance(pa) <= tol.linear * 32.0
+                                    } else if p0.distance(pb) <= tol.linear() * 32.0
+                                        && p1.distance(pa) <= tol.linear() * 32.0
                                     {
                                         patched.push(Coedge {
                                             edge: arc_edge,

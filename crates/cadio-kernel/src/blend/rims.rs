@@ -120,7 +120,7 @@ pub(super) fn split_tangent_seam_faces(
                                 tolerance,
                             );
                             coedge.pcurve = pc.filter(|p| {
-                                crate::pcurve::agrees(&surf_def, curve, p, edge.tolerance.linear)
+                                crate::pcurve::agrees(&surf_def, curve, p, edge.tolerance.linear())
                             });
                         }
                     }
@@ -447,8 +447,8 @@ fn rim(
             what: "the plane beside the rim states no normal",
         });
     };
-    let ang_tol = tolerance.angular.max(1e-5);
-    let len_tol = tolerance.linear.max(1e-5) * (1.0 + wall_radius);
+    let ang_tol = tolerance.angular().max(1e-5);
+    let len_tol = tolerance.linear().max(1e-5) * (1.0 + wall_radius);
     for &(wf, wo, wa, wr) in &walls {
         let Some(wa_u) = wa.normalized() else {
             return Err(KernelError::Degenerate {
@@ -535,7 +535,7 @@ fn rim(
     // from the rim's own circle, `ball_radius` from the axis.
     let height = sign * size * plane_side;
     let ball_radius = rim_radius + sign * size * wall_side;
-    if !(ball_radius.is_finite() && ball_radius > tolerance.linear) {
+    if !(ball_radius.is_finite() && ball_radius > tolerance.linear()) {
         return Err(refuse(
             "the radius is wider than the rim it would blend, so no rim is left to trim",
         ));
@@ -543,7 +543,7 @@ fn rim(
     // The blend has to fit the faces it lands on, or it would cut past their own far boundaries:
     // the wall's other rim is `reach` away, and the plane's own boundary is only as wide as its
     // face. Both are stated here rather than discovered as a self-crossing face later.
-    if size >= reach.abs() - tolerance.linear {
+    if size >= reach.abs() - tolerance.linear() {
         return Err(refuse(
             "the radius reaches the far end of the wall it would trim, so the rim has no room for \
              a blend",
@@ -563,7 +563,7 @@ fn rim(
         centre + (right * at.cos() + up * at.sin()) * reach + axis * height
     };
     if let Some(plane_frame) = frame_of(body, plane_face.id) {
-        let slack = tolerance.linear * 32.0;
+        let slack = tolerance.linear() * 32.0;
         for step in 0..16 {
             let at = TAU * step as f64 / 16.0;
             let probe = centre + (right * at.cos() + up * at.sin()) * ball_radius;

@@ -80,7 +80,7 @@ pub(super) fn trimmed_parameter_surface(
         let mut prev_u: Option<f64> = None;
         let mut prev_v: Option<f64> = None;
         for point in ring {
-            let mut admitted = tolerance.linear.max(1e-12);
+            let mut admitted = tolerance.linear().max(1e-12);
             let inverted = loop {
                 match crate::surface_eval::SurfaceEval::invert(
                     surface,
@@ -359,7 +359,7 @@ fn split_seam_periodic_rings(
         }
         if let (Some(first), Some(last)) = (pts.first(), pts.last())
             && pts.len() > 2
-            && (Vector3::from(*first) - Vector3::from(*last)).length() <= tolerance.linear
+            && (Vector3::from(*first) - Vector3::from(*last)).length() <= tolerance.linear()
         {
             pts.pop();
         }
@@ -370,7 +370,7 @@ fn split_seam_periodic_rings(
         let mut prev_u: Option<f64> = None;
         let mut prev_v: Option<f64> = None;
         for pt in &pts {
-            let mut admitted = tolerance.linear.max(1e-12);
+            let mut admitted = tolerance.linear().max(1e-12);
             let inverted = loop {
                 match crate::surface_eval::SurfaceEval::invert(surface, *pt, Some(domain), admitted)
                 {
@@ -470,10 +470,10 @@ pub(super) fn trimmed_periodic_band(
             let chord = p_a.distance(p_c);
             let arc_est = p_a.distance(p_b) + p_b.distance(p_c);
             let bow = (arc_est - chord).max(0.0);
-            if bow <= tolerance.linear * 0.5 {
+            if bow <= tolerance.linear() * 0.5 {
                 4
             } else {
-                let m = (arc_est / tolerance.linear.max(1e-9)).sqrt().ceil() as usize;
+                let m = (arc_est / tolerance.linear().max(1e-9)).sqrt().ceil() as usize;
                 m.clamp(4, 19)
             }
         }

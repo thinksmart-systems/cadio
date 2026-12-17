@@ -482,10 +482,10 @@ pub(super) fn widen_import_tolerances(
 ) {
     let widen = |tol: Tolerance, needed: f64| -> Tolerance {
         let clamped = needed.min(bounded_tol);
-        if clamped <= tol.linear {
+        if clamped <= tol.linear() {
             return tol;
         }
-        Tolerance::stated(clamped, tol.angular, tol.resolution.max(clamped)).unwrap_or(tol)
+        Tolerance::stated(clamped, tol.angular(), tol.resolution().max(clamped)).unwrap_or(tol)
     };
 
     let mut vertex_index: BTreeMap<EntityId, usize> = BTreeMap::new();
@@ -497,13 +497,13 @@ pub(super) fn widen_import_tolerances(
         edge_index.insert(e.id, idx);
     }
 
-    let initial_v_tols: Vec<f64> = body.vertices.iter().map(|v| v.tolerance.linear).collect();
-    let initial_e_tols: Vec<f64> = body.edges.iter().map(|e| e.tolerance.linear).collect();
+    let initial_v_tols: Vec<f64> = body.vertices.iter().map(|v| v.tolerance.linear()).collect();
+    let initial_e_tols: Vec<f64> = body.edges.iter().map(|e| e.tolerance.linear()).collect();
     let initial_f_tols: Vec<f64> = body
         .shells
         .iter()
         .flat_map(|s| s.faces.iter())
-        .map(|f| f.tolerance.linear)
+        .map(|f| f.tolerance.linear())
         .collect();
 
     // 1. Measure VertexOffCurve across all edges (Line, Circle, Ellipse, Nurbs, CylinderSeam).
@@ -517,7 +517,7 @@ pub(super) fn widen_import_tolerances(
             };
             let residual =
                 cadio_kernel::validate::distance_to_curve(curve, body.vertices[v_idx].point);
-            if residual > body.vertices[v_idx].tolerance.linear && residual <= bounded_tol {
+            if residual > body.vertices[v_idx].tolerance.linear() && residual <= bounded_tol {
                 let needed = (residual * 1.1).min(bounded_tol).max(residual);
                 body.vertices[v_idx].tolerance = widen(body.vertices[v_idx].tolerance, needed);
             }
@@ -587,7 +587,7 @@ pub(super) fn widen_import_tolerances(
                     }
                 }
             }
-            if max_surf_res > face.tolerance.linear && max_surf_res <= bounded_tol {
+            if max_surf_res > face.tolerance.linear() && max_surf_res <= bounded_tol {
                 let needed = (max_surf_res * 1.1).min(bounded_tol).max(max_surf_res);
                 face.tolerance = widen(face.tolerance, needed);
             }
@@ -600,10 +600,10 @@ pub(super) fn widen_import_tolerances(
             for loop_ in &face.loops {
                 for coedge in &loop_.coedges {
                     if let Some(&e_idx) = edge_index.get(&coedge.edge)
-                        && body.edges[e_idx].tolerance.linear < face.tolerance.linear
+                        && body.edges[e_idx].tolerance.linear() < face.tolerance.linear()
                     {
                         body.edges[e_idx].tolerance =
-                            widen(body.edges[e_idx].tolerance, face.tolerance.linear);
+                            widen(body.edges[e_idx].tolerance, face.tolerance.linear());
                     }
                 }
             }
@@ -612,10 +612,10 @@ pub(super) fn widen_import_tolerances(
     for edge in &body.edges {
         for vid in edge.vertices {
             if let Some(&v_idx) = vertex_index.get(&vid)
-                && body.vertices[v_idx].tolerance.linear < edge.tolerance.linear
+                && body.vertices[v_idx].tolerance.linear() < edge.tolerance.linear()
             {
                 body.vertices[v_idx].tolerance =
-                    widen(body.vertices[v_idx].tolerance, edge.tolerance.linear);
+                    widen(body.vertices[v_idx].tolerance, edge.tolerance.linear());
             }
         }
     }
@@ -623,15 +623,15 @@ pub(super) fn widen_import_tolerances(
     let mut widened_count = 0usize;
     let mut max_widened = 0.0_f64;
     for (v, init) in body.vertices.iter().zip(initial_v_tols) {
-        if v.tolerance.linear > init {
+        if v.tolerance.linear() > init {
             widened_count += 1;
-            max_widened = max_widened.max(v.tolerance.linear);
+            max_widened = max_widened.max(v.tolerance.linear());
         }
     }
     for (e, init) in body.edges.iter().zip(initial_e_tols) {
-        if e.tolerance.linear > init {
+        if e.tolerance.linear() > init {
             widened_count += 1;
-            max_widened = max_widened.max(e.tolerance.linear);
+            max_widened = max_widened.max(e.tolerance.linear());
         }
     }
     for (f, init) in body
@@ -640,9 +640,9 @@ pub(super) fn widen_import_tolerances(
         .flat_map(|s| s.faces.iter())
         .zip(initial_f_tols)
     {
-        if f.tolerance.linear > init {
+        if f.tolerance.linear() > init {
             widened_count += 1;
-            max_widened = max_widened.max(f.tolerance.linear);
+            max_widened = max_widened.max(f.tolerance.linear());
         }
     }
     if widened_count > 0 {

@@ -388,7 +388,7 @@ fn split_all(edges: &[Edge], others: &[Edge]) -> Vec<Edge> {
 fn stitch(edges: &[Edge], tolerance: Tolerance) -> Result<Vec<Vec<Segment>>, KernelError> {
     let mut remaining: Vec<Edge> = edges.to_vec();
     let mut loops: Vec<Vec<Segment>> = Vec::new();
-    let close = 1e-9 * (1.0 + tolerance.linear).max(1.0);
+    let close = 1e-9 * (1.0 + tolerance.linear()).max(1.0);
     while let Some(first) = remaining.first().copied() {
         remaining.remove(0);
         let mut points = vec![first.from];

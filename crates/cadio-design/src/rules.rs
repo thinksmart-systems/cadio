@@ -83,10 +83,9 @@ impl Context {
         Self {
             kernel: manifest.kernel.clone(),
             units: manifest.units,
-            tolerance: Tolerance {
-                linear: manifest.tolerance,
-                ..Tolerance::default()
-            },
+            tolerance: Tolerance::default()
+                .with_linear(manifest.tolerance)
+                .unwrap_or_default(),
         }
     }
 
@@ -96,7 +95,7 @@ impl Context {
             "# kernel={}  units={}  tol={}",
             self.kernel,
             self.units.as_str(),
-            self.tolerance.linear
+            self.tolerance.linear()
         )
     }
 }
@@ -293,7 +292,7 @@ pub fn check_with_assembly(
                         Ok(gap) => {
                             let distance = gap.distance;
                             let outcome = if (distance - fit.declared).abs()
-                                <= fit.tolerance + context.tolerance.linear
+                                <= fit.tolerance + context.tolerance.linear()
                             {
                                 Outcome::Ok
                             } else {
@@ -593,12 +592,12 @@ fn answer(
             match body {
                 Some(body) => match min_wall(body, context.tolerance) {
                     Ok(wall) => {
-                        let outcome = if wall.thickness + context.tolerance.linear >= least.value()
-                        {
-                            Outcome::Ok
-                        } else {
-                            Outcome::Failed
-                        };
+                        let outcome =
+                            if wall.thickness + context.tolerance.linear() >= least.value() {
+                                Outcome::Ok
+                            } else {
+                                Outcome::Failed
+                            };
                         // The faces the measurement lies between, so a reader can go and
                         // look at the region rather than the whole part.
                         Finding::new(
@@ -763,7 +762,7 @@ fn answer(
                 Ok(gap) => {
                     let distance = gap.distance;
                     let outcome =
-                        if (distance - declared).abs() <= tolerance + context.tolerance.linear {
+                        if (distance - declared).abs() <= tolerance + context.tolerance.linear() {
                             Outcome::Ok
                         } else {
                             Outcome::Failed
@@ -788,7 +787,7 @@ fn answer(
             match gap(part, with, body, bodies, refusals, context) {
                 Ok(gap) => {
                     let distance = gap.distance;
-                    let outcome = if distance + context.tolerance.linear >= least {
+                    let outcome = if distance + context.tolerance.linear() >= least {
                         Outcome::Ok
                     } else {
                         Outcome::Failed

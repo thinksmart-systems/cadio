@@ -119,7 +119,7 @@ pub fn moments(body: &Body) -> Result<Moments, KernelError> {
         return Ok(moments);
     }
     let (total, sums) = tetra_moments(body)?;
-    if total.abs() < body.tolerance.resolution.powi(3) {
+    if total.abs() < body.tolerance.resolution().powi(3) {
         return Err(KernelError::Degenerate {
             what: "a body with no volume has neither a centroid nor an inertia",
         });
@@ -1208,7 +1208,7 @@ fn patch_region(body: &Body, face: &Face, surface: &cadio_model::NurbsSurface) -
         face,
         surface,
         &rings,
-        body.tolerance.linear.max(face.tolerance.linear),
+        body.tolerance.linear().max(face.tolerance.linear()),
     )
 }
 
@@ -1230,7 +1230,7 @@ fn sphere_belt_terms(body: &Body, face: &Face, centre: Point3, radius: f64) -> O
     // Each trimming circle can be partitioned at any number of seams
     // on the neighboring supports. Count complete turns, not edge records.
     let mut rims: Vec<(Point3, Vector3, f64)> = Vec::new();
-    let linear = body.tolerance.linear.max(face.tolerance.linear);
+    let linear = body.tolerance.linear().max(face.tolerance.linear());
     for coedge in face.loops.iter().flat_map(|ring| &ring.coedges) {
         if edge_counts.get(&coedge.edge.value()).copied()? > 1 {
             continue;

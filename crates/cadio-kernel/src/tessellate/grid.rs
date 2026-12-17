@@ -3,7 +3,7 @@ use super::*;
 /// Adaptive chordal and angular isoparametric discretizer for NURBS surfaces.
 ///
 /// Samples representative u/v iso-curves and recursively subdivides intervals whose 3D midpoint
-/// chordal sag exceeds `tolerance.linear` or whose surface normal turns by more than the angular
+/// chordal sag exceeds `tolerance.linear()` or whose surface normal turns by more than the angular
 /// bound, so flat or gently curved patches use minimal steps instead of a fixed bounding-box cap.
 pub(super) struct ChordalPatchSampler {
     linear_tol: f64,
@@ -14,13 +14,13 @@ pub(super) struct ChordalPatchSampler {
 impl ChordalPatchSampler {
     pub(super) fn new(tolerance: Tolerance) -> Self {
         Self {
-            linear_tol: tolerance.linear.max(1e-12),
-            // `Tolerance::default().angular` is 1e-9 (geometric coincidence); floor tessellation
+            linear_tol: tolerance.linear().max(1e-12),
+            // `Tolerance::default().angular()` is 1e-9 (geometric coincidence); floor tessellation
             // normal-turn tolerance at ~2.86 deg while relaxing proportionally for coarse linear tolerances.
             angular_tol: tolerance
-                .angular
+                .angular()
                 .max(0.05)
-                .max((tolerance.linear * 0.8).min(0.8)),
+                .max((tolerance.linear() * 0.8).min(0.8)),
             max_depth: 5,
         }
     }
@@ -161,7 +161,7 @@ pub(crate) fn patch_steps(surface: &cadio_model::NurbsSurface, tolerance: Tolera
 }
 
 pub(super) fn patch_steps_of(extent: f64, tolerance: Tolerance) -> usize {
-    let target = tolerance.linear.max(1e-12);
+    let target = tolerance.linear().max(1e-12);
     ((extent.max(1e-6) / target).sqrt().ceil() as usize).clamp(2, 200)
 }
 
@@ -186,9 +186,9 @@ pub(super) fn nurbs_region(
         surface,
         rings,
         tolerance
-            .linear
-            .max(face.tolerance.linear)
-            .max(body.tolerance.linear),
+            .linear()
+            .max(face.tolerance.linear())
+            .max(body.tolerance.linear()),
     )
 }
 
@@ -263,7 +263,7 @@ pub(super) fn conforming_faces(
                     p.is_some_and(|point| {
                         *point != corner
                             && point.distance(corner)
-                                <= face.tolerance.linear.max(body.tolerance.linear)
+                                <= face.tolerance.linear().max(body.tolerance.linear())
                     })
                 })
         };
@@ -878,7 +878,7 @@ fn bow(points: &[Point3]) -> f64 {
 fn sample_positions(domain: [f64; 2], steps: usize, bow: f64, tolerance: Tolerance) -> Vec<f64> {
     let span = domain[1] - domain[0];
     let spacing = span / steps as f64;
-    let fraction = (tolerance.linear.max(1e-12) / (2.0 * bow.max(1e-12))).min(1.0);
+    let fraction = (tolerance.linear().max(1e-12) / (2.0 * bow.max(1e-12))).min(1.0);
     let mut layers: Vec<f64> = Vec::new();
     let mut thickness = span * fraction;
     while thickness < spacing && layers.len() < 4 {

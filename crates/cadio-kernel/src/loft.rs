@@ -316,9 +316,9 @@ fn open_wall(
     for to in 1..net.pieces {
         let i = 2 * to;
         if rows.iter().any(|row| {
-            let a = row[i] - row[i - 1];
-            let b = row[i + 1] - row[i];
-            a.dot(b) <= 0. || a.cross(b).length() > body.tolerance.angular * a.length() * b.length()
+            let (a, b) = (row[i] - row[i - 1], row[i + 1] - row[i]);
+            let ang = body.tolerance.angular();
+            a.dot(b) <= 0. || a.cross(b).length() > ang * a.length() * b.length()
         }) {
             windows.push(Window { from, to });
             from = to;
@@ -833,7 +833,7 @@ fn section_stations(
     for pair in stations.windows(2) {
         let chord = Vector3::from(pair[1].centre) - Vector3::from(pair[0].centre);
         let length = chord.length();
-        if !length.is_finite() || length <= tolerance.linear.max(f64::MIN_POSITIVE) {
+        if !length.is_finite() || length <= tolerance.linear().max(f64::MIN_POSITIVE) {
             return Err(KernelError::Degenerate {
                 what: "two sections stand in the same place, so the loft has a step of no length",
             });

@@ -171,9 +171,9 @@ fn sampled(
     let phase = [0.37f64, 0.41, 0.43];
     let sample = |steps: usize| {
         let spacing = [
-            ((high[0] - low[0]) / steps as f64).max(tolerance.linear),
-            ((high[1] - low[1]) / steps as f64).max(tolerance.linear),
-            ((high[2] - low[2]) / steps as f64).max(tolerance.linear),
+            ((high[0] - low[0]) / steps as f64).max(tolerance.linear()),
+            ((high[1] - low[1]) / steps as f64).max(tolerance.linear()),
+            ((high[2] - low[2]) / steps as f64).max(tolerance.linear()),
         ];
         let (mut added, mut removed) = (0usize, 0usize);
         for i in 0..steps {

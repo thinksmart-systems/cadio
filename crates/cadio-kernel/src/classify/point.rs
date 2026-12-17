@@ -130,20 +130,14 @@ mod tests {
         )
         .expect("plate");
         let probes = PointClassifier::new(&body, tol);
-        let loose = PointClassifier::new(
-            &body,
-            Tolerance {
-                linear: tol.linear * 10.,
-                ..tol
-            },
-        );
+        let loose = PointClassifier::new(&body, tol.with_linear(tol.linear() * 10.).unwrap_or(tol));
         for sign in [1., -1., 1.] {
             let at = |delta| Point3::new(0., 0., sign * (2. + delta));
             assert_eq!(
                 probes.classify(at(-1.)).expect("interior"),
                 PointLocation::Inside
             );
-            let near = at(tol.linear * 3.);
+            let near = at(tol.linear() * 3.);
             assert_eq!(
                 probes.classify(near).expect("outside"),
                 PointLocation::Outside

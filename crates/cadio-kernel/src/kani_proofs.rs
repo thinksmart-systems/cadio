@@ -7,7 +7,7 @@
 
 use cadio_model::{Point2, Point3};
 
-use crate::spatial::{Aabb3, orient2d, orient3d};
+use crate::spatial::{Aabb3, finite2, finite3};
 use crate::validate::{ValidationError, check_euler_characteristic};
 
 /// Any closed orientable surface of `shells >= 1` components and non-negative genus `g >= 0`
@@ -150,10 +150,10 @@ fn aabb3_union_commutative_and_contains_operands() {
     assert!(ab.intersects(&b));
 }
 
-/// `orient2d` returns `NaN` whenever any input coordinate is non-finite.
+/// `orient2d`'s non-finite guard rejects every triple containing any NaN or infinite coordinate.
 #[kani::proof]
-#[kani::unwind(6)]
-fn orient2d_non_finite_returns_nan() {
+#[kani::unwind(4)]
+fn orient2d_guard_rejects_non_finite_inputs() {
     let ax: f64 = kani::any();
     let ay: f64 = kani::any();
     let bx: f64 = kani::any();
@@ -161,27 +161,26 @@ fn orient2d_non_finite_returns_nan() {
     let cx: f64 = kani::any();
     let cy: f64 = kani::any();
 
-    kani::assume(
-        !ax.is_finite()
-            || !ay.is_finite()
-            || !bx.is_finite()
-            || !by.is_finite()
-            || !cx.is_finite()
-            || !cy.is_finite(),
+    let all_finite = ax.is_finite()
+        && ay.is_finite()
+        && bx.is_finite()
+        && by.is_finite()
+        && cx.is_finite()
+        && cy.is_finite();
+    assert_eq!(
+        finite2(
+            Point2::new(ax, ay),
+            Point2::new(bx, by),
+            Point2::new(cx, cy)
+        ),
+        all_finite
     );
-
-    let result = orient2d(
-        Point2::new(ax, ay),
-        Point2::new(bx, by),
-        Point2::new(cx, cy),
-    );
-    assert!(result.is_nan());
 }
 
-/// `orient3d` returns `NaN` whenever any input coordinate is non-finite.
+/// `orient3d`'s non-finite guard rejects every quadruple containing any NaN or infinite coordinate.
 #[kani::proof]
-#[kani::unwind(6)]
-fn orient3d_non_finite_returns_nan() {
+#[kani::unwind(5)]
+fn orient3d_guard_rejects_non_finite_inputs() {
     let ax: f64 = kani::any();
     let ay: f64 = kani::any();
     let az: f64 = kani::any();
@@ -195,28 +194,27 @@ fn orient3d_non_finite_returns_nan() {
     let dy: f64 = kani::any();
     let dz: f64 = kani::any();
 
-    kani::assume(
-        !ax.is_finite()
-            || !ay.is_finite()
-            || !az.is_finite()
-            || !bx.is_finite()
-            || !by.is_finite()
-            || !bz.is_finite()
-            || !cx.is_finite()
-            || !cy.is_finite()
-            || !cz.is_finite()
-            || !dx.is_finite()
-            || !dy.is_finite()
-            || !dz.is_finite(),
+    let all_finite = ax.is_finite()
+        && ay.is_finite()
+        && az.is_finite()
+        && bx.is_finite()
+        && by.is_finite()
+        && bz.is_finite()
+        && cx.is_finite()
+        && cy.is_finite()
+        && cz.is_finite()
+        && dx.is_finite()
+        && dy.is_finite()
+        && dz.is_finite();
+    assert_eq!(
+        finite3(
+            Point3::new(ax, ay, az),
+            Point3::new(bx, by, bz),
+            Point3::new(cx, cy, cz),
+            Point3::new(dx, dy, dz),
+        ),
+        all_finite
     );
-
-    let result = orient3d(
-        Point3::new(ax, ay, az),
-        Point3::new(bx, by, bz),
-        Point3::new(cx, cy, cz),
-        Point3::new(dx, dy, dz),
-    );
-    assert!(result.is_nan());
 }
 
 /// `Aabb3::contains_point` always includes both corners and is monotonic under `Aabb3::union`.

@@ -22,7 +22,7 @@ fn spherical_trim_axes(body: &Body) -> BTreeMap<usize, Option<Vector3>> {
             };
             let axis = axes.entry(face.surface.0).or_insert(Some(*normal));
             if coedge.pcurve.is_some()
-                || axis.is_some_and(|a| a.cross(*normal).length() > body.tolerance.angular)
+                || axis.is_some_and(|a| a.cross(*normal).length() > body.tolerance.angular())
             {
                 *axis = None;
                 break;
@@ -329,9 +329,9 @@ pub fn step_nested_assembly_with_pmi(
     text.push_str(&format!(
         "FILE_DESCRIPTION(('Cadio STEP assembly; {DESCRIPTION_UNIT}{}{DESCRIPTION_TOLERANCE}{},{},{}'),'2;1');\n",
         assembly.unit.as_str(),
-        tol.linear,
-        tol.angular,
-        tol.resolution
+        tol.linear(),
+        tol.angular(),
+        tol.resolution()
     ));
     text.push_str("FILE_NAME('assembly.step','',(''),(''),'cadio','cadio-exchange','');\n");
     text.push_str("FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\n");
@@ -594,7 +594,7 @@ fn require_independent_shells(body: &Body) -> Result<(), StepError> {
         let signed = mesh_volume(&triangles);
         if !is_closed(&triangles)
             || !signed.is_finite()
-            || signed.abs() <= body.tolerance.resolution.powi(3)
+            || signed.abs() <= body.tolerance.resolution().powi(3)
         {
             return Err(StepError::Unsupported(
                 "cannot establish a closed oriented shell for multi-shell STEP export".into(),
@@ -628,7 +628,7 @@ pub(super) fn emit_body_brep(
             entities,
             curve,
             scale,
-            body.tolerance.linear,
+            body.tolerance.linear(),
         )?);
     }
 
@@ -639,7 +639,7 @@ pub(super) fn emit_body_brep(
             entities,
             surface,
             scale,
-            body.tolerance.linear,
+            body.tolerance.linear(),
             sphere_axes.get(&index).copied().flatten(),
         )?);
     }
@@ -693,7 +693,7 @@ pub(super) fn emit_body_brep(
                     };
                     let area = cadio_kernel::mass::loop_vector_area(body, face.outer_loop()?);
                     let signed = area.dot(*normal);
-                    (signed.abs() > body.tolerance.resolution.powi(2))
+                    (signed.abs() > body.tolerance.resolution().powi(2))
                         .then_some((signed > 0.) == (face.sense == Sense::Forward))
                 })
             })

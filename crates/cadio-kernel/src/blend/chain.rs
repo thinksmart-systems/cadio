@@ -268,14 +268,14 @@ pub(super) fn blend_tangent_variable_chain_with_continuity(
             .closest_point(
                 rib.rail_a_curve.point_at(0.5),
                 Some(rib_dom),
-                tolerance.linear,
+                tolerance.linear(),
             )
             .map_or(r_dv[0], |p| p.v);
         let v_high = rib_surf_ext
             .closest_point(
                 rib.rail_b_curve.point_at(0.5),
                 Some(rib_dom),
-                tolerance.linear,
+                tolerance.linear(),
             )
             .map_or(r_dv[1], |p| p.v);
 
@@ -430,8 +430,8 @@ pub(super) fn blend_tangent_variable_chain_with_continuity(
                             .find(|&&v| v != kept_v)
                             .and_then(|&v| sink.point_of(v))
                         && end_arcs_to_patch.iter().any(|&(_, _, pa, pb)| {
-                            new_other.distance(pa) <= tolerance.linear * 32.0
-                                || new_other.distance(pb) <= tolerance.linear * 32.0
+                            new_other.distance(pa) <= tolerance.linear() * 32.0
+                                || new_other.distance(pb) <= tolerance.linear() * 32.0
                         })
                     {
                         let same_dir = (orig_e.vertices[0] == kept_v && ce.vertices[0] == kept_v)
@@ -534,16 +534,16 @@ pub(super) fn blend_tangent_variable_chain_with_continuity(
                             && ce != ns
                             && let (Some(p0), Some(p1)) = (sink.point_of(ce), sink.point_of(ns))
                         {
-                            if p0.distance(pa) <= tolerance.linear * 32.0
-                                && p1.distance(pb) <= tolerance.linear * 32.0
+                            if p0.distance(pa) <= tolerance.linear() * 32.0
+                                && p1.distance(pb) <= tolerance.linear() * 32.0
                             {
                                 patched.push(Coedge {
                                     edge: arc_edge,
                                     sense: Sense::Forward,
                                     pcurve: None,
                                 });
-                            } else if p0.distance(pb) <= tolerance.linear * 32.0
-                                && p1.distance(pa) <= tolerance.linear * 32.0
+                            } else if p0.distance(pb) <= tolerance.linear() * 32.0
+                                && p1.distance(pa) <= tolerance.linear() * 32.0
                             {
                                 patched.push(Coedge {
                                     edge: arc_edge,

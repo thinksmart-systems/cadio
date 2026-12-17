@@ -185,11 +185,7 @@ fn high_curvature_rational_nurbs_face_is_accurate_and_bounded() {
     .expect("valid rational quarter-cylinder NURBS");
 
     let body = build_single_face_nurbs_sheet(surface);
-    let tol = Tolerance {
-        linear: 1e-2,
-        angular: 0.1,
-        resolution: 1e-4,
-    };
+    let tol = Tolerance::stated(1e-2, 0.1, 1e-4).expect("valid tolerance");
     let mesh = tessellate(&body, tol).expect("rational NURBS meshes");
     assert!(
         mesh.len() >= 16 && mesh.len() <= 512,
@@ -214,10 +210,10 @@ fn high_curvature_rational_nurbs_face_is_accurate_and_bounded() {
         );
         let mid_rad = (mid.x * mid.x + mid.y * mid.y).sqrt();
         assert!(
-            (r - mid_rad).abs() <= tol.linear * 1.5,
+            (r - mid_rad).abs() <= tol.linear() * 1.5,
             "edge midpoint chordal error {} exceeds tolerance {}",
             r - mid_rad,
-            tol.linear
+            tol.linear()
         );
     }
 }

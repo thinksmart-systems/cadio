@@ -52,7 +52,7 @@ impl Rod {
 /// Merge a cylindrical rod that passes entirely through an axis-aligned box, with
 /// both of the rod's ends outside it.
 pub fn union_through_rod(target: &Body, rod: Rod) -> Result<Body, KernelError> {
-    let bounds = plate_of(target, BooleanOperation::Union, target.tolerance.linear)?;
+    let bounds = plate_of(target, BooleanOperation::Union, target.tolerance.linear())?;
     union_rod(target, bounds, rod).map(|result| result.body)
 }
 
@@ -62,7 +62,7 @@ pub fn union_rod_with_reach(
     hole: Hole,
     reach: f64,
 ) -> Result<FuseResult, KernelError> {
-    let bounds = plate_of(target, BooleanOperation::Union, target.tolerance.linear)?;
+    let bounds = plate_of(target, BooleanOperation::Union, target.tolerance.linear())?;
     let rod = Rod::new(hole, bounds.4 - reach, bounds.5 + reach);
     union_rod(target, bounds, rod)
 }
@@ -84,7 +84,7 @@ fn union_rod(
         });
     }
     let (x0, x1, y0, y1, z0, z1) = bounds;
-    let margin = target.tolerance.linear.max(radius * 1e-6);
+    let margin = target.tolerance.linear().max(radius * 1e-6);
     if centre_x - radius <= x0 + margin
         || centre_x + radius >= x1 - margin
         || centre_y - radius <= y0 + margin
@@ -134,7 +134,7 @@ pub fn cut_through_hole(target: &Body, hole: Hole) -> Result<Body, KernelError> 
 
 /// Drill the stock and retain the lineage of its boundary for later edits.
 pub fn cut_through_hole_journalled(target: &Body, hole: Hole) -> Result<FuseResult, KernelError> {
-    let bounds = plate_of(target, BooleanOperation::Removal, target.tolerance.linear)?;
+    let bounds = plate_of(target, BooleanOperation::Removal, target.tolerance.linear())?;
     if !(hole.radius.is_finite() && hole.radius > 0.0) {
         return Err(KernelError::Degenerate {
             what: "the hole radius must be a positive distance",
@@ -142,7 +142,7 @@ pub fn cut_through_hole_journalled(target: &Body, hole: Hole) -> Result<FuseResu
     }
     // A hole that breaks the wall is not a hole: it is a notch, which this
     // closure does not cover.
-    let margin = target.tolerance.linear.max(hole.radius * 1e-6);
+    let margin = target.tolerance.linear().max(hole.radius * 1e-6);
     if hole.centre_x - hole.radius <= bounds.0 + margin
         || hole.centre_x + hole.radius >= bounds.1 - margin
         || hole.centre_y - hole.radius <= bounds.2 + margin
@@ -171,7 +171,7 @@ pub fn cut_journalled(target: &Body, tool: &Body) -> Result<(Body, TopologyJourn
     let plate_tol = Tolerance::for_scale(target.extent());
     if uses_round_surfaces(target)
         && uses_round_surfaces(tool)
-        && let Ok(bounds) = plate_of(target, operation, plate_tol.linear)
+        && let Ok(bounds) = plate_of(target, operation, plate_tol.linear())
     {
         check_drill(bounds, target, tool, plate_tol)?;
     }
@@ -202,14 +202,14 @@ fn check_drill(
         |reason: &'static str| KernelError::unsupported(Capability::Boolean(operation), reason);
     let (x0, x1, y0, y1, z0, z1) = bounds;
     let cylinder = cylinder_tool(tool, operation, tolerance)?;
-    if cylinder.axis.z.abs() <= tolerance.angular {
+    if cylinder.axis.z.abs() <= tolerance.angular() {
         return Err(unsupported(
             "a cap plane parallel to the tool's axis meets its wall in lines, not a rim",
         ));
     }
     let SurfaceDef::Cylinder { radius, .. } = cylinder.lateral else {
         for surface in &target.surfaces {
-            surface_intersection(surface, &cylinder.lateral, tolerance.linear)
+            surface_intersection(surface, &cylinder.lateral, tolerance.linear())
                 .map_err(|error| refused(error, operation))?;
         }
         return Err(unsupported(
@@ -227,9 +227,9 @@ fn check_drill(
         (one.min(other), one.max(other))
     };
     let end_relief = radius * cylinder.axis.x.hypot(cylinder.axis.y);
-    if end_relief <= tolerance.linear {
+    if end_relief <= tolerance.linear() {
         for end in [tool_low, tool_high] {
-            if (end - z0).abs() <= tolerance.linear || (end - z1).abs() <= tolerance.linear {
+            if (end - z0).abs() <= tolerance.linear() || (end - z1).abs() <= tolerance.linear() {
                 return Err(unsupported(
                     "a tool end lies in the plane of a plate cap: coincident faces are outside \
                  this closure",
@@ -237,15 +237,15 @@ fn check_drill(
             }
         }
     }
-    if tool_high + end_relief < z0 - tolerance.linear
-        || tool_low - end_relief > z1 + tolerance.linear
+    if tool_high + end_relief < z0 - tolerance.linear()
+        || tool_low - end_relief > z1 + tolerance.linear()
     {
         return Err(unsupported(
             "the tool lies entirely outside the plate along its axis, so it removes nothing",
         ));
     }
-    if tool_low + end_relief >= z0 - tolerance.linear
-        || tool_high - end_relief <= z1 + tolerance.linear
+    if tool_low + end_relief >= z0 - tolerance.linear()
+        || tool_high - end_relief <= z1 + tolerance.linear()
     {
         return Err(unsupported(
             "the tool is not fully penetrating: a blind pocket needs a floor this closure \
@@ -263,10 +263,10 @@ fn check_drill(
         bottom.y.min(top.y) - ry,
         bottom.y.max(top.y) + ry,
     );
-    if reach.1 <= x0 + tolerance.linear
-        || reach.0 >= x1 - tolerance.linear
-        || reach.3 <= y0 + tolerance.linear
-        || reach.2 >= y1 - tolerance.linear
+    if reach.1 <= x0 + tolerance.linear()
+        || reach.0 >= x1 - tolerance.linear()
+        || reach.3 <= y0 + tolerance.linear()
+        || reach.2 >= y1 - tolerance.linear()
     {
         return Err(unsupported(
             "the tool lies entirely outside the plate's outline, so it removes nothing",
@@ -276,13 +276,13 @@ fn check_drill(
         .min(x1 - reach.1)
         .min(reach.2 - y0)
         .min(y1 - reach.3);
-    if clearance < -tolerance.linear {
+    if clearance < -tolerance.linear() {
         return Err(unsupported(
             "the tool's axis is not strictly inside the plate's outline by more than \
              its radius, so it would exit through a side wall",
         ));
     }
-    if clearance <= tolerance.linear {
+    if clearance <= tolerance.linear() {
         return Err(unsupported(
             "the tool is tangent to a side wall of the plate",
         ));
@@ -424,7 +424,7 @@ fn read_plate(
             SurfaceDef::Plane { normal, origin } => {
                 let flat = normal
                     .normalized()
-                    .is_some_and(|normal| normal.z.abs() >= 1.0 - tolerance.angular);
+                    .is_some_and(|normal| normal.z.abs() >= 1.0 - tolerance.angular());
                 if !flat {
                     sides += 1;
                     continue;
@@ -500,9 +500,9 @@ fn read_plate(
                         {
                             let found = ((centre.x, centre.y), *radius, centre.z);
                             if !rim_circles.iter().any(|existing| {
-                                same_point(existing.0, found.0, tolerance.linear)
-                                    && (existing.1 - found.1).abs() <= tolerance.linear
-                                    && (existing.2 - found.2).abs() <= tolerance.linear
+                                same_point(existing.0, found.0, tolerance.linear())
+                                    && (existing.1 - found.1).abs() <= tolerance.linear()
+                                    && (existing.2 - found.2).abs() <= tolerance.linear()
                             }) {
                                 rim_circles.push(found);
                             }
@@ -517,8 +517,8 @@ fn read_plate(
                 } else {
                     (rim_circles[1], rim_circles[0])
                 };
-                if !same_point(low.0, high.0, tolerance.linear)
-                    || (low.1 - high.1).abs() > tolerance.linear
+                if !same_point(low.0, high.0, tolerance.linear())
+                    || (low.1 - high.1).abs() > tolerance.linear()
                 {
                     return Err(not_a_plate());
                 }
@@ -556,7 +556,7 @@ fn read_plate(
                 if !body
                     .vertices
                     .iter()
-                    .any(|vertex| vertex.point.distance(corner) <= tolerance.linear)
+                    .any(|vertex| vertex.point.distance(corner) <= tolerance.linear())
                 {
                     return Err(not_a_plate());
                 }
@@ -578,11 +578,11 @@ fn read_plate(
     for wall in walls {
         let mut merged = None;
         for (index, run) in runs.iter().enumerate() {
-            let same_axis = same_point(run.centre, wall.centre, tolerance.linear)
-                && (run.radius - wall.radius).abs() <= tolerance.linear
+            let same_axis = same_point(run.centre, wall.centre, tolerance.linear())
+                && (run.radius - wall.radius).abs() <= tolerance.linear()
                 && run.outward == wall.outward;
-            let touches = (wall.low - run.high).abs() <= tolerance.linear
-                || (wall.high - run.low).abs() <= tolerance.linear;
+            let touches = (wall.low - run.high).abs() <= tolerance.linear()
+                || (wall.high - run.low).abs() <= tolerance.linear();
             if same_axis && touches {
                 merged = Some(index);
                 break;
@@ -604,9 +604,9 @@ fn read_plate(
     }
 
     let matches = |circle: &ReadCircle, centre: (f64, f64), radius: f64, z: f64| {
-        same_point(circle.centre, centre, tolerance.linear)
-            && (circle.radius - radius).abs() <= tolerance.linear
-            && (circle.z - z).abs() <= tolerance.linear
+        same_point(circle.centre, centre, tolerance.linear())
+            && (circle.radius - radius).abs() <= tolerance.linear()
+            && (circle.z - z).abs() <= tolerance.linear()
     };
     let mut used_end = vec![false; circles.len()];
     let mut used_rim = vec![false; holes.len()];
@@ -705,10 +705,10 @@ fn check_planes(
     }
     for (height, centre, radius) in &rims {
         if at_cap(*height) {
-            let inside = centre.0 - radius > x0 + tolerance.linear
-                && centre.0 + radius < x1 - tolerance.linear
-                && centre.1 - radius > y0 + tolerance.linear
-                && centre.1 + radius < y1 - tolerance.linear;
+            let inside = centre.0 - radius > x0 + tolerance.linear()
+                && centre.0 + radius < x1 - tolerance.linear()
+                && centre.1 - radius > y0 + tolerance.linear()
+                && centre.1 + radius < y1 - tolerance.linear();
             if !inside {
                 return Err(KernelError::unsupported(
                     Capability::Boolean(operation),
@@ -732,7 +732,7 @@ fn check_planes(
             let apart = ((centre.0 - outline_centre.0).powi(2)
                 + (centre.1 - outline_centre.1).powi(2))
             .sqrt();
-            if apart + radius >= outline_radius - tolerance.linear {
+            if apart + radius >= outline_radius - tolerance.linear() {
                 return Err(KernelError::unsupported(
                     Capability::Boolean(operation),
                     "a round feature opens on a face no bigger than itself: this closure needs \
@@ -748,7 +748,7 @@ fn check_planes(
             }
             let apart =
                 ((centre.0 - other_centre.0).powi(2) + (centre.1 - other_centre.1).powi(2)).sqrt();
-            if apart <= radius + other_radius + tolerance.linear {
+            if apart <= radius + other_radius + tolerance.linear() {
                 return Err(KernelError::unsupported(
                     Capability::Boolean(operation),
                     "two round features overlap on one face: this closure builds them there only \
@@ -823,7 +823,7 @@ fn check_cylinder(
 
     // The axis has to be the plate's own normal, which is what makes every rim a circle.
     let up = Vector3::new(0.0, 0.0, 1.0);
-    if cylinder.axis.dot(up).abs() < 1.0 - tolerance.angular {
+    if cylinder.axis.dot(up).abs() < 1.0 - tolerance.angular() {
         return Err(unsupported(
             "the tool's axis is not perpendicular to the plate's caps: this closure builds a \
              cylinder standing on a face",
@@ -847,10 +847,10 @@ fn check_cylinder(
     let right = centre.0 + radius;
     let bottom = centre.1 - radius;
     let top = centre.1 + radius;
-    let touches = (left - x0).abs() <= tolerance.linear
-        || (right - x1).abs() <= tolerance.linear
-        || (bottom - y0).abs() <= tolerance.linear
-        || (top - y1).abs() <= tolerance.linear;
+    let touches = (left - x0).abs() <= tolerance.linear()
+        || (right - x1).abs() <= tolerance.linear()
+        || (bottom - y0).abs() <= tolerance.linear()
+        || (top - y1).abs() <= tolerance.linear();
     if touches {
         return Err(unsupported(
             "the cylinder is tangent to a side wall of the plate",
@@ -873,16 +873,16 @@ fn check_cylinder(
         let apart = ((centre.0 - feature.centre().0).powi(2)
             + (centre.1 - feature.centre().1).powi(2))
         .sqrt();
-        if apart + radius < feature.radius() - tolerance.linear {
+        if apart + radius < feature.radius() - tolerance.linear() {
             stack.push(end);
         }
     }
     stack.sort_by(f64::total_cmp);
-    stack.dedup_by(|one, other| (*one - *other).abs() <= tolerance.linear);
+    stack.dedup_by(|one, other| (*one - *other).abs() <= tolerance.linear());
 
     // A tool end in a face's plane is a coincident face, whichever face it is.
     for plane in &stack {
-        if (near - plane).abs() <= tolerance.linear || (far - plane).abs() <= tolerance.linear {
+        if (near - plane).abs() <= tolerance.linear() || (far - plane).abs() <= tolerance.linear() {
             return Err(unsupported(
                 "a tool end lies in the plane of a face: coincident faces are outside this \
                  closure",
@@ -912,7 +912,7 @@ fn check_cylinder(
         let apart = ((centre.0 - feature.centre().0).powi(2)
             + (centre.1 - feature.centre().1).powi(2))
         .sqrt();
-        if apart + radius >= feature.radius() - tolerance.linear {
+        if apart + radius >= feature.radius() - tolerance.linear() {
             too_wide = true;
         }
     }
@@ -932,12 +932,12 @@ fn check_cylinder(
                 floor,
                 ..
             } = *feature
-                && (floor - level).abs() <= tolerance.linear
+                && (floor - level).abs() <= tolerance.linear()
             {
                 let apart = ((centre.0 - pocket_centre.0).powi(2)
                     + (centre.1 - pocket_centre.1).powi(2))
                 .sqrt();
-                if apart + radius < pocket_radius - tolerance.linear {
+                if apart + radius < pocket_radius - tolerance.linear() {
                     return Err(unsupported(
                         "the feature would cross a pocket's floor, where there is no material: a \
                          feature is material from the face it opens on to the face it ends at",
@@ -1016,7 +1016,7 @@ fn same_wall(one: &SurfaceDef, other: &SurfaceDef, tolerance: Tolerance) -> bool
                 radius: other_radius,
             },
         ) => {
-            if (one_radius - other_radius).abs() > tolerance.linear {
+            if (one_radius - other_radius).abs() > tolerance.linear() {
                 return false;
             }
             let (Some(one_axis), Some(other_axis)) =
@@ -1024,13 +1024,13 @@ fn same_wall(one: &SurfaceDef, other: &SurfaceDef, tolerance: Tolerance) -> bool
             else {
                 return false;
             };
-            if one_axis.dot(other_axis).abs() < 1.0 - tolerance.angular {
+            if one_axis.dot(other_axis).abs() < 1.0 - tolerance.angular() {
                 return false;
             }
             let apart = *other_origin - *one_origin;
             let along = one_axis * apart.dot(one_axis);
             let across = apart - along;
-            across.dot(across).sqrt() <= tolerance.linear
+            across.dot(across).sqrt() <= tolerance.linear()
         }
         (SurfaceDef::Cone { .. }, SurfaceDef::Cone { .. }) => one == other,
         _ => false,
@@ -1230,7 +1230,7 @@ fn cylinder_tool(
                 what: "a plane needs a non-zero normal",
             });
         };
-        if normal.dot(axis).abs() < 1.0 - tolerance.angular {
+        if normal.dot(axis).abs() < 1.0 - tolerance.angular() {
             return Err(unsupported(
                 "the tool's ends must be planes across its axis",
             ));
@@ -1241,7 +1241,7 @@ fn cylinder_tool(
         distances[0].min(distances[1]),
         distances[0].max(distances[1]),
     );
-    if to - from <= tolerance.linear {
+    if to - from <= tolerance.linear() {
         return Err(KernelError::Degenerate {
             what: "the tool has no length along its axis",
         });

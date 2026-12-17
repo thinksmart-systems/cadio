@@ -99,8 +99,8 @@ pub(super) fn sphere_plane_rim(
             what: "the rim states no plane",
         });
     };
-    let ang_tol = tolerance.angular.max(1e-5);
-    let len_tol = tolerance.linear.max(1e-5) * (1.0 + sph_r);
+    let ang_tol = tolerance.angular().max(1e-5);
+    let len_tol = tolerance.linear().max(1e-5) * (1.0 + sph_r);
     if (plane_normal.dot(circle_normal).abs() - 1.0).abs() > ang_tol {
         return Err(refuse(
             "the sphere–plane rim circle is not parallel to the plane",
@@ -158,12 +158,12 @@ pub(super) fn sphere_plane_rim(
     {
         let pt = sph_c + plane_outward * (-sph_r);
         let h = (pt - centre).dot(plane_outward).abs();
-        if h > tolerance.linear * 64.0 {
+        if h > tolerance.linear() * 64.0 {
             best_p_int = Some((h, pt));
         }
     }
     let pole_eps = (sph_r * 0.05)
-        .max(tolerance.linear * 64.0)
+        .max(tolerance.linear() * 64.0)
         .min(sph_r * 0.25);
     if best_p_int.is_none() {
         for dir_sign in [1.0_f64, -1.0_f64] {
@@ -203,7 +203,7 @@ pub(super) fn sphere_plane_rim(
             }
         }
     }
-    if best_p_int.is_none_or(|(h, _)| h <= tolerance.linear * 64.0)
+    if best_p_int.is_none_or(|(h, _)| h <= tolerance.linear() * 64.0)
         && sph_face.loops.len() == 1
         && let Some(d) = sph_face.domain
         && (d.v1 - d.v0).abs() > 1e-4
@@ -212,11 +212,11 @@ pub(super) fn sphere_plane_rim(
             .eval(0.5 * (d.u0 + d.u1), 0.5 * (d.v0 + d.v1))
             .point;
         let h = (pt - centre).dot(plane_outward).abs();
-        if h > tolerance.linear * 64.0 {
+        if h > tolerance.linear() * 64.0 {
             best_p_int = Some((h, pt));
         }
     }
-    if best_p_int.is_none_or(|(h, _)| h <= tolerance.linear * 64.0) {
+    if best_p_int.is_none_or(|(h, _)| h <= tolerance.linear() * 64.0) {
         for iu in 1..=5 {
             for iv in 1..=5 {
                 let u = sph_dom.u0 + (sph_dom.u1 - sph_dom.u0) * (iu as f64 / 6.0);
@@ -227,7 +227,7 @@ pub(super) fn sphere_plane_rim(
                     sph_face,
                     sph_surf,
                     pt,
-                    tolerance.linear * 16.0,
+                    tolerance.linear() * 16.0,
                     tolerance,
                 ) {
                     let h = (pt - centre).dot(plane_outward).abs();
@@ -238,7 +238,7 @@ pub(super) fn sphere_plane_rim(
             }
         }
     }
-    if best_p_int.is_none_or(|(h, _)| h <= tolerance.linear * 64.0)
+    if best_p_int.is_none_or(|(h, _)| h <= tolerance.linear() * 64.0)
         && let Some((pt, _)) = crate::classify::sample_interior_point(body, sph_face, tolerance)
     {
         let h = (pt - centre).dot(plane_outward).abs();
@@ -266,7 +266,7 @@ pub(super) fn sphere_plane_rim(
         })
         .ok_or_else(|| refuse("the spherical face beside the rim states no interior"))?;
     let h_int = (p_int - centre).dot(plane_outward);
-    if h_int.abs() <= tolerance.linear {
+    if h_int.abs() <= tolerance.linear() {
         return Err(refuse("the spherical face beside the rim has zero span"));
     }
     let n_sph_geom = (old_point - sph_c)
@@ -282,14 +282,14 @@ pub(super) fn sphere_plane_rim(
     let sign = if convex { -1.0 } else { 1.0 };
 
     let d_sph = sph_r + sign * radius * sph_side;
-    if !(d_sph.is_finite() && d_sph > tolerance.linear) {
+    if !(d_sph.is_finite() && d_sph > tolerance.linear()) {
         return Err(refuse(
             "the radius is wider than the spherical face it would blend, so no rim is left to trim",
         ));
     }
     let dz_ball = (plane_origin - sph_c).dot(plane_outward) + sign * radius;
     let r_major_sq = d_sph * d_sph - dz_ball * dz_ball;
-    if !(r_major_sq.is_finite() && r_major_sq > tolerance.linear * tolerance.linear) {
+    if !(r_major_sq.is_finite() && r_major_sq > tolerance.linear() * tolerance.linear()) {
         return Err(refuse(
             "the rolling ball cannot bridge the sphere and plane at this radius",
         ));
@@ -308,7 +308,7 @@ pub(super) fn sphere_plane_rim(
     let plane_vertex = plane_rim_c + radial_dir * r_major;
 
     if let Some(plane_frame) = frame_of(body, plane_face.id) {
-        let slack = tolerance.linear * 32.0;
+        let slack = tolerance.linear() * 32.0;
         for step in 0..16 {
             let at = TAU * step as f64 / 16.0;
             let probe = plane_rim_c + (right * at.cos() + up * at.sin()) * r_major;
@@ -325,7 +325,7 @@ pub(super) fn sphere_plane_rim(
         let probe = sph_rim_c + (right * at.cos() + up * at.sin()) * r_sph_rim;
         let on_sph_cap = if sph_face.loops.len() == 1 {
             (probe - plane_origin).dot(p_int - plane_origin) > 0.0
-                && (probe - sph_c).dot(axis).abs() < sph_r - tolerance.linear
+                && (probe - sph_c).dot(axis).abs() < sph_r - tolerance.linear()
         } else {
             point_inside_face_uv(body, sph_face, sph_surf, probe, radius * 0.1, tolerance)
         };
@@ -771,12 +771,12 @@ pub(super) fn ellipse_rim(
     let convex = (axis * reach.signum()).dot(plane_outward) < 0.0;
     let sign = if convex { -1.0 } else { 1.0 };
     let ball_radius = wall_radius + sign * size * wall_side;
-    if !(ball_radius.is_finite() && ball_radius > tolerance.linear) {
+    if !(ball_radius.is_finite() && ball_radius > tolerance.linear()) {
         return Err(refuse(
             "the radius is wider than the rim it would blend, so no rim is left to trim",
         ));
     }
-    if size >= reach.abs() - tolerance.linear {
+    if size >= reach.abs() - tolerance.linear() {
         return Err(refuse(
             "the radius reaches the far end of the wall it would trim, so the rim has no room for \
              a blend",
@@ -807,7 +807,7 @@ pub(super) fn ellipse_rim(
 
     let eval_trig = |c: Point3, a: Vector3, b: Vector3, th: f64| c + a * th.cos() + b * th.sin();
     if let Some(plane_frame) = frame_of(body, plane_face.id) {
-        let slack = tolerance.linear * 32.0;
+        let slack = tolerance.linear() * 32.0;
         for step in 0..16 {
             let th = TAU * step as f64 / 16.0;
             let probe = eval_trig(q0, a_q, b_q, th);

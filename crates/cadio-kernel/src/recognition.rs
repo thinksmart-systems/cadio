@@ -233,12 +233,12 @@ impl FeatureReport {
 
 /// Recognise the manufacturing features a solid's boundary states.
 pub fn recognize_features(body: &Body, tolerance: Tolerance) -> Result<FeatureReport, KernelError> {
-    if !(tolerance.linear.is_finite() && tolerance.linear > 0.0) {
+    if !(tolerance.linear().is_finite() && tolerance.linear() > 0.0) {
         return Err(KernelError::Degenerate {
             what: "the recognition tolerance must be a positive finite distance",
         });
     }
-    if !(tolerance.angular.is_finite() && tolerance.angular > 0.0) {
+    if !(tolerance.angular().is_finite() && tolerance.angular() > 0.0) {
         return Err(KernelError::Degenerate {
             what: "the recognition tolerance must be a positive finite angle",
         });
@@ -394,11 +394,11 @@ struct Axle {
 /// The measure of agreement this module uses: the body's own tolerance, floored so that a
 /// reconstruction's rounding does not split one surface into two.
 fn linear_tolerance(tolerance: Tolerance, scale: f64) -> f64 {
-    tolerance.linear.max(1e-9 * scale)
+    tolerance.linear().max(1e-9 * scale)
 }
 
 fn angular_tolerance(tolerance: Tolerance) -> f64 {
-    tolerance.angular.max(1e-6)
+    tolerance.angular().max(1e-6)
 }
 
 fn unsupported(reason: &'static str) -> KernelError {

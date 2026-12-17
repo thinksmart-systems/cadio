@@ -31,10 +31,9 @@ use cadio_model::{
     Point2, Point3, Profile, Sense, Shell, SurfaceDef, SurfaceRef, Tolerance, Vector3, Vertex,
 };
 
-const TOLERANCE: Tolerance = Tolerance {
-    linear: 1e-7,
-    angular: 1e-9,
-    resolution: 1e-4,
+const TOLERANCE: Tolerance = match Tolerance::stated(1e-7, 1e-9, 1e-4) {
+    Some(tol) => tol,
+    None => unreachable!(),
 };
 
 /// A rectangle on the xy plane, swept equally either side of it.
@@ -841,45 +840,16 @@ fn a_pocket_stated_by_the_older_loop_convention_is_read() {
 
 #[test]
 fn recognize_features_refuses_an_unusable_tolerance() {
-    let body = plate(20.0, 10.0, 10.0);
-    for tolerance in [
-        Tolerance {
-            linear: 0.0,
-            ..TOLERANCE
-        },
-        Tolerance {
-            linear: -1e-7,
-            ..TOLERANCE
-        },
-        Tolerance {
-            linear: f64::NAN,
-            ..TOLERANCE
-        },
-    ] {
-        let refused = recognize_features(&body, tolerance).expect_err("a zero or unstated length");
+    for bad_linear in [0.0, -1e-7, f64::NAN] {
         assert!(
-            matches!(refused, KernelError::Degenerate { .. }),
-            "{refused:?}"
+            TOLERANCE.with_linear(bad_linear).is_none(),
+            "zero or non-positive linear tolerance must be refused at construction"
         );
     }
-    for tolerance in [
-        Tolerance {
-            angular: 0.0,
-            ..TOLERANCE
-        },
-        Tolerance {
-            angular: -1e-9,
-            ..TOLERANCE
-        },
-        Tolerance {
-            angular: f64::NAN,
-            ..TOLERANCE
-        },
-    ] {
-        let refused = recognize_features(&body, tolerance).expect_err("a zero or unstated angle");
+    for bad_angular in [0.0, -1e-9, f64::NAN] {
         assert!(
-            matches!(refused, KernelError::Degenerate { .. }),
-            "{refused:?}"
+            TOLERANCE.with_angular(bad_angular).is_none(),
+            "zero or non-positive angular tolerance must be refused at construction"
         );
     }
 }

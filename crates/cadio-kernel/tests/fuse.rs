@@ -1388,7 +1388,7 @@ fn machining_tracks_selected_edges_of_a_nonrectangular_stock_in_source_order() {
         };
         let p = point(&stock, source);
         let q = point(&result.body, found);
-        assert!((p.x - q.x).hypot(p.y - q.y) < stock.tolerance.linear);
+        assert!((p.x - q.x).hypot(p.y - q.y) < stock.tolerance.linear());
     }
 }
 

@@ -171,7 +171,7 @@ impl Session {
                     .any(|triangle| triangle_holds(triangle, point, Some(normal)))
             }),
             None => body.surfaces.iter().any(|other| {
-                same_surface(surface, other, cadio_model::Tolerance::default().linear)
+                same_surface(surface, other, cadio_model::Tolerance::default().linear())
             }),
         }
     }

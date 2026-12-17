@@ -314,9 +314,7 @@ fn partition_determinism_and_error_refusals() {
     assert!(partition_mixed_bodies(&[], FuseOptions::default(), tol).is_err());
 
     let box_a = make_box(0.0, 0.0, 0.0, 10.0, 10.0, 10.0);
-    let mut bad_tol = tol;
-    bad_tol.linear = 0.0;
-    assert!(partition_mixed_bodies(&[&box_a], FuseOptions::default(), bad_tol).is_err());
+    assert!(tol.with_linear(0.0).is_none());
 
     let sheet = make_z_plane_sheet(0.0, 10.0);
     let r1 = partition_mixed_bodies(&[&box_a, &sheet], FuseOptions::default(), tol).expect("run 1");

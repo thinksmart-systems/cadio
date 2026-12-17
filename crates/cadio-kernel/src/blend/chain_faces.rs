@@ -108,7 +108,7 @@ pub(super) fn relimit_chain_faces(
             )
         };
         if !closed_loop {
-            let snap_reach = (tolerance.linear * 1024.0).max(5e-4);
+            let snap_reach = (tolerance.linear() * 1024.0).max(5e-4);
             let snap_to_boundary = |pt: Point3| -> Point3 {
                 let mut best_d = snap_reach;
                 let mut best_pt = pt;
@@ -760,7 +760,7 @@ pub(super) fn relimit_chain_faces(
                     }
                     for j in 0..cols {
                         if ns_high.control[nh - 1][j].distance(ns_low.control[0][j])
-                            > tolerance.linear * 64.0
+                            > tolerance.linear() * 64.0
                         {
                             return None;
                         }
@@ -828,7 +828,8 @@ pub(super) fn relimit_chain_faces(
                     for (idx, c) in sub_coedges.iter().enumerate() {
                         if let Some(vid) = start_v_of(c)
                             && let Some(pt) = sink.point_of(vid)
-                            && let Some(pr) = surf.closest_point(pt, orig.domain, tolerance.linear)
+                            && let Some(pr) =
+                                surf.closest_point(pt, orig.domain, tolerance.linear())
                         {
                             a_verts.push((idx, vid, pt, pr.u, pr.v));
                         }
@@ -837,7 +838,8 @@ pub(super) fn relimit_chain_faces(
                     for (idx, c) in kept_other_coedges.iter().enumerate() {
                         if let Some(vid) = start_v_of(c)
                             && let Some(pt) = sink.point_of(vid)
-                            && let Some(pr) = surf.closest_point(pt, orig.domain, tolerance.linear)
+                            && let Some(pr) =
+                                surf.closest_point(pt, orig.domain, tolerance.linear())
                         {
                             b_verts.push((idx, vid, pt, pr.u, pr.v));
                         }
@@ -893,7 +895,7 @@ pub(super) fn relimit_chain_faces(
                                 else {
                                     return f64::INFINITY;
                                 };
-                                surf.closest_point(pm, orig.domain, tolerance.linear)
+                                surf.closest_point(pm, orig.domain, tolerance.linear())
                                     .map_or(f64::INFINITY, |pr| (pr.u - u_mid).abs())
                             };
                             let bot_01 = walk_slice(&kept_other_coedges, vb0_info.0, vb1_info.0);
@@ -938,7 +940,7 @@ pub(super) fn relimit_chain_faces(
                                                 ps.distance(straight.point_at(t))
                                             })
                                             .fold(0.0_f64, f64::max);
-                                        let cv = if max_dev <= tolerance.linear * 0.5 {
+                                        let cv = if max_dev <= tolerance.linear() * 0.5 {
                                             straight
                                         } else if let Ok(mut ctrl) = fit_uniform_cubic(
                                             |t| {
@@ -1112,7 +1114,7 @@ pub(super) fn relimit_chain_faces(
                         let pm = cv.point_at(0.5);
                         chain_mids
                             .iter()
-                            .any(|&om| pm.distance(om) <= tolerance.linear * 64.0)
+                            .any(|&om| pm.distance(om) <= tolerance.linear() * 64.0)
                     })
             });
             let mut sum = Vector3::new(0.0, 0.0, 0.0);

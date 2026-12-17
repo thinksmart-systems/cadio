@@ -362,7 +362,7 @@ END-ISO-10303-21;
     for edge in &body.edges {
         for vid in edge.vertices {
             let v = body.vertex(vid).unwrap();
-            assert!(v.tolerance.linear >= edge.tolerance.linear);
+            assert!(v.tolerance.linear() >= edge.tolerance.linear());
         }
     }
     let _ = std::fs::remove_file(&path);

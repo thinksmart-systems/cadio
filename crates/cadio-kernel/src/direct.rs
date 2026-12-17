@@ -137,7 +137,7 @@ pub fn replace_face_journalled(
 ) -> Result<(Body, TopologyJournal), KernelError> {
     check_solid_body(body)?;
     let _ = find_face(body, face_id)?;
-    validate_surface(&surface, body.tolerance.linear)?;
+    validate_surface(&surface, body.tolerance.linear())?;
 
     let mut edits: BTreeMap<EntityId, (SurfaceDef, Sense)> = BTreeMap::new();
     edits.insert(face_id, (surface, sense));
@@ -335,7 +335,7 @@ fn offset_surface(
     surface: &SurfaceDef,
     distance: f64,
 ) -> Result<SurfaceDef, KernelError> {
-    let min_r = body.tolerance.linear.max(1e-9);
+    let min_r = body.tolerance.linear().max(1e-9);
     let sense_sign = match face.sense {
         Sense::Forward => 1.0,
         Sense::Reversed => -1.0,
@@ -1157,11 +1157,8 @@ fn recompute_edge_curve_via_ssi(
     }
     let dom_a = surface_domain_around_points(s_a, p0, p1);
     let dom_b = surface_domain_around_points(s_b, p0, p1);
-    let tolerance = Tolerance {
-        linear: tol.max(1e-7),
-        angular: 1e-6,
-        ..Tolerance::default()
-    };
+    let tolerance = Tolerance::stated(tol.max(1e-7), 1e-6, Tolerance::default().resolution())
+        .unwrap_or_default();
     let outcome = ssi::intersect_surfaces(s_a, dom_a, s_b, dom_b, tolerance).map_err(|_| {
         unsupported("surface pair intersection is outside the direct modeling closure")
     })?;
@@ -1756,7 +1753,7 @@ fn try_close_corner_gap(
         neighbor_surfaces.push(surf.clone());
     }
 
-    let corner_pt = solve_vertex_intersection(seed, &neighbor_surfaces, body.tolerance.linear)?;
+    let corner_pt = solve_vertex_intersection(seed, &neighbor_surfaces, body.tolerance.linear())?;
 
     let mut out = body.clone();
     out.sweep = None;
@@ -1768,7 +1765,7 @@ fn try_close_corner_gap(
         .iter()
         .filter(|v| boundary_vertices.contains(&v.id))
         .fold(out.tolerance, |acc, v| {
-            if v.tolerance.linear > acc.linear {
+            if v.tolerance.linear() > acc.linear() {
                 v.tolerance
             } else {
                 acc
@@ -1887,17 +1884,16 @@ fn try_close_edge_chamfer_gap(
             .map(|v| v.point)
             .unwrap_or(Point3::new(0.0, 0.0, 0.0));
 
-        let Ok(v1_pt) =
-            solve_vertex_intersection(seed1, &[sa.clone(), sb.clone(), sc1], body.tolerance.linear)
+        let tol = body.tolerance.linear();
+        let Ok(v1_pt) = solve_vertex_intersection(seed1, &[sa.clone(), sb.clone(), sc1], tol)
         else {
             continue;
         };
-        let Ok(v2_pt) =
-            solve_vertex_intersection(seed2, &[sa.clone(), sb.clone(), sc2], body.tolerance.linear)
+        let Ok(v2_pt) = solve_vertex_intersection(seed2, &[sa.clone(), sb.clone(), sc2], tol)
         else {
             continue;
         };
-        if v1_pt.distance(v2_pt) <= body.tolerance.linear {
+        if v1_pt.distance(v2_pt) <= tol {
             continue;
         }
 
@@ -2059,7 +2055,7 @@ fn recompute_touched_edges_and_pcurves(
         let p0 = vert_map[&edge.vertices[0]];
         let p1 = vert_map[&edge.vertices[1]];
         if let Some(c) = out.curve(edge.curve) {
-            let tol = edge.tolerance.linear.max(out.tolerance.linear);
+            let tol = edge.tolerance.linear().max(out.tolerance.linear());
             if c.point_at(0.0).distance(p0) > tol || c.point_at(1.0).distance(p1) > tol {
                 all_touched.insert(edge.id);
             }
@@ -2081,7 +2077,7 @@ fn recompute_touched_edges_and_pcurves(
         }
         let p0 = vert_map[&edge.vertices[0]];
         let p1 = vert_map[&edge.vertices[1]];
-        if edge.vertices[0] != edge.vertices[1] && p0.distance(p1) <= edge.tolerance.linear {
+        if edge.vertices[0] != edge.vertices[1] && p0.distance(p1) <= edge.tolerance.linear() {
             return Err(KernelError::Degenerate {
                 what: "edge collapsed during gap closure",
             });
@@ -2102,7 +2098,7 @@ fn recompute_touched_edges_and_pcurves(
                 p0,
                 p1,
                 edge.vertices[0] == edge.vertices[1],
-                edge.tolerance.linear.max(out.tolerance.linear),
+                edge.tolerance.linear().max(out.tolerance.linear()),
             )?
         } else {
             CurveDef::line(p0, p1)
@@ -2413,7 +2409,7 @@ pub(crate) fn evolve_topology_after_surface_edits(
                 let new_pt = solve_vertex_intersection(
                     vertex.point,
                     &incident_surfaces,
-                    vertex.tolerance.linear.max(out.tolerance.linear),
+                    vertex.tolerance.linear().max(out.tolerance.linear()),
                 )?;
                 new_vertex_positions.insert(vertex.id, new_pt);
             }
@@ -2423,7 +2419,7 @@ pub(crate) fn evolve_topology_after_surface_edits(
             orig_body,
             &out,
             &new_vertex_positions,
-            tolerance.linear.max(out.tolerance.linear),
+            tolerance.linear().max(out.tolerance.linear()),
         );
 
         if !collapsed.is_empty() {
@@ -2482,7 +2478,7 @@ pub(crate) fn evolve_topology_after_surface_edits(
             }
             let p0 = new_vertex_positions[&edge.vertices[0]];
             let p1 = new_vertex_positions[&edge.vertices[1]];
-            if p0.distance(p1) <= edge.tolerance.linear.max(tolerance.linear) {
+            if p0.distance(p1) <= edge.tolerance.linear().max(tolerance.linear()) {
                 short_edge = Some(edge.id);
                 break;
             }
@@ -2544,7 +2540,7 @@ pub(crate) fn evolve_topology_after_surface_edits(
 
         let p0 = final_vertex_positions[&edge.vertices[0]];
         let p1 = final_vertex_positions[&edge.vertices[1]];
-        if edge.vertices[0] != edge.vertices[1] && p0.distance(p1) <= edge.tolerance.linear {
+        if edge.vertices[0] != edge.vertices[1] && p0.distance(p1) <= edge.tolerance.linear() {
             return Err(KernelError::Degenerate {
                 what: "edge collapsed to zero length",
             });
@@ -2563,7 +2559,7 @@ pub(crate) fn evolve_topology_after_surface_edits(
                 p0,
                 p1,
                 edge.vertices[0] == edge.vertices[1],
-                edge.tolerance.linear.max(out.tolerance.linear),
+                edge.tolerance.linear().max(out.tolerance.linear()),
             )?
         };
 
@@ -2678,7 +2674,7 @@ fn collapse_short_edge(body: &Body, edge_id: EntityId) -> Result<Body, KernelErr
             .iter()
             .map(|fid| out.surfaces[face_surface_map[fid].0].clone())
             .collect();
-        if let Ok(pt) = solve_vertex_intersection(seed, &surfs, out.tolerance.linear)
+        if let Ok(pt) = solve_vertex_intersection(seed, &surfs, out.tolerance.linear())
             && let Some(v) = out.vertices.iter_mut().find(|v| v.id == v_keep)
         {
             v.point = pt;

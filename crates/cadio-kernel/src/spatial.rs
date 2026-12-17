@@ -522,13 +522,13 @@ const O3D_ERR_BOUND: f64 = (7.0 + 56.0 * EPSILON) * EPSILON;
 /// Shewchuk's filter bound for a rounded `in_circle_2d` determinant.
 const INCIRCLE_ERR_BOUND: f64 = (10.0 + 96.0 * EPSILON) * EPSILON;
 
-fn finite2(a: Point2, b: Point2, c: Point2) -> bool {
+pub(crate) fn finite2(a: Point2, b: Point2, c: Point2) -> bool {
     [a, b, c]
         .iter()
         .all(|point| point.x.is_finite() && point.y.is_finite())
 }
 
-fn finite3(a: Point3, b: Point3, c: Point3, d: Point3) -> bool {
+pub(crate) fn finite3(a: Point3, b: Point3, c: Point3, d: Point3) -> bool {
     [a, b, c, d]
         .iter()
         .all(|point| point.x.is_finite() && point.y.is_finite() && point.z.is_finite())

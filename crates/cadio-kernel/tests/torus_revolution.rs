@@ -761,15 +761,15 @@ fn check_branch(
         1e-6 * scale
     );
     assert!(
-        pair <= tolerance.linear,
+        pair <= tolerance.linear(),
         "the two parameter curves name one point: {pair:e} > {:e} at scale {scale:e}",
-        tolerance.linear
+        tolerance.linear()
     );
     assert!(
-        branch.max_error <= tolerance.linear,
+        branch.max_error <= tolerance.linear(),
         "the branch reports its own error: {:e} > {:e} at scale {scale:e}",
         branch.max_error,
-        tolerance.linear
+        tolerance.linear()
     );
 }
 

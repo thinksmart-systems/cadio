@@ -189,7 +189,7 @@ fn a_fitted_corner_closes_at_the_shared_vertex_on_a_remote_support() {
         } else {
             cadio_model::CurveDef::line(start, shortened)
         };
-        if gap > body.tolerance.linear {
+        if gap > body.tolerance.linear() {
             assert!(mass::try_area(&body).is_err());
             assert!(mass::try_volume(&body).is_err());
             continue;

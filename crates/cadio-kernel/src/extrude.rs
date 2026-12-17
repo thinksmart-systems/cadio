@@ -100,10 +100,10 @@ pub fn extrude_to_limit(
             what: problem.words(),
         });
     }
-    if !(tolerance.linear.is_finite()
-        && tolerance.linear > 0.0
-        && tolerance.angular.is_finite()
-        && tolerance.angular > 0.0)
+    if !(tolerance.linear().is_finite()
+        && tolerance.linear() > 0.0
+        && tolerance.angular().is_finite()
+        && tolerance.angular() > 0.0)
     {
         return Err(KernelError::Degenerate {
             what: "tolerance must be finite and positive",
@@ -122,7 +122,7 @@ pub fn extrude_to_limit(
                 what: "a limit offset must be finite and non-negative",
             });
         }
-        if limit_a.offset + limit_b.offset <= tolerance.linear {
+        if limit_a.offset + limit_b.offset <= tolerance.linear() {
             return Err(KernelError::Degenerate {
                 what: "the extrusion span must be positive",
             });
@@ -176,7 +176,7 @@ pub fn extrude_to_limit(
 
     let below = side_a.reach;
     let above = side_b.reach;
-    if below + above <= tolerance.linear {
+    if below + above <= tolerance.linear() {
         return Err(KernelError::Degenerate {
             what: "the extrusion span must be positive",
         });
@@ -187,10 +187,10 @@ pub fn extrude_to_limit(
 
     let needs_trim = side_a.needs_trim || side_b.needs_trim;
     if needs_trim {
-        let probe_z = if above > tolerance.linear * 4.0 {
-            (0.25 * side_b.min_hit.unwrap_or(above)).max(tolerance.linear * 4.0)
+        let probe_z = if above > tolerance.linear() * 4.0 {
+            (0.25 * side_b.min_hit.unwrap_or(above)).max(tolerance.linear() * 4.0)
         } else {
-            -((0.25 * side_a.min_hit.unwrap_or(below)).max(tolerance.linear * 4.0))
+            -((0.25 * side_a.min_hit.unwrap_or(below)).max(tolerance.linear() * 4.0))
         };
         let probe_3d = plane.point_at(probe_2d.x, probe_2d.y, probe_z);
         body = trim_prism_against_target(&body, target_body, probe_3d, tolerance)?;
@@ -566,7 +566,7 @@ fn resolve_thin_wall_profile(
     }
     if limit_a.thickness > 0.0
         && limit_b.thickness > 0.0
-        && (limit_a.thickness - limit_b.thickness).abs() > tolerance.linear
+        && (limit_a.thickness - limit_b.thickness).abs() > tolerance.linear()
     {
         return Err(KernelError::Degenerate {
             what: "wall thickness on both limits must match within tolerance",
@@ -1281,14 +1281,14 @@ fn resolve_side_limit(
         for shell in &target.shells {
             for face in &shell.faces {
                 for hit in ray_face_hits(target, face, origin, dir, tolerance) {
-                    if hit.t > tolerance.linear {
+                    if hit.t > tolerance.linear() {
                         ts.push(hit.t);
                     }
                 }
             }
         }
         ts.sort_by(f64::total_cmp);
-        ts.dedup_by(|a, b| (*a - *b).abs() <= tolerance.linear * 4.0);
+        ts.dedup_by(|a, b| (*a - *b).abs() <= tolerance.linear() * 4.0);
         if !ts.is_empty() {
             per_ray_hits.push(ts);
         }
@@ -1314,7 +1314,7 @@ fn resolve_side_limit(
 
     match limit.kind {
         LimitKind::NextAlongAxis => {
-            if (max_first - min_first).abs() <= tolerance.linear * 4.0 {
+            if (max_first - min_first).abs() <= tolerance.linear() * 4.0 {
                 Ok(SideLimitPlan {
                     reach: max_first,
                     min_hit: Some(min_first),
@@ -1345,7 +1345,7 @@ fn resolve_side_limit(
             needs_trim: false,
         }),
         LimitKind::UntilGeometry => {
-            let flat_hit = (max_first - min_first).abs() <= tolerance.linear * 4.0
+            let flat_hit = (max_first - min_first).abs() <= tolerance.linear() * 4.0
                 && per_ray_hits.iter().all(|h| h.len() == 1);
             if flat_hit {
                 Ok(SideLimitPlan {
@@ -1358,12 +1358,12 @@ fn resolve_side_limit(
                     .iter()
                     .filter_map(|h| h.get(1).copied())
                     .fold(f64::INFINITY, f64::min);
-                let reach =
-                    if min_second.is_finite() && min_second > max_first + tolerance.linear * 4.0 {
-                        0.5 * (max_first + min_second)
-                    } else {
-                        max_all + target_slack
-                    };
+                let tol4 = tolerance.linear() * 4.0;
+                let reach = if min_second.is_finite() && min_second > max_first + tol4 {
+                    0.5 * (max_first + min_second)
+                } else {
+                    max_all + target_slack
+                };
                 Ok(SideLimitPlan {
                     reach,
                     min_hit: Some(min_first),

@@ -101,10 +101,10 @@ fn refuse(reason: String) -> KernelError {
 }
 
 fn valid_tolerance(tolerance: Tolerance) -> Result<(), KernelError> {
-    if tolerance.linear.is_finite()
-        && tolerance.linear > 0.0
-        && tolerance.angular.is_finite()
-        && tolerance.angular > 0.0
+    if tolerance.linear().is_finite()
+        && tolerance.linear() > 0.0
+        && tolerance.angular().is_finite()
+        && tolerance.angular() > 0.0
     {
         Ok(())
     } else {
@@ -284,7 +284,7 @@ fn extract_shell_body(
 
 fn split_body_shells(body: &Body, tolerance: Tolerance) -> Result<Vec<(Body, f64)>, KernelError> {
     let mut out = Vec::new();
-    let min_vol = tolerance.linear.powi(3) * 1e-3;
+    let min_vol = tolerance.linear().powi(3) * 1e-3;
     for shell in &body.shells {
         if shell.faces.is_empty() {
             continue;
@@ -373,7 +373,7 @@ fn extract_dividing_sheet(
         .shells
         .iter()
         .flat_map(|s| &s.faces)
-        .filter(|f| surface_matches_sheet(front_shell_body, f, sheet, tolerance.linear))
+        .filter(|f| surface_matches_sheet(front_shell_body, f, sheet, tolerance.linear()))
         .collect();
     if cap_faces.is_empty() {
         return None;
@@ -554,7 +554,7 @@ fn make_wire_body(curve: CurveDef, tolerance: Tolerance) -> Result<Body, KernelE
     let p1 = curve.point_at(1.0);
     let mut builder = Builder::new();
     let v0 = builder.id();
-    let closed = p0.distance(p1) <= tolerance.linear;
+    let closed = p0.distance(p1) <= tolerance.linear();
     let v1 = if closed { v0 } else { builder.id() };
     let eid = builder.id();
     let bid = builder.id();
@@ -631,7 +631,7 @@ pub fn partition_mixed_bodies(
         let mut next_solids: Vec<(Body, CellOrigin)> = Vec::with_capacity(active_solids.len() + 2);
 
         for (cell_body, cell_origin) in active_solids {
-            if !aabb_overlaps(&cell_body, solid_k, tolerance.linear * 4.0) {
+            if !aabb_overlaps(&cell_body, solid_k, tolerance.linear() * 4.0) {
                 next_solids.push((cell_body, cell_origin));
                 continue;
             }
@@ -672,7 +672,7 @@ pub fn partition_mixed_bodies(
 
                 let mut new_remainder = Vec::new();
                 for rem_piece in remainder {
-                    if !aabb_overlaps(&rem_piece, &cell_body, tolerance.linear * 4.0) {
+                    if !aabb_overlaps(&rem_piece, &cell_body, tolerance.linear() * 4.0) {
                         new_remainder.push(rem_piece);
                         continue;
                     }
@@ -722,7 +722,7 @@ pub fn partition_mixed_bodies(
         let mut split_next: Vec<(Body, CellOrigin)> = Vec::new();
         let mut sheet_produced_cut = false;
         for (cell_body, cell_origin) in active_solids {
-            if !aabb_overlaps(&cell_body, sheet_body, tolerance.linear * 4.0) {
+            if !aabb_overlaps(&cell_body, sheet_body, tolerance.linear() * 4.0) {
                 split_next.push((cell_body, cell_origin));
                 continue;
             }
@@ -1228,10 +1228,9 @@ fn assemble_non_manifold_from_bodies(
         for v in &body.vertices {
             let existing = vertices
                 .iter()
-                .position(|ex| ex.point.distance(v.point) <= tolerance.linear);
+                .position(|ex| ex.point.distance(v.point) <= tolerance.linear());
             let idx = if let Some(idx) = existing {
-                vertices[idx].tolerance.linear =
-                    vertices[idx].tolerance.linear.max(v.tolerance.linear);
+                vertices[idx].tolerance.widen_linear(v.tolerance.linear());
                 idx
             } else {
                 let idx = vertices.len();
@@ -1267,9 +1266,9 @@ fn assemble_non_manifold_from_bodies(
                     let cand_edge = &edges[cand_idx];
                     let cand_curve = &curves[cand_edge.curve.0];
                     let merge_tol = tolerance
-                        .linear
-                        .max(cand_edge.tolerance.linear)
-                        .max(e.tolerance.linear)
+                        .linear()
+                        .max(cand_edge.tolerance.linear())
+                        .max(e.tolerance.linear())
                         * 2.0;
                     if cand_curve.point_at(0.5).distance(mid) > merge_tol {
                         continue;
@@ -1288,8 +1287,7 @@ fn assemble_non_manifold_from_bodies(
             }
 
             let (edge_id, flipped) = if let Some((cand_idx, flipped)) = matched {
-                edges[cand_idx].tolerance.linear =
-                    edges[cand_idx].tolerance.linear.max(e.tolerance.linear);
+                edges[cand_idx].tolerance.widen_linear(e.tolerance.linear());
                 (edges[cand_idx].id, flipped)
             } else {
                 let c_idx = curves.len();
@@ -1339,7 +1337,7 @@ fn assemble_non_manifold_from_bodies(
                                             src_surface,
                                             &curves[merged_edge.curve.0],
                                             &candidate,
-                                            merged_edge.tolerance.linear,
+                                            merged_edge.tolerance.linear(),
                                         )
                                         .then_some(candidate)
                                     });
@@ -1369,7 +1367,7 @@ fn assemble_non_manifold_from_bodies(
                     face_buckets.get(&edge_key).is_some_and(|existing_indices| {
                         existing_indices.iter().any(|&ex_idx| {
                             let ex_surf = &surfaces[faces[ex_idx].surface.0];
-                            surfaces_coincident_at(ex_surf, src_surface, pt, tolerance.linear)
+                            surfaces_coincident_at(ex_surf, src_surface, pt, tolerance.linear())
                         })
                     })
                 });
@@ -1390,13 +1388,13 @@ fn assemble_non_manifold_from_bodies(
     // Enforce tolerance order: tol(vertex) >= tol(edge) >= tol(face).
     let edge_tols: BTreeMap<u64, f64> = edges
         .iter()
-        .map(|e| (e.id.value(), e.tolerance.linear))
+        .map(|e| (e.id.value(), e.tolerance.linear()))
         .collect();
     for face in &mut faces {
         for l in &face.loops {
             for c in &l.coedges {
                 if let Some(&etol) = edge_tols.get(&c.edge.value()) {
-                    face.tolerance.linear = face.tolerance.linear.min(etol);
+                    face.tolerance.set_linear(face.tolerance.linear().min(etol));
                 }
             }
         }
@@ -1406,13 +1404,13 @@ fn assemble_non_manifold_from_bodies(
         for vid in edge.vertices {
             vert_min_tol
                 .entry(vid.value())
-                .and_modify(|t| *t = (*t).max(edge.tolerance.linear))
-                .or_insert(edge.tolerance.linear);
+                .and_modify(|t| *t = (*t).max(edge.tolerance.linear()))
+                .or_insert(edge.tolerance.linear());
         }
     }
     for v in &mut vertices {
         if let Some(&etol) = vert_min_tol.get(&v.id.value()) {
-            v.tolerance.linear = v.tolerance.linear.max(etol);
+            v.tolerance.widen_linear(etol);
         }
     }
 
@@ -1522,7 +1520,7 @@ pub fn select_cells(
         let mut acc = sel_volumes[0].body.clone();
         let mut unmerged: Vec<&Body> = Vec::new();
         for vol in &sel_volumes[1..] {
-            if aabb_overlaps(&acc, &vol.body, tolerance.linear * 8.0)
+            if aabb_overlaps(&acc, &vol.body, tolerance.linear() * 8.0)
                 && let Ok(fused) = general_fuse_with_options(
                     &acc,
                     &vol.body,

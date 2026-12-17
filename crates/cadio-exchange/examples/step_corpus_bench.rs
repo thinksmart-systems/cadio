@@ -626,7 +626,7 @@ fn run_secondary_edit_probe(body: &Body) -> Result<&'static str, String> {
     // Probe 1: deterministic candidate edge fillet on up to 32 edges.
     for edge in body.edges.iter().take(32) {
         let len = edge_approx_length(body, edge).unwrap_or(1.0);
-        if !len.is_finite() || len <= body.tolerance.linear * 10.0 {
+        if !len.is_finite() || len <= body.tolerance.linear() * 10.0 {
             continue;
         }
         let radius = (len * 0.05).clamp(0.05, 1.0);
@@ -656,7 +656,7 @@ fn run_secondary_edit_probe(body: &Body) -> Result<&'static str, String> {
         let span_x = max.x - min.x;
         let span_y = max.y - min.y;
         let min_span = span_x.min(span_y);
-        if min_span > body.tolerance.linear * 20.0 {
+        if min_span > body.tolerance.linear() * 20.0 {
             let hole = Hole {
                 centre_x: 0.5 * (min.x + max.x),
                 centre_y: 0.5 * (min.y + max.y),

@@ -102,13 +102,13 @@ pub fn fillet_tritangent(
         .normalized()
         .ok_or_else(|| refuse("tritangent spine has degenerate tangent at midpoint"))?;
     let proj_a0 = surf_a
-        .closest_point(p_mid_ac, fa.domain, tol.linear)
+        .closest_point(p_mid_ac, fa.domain, tol.linear())
         .ok_or_else(|| refuse("tritangent cannot project onto face_a"))?;
     let proj_b0 = surf_b
-        .closest_point(p_mid_bc, fb.domain, tol.linear)
+        .closest_point(p_mid_bc, fb.domain, tol.linear())
         .ok_or_else(|| refuse("tritangent cannot project onto face_b"))?;
     let proj_c0 = surf_c
-        .closest_point(spine_pt(0.5), fc.domain, tol.linear)
+        .closest_point(spine_pt(0.5), fc.domain, tol.linear())
         .ok_or_else(|| refuse("tritangent cannot project onto face_c_remove"))?;
     let na_mid = outward_normal_at(&surf_a, fa.sense, proj_a0.u, proj_a0.v)
         .ok_or_else(|| refuse("degenerate normal on face_a"))?;
@@ -154,13 +154,13 @@ pub fn fillet_tritangent(
             (pc + (pk - spine_pt((k - 1) as f64 / n_samples as f64)), pr)
         } else {
             let pa0 = surf_a
-                .closest_point(c_ac.point_at(s), fa.domain, tol.linear)
+                .closest_point(c_ac.point_at(s), fa.domain, tol.linear())
                 .ok_or_else(|| refuse("closest_point failed on face_a"))?;
             let pb0 = surf_b
-                .closest_point(eval_bc(s), fb.domain, tol.linear)
+                .closest_point(eval_bc(s), fb.domain, tol.linear())
                 .ok_or_else(|| refuse("closest_point failed on face_b"))?;
             let pc0 = surf_c
-                .closest_point(pk, fc.domain, tol.linear)
+                .closest_point(pk, fc.domain, tol.linear())
                 .ok_or_else(|| refuse("closest_point failed on face_c_remove"))?;
             let na0 = outward_normal_at(&surf_a, fa.sense, pa0.u, pa0.v).unwrap_or(na_mid);
             let nb0 = outward_normal_at(&surf_b, fb.sense, pb0.u, pb0.v).unwrap_or(nb_mid);
@@ -194,7 +194,7 @@ pub fn fillet_tritangent(
             })?;
             (
                 Point3::new(init[0], init[1], init[2]),
-                init[3].abs().max(tol.linear),
+                init[3].abs().max(tol.linear()),
             )
         };
 
@@ -204,13 +204,13 @@ pub fn fillet_tritangent(
         let mut converged = false;
         for _ in 0..24 {
             let pa = surf_a
-                .closest_point(c, None, tol.linear * 0.01)
+                .closest_point(c, None, tol.linear() * 0.01)
                 .ok_or_else(|| refuse("closest_point failed during tritangent Newton on face_a"))?;
             let pb = surf_b
-                .closest_point(c, None, tol.linear * 0.01)
+                .closest_point(c, None, tol.linear() * 0.01)
                 .ok_or_else(|| refuse("closest_point failed during tritangent Newton on face_b"))?;
             let pc = surf_c
-                .closest_point(c, None, tol.linear * 0.01)
+                .closest_point(c, None, tol.linear() * 0.01)
                 .ok_or_else(|| refuse("closest_point failed during tritangent Newton on face_c"))?;
             let na = outward_normal_at(&surf_a, fa.sense, pa.u, pa.v)
                 .ok_or_else(|| refuse("degenerate normal on face_a"))?;
@@ -226,7 +226,7 @@ pub fn fillet_tritangent(
             let f2 = (c - qc).dot(nc) - sign_c * r;
             let f3 = (c - pk).dot(tk);
             let err = f0.abs().max(f1.abs()).max(f2.abs()).max(f3.abs());
-            if err <= tol.linear * 1e-2 {
+            if err <= tol.linear() * 1e-2 {
                 converged = true;
                 break;
             }
@@ -239,9 +239,9 @@ pub fn fillet_tritangent(
                 break;
             };
             c = Point3::new(c.x + delta[0], c.y + delta[1], c.z + delta[2]);
-            r = (r + delta[3]).max(tol.linear);
+            r = (r + delta[3]).max(tol.linear());
         }
-        if !converged || !(r.is_finite() && r > tol.linear) {
+        if !converged || !(r.is_finite() && r > tol.linear()) {
             return Err(refuse(format!(
                 "tritangent rolling ball failed to converge at s={s:.3}"
             )));
@@ -298,7 +298,7 @@ pub fn fillet_tritangent(
     let mut control = Vec::with_capacity(n_u);
     let mut weights = Vec::with_capacity(n_u);
     for i in 0..n_u {
-        let r_i = ctrl_a[i].distance(ctrl_c[i]).max(tol.linear);
+        let r_i = ctrl_a[i].distance(ctrl_c[i]).max(tol.linear());
         let d0 = (ctrl_a[i] - ctrl_c[i]).normalized().unwrap_or(na_mid);
         let dc = (ctrl_qc[i] - ctrl_c[i]).normalized().unwrap_or(nc_mid);
         let d2 = (ctrl_b[i] - ctrl_c[i]).normalized().unwrap_or(nb_mid);
@@ -369,7 +369,7 @@ pub fn fillet_tritangent(
     let v_ac_start = if c_ac.point_at(0.0).distance(
         body.vertex(e_ac.vertices[0])
             .map_or(c_ac.point_at(0.0), |v| v.point),
-    ) <= tol.linear * 16.0
+    ) <= tol.linear() * 16.0
     {
         e_ac.vertices[0]
     } else {
@@ -383,7 +383,7 @@ pub fn fillet_tritangent(
     let v_bc_start = if eval_bc(0.0).distance(
         body.vertex(e_bc.vertices[0])
             .map_or(eval_bc(0.0), |v| v.point),
-    ) <= tol.linear * 16.0
+    ) <= tol.linear() * 16.0
     {
         e_bc.vertices[0]
     } else {

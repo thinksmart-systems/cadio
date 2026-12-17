@@ -115,10 +115,10 @@ impl Part21 {
         }
 
         let widen_tol = |tol: Tolerance, needed: f64| -> Tolerance {
-            if needed <= tol.linear {
+            if needed <= tol.linear() {
                 return tol;
             }
-            Tolerance::stated(needed, tol.angular, tol.resolution.max(needed)).unwrap_or(tol)
+            Tolerance::stated(needed, tol.angular(), tol.resolution().max(needed)).unwrap_or(tol)
         };
 
         // Build each edge's curve oriented along `edge.vertices[0] -> edge.vertices[1]`
@@ -522,8 +522,8 @@ impl Part21 {
                                 found.and_then(|found| body.curve(found.curve)).cloned();
                             // The same bound `validate` will judge this rim against.
                             let tolerance = found
-                                .map(|found| found.tolerance.linear)
-                                .unwrap_or_else(|| Tolerance::default().linear);
+                                .map(|found| found.tolerance.linear())
+                                .unwrap_or_else(|| Tolerance::default().linear());
                             let surface_definition = surface_ids
                                 .get(&face.surface)
                                 .and_then(|reference| body.surface(*reference))
@@ -1180,8 +1180,12 @@ impl Part21 {
                     tol
                 } else {
                     let ratio = millimetres_per(doc_unit) / millimetres_per(unit);
-                    Tolerance::stated(tol.linear * ratio, tol.angular, tol.resolution * ratio)
-                        .unwrap_or(tol)
+                    Tolerance::stated(
+                        tol.linear() * ratio,
+                        tol.angular(),
+                        tol.resolution() * ratio,
+                    )
+                    .unwrap_or(tol)
                 }
             })
             .unwrap_or_else(|| Tolerance::for_scale(2.0 * body.extent()));

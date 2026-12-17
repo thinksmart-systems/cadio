@@ -14,12 +14,18 @@ fn tolerance_stated_accepts_only_positive_bounded_values() {
     let resolution: f64 = kani::any();
 
     if let Some(tol) = Tolerance::stated(linear, angular, resolution) {
-        assert!(tol.linear.is_finite() && tol.linear > 0.0 && tol.linear < f64::MAX);
-        assert!(tol.angular.is_finite() && tol.angular > 0.0 && tol.angular < std::f64::consts::PI);
-        assert!(tol.resolution.is_finite() && tol.resolution > 0.0 && tol.resolution < f64::MAX);
-        assert!(tol.linear == linear);
-        assert!(tol.angular == angular);
-        assert!(tol.resolution == resolution);
+        assert!(tol.linear().is_finite() && tol.linear() > 0.0 && tol.linear() < f64::MAX);
+        assert!(
+            tol.angular().is_finite()
+                && tol.angular() > 0.0
+                && tol.angular() < std::f64::consts::PI
+        );
+        assert!(
+            tol.resolution().is_finite() && tol.resolution() > 0.0 && tol.resolution() < f64::MAX
+        );
+        assert!(tol.linear() == linear);
+        assert!(tol.angular() == angular);
+        assert!(tol.resolution() == resolution);
     }
 }
 
@@ -55,10 +61,12 @@ fn tolerance_for_scale_positivity_and_ordering() {
     kani::assume(!scale.is_finite() || scale <= 0.0 || (scale >= 1e-100 && scale <= 1e100));
 
     let tol = Tolerance::for_scale(scale);
-    assert!(tol.linear.is_finite() && tol.linear > 0.0);
-    assert!(tol.angular.is_finite() && tol.angular > 0.0 && tol.angular < std::f64::consts::PI);
-    assert!(tol.resolution.is_finite() && tol.resolution > 0.0);
-    assert!(tol.linear < tol.resolution);
+    assert!(tol.linear().is_finite() && tol.linear() > 0.0);
+    assert!(
+        tol.angular().is_finite() && tol.angular() > 0.0 && tol.angular() < std::f64::consts::PI
+    );
+    assert!(tol.resolution().is_finite() && tol.resolution() > 0.0);
+    assert!(tol.linear() < tol.resolution());
 }
 
 /// `EntityId` preserves its inner `u64` value and agrees with `u64` equality and total ordering.

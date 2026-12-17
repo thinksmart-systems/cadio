@@ -205,7 +205,7 @@ impl<'a> Cutter<'a> {
                     what: "an edge states no curve",
                 });
             };
-            let slack = self.sink.tolerance.linear * 8.0;
+            let slack = self.sink.tolerance.linear() * 8.0;
             if crate::validate::distance_to_curve(curve, point) > slack
                 || frame.height(point).abs() > slack
             {
@@ -336,15 +336,15 @@ impl<'a> Cutter<'a> {
                             }
                             found_far.unwrap_or_else(|| {
                                 (from - mid).dot(plan.direction).abs()
-                                    <= self.sink.tolerance.linear * 16.0
+                                    <= self.sink.tolerance.linear() * 16.0
                                     && (to - mid).dot(plan.direction).abs()
-                                        <= self.sink.tolerance.linear * 16.0
+                                        <= self.sink.tolerance.linear() * 16.0
                             })
                         } else {
                             (from - mid).dot(plan.direction).abs()
-                                <= self.sink.tolerance.linear * 16.0
+                                <= self.sink.tolerance.linear() * 16.0
                                 && (to - mid).dot(plan.direction).abs()
-                                    <= self.sink.tolerance.linear * 16.0
+                                    <= self.sink.tolerance.linear() * 16.0
                         };
                         if is_square {
                             arc_between(centre, plan.direction, radius, from, to).ok_or_else(
@@ -649,7 +649,7 @@ impl<'a> Cutter<'a> {
                     // Checked before it is used: the arc's ends are the trim points the corner faces
                     // state, and its centre is the corner's own ball.
                     let (from, to, _) = self.piece_geometry(key)?;
-                    let slack = self.sink.tolerance.linear * 8.0;
+                    let slack = self.sink.tolerance.linear() * 8.0;
                     if (from.distance(centre) - radius).abs() > slack
                         || (to.distance(centre) - radius).abs() > slack
                     {
@@ -912,7 +912,7 @@ impl<'a> Cutter<'a> {
         let mut spoke_curves: Vec<CurveDef> = Vec::with_capacity(n_sides);
         for i in 0..n_sides {
             let m = mid_pts[i];
-            let l_i = m.distance(p_c).max(self.sink.tolerance.linear * 16.0);
+            let l_i = m.distance(p_c).max(self.sink.tolerance.linear() * 16.0);
             let t_start = tangents_in[i];
             let raw_end = Vector3::from(p_c) - Vector3::from(m);
             let proj_end = raw_end - n_c * raw_end.dot(n_c);
@@ -1148,7 +1148,7 @@ impl<'a> Cutter<'a> {
                 .iter()
                 .map(|&p| {
                     surf_def
-                        .closest_point(p, Some(surf_dom), self.sink.tolerance.linear)
+                        .closest_point(p, Some(surf_dom), self.sink.tolerance.linear())
                         .map_or(Point2::new(0.0, 0.0), |pr| Point2::new(pr.u, pr.v))
                 })
                 .collect();

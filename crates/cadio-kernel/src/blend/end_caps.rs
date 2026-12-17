@@ -30,7 +30,7 @@ pub(super) fn build_setback_leg_split(
                         p_vk.y + (q_k.y - p_vk.y) * s,
                         p_vk.z + (q_k.z - p_vk.z) * s,
                     );
-                    surf.closest_point(raw, dom, tolerance.linear)
+                    surf.closest_point(raw, dom, tolerance.linear())
                         .map_or(raw, |pr| pr.point)
                 }
             })
@@ -64,11 +64,11 @@ pub(super) fn build_setback_leg_split(
         for i in 1..samples {
             let p = nurbs.point_at(i as f64 / samples as f64);
             let d = surf
-                .closest_point(p, dom, tolerance.linear)
+                .closest_point(p, dom, tolerance.linear())
                 .map_or(0.0, |pr| pr.point.distance(p));
             max_err = max_err.max(d);
         }
-        if max_err > tolerance.linear * 0.5 {
+        if max_err > tolerance.linear() * 0.5 {
             fit_spans = 4;
             let mut ctrl4 = fit_uniform_cubic(eval_pts, fit_spans)?;
             ctrl4[0] = p_vk;
@@ -95,11 +95,11 @@ pub(super) fn build_setback_leg_split(
     } else if let cadio_model::PCurve::Nurbs2(spline) = &mut pc
         && spline.control.len() >= 2
     {
-        if spline.control[0].distance(uv_vk) <= tolerance.linear * 64.0 + 1e-4 {
+        if spline.control[0].distance(uv_vk) <= tolerance.linear() * 64.0 + 1e-4 {
             spline.control[0] = uv_vk;
         }
         let last = spline.control.len() - 1;
-        if spline.control[last].distance(uv_qk) <= tolerance.linear * 64.0 + 1e-4 {
+        if spline.control[last].distance(uv_qk) <= tolerance.linear() * 64.0 + 1e-4 {
             spline.control[last] = uv_qk;
         }
     }
@@ -144,7 +144,7 @@ pub(super) fn build_triangular_setback_cap_face(
         la.sense = la.sense.flipped();
         vec![lb, end_arc.1, la]
     };
-    if max_plane_dev <= sink.tolerance.linear * 0.5 {
+    if max_plane_dev <= sink.tolerance.linear() * 0.5 {
         let frame = Frame::of(p_vk, cap_n).ok_or(KernelError::Degenerate {
             what: "triangular setback cap has degenerate frame",
         })?;
@@ -314,7 +314,7 @@ pub(super) fn build_triangular_setback_cap_face(
             Sense::Reversed => (uv1, uv0),
         };
         let cand = cadio_model::PCurve::Line2 { from, to };
-        if crate::pcurve::agrees(&surf_def, curve_3d, &cand, sink.tolerance.linear) {
+        if crate::pcurve::agrees(&surf_def, curve_3d, &cand, sink.tolerance.linear()) {
             c.pcurve = Some(cand);
         } else {
             c.pcurve = None;

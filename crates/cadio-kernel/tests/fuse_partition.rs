@@ -634,13 +634,13 @@ fn fuse_options_and_micro_edge_cleaner() {
         }
         for vid in edge.vertices {
             let v = cleaned.body.vertex(vid).unwrap();
-            assert!(v.tolerance.linear >= edge.tolerance.linear);
+            assert!(v.tolerance.linear() >= edge.tolerance.linear());
         }
     }
     for face in cleaned.body.shells.iter().flat_map(|s| &s.faces) {
         for coedge in face.loops.iter().flat_map(|l| &l.coedges) {
             let e = cleaned.body.edge(coedge.edge).unwrap();
-            assert!(e.tolerance.linear >= face.tolerance.linear);
+            assert!(e.tolerance.linear() >= face.tolerance.linear());
         }
     }
 }

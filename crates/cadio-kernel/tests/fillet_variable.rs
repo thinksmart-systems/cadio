@@ -692,11 +692,9 @@ fn solid_box_variable_and_constant_fillet_validates_and_matches_volume() {
         [Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 1.0, 0.0)],
         true,
     );
-    let fine_tol = cadio_model::Tolerance {
-        linear: 1e-4,
-        angular: 1e-3,
-        ..Default::default()
-    };
+    let fine_tol =
+        cadio_model::Tolerance::stated(1e-4, 1e-3, cadio_model::Tolerance::default().resolution())
+            .expect("valid fine_tol");
     let mesh_var = cadio_kernel::tessellate(&res_var.body, fine_tol).unwrap();
     let vol_var = cadio_kernel::mesh_volume(&mesh_var);
     let expected_var = 20.0 * 10.0 * 10.0 - removed_volume(10.0, 1.0, 3.0);
@@ -944,10 +942,9 @@ fn solid_large_scale_variable_fillet_passes_sync3d2d() {
         500.0,
     );
     let edge = find_vertical_edge(&big_box, 500.0, 200.0);
-    let tol = cadio_model::Tolerance {
-        linear: 1e-6,
-        ..Default::default()
-    };
+    let tol = cadio_model::Tolerance::default()
+        .with_linear(1e-6)
+        .expect("valid tol");
     let res = cadio_kernel::fillet_variable::fillet_edge_variable(&big_box, edge, 10.0, 30.0, tol)
         .expect("large-scale variable fillet must pass Sync3d2d");
     verify_solid_fillet_invariants(

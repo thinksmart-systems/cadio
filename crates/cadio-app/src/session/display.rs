@@ -963,7 +963,7 @@ fn is_smooth_internal_seam(
         let p_u1 = cadio_kernel::nurbs::evaluate(surface, domain_u[1], v_mid).0;
         let p_v0 = cadio_kernel::nurbs::evaluate(surface, u_mid, domain_v[0]).0;
         let p_v1 = cadio_kernel::nurbs::evaluate(surface, u_mid, domain_v[1]).0;
-        let tol = body.tolerance.linear.max(1e-6) * 100.0;
+        let tol = body.tolerance.linear().max(1e-6) * 100.0;
         if p_u0.distance(p_u1) <= tol && mid.distance(p_u0) <= tol {
             Some(SeamKind::AlongU(None))
         } else if p_v0.distance(p_v1) <= tol && mid.distance(p_v0) <= tol {

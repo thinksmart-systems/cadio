@@ -202,7 +202,7 @@ fn validate_wire(body: &Body) -> Result<(), ValidationError> {
             let (Some(a), Some(b)) = (body.vertex(one), body.vertex(two)) else {
                 return Err(ValidationError::DanglingVertex);
             };
-            if a.point.distance(b.point) <= edge.tolerance.linear {
+            if a.point.distance(b.point) <= edge.tolerance.linear() {
                 return Err(ValidationError::DegenerateEdge);
             }
         }
@@ -213,7 +213,7 @@ fn validate_wire(body: &Body) -> Result<(), ValidationError> {
             let Some(vertex) = body.vertex(id) else {
                 return Err(ValidationError::DanglingVertex);
             };
-            if !on_curve(curve, vertex.point, vertex.tolerance.linear) {
+            if !on_curve(curve, vertex.point, vertex.tolerance.linear()) {
                 return Err(ValidationError::VertexOffCurve);
             }
         }
@@ -307,7 +307,7 @@ fn check_coedge(body: &Body, face: &Face, coedge: &Coedge) -> Result<(), Validat
         let (Some(a), Some(b)) = (body.vertex(one), body.vertex(two)) else {
             return Err(ValidationError::DanglingVertex);
         };
-        if a.point.distance(b.point) <= edge.tolerance.linear {
+        if a.point.distance(b.point) <= edge.tolerance.linear() {
             return Err(ValidationError::DegenerateEdge);
         }
     }
@@ -321,7 +321,7 @@ fn check_coedge(body: &Body, face: &Face, coedge: &Coedge) -> Result<(), Validat
         for step in 0..=4 {
             let point = planned.point_at(step as f64 / 4.0);
             let out = (Vector3::from(point) - Vector3::from(*origin)).dot(*normal);
-            if out.abs() > face.tolerance.linear {
+            if out.abs() > face.tolerance.linear() {
                 return Err(ValidationError::CurveOffSurface);
             }
         }
@@ -341,7 +341,7 @@ fn check_coedge(body: &Body, face: &Face, coedge: &Coedge) -> Result<(), Validat
             let point = planned.point_at(step as f64 / 4.0);
             let out = Vector3::from(point) - Vector3::from(*origin);
             let radial = (out - direction * out.dot(direction)).length();
-            if (radial - radius).abs() > face.tolerance.linear {
+            if (radial - radius).abs() > face.tolerance.linear() {
                 return Err(ValidationError::CurveOffSurface);
             }
         }
@@ -360,14 +360,14 @@ fn check_coedge(body: &Body, face: &Face, coedge: &Coedge) -> Result<(), Validat
         let Some(planned) = body.curve(edge.curve) else {
             return Err(ValidationError::DanglingVertex);
         };
-        let reach = face.tolerance.linear.max(f64::MIN_POSITIVE);
+        let reach = face.tolerance.linear().max(f64::MIN_POSITIVE);
         for step in 0..=4 {
             let point = planned.point_at(step as f64 / 4.0);
             let distance =
                 crate::surface_eval::SurfaceEval::closest_point(surface, point, None, reach)
                     .map(|projection| projection.distance)
                     .unwrap_or(f64::INFINITY);
-            if distance > face.tolerance.linear {
+            if distance > face.tolerance.linear() {
                 return Err(ValidationError::CurveOffSurface);
             }
         }
@@ -379,7 +379,7 @@ fn check_coedge(body: &Body, face: &Face, coedge: &Coedge) -> Result<(), Validat
         };
         for step in 0..=4 {
             let point = planned.point_at(step as f64 / 4.0);
-            if (point.distance(*centre) - radius).abs() > face.tolerance.linear {
+            if (point.distance(*centre) - radius).abs() > face.tolerance.linear() {
                 return Err(ValidationError::CurveOffSurface);
             }
         }
@@ -394,7 +394,7 @@ fn check_coedge(body: &Body, face: &Face, coedge: &Coedge) -> Result<(), Validat
         // A vertex is where its own curve is. Topology alone cannot see a body whose edges
         // and corners have drifted apart, and every consumer of the body would read the
         // curve and the corner as two different facts.
-        if !on_curve(curve, found.point, found.tolerance.linear) {
+        if !on_curve(curve, found.point, found.tolerance.linear()) {
             return Err(ValidationError::VertexOffCurve);
         }
     }
@@ -406,7 +406,7 @@ fn check_coedge(body: &Body, face: &Face, coedge: &Coedge) -> Result<(), Validat
         let Some(surface) = body.surface(face.surface) else {
             return Err(ValidationError::DanglingVertex);
         };
-        if !crate::pcurve::agrees(surface, curve, pcurve, edge.tolerance.linear) {
+        if !crate::pcurve::agrees(surface, curve, pcurve, edge.tolerance.linear()) {
             return Err(ValidationError::Sync3d2d);
         }
     }
@@ -422,7 +422,7 @@ fn check_tolerance_order(body: &Body) -> Result<(), ValidationError> {
     for edge in &body.edges {
         for id in edge.vertices {
             if let Some(vertex) = body.vertex(id)
-                && vertex.tolerance.linear < edge.tolerance.linear
+                && vertex.tolerance.linear() < edge.tolerance.linear()
             {
                 return Err(ValidationError::ToleranceOrder);
             }
@@ -435,7 +435,7 @@ fn check_tolerance_order(body: &Body) -> Result<(), ValidationError> {
                     let Some(edge) = body.edge(coedge.edge) else {
                         continue;
                     };
-                    if edge.tolerance.linear < face.tolerance.linear {
+                    if edge.tolerance.linear() < face.tolerance.linear() {
                         return Err(ValidationError::ToleranceOrder);
                     }
                 }

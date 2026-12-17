@@ -70,7 +70,7 @@ fn check_one(
                 normal: right_normal,
             },
         ) => {
-            left_point.distance(right_point) <= tolerance.linear
+            left_point.distance(right_point) <= tolerance.linear()
                 && left_normal.dot(right_normal) >= 1.0 - 1e-9
         }
         (
@@ -83,7 +83,7 @@ fn check_one(
                 direction: right_direction,
             },
         ) => {
-            left_origin.distance(right_origin) <= tolerance.linear
+            left_origin.distance(right_origin) <= tolerance.linear()
                 && left_direction.dot(right_direction).abs() >= 1.0 - 1e-9
         }
         _ => false,
@@ -115,14 +115,14 @@ fn planes_are_the_same_one_cross_or_miss() {
         );
 
         // Half a tolerance of offset is still the same plane; ten is a different one.
-        let within = SurfaceDef::plane(origin + n * (0.5 * tolerance.linear), n);
+        let within = SurfaceDef::plane(origin + n * (0.5 * tolerance.linear()), n);
         check_both_orders(
             &plane,
             &within,
             tolerance,
             SurfaceRelation::Coincident { same_sense: true },
         );
-        let apart = SurfaceDef::plane(origin + n * (10.0 * tolerance.linear), n);
+        let apart = SurfaceDef::plane(origin + n * (10.0 * tolerance.linear()), n);
         check_both_orders(&plane, &apart, tolerance, SurfaceRelation::Disjoint);
 
         // Any other direction crosses it in a line.
@@ -149,7 +149,8 @@ fn a_plane_meets_a_cylinder_along_a_circle_two_lines_a_line_or_not_at_all() {
         // along one, and clear of the tube it misses.
         let through = SurfaceDef::plane(origin, right);
         check_both_orders(&through, &tube, tolerance, SurfaceRelation::Transverse);
-        let inside = SurfaceDef::plane(origin + right * (radius - 10.0 * tolerance.linear), right);
+        let inside =
+            SurfaceDef::plane(origin + right * (radius - 10.0 * tolerance.linear()), right);
         check_both_orders(&inside, &tube, tolerance, SurfaceRelation::Transverse);
 
         let tangent = SurfaceDef::plane(origin + right * radius, right);
@@ -168,7 +169,7 @@ fn a_plane_meets_a_cylinder_along_a_circle_two_lines_a_line_or_not_at_all() {
         assert!((along.dot(direction).abs() - 1.0).abs() <= 1e-9);
         check_both_orders(&tangent, &tube, tolerance, relation);
 
-        let clear = SurfaceDef::plane(origin + right * (radius + 10.0 * tolerance.linear), right);
+        let clear = SurfaceDef::plane(origin + right * (radius + 10.0 * tolerance.linear()), right);
         check_both_orders(&clear, &tube, tolerance, SurfaceRelation::Disjoint);
 
         // Oblique: every generator is crossed once, so the plane always cuts an ellipse.
@@ -196,7 +197,7 @@ fn a_plane_meets_a_sphere_in_a_circle_a_point_or_not_at_all() {
             SurfaceRelation::Transverse,
         );
         check_both_orders(
-            &SurfaceDef::plane(centre + n * (radius - 10.0 * tolerance.linear), n),
+            &SurfaceDef::plane(centre + n * (radius - 10.0 * tolerance.linear()), n),
             &ball,
             tolerance,
             SurfaceRelation::Transverse,
@@ -221,7 +222,7 @@ fn a_plane_meets_a_sphere_in_a_circle_a_point_or_not_at_all() {
         );
         check_both_orders(&tangent, &ball, tolerance, relation);
 
-        let clear = SurfaceDef::plane(centre + n * (radius + 10.0 * tolerance.linear), n);
+        let clear = SurfaceDef::plane(centre + n * (radius + 10.0 * tolerance.linear()), n);
         check_both_orders(&clear, &ball, tolerance, SurfaceRelation::Disjoint);
     }
 }
@@ -256,7 +257,7 @@ fn two_cylinders_are_one_tangent_or_apart() {
             .invert(shared.point, None, 1e-9 * scale)
             .expect("a point of the tube inverts on the same tube");
         assert!(shared.normal.dot(reversed.eval(u, v).normal) > 1.0 - 1e-9);
-        let thicker = SurfaceDef::cylinder(origin, direction, radius + 10.0 * tolerance.linear);
+        let thicker = SurfaceDef::cylinder(origin, direction, radius + 10.0 * tolerance.linear());
         check_both_orders(&tube, &thicker, tolerance, SurfaceRelation::Disjoint);
 
         // Parallel axes side by side: a gap, two crossing lines, or one touching line.
@@ -265,13 +266,13 @@ fn two_cylinders_are_one_tangent_or_apart() {
             |distance: f64| SurfaceDef::cylinder(origin + right * distance, direction, radius);
         check_both_orders(
             &tube,
-            &apart(2.0 * radius + 10.0 * tolerance.linear),
+            &apart(2.0 * radius + 10.0 * tolerance.linear()),
             tolerance,
             SurfaceRelation::Disjoint,
         );
         check_both_orders(
             &tube,
-            &apart(2.0 * radius - 10.0 * tolerance.linear),
+            &apart(2.0 * radius - 10.0 * tolerance.linear()),
             tolerance,
             SurfaceRelation::Transverse,
         );
@@ -309,7 +310,7 @@ fn two_cylinders_are_one_tangent_or_apart() {
         check_both_orders(
             &tube,
             &SurfaceDef::cylinder(
-                origin + up * (2.0 * radius + 10.0 * tolerance.linear),
+                origin + up * (2.0 * radius + 10.0 * tolerance.linear()),
                 right,
                 radius,
             ),
@@ -319,7 +320,7 @@ fn two_cylinders_are_one_tangent_or_apart() {
         check_both_orders(
             &tube,
             &SurfaceDef::cylinder(
-                origin + up * (2.0 * radius - 10.0 * tolerance.linear),
+                origin + up * (2.0 * radius - 10.0 * tolerance.linear()),
                 right,
                 radius,
             ),
@@ -386,7 +387,7 @@ fn two_spheres_are_one_tangent_or_apart() {
         );
         check_both_orders(
             &ball,
-            &SurfaceDef::sphere(centre, radius + 10.0 * tolerance.linear),
+            &SurfaceDef::sphere(centre, radius + 10.0 * tolerance.linear()),
             tolerance,
             SurfaceRelation::Disjoint,
         );
@@ -464,14 +465,14 @@ fn two_coaxial_cones_are_one_cross_or_are_refused() {
         let within = SurfaceDef::cone(
             apex + direction * scale,
             direction,
-            0.5 + 0.5 * tolerance.angular,
+            0.5 + 0.5 * tolerance.angular(),
         );
         check_both_orders(&cone, &within, tolerance, SurfaceRelation::Disjoint);
         // Ten angular tolerances of slope is another cone, and the two cross on a circle.
         let turned = SurfaceDef::cone(
             apex + direction * scale,
             direction,
-            0.5 + 10.0 * tolerance.angular,
+            0.5 + 10.0 * tolerance.angular(),
         );
         check_both_orders(&cone, &turned, tolerance, SurfaceRelation::Transverse);
         check_both_orders(

@@ -91,7 +91,7 @@ fn judged(body: &Body) -> Result<usize, String> {
             let curve = body
                 .curve(edge.curve)
                 .ok_or_else(|| format!("edge {} names no curve", edge.id.value()))?;
-            if !pcurve::agrees(surface, curve, pcurve, edge.tolerance.linear) {
+            if !pcurve::agrees(surface, curve, pcurve, edge.tolerance.linear()) {
                 return Err(format!(
                     "the pcurve of edge {} is not that edge's curve on the face's surface",
                     edge.id.value()
@@ -184,7 +184,7 @@ fn a_four_edge_fillet_states_every_rim_it_can_describe() {
             match &coedge.pcurve {
                 Some(pcurve) => {
                     assert!(
-                        pcurve::agrees(surface, curve, pcurve, edge.tolerance.linear),
+                        pcurve::agrees(surface, curve, pcurve, edge.tolerance.linear()),
                         "edge {}: {pcurve:?} is not its curve on {surface:?}",
                         edge.id.value()
                     );
@@ -220,7 +220,7 @@ fn the_judge_refuses_a_pcurve_moved_by_a_thousandth() {
         surface,
         curve,
         &pcurve,
-        edge.tolerance.linear
+        edge.tolerance.linear()
     ));
     let moved = match pcurve {
         PCurve::Line2 { from, to } => PCurve::Line2 {
@@ -230,7 +230,7 @@ fn the_judge_refuses_a_pcurve_moved_by_a_thousandth() {
         other => panic!("a plate's rim is a line, not {other:?}"),
     };
     assert!(
-        !pcurve::agrees(surface, curve, &moved, edge.tolerance.linear),
+        !pcurve::agrees(surface, curve, &moved, edge.tolerance.linear()),
         "a pcurve a thousandth off is not the edge's curve"
     );
 }

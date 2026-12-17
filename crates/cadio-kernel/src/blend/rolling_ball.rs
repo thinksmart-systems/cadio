@@ -86,7 +86,7 @@ pub(super) fn part_ribbon<'a>(
     };
 
     let closed = edge.vertices[0] == edge.vertices[1]
-        || curve.point_at(0.0).distance(curve.point_at(1.0)) <= tolerance.linear * 16.0;
+        || curve.point_at(0.0).distance(curve.point_at(1.0)) <= tolerance.linear() * 16.0;
 
     // Determine convexity at t = 0.5
     let p_mid = curve.point_at(0.5);
@@ -99,7 +99,7 @@ pub(super) fn part_ribbon<'a>(
             ))
         })?;
     let proj_a_mid = surf_a
-        .closest_point(p_mid, face_a.domain, tolerance.linear)
+        .closest_point(p_mid, face_a.domain, tolerance.linear())
         .ok_or_else(|| {
             refuse(format!(
                 "Edge({}) midpoint cannot be projected onto Face({})",
@@ -108,7 +108,7 @@ pub(super) fn part_ribbon<'a>(
             ))
         })?;
     let proj_b_mid = surf_b
-        .closest_point(p_mid, face_b.domain, tolerance.linear)
+        .closest_point(p_mid, face_b.domain, tolerance.linear())
         .ok_or_else(|| {
             refuse(format!(
                 "Edge({}) midpoint cannot be projected onto Face({})",
@@ -139,7 +139,7 @@ pub(super) fn part_ribbon<'a>(
             face_a.id.value()
         ))
     })?;
-    let step = (radius * 0.05).max(tolerance.linear * 64.0);
+    let step = (radius * 0.05).max(tolerance.linear() * 64.0);
     let in_pos = point_inside_face_uv(
         body,
         face_a,
@@ -172,7 +172,7 @@ pub(super) fn part_ribbon<'a>(
     let sign = if convex { -1.0 } else { 1.0 };
 
     let uv_a_in = surf_a
-        .closest_point(p_mid + inward_a * step, face_a.domain, tolerance.linear)
+        .closest_point(p_mid + inward_a * step, face_a.domain, tolerance.linear())
         .map_or((proj_a_mid.u, proj_a_mid.v), |pr| (pr.u, pr.v));
     let perp_b = n_b_mid.cross(t_mid).normalized().unwrap_or(inward_a * -1.0);
     let in_b_pos = point_inside_face_uv(
@@ -203,7 +203,7 @@ pub(super) fn part_ribbon<'a>(
         }
     };
     let uv_b_in = surf_b
-        .closest_point(p_mid + inward_b * step, face_b.domain, tolerance.linear)
+        .closest_point(p_mid + inward_b * step, face_b.domain, tolerance.linear())
         .map_or((proj_b_mid.u, proj_b_mid.v), |pr| (pr.u, pr.v));
     let (eval_surf_a, panel_dom_a) = eval_surface_for_edge(&surf_a, uv_a_in);
     let (eval_surf_b, panel_dom_b) = eval_surface_for_edge(&surf_b, uv_b_in);
@@ -244,10 +244,10 @@ pub(super) fn part_ribbon<'a>(
                 pc
             } else {
                 let pa0 = sa
-                    .closest_point(pk, None, tolerance.linear)
+                    .closest_point(pk, None, tolerance.linear())
                     .ok_or_else(|| refuse("closest_point failed on face_a"))?;
                 let pb0 = sb
-                    .closest_point(pk, None, tolerance.linear)
+                    .closest_point(pk, None, tolerance.linear())
                     .ok_or_else(|| refuse("closest_point failed on face_b"))?;
                 let na0 = outward_normal_at(sa, face_a.sense, pa0.u, pa0.v).unwrap_or(n_a_mid);
                 let nb0 = outward_normal_at(sb, face_b.sense, pb0.u, pb0.v).unwrap_or(n_b_mid);
@@ -269,10 +269,10 @@ pub(super) fn part_ribbon<'a>(
             let mut converged = false;
             for _iter in 0..24 {
                 let pa = sa
-                    .closest_point(c, None, tolerance.linear * 0.01)
+                    .closest_point(c, None, tolerance.linear() * 0.01)
                     .ok_or_else(|| refuse("closest_point failed during Newton on face_a"))?;
                 let pb = sb
-                    .closest_point(c, None, tolerance.linear * 0.01)
+                    .closest_point(c, None, tolerance.linear() * 0.01)
                     .ok_or_else(|| refuse("closest_point failed during Newton on face_b"))?;
                 let na = outward_normal_at(sa, face_a.sense, pa.u, pa.v)
                     .ok_or_else(|| refuse("degenerate normal on face_a"))?;
@@ -284,7 +284,7 @@ pub(super) fn part_ribbon<'a>(
                 let f1 = (c - qb).dot(nb) - sign * r_k;
                 let f2 = (c - pk).dot(tk);
                 let err = f0.abs().max(f1.abs()).max(f2.abs());
-                if err <= tolerance.linear * 1e-2 {
+                if err <= tolerance.linear() * 1e-2 {
                     converged = true;
                     break;
                 }
@@ -301,8 +301,8 @@ pub(super) fn part_ribbon<'a>(
                 for _ in 0..5 {
                     let cand = c + delta * alpha;
                     if let (Some(pa2), Some(pb2)) = (
-                        sa.closest_point(cand, None, tolerance.linear * 0.01),
-                        sb.closest_point(cand, None, tolerance.linear * 0.01),
+                        sa.closest_point(cand, None, tolerance.linear() * 0.01),
+                        sb.closest_point(cand, None, tolerance.linear() * 0.01),
                     ) {
                         let na2 = outward_normal_at(sa, face_a.sense, pa2.u, pa2.v).unwrap_or(na);
                         let nb2 = outward_normal_at(sb, face_b.sense, pb2.u, pb2.v).unwrap_or(nb);
@@ -349,10 +349,10 @@ pub(super) fn part_ribbon<'a>(
 
         if let Some(w) = chord_width {
             let pa0 = eval_surf_a
-                .closest_point(pk, None, tolerance.linear)
+                .closest_point(pk, None, tolerance.linear())
                 .ok_or_else(|| refuse("closest_point failed on face_a"))?;
             let pb0 = eval_surf_b
-                .closest_point(pk, None, tolerance.linear)
+                .closest_point(pk, None, tolerance.linear())
                 .ok_or_else(|| refuse("closest_point failed on face_b"))?;
             let na0 =
                 outward_normal_at(&eval_surf_a, face_a.sense, pa0.u, pa0.v).unwrap_or(n_a_mid);
@@ -362,31 +362,31 @@ pub(super) fn part_ribbon<'a>(
             let mut r0 = w / (2.0 * sin_half);
             let mut sol0 = solve_station(r0, c_hint)?;
             let mut g0 = sol0.1.distance(sol0.2) - w;
-            if g0.abs() > tolerance.linear * 1e-2 {
+            if g0.abs() > tolerance.linear() * 1e-2 {
                 let mut r1 = r0 * 1.02;
                 let mut sol1 = solve_station(r1, Some(sol0.0))?;
                 let mut g1 = sol1.1.distance(sol1.2) - w;
-                let mut converged_w = g1.abs() <= tolerance.linear * 16.0;
+                let mut converged_w = g1.abs() <= tolerance.linear() * 16.0;
                 for _ in 0..16 {
-                    if g1.abs() <= tolerance.linear * 1e-2 || (g1 - g0).abs() <= 1e-14 {
+                    if g1.abs() <= tolerance.linear() * 1e-2 || (g1 - g0).abs() <= 1e-14 {
                         sol0 = sol1;
-                        converged_w = g1.abs() <= tolerance.linear * 16.0;
+                        converged_w = g1.abs() <= tolerance.linear() * 16.0;
                         break;
                     }
-                    let r_next = (r1 - g1 * (r1 - r0) / (g1 - g0)).max(tolerance.linear * 4.0);
+                    let r_next = (r1 - g1 * (r1 - r0) / (g1 - g0)).max(tolerance.linear() * 4.0);
                     r0 = r1;
                     g0 = g1;
                     sol0 = sol1;
                     r1 = r_next;
                     sol1 = solve_station(r1, Some(sol0.0))?;
                     g1 = sol1.1.distance(sol1.2) - w;
-                    if g1.abs() <= tolerance.linear * 1e-2 {
+                    if g1.abs() <= tolerance.linear() * 1e-2 {
                         sol0 = sol1;
                         converged_w = true;
                         break;
                     }
                 }
-                if !converged_w && g1.abs() > tolerance.linear * 16.0 {
+                if !converged_w && g1.abs() > tolerance.linear() * 16.0 {
                     return Err(refuse(format!(
                         "chordal-width fillet w={w} failed to converge on Edge({}) at t={t:.3}",
                         edge_id.value()
@@ -514,10 +514,10 @@ pub(super) fn part_ribbon<'a>(
     if !closed {
         if matches!(surf_a, SurfaceDef::Nurbs(_)) {
             ctrl_a[0] = surf_a
-                .closest_point(qa_pts[0], snap_dom_a, tolerance.linear)
+                .closest_point(qa_pts[0], snap_dom_a, tolerance.linear())
                 .map_or(qa_pts[0], |pr| pr.point);
             ctrl_a[n_u - 1] = surf_a
-                .closest_point(qa_pts[n_samples], snap_dom_a, tolerance.linear)
+                .closest_point(qa_pts[n_samples], snap_dom_a, tolerance.linear())
                 .map_or(qa_pts[n_samples], |pr| pr.point);
         } else {
             ctrl_a[0] = qa_pts[0];
@@ -525,10 +525,10 @@ pub(super) fn part_ribbon<'a>(
         }
         if matches!(surf_b, SurfaceDef::Nurbs(_)) {
             ctrl_b[0] = surf_b
-                .closest_point(qb_pts[0], snap_dom_b, tolerance.linear)
+                .closest_point(qb_pts[0], snap_dom_b, tolerance.linear())
                 .map_or(qb_pts[0], |pr| pr.point);
             ctrl_b[n_u - 1] = surf_b
-                .closest_point(qb_pts[n_samples], snap_dom_b, tolerance.linear)
+                .closest_point(qb_pts[n_samples], snap_dom_b, tolerance.linear())
                 .map_or(qb_pts[n_samples], |pr| pr.point);
         } else {
             ctrl_b[0] = qb_pts[0];
@@ -552,7 +552,7 @@ pub(super) fn part_ribbon<'a>(
     let mut ctrl_mid = Vec::with_capacity(n_u);
     let mut w_mid = Vec::with_capacity(n_u);
     for i in 0..n_u {
-        let r_i = ctrl_a[i].distance(ctrl_c[i]).max(tolerance.linear);
+        let r_i = ctrl_a[i].distance(ctrl_c[i]).max(tolerance.linear());
         let d0 = (ctrl_a[i] - ctrl_c[i]).normalized().unwrap_or(n_a_mid);
         let d2 = (ctrl_b[i] - ctrl_c[i]).normalized().unwrap_or(n_b_mid);
         let cos_half = (0.5 * (1.0 + d0.dot(d2))).max(1e-6).sqrt();
@@ -670,7 +670,7 @@ pub(super) fn part_ribbon<'a>(
     }
 
     let pick_kept_subface = |res: &crate::face_split::FaceSplitResult| -> Option<Face> {
-        pick_relimit_subface(res, Some(&curve), p_mid, tolerance.linear)
+        pick_relimit_subface(res, Some(&curve), p_mid, tolerance.linear())
     };
 
     // Helper for seam-to-seam periodic face relimitation (when `split_face` cannot split
@@ -735,35 +735,41 @@ pub(super) fn part_ribbon<'a>(
                 };
                 let point_on_face = |q: Point3| -> bool {
                     if let Some(frame) = frame_of(body, face.id) {
-                        return inside_face(body, face.id, frame, q, tolerance.linear * 32.0);
+                        return inside_face(body, face.id, frame, q, tolerance.linear() * 32.0);
                     }
-                    if point_inside_face_uv(body, face, surf, q, tolerance.linear * 32.0, tolerance)
-                    {
+                    if point_inside_face_uv(
+                        body,
+                        face,
+                        surf,
+                        q,
+                        tolerance.linear() * 32.0,
+                        tolerance,
+                    ) {
                         return true;
                     }
                     if face.loops.len() == 1
                         && let Some(d) = dom
-                        && let Some(pr) = surf.closest_point(q, Some(d), tolerance.linear * 32.0)
-                        && pr.point.distance(q) <= tolerance.linear * 64.0
+                        && let Some(pr) = surf.closest_point(q, Some(d), tolerance.linear() * 32.0)
+                        && pr.point.distance(q) <= tolerance.linear() * 64.0
                     {
                         let v_in =
-                            pr.v >= d.v0 - tolerance.linear && pr.v <= d.v1 + tolerance.linear;
+                            pr.v >= d.v0 - tolerance.linear() && pr.v <= d.v1 + tolerance.linear();
                         let u_in =
-                            pr.u >= d.u0 - tolerance.linear && pr.u <= d.u1 + tolerance.linear;
+                            pr.u >= d.u0 - tolerance.linear() && pr.u <= d.u1 + tolerance.linear();
                         return u_in && v_in;
                     }
                     false
                 };
                 for (k, u_rail) in [(0usize, 0.0), (1usize, 1.0)] {
                     let q_k = rail_curve.point_at(u_rail);
-                    if dist_to_other_edges(q_k) > tolerance.linear * 32.0
+                    if dist_to_other_edges(q_k) > tolerance.linear() * 32.0
                         && point_on_face(q_k)
                         && let Some(p_vk) = body.vertex(edge.vertices[k]).map(|v| v.point)
                     {
                         need_leg[k] = true;
                         let uv_vk = uv_ends[k].unwrap_or_else(|| {
                             use crate::surface_eval::SurfaceEval;
-                            surf.closest_point(p_vk, dom, tolerance.linear)
+                            surf.closest_point(p_vk, dom, tolerance.linear())
                                 .map_or(Point2::new(0.0, 0.0), |pr| Point2::new(pr.u, pr.v))
                         });
                         let leg = build_setback_leg_split(
@@ -789,11 +795,11 @@ pub(super) fn part_ribbon<'a>(
                         best
                     };
                     let leg0_clear = dist_curve_to_other_edges(&leg_splits[0].curve_3d, true)
-                        > tolerance.linear * 8.0;
+                        > tolerance.linear() * 8.0;
                     let rail_clear =
-                        dist_curve_to_other_edges(rail_curve, false) > tolerance.linear * 8.0;
+                        dist_curve_to_other_edges(rail_curve, false) > tolerance.linear() * 8.0;
                     let leg1_clear = dist_curve_to_other_edges(&leg_splits[1].curve_3d, true)
-                        > tolerance.linear * 8.0;
+                        > tolerance.linear() * 8.0;
                     if leg0_clear && rail_clear && leg1_clear {
                         let mut sheet = split_body.clone();
                         let next_base = first_free_id(&sheet) + 2000;

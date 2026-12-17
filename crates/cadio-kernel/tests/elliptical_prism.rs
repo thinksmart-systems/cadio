@@ -144,7 +144,7 @@ fn an_elliptical_prism_states_a_pcurve_on_every_rim() {
             let edge = body.edge(coedge.edge).expect("an edge");
             let curve = body.curve(edge.curve).expect("a curve");
             assert!(
-                cadio_kernel::pcurve::agrees(surface, curve, pcurve, edge.tolerance.linear),
+                cadio_kernel::pcurve::agrees(surface, curve, pcurve, edge.tolerance.linear()),
                 "edge {}: {pcurve:?} is not its curve on the face's surface",
                 edge.id.value()
             );

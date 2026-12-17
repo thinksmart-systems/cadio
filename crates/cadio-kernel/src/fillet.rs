@@ -243,7 +243,7 @@ fn profile_of(body: &Body, candidate: Option<Sweep>) -> Result<(Profile, Sweep),
 fn same_vertices(a: &Body, b: &Body) -> bool {
     use crate::spatial::{Aabb3, Bvh};
 
-    let tolerance = a.tolerance.linear.max(b.tolerance.linear);
+    let tolerance = a.tolerance.linear().max(b.tolerance.linear());
     let vertices: Vec<_> = a
         .vertices
         .iter()
@@ -567,7 +567,7 @@ mod tests {
     #[test]
     fn a_box_hit_outside_the_linear_radius_cannot_certify_a_sweep() {
         let one = boxed(20., 4., 6.);
-        let shift = 0.8 * one.tolerance.linear;
+        let shift = 0.8 * one.tolerance.linear();
         assert!(!same_vertices(&one, &one.translated([shift, shift, 0.])));
     }
 

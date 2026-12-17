@@ -47,15 +47,15 @@ fn check_branch(
     }
     assert_in_scale(surface, 1e-6 * scale, "3D/surface residual", scale);
     assert!(
-        pair <= tolerance.linear,
+        pair <= tolerance.linear(),
         "the two parameter curves name one point: {pair:e} > {:e} at scale {scale:e}",
-        tolerance.linear
+        tolerance.linear()
     );
     assert!(
-        branch.max_error <= tolerance.linear,
+        branch.max_error <= tolerance.linear(),
         "the branch reports its own error: {:e} > {:e} at scale {scale:e}",
         branch.max_error,
-        tolerance.linear
+        tolerance.linear()
     );
 }
 
@@ -1034,6 +1034,6 @@ fn the_section_of_a_slender_ring_tracks_the_curvature_along_the_cut() {
     for (branch, sign) in circles.iter().zip([-1., 1.]) {
         assert!(branch.closed);
         check_branch(branch, &torus, &cut, tol, 50.);
-        assert!((radius(branch) - 50. - sign * 0.96_f64.sqrt()).abs() <= tol.linear);
+        assert!((radius(branch) - 50. - sign * 0.96_f64.sqrt()).abs() <= tol.linear());
     }
 }
