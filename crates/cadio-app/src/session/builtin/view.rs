@@ -817,6 +817,23 @@ pub(super) fn navigation(commands: &mut Vec<Command>) {
             None,
             |ctx, params| {
                 let raw_name = params.material.trim().to_ascii_lowercase();
+                if let Some(ref entity) = params.entity
+                    && !cadio_model::document::is_valid_anchor_feature_id(entity)
+                {
+                    return Err(CommandError::InvalidParams(format!(
+                        "invalid entity id `{entity}`"
+                    )));
+                }
+                if params.pack_dir.is_none()
+                    && matches!(raw_name.as_str(), "" | "default")
+                    && let Some(entity) = params.entity
+                {
+                    let changed = ctx.session.set_entity_material(entity, None);
+                    return Ok(MaterialResult {
+                        material: ctx.session.view().material_name().to_owned(),
+                        changed,
+                    });
+                }
                 if let Some(ref pack_dir) = params.pack_dir {
                     let dir = std::path::PathBuf::from(pack_dir);
                     let pack = crate::gpu::load_pbr_pack_from_dir(
@@ -825,7 +842,12 @@ pub(super) fn navigation(commands: &mut Vec<Command>) {
                     )
                     .map_err(CommandError::InvalidParams)?;
                     let canonical = pack.name.clone();
-                    if MaterialPreset::parse(&canonical).is_some() {
+                    if !cadio_model::document::is_valid_material_name(&canonical) {
+                        return Err(CommandError::InvalidParams(format!(
+                            "invalid material name `{canonical}` (use ASCII letters, digits, `_`, or `-`)"
+                        )));
+                    }
+                    if MaterialPreset::parse(&canonical).is_some() || canonical == "default" {
                         return Err(CommandError::InvalidParams(format!(
                             "cannot overwrite built-in material preset `{canonical}`"
                         )));
@@ -844,7 +866,6 @@ pub(super) fn navigation(commands: &mut Vec<Command>) {
                         .register_pbr_pack(canonical.clone(), std::sync::Arc::new(pack));
                     let changed = if let Some(entity) = params.entity {
                         ctx.session
-                            .view_mut()
                             .set_entity_material(entity, Some(canonical.clone()))
                     } else {
                         ctx.session
@@ -860,9 +881,7 @@ pub(super) fn navigation(commands: &mut Vec<Command>) {
                 if let Some(preset) = MaterialPreset::parse(&raw_name) {
                     let label = preset.label().to_owned();
                     let changed = if let Some(entity) = params.entity {
-                        ctx.session
-                            .view_mut()
-                            .set_entity_material(entity, Some(label.clone()))
+                        ctx.session.set_entity_material(entity, Some(label.clone()))
                     } else {
                         ctx.session.view_mut().set_material(preset)
                     };
@@ -875,7 +894,6 @@ pub(super) fn navigation(commands: &mut Vec<Command>) {
                 if ctx.session.view().pbr_packs().contains_key(&raw_name) {
                     let changed = if let Some(entity) = params.entity {
                         ctx.session
-                            .view_mut()
                             .set_entity_material(entity, Some(raw_name.clone()))
                     } else {
                         ctx.session
@@ -1304,7 +1322,7 @@ pub(super) fn capture(commands: &mut Vec<Command>) {
                     display: view.display(),
                     material: view.material(),
                     material_override: view.material_override().map(str::to_owned),
-                    entity_materials: view.entity_materials().clone(),
+                    entity_materials: ctx.session.entity_materials().clone(),
                     pbr_packs: view.pbr_packs().clone(),
                     unit_scale_mm: ctx.session.unit().millimetres_per_unit() as f32,
                     section_plane: section.clip_plane_equation(),

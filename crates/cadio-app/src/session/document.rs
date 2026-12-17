@@ -227,6 +227,7 @@ impl Session {
             title_block: self.document.title_block.clone(),
             drawing_sheets: evaluated.drawing_sheets,
             custom_features: evaluated.custom_features,
+            entity_materials: evaluated.entity_materials,
         };
         self.apply_document_state(document, evaluated.program, *evaluated.brep_scope);
     }
@@ -530,5 +531,40 @@ impl Session {
         }
         self.undo.pop();
         true
+    }
+
+    /// Persisted per-entity material assignments stored in the document.
+    pub fn entity_materials(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.document.entity_materials
+    }
+
+    /// Assign (or clear with `None`) a persisted material for a specific entity id.
+    /// Records an undo checkpoint and marks the document dirty when the map changes.
+    pub fn set_entity_material(&mut self, entity: String, material: Option<String>) -> bool {
+        match material {
+            Some(mat) => {
+                if self.document.entity_materials.get(&entity) == Some(&mat) {
+                    return false;
+                }
+                self.checkpoint_preserving_authored_source();
+                self.document.entity_materials.insert(entity, mat);
+                true
+            }
+            None => {
+                if !self.document.entity_materials.contains_key(&entity) {
+                    return false;
+                }
+                self.checkpoint_preserving_authored_source();
+                self.document.entity_materials.remove(&entity);
+                true
+            }
+        }
+    }
+
+    pub(super) fn set_entity_materials_from_document(
+        &mut self,
+        materials: std::collections::BTreeMap<String, String>,
+    ) {
+        self.document.entity_materials = materials;
     }
 }

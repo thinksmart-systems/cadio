@@ -400,3 +400,60 @@ fn malformed_or_duplicate_signature_anchors_are_refused() {
         }
     );
 }
+
+#[test]
+fn entity_materials_round_trip_canonically_and_reject_invalid_lines() {
+    let mut doc = Document::new(
+        DocumentId::new("pbr-doc").unwrap(),
+        "PBR Doc",
+        Unit::Millimetre,
+    );
+    doc.entity_materials
+        .insert("plate.v2/f2".to_owned(), "carbon_fiber".to_owned());
+    doc.entity_materials
+        .insert("f1".to_owned(), "brushed_aluminum".to_owned());
+    doc.entity_materials
+        .insert("stock#1".to_owned(), "anodized_black".to_owned());
+    doc.entity_materials
+        .insert("sub/bolt#2".to_owned(), "knurled_steel".to_owned());
+
+    let text = doc.to_text();
+    assert!(text.contains("! material f1 brushed_aluminum\n"));
+    assert!(text.contains("! material plate.v2/f2 carbon_fiber\n"));
+    assert!(text.contains("! material stock#1 anodized_black\n"));
+    assert!(text.contains("! material sub/bolt#2 knurled_steel\n"));
+
+    let parsed = Document::parse(&text).expect("valid material lines parse");
+    assert_eq!(parsed.entity_materials, doc.entity_materials);
+    assert_eq!(parsed.to_text(), text);
+
+    let header = "# cadio-document 2\n! id pbr-doc\n! name PBR Doc\n! units mm\n";
+    assert_eq!(
+        Document::parse(&format!(
+            "{header}! material f1 clay\n! material f1 slate\n"
+        ))
+        .expect_err("duplicate entity material"),
+        DocumentError::Malformed {
+            line: 6,
+            reason: "duplicate material declaration for entity",
+        }
+    );
+    assert_eq!(
+        Document::parse(&format!("{header}! material f1 bad/name\n"))
+            .expect_err("invalid material name"),
+        DocumentError::InvalidValue {
+            what: "material name",
+            line: 5,
+        }
+    );
+    for bad_id in ["#1", "stock#", ".."] {
+        assert_eq!(
+            Document::parse(&format!("{header}! material {bad_id} clay\n"))
+                .expect_err("invalid entity id"),
+            DocumentError::InvalidValue {
+                what: "material entity id",
+                line: 5,
+            }
+        );
+    }
+}

@@ -403,6 +403,9 @@ pub struct Document {
     /// Custom feature instances persisted alongside their lowered program records,
     /// emitted in sorted `id` order only when non-empty.
     pub custom_features: Vec<CustomFeatureInstance>,
+    /// Per-entity display material names (`entity_id -> material_name`),
+    /// emitted in sorted `entity_id` order only when non-empty.
+    pub entity_materials: BTreeMap<String, String>,
     pub program: Vec<Record>,
 }
 
@@ -503,6 +506,7 @@ impl Document {
             anchors: Vec::new(),
             links: Vec::new(),
             custom_features: Vec::new(),
+            entity_materials: BTreeMap::new(),
             program: Vec::new(),
         }
     }
@@ -660,6 +664,9 @@ impl Document {
                 ));
             }
         }
+        for (entity_id, material) in &self.entity_materials {
+            out.push_str(&format!("! material {entity_id} {material}\n"));
+        }
         for record in &self.program {
             out.push_str(&format!(
                 "+ {} {} {}",
@@ -705,6 +712,7 @@ impl Document {
         let mut seen_links: BTreeSet<String> = BTreeSet::new();
         let mut custom_features: Vec<CustomFeatureInstance> = Vec::new();
         let mut seen_custom_features: BTreeSet<String> = BTreeSet::new();
+        let mut entity_materials: BTreeMap<String, String> = BTreeMap::new();
         let mut program: Vec<Record> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
 
@@ -974,6 +982,36 @@ impl Document {
                         }
                         custom_features.push(parse_custom_feature(instance_id, json_str, number)?);
                     }
+                    "material" => {
+                        let parts: Vec<&str> = value.split_whitespace().collect();
+                        let [entity_id, mat_name] = parts.as_slice() else {
+                            return Err(DocumentError::Malformed {
+                                line: number,
+                                reason: "a material declaration is written <entity> <material>",
+                            });
+                        };
+                        if !is_valid_anchor_feature_id(entity_id) {
+                            return Err(DocumentError::InvalidValue {
+                                what: "material entity id",
+                                line: number,
+                            });
+                        }
+                        if !is_valid_material_name(mat_name) {
+                            return Err(DocumentError::InvalidValue {
+                                what: "material name",
+                                line: number,
+                            });
+                        }
+                        if entity_materials
+                            .insert((*entity_id).to_owned(), (*mat_name).to_owned())
+                            .is_some()
+                        {
+                            return Err(DocumentError::Malformed {
+                                line: number,
+                                reason: "duplicate material declaration for entity",
+                            });
+                        }
+                    }
                     other => {
                         return Err(DocumentError::UnknownRecord {
                             kind: format!("! {other}"),
@@ -1073,6 +1111,7 @@ impl Document {
             anchors,
             links,
             custom_features,
+            entity_materials,
             program,
         })
     }
@@ -1098,8 +1137,15 @@ pub fn is_valid_feature_component(name: &str) -> bool {
         && name.split('#').all(|piece| !piece.is_empty())
 }
 
-fn is_valid_anchor_feature_id(name: &str) -> bool {
+pub fn is_valid_anchor_feature_id(name: &str) -> bool {
     name.split('/').all(is_valid_feature_component)
+}
+
+pub fn is_valid_material_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
 }
 
 fn parse_i64_triple(

@@ -6,6 +6,7 @@ mod dock;
 mod document_metadata;
 mod inspection;
 mod kinematics;
+mod materials;
 mod pending;
 mod start;
 pub(super) mod ui;
@@ -711,6 +712,7 @@ fn properties(w: Window) -> View {
                 .gap(px(if compact { 1. } else { 4. }))
                 .child(sketch::inspection(w))
                 .child(custom_features::inspector_panel(w))
+                .child(materials::inspector_panel(w))
                 .child(inspection::panel(w))
                 .child(dynamic(move || {
                     let value = report.get();

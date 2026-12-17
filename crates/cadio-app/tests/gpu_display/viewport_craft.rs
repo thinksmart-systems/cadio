@@ -849,7 +849,7 @@ fn triplanar_pbr_presets_per_entity_materials_and_external_pack_render_distinctl
             display: DisplayStyle::Shaded,
             material: view.material(),
             material_override: view.material_override().map(str::to_owned),
-            entity_materials: view.entity_materials().clone(),
+            entity_materials: host.session().entity_materials().clone(),
             pbr_packs: view.pbr_packs().clone(),
             ..Default::default()
         },
@@ -886,7 +886,7 @@ fn triplanar_pbr_presets_per_entity_materials_and_external_pack_render_distinctl
             display: DisplayStyle::Shaded,
             material: view.material(),
             material_override: view.material_override().map(str::to_owned),
-            entity_materials: view.entity_materials().clone(),
+            entity_materials: host.session().entity_materials().clone(),
             pbr_packs: view.pbr_packs().clone(),
             ..Default::default()
         },
@@ -928,5 +928,232 @@ fn triplanar_pbr_presets_per_entity_materials_and_external_pack_render_distinctl
         !overflow.ok,
         "11th distinct external pack must be refused at capacity"
     );
+
+    // Clearing a per-entity override via `material: "default"` restores global inheritance.
+    let reset_left = call(
+        &mut host,
+        "view.material",
+        json!({ "material": "default", "entity": id1 }),
+    );
+    assert!(reset_left.ok, "reset per-entity material: {reset_left:?}");
+    assert_eq!(reset_left.result.as_ref().unwrap()["changed"], json!(true));
+    assert!(!host.session().entity_materials().contains_key(&id1));
+
+    // Persisting and reopening a document preserves per-entity materials in `# cadio-document 2`.
+    let assign_again = call(
+        &mut host,
+        "view.material",
+        json!({ "material": "brushed_aluminum", "entity": id1 }),
+    );
+    assert!(assign_again.ok);
+    let doc_path = pack_dir.join("pbr_roundtrip.cadio");
+    let saved = host.call(Request {
+        id: "doc.save".to_owned(),
+        params: json!({ "path": doc_path.display().to_string() }),
+        token: String::new(),
+        if_revision: None,
+        allow_paths: vec![pack_dir.clone()],
+    });
+    assert!(saved.ok, "save document with materials: {saved:?}");
+    assert!(!host.session().is_dirty(), "doc.save clears dirty flag");
+
+    // Per-entity material edits mark the document dirty, bump revision, and participate in undo/redo.
+    let rev_before = host.session().revision();
+    let edit_mat = call(
+        &mut host,
+        "view.material",
+        json!({ "material": "anodized_black", "entity": id1 }),
+    );
+    assert!(edit_mat.ok);
+    assert!(
+        host.session().is_dirty(),
+        "per-entity material change must mark document dirty"
+    );
+    assert!(
+        host.session().revision() > rev_before,
+        "per-entity material change must advance revision"
+    );
+    assert_eq!(
+        host.session()
+            .entity_materials()
+            .get(&id1)
+            .map(String::as_str),
+        Some("anodized_black")
+    );
+    assert!(call(&mut host, "doc.undo", json!({})).ok);
+    assert_eq!(
+        host.session()
+            .entity_materials()
+            .get(&id1)
+            .map(String::as_str),
+        Some("brushed_aluminum"),
+        "undo must restore previous per-entity material"
+    );
+    assert!(call(&mut host, "doc.redo", json!({})).ok);
+    assert_eq!(
+        host.session()
+            .entity_materials()
+            .get(&id1)
+            .map(String::as_str),
+        Some("anodized_black"),
+        "redo must reapply per-entity material"
+    );
+
+    let mut reopened = Host::new();
+    let opened = reopened.call(Request {
+        id: "doc.open".to_owned(),
+        params: json!({ "path": doc_path.display().to_string() }),
+        token: String::new(),
+        if_revision: None,
+        allow_paths: vec![pack_dir.clone()],
+    });
+    assert!(opened.ok, "reopen document with materials: {opened:?}");
+    assert_eq!(
+        reopened
+            .session()
+            .entity_materials()
+            .get(&id1)
+            .map(String::as_str),
+        Some("brushed_aluminum")
+    );
+
+    // Adopting a `.cadio` patch that updates `! material` carries the new material into live state.
+    let original_text = std::fs::read_to_string(&doc_path).expect("read saved cadio doc");
+    let patched_text = original_text.replace(
+        &format!("! material {id1} brushed_aluminum"),
+        &format!("! material {id1} knurled_steel"),
+    );
+    assert_ne!(original_text, patched_text);
+    let patched_path = pack_dir.join("pbr_patched.cadio");
+    std::fs::write(&patched_path, &patched_text).expect("write patched cadio doc");
+    let reviewed = reopened.call(Request {
+        id: "doc.patch".to_owned(),
+        params: json!({ "path": patched_path.display().to_string() }),
+        token: String::new(),
+        if_revision: None,
+        allow_paths: vec![pack_dir.clone()],
+    });
+    assert!(reviewed.ok, "doc.patch updating material: {reviewed:?}");
+    let review_res = reviewed.result.as_ref().unwrap();
+    let patched = reopened.call(Request {
+        id: "doc.apply_patch".to_owned(),
+        params: json!({
+            "path": patched_path.display().to_string(),
+            "base_digest": review_res["base_digest"],
+            "expected_digest": review_res["digest"],
+        }),
+        token: String::new(),
+        if_revision: None,
+        allow_paths: vec![pack_dir.clone()],
+    });
+    assert!(patched.ok, "doc.apply_patch updating material: {patched:?}");
+    assert_eq!(
+        reopened
+            .session()
+            .entity_materials()
+            .get(&id1)
+            .map(String::as_str),
+        Some("knurled_steel"),
+        "doc.apply_patch must adopt replayed entity_materials"
+    );
+    assert!(call(&mut reopened, "doc.undo", json!({})).ok);
+    assert_eq!(
+        reopened
+            .session()
+            .entity_materials()
+            .get(&id1)
+            .map(String::as_str),
+        Some("brushed_aluminum"),
+        "undoing doc.apply_patch must restore prior entity_materials"
+    );
     let _ = std::fs::remove_dir_all(&pack_dir);
+}
+
+#[test]
+fn per_entity_materials_preserve_authored_rust_source_and_survive_rust_edits() {
+    let mut host = Host::new();
+    let created = call(
+        &mut host,
+        "doc.create_body",
+        json!({ "name": "plate", "width": 20.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+    );
+    assert!(created.ok, "doc.create_body: {created:?}");
+    let id = created.result.as_ref().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let lifted = call(&mut host, "observe.rust_dsl", json!({}));
+    assert!(lifted.ok, "observe.rust_dsl: {lifted:?}");
+    let base_source = lifted.result.as_ref().unwrap()["source"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let authored_v1 = format!("// authored-comment-v1\n{base_source}");
+    let applied_v1 = call(
+        &mut host,
+        "doc.apply_rust_dsl",
+        json!({ "source": authored_v1 }),
+    );
+    assert!(applied_v1.ok, "doc.apply_rust_dsl v1: {applied_v1:?}");
+    assert_eq!(
+        host.session().authored_rust_source(),
+        Some(authored_v1.as_str())
+    );
+
+    // Assigning and resetting a per-body material must preserve authored Rust source & AST bindings.
+    let assigned = call(
+        &mut host,
+        "view.material",
+        json!({ "material": "carbon_fiber", "entity": id }),
+    );
+    assert!(assigned.ok, "assign material: {assigned:?}");
+    assert_eq!(
+        host.session().authored_rust_source(),
+        Some(authored_v1.as_str()),
+        "assigning per-entity material must not discard authored Rust source"
+    );
+    assert!(
+        host.session().ast_bindings().is_some(),
+        "assigning per-entity material must not discard AST bindings"
+    );
+
+    let reset = call(
+        &mut host,
+        "view.material",
+        json!({ "material": "default", "entity": id }),
+    );
+    assert!(reset.ok, "reset material: {reset:?}");
+    assert_eq!(
+        host.session().authored_rust_source(),
+        Some(authored_v1.as_str()),
+        "resetting per-entity material must not discard authored Rust source"
+    );
+
+    // Re-assign material, then edit Rust source: material assignment must survive doc.apply_rust_dsl.
+    let reassigned = call(
+        &mut host,
+        "view.material",
+        json!({ "material": "brushed_aluminum", "entity": id }),
+    );
+    assert!(reassigned.ok);
+    let authored_v2 = format!("// authored-comment-v2\n{base_source}");
+    let applied_v2 = call(
+        &mut host,
+        "doc.apply_rust_dsl",
+        json!({ "source": authored_v2 }),
+    );
+    assert!(applied_v2.ok, "doc.apply_rust_dsl v2: {applied_v2:?}");
+    assert_eq!(
+        host.session().authored_rust_source(),
+        Some(authored_v2.as_str())
+    );
+    assert_eq!(
+        host.session()
+            .entity_materials()
+            .get(&id)
+            .map(String::as_str),
+        Some("brushed_aluminum"),
+        "doc.apply_rust_dsl must retain enclosing document entity_materials"
+    );
 }
