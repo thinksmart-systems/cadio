@@ -7,7 +7,7 @@
 
 use cadio_model::{Point2, Point3};
 
-use crate::spatial::{Aabb3, orient2d, orient3d, two_sum};
+use crate::spatial::{Aabb3, orient2d, orient3d};
 use crate::validate::{ValidationError, check_euler_characteristic};
 
 /// Any closed orientable surface of `shells >= 1` components and non-negative genus `g >= 0`
@@ -217,15 +217,52 @@ fn orient3d_non_finite_returns_nan() {
     assert!(result.is_nan());
 }
 
-/// Knuth's error-free `two_sum` is symmetric on finite non-overflowing operands.
+/// `Aabb3::contains_point` always includes both corners and is monotonic under `Aabb3::union`.
 #[kani::proof]
-fn two_sum_is_commutative() {
-    let a: f64 = kani::any();
-    let b: f64 = kani::any();
-    kani::assume(a.is_finite() && b.is_finite() && (a + b).is_finite());
+fn aabb3_contains_corners_and_union_monotonicity() {
+    let ax0: f64 = kani::any();
+    let ay0: f64 = kani::any();
+    let az0: f64 = kani::any();
+    let ax1: f64 = kani::any();
+    let ay1: f64 = kani::any();
+    let az1: f64 = kani::any();
+    let bx0: f64 = kani::any();
+    let by0: f64 = kani::any();
+    let bz0: f64 = kani::any();
+    let bx1: f64 = kani::any();
+    let by1: f64 = kani::any();
+    let bz1: f64 = kani::any();
+    let px: f64 = kani::any();
+    let py: f64 = kani::any();
+    let pz: f64 = kani::any();
 
-    let (s1, e1) = two_sum(a, b);
-    let (s2, e2) = two_sum(b, a);
-    assert_eq!(s1, s2);
-    assert_eq!(e1, e2);
+    kani::assume(
+        ax0.is_finite()
+            && ay0.is_finite()
+            && az0.is_finite()
+            && ax1.is_finite()
+            && ay1.is_finite()
+            && az1.is_finite()
+            && bx0.is_finite()
+            && by0.is_finite()
+            && bz0.is_finite()
+            && bx1.is_finite()
+            && by1.is_finite()
+            && bz1.is_finite()
+            && px.is_finite()
+            && py.is_finite()
+            && pz.is_finite(),
+    );
+    kani::assume(ax0 <= ax1 && ay0 <= ay1 && az0 <= az1);
+    kani::assume(bx0 <= bx1 && by0 <= by1 && bz0 <= bz1);
+
+    let a = Aabb3::new(Point3::new(ax0, ay0, az0), Point3::new(ax1, ay1, az1));
+    let b = Aabb3::new(Point3::new(bx0, by0, bz0), Point3::new(bx1, by1, bz1));
+    let p = Point3::new(px, py, pz);
+
+    assert!(a.contains_point(a.min));
+    assert!(a.contains_point(a.max));
+    if a.contains_point(p) {
+        assert!(a.union(b).contains_point(p));
+    }
 }
