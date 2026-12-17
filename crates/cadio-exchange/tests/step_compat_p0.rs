@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use std::path::PathBuf;
 
 use cadio_exchange::{read_assembly_with_report, read_step_with_report, step_text};

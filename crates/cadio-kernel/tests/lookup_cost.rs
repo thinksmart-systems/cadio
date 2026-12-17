@@ -1,5 +1,6 @@
 //! What an id lookup costs today, measured rather than assumed.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::time::Instant;
 
 use cadio_kernel::Limit;

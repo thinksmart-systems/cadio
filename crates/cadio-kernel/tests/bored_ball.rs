@@ -1,5 +1,6 @@
 //! The collar a bore leaves: the sphere's belt between the rims, and the bore's wall.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::tessellate::{is_closed, mesh_volume, tessellate};
 use cadio_model::{
     Body, Coedge, CurveDef, CurveRef, Edge, EntityId, Face, Loop, Point3, Sense, Shell, SurfaceDef,

@@ -1,6 +1,7 @@
 //! The area of one corner piece, by two instruments that share nothing: sampling the cylinder's
 //! own `(θ, x)` coordinates against the solid's distance rules, and the body's own mass.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::fillet_four_body::body;
 use cadio_kernel::mass;
 

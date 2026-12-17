@@ -1,6 +1,7 @@
 //! The formal neutral drawing model states a sheet, and refuses the statements a renderer
 //! would have to guess at.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_model::EntityId;
 use cadio_model::drawing::{
     AnnotationGeometry, AssociativeTarget, DatumSymbol, DetailCrop, DrawingAnnotation,

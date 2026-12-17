@@ -2,6 +2,7 @@
 //! closed one, a gap inside the sew tolerance is welded and its widening reported, a gap outside it
 //! is left alone, and a body the passes can fix satisfies `validate`.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use std::collections::BTreeMap;
 
 use cadio_kernel::heal::{HealOptions, heal_body};

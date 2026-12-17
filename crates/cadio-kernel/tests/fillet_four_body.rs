@@ -1,5 +1,6 @@
 //! The four-top-edge fillet as a body: what it validates to, and what it weighs.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::fillet_four::four_top_edges_volume;
 use cadio_kernel::fillet_four_body::body;
 use cadio_kernel::{mass, validate};

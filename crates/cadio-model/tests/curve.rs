@@ -1,5 +1,6 @@
 //! Curves are sampled by one definition, so display and mass properties agree.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_model::{CurveDef, Point3, Vector3};
 
 fn point(x: f64, y: f64, z: f64) -> Point3 {

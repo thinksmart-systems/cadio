@@ -1,5 +1,6 @@
 //! An exported mesh is checked against the body it came from, not against itself.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::capability::Limit;
 use cadio_kernel::{extrude, is_closed, mass, mesh_volume};
 use cadio_model::{Profile, Tolerance};

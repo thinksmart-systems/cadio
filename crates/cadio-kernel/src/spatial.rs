@@ -184,7 +184,7 @@ impl Bvh {
             .iter()
             .map(|(_, bounds)| *bounds)
             .reduce(Aabb3::union)
-            .expect("a node holds at least one item");
+            .unwrap_or_else(|| Aabb3::new(Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 0.0, 0.0)));
         let node = self.nodes.len();
         self.nodes.push(Node {
             bounds,
@@ -198,7 +198,7 @@ impl Bvh {
                 .iter()
                 .map(|(_, bounds)| bounds.centre()),
         )
-        .expect("a node holds at least one item");
+        .unwrap_or(bounds);
         let axis = centres.longest_axis();
         let coordinate = |item: &Item| match axis {
             0 => item.1.centre().x,

@@ -4,6 +4,7 @@
 //! its top face adds 75π, and a radius-4 hole through it takes away 64π. The files have to hold
 //! the same numbers: the STL is the tessellation of it, the STEP round-trips it.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 

@@ -1,6 +1,7 @@
 //! Tests for `Part::mirror`, `Assembly::pattern_linear`, `Assembly::pattern_circular`,
 //! BOM counting, and L1/L2 `eval_rust_dsl` / `lift_document` round-trips.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_design::{
     Assembly, BomRow, Manifest, Part, Placement, emit_with_assemblies, eval_rust_dsl,
     lift_document, mm,

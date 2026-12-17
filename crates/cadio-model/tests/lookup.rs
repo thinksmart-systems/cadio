@@ -1,5 +1,6 @@
 //! An id lookup answers correctly whether or not the body's list happens to be sorted.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_model::{Body, CurveDef, CurveRef, Edge, EntityId, Point3, Tolerance, Vector3, Vertex};
 
 fn body_with(edges: Vec<(u64, [u64; 2])>) -> Body {

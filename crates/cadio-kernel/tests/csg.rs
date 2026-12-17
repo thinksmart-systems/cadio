@@ -1,5 +1,6 @@
 //! Splitting a polygon by a plane: the one geometric primitive a body boolean is built on.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::csg::{Plane, Polygon, Side, split};
 use cadio_model::{Point3, Vector3};
 

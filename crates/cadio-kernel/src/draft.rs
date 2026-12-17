@@ -178,7 +178,11 @@ fn draft_surface(
                     what: "a face parallel to the neutral plane has no hinge line",
                 });
             }
-            let hinge_unit = hinge.normalized().expect("a non-zero hinge direction");
+            let Some(hinge_unit) = hinge.normalized() else {
+                return Err(KernelError::Degenerate {
+                    what: "a face parallel to the neutral plane has no hinge line",
+                });
+            };
             let hinge_point = two_plane_point(*origin, outward, neutral_origin, neutral_normal)?;
             // The direction in the face that tilts: perpendicular to the hinge, so the hinge line
             // itself is the axis of the turn.

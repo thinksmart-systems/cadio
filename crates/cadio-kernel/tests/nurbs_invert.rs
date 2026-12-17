@@ -1,5 +1,6 @@
 //! A point in space, put back on the surface it came from.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::nurbs::{evaluate, invert};
 use cadio_model::nurbs::NurbsSurface;
 use cadio_model::{Point3, Vector3};

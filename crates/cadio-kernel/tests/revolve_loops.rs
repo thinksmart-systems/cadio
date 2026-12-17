@@ -1,5 +1,6 @@
 //! A revolved ring says which of its loops is the hole — on **both** of its planar caps.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::revolve;
 use cadio_model::{Axis, Plane, Point2, Point3, Profile, Segment, SurfaceDef, Tolerance, Vector3};
 

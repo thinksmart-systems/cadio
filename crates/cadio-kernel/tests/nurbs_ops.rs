@@ -6,7 +6,7 @@
 //! degree elevation that loses a knot fails `validate()`, an extrapolation that resamples the
 //! whole patch moves the original domain, and a fit that guesses its span count refuses the
 //! budget it was given.
-
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
 
 use cadio_kernel::nurbs::evaluate;

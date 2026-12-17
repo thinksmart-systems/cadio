@@ -173,15 +173,16 @@ pub fn fillet_edges_with_overflow(
                 .vertex(ke.vertices[0])
                 .and_then(|v0| Some(v0.point.midpoint(body.vertex(ke.vertices[1])?.point)))
                 .unwrap_or(plan.points[0].midpoint(plan.points[1]));
-            let best_split = splits
-                .iter()
-                .min_by(|a, b| {
-                    a.curve_3d
-                        .point_at(0.5)
-                        .distance(ke_mid)
-                        .total_cmp(&b.curve_3d.point_at(0.5).distance(ke_mid))
-                })
-                .expect("non-empty splits");
+            let Some(best_split) = splits.iter().min_by(|a, b| {
+                a.curve_3d
+                    .point_at(0.5)
+                    .distance(ke_mid)
+                    .total_cmp(&b.curve_3d.point_at(0.5).distance(ke_mid))
+            }) else {
+                return Err(KernelError::Degenerate {
+                    what: "empty keep-edge split list",
+                });
+            };
 
             let mut adj_p0 = best_split.curve_3d.point_at(0.0);
             let mut adj_p1 = best_split.curve_3d.point_at(1.0);

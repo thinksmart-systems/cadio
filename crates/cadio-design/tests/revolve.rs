@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_design::Part;
 use cadio_kernel::{mass::volume, validate::validate};
 use std::f64::consts::PI;

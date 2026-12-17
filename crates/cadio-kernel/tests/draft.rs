@@ -3,6 +3,7 @@
 //! Every volume here is a closed form of the geometry the draft states — a wedge, a pyramidal
 //! frustum, a conical frustum — so a number that moves is the draft moving, not the mesh.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use cadio_kernel::boolean::{Hole, cut_through_hole};

@@ -80,7 +80,7 @@ impl Drop for Guard {
     fn drop(&mut self) {
         let Some(started) = self.started else { return };
         let micros = started.elapsed().as_secs_f64() * 1e6;
-        let mut totals = totals().lock().expect("the trace totals");
+        let mut totals = totals().lock().unwrap_or_else(|e| e.into_inner());
         let entry = totals.entry(self.label).or_insert((0.0, 0));
         entry.0 += micros;
         entry.1 += 1;
@@ -107,7 +107,7 @@ pub fn frame_gap() {
     }
     static STATE: OnceLock<Mutex<(Option<Instant>, f64, u64)>> = OnceLock::new();
     let state = STATE.get_or_init(|| Mutex::new((None, 0.0, 0)));
-    let mut state = state.lock().expect("the frame gap");
+    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
     let now = Instant::now();
     if let Some(previous) = state.0 {
         state.1 += previous.elapsed().as_secs_f64() * 1000.0;

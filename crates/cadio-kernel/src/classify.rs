@@ -1230,7 +1230,10 @@ fn patch_bounds(surface: &SurfaceDef, patch: ((f64, f64), (f64, f64)), tolerance
             points.push(surface.eval(u, v).point);
         }
     }
-    let bounds = Aabb3::from_points(points).expect("a patch has corners");
+    let bounds = Aabb3::from_points(points).unwrap_or_else(|| {
+        let zero = cadio_model::Point3::new(0.0, 0.0, 0.0);
+        Aabb3::new(zero, zero)
+    });
     bounds.expanded(bounds.diagonal() * 0.05 + tolerance)
 }
 

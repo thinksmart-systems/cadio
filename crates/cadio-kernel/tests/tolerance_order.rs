@@ -1,5 +1,6 @@
 //! A corner is pinned more tightly than the curve that meets it, and the curve more tightly than the patch.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use cadio_kernel::Limit;
 use cadio_kernel::extrude::extrude_on;
 use cadio_kernel::validate::{ValidationError, validate};

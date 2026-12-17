@@ -6,6 +6,7 @@
 //! "outward" means. It is the audit the curved-face assembly needs: a bore's wall and a ball's
 //! hemisphere must both answer yes.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::interference::Prepared;
 use cadio_kernel::{Limit, extrude, extrude_on};
 use cadio_model::{

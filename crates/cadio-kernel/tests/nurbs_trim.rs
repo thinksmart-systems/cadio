@@ -1,5 +1,6 @@
 //! A free-form face with a hole, meshed through its own parameter domain.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::tessellate::{is_closed, mesh_volume, tessellate};
 use cadio_model::nurbs::NurbsSurface;
 use cadio_model::{

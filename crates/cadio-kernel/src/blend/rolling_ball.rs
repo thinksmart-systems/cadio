@@ -1028,8 +1028,11 @@ pub(super) fn part_ribbon<'a>(
         &pc_b,
         seam_b,
     )?;
-    let sheet_a = sheet_a_opt.expect("sheet_a");
-    let sheet_b = sheet_b_opt.expect("sheet_b");
+    let (Some(sheet_a), Some(sheet_b)) = (sheet_a_opt, sheet_b_opt) else {
+        return Err(KernelError::Degenerate {
+            what: "rolling-ball blend missing sheet side",
+        });
+    };
     let mid_face_end = [
         !closed && (need_leg_a[0] || need_leg_b[0]),
         !closed && (need_leg_a[1] || need_leg_b[1]),

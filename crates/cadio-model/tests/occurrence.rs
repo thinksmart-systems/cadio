@@ -1,5 +1,6 @@
 //! An occurrence's state is checked where it is made, not where it is used.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_model::{Occurrence, OccurrenceError, OccurrencePlacement, SubassemblyRef, Unit};
 use serde_json::json;
 

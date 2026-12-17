@@ -1,6 +1,7 @@
 //! Deterministic regression tests for adaptive chordal/angular NURBS tessellation,
 //! bounded refinement, narrow-region isolation, rim warm-start, and solid closure parity.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use std::f64::consts::{PI, TAU};
 use std::time::Instant;
 

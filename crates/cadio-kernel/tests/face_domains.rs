@@ -1,5 +1,6 @@
 //! Every face states the box it was built over, and the points on its own loops stand inside it.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::nurbs_intersect::{Analytic, Bounded};
 use cadio_kernel::{Limit, extrude, revolve};
 use cadio_model::{Axis, Body, Plane, Point3, Profile, Tolerance, Vector3};

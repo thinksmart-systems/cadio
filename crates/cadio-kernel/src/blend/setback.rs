@@ -667,7 +667,9 @@ pub(super) fn vertex_setback_blend(
             })
             .map(|e| e.id)
         {
-            let e_orig = body.edge(base_eid).expect("base edge");
+            let Some(e_orig) = body.edge(base_eid) else {
+                continue;
+            };
             let (new_v0, new_v1) = if e_orig.vertices[0] == v_a {
                 (b_a, b_b)
             } else {

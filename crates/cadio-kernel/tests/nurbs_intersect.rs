@@ -1,5 +1,6 @@
 //! The curve two free-form surfaces meet along: the spike's closed-form cases.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::nurbs_intersect::free_form_intersection;
 use cadio_model::Point3;
 use cadio_model::nurbs::NurbsSurface;

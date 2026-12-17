@@ -1,5 +1,6 @@
 //! A cylinder cutting a plate at an angle: the hole's rim is an ellipse.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::PI;
 
 use cadio_kernel::capability::Limit;

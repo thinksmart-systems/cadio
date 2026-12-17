@@ -1,5 +1,6 @@
 //! A profile swept along a polyline, mitred where the path turns.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::mass;
 use cadio_kernel::sweep::{sweep_along, sweep_with_guides};
 use cadio_kernel::tessellate::{is_closed, tessellate};

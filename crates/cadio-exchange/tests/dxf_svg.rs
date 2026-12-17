@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::path::PathBuf;
 
 use cadio_exchange::{

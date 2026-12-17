@@ -239,7 +239,7 @@ impl Session {
             .as_ref()
             .map(|body| Self::body_extent(body) as f32)
             .unwrap_or_default();
-        self.document.features.push(Feature {
+        let feature = Feature {
             id,
             name: source.name.clone(),
             geometry: true,
@@ -254,12 +254,9 @@ impl Session {
             placement,
             sketch_constraints: Vec::new(),
             datum: None,
-        });
-        self.document
-            .features
-            .last()
-            .expect("occurrence pushed")
-            .clone()
+        };
+        self.document.features.push(feature.clone());
+        feature
     }
 
     /// Expand a linear pattern into deterministic `doc.occurrence` features in one undo step.

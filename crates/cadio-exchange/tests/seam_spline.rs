@@ -1,5 +1,6 @@
 //! The quartic seam of two equal-radius cylinders, carried as the spline that fits it.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_exchange::{read_step, write_step};
 use cadio_kernel::fillet_four_body;
 use cadio_kernel::validate::validate;

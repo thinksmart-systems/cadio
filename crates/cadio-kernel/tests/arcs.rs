@@ -5,6 +5,7 @@
 //! the same points and stop at the same seams, or the mesh has edges used once and no file
 //! written from it is a solid.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::tessellate::{is_closed, mesh_volume, tessellate};
 use cadio_kernel::{Limit, extrude};
 use cadio_model::{Body, Profile, Tolerance};

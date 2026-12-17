@@ -110,7 +110,8 @@ pub(super) fn build_evaluated_design(
             .or_else(|| ctx.assemblies.first().map(|a| a.assembly.name().to_owned()))
             .unwrap_or_else(|| "design".to_owned());
         let doc_id = DocumentId::new(&doc_name)
-            .unwrap_or_else(|_| DocumentId::new("design").expect("valid fallback id"));
+            .or_else(|_| DocumentId::new("design"))
+            .unwrap_or_else(|e| panic!("fallback document id invalid: {e}"));
 
         Document::new(doc_id, doc_name, Unit::Millimetre)
     });
@@ -165,7 +166,9 @@ pub(super) fn build_evaluated_design(
     let (leaves, driven_by) =
         Assembly::try_solve_leaves(&raw_assemblies).map_err(|err| DslEvalError::new(1, 1, err))?;
     for leaf in leaves {
-        let &(assembly, index) = leaf.path.last().expect("leaf has a source placement");
+        let Some(&(assembly, index)) = leaf.path.last() else {
+            continue;
+        };
         let source = ctx.assemblies[assembly].occurrence_metas.get(index);
         let at_line = source.map_or(1, |m| m.line);
         let meta_opt =

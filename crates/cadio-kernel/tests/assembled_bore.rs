@@ -1,5 +1,6 @@
 //! A bore through a ball, assembled from its own intersection: the topology comes from the curves.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::tessellate::{is_closed, mesh_volume, tessellate};
 use cadio_kernel::{Limit, extrude_on};
 use cadio_kernel::{capability::BooleanOperation, fuse::general_fuse, validate::validate};

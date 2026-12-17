@@ -1,5 +1,6 @@
 //! The checks that are about where the geometry is, not only how the graph is wired.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::Limit;
 use cadio_kernel::extrude::extrude_on;
 use cadio_kernel::validate::{ValidationError, distance_to_curve, validate};

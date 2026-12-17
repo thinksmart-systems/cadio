@@ -1,6 +1,7 @@
 //! Full and partial-turn revolution tests, verifying Pappus volume/area, exact planar
 //! end caps, watertight tessellation, and explicit angle/profile/plane refusals.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use cadio_kernel::revolve::{plane_for, revolve, revolve_angle};

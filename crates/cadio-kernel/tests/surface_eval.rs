@@ -4,6 +4,7 @@
 //! every world axis, because a parameter frame that only works on one scale or one orientation is
 //! not the frame this trait promises.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::TAU;
 
 use cadio_kernel::surface_eval::{SurfaceCurvature, SurfaceEval};

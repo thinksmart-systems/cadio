@@ -145,7 +145,6 @@ fn validate_solid(body: &Body) -> Result<(), ValidationError> {
         .map(|face| face.loops.len().saturating_sub(1))
         .sum();
     let faces = body.face_count();
-    let chi = vertices + faces - inner_loops;
     // Each closed shell is one surface: a boolean that leaves two separate solids is two shells,
     // and the count it has to satisfy is the sum of theirs.
     let shells = body
@@ -154,9 +153,22 @@ fn validate_solid(body: &Body) -> Result<(), ValidationError> {
         .filter(|shell| !shell.faces.is_empty())
         .count()
         .max(1);
-    let expected = edges + 2 * shells;
+    check_euler_characteristic(vertices, edges, faces, inner_loops, shells)
+}
+
+/// Check the closed-shell Euler-Poincaré condition `V - E + F - L = 2S - 2g` with `g >= 0`.
+pub(crate) fn check_euler_characteristic(
+    vertices: usize,
+    edges: usize,
+    faces: usize,
+    inner_loops: usize,
+    shells: usize,
+) -> Result<(), ValidationError> {
+    let shells = shells.max(1);
+    let lhs = (vertices as i128) + (faces as i128) - (inner_loops as i128);
+    let rhs = (edges as i128) + 2 * (shells as i128);
     // The genus has to come out as a whole number of handles, and it cannot be negative.
-    if chi > expected || chi.is_multiple_of(2) != expected.is_multiple_of(2) {
+    if lhs > rhs || (rhs - lhs) & 1 != 0 {
         return Err(ValidationError::Euler);
     }
     Ok(())

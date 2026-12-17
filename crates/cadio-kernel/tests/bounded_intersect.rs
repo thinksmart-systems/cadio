@@ -1,5 +1,6 @@
 //! A plane cut to a face's box, marched against a patch: the seam of a free-form boolean.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::nurbs_intersect::{Analytic, bounded_intersection};
 use cadio_model::nurbs::NurbsSurface;
 use cadio_model::{Domain, Point3, SurfaceDef, Vector3};

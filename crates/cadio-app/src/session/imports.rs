@@ -195,11 +195,9 @@ impl Session {
         );
         recipe.inputs = inputs;
         let id = self.push_feature(recipe, body, Some(name));
-        let feature = self
-            .document
-            .features
-            .last_mut()
-            .expect("pushed definition");
+        let Some(feature) = self.document.features.last_mut() else {
+            return id;
+        };
         feature.placement = Placement::default();
         feature.hidden = true;
         id
@@ -243,8 +241,9 @@ impl Session {
                         instance.body,
                         inputs.clone(),
                     );
-                    let added = self.document_feature(&id).expect("pushed definition");
-                    made.push(added.clone());
+                    if let Some(added) = self.document_feature(&id) {
+                        made.push(added.clone());
+                    }
                     id
                 });
             let at = instance.placement;

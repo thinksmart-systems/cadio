@@ -1,5 +1,6 @@
 //! The body boolean's refusals, each asserted by its own words.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::capability::{BooleanOperation, Limit};
 use cadio_kernel::solid_boolean::combine_bodies;
 use cadio_kernel::{extrude, extrude_on};

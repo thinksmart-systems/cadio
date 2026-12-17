@@ -1,4 +1,5 @@
 //! A support surface can extend beyond the wall it carries.
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::{Limit, extrude, mass};
 use cadio_model::{Body, CurveDef, Point3, Profile, SurfaceDef, Tolerance, Vector3};
 use std::f64::consts::PI;

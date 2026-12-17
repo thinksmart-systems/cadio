@@ -1,6 +1,6 @@
 //! Construction, validation, mass properties and the capability matrix, through
 //! the public surface.
-
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::capability::{Capability, Evidence, Limit, LimitKind, Support, matrix};
 use cadio_kernel::{KernelError, extrude, mass, validate};
 use cadio_model::{Plane, Point2, Point3, Profile, Segment, Tolerance, Vector3};

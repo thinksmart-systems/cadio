@@ -1,5 +1,6 @@
 //! A wall is the material behind a face, measured along that face's inward normal.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::wall::min_wall;
 use cadio_kernel::{Limit, extrude};
 use cadio_model::{Profile, Tolerance};

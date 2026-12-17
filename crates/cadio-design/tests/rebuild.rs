@@ -3,6 +3,7 @@
 //! The cache is derived data: every test here also checks that the body is the one a build with
 //! no cache would have produced, because a fast wrong answer is not an increment.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use cadio_design::{Cache, Part};
 use cadio_model::commands::{BooleanParams, Command, CreateBodyParams, CreateProfileParams};
 

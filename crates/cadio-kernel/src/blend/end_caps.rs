@@ -48,7 +48,9 @@ pub(super) fn build_setback_leg_split(
         let mut fit_spans = 1usize;
         let mut ctrl = fit_uniform_cubic(eval_pts, fit_spans)?;
         ctrl[0] = p_vk;
-        *ctrl.last_mut().expect("nonempty") = q_k;
+        if let Some(last) = ctrl.last_mut() {
+            *last = q_k;
+        }
         let mut nurbs = cadio_model::NurbsCurve::new(
             3,
             ctrl,
@@ -70,7 +72,9 @@ pub(super) fn build_setback_leg_split(
             fit_spans = 4;
             let mut ctrl4 = fit_uniform_cubic(eval_pts, fit_spans)?;
             ctrl4[0] = p_vk;
-            *ctrl4.last_mut().expect("nonempty") = q_k;
+            if let Some(last) = ctrl4.last_mut() {
+                *last = q_k;
+            }
             nurbs = cadio_model::NurbsCurve::new(
                 3,
                 ctrl4,

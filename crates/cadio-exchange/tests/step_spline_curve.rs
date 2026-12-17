@@ -1,5 +1,6 @@
 //! A polynomial B-spline edge in a file is read as a spline curve, and the body it bounds is unchanged.
 
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use std::path::Path;
 
 use cadio_exchange::{read_step, step_text};

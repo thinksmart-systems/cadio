@@ -899,9 +899,9 @@ fn place(
         let id = format!("{link_id}#{index}");
         let at = part.placement;
         let placement = Placement::from_degrees(at.x, at.y, at.z, at.spin, at.tilt, at.roll);
-        let definition = session
-            .document_feature(&part.definition)
-            .expect("the linked definition was just installed");
+        let Some(definition) = session.document_feature(&part.definition) else {
+            continue;
+        };
         let (body, name) = (definition.body.clone(), definition.name.clone());
         let mut parents = part.parents.clone();
         mount(&mut parents, OccurrencePlacement::at_origin(), link_id);
@@ -938,12 +938,9 @@ fn place(
             feature.recipe = Some(recipe);
         } else {
             push_feature(session, id.clone(), name, body, recipe, false);
-            session
-                .document
-                .features
-                .last_mut()
-                .expect("pushed occurrence")
-                .placement = placement;
+            if let Some(pushed) = session.document.features.last_mut() {
+                pushed.placement = placement;
+            }
             created.push(id.clone());
         }
         instances.push(id);

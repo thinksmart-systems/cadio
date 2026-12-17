@@ -1,5 +1,6 @@
 //! The journal is the identities' history: what was made, split, merged and deleted, in order.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_model::{Builder, EntityId, TopologyChange};
 
 fn build() -> Builder {

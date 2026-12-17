@@ -243,7 +243,10 @@ fn main() -> std::process::ExitCode {
         };
         println!(
             "{}",
-            serde_json::to_string_pretty(&report).expect("a report serializes")
+            serde_json::to_string_pretty(&report).unwrap_or_else(|e| {
+                eprintln!("cannot serialize report: {e}");
+                std::process::exit(2);
+            })
         );
         std::process::exit(if report.ok { 0 } else { 1 });
     }

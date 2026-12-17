@@ -426,7 +426,10 @@ impl RebuildScheduler {
                         if slot.shutdown {
                             break;
                         }
-                        slot.queued.take().expect("checked queued is_some")
+                        let Some(job) = slot.queued.take() else {
+                            continue;
+                        };
+                        job
                     };
                     let sink = RebuildSink::with_channel(
                         job.generation,
@@ -453,7 +456,7 @@ impl RebuildScheduler {
                     }
                 }
             })
-            .expect("spawn cadio-rebuild worker");
+            .unwrap_or_else(|e| panic!("failed to spawn cadio-rebuild worker: {e}"));
 
         Self {
             next_generation: 0,

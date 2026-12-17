@@ -532,7 +532,7 @@ fn insert_net_rows(
             }
         }
     }
-    result.expect("a net has at least one column")
+    result.unwrap_or_else(|| (knots.to_vec(), control.to_vec()))
 }
 
 /// Insert `value` along the columns of a net, once per row.

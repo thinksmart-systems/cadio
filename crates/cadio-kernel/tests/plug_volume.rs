@@ -1,5 +1,6 @@
 //! What a bore through a ball actually removes, by two routes that share no arithmetic.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::interference::interference;
 use cadio_kernel::tessellate::{is_closed, mesh_volume, tessellate};
 use cadio_kernel::{Limit, extrude_on};

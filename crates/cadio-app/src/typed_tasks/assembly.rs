@@ -247,7 +247,7 @@ impl TypedTasks {
         let info = self
             .mate_wizard
             .as_ref()
-            .expect("mate_wizard initialized")
+            .ok_or_else(|| CommandError::Refused("mate wizard not initialized".to_owned()))?
             .info();
         Ok(crate::session::CallOutcome {
             result: serde_json::to_value(info).unwrap_or_else(|_| json!({ "active": true })),

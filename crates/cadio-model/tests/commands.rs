@@ -1,5 +1,6 @@
 //! The shared command vocabulary: the names, and the defaults a record omits.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_model::commands::{
     BOOLEAN, CONCATENATE_SURFACES, CREATE_BODY, CREATE_PROFILE, CUT, DIMENSION, FILL_N_SIDED,
     FILLET, NAMES, PARTITION, SHELL, boolean_word, default_depth, default_height,

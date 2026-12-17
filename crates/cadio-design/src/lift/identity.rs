@@ -79,7 +79,8 @@ impl<'a> LiftContext<'a> {
                     cadio_model::commands::validate_record(&record.command, &record.params)?;
                     record.params["count"]
                         .as_u64()
-                        .expect("validated pattern count") as usize
+                        .ok_or_else(|| "pattern missing integer count".to_owned())?
+                        as usize
                 }
                 _ => continue,
             };
@@ -94,8 +95,10 @@ impl<'a> LiftContext<'a> {
                 for (entity, id) in created.iter().zip(ids) {
                     self.bind_entity(entity, id);
                 }
-            } else if record.command == OCCURRENCE {
-                self.bind_entity(&record.id, ids.next().expect("one placement"));
+            } else if record.command == OCCURRENCE
+                && let Some(id) = ids.next()
+            {
+                self.bind_entity(&record.id, id);
             }
         }
         Ok(())

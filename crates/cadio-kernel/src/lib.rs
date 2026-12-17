@@ -40,6 +40,8 @@ pub mod heal;
 pub mod hlr;
 pub mod interference;
 pub mod intersect;
+#[cfg(kani)]
+mod kani_proofs;
 pub mod kinematics;
 pub mod loft;
 pub mod mass;

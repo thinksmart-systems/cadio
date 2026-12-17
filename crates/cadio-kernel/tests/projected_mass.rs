@@ -1,4 +1,5 @@
 //! A measured face can use a small part of an unbounded support.
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::{Limit, extrude, mass};
 use cadio_model::{NurbsSurface, Point3, Profile, SurfaceDef, Tolerance};
 

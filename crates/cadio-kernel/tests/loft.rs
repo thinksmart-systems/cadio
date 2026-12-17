@@ -6,6 +6,7 @@
 //! (`mass`), which integrates each patch rather than a mesh of it, and the mesh is asked only
 //! whether it closes — the two questions are different and the tests keep them apart.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::{PI, TAU};
 
 use cadio_kernel::loft::{

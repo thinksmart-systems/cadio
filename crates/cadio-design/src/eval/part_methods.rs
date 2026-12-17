@@ -1242,7 +1242,8 @@ impl EvalCtx<'_> {
                     normal: Some([mp.plane.normal.x, mp.plane.normal.y, mp.plane.normal.z]),
                     unit: None,
                 };
-                let value = serde_json::to_value(params).expect("MirrorParams serializes");
+                let value = serde_json::to_value(params)
+                    .map_err(|err| self.source.err(span, err.to_string()))?;
                 cadio_model::commands::validate_record(MIRROR, &value)
                     .map_err(|err| self.source.err(span, err))?;
                 tp.part = tp.part.mirror(&id, &target, mp.plane);
@@ -1273,7 +1274,8 @@ impl EvalCtx<'_> {
                     normal: Some([mp.plane.normal.x, mp.plane.normal.y, mp.plane.normal.z]),
                     unit: None,
                 };
-                let value = serde_json::to_value(params).expect("MirrorParams serializes");
+                let value = serde_json::to_value(params)
+                    .map_err(|err| self.source.err(span, err.to_string()))?;
                 cadio_model::commands::validate_record(MIRROR, &value)
                     .map_err(|err| self.source.err(span, err))?;
                 tp.part = tp.part.mirror_named(&id, &name, &target, mp.plane);
@@ -1301,7 +1303,8 @@ impl EvalCtx<'_> {
                     normal: None,
                     unit: None,
                 };
-                let value = serde_json::to_value(params).expect("MirrorParams serializes");
+                let value = serde_json::to_value(params)
+                    .map_err(|err| self.source.err(span, err.to_string()))?;
                 cadio_model::commands::validate_record(MIRROR, &value)
                     .map_err(|err| self.source.err(span, err))?;
                 tp.part = tp.part.mirror_on(&id, &target, &plane_word);

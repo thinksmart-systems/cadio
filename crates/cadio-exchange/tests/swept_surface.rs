@@ -6,6 +6,7 @@
 //! triangles, `elliptical_prism.rs` for its closure and its closed-form mass — and the writer's own gap (no
 //! `SURFACE_OF_LINEAR_EXTRUSION` arm) is stated in `docs/exchange/step-subset.md` rather than claimed here.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::path::Path;
 
 use cadio_exchange::read_step;

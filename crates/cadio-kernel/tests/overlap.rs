@@ -4,6 +4,7 @@
 //! part, and each tangency or coincidence is falsified by moving the pair ten tolerances, so an
 //! answer that only holds because the numbers were exact is not what these tests accept.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::overlap::{SurfaceRelation, classify_surfaces};
 use cadio_kernel::surface_eval::SurfaceEval;
 use cadio_model::{CurveDef, NurbsSurface, Point3, SurfaceDef, Tolerance, Vector3};

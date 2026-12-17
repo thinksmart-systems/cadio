@@ -8,6 +8,7 @@
 //! kernel is about eleven times slower, so the debug run records its number and holds a bound it
 //! can keep.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::collections::BTreeMap;
 use std::time::Instant;
 

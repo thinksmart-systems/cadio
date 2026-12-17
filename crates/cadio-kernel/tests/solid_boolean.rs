@@ -1,5 +1,6 @@
 //! A boolean of two solids, held to the volume arithmetic that needs no reference.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::capability::{BooleanOperation, Limit};
 use cadio_kernel::extrude_on;
 use cadio_kernel::solid_boolean::{combine_bodies, merge_faces};

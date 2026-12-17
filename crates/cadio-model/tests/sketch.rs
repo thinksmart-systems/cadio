@@ -3,6 +3,7 @@
 //! The numbers here are closed-form values a person can check on paper: that is the
 //! point of integrating segments instead of sampling an outline.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_model::{
     NurbsError, Point2, Profile, ProfileError, ProjectedEdgeLink, Segment, SketchSpline, Turn,
 };

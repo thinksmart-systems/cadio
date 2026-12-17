@@ -2,6 +2,7 @@
 //! curved-curved rolling-ball NURBS blends, mid-face / transverse termination, and structured
 //! refusal diagnostics.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::blend::{chamfer_edges, fillet_edges, fillet_faces};
 use cadio_kernel::capability::Limit;
 use cadio_kernel::{KernelError, extrude, mass, tessellate, validate};

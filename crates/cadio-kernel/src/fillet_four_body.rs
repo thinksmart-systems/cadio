@@ -82,7 +82,7 @@ impl Build {
             .iter()
             .find(|vertex| vertex.id == id)
             .map(|vertex| vertex.point)
-            .expect("a vertex")
+            .unwrap_or_else(|| panic!("no vertex {id:?}"))
     }
 
     fn push_edge(&mut self, curve: CurveDef, from: EntityId, to: EntityId) {
@@ -256,7 +256,7 @@ impl Build {
                 .edges
                 .iter()
                 .find(|entry| entry.id == edge)
-                .expect("an edge")
+                .unwrap_or_else(|| panic!("no stored edge {edge:?}"))
                 .vertices;
             coedges.push(Coedge {
                 pcurve: None,

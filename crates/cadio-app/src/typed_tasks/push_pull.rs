@@ -172,7 +172,7 @@ impl TypedTasks {
         let info = self
             .push_pull_task
             .as_ref()
-            .expect("push_pull_task initialized")
+            .ok_or_else(|| CommandError::Refused("push-pull task not initialized".to_owned()))?
             .info();
         Ok(crate::session::CallOutcome {
             result: serde_json::to_value(info).unwrap_or_else(|_| json!({ "active": true })),

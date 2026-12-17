@@ -1,5 +1,6 @@
 //! A part lowers to the document program, with its identity and its source line.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_design::{FeatureError, Part, inches, mm};
 use cadio_model::{Document, Unit};
 

@@ -1,5 +1,6 @@
 //! Two equal cylinders whose perpendicular axes meet: the boolean body, not just its curves.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::capability::BooleanOperation;
 use cadio_kernel::solid_boolean::combine_bodies;
 use cadio_kernel::tessellate::{is_closed, mesh_volume, tessellate, tessellate_faces};

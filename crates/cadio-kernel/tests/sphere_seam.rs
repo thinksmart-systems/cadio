@@ -1,6 +1,7 @@
 //! Where a sphere meets a plane, and where two spheres meet: both are conics, and both are
 //! checked point by point against the surfaces that produced them.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::intersect::surface_intersection;
 use cadio_model::{Point3, SurfaceDef};
 

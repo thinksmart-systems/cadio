@@ -1,5 +1,6 @@
 //! A plane taking a cap off a ball: the sphere's own seam survives and the circle becomes a hole.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::capability::BooleanOperation;
 use cadio_kernel::solid_boolean::combine_bodies;
 use cadio_kernel::tessellate::{is_closed, mesh_volume, tessellate};

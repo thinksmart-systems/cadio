@@ -4,6 +4,7 @@
 //! - `VERTEX_LOOP`
 //! - `GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION` + `GEOMETRIC_CURVE_SET`
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::path::PathBuf;
 
 use cadio_exchange::{read_assembly_with_report, read_step, read_step_with_report};

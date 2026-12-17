@@ -723,7 +723,7 @@ impl TrackedModelPlane {
 
     pub(super) fn from_sketch_plane(plane: Plane, line: usize, active_loop: Option<usize>) -> Self {
         let model = cadio_model::commands::plane(Some(plane.as_str()))
-            .expect("sketch plane maps to valid model plane");
+            .unwrap_or_else(|_| cadio_model::Plane::xy());
         let label = format!("Plane::{plane:?}");
         Self {
             plane: model,

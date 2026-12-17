@@ -82,10 +82,12 @@ pub(super) fn encode_label(label: &str) -> String {
             '\'' => text.push_str("''"),
             '\\' => text.push_str(r"\\"),
             ' '..='~' => text.push(c),
-            _ if (c as u32) <= 0xffff => write!(text, "\\X2\\{:04X}\\X0\\", c as u32)
-                .expect("writing to a String cannot fail"),
-            _ => write!(text, "\\X4\\{:08X}\\X0\\", c as u32)
-                .expect("writing to a String cannot fail"),
+            _ if (c as u32) <= 0xffff => {
+                let _ = write!(text, "\\X2\\{:04X}\\X0\\", c as u32);
+            }
+            _ => {
+                let _ = write!(text, "\\X4\\{:08X}\\X0\\", c as u32);
+            }
         }
     }
     text

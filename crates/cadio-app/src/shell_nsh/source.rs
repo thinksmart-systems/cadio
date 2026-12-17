@@ -44,11 +44,10 @@ fn rows(w: &Workbench) -> Vec<Row> {
                 if i != 0 {
                     syntax.push(Vec::new());
                 }
-                if !part.is_empty() {
-                    syntax
-                        .last_mut()
-                        .expect("a source line")
-                        .push((token.kind, part.to_owned()));
+                if !part.is_empty()
+                    && let Some(line) = syntax.last_mut()
+                {
+                    line.push((token.kind, part.to_owned()));
                 }
             }
         }

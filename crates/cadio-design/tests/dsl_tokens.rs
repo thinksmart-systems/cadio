@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_design::{
     AstOwnership, DslToken, DslTokenKind, eval_rust_dsl, lift_document, rewrite_ast_binding,
     tokenize_rust_dsl,

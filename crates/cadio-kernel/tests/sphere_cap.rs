@@ -1,6 +1,7 @@
 //! A spherical face trimmed by a plane: the cap is meshed from its pole to the trim loop's own
 //! samples, so the ring the neighbouring face draws is the ring the cap ends on.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::mass;
 use cadio_kernel::tessellate::{is_closed, mesh_volume, tessellate};
 use cadio_model::{

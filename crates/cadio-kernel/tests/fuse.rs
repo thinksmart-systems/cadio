@@ -1,5 +1,6 @@
 //! The M3 exit gate: one cellular boolean over analytic, NURBS and chained solids.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 
 use cadio_kernel::capability::BooleanOperation;

@@ -1,5 +1,6 @@
 //! Frame construction from a scene, exercised through the crate's public interface.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_viewer::{
     Bounds, CameraState, Emphasis, EntityId, Frame, NamedView, SceneEntity, Vec3, Viewport,
 };

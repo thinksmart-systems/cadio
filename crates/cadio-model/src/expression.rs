@@ -367,7 +367,9 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ExpressionError> {
     let mut tokens = Vec::new();
 
     while pos < bytes.len() {
-        let ch = input[pos..].chars().next().expect("non-empty slice");
+        let Some(ch) = input[pos..].chars().next() else {
+            break;
+        };
         if ch.is_whitespace() {
             pos += ch.len_utf8();
             continue;

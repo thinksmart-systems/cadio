@@ -634,14 +634,12 @@ fn solve_vertex_intersection(
     if planes.len() >= 2
         && surfaces.len() - planes.len() == 1
         && let Some((line_origin, line_dir)) = best_two_plane_line(&planes)
-    {
-        let curved = surfaces
+        && let Some(curved) = surfaces
             .iter()
             .find(|s| !matches!(s, SurfaceDef::Plane { .. }))
-            .expect("one curved surface");
-        if let Some(pt) = intersect_line_with_curved(line_origin, line_dir, curved, seed, tol) {
-            return Ok(pt);
-        }
+        && let Some(pt) = intersect_line_with_curved(line_origin, line_dir, curved, seed, tol)
+    {
+        return Ok(pt);
     }
 
     // General damped Gauss-Newton solver starting from `seed`.
@@ -1826,10 +1824,13 @@ fn try_close_edge_chamfer_gap(
 ) -> Result<Body, KernelError> {
     // Only single-face or connected strip with 4 boundary edges around a quad-like gap:
     // 2 opposite "bridge" faces (f_a, f_b) that will meet along a new edge, and 2 "cap" faces.
-    if deleted.len() != 1 || boundary_edges.len() != 4 {
+    let Some(&del_face_id) = deleted
+        .iter()
+        .next()
+        .filter(|_| deleted.len() == 1 && boundary_edges.len() == 4)
+    else {
         return Err(unsupported("unsupported gap topology for delete_faces"));
-    }
-    let del_face_id = *deleted.iter().next().expect("non-empty");
+    };
     let del_face = find_face(body, del_face_id)?;
     if del_face.loops.len() != 1 || del_face.loops[0].coedges.len() != 4 {
         return Err(unsupported("unsupported gap loop for delete_faces"));
@@ -1939,28 +1940,25 @@ fn try_close_edge_chamfer_gap(
         });
 
         // Determine sense of `e_new` on `f_a` by checking which end of `e_a` is in `c1_verts`.
-        let edge_a_obj = body.edge(e_a).expect("e_a");
+        let Some(edge_a_obj) = body.edge(e_a) else {
+            continue;
+        };
         let mut sense_on_a = Sense::Forward;
-        for shell in &out.shells {
-            for face in &shell.faces {
-                if face.id == f_a {
-                    for loop_ in &face.loops {
-                        for coedge in &loop_.coedges {
-                            if coedge.edge == e_a {
-                                let start_v = match coedge.sense {
-                                    Sense::Forward => edge_a_obj.vertices[0],
-                                    Sense::Reversed => edge_a_obj.vertices[1],
-                                };
-                                sense_on_a = if c1_verts.contains(&start_v) {
-                                    Sense::Forward
-                                } else {
-                                    Sense::Reversed
-                                };
-                            }
-                        }
-                    }
-                }
-            }
+        for coedge in out
+            .shells
+            .iter()
+            .flat_map(|s| &s.faces)
+            .filter(|f| f.id == f_a)
+            .flat_map(|f| &f.loops)
+            .flat_map(|l| &l.coedges)
+            .filter(|c| c.edge == e_a)
+        {
+            let start_v = edge_a_obj.vertices[usize::from(coedge.sense == Sense::Reversed)];
+            sense_on_a = if c1_verts.contains(&start_v) {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
         }
         let sense_on_b = sense_on_a.flipped();
 
@@ -2028,7 +2026,7 @@ fn try_close_edge_chamfer_gap(
     }
 
     match valid_candidates.len() {
-        1 => Ok(valid_candidates.pop().expect("one candidate")),
+        1 => Ok(valid_candidates.swap_remove(0)),
         0 => Err(unsupported(
             "delete_faces could not find a valid bridge pairing to close the gap",
         )),

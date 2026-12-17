@@ -1064,12 +1064,12 @@ fn trace_branch(
     let min_sep = (scale * 1e-6).max(tolerance.linear * 1e-2);
     let mut deduped: Vec<Sample> = Vec::with_capacity(backward.len());
     for (idx, sample) in backward.iter().enumerate() {
-        let is_last = idx + 1 == backward.len();
-        if let Some(prev) = deduped.last()
+        let count = deduped.len();
+        if let Some(prev) = deduped.last_mut()
             && prev.point.distance(sample.point) <= min_sep
         {
-            if is_last && deduped.len() > 1 {
-                *deduped.last_mut().expect("non-empty") = *sample;
+            if idx + 1 == backward.len() && count > 1 {
+                *prev = *sample;
             }
             continue;
         }

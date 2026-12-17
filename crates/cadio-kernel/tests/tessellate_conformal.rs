@@ -1,6 +1,7 @@
 //! Conformal edge-first tessellation tests: watertightness, triangle budgets,
 //! exact boundary sharing, and fast multi-hole planar triangulation.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::{PI, TAU};
 use std::time::Instant;
 

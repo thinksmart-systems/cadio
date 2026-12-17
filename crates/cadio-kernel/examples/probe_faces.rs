@@ -1,5 +1,8 @@
 fn main() {
-    let body = cadio_kernel::fillet_four_body::body(20.0, 10.0, 10.0, 2.0).expect("a body");
+    let Some(body) = cadio_kernel::fillet_four_body::body(20.0, 10.0, 10.0, 2.0) else {
+        eprintln!("failed to build fillet_four_body");
+        std::process::exit(1);
+    };
     for (index, face) in body.shells[0].faces.iter().enumerate() {
         let surface = match body.surface(face.surface) {
             Some(cadio_model::SurfaceDef::Plane { .. }) => "plane".to_string(),

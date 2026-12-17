@@ -1,5 +1,6 @@
 //! A ball drawn on one sphere surface: two hemispheres whose loops wind opposite ways about it.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::mass;
 use cadio_kernel::tessellate::{is_closed, tessellate};
 use cadio_model::{

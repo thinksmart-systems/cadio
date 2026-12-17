@@ -4,7 +4,7 @@
 //! Every case here has an answer the geometry states in closed form, so a chord's error has nowhere
 //! to hide: a box's face is a rectangle, a cylinder's wall a circle, a lens two caps, and the extrema
 //! are compared to `1e-9` against those numbers.
-
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 
 use cadio_kernel::capability::BooleanOperation;

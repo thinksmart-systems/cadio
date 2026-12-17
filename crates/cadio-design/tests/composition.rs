@@ -1,5 +1,6 @@
 //! A part's body is its features, applied in order.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use std::collections::BTreeMap;
 
 use cadio_design::rules::{Refusal, check};

@@ -1,5 +1,6 @@
 //! Multi-ribbon variable-radius and chordal-width fillet integration tests.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::blend::{RadiusLaw, fillet_edges, fillet_edges_chordal, fillet_edges_variable};
 use cadio_kernel::capability::Limit;
 use cadio_kernel::{extrude, mass, tessellate, validate};

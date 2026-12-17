@@ -1,6 +1,7 @@
 //! A mesh is checked by three independent invariants: it closes, its volume matches the
 //! exact mass properties, and its triangle count follows the sampling rule.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::capability::Limit;
 use cadio_kernel::{extrude, is_closed, mass, mesh_volume, tessellate};
 use cadio_model::{Plane, Point2, Point3, Profile, Segment, Tolerance, Vector3};

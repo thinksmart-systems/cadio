@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, reason = "integration test fixtures fail fast")]
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::{
     Hole, KernelError,
     blend::{

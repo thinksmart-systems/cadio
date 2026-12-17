@@ -1,5 +1,6 @@
 //! A planar face with a sampled loop cutting a hole in it: the trim a free-form intersection implies.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::tessellate::trim_face_with_loop;
 use cadio_kernel::{Limit, extrude};
 use cadio_model::{Point3, Profile, SurfaceDef, Tolerance};

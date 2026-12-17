@@ -167,7 +167,7 @@ impl TypedTasks {
         let info = self
             .pattern_task
             .as_ref()
-            .expect("pattern_task initialized")
+            .ok_or_else(|| CommandError::Refused("pattern task not initialized".to_owned()))?
             .info();
         Ok(crate::session::CallOutcome {
             result: serde_json::to_value(info).unwrap_or_else(|_| json!({ "active": true })),

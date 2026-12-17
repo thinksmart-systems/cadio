@@ -94,7 +94,8 @@ use cadio_model::{Document, DocumentId, Record};
 /// qualifies, so an occurrence and a check result quote one string for one feature.
 pub fn emit(parts: &[Part], manifest: &Manifest) -> Document {
     let mut document = Document::new(
-        DocumentId::new(&manifest.name).expect("a project name is a document id"),
+        DocumentId::new(&manifest.name)
+            .unwrap_or_else(|e| panic!("invalid project document id `{}`: {e}", manifest.name)),
         manifest.name.clone(),
         manifest.units,
     );

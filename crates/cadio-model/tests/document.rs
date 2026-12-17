@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 use std::collections::BTreeMap;
 
 use cadio_model::{

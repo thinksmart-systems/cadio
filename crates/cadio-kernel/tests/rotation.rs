@@ -1,5 +1,6 @@
 //! Turning a body: the same shape, facing another way.
 
+#![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_kernel::mass::volume;
 use cadio_kernel::{Limit, extrude};
 use cadio_model::{Body, Profile, SurfaceDef, Tolerance};

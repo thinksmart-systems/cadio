@@ -799,7 +799,7 @@ impl Command {
             Command::FillNSided(params) => serde_json::to_value(params),
             Command::Partition(params) => serde_json::to_value(params),
         }
-        .expect("a parameter set serialises")
+        .unwrap_or(serde_json::Value::Null)
     }
 }
 

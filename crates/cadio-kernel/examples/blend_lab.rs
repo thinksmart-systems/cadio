@@ -14,7 +14,8 @@ const LENGTH: f64 = 10.0;
 
 fn prism(profile: Profile) -> Body {
     let half = Limit::offset(LENGTH / 2.0);
-    let mut body = extrude(&profile, half, half, Tolerance::default()).expect("lab fixture");
+    let mut body = extrude(&profile, half, half, Tolerance::default())
+        .unwrap_or_else(|e| panic!("lab fixture failed: {e}"));
     body.sweep = None;
     body
 }
@@ -205,7 +206,8 @@ fn rib_roots() -> Result<(), String> {
         (-12., 0.),
     ]
     .map(|(x, y)| Point2::new(x, y));
-    let stock = prism(Profile::polyline(&points).expect("rib section"));
+    let stock =
+        prism(Profile::polyline(&points).unwrap_or_else(|e| panic!("rib section failed: {e:?}")));
     let left = longitudinal(&stock, -3., 0.)?;
     let right = longitudinal(&stock, 3., 0.)?;
     for r in [1., 2.9, 2.99, 3., 3.01, 3.1, 4.] {

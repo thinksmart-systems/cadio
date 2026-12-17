@@ -83,7 +83,10 @@ fn status() {
     });
     println!(
         "{}",
-        serde_json::to_string_pretty(&report).expect("a report")
+        serde_json::to_string_pretty(&report).unwrap_or_else(|e| {
+            eprintln!("cannot serialize report: {e}");
+            std::process::exit(2);
+        })
     );
 }
 
@@ -113,7 +116,10 @@ fn call(args: Vec<String>) {
         Ok(response) => {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&response).expect("an answer")
+                serde_json::to_string_pretty(&response).unwrap_or_else(|e| {
+                    eprintln!("cannot serialize response: {e}");
+                    std::process::exit(2);
+                })
             );
             std::process::exit(if response.ok { 0 } else { 1 });
         }
@@ -140,7 +146,10 @@ fn journal(args: Vec<String>) {
     match channel::call(&socket, &request) {
         Ok(response) => println!(
             "{}",
-            serde_json::to_string_pretty(&response).expect("an answer")
+            serde_json::to_string_pretty(&response).unwrap_or_else(|e| {
+                eprintln!("cannot serialize response: {e}");
+                std::process::exit(2);
+            })
         ),
         Err(error) => {
             eprintln!("cannot reach {}: {error}", socket.display());
