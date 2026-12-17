@@ -1,6 +1,7 @@
 use cadio_app::distribution;
 
 fn main() -> std::process::ExitCode {
+    cadio_app::trace::init_tracing();
     let mut args = std::env::args().skip(1);
     let first = args.next();
     if matches!(first.as_deref(), Some("--version" | "-V")) {

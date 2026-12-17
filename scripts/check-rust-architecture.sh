@@ -198,6 +198,11 @@ for core_crate in cadio-model cadio-kernel cadio-exchange cadio-viewer cadio-des
     check_forbidden_deps "$core_crate" gpui winit wgpu raw-window-handle nsh-core nsh-base nsh-gpu nsh-engine nsh-platform-macos nsh-platform-linux nsh-ui-sdk nsh-ui-agent nsh-ui-behaviors
 done
 
+# 5. Core crates stay free of cloud/network runtimes and HTTP clients (AGENTS.md).
+for core_crate in cadio-model cadio-kernel cadio-exchange cadio-viewer cadio-design; do
+    check_forbidden_deps "$core_crate" reqwest hyper tokio
+done
+
 if [[ "$failed" -ne 0 ]]; then
     exit 1
 fi

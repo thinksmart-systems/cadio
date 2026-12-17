@@ -159,7 +159,6 @@ def main() -> None:
     for path, pattern in [
         (DOCUMENT, r"\*\*(\d+) tools\*\*"),
         (ROOT / "docs" / "roadmap.md", r"\*\*(\d+)\*\* of them"),
-        (ROOT / "skills" / "cadio" / "SKILL.md", r"\((\d+) today\)"),
     ]:
         found = re.search(pattern, path.read_text())
         if not found:

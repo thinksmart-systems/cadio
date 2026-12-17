@@ -481,6 +481,7 @@ impl Registry {
         ui: &UiSnapshot,
         reply: bool,
     ) -> Result<CallOutcome, CommandError> {
+        let _cmd_span = tracing::debug_span!("cadio.command", id, reply).entered();
         let mut ctx = CallCtx {
             session,
             ui,
