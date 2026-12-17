@@ -928,5 +928,51 @@ fn triplanar_pbr_presets_per_entity_materials_and_external_pack_render_distinctl
         !overflow.ok,
         "11th distinct external pack must be refused at capacity"
     );
+
+    // Clearing a per-entity override via `material: "default"` restores global inheritance.
+    let reset_left = call(
+        &mut host,
+        "view.material",
+        json!({ "material": "default", "entity": id1 }),
+    );
+    assert!(reset_left.ok, "reset per-entity material: {reset_left:?}");
+    assert_eq!(reset_left.result.as_ref().unwrap()["changed"], json!(true));
+    assert!(!host.session().view().entity_materials().contains_key(&id1));
+
+    // Persisting and reopening a document preserves per-entity materials in `# cadio-document 2`.
+    let assign_again = call(
+        &mut host,
+        "view.material",
+        json!({ "material": "brushed_aluminum", "entity": id1 }),
+    );
+    assert!(assign_again.ok);
+    let doc_path = pack_dir.join("pbr_roundtrip.cadio");
+    let saved = host.call(Request {
+        id: "doc.save".to_owned(),
+        params: json!({ "path": doc_path.display().to_string() }),
+        token: String::new(),
+        if_revision: None,
+        allow_paths: vec![pack_dir.clone()],
+    });
+    assert!(saved.ok, "save document with materials: {saved:?}");
+
+    let mut reopened = Host::new();
+    let opened = reopened.call(Request {
+        id: "doc.open".to_owned(),
+        params: json!({ "path": doc_path.display().to_string() }),
+        token: String::new(),
+        if_revision: None,
+        allow_paths: vec![pack_dir.clone()],
+    });
+    assert!(opened.ok, "reopen document with materials: {opened:?}");
+    assert_eq!(
+        reopened
+            .session()
+            .view()
+            .entity_materials()
+            .get(&id1)
+            .map(String::as_str),
+        Some("brushed_aluminum")
+    );
     let _ = std::fs::remove_dir_all(&pack_dir);
 }

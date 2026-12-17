@@ -897,3 +897,49 @@ fn resizing_both_sides_replaces_their_drafts_but_keeps_other_invalid_input() {
         assert_eq!(params[key].as_f64(), Some(7.));
     }
 }
+
+#[test]
+fn inspector_appearance_panel_assigns_and_resets_per_body_pbr_materials() {
+    use super::native_gestures::Mounted;
+
+    let mut ui = Mounted::new(Workbench::new());
+    ui.call("doc.create_body", json!({ "width": 20., "height": 12. }))
+        .unwrap();
+    ui.call("select.entity", json!({ "entity": "f1" })).unwrap();
+
+    // Collapsed by default so Inspector stays compact.
+    assert!(ui.has("inspector:appearance:toggle"));
+    assert!(!ui.has("inspector:material:carbon_fiber"));
+
+    // Expanding exposes studio + engineering PBR chips and external pack loader.
+    ui.click("inspector:appearance:toggle");
+    assert!(ui.has("inspector:material:clay"));
+    assert!(ui.has("inspector:material:brushed_aluminum"));
+    assert!(ui.has("inspector:material:carbon_fiber"));
+    assert!(ui.has("inspector:material:load_pack"));
+
+    // Assigning Carbon Fiber applies a per-body override to selected `f1` and reveals Reset.
+    ui.press("inspector:material:carbon_fiber").unwrap();
+    assert_eq!(
+        ui.state
+            .borrow()
+            .session()
+            .view()
+            .entity_materials()
+            .get("f1")
+            .map(String::as_str),
+        Some("carbon_fiber")
+    );
+    assert!(ui.has("inspector:material:reset"));
+
+    // Clicking Reset clears `f1`'s override back to global inheritance.
+    ui.press("inspector:material:reset").unwrap();
+    assert!(
+        !ui.state
+            .borrow()
+            .session()
+            .view()
+            .entity_materials()
+            .contains_key("f1")
+    );
+}

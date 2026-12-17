@@ -817,6 +817,16 @@ pub(super) fn navigation(commands: &mut Vec<Command>) {
             None,
             |ctx, params| {
                 let raw_name = params.material.trim().to_ascii_lowercase();
+                if params.pack_dir.is_none()
+                    && matches!(raw_name.as_str(), "" | "default")
+                    && let Some(entity) = params.entity
+                {
+                    let changed = ctx.session.view_mut().set_entity_material(entity, None);
+                    return Ok(MaterialResult {
+                        material: ctx.session.view().material_name().to_owned(),
+                        changed,
+                    });
+                }
                 if let Some(ref pack_dir) = params.pack_dir {
                     let dir = std::path::PathBuf::from(pack_dir);
                     let pack = crate::gpu::load_pbr_pack_from_dir(
@@ -825,7 +835,16 @@ pub(super) fn navigation(commands: &mut Vec<Command>) {
                     )
                     .map_err(CommandError::InvalidParams)?;
                     let canonical = pack.name.clone();
-                    if MaterialPreset::parse(&canonical).is_some() {
+                    if canonical.is_empty()
+                        || !canonical
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                    {
+                        return Err(CommandError::InvalidParams(format!(
+                            "invalid material name `{canonical}` (use ASCII letters, digits, `_`, or `-`)"
+                        )));
+                    }
+                    if MaterialPreset::parse(&canonical).is_some() || canonical == "default" {
                         return Err(CommandError::InvalidParams(format!(
                             "cannot overwrite built-in material preset `{canonical}`"
                         )));
