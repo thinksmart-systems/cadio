@@ -7,11 +7,13 @@ mod rebuild;
 mod recovery;
 mod refused;
 mod restore;
+mod sdk_agent;
+pub(super) use sdk_agent::answer_agent_with_sdk;
 pub(super) mod studio;
 mod task;
 mod typed;
 mod workspace;
-use crate::agent::{AgentCore, AgentState, Decision, Policy, Request, Response};
+use crate::agent::{AgentState, Policy, Request, Response};
 use crate::session::{
     CallOutcome, CameraView, CommandError, HandleInfo, ParamCheck, Registry, Session, UiSnapshot,
     builtin::{
@@ -118,6 +120,7 @@ pub struct Workbench {
     pub(super) agent_open: bool,
     pub(super) agent: AgentState,
     pub(super) agent_directory: Option<std::path::PathBuf>,
+    sdk_registry: Option<nsh_ui_agent::AgentRegistry>,
     pub(super) alan_bar: super::alan_bar::AlanBarState,
     pub(super) agent_filter: builtin::AgentFilterName,
     journal_tabs: BTreeMap<u64, (u64, u64)>,
@@ -208,6 +211,7 @@ impl Workbench {
             handles: BTreeMap::new(),
             agent: AgentState::default(),
             agent_directory: None,
+            sdk_registry: None,
             agent_filter: Default::default(),
             journal_tabs: BTreeMap::new(),
             restores: BTreeMap::new(),
@@ -568,7 +572,10 @@ impl Workbench {
         if self.previewed_task().is_some()
             && !id.starts_with("observe.")
             && !id.starts_with("view.")
-            && !matches!(id, "system.press" | "ui.toggle_theme" | "agent.status")
+            && !matches!(
+                id,
+                "system.press" | "ui.toggle_theme" | "agent.status" | "ui.sdk_snapshot"
+            )
         {
             self.end_task_preview();
         }
@@ -660,7 +667,8 @@ impl Workbench {
                 _ => {}
             }
         }
-        if !id.starts_with("observe.") && !id.starts_with("agent.status") {
+        if !id.starts_with("observe.") && !id.starts_with("agent.status") && id != "ui.sdk_snapshot"
+        {
             self.status = match &result {
                 Ok(out) => {
                     if out.warnings.is_empty() {
@@ -1337,6 +1345,7 @@ impl Workbench {
                 }
                 Ok(out)
             }
+            "ui.sdk_snapshot" | "ui.sdk_act" => self.sdk_agent_command(id, params),
             id if id.starts_with("ui.") => Err(refusal(format!(
                 "{id} is not available in the native workbench yet"
             ))),
@@ -1434,52 +1443,6 @@ impl Workbench {
             params,
             reason,
         ));
-    }
-
-    pub(super) fn answer_agent(&mut self, core: &mut AgentCore, request: Request) -> Response {
-        let before = self.session().revision();
-        let started = std::time::Instant::now();
-        let origin = (
-            self.active_tab_id(),
-            self.tabs[self.active].document_generation,
-        );
-        let parameters = restore::Restore::capture(&request, self.session());
-        let decision = core.begin(
-            &mut self.tabs[self.active].session,
-            &self.registry,
-            &request,
-        );
-        self.agent = core.state().lock().map(|s| s.clone()).unwrap_or_default();
-        let response = match decision {
-            Decision::Refuse(r) => {
-                let reason = r
-                    .error
-                    .as_ref()
-                    .and_then(|e| e["message"].as_str())
-                    .unwrap_or("refused");
-                self.record_refusal(&request.id, &request.params, reason);
-                self.status = format!("{}: {reason}", request.id);
-                r
-            }
-            Decision::Apply => match self.call_with_policy(
-                &request.id,
-                request.params.clone(),
-                Some(&Policy::new(request.allow_paths.clone())),
-            ) {
-                Ok(out) => Response::ok(out.result),
-                Err(err) => Response::error(err.to_json()),
-            },
-        };
-        let response = core.finish(self.session(), &request, before, started, response);
-        self.agent = core.state().lock().map(|s| s.clone()).unwrap_or_default();
-        if let Some(entry) = self.agent.journal.first() {
-            self.journal_tabs.insert(entry.sequence, origin);
-        }
-        if let Some(last) = self.agent.journal.last() {
-            self.journal_tabs.retain(|seq, _| *seq >= last.sequence);
-        }
-        self.finish_task(&request, &response, parameters);
-        response
     }
 }
 

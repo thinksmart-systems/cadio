@@ -308,6 +308,111 @@ pub struct TextPanelInfo {
     pub open: bool,
 }
 
+/// Parameters for `ui.sdk_snapshot`: inspect semantic controls registered in the
+/// active window's live UI semantic registry.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SdkSnapshotParams {
+    /// Optional case-insensitive substring matched against each control's `section`.
+    #[serde(default)]
+    pub section: Option<String>,
+    /// Whether to include retained `offPage` controls (defaults to `true`).
+    #[serde(default)]
+    pub include_off_page: Option<bool>,
+    /// Maximum number of components to return (`0` for unlimited; defaults to 100).
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// Semantic control snapshot returned by `ui.sdk_snapshot`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SdkSnapshotInfo {
+    /// Whether a live UI semantic registry is attached to the active window.
+    pub mounted: bool,
+    /// Serialized semantic component entries.
+    pub components: Vec<AnyJson>,
+    /// Number of omitted components when truncated by `limit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more: Option<usize>,
+}
+
+/// One semantic UI action step for `ui.sdk_act`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SdkActStepParams {
+    /// Target control ref (`"c1"`), `testId`, or label.
+    #[serde(rename = "ref")]
+    pub target: String,
+    /// Optional row key when disambiguating repeated controls.
+    #[serde(default)]
+    pub row: Option<String>,
+    /// Semantic action name (e.g. `"press"`, `"set"`, `"select"`, `"toggle"`).
+    pub action: String,
+    /// Optional positional JSON arguments passed to the semantic action.
+    #[serde(default)]
+    pub args: Vec<AnyJson>,
+    /// Optional confirmation token for confirm-gated controls.
+    #[serde(default)]
+    pub confirm_token: Option<String>,
+    /// Optional approval ID for host-approved controls.
+    #[serde(default)]
+    pub approval_id: Option<String>,
+}
+
+/// Parameters for `ui.sdk_act`: execute semantic UI steps on the live UI registry.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SdkActParams {
+    /// Ordered semantic action steps to execute on the UI thread.
+    pub steps: Vec<SdkActStepParams>,
+    /// Continue executing remaining steps after an error (defaults to `false`).
+    #[serde(default)]
+    pub continue_on_error: bool,
+}
+
+/// Outcome returned by `ui.sdk_act`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SdkActInfo {
+    /// Whether a live UI semantic registry is attached to the active window.
+    pub mounted: bool,
+    /// True when every executed step succeeded.
+    pub ok: bool,
+    /// Zero-based index of the first failing step when stopped early.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_at: Option<usize>,
+    /// Control refs that appeared during the batch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub appeared: Vec<String>,
+    /// Semantic state changes observed during the batch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<AnyJson>,
+    /// Per-step semantic action result objects.
+    pub results: Vec<AnyJson>,
+}
+
+pub(crate) fn validate_sdk_act_params(params: &SdkActParams) -> Result<(), CommandError> {
+    if params.steps.is_empty() {
+        return Err(CommandError::InvalidParams(
+            "`steps` must contain at least one semantic action step".to_owned(),
+        ));
+    }
+    for (index, step) in params.steps.iter().enumerate() {
+        if step.target.trim().is_empty() {
+            return Err(CommandError::InvalidParams(format!(
+                "`steps[{index}].ref` must not be empty"
+            )));
+        }
+        if step.action.trim().is_empty() {
+            return Err(CommandError::InvalidParams(format!(
+                "`steps[{index}].action` must not be empty"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Whether the comparison pane is open.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct DiffPanelInfo {
@@ -803,6 +908,40 @@ pub(super) fn tools(commands: &mut Vec<Command>) {
             Group::System,
             None,
             |_, _| Ok(ViewportMenuInfo { open: true }),
+        )
+        .off_tile(),
+        command::<SdkSnapshotParams, SdkSnapshotInfo>(
+            "ui.sdk_snapshot",
+            "Snapshot live semantic UI controls in the mounted window",
+            "SDK snapshot",
+            Group::System,
+            None,
+            |_, _| {
+                Ok(SdkSnapshotInfo {
+                    mounted: false,
+                    components: Vec::new(),
+                    more: None,
+                })
+            },
+        )
+        .off_tile(),
+        command::<SdkActParams, SdkActInfo>(
+            "ui.sdk_act",
+            "Execute semantic UI control actions in the mounted window",
+            "SDK act",
+            Group::System,
+            None,
+            |_, params| {
+                validate_sdk_act_params(&params)?;
+                Ok(SdkActInfo {
+                    mounted: false,
+                    ok: false,
+                    stopped_at: Some(0),
+                    appeared: Vec::new(),
+                    changes: Vec::new(),
+                    results: Vec::new(),
+                })
+            },
         )
         .off_tile(),
     ]);

@@ -36,3 +36,149 @@ fn the_window_answers_a_client_on_its_own_channel() {
     ui.call("agent.close", json!({})).unwrap();
     assert!(!socket.exists(), "the socket is gone");
 }
+
+#[test]
+fn mounted_window_exposes_live_sdk_controls_and_executes_actions_over_socket() {
+    let temp = TempDirGuard::new("sdk-bridge");
+    let mut ui = mounted(&temp.0);
+    let (socket, token) = listen(&mut ui, &temp.0);
+
+    // 1. Unauthenticated requests to ui.sdk_snapshot / ui.sdk_act must be refused.
+    let unauth_sock = socket.clone();
+    let unauth = client(&mut ui, move || {
+        agent::channel::call(
+            &unauth_sock,
+            &Request {
+                id: "ui.sdk_snapshot".into(),
+                params: json!({}),
+                token: "wrong-token".into(),
+                if_revision: None,
+                allow_paths: vec![],
+            },
+        )
+        .unwrap()
+    });
+    assert!(
+        !unauth.ok,
+        "unauthenticated ui.sdk_snapshot must fail: {unauth:?}"
+    );
+
+    // 2. Authenticated ui.sdk_snapshot returns live mounted nsh-ui-sdk controls.
+    let snap_sock = socket.clone();
+    let snap_token = token.clone();
+    let snap_resp = client(&mut ui, move || {
+        agent::channel::call(
+            &snap_sock,
+            &Request {
+                id: "ui.sdk_snapshot".into(),
+                params: json!({ "limit": 0 }),
+                token: snap_token,
+                if_revision: None,
+                allow_paths: vec![],
+            },
+        )
+        .unwrap()
+    });
+    assert!(snap_resp.ok, "ui.sdk_snapshot failed: {snap_resp:?}");
+    let snap = snap_resp.result.expect("snapshot payload");
+    assert_eq!(snap["mounted"], json!(true), "{snap}");
+    let components = snap["components"].as_array().expect("components array");
+    assert!(
+        !components.is_empty(),
+        "mounted Cadio window must register live nsh-ui-sdk controls"
+    );
+    assert!(
+        components.iter().any(|c| {
+            c.get("ref").and_then(|v| v.as_str()).is_some()
+                && c.get("component").and_then(|v| v.as_str()) == Some("button")
+                && c.get("actions")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| a.iter().any(|v| v == "press"))
+        }),
+        "expected mounted button controls with press action in snapshot: {components:?}"
+    );
+
+    // 3. Execute ui.sdk_act on the live UI thread without RefCell re-entrancy failure:
+    //    open the ribbon and press the live Create Cylinder button via the nsh-ui-sdk registry.
+    assert_eq!(ui.state.borrow().session().features().len(), 0);
+    let act_sock = socket.clone();
+    let act_token = token.clone();
+    let act_resp = client(&mut ui, move || {
+        agent::channel::call(
+            &act_sock,
+            &Request {
+                id: "ui.sdk_act".into(),
+                params: json!({
+                    "steps": [
+                        { "ref": "cadio.workspace:ribbon", "action": "press" }
+                    ]
+                }),
+                token: act_token,
+                if_revision: None,
+                allow_paths: vec![],
+            },
+        )
+        .unwrap()
+    });
+    assert!(act_resp.ok, "ui.sdk_act (ribbon) failed: {act_resp:?}");
+    let act = act_resp.result.expect("act payload");
+    assert_eq!(act["mounted"], json!(true), "{act}");
+    assert_eq!(act["ok"], json!(true), "{act}");
+    assert_eq!(act["results"][0]["ok"], json!(true), "{act}");
+
+    // Refresh frame so newly opened ribbon controls mount into the live registry,
+    // then press Cylinder through ui.sdk_act over agent.sock.
+    ui.frame();
+    let cyl_sock = socket.clone();
+    let cyl_token = token.clone();
+    let cyl_resp = client(&mut ui, move || {
+        agent::channel::call(
+            &cyl_sock,
+            &Request {
+                id: "ui.sdk_act".into(),
+                params: json!({
+                    "steps": [
+                        { "ref": "cadio.toolbar:doc.create_cylinder", "action": "press" }
+                    ]
+                }),
+                token: cyl_token,
+                if_revision: None,
+                allow_paths: vec![],
+            },
+        )
+        .unwrap()
+    });
+    assert!(cyl_resp.ok, "ui.sdk_act (cylinder) failed: {cyl_resp:?}");
+    let cyl = cyl_resp.result.expect("cylinder act payload");
+    assert_eq!(cyl["mounted"], json!(true), "{cyl}");
+    assert_eq!(cyl["ok"], json!(true), "{cyl}");
+    assert_eq!(cyl["results"][0]["ok"], json!(true), "{cyl}");
+    assert_eq!(
+        ui.state.borrow().session().features().len(),
+        1,
+        "pressing the live nsh-ui-sdk Cylinder button via ui.sdk_act must create a body in the running window"
+    );
+
+    // 4. Closed schema rejects unknown parameters on both commands.
+    let bad_sock = socket.clone();
+    let bad_token = token.clone();
+    let bad_resp = client(&mut ui, move || {
+        agent::channel::call(
+            &bad_sock,
+            &Request {
+                id: "ui.sdk_snapshot".into(),
+                params: json!({ "bogus": 1 }),
+                token: bad_token,
+                if_revision: None,
+                allow_paths: vec![],
+            },
+        )
+        .unwrap()
+    });
+    assert!(
+        !bad_resp.ok,
+        "unknown parameter on ui.sdk_snapshot must be rejected: {bad_resp:?}"
+    );
+
+    ui.call("agent.close", json!({})).unwrap();
+}

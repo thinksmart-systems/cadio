@@ -50,6 +50,22 @@ pub fn native_workbench(
     changed: Signal<u64>,
 ) -> impl IntoElement {
     crate::theme::nsh::apply_default();
+    let sdk_registry = match nsh_ui_sdk::use_agent_registry() {
+        Some(existing) => existing,
+        None => {
+            if let Some(attached) = state.borrow().sdk_registry() {
+                nsh_ui_sdk::provide_agent_registry(attached);
+            }
+            nsh_ui_sdk::use_agent_root()
+        }
+    };
+    state.borrow_mut().attach_sdk_registry(sdk_registry.clone());
+    let detach_state = Rc::downgrade(&state);
+    cleanup(move || {
+        if let Some(state) = detach_state.upgrade() {
+            state.borrow_mut().detach_sdk_registry();
+        }
+    });
     let (wake, ready) = async_channel::bounded(1);
     state.borrow_mut().rebuild_waker(wake);
     let owner = Rc::downgrade(&state);
@@ -62,7 +78,7 @@ pub fn native_workbench(
         }
     });
     let agent_core = Rc::new(RefCell::new(crate::agent::AgentCore::new()));
-    agent::mount(state.clone(), agent_core.clone(), changed);
+    agent::mount(state.clone(), agent_core.clone(), sdk_registry, changed);
     alan_bar::mount(state.clone(), agent_core, changed);
     let camera_rev = signal(0_u64);
     let viewport = viewport::viewport(state.clone(), changed, camera_rev);
@@ -78,8 +94,9 @@ struct LaunchProps {
 #[cfg(feature = "nsh")]
 #[component]
 fn WorkbenchRoot(props: LaunchProps, _cx: Scope<NoEvent>) -> impl IntoElement {
-    let _registry = nsh_ui_sdk::use_agent_root();
+    let registry = nsh_ui_sdk::use_agent_root();
     let mut workbench = state::Workbench::at_start();
+    workbench.attach_sdk_registry(registry);
     workbench.follow_system = !std::env::args().any(|arg| arg == "--light");
     workbench.system_dark = nsh_core::element::dark();
     if workbench.follow_system {
