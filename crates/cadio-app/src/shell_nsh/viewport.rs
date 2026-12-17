@@ -59,6 +59,7 @@ struct Snapshot {
     material_override: Option<String>,
     entity_materials: std::collections::BTreeMap<String, String>,
     pbr_packs: std::collections::BTreeMap<String, crate::session::LoadedPbrPack>,
+    unit_scale_mm: f32,
     dark: bool,
 }
 
@@ -202,6 +203,7 @@ impl Snapshot {
         let material_override = v.material_override().map(str::to_owned);
         let entity_materials = v.entity_materials().clone();
         let pbr_packs = v.pbr_packs().clone();
+        let unit_scale_mm = session.unit().millimetres_per_unit() as f32;
         let paint_revision = old.map_or(1, |s| {
             s.paint_revision.wrapping_add(u64::from(
                 s.view != view
@@ -213,7 +215,8 @@ impl Snapshot {
                     || s.material != v.material()
                     || s.material_override != material_override
                     || s.entity_materials != entity_materials
-                    || s.pbr_packs != pbr_packs,
+                    || s.pbr_packs != pbr_packs
+                    || s.unit_scale_mm.to_bits() != unit_scale_mm.to_bits(),
             ))
         });
         Self {
@@ -228,6 +231,7 @@ impl Snapshot {
             material_override,
             entity_materials,
             pbr_packs,
+            unit_scale_mm,
             dark,
         }
     }
@@ -314,7 +318,7 @@ impl GpuRenderer for ModelRenderer {
             let style = snapshot.display;
             renderer.set_line_scale(frame.scale());
             renderer.set_camera(camera);
-            renderer.sync_pbr_packs(&snapshot.pbr_packs);
+            renderer.sync_pbr_packs(&snapshot.pbr_packs, snapshot.unit_scale_mm);
             renderer.set_material(
                 gpu::MaterialPreset::parse(snapshot.material.label()).unwrap_or_default(),
             );

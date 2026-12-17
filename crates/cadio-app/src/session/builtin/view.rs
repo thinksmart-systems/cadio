@@ -1306,6 +1306,7 @@ pub(super) fn capture(commands: &mut Vec<Command>) {
                     material_override: view.material_override().map(str::to_owned),
                     entity_materials: view.entity_materials().clone(),
                     pbr_packs: view.pbr_packs().clone(),
+                    unit_scale_mm: ctx.session.unit().millimetres_per_unit() as f32,
                     section_plane: section.clip_plane_equation(),
                     ground_shadow: view.display().paints_faces()
                         && !view.display().see_through()

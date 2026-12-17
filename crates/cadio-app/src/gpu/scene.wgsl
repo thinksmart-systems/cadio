@@ -47,6 +47,7 @@ struct PbrMaterial {
 struct PbrTable {
     materials: array<PbrMaterial, 32u>,
     entity_slot: array<vec4<u32>, 64u>,
+    unit_scale_mm: vec4<f32>,
 };
 
 @group(0) @binding(3) var pbr_albedo: texture_2d_array<f32>;
@@ -337,11 +338,12 @@ fn exterior(in: Out) -> vec4<f32> {
         return vec4<f32>(shade_studio(n, v, pbr.base_color_roughness.rgb, pbr.base_color_roughness.a, pbr.params.x), 1.0);
     }
 
-    // Physical-scale triplanar projection (world millimetres / tile_mm).
+    // Physical-scale triplanar projection (document coordinates converted to millimetres / tile_mm).
+    let world_mm = in.world_pos * max(pbr_table.unit_scale_mm.x, 1.0e-4);
     let inv_tile = 1.0 / max(pbr.params.y, 1.0);
-    let uv_x = in.world_pos.yz * inv_tile;
-    let uv_y = in.world_pos.xz * inv_tile;
-    let uv_z = in.world_pos.xy * inv_tile;
+    let uv_x = world_mm.yz * inv_tile;
+    let uv_y = world_mm.xz * inv_tile;
+    let uv_z = world_mm.xy * inv_tile;
 
     var blend = pow(abs(n), vec3<f32>(4.0));
     blend = blend / max(blend.x + blend.y + blend.z, 1.0e-5);

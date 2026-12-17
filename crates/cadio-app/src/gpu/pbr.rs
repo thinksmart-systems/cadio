@@ -239,6 +239,8 @@ pub struct PbrTableUniform {
     /// Packed `u32` slot indices for entity indices `0..256` (`entity_slot[idx / 4][idx % 4]`).
     /// `0` means use the active global studio preset (slot 0).
     pub entity_slot: [[u32; 4]; PBR_MAX_ENTITIES / 4],
+    /// `[millimetres_per_unit, 0, 0, 0]` converting document world coordinates to millimetres.
+    pub unit_scale_mm: [f32; 4],
 }
 
 impl Default for PbrTableUniform {
@@ -251,6 +253,7 @@ impl Default for PbrTableUniform {
         Self {
             materials,
             entity_slot: [[0; 4]; PBR_MAX_ENTITIES / 4],
+            unit_scale_mm: [1.0, 0.0, 0.0, 0.0],
         }
     }
 }
@@ -435,6 +438,19 @@ impl PbrLibrary {
         }
     }
 
+    pub(crate) fn apply_entity_materials(
+        &mut self,
+        scene: &[cadio_viewer::SceneEntity],
+        overrides: &BTreeMap<String, String>,
+    ) {
+        self.clear_entity_materials();
+        for (i, entity) in scene.iter().filter(|e| super::drawn(e)).enumerate() {
+            if let Some(name) = overrides.get(&entity.id.to_string()) {
+                self.set_entity_material((i + 1) as u32, Some(name));
+            }
+        }
+    }
+
     /// Reconcile the dynamic GPU texture array layers with the active session's `packs`.
     ///
     /// When every key and `Arc` pointer already matches, this is an O(N) no-op with zero uploads.
@@ -444,7 +460,17 @@ impl PbrLibrary {
         &mut self,
         queue: &wgpu::Queue,
         packs: &BTreeMap<String, crate::session::LoadedPbrPack>,
+        unit_scale_mm: f32,
     ) {
+        let scale = if unit_scale_mm.is_finite() && unit_scale_mm > 0.0 {
+            unit_scale_mm
+        } else {
+            1.0
+        };
+        if (self.table.unit_scale_mm[0] - scale).abs() > 1e-6 {
+            self.table.unit_scale_mm[0] = scale;
+            self.dirty = true;
+        }
         let up_to_date = self.loaded_packs.len() == packs.len()
             && packs.iter().all(|(name, loaded)| {
                 self.loaded_packs
@@ -1149,7 +1175,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<PbrMaterialGpu>(), 48);
         assert_eq!(
             std::mem::size_of::<PbrTableUniform>(),
-            PBR_MAX_MATERIALS * 48 + (PBR_MAX_ENTITIES / 4) * 16
+            PBR_MAX_MATERIALS * 48 + (PBR_MAX_ENTITIES / 4) * 16 + 16
         );
         for &preset in MaterialPreset::ALL {
             assert_eq!(MaterialPreset::parse(preset.as_str()), Some(preset));

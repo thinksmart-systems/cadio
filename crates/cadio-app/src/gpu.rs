@@ -279,7 +279,7 @@ pub fn capture_styled(
 ) -> Option<Capture> {
     let renderer = Renderer::new_culling(width, height)?;
     let material = MaterialPreset::parse(style.material.label()).unwrap_or_default();
-    renderer.sync_pbr_packs(&style.pbr_packs);
+    renderer.sync_pbr_packs(&style.pbr_packs, style.unit_scale_mm);
     let dark_theme = style.dark_theme.unwrap_or_else(|| {
         ((u16::from(background[0]) + u16::from(background[1]) + u16::from(background[2])) / 3) < 128
     });
@@ -1425,12 +1425,15 @@ impl Renderer {
         self.pbr.borrow_mut().set_global_by_name(name)
     }
 
-    /// Reconcile dynamic GPU texture layers with the active session's cached PBR packs.
+    /// Reconcile dynamic GPU texture layers and document unit scale with the active session.
     pub fn sync_pbr_packs(
         &self,
         packs: &std::collections::BTreeMap<String, crate::session::LoadedPbrPack>,
+        unit_scale_mm: f32,
     ) {
-        self.pbr.borrow_mut().sync_packs(&self.queue, packs);
+        self.pbr
+            .borrow_mut()
+            .sync_packs(&self.queue, packs, unit_scale_mm);
     }
 
     /// Synchronize per-entity material overrides for `scene` (keyed by `entity.id.to_string()`).
@@ -1439,13 +1442,9 @@ impl Renderer {
         scene: &[cadio_viewer::SceneEntity],
         overrides: &std::collections::BTreeMap<String, String>,
     ) {
-        let mut pbr = self.pbr.borrow_mut();
-        pbr.clear_entity_materials();
-        for (i, entity) in scene.iter().filter(|e| drawn(e)).enumerate() {
-            if let Some(name) = overrides.get(&entity.id.to_string()) {
-                pbr.set_entity_material((i + 1) as u32, Some(name));
-            }
-        }
+        self.pbr
+            .borrow_mut()
+            .apply_entity_materials(scene, overrides);
     }
 
     /// Keep reflection rays consistent with the viewer projection.
