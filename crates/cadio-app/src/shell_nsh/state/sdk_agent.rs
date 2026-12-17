@@ -21,6 +21,34 @@ use crate::session::{
     },
 };
 
+thread_local! {
+    static ACTIVE_SDK_POLICY: RefCell<Option<Policy>> = const { RefCell::new(None) };
+}
+
+pub(super) fn active_sdk_policy() -> Option<Policy> {
+    ACTIVE_SDK_POLICY.with(|slot| slot.borrow().clone())
+}
+
+struct SdkPolicyGuard {
+    previous: Option<Policy>,
+}
+
+impl SdkPolicyGuard {
+    fn enter(policy: Option<&Policy>) -> Self {
+        let previous = ACTIVE_SDK_POLICY.with(|slot| slot.replace(policy.cloned()));
+        Self { previous }
+    }
+}
+
+impl Drop for SdkPolicyGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        ACTIVE_SDK_POLICY.with(|slot| {
+            *slot.borrow_mut() = previous;
+        });
+    }
+}
+
 enum SdkCommand {
     Snapshot(SdkSnapshotParams),
     Act(SdkActParams),
@@ -76,6 +104,7 @@ fn execute_sdk_snapshot(
 fn execute_sdk_act(
     registry: Option<&AgentRegistry>,
     params: SdkActParams,
+    policy: Option<&Policy>,
 ) -> Result<Value, CommandError> {
     let info = match registry {
         Some(registry) => {
@@ -91,6 +120,7 @@ fn execute_sdk_act(
                     approval_id: step.approval_id,
                 })
                 .collect();
+            let _policy_guard = SdkPolicyGuard::enter(policy);
             let batch = registry.act_batch(
                 &steps,
                 ActOptions {
@@ -143,10 +173,11 @@ fn execute_sdk_act(
 fn execute_sdk_command(
     registry: Option<&AgentRegistry>,
     command: SdkCommand,
+    policy: Option<&Policy>,
 ) -> Result<Value, CommandError> {
     match command {
         SdkCommand::Snapshot(params) => execute_sdk_snapshot(registry, params),
-        SdkCommand::Act(params) => execute_sdk_act(registry, params),
+        SdkCommand::Act(params) => execute_sdk_act(registry, params, policy),
     }
 }
 
@@ -172,7 +203,12 @@ impl Workbench {
         params: Value,
     ) -> Result<CallOutcome, CommandError> {
         let command = parse_sdk_command(id, params)?;
-        execute_sdk_command(self.sdk_registry.as_ref(), command).map(done)
+        if self.sdk_registry.is_some() {
+            return Err(CommandError::Refused(format!(
+                "{id} requires the borrow-safe window agent channel and cannot run while the workbench is already borrowed"
+            )));
+        }
+        execute_sdk_command(None, command, None).map(done)
     }
 
     pub(in crate::shell_nsh) fn answer_agent(
@@ -279,7 +315,7 @@ pub(in crate::shell_nsh) fn answer_agent_with_sdk(
                     })
                     .and_then(|()| parse_sdk_command(&request.id, request.params.clone()));
                 match checked {
-                    Ok(command) => Ok((command, sdk.cloned().or_else(|| w.sdk_registry()))),
+                    Ok(command) => Ok((command, sdk.cloned().or_else(|| w.sdk_registry()), policy)),
                     Err(err) => Err(Response::error(err.to_json())),
                 }
             }
@@ -288,10 +324,12 @@ pub(in crate::shell_nsh) fn answer_agent_with_sdk(
     };
 
     let response = match prepared {
-        Ok((command, registry)) => match execute_sdk_command(registry.as_ref(), command) {
-            Ok(result) => Response::ok(result),
-            Err(err) => Response::error(err.to_json()),
-        },
+        Ok((command, registry, policy)) => {
+            match execute_sdk_command(registry.as_ref(), command, Some(&policy)) {
+                Ok(result) => Response::ok(result),
+                Err(err) => Response::error(err.to_json()),
+            }
+        }
         Err(response) => response,
     };
 

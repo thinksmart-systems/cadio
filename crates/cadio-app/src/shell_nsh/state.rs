@@ -568,6 +568,8 @@ impl Workbench {
         params: Value,
         policy: Option<&Policy>,
     ) -> Result<CallOutcome, CommandError> {
+        let sdk_policy = sdk_agent::active_sdk_policy();
+        let policy = policy.or(sdk_policy.as_ref());
         let before = (self.active_tab_id(), self.session().revision());
         if self.previewed_task().is_some()
             && !id.starts_with("observe.")

@@ -74,6 +74,8 @@ impl Workbench {
         params: Value,
         policy: Option<&Policy>,
     ) -> Result<CallOutcome, CommandError> {
+        let sdk_policy = super::sdk_agent::active_sdk_policy();
+        let policy = policy.or(sdk_policy.as_ref());
         if !matches!(id, "ui.escape" | "system.press") {
             self.ribbon_menu = None;
         }

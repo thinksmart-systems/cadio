@@ -182,3 +182,106 @@ fn mounted_window_exposes_live_sdk_controls_and_executes_actions_over_socket() {
 
     ui.call("agent.close", json!({})).unwrap();
 }
+
+#[test]
+fn sdk_act_enforces_allow_paths_and_refuses_reentrant_workbench_call() {
+    let temp = TempDirGuard::new("sdk-policy");
+    let doc_path = temp.path("saved.cadio");
+    let mut ui = mounted(&temp.0);
+
+    // Save an initial document so `cadio.appbar:save` has an existing save destination.
+    ui.call("doc.create_body", json!({})).unwrap();
+    ui.call("doc.save", json!({ "path": doc_path })).unwrap();
+    let initial_bytes = std::fs::read_to_string(&doc_path).expect("saved file exists");
+
+    // Mutate so the document is dirty and pressing Save would write new content if allowed.
+    ui.call("doc.create_cylinder", json!({})).unwrap();
+    assert!(ui.state.borrow().session().is_dirty());
+
+    // Open the document switcher so `cadio.appbar:save` is mounted in the live registry.
+    ui.call("ui.switcher", json!({})).unwrap();
+
+    // Direct re-entrant call while Workbench is borrowed (e.g. Alan /mnt/cadio/ctl path)
+    // must refuse cleanly rather than panicking on RefCell re-entry.
+    let reentrant = ui.call(
+        "ui.sdk_act",
+        json!({ "steps": [{ "ref": "cadio.appbar:save", "action": "press" }] }),
+    );
+    assert!(
+        reentrant.is_err(),
+        "re-entrant ui.sdk_act while Workbench is borrowed must refuse cleanly: {reentrant:?}"
+    );
+
+    // Over agent.sock with empty allow_paths, pressing Save via ui.sdk_act must NOT write.
+    let (socket, token) = listen(&mut ui, &temp.0);
+    let deny_sock = socket.clone();
+    let deny_token = token.clone();
+    let deny_resp = client(&mut ui, move || {
+        agent::channel::call(
+            &deny_sock,
+            &Request {
+                id: "ui.sdk_act".into(),
+                params: json!({
+                    "steps": [{ "ref": "cadio.appbar:save", "action": "press" }]
+                }),
+                token: deny_token,
+                if_revision: None,
+                allow_paths: vec![],
+            },
+        )
+        .unwrap()
+    });
+    assert!(deny_resp.ok, "ui.sdk_act transport failed: {deny_resp:?}");
+    let deny = deny_resp.result.expect("deny act payload");
+    assert_eq!(deny["mounted"], json!(true), "{deny}");
+    assert_ne!(
+        deny["results"][0]["error"],
+        json!("not-found"),
+        "cadio.appbar:save must be mounted for policy enforcement test: {deny}"
+    );
+    assert!(
+        ui.state.borrow().session().is_dirty(),
+        "ui.sdk_act Save with empty allow_paths must be refused by Policy"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&doc_path).unwrap(),
+        initial_bytes,
+        "denied ui.sdk_act Save must not overwrite the file on disk"
+    );
+
+    // With allow_paths covering the destination directory, pressing Save succeeds.
+    let allow_sock = socket.clone();
+    let allow_dir = temp.0.clone();
+    let allow_resp = client(&mut ui, move || {
+        agent::channel::call(
+            &allow_sock,
+            &Request {
+                id: "ui.sdk_act".into(),
+                params: json!({
+                    "steps": [{ "ref": "cadio.appbar:save", "action": "press" }]
+                }),
+                token,
+                if_revision: None,
+                allow_paths: vec![allow_dir],
+            },
+        )
+        .unwrap()
+    });
+    assert!(
+        allow_resp.ok,
+        "allowed ui.sdk_act Save failed: {allow_resp:?}"
+    );
+    let allow = allow_resp.result.expect("allow act payload");
+    assert_eq!(allow["ok"], json!(true), "{allow}");
+    assert!(
+        !ui.state.borrow().session().is_dirty(),
+        "ui.sdk_act Save with matching allow_paths should save cleanly"
+    );
+    assert_ne!(
+        std::fs::read_to_string(&doc_path).unwrap(),
+        initial_bytes,
+        "allowed ui.sdk_act Save should write updated document"
+    );
+
+    ui.call("agent.close", json!({})).unwrap();
+}
