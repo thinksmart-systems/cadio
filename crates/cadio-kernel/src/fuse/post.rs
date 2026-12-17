@@ -10,22 +10,18 @@ pub(super) fn normalize_tolerances(body: &mut Body) {
         .shells
         .iter()
         .flat_map(|shell| &shell.faces)
-        .map(|face| face.tolerance.linear)
+        .map(|face| face.tolerance.linear())
         .fold(0.0_f64, f64::max);
     let edge_max = body
         .edges
         .iter()
-        .map(|edge| edge.tolerance.linear)
+        .map(|edge| edge.tolerance.linear())
         .fold(face_max, f64::max);
     for edge in &mut body.edges {
-        if edge.tolerance.linear < edge_max {
-            edge.tolerance.linear = edge_max;
-        }
+        edge.tolerance.widen_linear(edge_max);
     }
     for vertex in &mut body.vertices {
-        if vertex.tolerance.linear < edge_max {
-            vertex.tolerance.linear = edge_max;
-        }
+        vertex.tolerance.widen_linear(edge_max);
     }
 }
 
@@ -42,7 +38,7 @@ pub(super) fn split_coedge(
     if matches!(coedge.curve, CurveDef::CylinderSeam { .. }) {
         return vec![coedge];
     }
-    let admit = (tolerance.linear * 100.0).max(1e-9);
+    let admit = (tolerance.linear() * 100.0).max(1e-9);
     let mut inserts: Vec<(f64, Point3)> = Vec::new();
     let start = coedge.curve.point_at(0.0);
     let end = coedge.curve.point_at(1.0);
@@ -407,9 +403,9 @@ pub(super) fn refine_tangent_boundary_cell(
         .find(|face| face.id == partner_id)?;
     let surf_a = subface_body.surface(subface.surface)?;
     let surf_b = other.surface(partner_face.surface)?;
-    let max_dist = (tolerance.linear * 100.0).max(1e-6);
-    let proj_a = surf_a.closest_point(point, subface.domain, tolerance.linear.max(1e-9))?;
-    let proj_b = surf_b.closest_point(point, partner_face.domain, tolerance.linear.max(1e-9))?;
+    let max_dist = (tolerance.linear() * 100.0).max(1e-6);
+    let proj_a = surf_a.closest_point(point, subface.domain, tolerance.linear().max(1e-9))?;
+    let proj_b = surf_b.closest_point(point, partner_face.domain, tolerance.linear().max(1e-9))?;
     if proj_a.distance > max_dist
         || proj_b.distance > max_dist
         || !crate::classify::point_in_face_uv(other, partner_face, (proj_b.u, proj_b.v), tolerance)
@@ -478,8 +474,8 @@ pub(super) fn flat_nurbs_coincident(
     if !matches!(surface_a, SurfaceDef::Nurbs(_)) && !matches!(surface_b, SurfaceDef::Nurbs(_)) {
         return None;
     }
-    let linear_tol = (tolerance.linear * 10.0).max(1e-6);
-    let angular_tol = tolerance.angular.max(1e-6);
+    let linear_tol = (tolerance.linear() * 10.0).max(1e-6);
+    let angular_tol = tolerance.angular().max(1e-6);
     let as_plane = |surface: &SurfaceDef, domain: Option<Domain>| -> Option<(Point3, Vector3)> {
         match surface {
             SurfaceDef::Plane { origin, normal } => Some((*origin, normal.normalized()?)),

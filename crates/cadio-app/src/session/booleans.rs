@@ -255,7 +255,7 @@ fn detect_boolean_tool_faces(
     journal: &cadio_model::TopologyJournal,
     allow_fallback: bool,
 ) -> Vec<cadio_model::EntityId> {
-    let tol = result.tolerance.linear.max(1e-4);
+    let tol = result.tolerance.linear().max(1e-4);
     let parent_surfaces: Vec<&cadio_model::SurfaceDef> = parent
         .shells
         .iter()

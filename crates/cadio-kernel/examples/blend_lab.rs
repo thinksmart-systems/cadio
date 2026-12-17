@@ -26,7 +26,7 @@ fn longitudinal(body: &Body, x: f64, y: f64) -> Result<EntityId, String> {
         [-LENGTH / 2., LENGTH / 2.].into_iter().all(|z| {
             edge.vertices.iter().any(|&id| {
                 body.vertex(id).is_some_and(|v| {
-                    v.point.distance(Point3::new(x, y, z)) <= body.tolerance.linear
+                    v.point.distance(Point3::new(x, y, z)) <= body.tolerance.linear()
                 })
             })
         })
@@ -88,9 +88,9 @@ fn signed_land(body: &Body) -> Option<f64> {
         for coedge in face.loops.iter().flat_map(|l| &l.coedges) {
             for v in body.edge(coedge.edge)?.vertices {
                 let p = body.vertex(v)?.point;
-                if p.y.abs() <= body.tolerance.linear {
+                if p.y.abs() <= body.tolerance.linear() {
                     contact = Some(p.x);
-                } else if (p.x.abs() - 3.).abs() <= body.tolerance.linear {
+                } else if (p.x.abs() - 3.).abs() <= body.tolerance.linear() {
                     side = Some(usize::from(p.x > 0.));
                 }
             }
@@ -125,7 +125,7 @@ fn observe(result: Result<Body, Failure>, r: f64, ribs: bool) -> Value {
     if ribs {
         let land = signed_land(&body);
         row["land_mm"] = json!(land);
-        row["ordered_contacts"] = json!(land.map(|d| d >= -body.tolerance.linear));
+        row["ordered_contacts"] = json!(land.map(|d| d >= -body.tolerance.linear()));
     }
     if ribs && 2. * r <= 6. {
         // Two 4 x 8 ribs on a 24 x 4 base, each inside round adds a square less a quadrant.

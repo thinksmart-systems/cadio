@@ -29,7 +29,7 @@ pub(super) fn terms(
         body,
         ring,
         surface,
-        face.tolerance.linear.max(body.tolerance.linear),
+        face.tolerance.linear().max(body.tolerance.linear()),
     )
     .map(Some)
     .ok_or_else(|| {
@@ -63,7 +63,7 @@ fn integrate(
         }
         let corner = |i: usize| {
             let vertex = body.vertex(ends[i])?;
-            let limit = vertex.tolerance.linear;
+            let limit = vertex.tolerance.linear();
             let end = curve.point_at(i as f64);
             // A closed curve can start anywhere along its seam.
             let shared = if ends[0] == ends[1] {

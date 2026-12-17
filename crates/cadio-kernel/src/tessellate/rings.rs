@@ -208,7 +208,7 @@ pub(super) fn ellipse_points(curve: &CurveDef, tolerance: Tolerance) -> Vec<Poin
 /// How many steps a circle of this radius is sampled in, so a chord's sag stays inside the
 /// tolerance.
 pub(super) fn steps_for(radius: f64, tolerance: Tolerance) -> usize {
-    let sag = tolerance.linear.max(1e-9);
+    let sag = tolerance.linear().max(1e-9);
     let radius = radius.abs().max(1e-9);
     let ratio = (1.0 - sag / radius).clamp(-1.0, 1.0);
     let angle = 2.0 * ratio.acos();
@@ -334,7 +334,7 @@ pub(super) fn ring_of_loop_cached(
     // not to the last bit.
     let closes = match (points.first(), points.last()) {
         (Some(first), Some(last)) => {
-            (Vector3::from(*first) - Vector3::from(*last)).length() <= tolerance.linear
+            (Vector3::from(*first) - Vector3::from(*last)).length() <= tolerance.linear()
         }
         _ => false,
     };
@@ -355,7 +355,7 @@ pub(super) fn simplify_chords(sampled: &mut Vec<Point3>, tolerance: Tolerance) {
     if sampled.len() < 3 {
         return;
     }
-    let admitted = tolerance.linear * 0.1;
+    let admitted = tolerance.linear() * 0.1;
     let mut kept: Vec<Point3> = Vec::with_capacity(sampled.len());
     kept.push(sampled[0]);
     for index in 1..sampled.len() - 1 {
@@ -401,7 +401,7 @@ pub(super) fn snap_corners(
     }
     // Only a rounding is snapped: an arc whose end stands away from its own vertex is a different
     // statement, not the same one written twice.
-    let admitted = tolerance.linear;
+    let admitted = tolerance.linear();
     if let (Some(first), Some(last)) = (ends[0], ends[1]) {
         if let Some(start) = sampled.first_mut()
             && start.distance(first) <= admitted
@@ -422,7 +422,7 @@ pub(super) fn push_new(points: &mut Vec<Point3>, point: Point3, tolerance: Toler
     // last bits; a ring that keeps both draws a sliver whose corners are one point to the mesh.
     let close = points
         .last()
-        .map(|last| (Vector3::from(*last) - Vector3::from(point)).length() <= tolerance.linear)
+        .map(|last| (Vector3::from(*last) - Vector3::from(point)).length() <= tolerance.linear())
         .unwrap_or(false);
     if !close {
         points.push(point);
@@ -506,8 +506,8 @@ pub(super) fn band_rings(
             {
                 // A wire may start midway along a rim. Its last arc then
                 // precedes the first one. Never bridge disconnected arcs.
-                if existing.last()?.distance(*points.first()?) > tolerance.linear {
-                    if points.last()?.distance(*existing.first()?) > tolerance.linear {
+                if existing.last()?.distance(*points.first()?) > tolerance.linear() {
+                    if points.last()?.distance(*existing.first()?) > tolerance.linear() {
                         return None;
                     }
                     std::mem::swap(existing, &mut points);
@@ -515,10 +515,10 @@ pub(super) fn band_rings(
                 for point in points {
                     if existing
                         .last()
-                        .is_none_or(|last: &Point3| last.distance(point) > tolerance.linear)
+                        .is_none_or(|last: &Point3| last.distance(point) > tolerance.linear())
                         && existing
                             .first()
-                            .is_none_or(|first| first.distance(point) > tolerance.linear)
+                            .is_none_or(|first| first.distance(point) > tolerance.linear())
                     {
                         existing.push(point);
                     }

@@ -100,7 +100,7 @@ impl Session {
                     .ok_or("no source sweep for the selected top edge")?;
                 let mut caps = source.shells.iter().flat_map(|shell| &shell.faces).filter(|face| {
                     matches!(source.surface(face.surface), Some(cadio_model::SurfaceDef::Plane { normal, .. })
-                        if (*normal - sweep.plane.normal).length() <= source.tolerance.angular)
+                        if (*normal - sweep.plane.normal).length() <= source.tolerance.angular())
                 });
                 let Some(cap) = caps.next().filter(|_| caps.next().is_none()) else {
                     return Err("no unique top support for the selected edge".into());

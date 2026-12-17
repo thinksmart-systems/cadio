@@ -330,10 +330,10 @@ fn a_wire_whose_corner_is_pinned_more_tightly_than_its_edge_is_refused() {
     // of the order is read from the edge list rather than from a loop.
     wire.vertices[1].tolerance = Tolerance::for_scale(0.001);
     assert!(
-        wire.vertices[1].tolerance.linear < wire.edges[0].tolerance.linear,
+        wire.vertices[1].tolerance.linear() < wire.edges[0].tolerance.linear(),
         "the corner is tighter than its edge: {} against {}",
-        wire.vertices[1].tolerance.linear,
-        wire.edges[0].tolerance.linear
+        wire.vertices[1].tolerance.linear(),
+        wire.edges[0].tolerance.linear()
     );
     assert_eq!(
         validate(&wire),

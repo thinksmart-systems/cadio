@@ -372,7 +372,7 @@ fn curved_edge_variable_radius_and_chordal_width_fillets() {
                 let p =
                     cadio_kernel::pcurve::point_at(surface, (uv.x, uv.y)).expect("surface point");
                 let gap = p.distance(curve.point_at(t));
-                assert!(gap <= edge.tolerance.linear, "contact gap {gap}");
+                assert!(gap <= edge.tolerance.linear(), "contact gap {gap}");
             }
         }
     }

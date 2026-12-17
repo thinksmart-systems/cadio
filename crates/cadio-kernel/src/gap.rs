@@ -246,12 +246,12 @@ fn on_trim(face: &Faces<'_>, point: Point3, tolerance: Tolerance) -> bool {
     let ((u0, u1), (v0, v1)) = parameter_box(face.body, face.face, face.surface, tolerance);
     let Some(projection) =
         face.surface
-            .closest_point(point, Some(Domain::new(u0, u1, v0, v1)), tolerance.linear)
+            .closest_point(point, Some(Domain::new(u0, u1, v0, v1)), tolerance.linear())
     else {
         return false;
     };
     // A point sampled from a fitted curve stands a rounding off the surface it was fitted to.
-    projection.distance <= tolerance.linear * 4.0
+    projection.distance <= tolerance.linear() * 4.0
         && in_face(
             face.body,
             face.face,
@@ -445,7 +445,7 @@ fn closest_on_body(
             };
             let ((u0, u1), (v0, v1)) = parameter_box(body, face, surface, tolerance);
             let Some(projection) =
-                surface.closest_point(point, Some(Domain::new(u0, u1, v0, v1)), tolerance.linear)
+                surface.closest_point(point, Some(Domain::new(u0, u1, v0, v1)), tolerance.linear())
             else {
                 continue;
             };

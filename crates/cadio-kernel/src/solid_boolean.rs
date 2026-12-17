@@ -53,7 +53,13 @@ fn merged(
 ) -> Body {
     // A body with no two faces on one surface meeting along an edge has nothing to join, and most
     // bodies are that: finding that out costs one walk over the coedges, not a mesh.
-    if mergeable(&body, tolerance.linear, &std::collections::BTreeSet::new()).is_none() {
+    if mergeable(
+        &body,
+        tolerance.linear(),
+        &std::collections::BTreeSet::new(),
+    )
+    .is_none()
+    {
         return body;
     }
     // A join is a topological edit that removes one seam, so it keeps the body a closed surface
@@ -67,7 +73,7 @@ fn merged(
     let mut refused: std::collections::BTreeSet<(EntityId, EntityId)> =
         std::collections::BTreeSet::new();
     for _ in 0..4096 {
-        let Some(pair) = mergeable(&body, tolerance.linear, &refused) else {
+        let Some(pair) = mergeable(&body, tolerance.linear(), &refused) else {
             break;
         };
         let ids = (
@@ -470,7 +476,7 @@ pub(crate) fn boundary_error(body: &Body, a: &Body, b: &Body, tolerance: Toleran
             )
         });
     let contact = if is_planar_linear_body(a) && is_planar_linear_body(b) {
-        touching_axis(a, b, tolerance.linear)
+        touching_axis(a, b, tolerance.linear())
     } else {
         None
     };
@@ -478,7 +484,7 @@ pub(crate) fn boundary_error(body: &Body, a: &Body, b: &Body, tolerance: Toleran
         (Some(open), Some(axis)) => format!(
             "{open}: the two bodies touch with no volume between them ({axis} within \
                  {:.1e}), and a tangent contact is outside this closure",
-            tolerance.linear
+            tolerance.linear()
         ),
         (Some(open), None) => format!(
             "{open}: the result is not a closed manifold, which coincident or tangent faces \

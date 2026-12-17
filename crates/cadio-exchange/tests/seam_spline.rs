@@ -54,7 +54,7 @@ fn the_seam_travels_as_the_spline_that_fits_it() {
         }
     }
     assert!(
-        worst <= body.tolerance.linear,
+        worst <= body.tolerance.linear(),
         "every point of the seam is on the spline to the body's tolerance, but the worst is {worst:e}"
     );
     let _ = std::fs::remove_file(&path);

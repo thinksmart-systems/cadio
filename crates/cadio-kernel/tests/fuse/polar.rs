@@ -78,7 +78,7 @@ fn an_intersection_at_a_patch_seam_has_no_gap() {
     assert_eq!(branches.len(), 1);
     let rim = &branches[0].curve_3d;
     let gap = rim.point_at(0.).distance(rim.point_at(1.));
-    assert!(gap <= tol.linear, "seam gap {gap}");
+    assert!(gap <= tol.linear(), "seam gap {gap}");
 }
 
 #[test]

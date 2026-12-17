@@ -36,7 +36,7 @@ pub fn fillet_edges_with_overflow(
                     if let Some(sf) = find_face(body, sf_id) {
                         let span =
                             face_span_along_inward(body, sf, edge_mid, plan.sides[side_idx].inward);
-                        if span > tol.linear && plan.setbacks[side_idx] >= span - tol.linear {
+                        if span > tol.linear() && plan.setbacks[side_idx] >= span - tol.linear() {
                             return Err(KernelError::unsupported(
                                 Capability::FilletFourEdges,
                                 format!(
@@ -85,7 +85,7 @@ pub fn fillet_edges_with_overflow(
                     let ke_mid = kp0.midpoint(kp1);
                     let edge_mid = plan.points[0].midpoint(plan.points[1]);
                     let dist_to_ke = (ke_mid - edge_mid).dot(plan.sides[side_idx].inward);
-                    if dist_to_ke > 0.0 && plan.setbacks[side_idx] >= dist_to_ke - tol.linear {
+                    if dist_to_ke > 0.0 && plan.setbacks[side_idx] >= dist_to_ke - tol.linear() {
                         overflow_target = Some((side_idx, ke_id, adj_face));
                         break;
                     }
@@ -103,7 +103,7 @@ pub fn fillet_edges_with_overflow(
             let sf_id = plan.sides[side_idx].face;
             if let Some(sf) = find_face(body, sf_id) {
                 let span = face_span_along_inward(body, sf, edge_mid, plan.sides[side_idx].inward);
-                if span > tol.linear && plan.setbacks[side_idx] >= span - tol.linear {
+                if span > tol.linear() && plan.setbacks[side_idx] >= span - tol.linear() {
                     return Err(KernelError::unsupported(
                         Capability::FilletFourEdges,
                         format!(
@@ -238,7 +238,7 @@ pub fn fillet_edges_with_overflow(
             };
             let (ed_start, ed_end) = if body
                 .vertex(plan.ends[0])
-                .is_some_and(|v| v.point.distance(plan.points[0]) <= tol.linear * 16.0)
+                .is_some_and(|v| v.point.distance(plan.points[0]) <= tol.linear() * 16.0)
             {
                 (plan.ends[0], plan.ends[1])
             } else {
@@ -506,7 +506,7 @@ pub fn fillet_edges_with_overflow(
                         inward_of(body, adj_face, adj_out, ke_dir, ke_mid, ke_mid + ke_dir)
                     {
                         let adj_span = face_span_along_inward(body, adj_face, ke_mid, adj_in);
-                        adj_span > tol.linear && radius >= adj_span - tol.linear
+                        adj_span > tol.linear() && radius >= adj_span - tol.linear()
                     } else {
                         false
                     }
@@ -537,7 +537,7 @@ pub fn fillet_edges_with_overflow(
                         ) else {
                             return false;
                         };
-                        e.vertices[0] != e.vertices[1] && p0.distance(p1) <= tol.linear
+                        e.vertices[0] != e.vertices[1] && p0.distance(p1) <= tol.linear()
                     });
                     if has_degenerate_edge {
                         Err(KernelError::unsupported(

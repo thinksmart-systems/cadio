@@ -25,7 +25,7 @@ impl Sink {
             what: "split sheet missing curve",
         })?;
         let pm = sc.point_at(0.5);
-        let reach = self.tolerance.linear * 32.0;
+        let reach = self.tolerance.linear() * 32.0;
         for existing in &self.edges {
             let ep0 = self.point_of(existing.vertices[0]);
             let ep1 = self.point_of(existing.vertices[1]);

@@ -156,9 +156,9 @@ fn tolerant_import_widens_within_cap() {
         "expected tolerance widening warning, got {:?}",
         report.diagnostic.warnings
     );
-    let v_tol = body.vertices[0].tolerance.linear;
-    let e_tol = body.edges[0].tolerance.linear;
-    let f_tol = body.shells[0].faces[0].tolerance.linear;
+    let v_tol = body.vertices[0].tolerance.linear();
+    let e_tol = body.edges[0].tolerance.linear();
+    let f_tol = body.shells[0].faces[0].tolerance.linear();
     assert!(v_tol >= e_tol && e_tol >= f_tol);
     assert!(v_tol <= 0.05 + 1e-9);
     validate(&body).expect("widened sheet passes validate");

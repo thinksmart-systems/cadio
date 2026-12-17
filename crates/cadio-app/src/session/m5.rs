@@ -464,7 +464,7 @@ impl Session {
                     "`linear_tolerance` is {linear}; recognition tolerance must be finite and positive"
                 ));
             }
-            tolerance.linear = linear;
+            tolerance.set_linear(linear);
         }
         if let Some(angular) = angular_tolerance {
             if !angular.is_finite() || angular <= 0.0 {
@@ -472,7 +472,7 @@ impl Session {
                     "`angular_tolerance` is {angular}; recognition angular tolerance must be finite and positive"
                 ));
             }
-            tolerance.angular = angular;
+            tolerance.set_angular(angular);
         }
 
         let report = recognize_features(&body, tolerance).map_err(|error| error.to_string())?;
@@ -626,10 +626,10 @@ impl Session {
         let (index, body) = self.feature_body_index(&params.id, "defeature")?;
         let mut tolerance = body.tolerance;
         if let Some(linear) = params.linear_tolerance {
-            tolerance.linear = linear;
+            tolerance.set_linear(linear);
         }
         if let Some(angular) = params.angular_tolerance {
-            tolerance.angular = angular;
+            tolerance.set_angular(angular);
         }
         let mut rebinds = Vec::new();
         let (next_body, journal) = match params.mode {

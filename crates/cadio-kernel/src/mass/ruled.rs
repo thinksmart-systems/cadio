@@ -16,9 +16,9 @@ pub(super) fn supported(body: &Body, face: &Face, surface: &SurfaceDef) -> bool 
                     };
                     let tol = body
                         .tolerance
-                        .linear
-                        .max(edge.tolerance.linear)
-                        .max(face.tolerance.linear);
+                        .linear()
+                        .max(edge.tolerance.linear())
+                        .max(face.tolerance.linear());
                     [0., 0.25, 0.5, 0.75, 1.].into_iter().all(|t| {
                         let Some((u, v)) = surface.invert(curve.point_at(t), None, tol) else {
                             return false;
@@ -58,7 +58,7 @@ pub(super) fn linear(
             if normal == Vector3::ZERO {
                 return Some([0., 0.]);
             }
-            let projection = surface.closest_point(point, None, body.tolerance.linear)?;
+            let projection = surface.closest_point(point, None, body.tolerance.linear())?;
             let n = surface.eval(projection.u, projection.v).normal;
             let x = Vector3::from(point);
             let factor = base - x.dot(d);

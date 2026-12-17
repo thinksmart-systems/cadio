@@ -108,8 +108,8 @@ pub(super) fn chordal_ring_rows(
     }) * (1.0 / ring.len() as f64);
     let (pc, duc, dvc) = eval_nurbs_param(surface, centre.x, centre.y, unwrapped, u_start, period);
     let nc = unit_normal(duc, dvc);
-    let linear_tol = tolerance.linear.max(1e-12);
-    let angular_tol = tolerance.angular.max(0.05);
+    let linear_tol = tolerance.linear().max(1e-12);
+    let angular_tol = tolerance.angular().max(0.05);
 
     let sample_count = ring.len().min(32);
     let stride = (ring.len() / sample_count).max(1);
@@ -381,8 +381,8 @@ pub(super) fn refine_nurbs_parameter_mesh(
     u_start: f64,
     period: f64,
 ) -> Vec<[Point3; 3]> {
-    let linear_tol = tolerance.linear.max(1e-12);
-    let angular_tol = tolerance.angular.max(0.05);
+    let linear_tol = tolerance.linear().max(1e-12);
+    let angular_tol = tolerance.angular().max(0.05);
     let max_total = (triangles.len() + MAX_REFINE_TRIANGLES).min(16_384);
     let mut mesh = triangles;
     for _ in 0..5 {

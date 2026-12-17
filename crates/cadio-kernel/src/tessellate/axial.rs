@@ -53,7 +53,7 @@ pub(super) fn cone_apex_fan(
         return None;
     }
     let unit = axis.normalized()?;
-    let apex_tol = tolerance.linear.max(1e-6) * 10.0;
+    let apex_tol = tolerance.linear().max(1e-6) * 10.0;
     let mut rim_points: Vec<Point3> = Vec::new();
     let mut rim_sweep = 0.0;
     let mut apex_point: Option<Point3> = None;
@@ -75,10 +75,10 @@ pub(super) fn cone_apex_fan(
                     for p in pts {
                         if rim_points
                             .last()
-                            .is_none_or(|last: &Point3| last.distance(p) > tolerance.linear)
+                            .is_none_or(|last: &Point3| last.distance(p) > tolerance.linear())
                             && rim_points
                                 .first()
-                                .is_none_or(|first| first.distance(p) > tolerance.linear)
+                                .is_none_or(|first| first.distance(p) > tolerance.linear())
                         {
                             rim_points.push(p);
                         }

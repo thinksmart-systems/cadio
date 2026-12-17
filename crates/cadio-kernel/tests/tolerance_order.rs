@@ -83,26 +83,31 @@ fn a_body_hands_its_own_tolerance_to_its_parts_and_judges_them_by_it() {
     )
     .expect("a coarse box");
     assert!(
-        coarse.tolerance.linear > Tolerance::default().linear,
+        coarse.tolerance.linear() > Tolerance::default().linear(),
         "the coarse body states a coarser tolerance: {} against {}",
-        coarse.tolerance.linear,
-        Tolerance::default().linear
+        coarse.tolerance.linear(),
+        Tolerance::default().linear()
     );
     for vertex in &coarse.vertices {
         assert_eq!(
-            coarse.tolerance_of(vertex.id).linear,
-            coarse.tolerance.linear,
+            coarse.tolerance_of(vertex.id).linear(),
+            coarse.tolerance.linear(),
             "a vertex inherits the body's tolerance"
         );
     }
     for edge in &coarse.edges {
         assert_eq!(
-            edge.tolerance.linear, coarse.tolerance.linear,
+            edge.tolerance.linear(),
+            coarse.tolerance.linear(),
             "and so does an edge"
         );
     }
     for face in coarse.shells.iter().flat_map(|shell| &shell.faces) {
-        assert_eq!(face.tolerance.linear, coarse.tolerance.linear, "and a face");
+        assert_eq!(
+            face.tolerance.linear(),
+            coarse.tolerance.linear(),
+            "and a face"
+        );
     }
 
     // A corner that drifted a thousandth is refused by a body at the default tolerance, and accepted when that
@@ -121,9 +126,9 @@ fn a_body_hands_its_own_tolerance_to_its_parts_and_judges_them_by_it() {
     let mut forgiving = box_body();
     forgiving.vertices[0].tolerance = Tolerance::for_scale(1.0e5);
     assert!(
-        forgiving.vertices[0].tolerance.linear > 1e-3,
+        forgiving.vertices[0].tolerance.linear() > 1e-3,
         "the corner states a tolerance wide enough to hold the drift: {}",
-        forgiving.vertices[0].tolerance.linear
+        forgiving.vertices[0].tolerance.linear()
     );
     assert_eq!(
         drift(&forgiving, 1e-3),

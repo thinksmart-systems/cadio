@@ -36,10 +36,10 @@ fn validate_revolve_inputs(
     axis: Axis,
     tolerance: Tolerance,
 ) -> Result<(Vec<Segment>, Vector3, Vec<Point3>), KernelError> {
-    if !(tolerance.linear.is_finite()
-        && tolerance.linear > 0.0
-        && tolerance.angular.is_finite()
-        && tolerance.angular > 0.0)
+    if !(tolerance.linear().is_finite()
+        && tolerance.linear() > 0.0
+        && tolerance.angular().is_finite()
+        && tolerance.angular() > 0.0)
     {
         return Err(KernelError::Degenerate {
             what: "tolerance must be positive and finite",
@@ -80,7 +80,7 @@ fn validate_revolve_inputs(
     // first lets a plane at x = 5 through, and a straight segment in it sweeps a
     // hyperboloid, not a plane, cylinder or cone.
     let parallel = u.dot(plane.normal).abs() <= 1e-9;
-    let through = plane.offset_of(Point3::new(0.0, 0.0, 0.0)).abs() <= tolerance.linear.max(1e-9);
+    let through = plane.offset_of(Point3::new(0.0, 0.0, 0.0)).abs() <= tolerance.linear().max(1e-9);
     if !parallel || !through {
         return Err(KernelError::unsupported(
             Capability::Revolve,
@@ -357,7 +357,7 @@ pub fn revolve_angle(
         });
     }
     let abs_angle = angle_radians.abs();
-    let angle_tol = tolerance.angular.max(1e-9);
+    let angle_tol = tolerance.angular().max(1e-9);
     if abs_angle <= angle_tol {
         return Err(KernelError::unsupported(
             Capability::Revolve,
@@ -383,13 +383,13 @@ pub fn revolve_angle(
     for &pt in &start_points {
         let (_, r) = axial_radius(pt, u);
         let chord_start_end = 2.0 * r * (abs_angle * 0.5).sin();
-        if abs_angle < std::f64::consts::PI && chord_start_end <= tolerance.linear {
+        if abs_angle < std::f64::consts::PI && chord_start_end <= tolerance.linear() {
             return Err(KernelError::Degenerate {
                 what: "revolve angle is too small for the profile's radius and tolerance",
             });
         }
         let chord_gap = 2.0 * r * (gap_angle * 0.5).sin();
-        if abs_angle > std::f64::consts::PI && chord_gap <= tolerance.linear {
+        if abs_angle > std::f64::consts::PI && chord_gap <= tolerance.linear() {
             return Err(KernelError::unsupported(
                 Capability::Revolve,
                 "partial revolve angle leaves start and end caps within tolerance \

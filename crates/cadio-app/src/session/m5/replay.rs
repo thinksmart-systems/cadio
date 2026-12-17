@@ -114,9 +114,9 @@ fn unique<T>(mut candidates: impl Iterator<Item = T>) -> Option<T> {
 
 fn surviving_face(body: &Body, support: Plane) -> Option<EntityId> {
     unique(support_planes(body).filter_map(|(id, plane)| {
-        ((plane.normal - support.normal).length() <= body.tolerance.angular
-            && support.offset_of(plane.origin).abs() <= body.tolerance.linear)
-            .then_some(id)
+        ((plane.normal - support.normal).length() <= body.tolerance.angular()
+            && support.offset_of(plane.origin).abs() <= body.tolerance.linear())
+        .then_some(id)
     }))
 }
 
@@ -157,7 +157,7 @@ impl Support {
             // Finishes can replace a support with a new face. Only a unique
             // oriented support is safe across changes to the generating recipe.
             Self::Stock { normal, .. } => unique(support_planes(body).filter_map(|(id, plane)| {
-                ((plane.normal - normal).length() <= body.tolerance.angular).then_some(id)
+                ((plane.normal - normal).length() <= body.tolerance.angular()).then_some(id)
             })),
             Self::Bore { id } => cylinders(body, Sense::Reversed)
                 .find(|(fid, _)| *fid == id)
@@ -180,7 +180,7 @@ impl Support {
                 let stock = cut.stock;
                 let source = stock.body.as_deref()?;
                 let (found, local) = unique(support_planes(source).filter(|(_, plane)| {
-                    (plane.normal - normal).length() <= source.tolerance.angular
+                    (plane.normal - normal).length() <= source.tolerance.angular()
                 }))?;
                 if id != found {
                     return None;
@@ -210,10 +210,10 @@ impl Support {
                 }
                 let tol = body.tolerance;
                 unique(cylinders(body, Sense::Reversed).filter_map(|(id, c)| {
-                    (wall.axis.cross(c.axis).length() <= tol.angular
-                        && (wall.origin - c.origin).cross(wall.axis).length() <= tol.linear
-                        && (wall.radius - c.radius).abs() <= tol.linear)
-                        .then_some(id)
+                    (wall.axis.cross(c.axis).length() <= tol.angular()
+                        && (wall.origin - c.origin).cross(wall.axis).length() <= tol.linear()
+                        && (wall.radius - c.radius).abs() <= tol.linear())
+                    .then_some(id)
                 }))
             }
         }
@@ -236,7 +236,7 @@ impl DirectEdit {
                     let source = cut.stock.body.as_deref()?;
                     let (id, local) = unique(support_planes(source).filter(|(_, local)| {
                         (cut.stock.placement.apply_plane(*local).normal - selected.normal).length()
-                            <= current.tolerance.angular
+                            <= current.tolerance.angular()
                     }))?;
                     Support::Stock {
                         id,

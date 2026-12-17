@@ -33,10 +33,10 @@ pub(super) fn prepare_pair(
                     .filter_map(|c| c.pcurve.as_ref())
                     .any(|pc| {
                         let p = pc.point_at(0.);
-                        p.x < domain.u0 - tolerance.linear
-                            || p.x > domain.u1 + tolerance.linear
-                            || p.y < domain.v0 - tolerance.linear
-                            || p.y > domain.v1 + tolerance.linear
+                        p.x < domain.u0 - tolerance.linear()
+                            || p.x > domain.u1 + tolerance.linear()
+                            || p.y < domain.v0 - tolerance.linear()
+                            || p.y > domain.v1 + tolerance.linear()
                     })
             {
                 face.domain = None;
@@ -251,7 +251,7 @@ pub(super) fn surface_period_u(surface: &SurfaceDef, tolerance: Tolerance) -> Op
         return None;
     };
     let ([u0, u1], [v0, v1]) = patch.domain();
-    let admitted = (tolerance.linear * 100.0).max(1e-9);
+    let admitted = (tolerance.linear() * 100.0).max(1e-9);
     let closes = (0..=4).all(|step| {
         let v = v0 + (v1 - v0) * step as f64 / 4.0;
         surface
@@ -292,7 +292,7 @@ pub(super) fn closing_rims(
         let first = samples[0];
         let degenerate = samples
             .iter()
-            .all(|point| point.distance(first) <= tolerance.linear * 10.0);
+            .all(|point| point.distance(first) <= tolerance.linear() * 10.0);
         if degenerate {
             continue;
         }
@@ -340,7 +340,7 @@ pub(super) fn fitted_line(
     if samples.len() >= 17
         && let Some((centre, normal, radius)) = circumcircle(samples[0], samples[8], samples[16])
     {
-        let admitted = (tolerance.linear * 100.0).max(radius * 1e-7);
+        let admitted = (tolerance.linear() * 100.0).max(radius * 1e-7);
         let on_circle = samples.iter().all(|point| {
             let offset = Vector3::from(*point) - Vector3::from(centre);
             ((offset - normal * offset.dot(normal)).length() - radius).abs()
@@ -360,7 +360,7 @@ pub(super) fn fitted_line(
     }
     // A line that is neither a straight run nor a circle is the surface's own parameter line, fitted
     // to the tolerance this operation is graded at.
-    crate::nurbs_ops::fit_cubic_curve(at, (tolerance.linear * 0.1).max(1e-12), 128)
+    crate::nurbs_ops::fit_cubic_curve(at, (tolerance.linear() * 0.1).max(1e-12), 128)
         .ok()
         .map(CurveDef::Nurbs)
 }
@@ -410,7 +410,7 @@ pub(super) fn face_bounds(
                 format!("face {} has no mesh this build can bound", face.value()),
             ));
         };
-        out.push(box_.expanded(tolerance.linear * 4.0));
+        out.push(box_.expanded(tolerance.linear() * 4.0));
     }
     Ok(out)
 }
@@ -496,7 +496,7 @@ pub(super) fn face_domain(body: &Body, face: &Face, tolerance: Tolerance) -> Opt
             u1 = u0 + period.abs();
         }
     }
-    if (v1 - v0).abs() <= tolerance.linear {
+    if (v1 - v0).abs() <= tolerance.linear() {
         // A rim at one latitude: the winding says which side of it the face lies on, and the
         // surface says how far that side reaches.
         let sense = if face.sense == Sense::Forward {
@@ -514,7 +514,7 @@ pub(super) fn face_domain(body: &Body, face: &Face, tolerance: Tolerance) -> Opt
         } else {
             sign_u * sense
         };
-        let reach = body.extent().max(tolerance.linear * 100.0);
+        let reach = body.extent().max(tolerance.linear() * 100.0);
         match surface {
             SurfaceDef::Sphere { .. } => {
                 if sign >= 0.0 {
@@ -608,8 +608,8 @@ pub(super) fn outside_trim(
             Some(CurveDef::Circle { centre, radius, .. }) => project(*centre) + radius,
             _ => return false,
         };
-        bound = bound.max(extent + edge.tolerance.linear);
+        bound = bound.max(extent + edge.tolerance.linear());
     }
-    let margin = tolerance.linear.max(face.tolerance.linear) + branch.max_error;
+    let margin = tolerance.linear().max(face.tolerance.linear()) + branch.max_error;
     bound.is_finite() && curve.control.iter().all(|&p| project(p) > bound + margin)
 }

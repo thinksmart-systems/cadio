@@ -67,7 +67,7 @@ fn whole_ellipse(
         section = Some(curve);
         turned += span * coedge.sense.sign();
     }
-    if (turned.abs() - std::f64::consts::TAU).abs() > tolerance.angular {
+    if (turned.abs() - std::f64::consts::TAU).abs() > tolerance.angular() {
         return None;
     }
     let curve = section?;
@@ -212,8 +212,8 @@ pub(super) fn split_band_levels(
             let along = normal.dot(axis);
             if !cut.closed
                 || span.abs() != std::f64::consts::TAU
-                || along.abs() <= tolerance.angular
-                || domain.u1 - domain.u0 < std::f64::consts::TAU - tolerance.angular
+                || along.abs() <= tolerance.angular()
+                || domain.u1 - domain.u0 < std::f64::consts::TAU - tolerance.angular()
             {
                 return Ok(None);
             }
@@ -241,19 +241,19 @@ pub(super) fn split_band_levels(
                 .curve_3d
                 .point_at(0.0)
                 .distance(cut.curve_3d.point_at(1.0))
-                <= (tolerance.linear * 100.0).max(1e-6);
+                <= (tolerance.linear() * 100.0).max(1e-6);
         let mut stated: Option<f64> = None;
         for step in 0..=4 {
             let point = cut.pcurve.point_at(step as f64 / 4.0);
             match stated {
-                Some(v) if (v - point.y).abs() > (tolerance.linear * 100.0).max(1e-6) => {
+                Some(v) if (v - point.y).abs() > (tolerance.linear() * 100.0).max(1e-6) => {
                     return Ok(None);
                 }
                 _ => stated = Some(point.y),
             }
         }
         let Some(v) = stated else { return Ok(None) };
-        if v <= domain.v0 + tolerance.linear || v >= domain.v1 - tolerance.linear {
+        if v <= domain.v0 + tolerance.linear() || v >= domain.v1 - tolerance.linear() {
             continue;
         }
         if is_closed {
@@ -308,7 +308,7 @@ pub(super) fn split_band_levels(
     sections.push((domain.v1, Vector3::ZERO, None));
     if sections
         .windows(2)
-        .any(|p| p[1].0 - p[0].0 <= (p[1].1 - p[0].1).length() + tolerance.linear)
+        .any(|p| p[1].0 - p[0].0 <= (p[1].1 - p[0].1).length() + tolerance.linear())
     {
         return Ok(None);
     }
@@ -609,7 +609,7 @@ pub(super) fn exact_cut(
     }
     let analytical_or_sampled = |curve: &CurveDef| {
         pcurve::curve_on(surface, curve)
-            .filter(|pc| pcurve::agrees(surface, curve, pc, tolerance.linear))
+            .filter(|pc| pcurve::agrees(surface, curve, pc, tolerance.linear()))
             .or_else(|| sampled_pcurve(surface, curve, tolerance))
     };
     // A cut that is one circle is restated as that circle, so the faces either side of it share an
@@ -665,10 +665,10 @@ pub(super) fn circular_arc(
         .map(|point| point.distance(samples[0]))
         .fold(0.0_f64, f64::max)
         .max(samples[0].distance(samples[STEPS]));
-    if extent <= tolerance.linear || radius > extent * 1e3 {
+    if extent <= tolerance.linear() || radius > extent * 1e3 {
         return None;
     }
-    let admitted = (tolerance.linear * 100.0).max(extent * 1e-6);
+    let admitted = (tolerance.linear() * 100.0).max(extent * 1e-6);
     if !samples
         .iter()
         .all(|point| on_circle(*point, centre, normal, radius, admitted))
@@ -700,7 +700,7 @@ pub(super) fn circular_arc(
         total
     };
     // A cut shorter than the body's own tolerance cuts nothing, whatever arc it stands on.
-    if !span.is_finite() || radius * span.abs() <= tolerance.linear {
+    if !span.is_finite() || radius * span.abs() <= tolerance.linear() {
         return None;
     }
     Some(CurveDef::Circle {
@@ -737,7 +737,7 @@ pub(super) fn sampled_pcurve(
         let point = curve.point_at(step as f64 / STEPS as f64);
         let (u, v) = match pcurve::parameters(surface, point) {
             Some(parameters) => parameters,
-            None => surface.invert(point, None, (tolerance.linear * 0.1).max(1e-12))?,
+            None => surface.invert(point, None, (tolerance.linear() * 0.1).max(1e-12))?,
         };
         let u = match (period, previous) {
             (Some(period), Some(previous)) if wraps => {
@@ -1059,7 +1059,7 @@ pub(super) fn cell_ring(cell: &CellData, tolerance: Tolerance) -> Vec<Point3> {
             let point = coedge.curve.point_at(t);
             if points
                 .last()
-                .is_none_or(|last: &Point3| last.distance(point) > tolerance.linear)
+                .is_none_or(|last: &Point3| last.distance(point) > tolerance.linear())
             {
                 points.push(point);
             }
@@ -1070,7 +1070,7 @@ pub(super) fn cell_ring(cell: &CellData, tolerance: Tolerance) -> Vec<Point3> {
 
 /// Whether two cells' coedges are the same rim: the same run of the same curve.
 pub(super) fn same_coedge(one: &CellCoedge, other: &CellCoedge, tolerance: Tolerance) -> bool {
-    let near = |a: Point3, b: Point3| a.distance(b) <= (tolerance.linear * 100.0).max(1e-9);
+    let near = |a: Point3, b: Point3| a.distance(b) <= (tolerance.linear() * 100.0).max(1e-9);
     let ends = (near(one.from, other.from) && near(one.to, other.to))
         || (near(one.from, other.to) && near(one.to, other.from));
     ends && curve_direction(&one.curve, &other.curve, tolerance).is_some()
@@ -1103,14 +1103,14 @@ pub(super) fn dome_cell_probe(body: &Body, face: EntityId, tolerance: Tolerance)
         let middle = one + (two - one) * 0.5;
         return Some(
             surface
-                .closest_point(middle, face.domain, tolerance.linear)?
+                .closest_point(middle, face.domain, tolerance.linear())?
                 .point,
         );
     }
     // Polar-wrapping loops on a sphere or closed-azimuth NURBS dome enclose a pole or equatorial belt
     // whose 2D loop is open in `u`. Check before `sheet_face_probe` so a small chord deviation along
     // `v = const` is not mistaken for a closed 2D loop on the rim itself.
-    let linear_tol = (tolerance.linear * 100.0).max(1e-6);
+    let linear_tol = (tolerance.linear() * 100.0).max(1e-6);
     let polar_dome = match &surface {
         SurfaceDef::Sphere { .. } => surface_period_u(&surface, tolerance).map(|period| {
             (
@@ -1245,7 +1245,7 @@ fn band_probe(body: &Body, face: &Face, surface: &SurfaceDef) -> Option<Point3> 
                 span,
                 ..
             } if span.abs() == std::f64::consts::TAU
-                && normal.dot(axis).abs() > body.tolerance.angular =>
+                && normal.dot(axis).abs() > body.tolerance.angular() =>
             {
                 Some((centre - ray).dot(normal) / normal.dot(axis))
             }

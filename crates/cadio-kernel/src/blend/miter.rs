@@ -167,7 +167,9 @@ pub(super) fn blend_two_edge_miter_variable(
             let dir = (pts[idx] - pts[far_idx])
                 .normalized()
                 .unwrap_or(Vector3::new(1.0, 0.0, 0.0));
-            let s_cut = (target - pts[far_idx]).dot(dir).max(tolerance.linear * 4.0);
+            let s_cut = (target - pts[far_idx])
+                .dot(dir)
+                .max(tolerance.linear() * 4.0);
             let k_cut = if from_end {
                 let mut k_last = 0usize;
                 for k in 0..last {
@@ -662,16 +664,16 @@ fn assemble_variable_miter_pair(
                             && ce != ns
                             && let (Some(p0), Some(p1)) = (sink.point_of(ce), sink.point_of(ns))
                         {
-                            if p0.distance(pa) <= tolerance.linear * 32.0
-                                && p1.distance(pb) <= tolerance.linear * 32.0
+                            if p0.distance(pa) <= tolerance.linear() * 32.0
+                                && p1.distance(pb) <= tolerance.linear() * 32.0
                             {
                                 patched.push(Coedge {
                                     edge: arc_edge,
                                     sense: Sense::Forward,
                                     pcurve: None,
                                 });
-                            } else if p0.distance(pb) <= tolerance.linear * 32.0
-                                && p1.distance(pa) <= tolerance.linear * 32.0
+                            } else if p0.distance(pb) <= tolerance.linear() * 32.0
+                                && p1.distance(pa) <= tolerance.linear() * 32.0
                             {
                                 patched.push(Coedge {
                                     edge: arc_edge,
@@ -743,7 +745,7 @@ pub(super) fn blend_variable_corner_component(
         let r0 = radii[0];
         if !radii
             .iter()
-            .all(|&r| (r - r0).abs() <= tolerance.linear * 64.0)
+            .all(|&r| (r - r0).abs() <= tolerance.linear() * 64.0)
         {
             return Err(refuse(
                 "incident edges meeting at an N >= 3 corner must evaluate to a matching corner radius",
@@ -785,7 +787,7 @@ pub(super) fn blend_variable_corner_component(
             .get(&v1.value())
             .copied()
             .unwrap_or_else(|| law.eval(1.0));
-        if (r_start - r_end).abs() <= tolerance.linear * 32.0 {
+        if (r_start - r_end).abs() <= tolerance.linear() * 32.0 {
             continue;
         }
         let free_at_0 = v_edges.get(&v0.value()).map_or(0, Vec::len) == 1;
@@ -859,7 +861,7 @@ fn morph_corner_strip_far_end(
     tolerance: Tolerance,
 ) -> Result<Body, KernelError> {
     let mut out = body.clone();
-    let reach = tolerance.linear * 32.0;
+    let reach = tolerance.linear() * 32.0;
     let va_id = out
         .vertices
         .iter()

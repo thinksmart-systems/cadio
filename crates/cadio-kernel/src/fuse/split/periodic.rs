@@ -26,7 +26,7 @@ pub(super) fn partition(
     };
     let axis = axis.normalized()?;
     let domain = face.domain?;
-    if (domain.u1 - domain.u0 - TAU).abs() > tolerance.angular
+    if (domain.u1 - domain.u0 - TAU).abs() > tolerance.angular()
         || face.loops.iter().any(|r| r.internal)
     {
         return None;
@@ -41,13 +41,13 @@ pub(super) fn partition(
                 normal,
                 span,
                 ..
-            } if (span.abs() - TAU).abs() <= tolerance.angular
-                && normal.cross(axis).length() <= tolerance.angular =>
+            } if (span.abs() - TAU).abs() <= tolerance.angular()
+                && normal.cross(axis).length() <= tolerance.angular() =>
             {
                 rims.push((*centre - *origin).dot(axis))
             }
             CurveDef::Line { direction, .. }
-                if direction.cross(axis).length() <= tolerance.angular => {}
+                if direction.cross(axis).length() <= tolerance.angular() => {}
             _ => return None,
         }
     }
@@ -73,7 +73,7 @@ pub(super) fn partition(
             low = low.min(v);
             high = high.max(v);
         }
-        if low <= bottom + tolerance.linear || high >= top - tolerance.linear {
+        if low <= bottom + tolerance.linear() || high >= top - tolerance.linear() {
             return None;
         }
         let (mut left, mut right) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -93,20 +93,20 @@ pub(super) fn partition(
     sections.sort_by(|a, b| a.low.total_cmp(&b.low));
     let separated = sections
         .windows(2)
-        .all(|p| p[1].low - p[0].high > tolerance.linear);
+        .all(|p| p[1].low - p[0].high > tolerance.linear());
     let bands = separated
         && sections
             .iter()
-            .all(|s| (s.winding.abs() - TAU).abs() <= tolerance.angular);
+            .all(|s| (s.winding.abs() - TAU).abs() <= tolerance.angular());
     if !bands {
         for (i, s) in sections.iter().enumerate() {
-            if s.winding.abs() > tolerance.angular || 2. * s.half >= TAU {
+            if s.winding.abs() > tolerance.angular() || 2. * s.half >= TAU {
                 return None;
             }
             for t in &sections[..i] {
                 let d = (s.centre - t.centre).rem_euclid(TAU);
-                if s.low - t.high <= tolerance.linear
-                    && d.min(TAU - d) <= s.half + t.half + tolerance.angular
+                if s.low - t.high <= tolerance.linear()
+                    && d.min(TAU - d) <= s.half + t.half + tolerance.angular()
                 {
                     return None;
                 }

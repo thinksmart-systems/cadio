@@ -340,7 +340,7 @@ fn the_context_states_the_projects_own_tolerance() {
     )
     .expect("a project");
     let context = Context::from_manifest(&manifest);
-    assert!((context.tolerance.linear - 0.2).abs() < 1e-12);
+    assert!((context.tolerance.linear() - 0.2).abs() < 1e-12);
     assert!(
         context.header().ends_with("tol=0.2"),
         "{}",

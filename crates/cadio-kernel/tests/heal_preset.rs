@@ -892,12 +892,12 @@ fn local_tolerance_sewing_does_not_bloat_unrelated_entities() {
     let tight_edges = healed
         .edges
         .iter()
-        .filter(|e| e.tolerance.linear <= 1e-5)
+        .filter(|e| e.tolerance.linear() <= 1e-5)
         .count();
     let tight_vertices = healed
         .vertices
         .iter()
-        .filter(|v| v.tolerance.linear <= 1e-5)
+        .filter(|v| v.tolerance.linear() <= 1e-5)
         .count();
     assert!(
         tight_edges >= 10,
@@ -1049,11 +1049,11 @@ fn three_edge_sliver_face_collapses_with_cumulative_tolerance() {
     let max_v_tol = healed
         .vertices
         .iter()
-        .map(|v| v.tolerance.linear)
+        .map(|v| v.tolerance.linear())
         .fold(0.0_f64, f64::max);
     assert!(
-        max_v_tol > base_tol.linear + 0.04,
+        max_v_tol > base_tol.linear() + 0.04,
         "surviving vertex tolerance {max_v_tol} should accumulate onto base_tol {}",
-        base_tol.linear
+        base_tol.linear()
     );
 }

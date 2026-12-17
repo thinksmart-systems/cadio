@@ -29,7 +29,7 @@ impl FaceChange {
         let SurfaceDef::Plane { normal: source, .. } = *body.surface(face.surface)? else {
             return None;
         };
-        if face.sense != sense || (source - normal).length() > body.tolerance.angular {
+        if face.sense != sense || (source - normal).length() > body.tolerance.angular() {
             return None;
         }
         let (_, plane) = support_planes(body).find(|(fid, _)| *fid == id)?;
@@ -49,7 +49,7 @@ impl FaceChange {
                 let (_, plane) = support_planes(body)
                     .find(|(id, plane)| {
                         ids == [*id]
-                            && (plane.normal - target.normal).length() <= body.tolerance.angular
+                            && (plane.normal - target.normal).length() <= body.tolerance.angular()
                     })
                     .ok_or(KernelError::Degenerate {
                         what: "replacement plane lost its parallel support",

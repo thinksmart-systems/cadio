@@ -1,0 +1,776 @@
+//! GPU mesh upload, uniform/material state updates, picking, readback, and command encoding.
+
+use super::*;
+
+impl Renderer {
+    /// How finely the curved faces have to be drawn at this projection, in chords per band.
+    ///
+    /// The same rule the CPU frame uses — a chord every few pixels, and a piece per degree of
+    /// turning — bucketed so a dolly does not rebuild the mesh on every frame.
+    pub fn density(
+        scene: &[cadio_viewer::SceneEntity],
+        camera: &cadio_viewer::CameraState,
+        viewport: cadio_viewer::Viewport,
+    ) -> usize {
+        scene
+            .iter()
+            .filter(|entity| drawn(entity))
+            .flat_map(|entity| entity.bands.iter())
+            .map(|band| band.segments(camera, viewport))
+            .max()
+            .unwrap_or(48)
+            // Bucketed to eight chords, not to a power of two: rounding 360 up to 512 would spend
+            // forty per cent more triangles to draw the same wall.
+            .clamp(16, 512)
+            .div_ceil(8)
+            * 8
+    }
+
+    /// How finely the model's edges have to be drawn at this projection, in chords per curve.
+    ///
+    /// Tracked separately from curved bands so zooming in or fitting after a resize still
+    /// re-uploads faceted circular edges even when `density` stays fixed at 360 or 48.
+    pub fn edge_density(
+        scene: &[cadio_viewer::SceneEntity],
+        camera: &cadio_viewer::CameraState,
+        viewport: cadio_viewer::Viewport,
+    ) -> usize {
+        scene
+            .iter()
+            .filter(|entity| drawn(entity))
+            .flat_map(|entity| entity.edges.iter())
+            .map(|curve| curve.segments(camera, viewport))
+            .max()
+            .unwrap_or(1)
+            .clamp(1, 4096)
+            .div_ceil(8)
+            * 8
+    }
+
+    /// The scene as a vertex buffer. Call it when the model changes, not every frame.
+    pub fn upload(
+        &self,
+        scene: &[cadio_viewer::SceneEntity],
+        camera: &cadio_viewer::CameraState,
+        viewport: cadio_viewer::Viewport,
+    ) -> Mesh {
+        self.upload_studio(scene, camera, viewport, false)
+    }
+
+    pub(crate) fn upload_studio(
+        &self,
+        scene: &[cadio_viewer::SceneEntity],
+        camera: &cadio_viewer::CameraState,
+        viewport: cadio_viewer::Viewport,
+        reference: bool,
+    ) -> Mesh {
+        let mut vertices: Vec<Vertex> = Vec::new();
+        for (visible, entity) in scene.iter().filter(|entity| drawn(entity)).enumerate() {
+            let visible = visible as u32;
+            let start = vertices.len();
+            // An identity has to say which entity as well as which face: two bodies both have
+            // a face nought. The two are packed into one integer, which is what the id pass
+            // writes and what a pick unpacks.
+            push_entity_faces(&mut vertices, entity, visible);
+            for (piece, band) in entity.bands.iter().enumerate() {
+                let owner = entity.band_owners.get(piece).copied().unwrap_or(piece);
+                // A band is drawn as finely as it is large on screen, not at a fixed rate: the
+                // count comes from the projection, which is the difference between a wall and a
+                // run of facets when a person zooms in.
+                let segments = band.segments(camera, viewport);
+                push_band(&mut vertices, band, pack(visible, owner), segments);
+            }
+            // An open surface has no material side, so culling would erase it whenever a person looks
+            // from behind: it is carried twice, the second copy wound the other way round with its
+            // normals flipped. A closed body — every face of the model — needs none of this.
+            if !entity.closed {
+                let owned: Vec<Vertex> = vertices[start..].to_vec();
+                for triangle in owned.chunks(3) {
+                    for vertex in [triangle[0], triangle[2], triangle[1]] {
+                        vertices.push(Vertex {
+                            normal: [-vertex.normal[0], -vertex.normal[1], -vertex.normal[2]],
+                            ..vertex
+                        });
+                    }
+                }
+            }
+        }
+        if reference {
+            studio::motor(&mut vertices);
+        }
+        let empty = vertices.is_empty();
+        let (bounds_min, bounds_max) = if empty {
+            ([0.0; 3], [0.0; 3])
+        } else {
+            mesh_bounds(&vertices)
+        };
+        if empty {
+            // An empty scene still needs a buffer to bind.
+            vertices.push(Vertex {
+                position: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+                id: 0,
+                other: [0.0; 3],
+                side: 0.0,
+                edge_id: 0,
+            });
+        }
+        let count = if empty { 0 } else { vertices.len() as u32 };
+        let shadows = studio::shadows(
+            &self.device,
+            &vertices,
+            (bounds_min, bounds_max),
+            camera.z_up(),
+            reference,
+        );
+        let vertices = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("cadio vertices"),
+                contents: bytemuck::cast_slice(&vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        // The lines are the faces' own boundaries: a box's twelve edges, a ring's four rims, a
+        // tube's two. Taking them from the faces rather than from a separate edge list means the
+        // line and the surface it bounds cannot disagree about where the body is — and every
+        // line carries both the identity of the face it bounds and its own edge identity.
+        let mut edge_vertices: Vec<Vertex> = Vec::new();
+        for (visible, entity) in scene.iter().filter(|entity| drawn(entity)).enumerate() {
+            let visible = visible as u32;
+            // The lines are the model's own edges, sampled from the projection: a circle stays a
+            // circle at any zoom. There is deliberately no fallback that synthesises them from the
+            // faces' polygon boundaries — that fallback drew a cap's rim as its fifty-point ring
+            // *and* drew the far side's rings through the body, because a boundary is not an edge
+            // and carries no identity. A scene with no edges draws no lines.
+            for (index, curve) in entity.edges.iter().enumerate() {
+                // A scene that states its edges without owners still draws them: the identity falls
+                // back to the first face, which is what a one-face body means.
+                let owner = entity.edge_owners.get(index).copied().unwrap_or(0);
+                let points = curve.sampled(camera, viewport);
+                push_line(
+                    &mut edge_vertices,
+                    &points,
+                    pack(visible, owner),
+                    pack(visible, index),
+                );
+            }
+        }
+        let edge_count = edge_vertices.len() as u32;
+        let edges = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("cadio edges"),
+                contents: bytemuck::cast_slice(&edge_vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        Mesh {
+            generation: NEXT_MESH_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            vertices,
+            count,
+            edges,
+            edge_count,
+            bounds_min,
+            bounds_max,
+            shadows,
+        }
+    }
+
+    /// How many device pixels a logical pixel is, which is what a line's width is measured in.
+    pub fn set_line_scale(&self, scale: f32) {
+        self.line_scale.set(scale.max(0.25));
+    }
+
+    /// Draw the model see-through: translucent faces and every edge, hidden ones included.
+    pub fn set_ghost(&self, ghost: bool) {
+        self.ghost.set(ghost);
+    }
+
+    /// Which parts of the model this pass draws: faces, edges, or both.
+    pub fn set_parts(&self, faces: bool, edges: bool) {
+        self.faces.set(faces);
+        self.edges_on.set(edges);
+    }
+
+    /// Select the studio material preset used for surface shading (defaults to [`MaterialPreset::Clay`]).
+    pub fn set_material(&self, preset: MaterialPreset) {
+        self.material.set(preset);
+        self.pbr.borrow_mut().set_global_preset(preset);
+    }
+
+    /// Select the global viewport material by canonical name (built-in preset or loaded PBR pack).
+    pub fn set_material_by_name(&self, name: &str) -> bool {
+        if let Some(preset) = MaterialPreset::parse(name) {
+            self.set_material(preset);
+            return true;
+        }
+        self.pbr.borrow_mut().set_global_by_name(name)
+    }
+
+    /// Reconcile dynamic GPU texture layers and document unit scale with the active session.
+    pub fn sync_pbr_packs(
+        &self,
+        packs: &std::collections::BTreeMap<String, crate::session::LoadedPbrPack>,
+        unit_scale_mm: f32,
+    ) {
+        self.pbr
+            .borrow_mut()
+            .sync_packs(&self.queue, packs, unit_scale_mm);
+    }
+
+    /// Synchronize per-entity material overrides for `scene` (keyed by `entity.id.to_string()`).
+    pub fn apply_entity_materials(
+        &self,
+        scene: &[cadio_viewer::SceneEntity],
+        overrides: &std::collections::BTreeMap<String, String>,
+    ) {
+        self.pbr
+            .borrow_mut()
+            .apply_entity_materials(scene, overrides);
+    }
+
+    /// Keep reflection rays consistent with the viewer projection.
+    pub fn set_camera(&self, camera: &cadio_viewer::CameraState) {
+        let v = camera.view_from(cadio_viewer::Vec3::ZERO);
+        let w = f32::from(camera.projection() == cadio_viewer::Projection::Perspective);
+        self.camera_eye.set([v.x, v.y, v.z, w]);
+    }
+
+    /// Enable or disable the soft ground contact shadow under the scene (defaults to `false`).
+    pub fn set_ground_shadow(&self, enabled: bool) {
+        self.ground_shadow_on.set(enabled);
+    }
+
+    /// Replace the 3D viewport gizmo primitives rendered on top of the scene (defaults empty).
+    pub fn set_gizmos(&self, primitives: &[GizmoPrimitive]) {
+        let mut state = self.gizmos.borrow_mut();
+        if state.primitives == primitives {
+            return;
+        }
+        state.primitives.clear();
+        state.primitives.extend_from_slice(primitives);
+        if primitives.is_empty() {
+            state.solid_buffer = None;
+            state.solid_count = 0;
+            state.sweep_buffer = None;
+            state.sweep_count = 0;
+            return;
+        }
+        let mut solid = Vec::new();
+        let mut sweep = Vec::new();
+        for primitive in primitives {
+            tessellate_gizmo(primitive, &mut solid, &mut sweep);
+        }
+        state.solid_count = solid.len() as u32;
+        state.solid_buffer = if solid.is_empty() {
+            None
+        } else {
+            Some(
+                self.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("cadio gizmos"),
+                        contents: bytemuck::cast_slice(&solid),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    }),
+            )
+        };
+        state.sweep_count = sweep.len() as u32;
+        state.sweep_buffer = if sweep.is_empty() {
+            None
+        } else {
+            Some(
+                self.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("cadio gizmo sweep"),
+                        contents: bytemuck::cast_slice(&sweep),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    }),
+            )
+        };
+    }
+
+    /// Replace the active highlight list (up to [`MAX_HIGHLIGHTS`], first match wins).
+    pub fn set_highlights(&self, highlights: &[Highlight]) {
+        let mut stored = self.highlights.borrow_mut();
+        stored.clear();
+        stored.extend(highlights.iter().copied().take(MAX_HIGHLIGHTS));
+    }
+
+    /// What is selected: an identity packed the way a pick packs it, or zero for nothing.
+    pub fn set_highlight(&self, identity: u32, rgba: [f32; 4]) {
+        if identity == 0 || (identity >> 16) == 0 {
+            self.set_highlights(&[]);
+            return;
+        }
+        let (entity, face) = unpack(identity);
+        self.set_highlights(&[Highlight {
+            kind: HighlightKind::Face,
+            entity,
+            index: face,
+            rgba,
+        }]);
+    }
+
+    /// How many identity passes have been read back for picking.
+    pub fn pick_passes(&self) -> u64 {
+        self.pick_passes.get()
+    }
+
+    /// The identity a pick packs: the drawn entity's index and the face inside it.
+    pub fn identity(entity: u32, face: usize) -> u32 {
+        pack(entity, face)
+    }
+
+    /// The colour the body's own edges are drawn in, as sRGB bytes.
+    pub fn set_edge_colour(&self, rgb: (u8, u8, u8)) {
+        self.edge_colour.set(linear_edge(rgb.0, rgb.1, rgb.2));
+    }
+
+    /// Set the GPU section clipping plane (`[0; 4]` disables section clipping).
+    pub fn set_section_plane(&self, plane: [f32; 4]) {
+        self.section_plane.set(plane);
+    }
+
+    pub(super) fn section_active(&self) -> bool {
+        let p = self.section_plane.get();
+        p[0] * p[0] + p[1] * p[1] + p[2] * p[2] > 0.25
+    }
+
+    fn studio_shadows(&self, mesh: &Mesh) -> bool {
+        self.ground_shadow_on.get()
+            && mesh.count > 0
+            && self.faces.get()
+            && !self.ghost.get()
+            && !self.section_active()
+    }
+
+    fn uniforms(&self, mesh: &Mesh, view_projection: [[f32; 4]; 4]) -> Uniforms {
+        let stored = self.highlights.borrow();
+        let highlight_count = stored.len().min(MAX_HIGHLIGHTS) as u32;
+        let mut highlights = [bytemuck::Zeroable::zeroed(); MAX_HIGHLIGHTS];
+        for (dst, src) in highlights.iter_mut().zip(stored.iter().copied()) {
+            *dst = GpuHighlight::from(src);
+        }
+        let (material, metallic) = self.material.get().studio_uniforms();
+        let half_line = 0.625 * self.line_scale.get();
+        Uniforms {
+            // WGSL matrices are column-major and the viewer's is row-major, so it is
+            // transposed on the way to the shader. Getting this wrong does not shift the
+            // picture, it shears it: the first version drew a diagonal band across the
+            // viewport and every other test still passed.
+            view_projection: transpose(view_projection),
+            light: [0.56, 0.76, 0.33, 0.0],
+            edge_colour: studio::edge_colour(self),
+            viewport: [
+                self.width as f32,
+                self.height as f32,
+                half_line,
+                if self.studio_shadows(mesh) {
+                    9.0 * self.line_scale.get()
+                } else {
+                    0.
+                },
+            ],
+            clip_plane: self.section_plane.get(),
+            camera_eye: self.camera_eye.get(),
+            material,
+            metallic,
+            highlight_count,
+            _padding: [0; 2],
+            highlights,
+        }
+    }
+
+    fn ensure_readback<'a>(
+        &self,
+        slot: &'a std::cell::RefCell<Option<wgpu::Buffer>>,
+        label: &'static str,
+        size: u64,
+    ) -> std::cell::RefMut<'a, wgpu::Buffer> {
+        std::cell::RefMut::map(slot.borrow_mut(), |cached| {
+            cached.get_or_insert_with(|| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                })
+            })
+        })
+    }
+
+    /// Which face is under this pixel, or `None` where there is nothing.
+    ///
+    /// Caches the full identity image per `(mesh.generation, view_projection, clip_plane)` so
+    /// repeated queries on a stationary camera need no GPU pass or blocking poll.
+    pub fn pick(
+        &self,
+        mesh: &Mesh,
+        view_projection: [[f32; 4]; 4],
+        x: u32,
+        y: u32,
+    ) -> Option<(u32, u32)> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let bits = matrix_bits(view_projection);
+        let clip_bits = self.section_plane.get().map(f32::to_bits);
+        let pixels = (self.width as usize) * (self.height as usize);
+        let pixel_index = (y as usize) * (self.width as usize) + (x as usize);
+        if let Some(cache) = self.pick_cache.borrow().as_ref()
+            && cache.mesh_generation == mesh.generation
+            && cache.matrix_bits == bits
+            && cache.clip_bits == clip_bits
+        {
+            return unpack_pick(cache.ids[pixel_index]);
+        }
+
+        let mut ids = self
+            .pick_cache
+            .borrow_mut()
+            .take()
+            .map_or_else(Vec::new, |mut c| {
+                c.ids.clear();
+                c.ids
+            });
+        let answer = if mesh.count == 0 {
+            ids.resize(pixels, 0);
+            None
+        } else {
+            self.pbr.borrow_mut().sync(&self.queue);
+            self.queue.write_buffer(
+                &self.uniforms,
+                0,
+                bytemuck::bytes_of(&self.uniforms(mesh, view_projection)),
+            );
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("cadio ids"),
+                });
+            self.encode_ids(mesh, &mut encoder);
+            ids.reserve(pixels);
+            self.readback_texture(
+                self.targets.ids.texture(),
+                &self.pick_readback,
+                "cadio id readback",
+                encoder,
+                |row| ids.extend_from_slice(bytemuck::cast_slice(row)),
+            );
+            self.pick_passes.set(self.pick_passes.get() + 1);
+            ids.get(pixel_index).copied().and_then(unpack_pick)
+        };
+        *self.pick_cache.borrow_mut() = Some(PickCache {
+            mesh_generation: mesh.generation,
+            matrix_bits: bits,
+            clip_bits,
+            ids,
+        });
+        answer
+    }
+
+    fn readback_texture(
+        &self,
+        texture: &wgpu::Texture,
+        slot: &std::cell::RefCell<Option<wgpu::Buffer>>,
+        label: &'static str,
+        mut encoder: wgpu::CommandEncoder,
+        mut on_chunk: impl FnMut(&[u8]),
+    ) {
+        let unpadded = self.width * 4;
+        let bytes_per_row = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let readback = self.ensure_readback(
+            slot,
+            label,
+            u64::from(bytes_per_row) * u64::from(self.height),
+        );
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(self.height),
+                },
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        if let Ok(mapped) = slice.get_mapped_range() {
+            if bytes_per_row == unpadded {
+                on_chunk(&mapped[..(unpadded * self.height) as usize]);
+            } else {
+                for row in 0..self.height as usize {
+                    let start = row * (bytes_per_row as usize);
+                    on_chunk(&mapped[start..start + unpadded as usize]);
+                }
+            }
+        }
+        readback.unmap();
+    }
+
+    /// The size the target actually is, which is **not** always the size that was asked for: an adapter
+    /// with a 2048 limit clamps a larger request, and a frame read back at the asked-for size would then
+    /// be the wrong number of bytes for its dimensions.
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    // The single-sample pass supplies both unambiguous face IDs and a depth texture
+    // readable on every backend. Only an actual pick copies IDs back to the CPU.
+    fn encode_ids(&self, mesh: &Mesh, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("cadio ids"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.targets.ids,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.targets.pick_depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(if self.section_active() {
+            &self.picking_section
+        } else {
+            &self.picking
+        });
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+        pass.draw(0..mesh.count, 0..1);
+    }
+
+    fn encode_scene(
+        &self,
+        mesh: &Mesh,
+        view_projection: [[f32; 4]; 4],
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        self.pbr.borrow_mut().sync(&self.queue);
+        self.queue.write_buffer(
+            &self.uniforms,
+            0,
+            bytemuck::bytes_of(&self.uniforms(mesh, view_projection)),
+        );
+
+        if self.studio_shadows(mesh) {
+            self.encode_ids(mesh, encoder);
+        }
+        let ghost = self.ghost.get();
+        let faces = self.faces.get();
+        let edges_on = self.edges_on.get();
+        let section_active = self.section_active();
+        if section_active && mesh.count > 0 && !ghost && faces {
+            let cap = section_cap_quad(self.section_plane.get(), mesh.bounds_min, mesh.bounds_max);
+            self.queue
+                .write_buffer(&self.section_cap_buffer, 0, bytemuck::cast_slice(&cap));
+        }
+
+        let (has_face_highlights, has_any_highlights) = {
+            let highlights = self.highlights.borrow();
+            (
+                highlights
+                    .iter()
+                    .any(|h| matches!(h.kind, HighlightKind::Face | HighlightKind::Entity)),
+                !highlights.is_empty(),
+            )
+        };
+
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cadio"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.targets.colour,
+                    resolve_target: Some(&self.targets.resolved),
+                    ops: wgpu::Operations {
+                        // Transparent, not a colour: the frame is drawn *over* the sheet and the
+                        // ground grid, and an opaque clear hides both — which is what a person
+                        // saw as "the scene went grey and the grid vanished".
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.targets.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if mesh.count > 0 && !ghost && faces {
+                if section_active {
+                    pass.set_pipeline(&self.surface_section);
+                    pass.set_bind_group(0, &self.bind_group, &[]);
+                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.draw(0..mesh.count, 0..1);
+
+                    pass.set_pipeline(&self.section_stencil);
+                    pass.set_bind_group(0, &self.bind_group, &[]);
+                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.draw(0..mesh.count, 0..1);
+
+                    pass.set_pipeline(&self.section_cap);
+                    pass.set_stencil_reference(0);
+                    pass.set_bind_group(0, &self.bind_group, &[]);
+                    pass.set_vertex_buffer(0, self.section_cap_buffer.slice(..));
+                    pass.draw(0..6, 0..1);
+                } else {
+                    pass.set_pipeline(&self.surface);
+                    pass.set_bind_group(0, &self.bind_group, &[]);
+                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.draw(0..mesh.count, 0..1);
+                }
+            }
+            if self.studio_shadows(mesh) {
+                pass.set_pipeline(&self.ground_shadow);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_vertex_buffer(0, mesh.shadows.0.slice(..));
+                pass.draw(0..mesh.shadows.1, 0..1);
+            }
+            if mesh.count > 0 && ghost {
+                pass.set_pipeline(&self.ghost_surface);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.draw(0..mesh.count, 0..1);
+            }
+            // The lines go through the same depth attachment the faces just filled, which is the
+            // whole point: occlusion is the hardware's answer, not a comparison of a face's mean
+            // depth against a chord's.
+            if has_face_highlights && mesh.count > 0 && (faces || ghost) {
+                pass.set_pipeline(&self.highlight_faces);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.draw(0..mesh.count, 0..1);
+            }
+            if mesh.edge_count > 0 && (edges_on || ghost) {
+                let pipeline = if ghost {
+                    &self.ghost_edges
+                } else {
+                    &self.edges
+                };
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_vertex_buffer(0, mesh.edges.slice(..));
+                pass.draw(0..mesh.edge_count, 0..1);
+            }
+            if has_any_highlights && mesh.edge_count > 0 && (edges_on || faces || ghost) {
+                pass.set_pipeline(&self.highlight_lines);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_vertex_buffer(0, mesh.edges.slice(..));
+                pass.draw(0..mesh.edge_count, 0..1);
+            }
+            let gizmos = self.gizmos.borrow();
+            if gizmos.solid_count > 0
+                && let Some(ref solid_buffer) = gizmos.solid_buffer
+            {
+                pass.set_pipeline(&self.gizmo_xray);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_vertex_buffer(0, solid_buffer.slice(..));
+                pass.draw(0..gizmos.solid_count, 0..1);
+
+                pass.set_pipeline(&self.gizmo_solid);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_vertex_buffer(0, solid_buffer.slice(..));
+                pass.draw(0..gizmos.solid_count, 0..1);
+            }
+            if gizmos.sweep_count > 0
+                && let Some(ref sweep_buffer) = gizmos.sweep_buffer
+            {
+                pass.set_pipeline(&self.gizmo_sweep);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_vertex_buffer(0, sweep_buffer.slice(..));
+                pass.draw(0..gizmos.sweep_count, 0..1);
+            }
+        }
+    }
+
+    /// Encode a CAD frame into an RGBA8 or BGRA8 UNORM native compositor attachment.
+    pub fn encode_display(
+        &self,
+        mesh: &Mesh,
+        view_projection: [[f32; 4]; 4],
+        target: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        self.encode_scene(mesh, view_projection, encoder);
+        self.encode_present(target, format, encoder);
+    }
+
+    /// Re-present the last encoded scene without re-running the 3D scene pass.
+    pub fn encode_present(
+        &self,
+        target: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        debug_assert!(matches!(
+            format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+        ));
+        self.presentation
+            .encode(&self.device, encoder, target, format);
+    }
+
+    /// Read back the headless frame as BGRA8. The sRGB channels encode linear-premultiplied
+    /// colour so the capture can composite it over its background in linear space.
+    pub fn render(&self, mesh: &Mesh, view_projection: [[f32; 4]; 4]) -> Vec<u8> {
+        let (width, height) = self.size();
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let target = self
+            .capture_target
+            .get_or_init(|| presentation::capture_target(&self.device, width, height));
+        self.encode_scene(mesh, view_projection, &mut encoder);
+        self.presentation.encode(
+            &self.device,
+            &mut encoder,
+            &target.create_view(&Default::default()),
+            presentation::CAPTURE_FORMAT,
+        );
+        let mut frame = Vec::with_capacity((width * height * 4) as usize);
+        self.readback_texture(
+            target,
+            &self.frame_readback,
+            "cadio readback",
+            encoder,
+            |chunk| {
+                frame.extend_from_slice(chunk);
+            },
+        );
+        frame
+    }
+}

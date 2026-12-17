@@ -80,9 +80,9 @@ pub struct FuseOptions {
     pub simplify_merged_curves: bool,
     /// Disable volumic face simplification even when `simplify_faces` is true.
     pub no_volumic_simplif: bool,
-    /// Collapse edges shorter than this threshold after splitting; defaults to `tolerance.resolution`.
+    /// Collapse edges shorter than this threshold after splitting; defaults to `tolerance.resolution()`.
     pub micro_edge_tol: Option<f64>,
-    /// Optional pre-boolean fuzzy alignment tolerance; when `Some(ft)` with `ft > tolerance.linear`,
+    /// Optional pre-boolean fuzzy alignment tolerance; when `Some(ft)` with `ft > tolerance.linear()`,
     /// nearby vertices, nearly-coplanar/coaxial faces, and micro-slivers within `ft` are aligned.
     pub fuzzy_tolerance: Option<f64>,
 }
@@ -174,16 +174,16 @@ pub(crate) fn fuse_region(
         Selection::Cut => BooleanOperation::Removal,
     };
     let refuse = |reason: String| KernelError::unsupported(Capability::Boolean(operation), reason);
-    if !(tolerance.linear.is_finite()
-        && tolerance.linear > 0.0
-        && tolerance.angular.is_finite()
-        && tolerance.angular > 0.0)
+    if !(tolerance.linear().is_finite()
+        && tolerance.linear() > 0.0
+        && tolerance.angular().is_finite()
+        && tolerance.angular() > 0.0)
     {
         return Err(refuse(
             "the tolerance is not a positive finite distance".to_owned(),
         ));
     }
-    debug_assert!(tolerance.linear > 0.0 && tolerance.angular > 0.0);
+    debug_assert!(tolerance.linear() > 0.0 && tolerance.angular() > 0.0);
     check_operands(&[a, b], operation)?;
     match (a.kind, b.kind) {
         (BodyKind::Solid, BodyKind::Solid) => {}
@@ -211,7 +211,7 @@ pub(crate) fn fuse_region(
     }
     let (aligned_a, aligned_b, effective_options) = if let Some(ft) = options
         .fuzzy_tolerance
-        .filter(|ft| ft.is_finite() && *ft > tolerance.linear)
+        .filter(|ft| ft.is_finite() && *ft > tolerance.linear())
     {
         let mut left = a.clone();
         let mut right = b.clone();
@@ -220,7 +220,7 @@ pub(crate) fn fuse_region(
         eff.micro_edge_tol = Some(
             options
                 .micro_edge_tol
-                .unwrap_or(tolerance.resolution)
+                .unwrap_or(tolerance.resolution())
                 .max(ft),
         );
         (Some(left), Some(right), eff)
@@ -508,7 +508,7 @@ pub(crate) fn fuse_region(
     // A planar cell result may still be the same extrusion of a different
     // outline. Keep the input axis only after reproducing the actual solid.
     if let (Some(first), Some(second)) = (a.sweep, b.sweep)
-        && (first.plane.normal - second.plane.normal).length() <= tolerance.angular
+        && (first.plane.normal - second.plane.normal).length() <= tolerance.angular()
     {
         built.body.sweep = crate::fillet::verified_sweep_profile(&built.body, Some(first))
             .ok()
@@ -527,7 +527,7 @@ fn section_cuts(
 ) -> (SplitCurve, SplitCurve) {
     let first = SplitCurve::from_ssi_a(branch);
     let section = cylinder_section(a, b, &first, tolerance).or_else(|| {
-        let support = crate::intersect::sphere_section(a, b, tolerance.linear).ok()??;
+        let support = crate::intersect::sphere_section(a, b, tolerance.linear()).ok()??;
         circular_arc(&first, tolerance, Some(support))
     });
     if let Some(curve) = section
@@ -574,9 +574,9 @@ fn cylinder_section(
             normal,
         } => {
             let normal = normal.normalized()?;
-            if axis.cross(normal).length() > tolerance.angular {
+            if axis.cross(normal).length() > tolerance.angular() {
                 let along = normal.dot(axis);
-                if !cut.closed || along.abs() <= tolerance.angular {
+                if !cut.closed || along.abs() <= tolerance.angular() {
                     return None;
                 }
                 let centre = origin + axis * ((point - origin).dot(normal) / along);
@@ -600,7 +600,8 @@ fn cylinder_section(
         }
         SurfaceDef::Sphere { centre, radius: r } => {
             let offset = centre - origin;
-            if offset.cross(axis).length() > tolerance.linear || r <= radius + tolerance.linear {
+            if offset.cross(axis).length() > tolerance.linear() || r <= radius + tolerance.linear()
+            {
                 return None;
             }
             let dz = (r * r - radius * radius).sqrt();
@@ -661,7 +662,7 @@ fn coincident_sense_at_subface(
     let probe = sample_interior_point(subface_body, subface, tolerance)
         .map(|(pt, _)| pt)
         .unwrap_or(fallback_point);
-    let max_dist = (tolerance.linear * 100.0).max(1e-9);
+    let max_dist = (tolerance.linear() * 100.0).max(1e-9);
     for &(partner_index, same_sense) in candidates {
         let Some(&partner_id) = other_faces.get(partner_index) else {
             continue;
@@ -678,7 +679,7 @@ fn coincident_sense_at_subface(
             continue;
         };
         if let Some(projection) =
-            partner_surface.closest_point(probe, partner_face.domain, tolerance.linear.max(1e-9))
+            partner_surface.closest_point(probe, partner_face.domain, tolerance.linear().max(1e-9))
             && projection.distance <= max_dist
             && crate::classify::point_in_face_uv(
                 other,
@@ -751,10 +752,10 @@ fn split_solid_by_sheet_with_options(
             "split_solid_by_sheet requires at least one of keep_front or keep_back".to_owned(),
         ));
     }
-    if !(tolerance.linear.is_finite()
-        && tolerance.linear > 0.0
-        && tolerance.angular.is_finite()
-        && tolerance.angular > 0.0)
+    if !(tolerance.linear().is_finite()
+        && tolerance.linear() > 0.0
+        && tolerance.angular().is_finite()
+        && tolerance.angular() > 0.0)
     {
         return Err(refuse(
             "the tolerance is not a positive finite distance".to_owned(),
@@ -1018,7 +1019,7 @@ fn classify_side_of_sheet(sheet: &Body, point: Point3, tolerance: Tolerance) -> 
         let Some(surface) = sheet.surface(face.surface) else {
             continue;
         };
-        let Some(proj) = surface.closest_point(point, face.domain, tolerance.linear.max(1e-9))
+        let Some(proj) = surface.closest_point(point, face.domain, tolerance.linear().max(1e-9))
         else {
             continue;
         };

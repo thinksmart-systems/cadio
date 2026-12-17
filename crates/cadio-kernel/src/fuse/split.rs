@@ -48,22 +48,20 @@ pub(super) fn split_side(
             });
             continue;
         }
-        let sheet_tolerance = Tolerance {
-            linear: body
-                .edges
-                .iter()
-                .map(|edge| edge.tolerance.linear)
-                .chain(
-                    body.shells
-                        .iter()
-                        .flat_map(|shell| &shell.faces)
-                        .map(|face| face.tolerance.linear),
-                )
-                .chain(body.vertices.iter().map(|vertex| vertex.tolerance.linear))
-                .fold(tolerance.linear, f64::max)
-                * 10.0,
-            ..tolerance
-        };
+        let sheet_linear = body
+            .edges
+            .iter()
+            .map(|edge| edge.tolerance.linear())
+            .chain(
+                body.shells
+                    .iter()
+                    .flat_map(|shell| &shell.faces)
+                    .map(|face| face.tolerance.linear()),
+            )
+            .chain(body.vertices.iter().map(|vertex| vertex.tolerance.linear()))
+            .fold(tolerance.linear(), f64::max)
+            * 10.0;
+        let sheet_tolerance = tolerance.with_linear(sheet_linear).unwrap_or(tolerance);
         let dome = is_dome(body, stated);
         let sphere_dome_axis = if dome
             && matches!(
@@ -89,7 +87,7 @@ pub(super) fn split_side(
         } else {
             None
         };
-        let step = rim_extent(body, stated).map_or(tolerance.linear, |extent| extent * 1e-3);
+        let step = rim_extent(body, stated).map_or(tolerance.linear(), |extent| extent * 1e-3);
         let mut exact: Vec<SplitCurve> = cuts[index]
             .iter()
             .filter(|cut| {
@@ -97,7 +95,7 @@ pub(super) fn split_side(
                     (0..=8).any(|k| {
                         let pt = cut.curve_3d.point_at(k as f64 / 8.0);
                         (Vector3::from(pt) - Vector3::from(centre)).dot(dome_axis)
-                            > tolerance.linear
+                            > tolerance.linear()
                     })
                 } else {
                     cut_through_face(body, stated, &cut.pcurve, step, tolerance)
@@ -319,7 +317,7 @@ pub(super) fn split_dome(
         .get(face.surface.0)
         .cloned()
         .ok_or_else(|| refuse("it names no surface"))?;
-    let admitted = tolerance.linear * 100.0;
+    let admitted = tolerance.linear() * 100.0;
     // A cut that lies on the rim is the rim: it divides nothing.
     let live: Vec<&SplitCurve> = cuts
         .iter()
@@ -440,7 +438,7 @@ pub(super) fn join_dome_cuts(
             let point = cut.curve_3d.point_at(step as f64 / 8.0);
             if samples
                 .last()
-                .is_none_or(|last: &Point3| last.distance(point) > tolerance.linear)
+                .is_none_or(|last: &Point3| last.distance(point) > tolerance.linear())
             {
                 samples.push(point);
             }
@@ -457,7 +455,7 @@ pub(super) fn join_dome_cuts(
         let three = samples[(2 * count / 3 + offset) % count];
         if let Some(found) = circumcircle(one, two, three) {
             let (centre, normal, radius) = found;
-            let admitted = (tolerance.linear * 100.0).max(radius * 1e-6);
+            let admitted = (tolerance.linear() * 100.0).max(radius * 1e-6);
             if samples
                 .iter()
                 .all(|point| on_circle(*point, centre, normal, radius, admitted))
@@ -485,7 +483,7 @@ pub(super) fn join_dome_cuts(
             gap = (width, angles[next]);
         }
     }
-    let endpoint_snap = (tolerance.linear * 100.0).max(radius * 1e-4);
+    let endpoint_snap = (tolerance.linear() * 100.0).max(radius * 1e-4);
     let endpoints: Vec<Point3> = cuts
         .iter()
         .flat_map(|cut| [cut.curve_3d.point_at(0.0), cut.curve_3d.point_at(1.0)])
@@ -1106,8 +1104,8 @@ pub(super) fn patches_really_overlap(
         if let Some((point, _)) = sample_interior_point(body, face, tolerance)
             && let Some(surface) = partner_body.surface(partner_face.surface)
             && let Some(projection) =
-                surface.closest_point(point, partner_face.domain, tolerance.linear.max(1e-9))
-            && projection.distance <= (tolerance.linear * 100.0).max(1e-9)
+                surface.closest_point(point, partner_face.domain, tolerance.linear().max(1e-9))
+            && projection.distance <= (tolerance.linear() * 100.0).max(1e-9)
             && crate::classify::point_in_face_uv(
                 partner_body,
                 partner_face,
@@ -1154,7 +1152,7 @@ pub(super) fn rims_into(
             else {
                 continue;
             };
-            if !pcurve::agrees(surface, curve, &pcurve, tolerance.linear) {
+            if !pcurve::agrees(surface, curve, &pcurve, tolerance.linear()) {
                 continue;
             }
             if !cut_through_face(body, face, &pcurve, extent * 1e-3, tolerance) {
@@ -1311,7 +1309,7 @@ pub(super) fn curve_direction(a: &CurveDef, b: &CurveDef, tolerance: Tolerance) 
         .distance(Point3::new(0.0, 0.0, 0.0))
         .max(b.point_at(0.0).distance(Point3::new(0.0, 0.0, 0.0)))
         .max(1.0);
-    let admitted = (tolerance.linear * 10.0).max(scale * 1e-9);
+    let admitted = (tolerance.linear() * 10.0).max(scale * 1e-9);
     let forward = (0..=8).all(|step| {
         let t = step as f64 / 8.0;
         a.point_at(t).distance(b.point_at(t)) <= admitted
@@ -1332,7 +1330,7 @@ pub(super) fn curve_contained_in(inner: &CurveDef, outer: &CurveDef, tolerance: 
         .distance(Point3::new(0.0, 0.0, 0.0))
         .max(outer.point_at(0.0).distance(Point3::new(0.0, 0.0, 0.0)))
         .max(1.0);
-    let admitted = (tolerance.linear * 10.0).max(scale * 1e-9);
+    let admitted = (tolerance.linear() * 10.0).max(scale * 1e-9);
     curve_along(inner, outer, admitted)
 }
 

@@ -204,7 +204,7 @@ pub(super) fn cylinder_curve_between(
     })?;
     let u0 = (from - centre).dot(axis);
     let u1 = (to - centre).dot(axis);
-    if (u1 - u0).abs() <= tolerance.linear * 16.0 {
+    if (u1 - u0).abs() <= tolerance.linear() * 16.0 {
         let mid_centre = centre + axis * (0.5 * (u0 + u1));
         if let Some(arc) = arc_between(mid_centre, axis, radius, from, to) {
             return Ok(arc);
@@ -229,7 +229,7 @@ pub(super) fn cylinder_curve_between(
         let (s, c) = th.sin_cos();
         centre + axis * u + (right * c + up * s) * radius
     };
-    let fit_tol = (tolerance.linear * 0.01).clamp(1e-11, 1e-8);
+    let fit_tol = (tolerance.linear() * 0.01).clamp(1e-11, 1e-8);
     let nurbs = crate::nurbs_ops::fit_cubic_curve(eval, fit_tol, 128)?;
     Ok(CurveDef::Nurbs(nurbs))
 }
@@ -308,7 +308,7 @@ pub(super) fn adaptive_spine_samples(
         prev = next;
     }
 
-    let chord_tol = (tolerance.linear * 1.0e4)
+    let chord_tol = (tolerance.linear() * 1.0e4)
         .max(total_len * 1.0e-3)
         .max(1.0e-3);
     let n_geom = if max_sagitta <= 1.0e-9 {
@@ -317,7 +317,7 @@ pub(super) fn adaptive_spine_samples(
         (PROBE_SEGMENTS as f64 * (max_sagitta / chord_tol).sqrt()).ceil() as usize
     };
 
-    let law_tol = (tolerance.linear * 1.0e3).max(1.0e-3);
+    let law_tol = (tolerance.linear() * 1.0e3).max(1.0e-3);
     let n_law = match law {
         None | Some(RadiusLaw::Constant(_)) | Some(RadiusLaw::Linear { .. }) => 0usize,
         Some(RadiusLaw::Smooth { start, end }) => {

@@ -576,7 +576,7 @@ pub(super) fn classify_non_planar_bounds(
         return;
     };
     let (period_u, period_v) = SurfaceEval::period(surface);
-    let tol = body.tolerance.linear.max(1e-3);
+    let tol = body.tolerance.linear().max(1e-3);
 
     let unwrap_step = |raw: f64, prev: f64, period: Option<f64>| -> f64 {
         let Some(p) = period else {

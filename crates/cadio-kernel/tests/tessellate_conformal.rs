@@ -1220,8 +1220,9 @@ fn a_regular_patch_meets_an_edge_sampled_neighbour_without_a_t_junction() {
     }
     let check = |body: &cadio_model::Body| {
         cadio_kernel::validate::validate(body).expect("valid box geometry");
-        for linear in [tol.linear * 0.01, tol.linear, 0.01] {
-            let mesh = tessellate(body, Tolerance { linear, ..tol }).expect("valid box geometry");
+        for linear in [tol.linear() * 0.01, tol.linear(), 0.01] {
+            let mesh = tessellate(body, tol.with_linear(linear).expect("valid linear tol"))
+                .expect("valid box geometry");
             assert!(is_closed(&mesh));
             assert!((mesh_volume(&mesh) - 64.).abs() < 1e-9);
         }
@@ -1237,7 +1238,7 @@ fn a_regular_patch_meets_an_edge_sampled_neighbour_without_a_t_junction() {
         let direction = (patch.control[0][0] - patch.control[1][0])
             .normalized()
             .unwrap();
-        patch.control[0][0] = patch.control[0][0] + direction * (tol.linear * 0.1);
+        patch.control[0][0] = patch.control[0][0] + direction * (tol.linear() * 0.1);
         check(&shifted);
     }
 }

@@ -43,7 +43,7 @@ pub(super) struct Sink {
 
 impl Sink {
     pub(super) fn vertex_at(&mut self, point: Point3) -> EntityId {
-        let reach = self.tolerance.linear.max(1e-12);
+        let reach = self.tolerance.linear().max(1e-12);
         if let Some(found) = self
             .vertices
             .iter()
@@ -72,9 +72,7 @@ impl Sink {
         self.curves.push(curve);
         for vid in ends {
             if let Some(v) = self.vertices.iter_mut().find(|v| v.id == vid) {
-                v.tolerance.linear = v.tolerance.linear.max(self.tolerance.linear);
-                v.tolerance.angular = v.tolerance.angular.max(self.tolerance.angular);
-                v.tolerance.resolution = v.tolerance.resolution.max(self.tolerance.resolution);
+                v.tolerance = v.tolerance.union(self.tolerance);
             }
         }
         let id = self.builder.id();

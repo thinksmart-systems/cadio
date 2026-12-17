@@ -27,20 +27,20 @@ pub(super) fn closed_rim(
         let other = n1.normalized().ok_or(KernelError::Degenerate {
             what: "zero offset rim axis",
         })?;
-        if ax.cross(other).length() > tolerance.angular {
+        if ax.cross(other).length() > tolerance.angular() {
             return Err(KernelError::Degenerate {
                 what: "nonparallel circular rims",
             });
         }
         let axial = (*cen1 - *cen0).dot(ax);
         // A planar annulus has a hole. On a tube the two circles are opposite ends.
-        let planar = axial.abs() <= tolerance.linear;
+        let planar = axial.abs() <= tolerance.linear();
         let surface = if planar {
             if r1 > r0 {
                 edges.swap(0, 1);
             }
             SurfaceDef::plane(*cen0, ax)
-        } else if (r0 - r1).abs() <= tolerance.linear {
+        } else if (r0 - r1).abs() <= tolerance.linear() {
             SurfaceDef::cylinder(*cen0, ax, *r0)
         } else {
             let slope = (r1 - r0) / axial;
@@ -101,7 +101,7 @@ pub(super) fn tangent_contacts(
             let curve = req_curve(body, req_edge(body, c.edge)?.curve)?;
             if (0..=4).all(|i| {
                 let n = surface_normal_at(surface, wall.sense, curve.point_at(f64::from(i) / 4.));
-                n.dot(axis) > 0. && n.cross(axis).length() <= tolerance.angular
+                n.dot(axis) > 0. && n.cross(axis).length() <= tolerance.angular()
             }) {
                 released.insert((cap.id, c.edge));
             }

@@ -17,7 +17,7 @@ pub(super) fn terms(body: &Body, face: &Face, patch: &NurbsSurface) -> Option<(f
     };
     let pole = radial[side];
     let period = angles[1] - angles[0];
-    let tolerance = body.tolerance.linear.max(face.tolerance.linear);
+    let tolerance = body.tolerance.linear().max(face.tolerance.linear());
     let rings = crate::tessellate::rings_of(body, face, body.tolerance);
     if rings.len() != face.loops.len() {
         return None;

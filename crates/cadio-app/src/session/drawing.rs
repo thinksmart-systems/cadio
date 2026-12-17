@@ -36,7 +36,7 @@ pub struct ResolvedSheetOutput {
 fn diameter_rim(body: &Body) -> Result<EntityId, CommandError> {
     let mut rims = body.edges.iter().filter(|edge| {
         matches!(body.curve(edge.curve), Some(cadio_model::CurveDef::Circle { span, .. })
-            if (span.abs() - std::f64::consts::TAU).abs() <= body.tolerance.angular)
+            if (span.abs() - std::f64::consts::TAU).abs() <= body.tolerance.angular())
     });
     let first = rims.next().ok_or_else(|| {
         CommandError::Refused(

@@ -1440,7 +1440,7 @@ impl Session {
         let joined = cadio_kernel::nurbs_ops::concatenate_surfaces_u(
             &surfaces,
             continuity,
-            params.tolerance.unwrap_or(tolerance.linear),
+            params.tolerance.unwrap_or(tolerance.linear()),
         )
         .map_err(|error| error.to_string())?;
         let body = cadio_kernel::shell::sheet_body_from_surfaces(&[joined], tolerance)?;
@@ -1470,7 +1470,7 @@ impl Session {
         let patches = cadio_kernel::nurbs_ops::fill_n_sided_patch(
             &curves,
             &tangents,
-            params.tolerance.unwrap_or(tolerance.linear),
+            params.tolerance.unwrap_or(tolerance.linear()),
         )
         .map_err(|error| error.to_string())?;
         let body = cadio_kernel::shell::sheet_body_from_surfaces(&patches, tolerance)?;

@@ -34,7 +34,7 @@ fn top_rim(plate: &Body) -> cadio_model::EntityId {
         .find(|e| {
             matches!(
                 plate.curve(e.curve),
-                Some(CurveDef::Circle { centre, .. }) if (centre.z - 5.).abs() < plate.tolerance.linear
+                Some(CurveDef::Circle { centre, .. }) if (centre.z - 5.).abs() < plate.tolerance.linear()
             )
         })
         .expect("upper circular rim")
@@ -145,7 +145,7 @@ fn creased_loft_opens_the_whole_cap_and_keeps_its_curved_walls() {
                 let actual =
                     cadio_kernel::pcurve::point_at(surface, (p.x, p.y)).expect("trimmed point");
                 let gap = curve.point_at(t).distance(actual);
-                assert!(gap <= tol.linear, "edge {:?} at {t} gap {gap}", c.edge);
+                assert!(gap <= tol.linear(), "edge {:?} at {t} gap {gap}", c.edge);
             }
         }
     }
@@ -159,7 +159,7 @@ fn creased_loft_opens_the_whole_cap_and_keeps_its_curved_walls() {
         .filter(|t| {
             [t.a, t.b, t.c]
                 .iter()
-                .all(|p| (p.z - 20.).abs() <= tol.linear)
+                .all(|p| (p.z - 20.).abs() <= tol.linear())
         })
         .map(|t| (t.b - t.a).cross(t.c - t.a).length() * 0.5)
         .sum();

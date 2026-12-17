@@ -478,7 +478,7 @@ pub fn classify_tangent_junction(
     let out_kb = if sense_b == Sense::Forward { kb } else { -kb };
 
     let dot = out_na.dot(out_nb);
-    if dot.abs() < 1.0 - tolerance.angular.max(1e-6) {
+    if dot.abs() < 1.0 - tolerance.angular().max(1e-6) {
         return None;
     }
     let eps = 1e-8 * (out_ka.abs() + out_kb.abs() + 1.0);
@@ -1384,8 +1384,8 @@ fn ray_box(origin: Point3, direction: cadio_model::Vector3, bounds: &Aabb3) -> O
 
 /// The body's linear tolerance, or the smallest usable one when the body states none.
 fn linear(tolerance: Tolerance) -> f64 {
-    if tolerance.linear.is_finite() && tolerance.linear > 0.0 {
-        tolerance.linear
+    if tolerance.linear().is_finite() && tolerance.linear() > 0.0 {
+        tolerance.linear()
     } else {
         1e-12
     }

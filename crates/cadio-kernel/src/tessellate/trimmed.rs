@@ -46,7 +46,7 @@ pub(super) fn trimmed_patch_cached(
             // A rim's samples are the vertices of a polygon on the surface, so they miss it by the polygon's
             // own chord error and not by the body's tolerance: the admission is raised until that error is
             // covered, and the samples themselves stay the ones the neighbour draws.
-            let base_tol = tolerance.linear.max(1e-12);
+            let base_tol = tolerance.linear().max(1e-12);
             let warm = prev_uv.and_then(|seed| {
                 let mut admitted = base_tol;
                 loop {
@@ -76,8 +76,8 @@ pub(super) fn trimmed_patch_cached(
                             let patch_ext = patch_extent(surface);
                             let max_gap = face
                                 .tolerance
-                                .linear
-                                .max(tolerance.linear)
+                                .linear()
+                                .max(tolerance.linear())
                                 .max(0.05 * patch_ext)
                                 .max(0.1);
                             projection.get_or_insert_with(|| crate::nurbs::TrimProjection::new(surface)).parameters(*point,max_gap)

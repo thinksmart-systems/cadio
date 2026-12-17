@@ -596,15 +596,15 @@ fn a_face_accepts_its_exact_surface_distance_limit() {
         let mut body = carrier(surface, CurveDef::line(a, b), a, b);
         body.kind = cadio_model::BodyKind::Sheet;
         body.shells[0].faces.truncate(1);
-        body.shells[0].faces[0].tolerance.linear = limit;
+        body.shells[0].faces[0].tolerance.set_linear(limit);
         for edge in &mut body.edges {
-            edge.tolerance.linear = limit;
+            edge.tolerance.set_linear(limit);
         }
         for vertex in &mut body.vertices {
-            vertex.tolerance.linear = limit;
+            vertex.tolerance.set_linear(limit);
         }
         assert_eq!(validate(&body), Ok(()), "{:?}", body.surfaces[0]);
-        body.shells[0].faces[0].tolerance.linear = limit - 0.0625;
+        body.shells[0].faces[0].tolerance.set_linear(limit - 0.0625);
         assert_eq!(validate(&body), Err(ValidationError::CurveOffSurface));
     }
 }

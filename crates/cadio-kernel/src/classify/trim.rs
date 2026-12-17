@@ -102,7 +102,7 @@ fn circular_openings_fit(body: &Body, face: &Face) -> bool {
     let Some(trim) = PreparedFaceTrim::new(body, face, body.tolerance) else {
         return false;
     };
-    let tolerance = trim.bound.max(face.tolerance.linear);
+    let tolerance = trim.bound.max(face.tolerance.linear());
     let rims = &trim.chart.rims;
     for (i, opening) in rims.iter().enumerate().filter(|(_, r)| r.internal) {
         let Some((centre, radius)) = circle(opening, tolerance) else {

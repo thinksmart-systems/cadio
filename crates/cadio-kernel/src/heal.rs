@@ -312,7 +312,7 @@ impl Repair {
             let d_rev = v0.point.distance(c1) + v1.point.distance(c0);
             if d_rev + 1e-12 < d_fwd
                 && (d_rev < d_fwd * 0.5
-                    || d_rev <= edge.tolerance.linear.max(self.options.sew_tolerance))
+                    || d_rev <= edge.tolerance.linear().max(self.options.sew_tolerance))
                 && let Some(reversed) = reverse_curve_def(curve)
             {
                 let cref = CurveRef(body.curves.len());
@@ -448,7 +448,7 @@ impl Repair {
                             continue;
                         };
                         if coedge.pcurve.as_ref().is_some_and(|pc| {
-                            !pcurve::agrees(surface, curve, pc, edge.tolerance.linear)
+                            !pcurve::agrees(surface, curve, pc, edge.tolerance.linear())
                         }) {
                             remaining += 1;
                         }
@@ -518,7 +518,7 @@ impl Repair {
                 if !pcurve_escapes_bounds(&exact, u_bounds, v_bounds) {
                     replacement = Some((exact, 0.0));
                 } else if let Some(clamped) = clamp_pcurve_to_bounds(&exact, u_bounds, v_bounds)
-                    && pcurve::agrees(&surface, &curve, &clamped, edge.tolerance.linear)
+                    && pcurve::agrees(&surface, &curve, &clamped, edge.tolerance.linear())
                 {
                     replacement = Some((clamped, 0.0));
                 }
@@ -528,7 +528,7 @@ impl Repair {
                     &surface,
                     &curve,
                     effective_dom,
-                    edge.tolerance.linear,
+                    edge.tolerance.linear(),
                     sew_tol,
                     body_reach,
                 )
@@ -540,7 +540,7 @@ impl Repair {
                         &surface,
                         &curve,
                         &clamped,
-                        req_tol.max(edge.tolerance.linear),
+                        req_tol.max(edge.tolerance.linear()),
                     )
                 {
                     replacement = Some((clamped, req_tol));
@@ -551,9 +551,9 @@ impl Repair {
                     &body.shells[s_idx].faces[f_idx].loops[l_idx].coedges[c_idx].pcurve
                 && let Some(clamped) = clamp_pcurve_to_bounds(existing, u_bounds, v_bounds)
             {
-                if pcurve::agrees(&surface, &curve, &clamped, edge.tolerance.linear) {
+                if pcurve::agrees(&surface, &curve, &clamped, edge.tolerance.linear()) {
                     replacement = Some((clamped, 0.0));
-                } else if sew_tol > edge.tolerance.linear
+                } else if sew_tol > edge.tolerance.linear()
                     && pcurve::agrees(&surface, &curve, &clamped, sew_tol)
                 {
                     replacement = Some((clamped, sew_tol));
@@ -565,7 +565,7 @@ impl Repair {
                 self.resynced_pcurves += 1;
                 self.modified = true;
                 fixed += 1;
-                if req_tol > edge.tolerance.linear {
+                if req_tol > edge.tolerance.linear() {
                     edge_upgrades
                         .entry(edge.id.value())
                         .and_modify(|t| *t = t.max(req_tol))
@@ -580,10 +580,10 @@ impl Repair {
 
         for (eid, req_tol) in edge_upgrades {
             if let Some(edge) = body.edges.iter_mut().find(|e| e.id.value() == eid)
-                && req_tol > edge.tolerance.linear
+                && req_tol > edge.tolerance.linear()
             {
-                max_inflation = max_inflation.max(req_tol - edge.tolerance.linear);
-                edge.tolerance.linear = req_tol;
+                max_inflation = max_inflation.max(req_tol - edge.tolerance.linear());
+                edge.tolerance.set_linear(req_tol);
             }
         }
         if fixed > 0 {
@@ -640,7 +640,7 @@ impl Repair {
                 continue;
             }
             let curve_gap = curve.point_at(0.0).distance(curve.point_at(1.0));
-            if curve_gap > edge.tolerance.linear.max(tol) {
+            if curve_gap > edge.tolerance.linear().max(tol) {
                 continue;
             }
             let (Some(v0), Some(v1)) =
@@ -649,14 +649,14 @@ impl Repair {
                 continue;
             };
             let sep = v0.point.distance(v1.point);
-            if sep <= edge.tolerance.linear.max(tol) {
+            if sep <= edge.tolerance.linear().max(tol) {
                 let (keep, drop) = higher_degree(body, edge.vertices[0], edge.vertices[1]);
                 self.unify(keep, drop);
                 let keep = self.resolve(keep);
                 let drop = self.resolve(drop);
                 if keep != drop {
                     if let Some(v) = body.vertices.iter_mut().find(|v| v.id == keep) {
-                        v.tolerance.linear = inflated(v.tolerance.linear, sep);
+                        v.tolerance.set_linear(inflated(v.tolerance.linear(), sep));
                     }
                     self.journal.merged(vec![keep, drop], keep);
                     self.modified = true;
@@ -953,8 +953,8 @@ impl Repair {
                 body.curves.push(merged_curve);
                 body.edges[e_indices[0]].curve = new_cref;
                 body.edges[e_indices[0]].vertices = [e1_start, e2_end];
-                body.edges[e_indices[0]].tolerance.linear =
-                    e1.tolerance.linear.max(e2.tolerance.linear);
+                let e_tol = e1.tolerance.linear().max(e2.tolerance.linear());
+                body.edges[e_indices[0]].tolerance.set_linear(e_tol);
 
                 for shell in &mut body.shells {
                     for face in &mut shell.faces {
@@ -1141,7 +1141,7 @@ impl Repair {
         use crate::surface_eval::SurfaceEval;
         let tol = body
             .tolerance
-            .linear
+            .linear()
             .max(self.options.sew_tolerance)
             .max(1e-7);
         let mut changed_surfaces: BTreeMap<usize, bool> = BTreeMap::new();
@@ -1253,7 +1253,7 @@ impl Repair {
             let separation = one.point.distance(two.point);
             // Two distinct vertices at the same point on a non-micro closed curve are unified
             // into a periodic edge rather than left as a DegenerateEdge.
-            if arc >= self.options.min_edge_length && separation <= edge.tolerance.linear {
+            if arc >= self.options.min_edge_length && separation <= edge.tolerance.linear() {
                 let (keep, drop) = higher_degree(body, edge.vertices[0], edge.vertices[1]);
                 self.unify(keep, drop);
                 let keep = self.resolve(keep);
@@ -1261,7 +1261,8 @@ impl Repair {
                 if keep != drop {
                     if let Some(vertex) = body.vertices.iter_mut().find(|vertex| vertex.id == keep)
                     {
-                        vertex.tolerance.linear = inflated(vertex.tolerance.linear, separation);
+                        let t = inflated(vertex.tolerance.linear(), separation);
+                        vertex.tolerance.set_linear(t);
                     }
                     self.journal.merged(vec![keep, drop], keep);
                     self.modified = true;
@@ -1277,7 +1278,8 @@ impl Repair {
             let drop = self.resolve(drop);
             // The corner that survives stands for a run of `separation`, so it must say it may.
             if let Some(vertex) = body.vertices.iter_mut().find(|vertex| vertex.id == keep) {
-                vertex.tolerance.linear = inflated(vertex.tolerance.linear, separation);
+                let t = inflated(vertex.tolerance.linear(), separation);
+                vertex.tolerance.set_linear(t);
             }
             deleted.insert(edge.id.value());
             self.journal.merged(vec![keep, drop], keep);
@@ -1466,15 +1468,15 @@ impl Repair {
                             .unwrap_or(max_width);
                         let base_v_tol = body
                             .vertex(v0)
-                            .map(|v| v.tolerance.linear)
+                            .map(|v| v.tolerance.linear())
                             .unwrap_or(0.0)
-                            .max(body.vertex(v1).map(|v| v.tolerance.linear).unwrap_or(0.0));
+                            .max(body.vertex(v1).map(|v| v.tolerance.linear()).unwrap_or(0.0));
                         let (kv, dv) = higher_degree(body, v0, v1);
                         self.unify(kv, dv);
                         let kv = self.resolve(kv);
                         if let Some(v) = body.vertices.iter_mut().find(|v| v.id == kv) {
-                            v.tolerance.linear =
-                                inflated(v.tolerance.linear.max(base_v_tol), sep * 0.5);
+                            let t = inflated(v.tolerance.linear().max(base_v_tol), sep * 0.5);
+                            v.tolerance.set_linear(t);
                         }
                         self.journal.merged(vec![kv, dv], kv);
                     }
@@ -1495,9 +1497,9 @@ impl Repair {
             let dv0 = self.resolve(dv0);
             let mut merged_v0_tol = body
                 .vertex(kv0)
-                .map(|v| v.tolerance.linear)
+                .map(|v| v.tolerance.linear())
                 .unwrap_or(0.0)
-                .max(body.vertex(dv0).map(|v| v.tolerance.linear).unwrap_or(0.0));
+                .max(body.vertex(dv0).map_or(0.0, |v| v.tolerance.linear()));
             if kv0 != dv0 {
                 let (kv, dv) = higher_degree(body, kv0, dv0);
                 self.unify(kv, dv);
@@ -1507,9 +1509,9 @@ impl Repair {
             let dv1 = self.resolve(dv1);
             let mut merged_v1_tol = body
                 .vertex(kv1)
-                .map(|v| v.tolerance.linear)
+                .map(|v| v.tolerance.linear())
                 .unwrap_or(0.0)
-                .max(body.vertex(dv1).map(|v| v.tolerance.linear).unwrap_or(0.0));
+                .max(body.vertex(dv1).map_or(0.0, |v| v.tolerance.linear()));
             if kv1 != dv1 {
                 let (kv, dv) = higher_degree(body, kv1, dv1);
                 self.unify(kv, dv);
@@ -1517,10 +1519,10 @@ impl Repair {
             }
 
             let margin = max_width * 0.5;
-            let stated_edge_tol = keep_edge.tolerance.linear.max(drop_edge.tolerance.linear);
+            let stated_edge_tol = keep_edge.tolerance.union(drop_edge.tolerance).linear();
             let new_edge_tol = inflated(stated_edge_tol, margin);
             if let Some(e) = body.edges.iter_mut().find(|e| e.id == keep_edge.id) {
-                e.tolerance.linear = e.tolerance.linear.max(new_edge_tol);
+                e.tolerance.widen_linear(new_edge_tol);
             }
             merged_v0_tol = inflated(merged_v0_tol, margin).max(new_edge_tol);
             merged_v1_tol = inflated(merged_v1_tol, margin).max(new_edge_tol);
@@ -1529,7 +1531,7 @@ impl Repair {
                 (self.resolve(kv1), merged_v1_tol),
             ] {
                 if let Some(v) = body.vertices.iter_mut().find(|v| v.id == vid) {
-                    v.tolerance.linear = v.tolerance.linear.max(req_tol);
+                    v.tolerance.widen_linear(req_tol);
                 }
             }
 
@@ -1568,8 +1570,8 @@ impl Repair {
                             (surfaces.get(other_face.surface.0), keep_curve.as_ref())
                     {
                         let dev = max_curve_surface_distance(surface, curve);
-                        if dev > other_face.tolerance.linear {
-                            other_face.tolerance.linear = dev * 1.01;
+                        if dev > other_face.tolerance.linear() {
+                            other_face.tolerance.set_linear(dev * 1.01);
                         }
                     }
                 }
@@ -1774,18 +1776,15 @@ impl Repair {
         let v_tol = inflated(
             edge_i
                 .tolerance
-                .linear
-                .max(edge_j.tolerance.linear)
-                .max(body.tolerance.linear),
+                .linear()
+                .max(edge_j.tolerance.linear())
+                .max(body.tolerance.linear()),
             0.5 * crossing_gap,
         );
         body.vertices.push(Vertex {
             id: v_cross_id,
             point: cross_pt,
-            tolerance: cadio_model::Tolerance {
-                linear: v_tol,
-                ..body.tolerance
-            },
+            tolerance: body.tolerance.with_linear(v_tol).unwrap_or(body.tolerance),
         });
         self.journal.created(v_cross_id);
 
@@ -1976,15 +1975,15 @@ impl Repair {
         self.unify(keep_vertices[1], drop_vertices[1]);
         // The survivor states the mismatch it now stands for; grade ONLY the touched edge and its
         // two endpoint vertices locally without inflating unrelated faces/edges across the body.
-        let stated = keep_edge.tolerance.linear.max(drop_edge.tolerance.linear);
+        let stated = keep_edge.tolerance.union(drop_edge.tolerance).linear();
         let new_edge_tol = inflated(stated, gap);
-        body.edges[keep].tolerance.linear = new_edge_tol;
+        body.edges[keep].tolerance.set_linear(new_edge_tol);
         for vid in [
             self.resolve(keep_vertices[0]),
             self.resolve(keep_vertices[1]),
         ] {
             if let Some(vertex) = body.vertices.iter_mut().find(|v| v.id == vid) {
-                vertex.tolerance.linear = vertex.tolerance.linear.max(new_edge_tol);
+                vertex.tolerance.widen_linear(new_edge_tol);
             }
         }
         let keep_curve = body.curve(keep_edge.curve).cloned();
@@ -2016,8 +2015,8 @@ impl Repair {
                         (surfaces.get(face.surface.0), keep_curve.as_ref())
                 {
                     let dev = max_curve_surface_distance(surface, curve);
-                    if dev > face.tolerance.linear {
-                        face.tolerance.linear = dev * 1.01;
+                    if dev > face.tolerance.linear() {
+                        face.tolerance.set_linear(dev * 1.01);
                     }
                 }
             }
@@ -2144,7 +2143,7 @@ impl Repair {
                     continue;
                 };
                 let held = coedge.pcurve.as_ref().is_some_and(|pcurve| {
-                    pcurve::agrees(surface, curve, pcurve, edge.tolerance.linear)
+                    pcurve::agrees(surface, curve, pcurve, edge.tolerance.linear())
                 });
                 if !held {
                     stated
@@ -2158,7 +2157,7 @@ impl Repair {
                                 surface,
                                 curve,
                                 face.domain,
-                                edge.tolerance.linear,
+                                edge.tolerance.linear(),
                                 sew_tol,
                                 body_reach,
                             )
@@ -2206,10 +2205,10 @@ impl Repair {
         }
         for (eid, req_tol) in edge_upgrades {
             if let Some(edge) = body.edges.iter_mut().find(|e| e.id.value() == eid)
-                && req_tol > edge.tolerance.linear
+                && req_tol > edge.tolerance.linear()
             {
-                max_inflation = max_inflation.max(req_tol - edge.tolerance.linear);
-                edge.tolerance.linear = req_tol;
+                max_inflation = max_inflation.max(req_tol - edge.tolerance.linear());
+                edge.tolerance.set_linear(req_tol);
             }
         }
         if cleared > 0 {
@@ -2561,14 +2560,14 @@ fn enforce_tolerance_order(body: &mut Body) {
             for coedge in &loop_.coedges {
                 stated_by_faces
                     .entry(coedge.edge.value())
-                    .and_modify(|stated| *stated = stated.max(face.tolerance.linear))
-                    .or_insert(face.tolerance.linear);
+                    .and_modify(|stated| *stated = stated.max(face.tolerance.linear()))
+                    .or_insert(face.tolerance.linear());
             }
         }
     }
     for edge in &mut body.edges {
         if let Some(stated) = stated_by_faces.get(&edge.id.value()) {
-            edge.tolerance.linear = edge.tolerance.linear.max(*stated);
+            edge.tolerance.widen_linear(*stated);
         }
     }
     let mut stated_by_edges: BTreeMap<u64, f64> = BTreeMap::new();
@@ -2576,39 +2575,39 @@ fn enforce_tolerance_order(body: &mut Body) {
         for vertex in edge.vertices {
             stated_by_edges
                 .entry(vertex.value())
-                .and_modify(|stated| *stated = stated.max(edge.tolerance.linear))
-                .or_insert(edge.tolerance.linear);
+                .and_modify(|stated| *stated = stated.max(edge.tolerance.linear()))
+                .or_insert(edge.tolerance.linear());
         }
     }
     for vertex in &mut body.vertices {
         if let Some(stated) = stated_by_edges.get(&vertex.id.value()) {
-            vertex.tolerance.linear = vertex.tolerance.linear.max(*stated);
+            vertex.tolerance.widen_linear(*stated);
         }
     }
-    let mut widest = body.tolerance.linear;
+    let mut widest = body.tolerance.linear();
     for face in body.shells.iter().flat_map(|shell| &shell.faces) {
-        widest = widest.max(face.tolerance.linear);
+        widest = widest.max(face.tolerance.linear());
     }
     for edge in &body.edges {
-        widest = widest.max(edge.tolerance.linear);
+        widest = widest.max(edge.tolerance.linear());
     }
     for vertex in &body.vertices {
-        widest = widest.max(vertex.tolerance.linear);
+        widest = widest.max(vertex.tolerance.linear());
     }
-    body.tolerance.linear = widest;
+    body.tolerance.set_linear(widest);
 }
 
 /// The widest tolerance this repair had to state, measured against the input's own numbers.
 fn tolerance_inflation(original: &Body, healed: &Body) -> f64 {
-    let mut widest = healed.tolerance.linear - original.tolerance.linear;
+    let mut widest = healed.tolerance.linear() - original.tolerance.linear();
     for vertex in &healed.vertices {
-        widest = widest.max(vertex.tolerance.linear - original.tolerance_of(vertex.id).linear);
+        widest = widest.max(vertex.tolerance.linear() - original.tolerance_of(vertex.id).linear());
     }
     for edge in &healed.edges {
-        widest = widest.max(edge.tolerance.linear - original.tolerance_of(edge.id).linear);
+        widest = widest.max(edge.tolerance.linear() - original.tolerance_of(edge.id).linear());
     }
     for face in healed.shells.iter().flat_map(|shell| &shell.faces) {
-        widest = widest.max(face.tolerance.linear - original.tolerance_of(face.id).linear);
+        widest = widest.max(face.tolerance.linear() - original.tolerance_of(face.id).linear());
     }
     widest.max(0.0)
 }

@@ -254,7 +254,7 @@ pub(super) fn split_periodic_cyl_face(
         let mid_radial = right * mid_ang.cos() + up * mid_ang.sin();
         let p_mid = origin + mid_radial * cyl_r + axis_u * (0.5 * (z0 + z1));
         let n_eval = sdef
-            .closest_point(p_mid, None, tolerance.linear)
+            .closest_point(p_mid, None, tolerance.linear())
             .map_or(mid_radial, |pr| sdef.eval(pr.u, pr.v).normal);
         let sense = if n_eval.dot(mid_radial) >= 0.0 {
             face_sense
@@ -274,7 +274,7 @@ pub(super) fn split_periodic_cyl_face(
         let curve_pc = |eid: EntityId| -> Option<cadio_model::PCurve> {
             let e = sink.edges.iter().find(|e| e.id == eid)?;
             let cv = sink.curves.get(e.curve.0)?;
-            crate::nurbs::fit::on_surface(&sdef, cv, tolerance.linear)
+            crate::nurbs::fit::on_surface(&sdef, cv, tolerance.linear())
         };
         let pc_eb = Some(curve_pc(eb)?);
         let pc_sb = line_pc(sw_b, 1.0);

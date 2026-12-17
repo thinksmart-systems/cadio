@@ -126,7 +126,7 @@ pub(super) fn torus_band(
             return None;
         };
         let tol = edge.tolerance;
-        if edge.vertices[0] != edge.vertices[1] || (span.abs() - TAU).abs() > tol.angular {
+        if edge.vertices[0] != edge.vertices[1] || (span.abs() - TAU).abs() > tol.angular() {
             return None;
         }
         let offset = origin - centre;
@@ -135,23 +135,24 @@ pub(super) fn torus_band(
         let radial = offset - axis * z;
         // At the lower v bound the rim runs along +u. At the lower u
         // bound it runs along -v, around the tangent to the major circle.
-        let (full_u, angle, positive) =
-            if radial.length() <= tol.linear && (z.hypot(r) - minor_radius).abs() <= tol.linear {
-                (true, z.atan2(r), axis)
-            } else if z.abs() <= tol.linear
-                && (radial.length() - major_radius).abs() <= tol.linear
-                && (radius - minor_radius).abs() <= tol.linear
-            {
-                let (x, y) = CurveDef::basis(axis);
-                (
-                    false,
-                    radial.dot(y).atan2(radial.dot(x)),
-                    axis.cross(radial).normalized()?,
-                )
-            } else {
-                return None;
-            };
-        if normal.cross(positive).length() > tol.angular {
+        let (full_u, angle, positive) = if radial.length() <= tol.linear()
+            && (z.hypot(r) - minor_radius).abs() <= tol.linear()
+        {
+            (true, z.atan2(r), axis)
+        } else if z.abs() <= tol.linear()
+            && (radial.length() - major_radius).abs() <= tol.linear()
+            && (radius - minor_radius).abs() <= tol.linear()
+        {
+            let (x, y) = CurveDef::basis(axis);
+            (
+                false,
+                radial.dot(y).atan2(radial.dot(x)),
+                axis.cross(radial).normalized()?,
+            )
+        } else {
+            return None;
+        };
+        if normal.cross(positive).length() > tol.angular() {
             return None;
         }
         let along = (span * normal.dot(positive) > 0.) == (coedge.sense == Sense::Forward);

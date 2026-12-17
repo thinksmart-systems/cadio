@@ -41,7 +41,7 @@ pub(super) fn plane_section(
             let start = (origin - frame.point).dot(axis);
             let rate = direction.dot(axis);
             if rate.abs() <= f64::EPSILON {
-                if start < min - tolerance.linear || start > max + tolerance.linear {
+                if start < min - tolerance.linear() || start > max + tolerance.linear() {
                     return Ok(SsiOutcome::Disjoint);
                 }
                 continue;
@@ -52,7 +52,7 @@ pub(super) fn plane_section(
             high = high.min(u.max(v));
         }
     }
-    if high - low <= tolerance.linear {
+    if high - low <= tolerance.linear() {
         return Ok(SsiOutcome::Disjoint);
     }
     let start = origin + direction * low;
@@ -67,7 +67,7 @@ pub(super) fn plane_section(
     let pcurve_a = chart(a)?;
     let pcurve_b = chart(b)?;
     let max_error = branch_error(&curve_3d, &pcurve_a, &pcurve_b, a, b);
-    if max_error > tolerance.linear {
+    if max_error > tolerance.linear() {
         return Err(SsiError::Fitting("plane section exceeds linear tolerance"));
     }
     Ok(SsiOutcome::Transverse {
@@ -151,7 +151,7 @@ pub(super) fn line_reaches_both(
     ) else {
         return false;
     };
-    let Some((low, high)) = shared_clip(origin, normalised, bounds_a, bounds_b, tolerance.linear)
+    let Some((low, high)) = shared_clip(origin, normalised, bounds_a, bounds_b, tolerance.linear())
     else {
         return false;
     };
@@ -159,8 +159,8 @@ pub(super) fn line_reaches_both(
     for step in 0..=16 {
         let t = low + (high - low) * (step as f64 / 16.0);
         let point = origin + normalised * t;
-        if on_patch(a, domain_a, point, tolerance.linear)
-            && on_patch(b, domain_b, point, tolerance.linear)
+        if on_patch(a, domain_a, point, tolerance.linear())
+            && on_patch(b, domain_b, point, tolerance.linear())
         {
             return true;
         }

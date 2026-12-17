@@ -147,7 +147,7 @@ pub(super) fn vertex_setback_blend(
             })?
             .point;
         let len = v_pt.distance(far_pt);
-        if setback >= len - tolerance.linear * 4.0 {
+        if setback >= len - tolerance.linear() * 4.0 {
             return Err(refuse(format!(
                 "vertex setback {setback} exceeds Edge({}) length {len}",
                 eid.value()
@@ -178,11 +178,11 @@ pub(super) fn vertex_setback_blend(
             })?;
 
         let n_left = s_left
-            .closest_point(p_stop, f_left.domain, tolerance.linear)
+            .closest_point(p_stop, f_left.domain, tolerance.linear())
             .and_then(|pr| outward_normal_at(s_left, f_left.sense, pr.u, pr.v))
             .ok_or_else(|| refuse("degenerate normal on left face"))?;
         let n_right = s_right
-            .closest_point(p_stop, f_right.domain, tolerance.linear)
+            .closest_point(p_stop, f_right.domain, tolerance.linear())
             .and_then(|pr| outward_normal_at(s_right, f_right.sense, pr.u, pr.v))
             .ok_or_else(|| refuse("degenerate normal on right face"))?;
         let in_left = inward_of(body, f_left, n_left, dir_away, v_pt, far_pt)
@@ -216,10 +216,10 @@ pub(super) fn vertex_setback_blend(
             let mut qr = pk;
             for _ in 0..16 {
                 let pl = s_left
-                    .closest_point(c, None, tolerance.linear * 0.01)
+                    .closest_point(c, None, tolerance.linear() * 0.01)
                     .ok_or_else(|| refuse("closest_point failed on left face"))?;
                 let pr = s_right
-                    .closest_point(c, None, tolerance.linear * 0.01)
+                    .closest_point(c, None, tolerance.linear() * 0.01)
                     .ok_or_else(|| refuse("closest_point failed on right face"))?;
                 let nl = outward_normal_at(s_left, f_left.sense, pl.u, pl.v).unwrap_or(n_left);
                 let nr = outward_normal_at(s_right, f_right.sense, pr.u, pr.v).unwrap_or(n_right);
@@ -228,7 +228,7 @@ pub(super) fn vertex_setback_blend(
                 let f0 = (c - ql).dot(nl) - sign * radius;
                 let f1 = (c - qr).dot(nr) - sign * radius;
                 let f2 = (c - pk).dot(dir_away);
-                if f0.abs().max(f1.abs()).max(f2.abs()) <= tolerance.linear * 1e-2 {
+                if f0.abs().max(f1.abs()).max(f2.abs()) <= tolerance.linear() * 1e-2 {
                     break;
                 }
                 if let Some(dc) = solve3([
@@ -312,7 +312,7 @@ pub(super) fn vertex_setback_blend(
             .normalized()
             .unwrap_or(arm.n_left);
         let bis = (d0 + d2).normalized().unwrap_or(d0);
-        let r_stop = arm.q_left.distance(arm.c_stop).max(tolerance.linear);
+        let r_stop = arm.q_left.distance(arm.c_stop).max(tolerance.linear());
         let mid_ctrl = arm.c_stop + bis * (r_stop / arm.w_stop);
         let k_stop = (2.0 * arm.w_stop) / 3.0;
         let p1_stop = arm.q_left + (mid_ctrl - arm.q_left) * k_stop;
@@ -347,7 +347,7 @@ pub(super) fn vertex_setback_blend(
             what: "missing surface_i",
         })?;
         let n_fi = s_i
-            .closest_point(trim_mid, f_i.domain, tolerance.linear)
+            .closest_point(trim_mid, f_i.domain, tolerance.linear())
             .and_then(|pr| outward_normal_at(s_i, f_i.sense, pr.u, pr.v))
             .unwrap_or(Vector3::new(0.0, 0.0, 1.0));
         let raw_in = v_pt - trim_mid;
@@ -361,7 +361,7 @@ pub(super) fn vertex_setback_blend(
     let corner_patches = crate::nurbs_ops::fill_n_sided_patch(
         &loop_curves,
         &loop_tangents,
-        tolerance.linear * 16.0,
+        tolerance.linear() * 16.0,
     )?;
     let m_loop = loop_curves.len();
     if corner_patches.len() != m_loop {
@@ -532,7 +532,7 @@ pub(super) fn vertex_setback_blend(
             .normalized()
             .unwrap_or(arm.n_left);
         let bis_stop = (d0 + d2).normalized().unwrap_or(d0);
-        let r_stop = arm.q_left.distance(arm.c_stop).max(tolerance.linear);
+        let r_stop = arm.q_left.distance(arm.c_stop).max(tolerance.linear());
         let mid_stop = arm.c_stop + bis_stop * (r_stop / arm.w_stop);
         let k_stop = (2.0 * arm.w_stop) / 3.0;
         let p1_stop = arm.q_left + (mid_stop - arm.q_left) * k_stop;

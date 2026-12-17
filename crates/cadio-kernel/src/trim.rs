@@ -83,7 +83,7 @@ pub fn split_face_with_loop(
     };
     for point in &points {
         let distance = (Vector3::from(*point) - Vector3::from(*origin)).dot(outward);
-        if distance.abs() > tolerance.linear {
+        if distance.abs() > tolerance.linear() {
             return Err(refuse(
                 "the sampled loop is not on the face's plane, so it cannot split that face"
                     .to_owned(),
@@ -236,7 +236,7 @@ pub fn loop_holds_material(
     }
     let centroid = centre * (1.0 / cut.len().max(1) as f64);
     let witness = flat(&Point3::new(centroid.x, centroid.y, centroid.z));
-    if witness.2.abs() > tolerance.linear {
+    if witness.2.abs() > tolerance.linear() {
         return Err(refuse(
             "the sampled loop is not on the face's plane, so it cannot be inside it".to_owned(),
         ));

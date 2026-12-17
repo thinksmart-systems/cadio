@@ -282,7 +282,7 @@ impl BRepScope {
         let Some(tool_journal) = self.features.get(tool_feature).map(|s| s.journal.clone()) else {
             return;
         };
-        let tol = result_body.tolerance.linear.max(1e-4);
+        let tol = result_body.tolerance.linear().max(1e-4);
         let parent_surfaces: Vec<&cadio_model::SurfaceDef> = parent_body
             .shells
             .iter()
@@ -723,7 +723,7 @@ fn propagate_parent_lineage_geometrically(
     parent_body: &Body,
     result_body: &Body,
 ) {
-    let tol = result_body.tolerance.linear.max(1e-4);
+    let tol = result_body.tolerance.linear().max(1e-4);
     let feature_ids: Vec<String> = parent_journal.feature_ids().map(str::to_owned).collect();
     for feature_id in feature_ids {
         let Some(prev_ids) = parent_journal.surviving_descendants(&feature_id) else {
@@ -753,7 +753,7 @@ fn propagate_parent_lineage_geometrically(
 }
 
 fn detect_introduced_faces(before: &Body, after: &Body) -> Vec<EntityId> {
-    let tol = after.tolerance.linear.max(1e-4);
+    let tol = after.tolerance.linear().max(1e-4);
     let before_ids: BTreeSet<EntityId> = cell_ids_for_category(before, EntityCategory::Face)
         .into_iter()
         .collect();

@@ -202,7 +202,7 @@ fn compute_tight_body_bounds(body: &Body, faces: &[&Face], tolerance: Tolerance)
                     Point3::new(centre.x, centre.y, centre.z - radius),
                 ];
                 for p in cardinals {
-                    if let Some((u, v)) = surface.invert(p, face.domain, tolerance.linear)
+                    if let Some((u, v)) = surface.invert(p, face.domain, tolerance.linear())
                         && crate::wall::in_face(body, face, (u, v), tolerance)
                     {
                         push(p);
@@ -259,7 +259,7 @@ struct PlaneAccum {
 }
 
 fn compile_planes(body: &Body, faces: &[&Face], tolerance: Tolerance) -> Vec<PlaneFact> {
-    let linear_tol = tolerance.linear.max(1e-6);
+    let linear_tol = tolerance.linear().max(1e-6);
     let angular_tol = 1e-6;
     let mut groups: Vec<PlaneAccum> = Vec::new();
 
@@ -351,7 +351,7 @@ struct CylinderAccum {
 }
 
 fn compile_cylinders(body: &Body, faces: &[&Face], tolerance: Tolerance) -> Vec<CylinderFact> {
-    let linear_tol = tolerance.linear.max(1e-6);
+    let linear_tol = tolerance.linear().max(1e-6);
     let angular_tol = 1e-6;
     let mut groups: Vec<CylinderAccum> = Vec::new();
 
@@ -484,7 +484,7 @@ fn compute_symmetry(
         .max((bounds[1][1] - bounds[0][1]).abs())
         .max((bounds[1][2] - bounds[0][2]).abs())
         .max(1.0);
-    let tol = (tolerance.linear * 10.0).max(scale * 1e-4);
+    let tol = (tolerance.linear() * 10.0).max(scale * 1e-4);
 
     Some(SymmetryFacts {
         x: is_mirror_symmetric(body, 0, mid[0], planes, cylinders, &spheres, tol),

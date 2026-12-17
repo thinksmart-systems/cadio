@@ -54,7 +54,7 @@ pub(super) fn point_inside_face_uv(
     tolerance: Tolerance,
 ) -> bool {
     use crate::surface_eval::SurfaceEval;
-    let Some(proj) = surface.closest_point(pt, None, tolerance.linear) else {
+    let Some(proj) = surface.closest_point(pt, None, tolerance.linear()) else {
         return false;
     };
     let delta = proj.point - pt;
@@ -136,15 +136,15 @@ pub(super) fn build_g2_ribbon_nurbs(
         let p0 = ctrl_a[i];
         let p5 = ctrl_b[i];
         let n_a = surf_a
-            .closest_point(p0, None, tolerance.linear)
+            .closest_point(p0, None, tolerance.linear())
             .and_then(|pr| outward_normal_at(surf_a, sense_a, pr.u, pr.v))
             .unwrap_or(n_a_mid);
         let n_b = surf_b
-            .closest_point(p5, None, tolerance.linear)
+            .closest_point(p5, None, tolerance.linear())
             .and_then(|pr| outward_normal_at(surf_b, sense_b, pr.u, pr.v))
             .unwrap_or(n_b_mid);
         let chord = p5 - p0;
-        let chord_len = chord.length().max(tolerance.linear);
+        let chord_len = chord.length().max(tolerance.linear());
         let t_a = (chord - n_a * chord.dot(n_a))
             .normalized()
             .or_else(|| (ctrl_c[i] - p0).normalized())
@@ -159,8 +159,8 @@ pub(super) fn build_g2_ribbon_nurbs(
         let l_b = 1.4 * d_b;
         let p1 = p0 + t_a * (l_a / 5.0);
         let p4 = p5 + t_b * (-l_b / 5.0);
-        let kappa_a = normal_curvature_along(surf_a, sense_a, p0, t_a, n_a, tolerance.linear);
-        let kappa_b = normal_curvature_along(surf_b, sense_b, p5, t_b, n_b, tolerance.linear);
+        let kappa_a = normal_curvature_along(surf_a, sense_a, p0, t_a, n_a, tolerance.linear());
+        let kappa_b = normal_curvature_along(surf_b, sense_b, p5, t_b, n_b, tolerance.linear());
         let off_a = (kappa_a * l_a * l_a / 20.0).clamp(-0.4 * chord_len, 0.4 * chord_len);
         let off_b = (kappa_b * l_b * l_b / 20.0).clamp(-0.4 * chord_len, 0.4 * chord_len);
         let p2 = p1 + (p1 - p0) + n_a * off_a;
@@ -281,12 +281,12 @@ pub(super) fn ensure_face_pcurves(sink: &Sink, face: &mut Face, tolerance: Toler
             };
             let needs_proj = match &c.pcurve {
                 None => true,
-                Some(pc) => !crate::pcurve::agrees(surf, cv, pc, tolerance.linear * 16.0),
+                Some(pc) => !crate::pcurve::agrees(surf, cv, pc, tolerance.linear() * 16.0),
             };
             if needs_proj
                 && let Some(pc) =
                     parting::PartingContext::project_curve_pcurve(surf, dom, cv, tolerance)
-                && crate::pcurve::agrees(surf, cv, &pc, tolerance.linear * 64.0)
+                && crate::pcurve::agrees(surf, cv, &pc, tolerance.linear() * 64.0)
             {
                 c.pcurve = Some(pc);
             }
@@ -328,14 +328,16 @@ pub(super) fn unseam_nurbs_face(
         let nu = ns.control.len();
         let nv = ns.control.first().map_or(0, Vec::len);
         let collapse_row = |r: &[Point3]| {
-            r.first()
-                .is_some_and(|p0| r.iter().all(|p| p.distance(*p0) <= tolerance.linear * 16.0))
+            r.first().is_some_and(|p0| {
+                r.iter()
+                    .all(|p| p.distance(*p0) <= tolerance.linear() * 16.0)
+            })
         };
         let collapse_col = |j: usize| {
             ns.control.first().map(|r| r[j]).is_some_and(|p0| {
                 ns.control
                     .iter()
-                    .all(|r| r[j].distance(p0) <= tolerance.linear * 16.0)
+                    .all(|r| r[j].distance(p0) <= tolerance.linear() * 16.0)
             })
         };
         (nu > 1 && (collapse_row(&ns.control[0]) || collapse_row(&ns.control[nu - 1])))
@@ -349,7 +351,7 @@ pub(super) fn unseam_nurbs_face(
     let u_mid = 0.5 * (u0 + u1);
 
     // 1. Planar NURBS face with polar/periodic seam -> exact Plane with seam stripped.
-    if let Some((p0, plane_n)) = crate::nurbs::support_plane(&ns, tolerance.linear * 16.0) {
+    if let Some((p0, plane_n)) = crate::nurbs::support_plane(&ns, tolerance.linear() * 16.0) {
         let cleaned: Vec<Coedge> = face.loops[0]
             .coedges
             .iter()
@@ -434,7 +436,7 @@ pub(super) fn unseam_nurbs_face(
             let Some(pt) = sink.point_of(vid) else {
                 continue;
             };
-            if let Some(pr) = ns_sdef.closest_point(pt, None, tolerance.linear) {
+            if let Some(pr) = ns_sdef.closest_point(pt, None, tolerance.linear()) {
                 out.push((split_idx, vid, pr.u, pr.v));
             }
         }
@@ -471,7 +473,7 @@ pub(super) fn unseam_nurbs_face(
             p_surf.distance(straight_cv.point_at(t))
         })
         .fold(0.0_f64, f64::max);
-    let split_cv = if max_line_dev <= tolerance.linear * 0.5 {
+    let split_cv = if max_line_dev <= tolerance.linear() * 0.5 {
         straight_cv
     } else if let Ok(mut ctrl) =
         fit_uniform_cubic(|t| ns_sdef.eval(u_mid, vva + (vvb - vva) * t).point, 8)
@@ -526,7 +528,7 @@ pub(super) fn unseam_nurbs_face(
             }
             if let Some(e) = sink.edges.iter().find(|e| e.id == c.edge)
                 && let Some(cv) = sink.curves.get(e.curve.0)
-                && let Some(pr) = ns_sdef.closest_point(cv.point_at(0.5), None, tolerance.linear)
+                && let Some(pr) = ns_sdef.closest_point(cv.point_at(0.5), None, tolerance.linear())
             {
                 sum += pr.u;
                 cnt += 1;

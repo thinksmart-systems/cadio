@@ -84,8 +84,8 @@ pub(super) fn constant_chordal_radius_for_edge(
     }
     let sample_r = |t: f64| -> Option<f64> {
         let p = curve.point_at(t);
-        let pa = sa.closest_point(p, fa.domain, tolerance.linear)?;
-        let pb = sb.closest_point(p, fb.domain, tolerance.linear)?;
+        let pa = sa.closest_point(p, fa.domain, tolerance.linear())?;
+        let pb = sb.closest_point(p, fb.domain, tolerance.linear())?;
         let na = outward_normal_at(sa, fa.sense, pa.u, pa.v)?;
         let nb = outward_normal_at(sb, fb.sense, pb.u, pb.v)?;
         let sin_half = (0.5 * (1.0 - na.dot(nb))).max(1e-6).sqrt();
@@ -94,7 +94,7 @@ pub(super) fn constant_chordal_radius_for_edge(
     let r0 = sample_r(0.1)?;
     let r_mid = sample_r(0.5)?;
     let r1 = sample_r(0.9)?;
-    let tol = tolerance.linear * 32.0;
+    let tol = tolerance.linear() * 32.0;
     if (r0 - r_mid).abs() <= tol && (r1 - r_mid).abs() <= tol {
         Some(r_mid)
     } else {
@@ -116,7 +116,7 @@ fn uniform_constant_radius(
         for &eid in edges {
             let r = constant_chordal_radius_for_edge(body, &index, eid, w, tolerance)?;
             if let Some(r0) = first_r {
-                if (r - r0).abs() > tolerance.linear * 32.0 {
+                if (r - r0).abs() > tolerance.linear() * 32.0 {
                     return None;
                 }
             } else {
@@ -280,7 +280,7 @@ fn relocate_edges(
     key: EdgeGeomKey,
     tolerance: Tolerance,
 ) -> Vec<EntityId> {
-    let slack = (tolerance.linear * 128.0).max(1e-5);
+    let slack = (tolerance.linear() * 128.0).max(1e-5);
     if key.closed {
         let tracked_arcs: Vec<EntityId> = tracker
             .equivalent_cells(orig_id)

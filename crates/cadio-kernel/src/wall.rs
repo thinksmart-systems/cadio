@@ -339,7 +339,7 @@ impl Rays<'_> {
                 Point3::new(start.x.max(end.x), start.y.max(end.y), start.z.max(end.z)),
             );
             self.tree
-                .query_aabb(segment.expanded(self.tolerance.linear * 4.0))
+                .query_aabb(segment.expanded(self.tolerance.linear() * 4.0))
         } else {
             (0..self.faces.len()).collect()
         };
@@ -372,14 +372,14 @@ impl Rays<'_> {
                 }
                 let distance =
                     (Vector3::from(*origin) - Vector3::from(start)).dot(outward) / across;
-                if distance <= self.tolerance.linear * 4.0 || distance >= reach {
+                if distance <= self.tolerance.linear() * 4.0 || distance >= reach {
                     continue;
                 }
                 let ((u0, u1), (v0, v1)) = self.ranges[other];
                 let landed = surface.closest_point(
                     start + direction * distance,
                     Some(Domain::new(u0, u1, v0, v1)),
-                    self.tolerance.linear,
+                    self.tolerance.linear(),
                 );
                 if let Some(landed) = landed
                     && in_face(self.body, face, (landed.u, landed.v), self.tolerance)
@@ -402,7 +402,7 @@ impl Rays<'_> {
                 let distance = found.t;
                 // A ray leaving a face meets that face's own plane a tolerance behind its start: the
                 // first crossing that counts is the material's, not the surface the probe stood on.
-                if distance <= self.tolerance.linear * 4.0 {
+                if distance <= self.tolerance.linear() * 4.0 {
                     continue;
                 }
                 let reach = best.map(|found| found.0).unwrap_or(limit);
@@ -480,7 +480,7 @@ fn probes(
             (true, Some((middle, _))) => pulled(point, middle),
             _ => point,
         };
-        let Some(projection) = surface.closest_point(probe, None, tolerance.linear) else {
+        let Some(projection) = surface.closest_point(probe, None, tolerance.linear()) else {
             continue;
         };
         let uv = (projection.u, projection.v);
@@ -605,7 +605,7 @@ pub(crate) fn parameter_box(
     let mut low = (f64::INFINITY, f64::INFINITY);
     let mut high = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     for point in rim_points(body, face, RIM_STEPS) {
-        let Some(at) = surface.closest_point(point, None, tolerance.linear) else {
+        let Some(at) = surface.closest_point(point, None, tolerance.linear()) else {
             continue;
         };
         low = (low.0.min(at.u), low.1.min(at.v));
@@ -702,9 +702,9 @@ pub(crate) fn face_box(
     // neighbouring face pass through that face's own box — a solve spent on a wall that is not there. A
     // curved face is another matter: the grid under-states its bulge by a few percent of its own size.
     let margin = if planar && polygonal(body, face) {
-        tolerance.linear * 4.0
+        tolerance.linear() * 4.0
     } else {
-        bounds.diagonal() * 0.05 + tolerance.linear * 4.0
+        bounds.diagonal() * 0.05 + tolerance.linear() * 4.0
     };
     bounds.expanded(margin)
 }

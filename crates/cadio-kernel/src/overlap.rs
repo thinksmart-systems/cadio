@@ -28,8 +28,8 @@ pub enum SurfaceRelation {
 
 /// The relation two surfaces have, when this classifier knows it.
 ///
-/// `tolerance.linear` bounds how far a point, offset or radius may stand from the exact relation
-/// before it counts as a different one; `tolerance.angular` bounds how far two directions may be
+/// `tolerance.linear()` bounds how far a point, offset or radius may stand from the exact relation
+/// before it counts as a different one; `tolerance.angular()` bounds how far two directions may be
 /// from parallel. Anything that is not a closed-form pair — a spline, a swept surface, or a mixed
 /// analytic pair such as a plane and a cone — is `None`.
 pub fn classify_surfaces(
@@ -37,10 +37,10 @@ pub fn classify_surfaces(
     b: &SurfaceDef,
     tolerance: Tolerance,
 ) -> Option<SurfaceRelation> {
-    if !tolerance.linear.is_finite()
-        || tolerance.linear <= 0.0
-        || !tolerance.angular.is_finite()
-        || tolerance.angular <= 0.0
+    if !tolerance.linear().is_finite()
+        || tolerance.linear() <= 0.0
+        || !tolerance.angular().is_finite()
+        || tolerance.angular() <= 0.0
     {
         return None;
     }
@@ -131,7 +131,7 @@ fn plane_torus(a: &SurfaceDef, b: &SurfaceDef, tolerance: Tolerance) -> Option<S
     let alignment = axis.dot(normal).abs().min(1.0);
     let reach = major * (1.0 - alignment * alignment).max(0.0).sqrt() + minor;
     let distance = (centre - origin_plane).dot(normal).abs();
-    if distance > reach + tolerance.linear {
+    if distance > reach + tolerance.linear() {
         return Some(SurfaceRelation::Disjoint);
     }
     None
@@ -146,15 +146,15 @@ fn torus_torus(a: &SurfaceDef, b: &SurfaceDef, tolerance: Tolerance) -> Option<S
     let (centre_a, axis_a, major_a, minor_a) = torus(a)?;
     let (centre_b, axis_b, major_b, minor_b) = torus(b)?;
     let offset = centre_b - centre_a;
-    let parallel = axis_a.cross(axis_b).length() <= tolerance.angular;
+    let parallel = axis_a.cross(axis_b).length() <= tolerance.angular();
 
     // A torus is **not** translation invariant along its axis: its `centre` is the centre of the
     // tube's centre circle, so two centres a step apart along the axis are two different rings.
     // The same surface therefore needs the same centre, the same radii, and a parallel axis.
-    if offset.length() <= tolerance.linear {
+    if offset.length() <= tolerance.linear() {
         if !parallel
-            || (major_a - major_b).abs() > tolerance.linear
-            || (minor_a - minor_b).abs() > tolerance.linear
+            || (major_a - major_b).abs() > tolerance.linear()
+            || (minor_a - minor_b).abs() > tolerance.linear()
         {
             return None;
         }
@@ -166,9 +166,9 @@ fn torus_torus(a: &SurfaceDef, b: &SurfaceDef, tolerance: Tolerance) -> Option<S
     // Two rings about **one axis line**: the axial gap against the two tube radii decides whether
     // they can reach each other at all, and nothing else here is closed form — a tangency of two
     // rings is a circle, which `SurfaceRelation` cannot name — so anything closer is the march's.
-    let coaxial = parallel && (offset - axis_a * offset.dot(axis_a)).length() <= tolerance.linear;
+    let coaxial = parallel && (offset - axis_a * offset.dot(axis_a)).length() <= tolerance.linear();
     if coaxial {
-        return if offset.dot(axis_a).abs() > minor_a + minor_b + tolerance.linear {
+        return if offset.dot(axis_a).abs() > minor_a + minor_b + tolerance.linear() {
             Some(SurfaceRelation::Disjoint)
         } else {
             None
@@ -177,7 +177,7 @@ fn torus_torus(a: &SurfaceDef, b: &SurfaceDef, tolerance: Tolerance) -> Option<S
 
     // Rings off one axis: the balls they sit inside decide the misses, and the rest is the march's.
     let reach = major_a + minor_a + major_b + minor_b;
-    if offset.length() > reach + tolerance.linear {
+    if offset.length() > reach + tolerance.linear() {
         return Some(SurfaceRelation::Disjoint);
     }
     None
@@ -210,11 +210,11 @@ fn canonical_direction(direction: Vector3) -> Vector3 {
 fn plane_plane(a: &SurfaceDef, b: &SurfaceDef, tolerance: Tolerance) -> Option<SurfaceRelation> {
     let (origin_a, normal_a) = plane(a)?;
     let (origin_b, normal_b) = plane(b)?;
-    if normal_a.cross(normal_b).length() > tolerance.angular {
+    if normal_a.cross(normal_b).length() > tolerance.angular() {
         return Some(SurfaceRelation::Transverse);
     }
     let offset = (origin_b - origin_a).dot(normal_a);
-    if offset.abs() <= tolerance.linear {
+    if offset.abs() <= tolerance.linear() {
         Some(SurfaceRelation::Coincident {
             same_sense: normal_a.dot(normal_b) > 0.0,
         })
@@ -233,13 +233,13 @@ fn plane_cylinder(a: &SurfaceDef, b: &SurfaceDef, tolerance: Tolerance) -> Optio
         return None;
     }
     let alignment = normal.dot(axis).abs();
-    if alignment >= 1.0 - tolerance.angular {
+    if alignment >= 1.0 - tolerance.angular() {
         return Some(SurfaceRelation::Transverse);
     }
-    if alignment <= tolerance.angular {
+    if alignment <= tolerance.angular() {
         let signed = (origin_cylinder - origin_plane).dot(normal);
         let distance = signed.abs();
-        if (distance - radius).abs() <= tolerance.linear {
+        if (distance - radius).abs() <= tolerance.linear() {
             // The touching generator is the one nearest the plane, and it lies in the plane.
             let origin = origin_cylinder + normal * -signed;
             return Some(SurfaceRelation::TangentLine {
@@ -265,7 +265,7 @@ fn plane_sphere(a: &SurfaceDef, b: &SurfaceDef, tolerance: Tolerance) -> Option<
     }
     let signed = (centre - origin_plane).dot(normal);
     let distance = signed.abs();
-    if (distance - radius).abs() <= tolerance.linear {
+    if (distance - radius).abs() <= tolerance.linear() {
         let point = centre + normal * -signed;
         return Some(SurfaceRelation::TangentPoint {
             point,
@@ -320,11 +320,11 @@ fn cylinder_cylinder(
         return None;
     }
     let offset = origin_b - origin_a;
-    if axis_a.cross(axis_b).length() <= tolerance.angular {
+    if axis_a.cross(axis_b).length() <= tolerance.angular() {
         let across = offset - axis_a * offset.dot(axis_a);
         let distance = across.length();
-        if distance <= tolerance.linear {
-            return Some(if (radius_a - radius_b).abs() <= tolerance.linear {
+        if distance <= tolerance.linear() {
+            return Some(if (radius_a - radius_b).abs() <= tolerance.linear() {
                 // The evaluator's normal is outward whichever way the axis is stated, so two
                 // coincident tubes always carry the same sense.
                 SurfaceRelation::Coincident { same_sense: true }
@@ -334,13 +334,13 @@ fn cylinder_cylinder(
         }
         let direction = canonical_direction(unit(axis_a));
         // External tangency: each tube touches the other from outside.
-        if (distance - (radius_a + radius_b)).abs() <= tolerance.linear {
+        if (distance - (radius_a + radius_b)).abs() <= tolerance.linear() {
             let origin =
                 canonical_point_on_line(origin_a + across * (radius_a / distance), direction);
             return Some(SurfaceRelation::TangentLine { origin, direction });
         }
         // Internal tangency: the smaller tube touches the larger from inside.
-        if (distance - (radius_a - radius_b).abs()).abs() <= tolerance.linear {
+        if (distance - (radius_a - radius_b).abs()).abs() <= tolerance.linear() {
             let sign = if radius_a >= radius_b { 1.0 } else { -1.0 };
             let origin = canonical_point_on_line(
                 origin_a + across * (sign * radius_a / distance),
@@ -361,7 +361,7 @@ fn cylinder_cylinder(
     let chord = axis_a.cross(axis_b);
     let gap = (offset.dot(chord) / chord.length()).abs();
     let reach = radius_a + radius_b;
-    if (gap - reach).abs() <= tolerance.linear {
+    if (gap - reach).abs() <= tolerance.linear() {
         let (near_a, near_b) = closest_points_on_lines(origin_a, axis_a, origin_b, axis_b);
         let span = near_b - near_a;
         let contact = near_a + span * (radius_a / reach);
@@ -370,7 +370,7 @@ fn cylinder_cylinder(
             normal: canonical_direction(unit(span)),
         });
     }
-    Some(if gap > reach + tolerance.linear {
+    Some(if gap > reach + tolerance.linear() {
         SurfaceRelation::Disjoint
     } else {
         SurfaceRelation::Transverse
@@ -386,22 +386,22 @@ fn sphere_sphere(a: &SurfaceDef, b: &SurfaceDef, tolerance: Tolerance) -> Option
     }
     let offset = centre_b - centre_a;
     let distance = offset.length();
-    if distance <= tolerance.linear {
-        return Some(if (radius_a - radius_b).abs() <= tolerance.linear {
+    if distance <= tolerance.linear() {
+        return Some(if (radius_a - radius_b).abs() <= tolerance.linear() {
             SurfaceRelation::Coincident { same_sense: true }
         } else {
             SurfaceRelation::Disjoint
         });
     }
     let direction = unit(offset);
-    if (distance - (radius_a + radius_b)).abs() <= tolerance.linear {
+    if (distance - (radius_a + radius_b)).abs() <= tolerance.linear() {
         return Some(SurfaceRelation::TangentPoint {
             point: centre_a + direction * radius_a,
             normal: canonical_direction(direction),
         });
     }
     let inner = (radius_a - radius_b).abs();
-    if (distance - inner).abs() <= tolerance.linear {
+    if (distance - inner).abs() <= tolerance.linear() {
         let sign = if radius_a >= radius_b { 1.0 } else { -1.0 };
         return Some(SurfaceRelation::TangentPoint {
             point: centre_a + direction * (sign * radius_a),
@@ -427,7 +427,7 @@ fn cone_cone(a: &SurfaceDef, b: &SurfaceDef, tolerance: Tolerance) -> Option<Sur
     if !slope_a.is_finite() || !slope_b.is_finite() || slope_a == 0.0 || slope_b == 0.0 {
         return None;
     }
-    if axis_a.cross(axis_b).length() > tolerance.angular {
+    if axis_a.cross(axis_b).length() > tolerance.angular() {
         return None;
     }
     let same_direction = axis_a.dot(axis_b) > 0.0;
@@ -436,12 +436,12 @@ fn cone_cone(a: &SurfaceDef, b: &SurfaceDef, tolerance: Tolerance) -> Option<Sur
     let offset = apex_b - apex_a;
     let along = offset.dot(axis_a);
     let across = offset - axis_a * along;
-    if across.length() > tolerance.linear {
+    if across.length() > tolerance.linear() {
         return None;
     }
     let slope_scale = 1.0_f64.max(slope_a.abs()).max(slope_b.abs());
-    let matching_slope = (slope_a - slope_b).abs() <= tolerance.angular * slope_scale;
-    if offset.length() <= tolerance.linear {
+    let matching_slope = (slope_a - slope_b).abs() <= tolerance.angular() * slope_scale;
+    if offset.length() <= tolerance.linear() {
         // A cone's normal is outward on both nappes, so coincident cones share their sense too.
         return matching_slope.then_some(SurfaceRelation::Coincident { same_sense: true });
     }
@@ -450,7 +450,7 @@ fn cone_cone(a: &SurfaceDef, b: &SurfaceDef, tolerance: Tolerance) -> Option<Sur
     }
     // The two axes agree at the axial position where both state the same radius.
     let axial = along * slope_b / (slope_b - slope_a);
-    if (slope_a * axial).abs() <= tolerance.linear {
+    if (slope_a * axial).abs() <= tolerance.linear() {
         return None;
     }
     Some(SurfaceRelation::Transverse)

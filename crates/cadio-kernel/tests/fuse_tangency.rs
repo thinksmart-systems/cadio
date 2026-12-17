@@ -209,7 +209,7 @@ fn fuzzy_tolerance_aligns_near_coplanar_boxes() {
     let tol = Tolerance::default();
     assert_eq!(FuseOptions::default().fuzzy_tolerance, None);
 
-    // Two overlapping boxes with side faces offset by 5e-3 (larger than tol.linear, smaller than fuzzy_tolerance = 1e-2).
+    // Two overlapping boxes with side faces offset by 5e-3 (larger than tol.linear(), smaller than fuzzy_tolerance = 1e-2).
     let a = box_body(0.0, 0.0, 0.0, 10.0, 10.0, 10.0);
     let b = box_body(0.005, 0.005, 5.0, 9.995, 9.995, 10.0);
 
@@ -448,7 +448,7 @@ fn a_short_diagonal_does_not_hide_an_unrelated_fillet_corner() {
     )
     .expect("valid diagonal");
     validate(&body).expect("the chamfer exceeds linear resolution");
-    assert!(d < body.tolerance.linear && d.hypot(d) > body.tolerance.linear);
+    assert!(d < body.tolerance.linear() && d.hypot(d) > body.tolerance.linear());
     let edge = vertical_edges(&body)
         .into_iter()
         .find(|id| {

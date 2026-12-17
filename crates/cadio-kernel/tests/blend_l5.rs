@@ -669,7 +669,7 @@ fn nurbs_nurbs_multi_edge_variable_and_chordal_blend_closes_with_pcurves() {
             let e = res_var.body.edge(c.edge).expect("edge");
             let cv = res_var.body.curve(e.curve).expect("curve");
             assert!(
-                pcurve::agrees(surf, cv, pc, tol.linear * 128.0),
+                pcurve::agrees(surf, cv, pc, tol.linear() * 128.0),
                 "PCurve disagrees on Face({}) Edge({})",
                 f.id.value(),
                 c.edge.value()

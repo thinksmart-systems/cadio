@@ -71,10 +71,10 @@ pub fn draft_faces(
             what: "the neutral plane's origin must be finite",
         });
     }
-    if !(tolerance.linear.is_finite()
-        && tolerance.linear > 0.0
-        && tolerance.angular.is_finite()
-        && tolerance.angular > 0.0)
+    if !(tolerance.linear().is_finite()
+        && tolerance.linear() > 0.0
+        && tolerance.angular().is_finite()
+        && tolerance.angular() > 0.0)
     {
         return Err(KernelError::Degenerate {
             what: "the drafting tolerance must be positive and finite",
@@ -85,12 +85,12 @@ pub fn draft_faces(
             what: "the draft angle must be finite",
         });
     }
-    if angle.abs() <= tolerance.angular {
+    if angle.abs() <= tolerance.angular() {
         return Err(KernelError::Degenerate {
             what: "the draft angle is inside the angular tolerance",
         });
     }
-    if angle.abs() >= FRAC_PI_2 - tolerance.angular {
+    if angle.abs() >= FRAC_PI_2 - tolerance.angular() {
         return Err(KernelError::Degenerate {
             what: "the draft angle reaches a right angle, which is no draft at all",
         });
@@ -158,7 +158,7 @@ fn draft_surface(
         Sense::Forward => 1.0,
         Sense::Reversed => -1.0,
     };
-    let angular = tolerance.angular.max(1e-9);
+    let angular = tolerance.angular().max(1e-9);
     match surface {
         SurfaceDef::Plane { origin, normal } => {
             let unit = normal.normalized().ok_or(KernelError::Degenerate {
@@ -229,7 +229,7 @@ fn draft_surface(
                      pull direction",
                 ));
             }
-            if !radius.is_finite() || *radius <= tolerance.linear {
+            if !radius.is_finite() || *radius <= tolerance.linear() {
                 return Err(KernelError::Degenerate {
                     what: "the face's cylinder radius is inside the linear tolerance",
                 });
@@ -258,7 +258,7 @@ fn draft_surface(
             );
             let cone = SurfaceDef::cone(apex, pull, slope);
             let points = face_vertex_points(body, face);
-            check_cone_side(&points, slope, apex, pull, tolerance.linear.max(1e-9))?;
+            check_cone_side(&points, slope, apex, pull, tolerance.linear().max(1e-9))?;
             Ok(cone)
         }
         _ => Err(unsupported(
@@ -376,7 +376,7 @@ fn apply_edits(
         };
         if let Ok(face) = find_face(&evolved, *face_id) {
             let points = face_vertex_points(&evolved, face);
-            check_cone_side(&points, *slope, *apex, *axis, tolerance.linear.max(1e-9))?;
+            check_cone_side(&points, *slope, *apex, *axis, tolerance.linear().max(1e-9))?;
         }
     }
 

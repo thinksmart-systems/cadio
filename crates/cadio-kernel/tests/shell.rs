@@ -1651,11 +1651,7 @@ fn hemisphere_and_bounded_nurbs_loft_frustum_shell_cleanly() {
             arc(-hr, -hr, (-h, -hr), (-hr, -h)),
         ])
     };
-    let loft_tol = Tolerance {
-        linear: 1e-5,
-        angular: 1e-7,
-        resolution: 1e-3,
-    };
+    let loft_tol = Tolerance::stated(1e-5, 1e-7, 1e-3).expect("valid loft tolerance");
     let smooth_loft = cadio_kernel::loft::loft_sections_with_options(
         &[
             cadio_kernel::loft::LoftSection::new(rounded_sq(12.0, 2.5), z_plane(0.0)),

@@ -168,14 +168,14 @@ fn discretize_edge(
         CurveDef::Nurbs(spline) => {
             let [low, high] = spline.domain();
             let mut pts =
-                adaptive_curve_points(|t| spline.point_at(t), low, high, 32, tolerance.linear, 6);
+                adaptive_curve_points(|t| spline.point_at(t), low, high, 32, tolerance.linear(), 6);
             snap_corners(edge, &mut pts, body, tolerance);
             simplify_chords(&mut pts, tolerance);
             return Some(pts);
         }
         CurveDef::CylinderSeam { .. } => {
             let mut pts =
-                adaptive_curve_points(|t| curve.point_at(t), 0.0, 1.0, 32, tolerance.linear, 5);
+                adaptive_curve_points(|t| curve.point_at(t), 0.0, 1.0, 32, tolerance.linear(), 5);
             snap_corners(edge, &mut pts, body, tolerance);
             simplify_chords(&mut pts, tolerance);
             return Some(pts);
@@ -274,7 +274,7 @@ fn face_triangles(
                     }
                 }
             }
-            if !low.is_finite() || !high.is_finite() || (high - low).abs() <= tolerance.linear {
+            if !low.is_finite() || !high.is_finite() || (high - low).abs() <= tolerance.linear() {
                 return Err(KernelError::unsupported(
                     crate::capability::Capability::Sweep,
                     "a swept face's vertices do not span the sweep, so the face is not a wall",
@@ -296,7 +296,7 @@ fn face_triangles(
                         0.0,
                         1.0,
                         32,
-                        tolerance.linear,
+                        tolerance.linear(),
                         6,
                     );
                     if generator.is_closed()
@@ -304,7 +304,7 @@ fn face_triangles(
                         && pts
                             .first()
                             .zip(pts.last())
-                            .is_some_and(|(a, b)| a.distance(*b) <= tolerance.linear)
+                            .is_some_and(|(a, b)| a.distance(*b) <= tolerance.linear())
                     {
                         pts.pop();
                     }
@@ -318,7 +318,7 @@ fn face_triangles(
                     0.0,
                     1.0,
                     32,
-                    tolerance.linear,
+                    tolerance.linear(),
                     5,
                 ),
             };
@@ -523,7 +523,7 @@ fn face_triangles(
                 face.sense,
                 tolerance,
                 outer_ring,
-                face.tolerance.linear.max(body.tolerance.linear),
+                face.tolerance.linear().max(body.tolerance.linear()),
             ));
         }
         SurfaceDef::Offset { .. } => {
@@ -619,7 +619,7 @@ pub fn trim_face_with_loop(
     };
     if cut
         .iter()
-        .any(|point| plane_distance(point).abs() > tolerance.linear)
+        .any(|point| plane_distance(point).abs() > tolerance.linear())
     {
         return Err(refuse(
             "the sampled loop is not on the face's plane, so it cannot cut a hole in that face"

@@ -3083,10 +3083,10 @@ impl Part {
                     let target = self.built_body(&built, feature, &params.id)?;
                     let mut tolerance = target.tolerance;
                     if let Some(linear) = params.linear_tolerance {
-                        tolerance.linear = linear;
+                        tolerance.set_linear(linear);
                     }
                     if let Some(angular) = params.angular_tolerance {
-                        tolerance.angular = angular;
+                        tolerance.set_angular(angular);
                     }
                     match params.mode {
                         DefeatureMode::Holes => {
@@ -3158,7 +3158,7 @@ impl Part {
                         "G2" => cadio_kernel::nurbs_ops::Continuity::G2,
                         _ => cadio_kernel::nurbs_ops::Continuity::G1,
                     };
-                    let tol = params.tolerance.unwrap_or(Tolerance::default().linear);
+                    let tol = params.tolerance.unwrap_or(Tolerance::default().linear());
                     let joined =
                         cadio_kernel::nurbs_ops::concatenate_surfaces_u(&surfaces, continuity, tol)
                             .map_err(|error| {
@@ -3189,7 +3189,7 @@ impl Part {
                         .iter()
                         .map(|[x, y, z]| cadio_model::Vector3::new(*x, *y, *z))
                         .collect();
-                    let tol = params.tolerance.unwrap_or(Tolerance::default().linear);
+                    let tol = params.tolerance.unwrap_or(Tolerance::default().linear());
                     let patches =
                         cadio_kernel::nurbs_ops::fill_n_sided_patch(&curves, &tangents, tol)
                             .map_err(|error| {

@@ -519,7 +519,7 @@ fn a_spherical_patch_splits_along_an_ssi_branch() {
     }
     // The branch is on the sphere and on the patch: it ends on both parallels.
     assert!(
-        branch.max_error <= tolerance.linear,
+        branch.max_error <= tolerance.linear(),
         "the branch reports its own error: {:e}",
         branch.max_error
     );
@@ -565,13 +565,9 @@ fn refusals_are_named() {
         CurveDef::line(Point3::new(0.0, 0.0, 0.0), Point3::new(20.0, 20.0, 0.0)),
         false,
     );
-    let bad = Tolerance {
-        linear: 0.0,
-        ..Tolerance::default()
-    };
-    assert_eq!(
-        split_face(&body, face, std::slice::from_ref(&diagonal), bad),
-        Err(FaceSplitError::InvalidTolerance)
+    assert!(
+        Tolerance::default().with_linear(0.0).is_none(),
+        "zero linear tolerance is refused at construction"
     );
     assert_eq!(
         split_face(&body, face, &[], Tolerance::default()),

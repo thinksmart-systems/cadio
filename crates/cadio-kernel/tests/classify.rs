@@ -233,7 +233,7 @@ fn faces(body: &Body) -> Vec<&Face> {
 /// A plane, a cylinder and a sphere invert in closed form; a spline patch inverts by Newton from a
 /// scan, and the kernel bounds that walk at `1e-6` rather than at the body's own linear tolerance.
 fn uv_of(body: &Body, face: &Face, point: Point3, tolerance: Tolerance) -> (f64, f64) {
-    let bound = tolerance.linear.max(1e-6);
+    let bound = tolerance.linear().max(1e-6);
     let uv = body
         .surface(face.surface)
         .expect("a face has a surface")
@@ -655,7 +655,7 @@ fn a_spherical_cap_carries_one_side_of_its_rim_and_not_the_other() {
 fn assert_boundary(body: &Body, point: Point3, tolerance: Tolerance) {
     match classify_point(body, point, tolerance) {
         Ok(PointLocation::OnBoundary { distance, .. }) => {
-            assert!(distance <= tolerance.linear, "{point:?}: {distance}");
+            assert!(distance <= tolerance.linear(), "{point:?}: {distance}");
         }
         other => panic!("{point:?} is on the boundary: {other:?}"),
     }
@@ -940,17 +940,17 @@ fn every_face_of_a_body_offers_an_interior_point() {
             );
             let surface = body.surface(face.surface).expect("a surface");
             let projection = surface
-                .closest_point(point, None, tolerance.linear)
+                .closest_point(point, None, tolerance.linear())
                 .expect("the surface answers");
             assert!(
-                projection.distance <= tolerance.linear,
+                projection.distance <= tolerance.linear(),
                 "{name}: {point:?} stands {} off face {:?}",
                 projection.distance,
                 face.id
             );
             // The point is on the face's own surface at the parameters it was asked at.
             let at = surface.eval(uv.0, uv.1).point;
-            assert!(at.distance(point) <= tolerance.linear, "{name}: {at:?}");
+            assert!(at.distance(point) <= tolerance.linear(), "{name}: {at:?}");
         }
     }
 }
@@ -1423,7 +1423,7 @@ fn a_periodic_band_with_a_hole_subtracts_the_hole() {
     let to_hole = ((uv.0 - PI).powi(2) + (uv.1 - 5.0).powi(2)).sqrt();
     assert!(to_hole > 1.0, "{uv:?} stands {to_hole} from the hole");
     assert!(
-        point.distance(cylinder_surface(5.0).eval(uv.0, uv.1).point) <= tolerance.linear,
+        point.distance(cylinder_surface(5.0).eval(uv.0, uv.1).point) <= tolerance.linear(),
         "the point is on the wall"
     );
 }
