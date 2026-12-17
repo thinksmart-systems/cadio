@@ -1127,12 +1127,14 @@ pub(super) fn workbench_with_camera(
             });
         }
     });
-    let watch = move |f: fn(&Workbench) -> bool| {
+    fn watch_state<T: PartialEq + Clone + 'static>(w: Window, f: fn(&Workbench) -> T) -> Memo<T> {
+        let changed = w.changed;
         computed(move || {
             changed.get();
             w.read(f)
         })
-    };
+    }
+    let watch = move |f: fn(&Workbench) -> bool| watch_state(w, f);
     let dark = watch(|s| s.dark);
     let colors = move || crate::theme::tokens(dark.get());
     let dock = workspace::layout(w);
@@ -1141,37 +1143,27 @@ pub(super) fn workbench_with_camera(
     let browser_open = computed(move || dock.get().browser);
     let side_open = computed(move || dock.get().side);
     let history_open = computed(move || dock.get().history);
-    let bar_state = computed(move || {
-        changed.get();
-        w.read(|s| {
-            (
-                s.mode(),
-                s.window_width,
-                s.follow_system,
-                s.start,
-                s.tabs().tabs.len(),
-            )
-        })
+    let bar_state = watch_state(w, |s| {
+        (
+            s.mode(),
+            s.window_width,
+            s.follow_system,
+            s.start,
+            s.tabs().tabs.len(),
+        )
     });
-
     let drawing_open = watch(|s| s.drawing().is_open());
     let split = watch(|s| s.dock_split);
-    let selected_ribbon = computed(move || {
-        changed.get();
-        w.read(|s| {
-            (
-                s.ribbon.clone(),
-                s.sketch_open(),
-                s.drawing().is_open(),
-                s.workspace.expanded,
-            )
-        })
+    let selected_ribbon = watch_state(w, |s| {
+        (
+            s.ribbon.clone(),
+            s.sketch_open(),
+            s.drawing().is_open(),
+            s.workspace.expanded,
+        )
     });
     let design_open = watch(|s| s.session().design().is_some());
-    let source_open = computed(move || {
-        changed.get();
-        w.read(|s| (s.panels().source, s.active_tab_id()))
-    });
+    let source_open = watch_state(w, |s| (s.panels().source, s.active_tab_id()));
     let sketch_open = watch(Workbench::sketch_open);
     let sketch_paint_key = computed(move || {
         let tick = changed.get();
@@ -1182,15 +1174,12 @@ pub(super) fn workbench_with_camera(
     let palette_open = watch(|s| s.palette);
     let review_mode = watch(|s| s.mode() == crate::workspace::Mode::Review);
     let agent_open = watch(|s| s.agent_open);
-    let diff_state = computed(move || {
-        changed.get();
-        w.read(|s| {
-            (
-                s.review().open,
-                s.review().pending.is_some(),
-                s.review().generation,
-            )
-        })
+    let diff_state = watch_state(w, |s| {
+        (
+            s.review().open,
+            s.review().pending.is_some(),
+            s.review().generation,
+        )
     });
     let diff_open = computed(move || diff_state.get().0);
     let patch_pending = computed(move || diff_state.get().1);
