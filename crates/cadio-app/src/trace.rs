@@ -9,6 +9,32 @@ use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::Instant;
 
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::format::FmtSpan;
+
+fn rust_log_directive(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// Initialize the global `tracing` subscriber when `RUST_LOG` is set and non-empty.
+///
+/// When `RUST_LOG` is unset, no subscriber is installed so `tracing` stays on its built-in
+/// zero-overhead `NoSubscriber` fast path. Logs always write to `stderr` so stdio JSON-RPC
+/// protocols (`cadio mcp`, `cadio lsp`) and `cadio run` stdout output stay clean.
+pub fn init_tracing() -> bool {
+    let raw = std::env::var("RUST_LOG").ok();
+    let Some(directive) = rust_log_directive(raw.as_deref()) else {
+        return false;
+    };
+    let filter = EnvFilter::try_new(directive).unwrap_or_else(|_| EnvFilter::new("warn"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_span_events(FmtSpan::CLOSE)
+        .try_init()
+        .is_ok()
+}
+
 /// Whether timing is on. Read once: a frame asks this on every pass, and an environment lock per
 /// frame is a cost the measurement would then be measuring.
 pub fn enabled() -> bool {
@@ -96,4 +122,20 @@ pub fn frame_gap() {
         }
     }
     state.0 = Some(now);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rust_log_directive_skips_unset_or_blank_values() {
+        assert_eq!(rust_log_directive(None), None);
+        assert_eq!(rust_log_directive(Some("")), None);
+        assert_eq!(rust_log_directive(Some("   \t\n ")), None);
+        assert_eq!(
+            rust_log_directive(Some("  cadio_kernel=debug,cadio_app=debug  ")),
+            Some("cadio_kernel=debug,cadio_app=debug")
+        );
+    }
 }

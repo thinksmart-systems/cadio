@@ -265,6 +265,12 @@ struct ModelRenderer {
 
 impl GpuRenderer for ModelRenderer {
     fn render(&mut self, frame: &mut GpuFrame<'_>) {
+        let _frame_span = tracing::debug_span!(
+            "cadio.frame",
+            width = frame.width(),
+            height = frame.height(),
+        )
+        .entered();
         crate::trace::frame_gap();
         let _encode = crate::trace::Guard::new(crate::trace::start(), "native viewport encode");
         let (snapshot, requests) = {

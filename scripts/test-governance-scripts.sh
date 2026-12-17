@@ -154,6 +154,28 @@ assert_fail_contains \
     "Rust dependency allowance expanded: cadio-viewer -> cadio-exchange" \
     "$ARCH_REPO/scripts/check-rust-architecture.sh"
 
+# 3c. Adding a forbidden cloud/network crate (tokio/reqwest/hyper) to a core crate must fail.
+git -C "$ARCH_REPO" checkout -- crates/cadio-viewer/Cargo.toml scripts/rust-dependency-baseline.txt
+write_external_stub() {
+    local name="$1"
+    mkdir -p "$ARCH_REPO/crates/$name/src"
+    printf 'pub fn stub() {}\n' > "$ARCH_REPO/crates/$name/src/lib.rs"
+    printf '[package]\nname = "%s"\nversion = "0.1.0"\nedition = "2024"\n' "$name" > "$ARCH_REPO/crates/$name/Cargo.toml"
+}
+for forbidden_crate in tokio reqwest hyper; do
+    write_external_stub "$forbidden_crate"
+    write_stub_crate cadio-kernel cadio-model "$forbidden_crate"
+    (cd "$ARCH_REPO" && cargo update --workspace --offline >/dev/null 2>&1)
+    assert_fail_contains \
+        "arch: forbidden core dep $forbidden_crate" \
+        "cadio-kernel must not depend on $forbidden_crate (direct or transitive)" \
+        "$ARCH_REPO/scripts/check-rust-architecture.sh"
+done
+git -C "$ARCH_REPO" checkout -- crates/cadio-kernel/Cargo.toml
+rm -rf "$ARCH_REPO/crates/tokio" "$ARCH_REPO/crates/reqwest" "$ARCH_REPO/crates/hyper"
+(cd "$ARCH_REPO" && cargo update --workspace --offline >/dev/null 2>&1)
+assert_pass "arch: clean after removing forbidden core deps" "$ARCH_REPO/scripts/check-rust-architecture.sh"
+
 # 4. Positive case: all-zero git push `before` SHA falls back cleanly to HEAD.
 assert_pass \
     "source-size: all-zero base ref fallback" \
