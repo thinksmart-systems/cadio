@@ -170,30 +170,57 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                     title.to_string()
                 };
                 let edit_key = key.clone();
-                let edit = move |v: &str| {
-                    w.workbench_event(|s| {
-                        s.edit_typed_field(id, &edit_key, v, expects_string);
+                let get_key = key.clone();
+                let input_parts = use_input_parts(InputPartsConfig::new(
+                    format!("cadio.task:{short}:{key}"),
+                    title.clone(),
+                    move || {
+                        w.read(|s| {
+                            if let Some(draft) = s.typed.inputs.get(&get_key) {
+                                return draft.text.clone();
+                            }
+                            s.typed
+                                .active()
+                                .filter(|(command, _)| *command == id)
+                                .and_then(|(_, info)| info.get(&get_key).cloned())
+                                .map_or_else(String::new, |v| match v {
+                                    Value::Null => String::new(),
+                                    Value::String(text) => text,
+                                    other => other.to_string(),
+                                })
+                        })
+                    },
+                    move |v| {
+                        w.workbench_event(|s| {
+                            s.edit_typed_field(id, &edit_key, v, expects_string);
+                            Ok(())
+                        });
                         Ok(())
-                    });
-                };
+                    },
+                ));
+                let submit_parts = input_parts.clone();
                 rows = rows.child(pane(
                     w,
                     format!("task:{short}:{key}"),
                     col().child(text(title).text_color(color!(t, dim))).child(
-                        input()
-                            .test_id(&format!("task:{short}:{key}:input"))
-                            .value(move || {
-                                value.with(|value| match value {
-                                    Value::Null => String::new(),
-                                    Value::String(text) => text.clone(),
-                                    value => value.to_string(),
-                                })
-                            })
-                            .h(px(t.control_height))
-                            .text_color(color!(t, ink))
-                            .bg(color!(t, chip))
-                            .on_change(edit.clone())
-                            .on_submit(edit),
+                        input_parts
+                            .bind_text_input(
+                                input()
+                                    .test_id(&format!("task:{short}:{key}:input"))
+                                    .value(move || {
+                                        value.with(|value| match value {
+                                            Value::Null => String::new(),
+                                            Value::String(text) => text.clone(),
+                                            value => value.to_string(),
+                                        })
+                                    })
+                                    .h(px(t.control_height))
+                                    .text_color(color!(t, ink))
+                                    .bg(color!(t, chip)),
+                            )
+                            .on_submit(move |v: &str| {
+                                let _ = submit_parts.set_value(v);
+                            }),
                     ),
                 ));
             }
@@ -310,36 +337,57 @@ fn mate_preview_buttons(w: Window) -> View {
         .child(dynamic(move || {
             let Some(id) = joint.get() else { return view() };
             let t = w.colors();
-            let edit = move |v: &str| {
-                w.workbench_event(|s| {
-                    s.edit_joint_input(v);
+            let input_parts = use_input_parts(InputPartsConfig::new(
+                "cadio.mate:preview:value",
+                format!("{id} value"),
+                move || {
+                    w.read(|s| {
+                        if let Some(draft) = &s.mate_input {
+                            return draft.text.clone();
+                        }
+                        s.mate_preview
+                            .as_ref()
+                            .map(|(_, value)| value.to_string())
+                            .unwrap_or_default()
+                    })
+                },
+                move |v| {
+                    w.workbench_event(|s| {
+                        s.edit_joint_input(v);
+                        Ok(())
+                    });
                     Ok(())
-                })
-            };
+                },
+            ));
+            let submit_parts = input_parts.clone();
             pane(
                 w,
                 "mate:preview",
                 col()
                     .child(text(id.clone()).text_color(color!(t, ink)))
                     .child(
-                        input()
-                            .test_id("mate:preview:value")
-                            .value(move || {
-                                w.changed.get();
-                                w.read(|s| {
-                                    if let Some(draft) = &s.mate_input {
-                                        return draft.text.clone();
-                                    }
-                                    s.mate_preview
-                                        .as_ref()
-                                        .map(|(_, value)| value.to_string())
-                                        .unwrap_or_default()
-                                })
-                            })
-                            .h(px(t.control_height))
-                            .text_color(color!(t, ink))
-                            .on_change(edit)
-                            .on_submit(edit),
+                        input_parts
+                            .bind_text_input(
+                                input()
+                                    .test_id("mate:preview:value")
+                                    .value(move || {
+                                        w.changed.get();
+                                        w.read(|s| {
+                                            if let Some(draft) = &s.mate_input {
+                                                return draft.text.clone();
+                                            }
+                                            s.mate_preview
+                                                .as_ref()
+                                                .map(|(_, value)| value.to_string())
+                                                .unwrap_or_default()
+                                        })
+                                    })
+                                    .h(px(t.control_height))
+                                    .text_color(color!(t, ink)),
+                            )
+                            .on_submit(move |v: &str| {
+                                let _ = submit_parts.set_value(v);
+                            }),
                     )
                     .child(
                         row()

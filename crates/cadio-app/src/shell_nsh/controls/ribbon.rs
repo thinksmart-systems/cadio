@@ -450,6 +450,7 @@ fn section_container(w: Window, key: &str, label: &str, strip: View) -> View {
 mod compact;
 
 pub(super) fn render(w: Window, inspector: Memo<bool>) -> View {
+    provide_agent_scope(AgentScope::section("ribbon"));
     let t = w.colors();
     let active = w.read(|s| match s.ribbon.as_str() {
         "View" => RibbonTab::View,

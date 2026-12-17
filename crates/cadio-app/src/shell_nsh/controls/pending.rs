@@ -63,30 +63,54 @@ fn field(w: Window, row: ParamRow) -> View {
                 change(r.value_at(r.fraction() + step));
             }
         });
-    let edit = move |text: &str| {
-        w.workbench_event(|s| {
-            r.with(|row| s.edit_pending_input(&row.key, text));
-            Ok(())
-        });
-    };
-    let editor = input()
-        .test_id(&format!("{name}:input"))
-        .flex_1()
-        .h(px(t.control_height))
-        .value(move || {
-            w.changed.get();
+    let pending_key = r.with(|row| row.key.clone());
+    let input_parts = use_input_parts(InputPartsConfig::new(
+        format!("cadio.pending:{pending_key}:input"),
+        r.with(|row| row.label.clone()),
+        move || {
             w.read(|s| {
-                current.with(|row| {
-                    row.as_ref().map_or_else(String::new, |row| {
-                        s.pending_input(&row.key)
-                            .map_or_else(|| row.value.to_string(), str::to_owned)
-                    })
+                r.with(|row| {
+                    if let Some(draft) = s.pending_input(&row.key) {
+                        return draft.to_owned();
+                    }
+                    pending_rows(&s.registry, s.session().pending())
+                        .into_iter()
+                        .find(|f| f.key == row.key)
+                        .map_or_else(String::new, |f| f.value.to_string())
                 })
             })
-        })
-        .text_color(color!(t, ink))
-        .on_change(edit)
-        .on_submit(edit);
+        },
+        move |text| {
+            w.workbench_event(|s| {
+                r.with(|row| s.edit_pending_input(&row.key, text));
+                Ok(())
+            });
+            Ok(())
+        },
+    ));
+    let submit_parts = input_parts.clone();
+    let editor = input_parts
+        .bind_text_input(
+            input()
+                .test_id(&format!("{name}:input"))
+                .flex_1()
+                .h(px(t.control_height))
+                .value(move || {
+                    w.changed.get();
+                    w.read(|s| {
+                        current.with(|row| {
+                            row.as_ref().map_or_else(String::new, |row| {
+                                s.pending_input(&row.key)
+                                    .map_or_else(|| row.value.to_string(), str::to_owned)
+                            })
+                        })
+                    })
+                })
+                .text_color(color!(t, ink)),
+        )
+        .on_submit(move |text: &str| {
+            let _ = submit_parts.set_value(text);
+        });
     row_container().child(pane(w, name, slider)).child(editor)
 }
 fn row_container() -> View {

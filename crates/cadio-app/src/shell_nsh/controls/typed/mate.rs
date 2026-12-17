@@ -70,39 +70,63 @@ pub(super) fn editor(w: Window) -> View {
             "angle" | "revolute" => format!("{kind} (degrees)"),
             _ => kind.to_owned(),
         };
-        let mut field = col().child(text(label).text_color(color!(t, ink)));
+        let mut field = col().child(text(label.clone()).text_color(color!(t, ink)));
         if matches!(
             kind,
             "distance" | "slider" | "angle" | "revolute" | "fastened"
         ) {
-            let edit = move |v: &str| {
-                w.workbench_event(|s| {
-                    s.edit_typed_field(COMMAND, "kind", v, false);
-                    Ok(())
-                })
-            };
-            field = field.child(
-                input()
-                    .test_id("task:ui.mate_wizard:value")
-                    .value(move || {
-                        w.changed.get();
-                        w.read(|s| {
-                            if let Some(draft) = s.typed.inputs.get("kind") {
-                                return draft.text.clone();
-                            }
-                            let Some(mate) = &s.typed.mate_wizard else {
-                                return String::new();
-                            };
-                            mate.kind
-                                .scalar_value()
-                                .map_or_else(|| json!(mate.kind).to_string(), |v| v.to_string())
-                        })
+            let input_parts = use_input_parts(InputPartsConfig::new(
+                "cadio.task:ui.mate_wizard:value",
+                label,
+                move || {
+                    w.read(|s| {
+                        if let Some(draft) = s.typed.inputs.get("kind") {
+                            return draft.text.clone();
+                        }
+                        let Some(mate) = &s.typed.mate_wizard else {
+                            return String::new();
+                        };
+                        mate.kind
+                            .scalar_value()
+                            .map_or_else(|| json!(mate.kind).to_string(), |v| v.to_string())
                     })
-                    .h(px(t.control_height))
-                    .text_color(color!(t, ink))
-                    .bg(color!(t, chip))
-                    .on_change(edit)
-                    .on_submit(edit),
+                },
+                move |v| {
+                    w.workbench_event(|s| {
+                        s.edit_typed_field(COMMAND, "kind", v, false);
+                        Ok(())
+                    });
+                    Ok(())
+                },
+            ));
+            let submit_parts = input_parts.clone();
+            field = field.child(
+                input_parts
+                    .bind_text_input(
+                        input()
+                            .test_id("task:ui.mate_wizard:value")
+                            .value(move || {
+                                w.changed.get();
+                                w.read(|s| {
+                                    if let Some(draft) = s.typed.inputs.get("kind") {
+                                        return draft.text.clone();
+                                    }
+                                    let Some(mate) = &s.typed.mate_wizard else {
+                                        return String::new();
+                                    };
+                                    mate.kind.scalar_value().map_or_else(
+                                        || json!(mate.kind).to_string(),
+                                        |v| v.to_string(),
+                                    )
+                                })
+                            })
+                            .h(px(t.control_height))
+                            .text_color(color!(t, ink))
+                            .bg(color!(t, chip)),
+                    )
+                    .on_submit(move |v: &str| {
+                        let _ = submit_parts.set_value(v);
+                    }),
             );
         }
         field

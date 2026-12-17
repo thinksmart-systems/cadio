@@ -116,20 +116,37 @@ fn parameter(w: Window, n: String, expr: String, value: Option<String>) -> View 
     let t = w.colors();
     let name = format!("inspector:param:{n}");
 
-    let edit = input()
-        .test_id(&format!("{name}:input"))
-        .value(expr)
-        .text_color(color!(t, ink))
-        .bg(color!(t, status))
-        .text_size(px(t.text_body))
-        .flex_1()
-        .min_w_0()
-        .h(px(t.control_height - 2.))
-        .on_submit({
-            let parameter = n.clone();
-            move |v: &str| {
-                let _ = w.run("doc.set_parameter", json!({"name":parameter,"expr":v}));
-            }
+    let param_get = n.clone();
+    let param_set = n.clone();
+    let input_parts = use_input_parts(InputPartsConfig::new(
+        format!("cadio.{name}:input"),
+        n.clone(),
+        move || {
+            w.read(|s| {
+                s.session()
+                    .parameters()
+                    .get(&param_get)
+                    .cloned()
+                    .unwrap_or_default()
+            })
+        },
+        move |v| w.run("doc.set_parameter", json!({"name": param_set, "expr": v})),
+    ));
+    let submit_parts = input_parts.clone();
+    let edit = input_parts
+        .bind_input(
+            input()
+                .test_id(&format!("{name}:input"))
+                .value(expr)
+                .text_color(color!(t, ink))
+                .bg(color!(t, status))
+                .text_size(px(t.text_body))
+                .flex_1()
+                .min_w_0()
+                .h(px(t.control_height - 2.)),
+        )
+        .on_submit(move |v: &str| {
+            let _ = submit_parts.set_value(v);
         });
     let mut line = row()
         .gap(px(3.))

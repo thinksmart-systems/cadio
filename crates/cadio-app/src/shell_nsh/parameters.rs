@@ -429,6 +429,26 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         );
                     }
                 }
+                let input_parts = nsh_ui_sdk::use_input_parts(nsh_ui_sdk::InputPartsConfig::new(
+                    format!("cadio.{key}:input"),
+                    format!("{} input", stored_row.with(|r| r.label.clone())),
+                    move || format!("{current:.2}"),
+                    move |text| match text.trim().parse::<f32>() {
+                        Ok(value) if value.is_finite() => {
+                            change(value);
+                            Ok(())
+                        }
+                        _ => {
+                            w.workbench_event(|_| {
+                                Err(crate::session::CommandError::Refused(
+                                    "Enter a finite number".into(),
+                                ))
+                            });
+                            Err("Enter a finite number".into())
+                        }
+                    },
+                ));
+                let submit_parts = input_parts.clone();
                 let field = number_field.bind_input(
                     parameter_focus(w, &id, std::mem::take(&mut first_editable), input())
                         .test_id(&format!("{key}:input"))
@@ -440,13 +460,8 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         .text_color(color!(t, ink))
                         .text_right()
                         .bg(color!(t, status))
-                        .on_submit(move |text: &str| match text.trim().parse::<f32>() {
-                            Ok(value) => change(value),
-                            Err(_) => w.workbench_event(|_| {
-                                Err(crate::session::CommandError::Refused(
-                                    "Enter a finite number".into(),
-                                ))
-                            }),
+                        .on_submit(move |text: &str| {
+                            let _ = submit_parts.set_value(text);
                         }),
                 );
                 content = content.child(view().relative().child(field).child(dynamic(move || {

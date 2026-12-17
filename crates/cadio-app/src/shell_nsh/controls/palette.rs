@@ -57,20 +57,33 @@ pub(super) fn render(w: Window) -> View {
         w.read(|s| s.query.clone())
     });
     let change_parts = palette_parts.clone();
+    let search_input = use_input_parts(InputPartsConfig::search(
+        "cadio.palette:query",
+        "Command palette search",
+        move || w.read(|s| s.query.clone()),
+        move |v| {
+            change_parts.set_query(v);
+            let mut result = Ok(());
+            batch(|| {
+                query_rev.update(|n| *n = n.wrapping_add(1));
+                result = w.run("ui.picker_query", json!({"query": v}));
+            });
+            result
+        },
+    ));
+    let search_change = search_input.clone();
     let field = palette_parts
         .bind_input(
             input()
+                .test_id("palette:query")
+                .value(move || query.get())
                 .placeholder("Find command or ask Alan (⌘K)")
                 .h(px(t.control_height))
                 .bg(crate::theme::nsh::secondary)
                 .text_color(crate::theme::nsh::foreground),
         )
         .on_change(move |v: &str| {
-            change_parts.set_query(v);
-            batch(|| {
-                query_rev.update(|n| *n = n.wrapping_add(1));
-                let _ = w.run("ui.picker_query", json!({"query": v}));
-            });
+            let _ = search_change.set_value(v);
         });
     let alan_strip = dynamic(move || {
         w.changed.get();

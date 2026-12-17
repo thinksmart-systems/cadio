@@ -433,6 +433,7 @@ pub(super) fn modes(w: Window) -> View {
     }))
 }
 pub(super) fn panel(w: Window) -> View {
+    nsh_ui_sdk::provide_agent_scope(nsh_ui_sdk::AgentScope::section("source"));
     let t = w.colors();
     let layout = computed(move || {
         w.changed.get();
