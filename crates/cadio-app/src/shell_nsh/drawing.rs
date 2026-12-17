@@ -1,6 +1,6 @@
 //! Interactive, document-owned drawing sheets. The native SVG element draws the same vector
 //! geometry and annotations as the exchange writer, including hidden lines and projected detail.
-use super::controls::{Window, button, pane};
+use super::controls::{Window, button, pane, ui};
 use crate::{
     drawing::DrawingViewState,
     session::{SectionAxis, Session},
@@ -126,12 +126,6 @@ pub(super) fn inspector(w: Window, catalog: View) -> View {
             .flex()
             .flex_col()
             .gap(px(7.))
-            .child(
-                text("Drawing")
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(t.text_lead))
-                    .text_color(color!(t, ink)),
-            )
             .child(label(
                 sheet
                     .clone()
@@ -177,12 +171,14 @@ pub(super) fn inspector(w: Window, catalog: View) -> View {
         w,
         "drawing:inspector",
         view()
+            .flex()
+            .flex_col()
             .w_full()
             .h_full()
-            .p(px(t.card_padding))
-            .bg(color!(t, card))
+            .bg(crate::theme::nsh::card)
+            .child(ui::panel_header(w, "Drawing", None, None))
             .child(
-                scroll().h_full().child(
+                scroll().flex_1().min_h(px(0.)).p(px(t.card_padding)).child(
                     view()
                         .flex()
                         .flex_col()

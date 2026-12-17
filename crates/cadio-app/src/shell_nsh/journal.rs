@@ -153,36 +153,23 @@ pub(super) fn panel(w: Window) -> View {
             .flex()
             .flex_col()
             .h_full()
-            .px(px(10.))
             .bg(crate::theme::nsh::card)
             .border_l(px(1.))
             .border_color(crate::theme::nsh::border)
+            .child(ui::panel_header(
+                w,
+                "Review",
+                None,
+                Some(view().child(dynamic(move || {
+                    if listening.get() {
+                        ui::status_badge(w, "Agent connected", BadgeVariant::Live)
+                    } else {
+                        ui::status_badge(w, "Agent offline", BadgeVariant::Outline)
+                    }
+                }))),
+            ))
             .child(
-                view()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(32.))
-                    .border_b(px(1.))
-                    .border_color(crate::theme::nsh::border)
-                    .child(
-                        text("Review")
-                            .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(crate::theme::nsh::foreground)
-                            .text_size(px(t.text_lead)),
-                    )
-                    .child(dynamic(move || {
-                        if listening.get() {
-                            ui::status_badge(w, "Agent connected", BadgeVariant::Live)
-                        } else {
-                            ui::status_badge(w, "Agent offline", BadgeVariant::Outline)
-                        }
-                    })),
-            )
-            .child(
-                scroll().min_h(px(0.)).flex_1().child(
+                scroll().min_h(px(0.)).flex_1().px(px(10.)).child(
                     view()
                         .flex()
                         .flex_col()
@@ -295,6 +282,7 @@ pub(super) fn panel(w: Window) -> View {
             )
             .child(
                 tools
+                    .px(px(10.))
                     .py(px(6.))
                     .flex_shrink_0()
                     .border_t(px(1.))
@@ -304,34 +292,24 @@ pub(super) fn panel(w: Window) -> View {
 }
 
 fn restore_button(w: Window, sequence: u64, revision: u64, delta: &str) -> View {
-    let t = w.colors();
     let name = format!("agent:restore:{sequence}");
     let title = format!("Restore task  ·  {delta}");
-    let parts = use_button_parts(ButtonPartsConfig::new(
+    let control = ui::action_button(
+        w,
         format!("cadio.{name}"),
-        title.clone(),
+        title,
+        ButtonVariant::Outline,
         move || {
             w.workbench_event(|s| s.restore_task(sequence, revision));
             Ok(())
         },
-    ));
-    let control = view()
-        .flex_shrink_0()
-        .h(px(t.control_height))
-        .px(px(6.))
-        .justify_center()
-        .bg(color!(t, chip))
-        .child(
-            text(title)
-                .text_size(px(t.text_ui))
-                .text_color(color!(t, chip_ink)),
-        );
+    );
     named(
         w,
         name,
         Some("system.press".into()),
         Some(json!({"sequence":sequence,"revision":revision})),
-        parts.bind_trigger(control),
+        control,
     )
 }
 

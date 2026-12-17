@@ -517,35 +517,27 @@ pub(super) fn side_panel(w: Window) -> View {
         };
 
         let is_patch = patch_summary.is_some();
-        let header = view()
-            .flex()
-            .flex_row()
-            .items_center()
-            .w_full()
-            .gap(px(8.))
-            .px(px(10.))
-            .py(px(6.))
-            .bg(crate::theme::nsh::muted)
-            .border_b(px(1.))
-            .border_color(crate::theme::nsh::border)
-            .child(ui::status_badge(
+        let header = ui::panel_header(
+            w,
+            if is_patch { "Patch preview" } else { "Compare" },
+            Some(ui::status_badge(
                 w,
-                if is_patch { "Patch preview" } else { "Compare" },
+                if is_patch { "Pending" } else { "Diff" },
                 if is_patch {
                     BadgeVariant::Live
                 } else {
                     BadgeVariant::Outline
                 },
-            ))
-            .child(view().flex_1())
-            .child(ui::command_button(
+            )),
+            Some(ui::command_button(
                 w,
                 "diff:close",
                 "Close",
                 "ui.toggle_diff",
                 json!({}),
                 ButtonVariant::Quiet,
-            ));
+            )),
+        );
 
         let err_bar = dynamic(move || {
             let msg = error.get();

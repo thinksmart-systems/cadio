@@ -1,6 +1,6 @@
 //! Open a trusted design project, navigate its check report, and edit its authored Rust statements.
 use super::{
-    controls::{Window, button, pane},
+    controls::{Window, button, pane, ui},
     state::Workbench,
 };
 use crate::{
@@ -415,9 +415,18 @@ pub(super) fn panel(w: Window) -> View {
             .flex_col()
             .w(px(360.))
             .h_full()
-            .px(px(8.))
-            .bg(color!(t, card))
-            .child(picked)
-            .child(scroll().flex_1().child(body)),
+            .bg(crate::theme::nsh::card)
+            .child(ui::panel_header(w, "Design", None, None))
+            .child(
+                view()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .px(px(8.))
+                    .pt(px(6.))
+                    .child(picked)
+                    .child(scroll().flex_1().child(body)),
+            ),
     )
 }
