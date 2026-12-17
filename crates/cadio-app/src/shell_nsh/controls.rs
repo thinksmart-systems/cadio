@@ -2,6 +2,7 @@
 //! accessibility, to pointer input and to Cadio's existing control protocol.
 pub(super) mod context;
 mod custom_features;
+mod dock;
 mod document_metadata;
 pub(super) mod ely;
 mod inspection;
@@ -1176,34 +1177,47 @@ pub fn workbench(
         changed.get();
         w.read(|s| s.agent_open)
     });
-    #[derive(Clone, Copy, PartialEq)]
-    enum Side {
-        Closed,
-        Source,
-        Review,
-        Design,
-        Properties,
-    }
+    let diff_state = computed(move || {
+        changed.get();
+        w.read(|s| {
+            (
+                s.review().open,
+                s.review().pending.is_some(),
+                s.review().generation,
+            )
+        })
+    });
+    let diff_open = computed(move || diff_state.get().0);
+    let patch_pending = computed(move || diff_state.get().1);
     let task_open = computed(move || {
         changed.get();
         w.read(workspace::has_task)
     });
+    let prop_focus = computed(move || drawing_open.get() || task_open.get());
+    let source_side = computed(move || source_open.get().0 && !split.get());
+    let dock_override = signal(None::<dock::Side>);
+    dock::install_auto_focus(
+        diff_state,
+        agent_open,
+        source_side,
+        design_open,
+        prop_focus,
+        dock_override,
+    );
     let side = computed(move || {
-        if !side_open.get() {
-            Side::Closed
-        } else if drawing_open.get() || task_open.get() {
-            Side::Properties
-        } else if source_open.get().0 && !split.get() {
-            Side::Source
-        } else if review_mode.get() && agent_open.get() {
-            Side::Review
-        } else if design_open.get() {
-            Side::Design
-        } else {
-            Side::Properties
-        }
+        dock::resolve_side(dock::DockInputs {
+            side_open: side_open.get(),
+            diff_open: diff_open.get(),
+            agent_open: agent_open.get(),
+            drawing_open: drawing_open.get(),
+            task_open: task_open.get(),
+            source_side: source_side.get(),
+            design_open: design_open.get(),
+            override_tab: dock_override.get(),
+        })
     });
-    let inspector = computed(move || side.get() == Side::Properties);
+    let showing_side_diff = computed(move || side.get() == dock::Side::Diff);
+    let inspector = computed(move || side.get() == dock::Side::Properties);
     let status = computed(move || {
         changed.get();
         w.read(|s| {
@@ -1216,17 +1230,7 @@ pub fn workbench(
     });
     let side_width = move || {
         right_width.get().unwrap_or_else(|| {
-            let width = bar_state.get().1;
-            let outer = if review_mode.get() {
-                (width * 0.20).clamp(270., 330.)
-            } else if design_open.get() {
-                return 540.;
-            } else if source_open.get().0 && !split.get() {
-                (width * 0.34).clamp(365., 570.)
-            } else {
-                (width * 0.17).clamp(235., 282.)
-            };
-            outer.round() - 1.
+            dock::default_width(side.get(), bar_state.get().1, review_mode.get())
         })
     };
     col()
@@ -1376,6 +1380,16 @@ pub fn workbench(
                                 .child(sketch::overlay(w))
                                 .child(super::gizmo::overlay(w))
                                 .child(super::hud::compass(w))
+                                .child(super::review::viewport_banner(
+                                    w,
+                                    showing_side_diff,
+                                    move || {
+                                        if !w.read(|s| s.review().open) {
+                                            let _ = w.run("ui.toggle_diff", json!({}));
+                                        }
+                                        dock_override.set(Some(dock::Side::Diff));
+                                    },
+                                ))
                                 .child(inspection::annotation(w))
                                 .child(super::inspector::context(w))
                                 .on_context_menu(move |e: &nsh_core::ContextMenuEvent| {
@@ -1408,24 +1422,30 @@ pub fn workbench(
                             Ok(())
                         })
                     })
-                    .style_when(move || !side_open.get(), |v| v.hidden()),
+                    .style_when(move || side.get() == dock::Side::Closed, |v| v.hidden()),
                 )
                 .child(dynamic(move || {
                     dark.get();
-                    let panel = view().w(move || px(side_width())).h_full().flex_shrink_0();
-                    match side.get() {
-                        Side::Closed => view(),
-                        Side::Source => panel.child(super::source::panel(w)),
-                        Side::Review => panel
+                    let active = side.get();
+                    if active == dock::Side::Closed {
+                        return view();
+                    }
+                    let show_tabs = diff_open.get() || agent_open.get();
+                    let p_focus = prop_focus.get();
+                    let content = match active {
+                        dock::Side::Closed => view(),
+                        dock::Side::Source => super::source::panel(w),
+                        dock::Side::Diff => super::review::side_panel(w),
+                        dock::Side::Review => view()
+                            .w_full()
+                            .h_full()
                             .bg(crate::theme::nsh::card)
-                            .child(super::journal::panel(w, true)),
-                        Side::Design => super::design::panel(w)
-                            .w(move || px(side_width()))
-                            .flex_shrink_0(),
-                        Side::Properties => pane(
+                            .child(super::journal::panel(w)),
+                        dock::Side::Design => super::design::panel(w),
+                        dock::Side::Properties => pane(
                             w,
                             "panel:properties",
-                            panel.child(pane(
+                            pane(
                                 w,
                                 "properties",
                                 if drawing_open.get() && !task_open.get() {
@@ -1433,24 +1453,28 @@ pub fn workbench(
                                 } else {
                                     properties(w).w_full()
                                 },
-                            )),
+                            ),
                         ),
+                    };
+                    let mut shell = col().w(move || px(side_width())).h_full().flex_shrink_0();
+                    if show_tabs {
+                        shell = shell.child(dock::tab_bar(
+                            active,
+                            diff_open.get(),
+                            patch_pending.get(),
+                            source_side.get() && !p_focus,
+                            design_open.get() && !p_focus,
+                            agent_open.get(),
+                            dock_override,
+                        ));
                     }
+                    shell.child(view().w_full().flex_1().min_h(px(0.)).child(content))
                 })),
         )
-        .child(super::review::panels(w))
         .child(dynamic(move || {
             dark.get();
             if side_open.get() && source_open.get().0 && split.get() {
                 super::source::panel(w)
-            } else {
-                view()
-            }
-        }))
-        .child(dynamic(move || {
-            dark.get();
-            if agent_open.get() && (!review_mode.get() || !side_open.get()) {
-                super::journal::panel(w, false)
             } else {
                 view()
             }

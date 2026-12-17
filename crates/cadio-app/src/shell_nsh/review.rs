@@ -340,7 +340,156 @@ fn render_change_row(w: Window, item: ChangeRow) -> View {
     pane(w, item.key, line)
 }
 
-pub(super) fn panels(w: Window) -> View {
+fn kpi_cell(t: crate::theme::Tokens, label: SharedString, value: SharedString) -> View {
+    view()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(px(2.))
+        .px(px(10.))
+        .py(px(8.))
+        .child(
+            text(label)
+                .font_family("monospace")
+                .text_size(px(t.text_micro))
+                .text_color(crate::theme::nsh::dim),
+        )
+        .child(
+            text(value)
+                .font_family("monospace")
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(t.text_lead))
+                .text_color(crate::theme::nsh::foreground),
+        )
+}
+
+fn kpi_grid(t: crate::theme::Tokens, metrics: &[(SharedString, SharedString)]) -> View {
+    let mut grid = view()
+        .flex()
+        .flex_col()
+        .w_full()
+        .rounded(px(t.radius_control))
+        .border(px(1.))
+        .border_color(crate::theme::nsh::border)
+        .bg(crate::theme::nsh::muted);
+    if let Some((label, value)) = metrics.first() {
+        grid = grid.child(kpi_cell(t, label.clone(), value.clone()));
+    }
+    if metrics.len() > 1 {
+        let mut second_row = view()
+            .flex()
+            .flex_row()
+            .w_full()
+            .border_t(px(1.))
+            .border_color(crate::theme::nsh::border);
+        for (i, (label, value)) in metrics.iter().skip(1).enumerate() {
+            let mut cell = kpi_cell(t, label.clone(), value.clone());
+            if i > 0 {
+                cell = cell
+                    .border_l(px(1.))
+                    .border_color(crate::theme::nsh::border);
+            }
+            second_row = second_row.child(cell);
+        }
+        grid = grid.child(second_row);
+    }
+    grid
+}
+
+/// Floating top-center viewport capsule shown only when a pending patch preview
+/// is active while the right-dock Patch Review panel is hidden or switched away.
+pub(super) fn viewport_banner(
+    w: Window,
+    showing_side_diff: Memo<bool>,
+    on_details: impl Fn() + Send + Sync + 'static,
+) -> View {
+    let key = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            (
+                s.active_tab_id(),
+                s.dark,
+                s.review().pending.is_some(),
+                s.review().generation,
+                showing_side_diff.get(),
+            )
+        })
+    });
+    let on_details = std::sync::Arc::new(on_details);
+    view()
+        .absolute()
+        .top(px(46.))
+        .left(px(0.))
+        .right(px(0.))
+        .flex()
+        .flex_row()
+        .justify_center()
+        .pointer_events(nsh_core::PointerEvents::BoxNone)
+        .child(dynamic(move || {
+            let (_, _, pending, _, side_visible) = key.get();
+            if !pending || side_visible {
+                return view();
+            }
+            let t = w.colors();
+            let file_name = w.read(|s| {
+                s.review()
+                    .pending
+                    .as_ref()
+                    .map(|p| split_path(&p.path).0)
+                    .unwrap_or_default()
+            });
+            let open_details = on_details.clone();
+            let details_parts = use_button_parts(ButtonPartsConfig::new(
+                "cadio.diff:open",
+                "Details",
+                move || {
+                    open_details();
+                    Ok(())
+                },
+            ));
+            pane(
+                w,
+                "patch:bar",
+                view()
+                    .pointer_events(nsh_core::PointerEvents::Auto)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(px(t.radius_card))
+                    .bg(crate::theme::nsh::card)
+                    .border(px(1.))
+                    .border_color(crate::theme::nsh::border)
+                    .child(ely::status_badge(
+                        "Patch preview",
+                        BadgeVariant::Live,
+                        Size::Small,
+                    ))
+                    .child(
+                        text(file_name)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(t.text_ui))
+                            .text_color(crate::theme::nsh::foreground),
+                    )
+                    .child(patch_actions(w, "patch:accept", "patch:reject"))
+                    .child(
+                        ely_nsh_base::button()
+                            .label("Details")
+                            .variant(ButtonVariant::Quiet)
+                            .size(Size::Small)
+                            .on_press(move || {
+                                let _ = details_parts.press();
+                            }),
+                    ),
+            )
+        }))
+}
+
+/// Full-height right-dock panel for Patch Review and document Compare.
+pub(super) fn side_panel(w: Window) -> View {
     let key = computed(move || {
         w.changed.get();
         w.read(|s| {
@@ -355,47 +504,9 @@ pub(super) fn panels(w: Window) -> View {
         })
     });
     let error = signal(String::new());
-    view().flex_shrink_0().child(dynamic(move || {
-        let (_, _, _, open, _, _) = key.get();
+    view().w_full().h_full().child(dynamic(move || {
+        let _ = key.get();
         let t = w.colors();
-        let mut container = view().flex().flex_col().w_full();
-        let pending = w.read(|s| s.review().pending.is_some());
-        // Show the compact preview bar only when the full drawer is collapsed.
-        if pending && !open {
-            return container.child(pane(
-                w,
-                "patch:bar",
-                view()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .w_full()
-                    .gap(px(8.))
-                    .px(px(12.))
-                    .py(px(5.))
-                    .bg(crate::theme::nsh::muted)
-                    .border_t(px(1.))
-                    .border_color(crate::theme::nsh::border)
-                    .child(ely::status_badge(
-                        "Patch preview",
-                        BadgeVariant::Live,
-                        Size::Default,
-                    ))
-                    .child(view().flex_1())
-                    .child(patch_actions(w, "patch:accept", "patch:reject"))
-                    .child(ely::command_button(
-                        w,
-                        "diff:open",
-                        "Details",
-                        "ui.toggle_diff",
-                        json!({}),
-                        ButtonVariant::Quiet,
-                    )),
-            ));
-        }
-        if !open {
-            return container;
-        }
         let patch_summary = w.read(|s| {
             s.review()
                 .pending
@@ -422,93 +533,94 @@ pub(super) fn panels(w: Window) -> View {
             Vec::new()
         };
 
-        let mut header = view()
+        let is_patch = patch_summary.is_some();
+        let header = view()
             .flex()
             .flex_row()
             .items_center()
             .w_full()
             .gap(px(8.))
-            .px(px(12.))
+            .px(px(10.))
             .py(px(6.))
             .bg(crate::theme::nsh::muted)
             .border_b(px(1.))
-            .border_color(crate::theme::nsh::border);
-        if let Some(summary) = &patch_summary {
-            header = header
-                .child(ely::status_badge(
-                    "Patch preview",
-                    BadgeVariant::Live,
-                    Size::Default,
-                ))
-                .child(
-                    text(summary.file_name.clone())
-                        .flex_shrink_0()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(t.text_ui))
-                        .text_color(crate::theme::nsh::foreground),
-                )
-                .child(
-                    text(summary.parent_dir.clone())
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family("monospace")
-                        .text_size(px(t.text_caption))
-                        .text_color(crate::theme::nsh::dim),
-                )
-                .child(patch_actions(w, "patch:accept", "patch:reject"));
-        } else {
-            header = header
-                .child(ely::status_badge(
-                    "Compare",
-                    BadgeVariant::Outline,
-                    Size::Default,
-                ))
-                .child(
-                    text("Compare with saved document")
-                        .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(t.text_ui))
-                        .text_color(crate::theme::nsh::foreground),
-                )
-                .child(choose(w, "doc.compare", "Compare…", error))
-                .child(choose(w, "doc.patch", "Review patch…", error));
-        }
-        header = header.child(ely::command_button(
-            w,
-            "diff:close",
-            "Close",
-            "ui.toggle_diff",
-            json!({}),
-            ButtonVariant::Quiet,
-        ));
+            .border_color(crate::theme::nsh::border)
+            .child(ely::status_badge(
+                if is_patch { "Patch preview" } else { "Compare" },
+                if is_patch {
+                    BadgeVariant::Live
+                } else {
+                    BadgeVariant::Outline
+                },
+                Size::Small,
+            ))
+            .child(view().flex_1())
+            .child(ely::command_button(
+                w,
+                "diff:close",
+                "Close",
+                "ui.toggle_diff",
+                json!({}),
+                ButtonVariant::Quiet,
+            ));
+
+        let err_bar = dynamic(move || {
+            let msg = error.get();
+            if msg.is_empty() {
+                view()
+            } else {
+                view()
+                    .px(px(10.))
+                    .py(px(4.))
+                    .border_b(px(1.))
+                    .border_color(crate::theme::nsh::border)
+                    .child(
+                        text(msg)
+                            .text_color(crate::theme::nsh::warning)
+                            .text_size(px(t.text_micro)),
+                    )
+            }
+        });
 
         let body = if let Some(summary) = patch_summary {
-            let names: Vec<SharedString> = summary.metrics.iter().map(|(k, _)| k.clone()).collect();
-            let vals: Vec<SharedString> = summary.metrics.iter().map(|(_, v)| v.clone()).collect();
-            let mut left = view()
+            let mut top = view()
                 .flex()
                 .flex_col()
-                .w(px(520.))
+                .w_full()
                 .flex_shrink_0()
-                .gap(px(6.))
-                .p(px(8.))
-                .border_r(px(1.))
+                .gap(px(8.))
+                .p(px(10.))
+                .border_b(px(1.))
                 .border_color(crate::theme::nsh::border)
                 .child(
-                    ely_nsh_base::kpi_strip()
-                        .label("Patch geometry deltas")
-                        .items(names)
-                        .values(vals),
-                );
+                    view()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            text(summary.file_name)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(t.text_lead))
+                                .text_color(crate::theme::nsh::foreground),
+                        )
+                        .child(
+                            text(summary.parent_dir)
+                                .truncate()
+                                .font_family("monospace")
+                                .text_size(px(t.text_micro))
+                                .text_color(crate::theme::nsh::dim),
+                        ),
+                )
+                .child(patch_actions(w, "patch:accept", "patch:reject"))
+                .child(kpi_grid(t, &summary.metrics));
             if let Some(drift) = summary.drift {
-                left = left.child(pane(
+                top = top.child(pane(
                     w,
                     "diff:patch_drift",
                     view()
                         .flex()
                         .flex_row()
-                        .items_center()
+                        .items_start()
                         .gap(px(6.))
                         .child(ely::status_badge(
                             "Drift",
@@ -518,7 +630,7 @@ pub(super) fn panels(w: Window) -> View {
                         .child(
                             text(drift)
                                 .flex_1()
-                                .truncate()
+                                .min_w_0()
                                 .text_size(px(t.text_caption))
                                 .text_color(crate::theme::nsh::warning),
                         ),
@@ -530,53 +642,65 @@ pub(super) fn panels(w: Window) -> View {
             }
             view()
                 .flex()
-                .flex_row()
+                .flex_col()
                 .flex_1()
                 .min_h(px(0.))
                 .w_full()
-                .child(left)
-                .child(scroll().flex_1().child(list))
+                .child(top)
+                .child(scroll().flex_1().min_h(px(0.)).child(list))
         } else {
+            let actions = view()
+                .flex()
+                .flex_col()
+                .w_full()
+                .flex_shrink_0()
+                .gap(px(6.))
+                .p(px(10.))
+                .border_b(px(1.))
+                .border_color(crate::theme::nsh::border)
+                .child(
+                    text("Compare with saved document")
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(t.text_ui))
+                        .text_color(crate::theme::nsh::foreground),
+                )
+                .child(
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(choose(w, "doc.compare", "Compare…", error))
+                        .child(choose(w, "doc.patch", "Review patch…", error)),
+                );
             let mut list = view().flex().flex_col().w_full();
             for item in comparison {
                 list = list.child(render_change_row(w, item));
             }
             view()
                 .flex()
+                .flex_col()
                 .flex_1()
                 .min_h(px(0.))
                 .w_full()
-                .child(scroll().flex_1().child(list))
+                .child(actions)
+                .child(scroll().flex_1().min_h(px(0.)).child(list))
         };
 
-        let err_bar = dynamic(move || {
-            let msg = error.get();
-            if msg.is_empty() {
-                view()
-            } else {
-                view().px(px(12.)).py(px(3.)).child(
-                    text(msg)
-                        .text_color(crate::theme::nsh::warning)
-                        .text_size(px(t.text_micro)),
-                )
-            }
-        });
-
-        container = container.child(pane(
+        pane(
             w,
             "diff:panel",
             view()
                 .flex()
                 .flex_col()
                 .w_full()
-                .h(px(164.))
+                .h_full()
                 .bg(crate::theme::nsh::card)
-                .border_t(px(1.))
+                .border_l(px(1.))
                 .border_color(crate::theme::nsh::border)
                 .child(header)
                 .child(err_bar)
                 .child(body),
-        ));
-        container
+        )
     }))
 }

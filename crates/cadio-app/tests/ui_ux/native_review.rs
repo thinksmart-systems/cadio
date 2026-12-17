@@ -204,3 +204,53 @@ fn the_native_diff_shows_the_comment_only_for_the_annotated_pair() {
         assert_eq!(app.state.borrow().session().undo_depth(), 0);
     });
 }
+
+#[test]
+fn patch_review_and_agent_journal_dock_on_the_right_without_bottom_stacking() {
+    let tmp = super::tab_contract::TempDirGuard::new("native-right-dock");
+    cadio_app::session::program::with_data_dir(&tmp.0, || {
+        let path = Proposal::new();
+        path.write("bracket");
+        let mut app = crate::native_gestures::Mounted::new(Workbench::new());
+        let vp_before = app.handle("viewport");
+
+        // Opening a patch docks diff:panel on the right without shrinking viewport height.
+        app.call("doc.patch", json!({"path": path.0})).unwrap();
+        let vp_patch = app.handle("viewport");
+        let diff_panel = app.handle("diff:panel");
+        assert!(
+            diff_panel.x >= vp_patch.x + vp_patch.width - 1.,
+            "diff:panel must dock to the right of viewport: vp={vp_patch:?} diff={diff_panel:?}"
+        );
+        assert!(
+            (vp_patch.height - vp_before.height).abs() <= 1.,
+            "viewport height must stay intact when patch review opens: before={} after={}",
+            vp_before.height,
+            vp_patch.height
+        );
+        assert!(
+            !app.has("patch:bar"),
+            "floating patch:bar should stay hidden while diff:panel is active in the right dock"
+        );
+
+        // Opening Agent Journal in Model mode also docks on the right (not at the bottom).
+        app.call("ui.toggle_agent", json!({})).unwrap();
+        let vp_agent = app.handle("viewport");
+        let journal = app.handle("agent:journal");
+        assert!(
+            journal.x >= vp_agent.x + vp_agent.width - 1.,
+            "agent:journal must dock to the right of viewport: vp={vp_agent:?} journal={journal:?}"
+        );
+        assert!(
+            (vp_agent.height - vp_before.height).abs() <= 1.,
+            "viewport height must stay intact when agent journal opens: before={} after={}",
+            vp_before.height,
+            vp_agent.height
+        );
+        // Because a patch is still pending while right dock switched to Agent, the floating pill appears.
+        assert!(
+            app.has("patch:bar"),
+            "floating viewport patch:bar should appear when right dock switches away from Patch Review"
+        );
+    });
+}

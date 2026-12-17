@@ -56,13 +56,18 @@ pub(super) fn filters(w: Window) -> View {
     tools
 }
 
-pub(super) fn panel(w: Window, side: bool) -> View {
+pub(super) fn panel(w: Window) -> View {
     let t = w.colors();
     let review = computed(move || {
         w.changed.get();
         w.read(|s| s.mode() == crate::workspace::Mode::Review)
     });
-    let mut tools = view().flex().flex_row().items_center().gap(px(3.));
+    let mut tools = view()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(4.));
     let listening = computed(move || {
         w.changed.get();
         w.read(|s| s.agent.listening)
@@ -74,7 +79,7 @@ pub(super) fn panel(w: Window, side: bool) -> View {
         });
         dynamic(move || if in_bar.get() { view() } else { filters(w) })
     });
-    tools = tools.child(view().flex_1()).child(dynamic(move || {
+    tools = tools.child(dynamic(move || {
         if listening.get() {
             ely::command_button(
                 w,
@@ -145,11 +150,10 @@ pub(super) fn panel(w: Window, side: bool) -> View {
         view()
             .flex()
             .flex_col()
-            .style_when(move || side, |v| v.h_full())
-            .style_when(move || !side, |v| v.max_h(px(180.)))
+            .h_full()
             .px(px(10.))
             .bg(crate::theme::nsh::card)
-            .border_t(px(1.))
+            .border_l(px(1.))
             .border_color(crate::theme::nsh::border)
             .child(
                 view()
@@ -176,127 +180,120 @@ pub(super) fn panel(w: Window, side: bool) -> View {
                     })),
             )
             .child(
-                scroll()
-                    .min_h(px(0.))
-                    .style_when(move || side, |v| v.flex_1())
-                    .child(
-                        view()
-                            .flex()
-                            .flex_col()
-                            .child(dynamic(move || {
-                                let selected = preview.get();
-                                let mut list = view().flex().flex_col();
-                                for (seq, rev, delta) in tasks.get() {
-                                    list = list.child(result(w, seq, rev, delta, selected));
+                scroll().min_h(px(0.)).flex_1().child(
+                    view()
+                        .flex()
+                        .flex_col()
+                        .child(dynamic(move || {
+                            let selected = preview.get();
+                            let mut list = view().flex().flex_col();
+                            for (seq, rev, delta) in tasks.get() {
+                                list = list.child(result(w, seq, rev, delta, selected));
+                            }
+                            list
+                        }))
+                        .child(dynamic(move || {
+                            let mut list = view().flex().flex_col();
+                            let rows = entries.get();
+                            let review = review.get();
+                            if rows.is_empty() {
+                                list = list.child(
+                                    text("No matching agent activity")
+                                        .text_size(px(t.text_caption))
+                                        .text_color(color!(t, dim)),
+                                );
+                            }
+                            for (e, here, revision, failure, restore) in rows {
+                                if review && here && restore.is_some() {
+                                    continue;
                                 }
-                                list
-                            }))
-                            .child(dynamic(move || {
-                                let mut list = view().flex().flex_col();
-                                let rows = entries.get();
-                                let review = review.get();
-                                if rows.is_empty() {
-                                    list = list.child(
-                                        text("No matching agent activity")
+                                let (outcome, badge_variant) = if !e.ok || failure.is_some() {
+                                    ("Failed", BadgeVariant::Accent)
+                                } else if e.command == "doc.patch" {
+                                    ("Proposed", BadgeVariant::Live)
+                                } else if e.mutated {
+                                    ("Applied", BadgeVariant::Ink)
+                                } else {
+                                    ("Done", BadgeVariant::Outline)
+                                };
+                                let detail = format!(
+                                    "{}{}",
+                                    e.command,
+                                    failure
+                                        .or(e.message.clone())
+                                        .as_ref()
+                                        .map(|m| format!(" · {m}"))
+                                        .unwrap_or_default()
+                                );
+                                let mut row = view()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .py(px(3.))
+                                    .border_b(px(1.))
+                                    .border_color(crate::theme::nsh::border)
+                                    .child(
+                                        text(format!("#{}", e.sequence))
+                                            .flex_shrink_0()
+                                            .font_family("monospace")
                                             .text_size(px(t.text_caption))
-                                            .text_color(color!(t, dim)),
+                                            .text_color(crate::theme::nsh::dim),
+                                    )
+                                    .child(ely::status_badge(outcome, badge_variant, Size::Small))
+                                    .child(
+                                        text(detail)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(t.text_caption))
+                                            .text_color(crate::theme::nsh::foreground),
                                     );
+                                if let Some(id) = e.locate_target().filter(|_| here) {
+                                    row = row.child(ely::command_button(
+                                        w,
+                                        format!("agent:locate:{}", e.sequence),
+                                        "Locate",
+                                        "ui.agent_locate",
+                                        json!({"target":id}),
+                                        ButtonVariant::Outline,
+                                    ));
                                 }
-                                for (e, here, revision, failure, restore) in rows {
-                                    if review && here && restore.is_some() {
-                                        continue;
-                                    }
-                                    let (outcome, badge_variant) = if !e.ok || failure.is_some() {
-                                        ("Failed", BadgeVariant::Accent)
-                                    } else if e.command == "doc.patch" {
-                                        ("Proposed", BadgeVariant::Live)
-                                    } else if e.mutated {
-                                        ("Applied", BadgeVariant::Ink)
-                                    } else {
-                                        ("Done", BadgeVariant::Outline)
-                                    };
-                                    let detail = format!(
-                                        "{}{}",
-                                        e.command,
-                                        failure
-                                            .or(e.message.clone())
-                                            .as_ref()
-                                            .map(|m| format!(" · {m}"))
-                                            .unwrap_or_default()
-                                    );
-                                    let mut row = view()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .py(px(3.))
-                                        .border_b(px(1.))
-                                        .border_color(crate::theme::nsh::border)
-                                        .child(
-                                            text(format!("#{}", e.sequence))
-                                                .flex_shrink_0()
-                                                .font_family("monospace")
+                                if here && let Some(restore) = restore {
+                                    let sequence = e.sequence;
+                                    row = match restore {
+                                        Ok(delta) => {
+                                            row.child(restore_button(w, sequence, revision, &delta))
+                                        }
+                                        Err(reason) => row.child(
+                                            text(format!("Kept current · {reason}"))
                                                 .text_size(px(t.text_caption))
                                                 .text_color(crate::theme::nsh::dim),
-                                        )
-                                        .child(ely::status_badge(
-                                            outcome,
-                                            badge_variant,
-                                            Size::Small,
-                                        ))
-                                        .child(
-                                            text(detail)
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(px(t.text_caption))
-                                                .text_color(crate::theme::nsh::foreground),
-                                        );
-                                    if let Some(id) = e.locate_target().filter(|_| here) {
-                                        row = row.child(ely::command_button(
-                                            w,
-                                            format!("agent:locate:{}", e.sequence),
-                                            "Locate",
-                                            "ui.agent_locate",
-                                            json!({"target":id}),
-                                            ButtonVariant::Outline,
-                                        ));
-                                    }
-                                    if here && let Some(restore) = restore {
-                                        let sequence = e.sequence;
-                                        row = match restore {
-                                            Ok(delta) => row.child(restore_button(
-                                                w, sequence, revision, &delta,
-                                            )),
-                                            Err(reason) => row.child(
-                                                text(format!("Kept current · {reason}"))
-                                                    .text_size(px(t.text_caption))
-                                                    .text_color(crate::theme::nsh::dim),
-                                            ),
-                                        };
-                                    } else if here
-                                        && e.revision_after == revision
-                                        && e.mutated
-                                        && e.ok
-                                        && e.command != "plan.run"
-                                    {
-                                        row = row.child(ely::command_button(
-                                            w,
-                                            format!("agent:undo:{}", e.sequence),
-                                            "Undo",
-                                            "ui.agent_undo",
-                                            json!({"sequence":e.sequence}),
-                                            ButtonVariant::Outline,
-                                        ));
-                                    }
-                                    list = list.child(row);
+                                        ),
+                                    };
+                                } else if here
+                                    && e.revision_after == revision
+                                    && e.mutated
+                                    && e.ok
+                                    && e.command != "plan.run"
+                                {
+                                    row = row.child(ely::command_button(
+                                        w,
+                                        format!("agent:undo:{}", e.sequence),
+                                        "Undo",
+                                        "ui.agent_undo",
+                                        json!({"sequence":e.sequence}),
+                                        ButtonVariant::Outline,
+                                    ));
                                 }
-                                list
-                            })),
-                    ),
+                                list = list.child(row);
+                            }
+                            list
+                        })),
+                ),
             )
             .child(
                 tools
-                    .h(px(36.))
+                    .py(px(6.))
                     .flex_shrink_0()
                     .border_t(px(1.))
                     .border_color(crate::theme::nsh::border),
