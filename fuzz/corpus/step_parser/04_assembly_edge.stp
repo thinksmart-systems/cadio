@@ -1,0 +1,13 @@
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('asm'),'2;1');
+FILE_NAME('asm.stp','2026-01-01T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#10=PRODUCT('p1','Part 1','',(#11));
+#11=PRODUCT_CONTEXT('',#12,'mechanical');
+#12=APPLICATION_CONTEXT('automotive design');
+#20=NEXT_ASSEMBLY_USAGE_OCCURRENCE('u1','inst','',#10,#10,$);
+ENDSEC;
+END-ISO-10303-21;

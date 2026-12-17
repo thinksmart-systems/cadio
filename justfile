@@ -156,6 +156,16 @@ source-size:
 arch-check:
     @bash scripts/check-rust-architecture.sh
 
+# Run self-sufficient ast-grep Rust lint rules (no-std-hashmap, no-prod-unwrap-expect, no-println-in-lib).
+ast-check:
+    @if command -v ast-grep >/dev/null 2>&1; then \
+        ast-grep scan --config ast-grep/sgconfig.yml crates; \
+    elif command -v sg >/dev/null 2>&1 && sg --version 2>/dev/null | grep -qi "ast-grep"; then \
+        sg scan --config ast-grep/sgconfig.yml crates; \
+    else \
+        npx -y --package @ast-grep/cli ast-grep scan --config ast-grep/sgconfig.yml crates; \
+    fi
+
 # Self-test governance ratchet scripts (clean pass + synthetic violation failures).
 governance-test:
     @bash scripts/test-governance-scripts.sh

@@ -1,5 +1,11 @@
 target
-corpus
+corpus/*
+!corpus/step_parser/
+corpus/step_parser/*
+!corpus/step_parser/*.stp
+!corpus/dsl_eval/
+corpus/dsl_eval/*
+!corpus/dsl_eval/*.rs
 artifacts
 coverage
 Cargo.lock
