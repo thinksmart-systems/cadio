@@ -267,11 +267,7 @@ pub(super) fn task_number_field(
                         .unwrap_or(fallback)
                 });
                 let next = (current + delta).clamp(min, max);
-                let next = if integer {
-                    next.round()
-                } else {
-                    (next * 1000.).round() / 1000.
-                };
+                let next = if integer { next.round() } else { next };
                 w.run("ui.task_param", json!({"key": key_step, "value": next}))
             },
         ));
