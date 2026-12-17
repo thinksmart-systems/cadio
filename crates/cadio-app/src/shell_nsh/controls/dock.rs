@@ -2,11 +2,9 @@
 //! Patch Review, Compare, and Agent Journal all live in the right dock so the
 //! bottom of the workbench never stacks multiple drawers above the status bar.
 
-use super::{
-    Window,
-    ui::{self, ButtonVariant},
-};
+use super::{Window, ui};
 use nsh_core::prelude::*;
+use nsh_ui_sdk::{AgentItem, TabsPartsConfig, use_tabs_parts};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Side {
@@ -124,58 +122,100 @@ pub(super) struct TabBarProps {
     pub(super) dock_override: Signal<Option<Side>>,
 }
 
+fn side_key(side: Side) -> &'static str {
+    match side {
+        Side::Diff => "diff",
+        Side::Source => "source",
+        Side::Design => "design",
+        Side::Review => "agent",
+        Side::Properties => "inspector",
+        Side::Closed => "",
+    }
+}
+
+fn side_from_key(key: &str) -> Option<Side> {
+    match key {
+        "diff" => Some(Side::Diff),
+        "source" => Some(Side::Source),
+        "design" => Some(Side::Design),
+        "agent" => Some(Side::Review),
+        "inspector" => Some(Side::Properties),
+        _ => None,
+    }
+}
+
 /// Renders the compact right-dock tab bar when Patch/Compare or Agent coexists with other panels.
 pub(super) fn tab_bar(w: Window, props: TabBarProps) -> View {
     let dock_override = props.dock_override;
-    let tab_btn = |id: &'static str, label: &'static str, target: Side| {
-        let variant = if props.active == target {
-            ButtonVariant::Primary
-        } else {
-            ButtonVariant::Quiet
-        };
-        ui::action_button(
-            w,
-            format!("cadio.dock:tab:{id}"),
-            label,
-            variant,
-            move || {
-                dock_override.set(Some(target));
-                Ok(())
-            },
-        )
-    };
-    let mut tabs = view()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .w_full()
-        .flex_shrink_0()
-        .gap(px(4.))
-        .px(px(8.))
-        .py(px(4.))
-        .bg(crate::theme::nsh::muted)
-        .border_l(px(1.))
-        .border_b(px(1.))
-        .border_color(crate::theme::nsh::border);
+    let active = props.active;
+    let mut entries: Vec<(&'static str, &'static str, Side)> = Vec::new();
     if props.diff_open {
         let label = if props.patch_pending {
             "Patch"
         } else {
             "Compare"
         };
-        tabs = tabs.child(tab_btn("diff", label, Side::Diff));
+        entries.push(("diff", label, Side::Diff));
     }
     if props.source_side {
-        tabs = tabs.child(tab_btn("source", "Code", Side::Source));
+        entries.push(("source", "Code", Side::Source));
     }
     if props.design_open {
-        tabs = tabs.child(tab_btn("design", "Design", Side::Design));
+        entries.push(("design", "Design", Side::Design));
     }
     if props.agent_open {
-        tabs = tabs.child(tab_btn("agent", "Agent", Side::Review));
+        entries.push(("agent", "Agent", Side::Review));
     }
-    tabs.child(tab_btn("inspector", "Inspector", Side::Properties))
+    entries.push(("inspector", "Inspector", Side::Properties));
+
+    let items = entries
+        .iter()
+        .map(|(id, label, _)| AgentItem::new(*id, *label))
+        .collect();
+    let tabs_parts = use_tabs_parts(TabsPartsConfig::new(
+        "cadio.dock:tabs",
+        "Dock panels",
+        items,
+        move || {
+            let current = dock_override.get_untracked().unwrap_or(active);
+            side_key(current).to_owned()
+        },
+        move |key| {
+            let Some(target) = side_from_key(key) else {
+                return Err(format!("unknown dock tab `{key}`"));
+            };
+            dock_override.set(Some(target));
+            Ok(())
+        },
+    ));
+
+    let mut tabs = tabs_parts.bind_list(
+        view()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .w_full()
+            .flex_shrink_0()
+            .gap(px(4.))
+            .px(px(8.))
+            .py(px(4.))
+            .bg(crate::theme::nsh::muted)
+            .border_l(px(1.))
+            .border_b(px(1.))
+            .border_color(crate::theme::nsh::border),
+    );
+    for (id, label, target) in entries {
+        let trigger = tabs_parts
+            .bind_trigger(
+                ui::tab_trigger_view(w, label, move || active == target),
+                id,
+                label,
+            )
+            .test_id(&format!("dock:tab:{id}"));
+        tabs = tabs.child(trigger);
+    }
+    tabs
 }
 
 #[cfg(test)]

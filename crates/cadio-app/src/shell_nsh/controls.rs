@@ -14,7 +14,10 @@ use super::{Shared, state::Workbench};
 use crate::session::HandleInfo;
 use nsh_core::element::input;
 use nsh_core::prelude::*;
-use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
+use nsh_ui_sdk::{
+    AgentScope, ButtonPartsConfig, InputPartsConfig, provide_agent_scope, use_button_parts,
+    use_input_parts,
+};
 use serde_json::{Value, json};
 
 type LayoutKey = (
@@ -464,6 +467,7 @@ pub(super) mod ribbon;
 mod status;
 
 fn browser(w: Window) -> View {
+    provide_agent_scope(AgentScope::section("browser"));
     let tree_expanded = signal(vec!["bodies".to_string()]);
     let tree_selected = signal(None::<String>);
     assembly_browser::sync_tree_selection(w, tree_selected);
@@ -599,6 +603,7 @@ fn browser(w: Window) -> View {
 }
 
 fn properties(w: Window) -> View {
+    provide_agent_scope(AgentScope::section("inspector"));
     let details = computed(move || {
         w.changed.get();
         w.read(|s| s.panels().details)
@@ -893,28 +898,7 @@ fn properties(w: Window) -> View {
                         panel = panel.child(ui::task_number_field(w, key, f.label, integer, row));
                         continue;
                     }
-                    let field = key.clone();
-                    let value = computed(move || {
-                        w.changed.get();
-                        w.read(|s| {
-                            s.task
-                                .as_ref()
-                                .map_or_else(String::new, |task| task.input_value(&field))
-                        })
-                    });
-                    panel = panel
-                        .child(text(f.label).text_color(crate::theme::nsh::dim))
-                        .child(
-                            input()
-                                .test_id(&format!("task:field:{key}"))
-                                .value(move || value.get())
-                                .h(px(t.control_height))
-                                .text_color(crate::theme::nsh::foreground)
-                                .bg(crate::theme::nsh::secondary)
-                                .on_change(move |v: &str| {
-                                    let _ = w.run("ui.task_param", json!({"key":key,"value":v}));
-                                }),
-                        );
+                    panel = panel.child(ui::task_text_field(w, key, f.label));
                 }
                 panel = panel.child(
                     row()
@@ -1425,6 +1409,21 @@ pub(super) fn workbench_with_camera(
                     }
                     let show_tabs = diff_open.get() || agent_open.get();
                     let p_focus = prop_focus.get();
+                    let mut shell = col().w(move || px(side_width())).h_full().flex_shrink_0();
+                    if show_tabs {
+                        shell = shell.child(dock::tab_bar(
+                            w,
+                            dock::TabBarProps {
+                                active,
+                                diff_open: diff_open.get(),
+                                patch_pending: patch_pending.get(),
+                                source_side: source_side.get() && !p_focus,
+                                design_open: design_open.get() && !p_focus,
+                                agent_open: agent_open.get(),
+                                dock_override,
+                            },
+                        ));
+                    }
                     let content = match active {
                         dock::Side::Closed => view(),
                         dock::Side::Source => super::source::panel(w),
@@ -1442,6 +1441,7 @@ pub(super) fn workbench_with_camera(
                                 w,
                                 "properties",
                                 if drawing_open.get() && !task_open.get() {
+                                    provide_agent_scope(AgentScope::section("inspector"));
                                     super::drawing::inspector(w, catalog::panel(w, "inspector"))
                                 } else {
                                     properties(w).w_full()
@@ -1449,21 +1449,6 @@ pub(super) fn workbench_with_camera(
                             ),
                         ),
                     };
-                    let mut shell = col().w(move || px(side_width())).h_full().flex_shrink_0();
-                    if show_tabs {
-                        shell = shell.child(dock::tab_bar(
-                            w,
-                            dock::TabBarProps {
-                                active,
-                                diff_open: diff_open.get(),
-                                patch_pending: patch_pending.get(),
-                                source_side: source_side.get() && !p_focus,
-                                design_open: design_open.get() && !p_focus,
-                                agent_open: agent_open.get(),
-                                dock_override,
-                            },
-                        ));
-                    }
                     shell.child(view().w_full().flex_1().min_h(px(0.)).child(content))
                 })),
         )

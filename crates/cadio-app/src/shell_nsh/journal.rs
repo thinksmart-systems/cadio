@@ -5,11 +5,29 @@ use super::controls::{
 };
 use crate::session::builtin::AgentFilterName;
 use nsh_core::prelude::*;
-use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
+use nsh_ui_sdk::{AgentItem, ButtonPartsConfig, TabsPartsConfig, use_button_parts, use_tabs_parts};
 use serde_json::json;
 
 pub(super) fn filters(w: Window) -> View {
-    let mut tools = view().flex().flex_row().items_center().gap(px(4.));
+    let tabs_parts = use_tabs_parts(TabsPartsConfig::new(
+        "cadio.agent:filter",
+        "Agent journal filter",
+        vec![
+            AgentItem::new("all", "All"),
+            AgentItem::new("mutations", "Edits"),
+            AgentItem::new("refused", "Failures"),
+        ],
+        move || {
+            w.read(|s| match s.agent_filter {
+                AgentFilterName::All => "all",
+                AgentFilterName::Mutations => "mutations",
+                AgentFilterName::Refused => "refused",
+            })
+            .to_owned()
+        },
+        move |filter| w.run("ui.agent_filter", json!({"filter": filter})),
+    ));
+    let mut tools = tabs_parts.bind_list(view().flex().flex_row().items_center().gap(px(4.)));
     for (name, label, filter, value) in [
         ("agent:filter:all", "All", "all", AgentFilterName::All),
         (
@@ -30,35 +48,29 @@ pub(super) fn filters(w: Window) -> View {
             w.read(|s| s.agent_filter == value)
         });
         let params = json!({"filter": filter});
-        let btn = ui::reactive_button(
-            w,
-            format!("cadio.{name}"),
+        // Preserve individual `cadio.agent:filter:*` button actions alongside the tablist.
+        let _legacy = use_button_parts(ButtonPartsConfig::new(format!("cadio.{name}"), label, {
+            let params = params.clone();
+            move || w.run("ui.agent_filter", params.clone())
+        }));
+        let trigger = tabs_parts.bind_trigger(
+            ui::tab_trigger_view(w, label, move || active.get()),
+            filter,
             label,
-            move || {
-                if active.get() {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Quiet
-                }
-            },
-            || false,
-            {
-                let params = params.clone();
-                move || w.run("ui.agent_filter", params.clone())
-            },
         );
         tools = tools.child(named(
             w,
             name.to_owned(),
             Some("ui.agent_filter".into()),
             Some(params),
-            btn,
+            trigger,
         ));
     }
     tools
 }
 
 pub(super) fn panel(w: Window) -> View {
+    nsh_ui_sdk::provide_agent_scope(nsh_ui_sdk::AgentScope::section("agent:journal"));
     let t = w.colors();
     let review = computed(move || {
         w.changed.get();

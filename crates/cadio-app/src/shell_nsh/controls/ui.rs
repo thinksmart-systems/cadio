@@ -180,6 +180,46 @@ pub(in super::super) fn action_button(
     reactive_button(w, control_id, label, move || variant, || false, on_press)
 }
 
+/// Reactive sharp-corner tab trigger surface ready to pass to `TabsParts::bind_trigger`.
+pub(in super::super) fn tab_trigger_view(
+    w: Window,
+    label: impl Into<String>,
+    selected: impl Fn() -> bool + Copy + Send + Sync + 'static,
+) -> View {
+    let t = w.colors();
+    let variant = move || {
+        if selected() {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Quiet
+        }
+    };
+    row()
+        .flex_shrink_0()
+        .justify_center()
+        .h(px(t.control_height + 1.))
+        .px(px(8.))
+        .rounded(px(t.radius_control))
+        .border(px(1.))
+        .bg(move || button_colors(variant()).0)
+        .border_color(move || button_colors(variant()).1)
+        .hover(move |s| {
+            let v = variant();
+            let s = s.bg(button_hover_bg(v));
+            if v == ButtonVariant::Quiet {
+                s.border_color(crate::theme::nsh::border)
+            } else {
+                s
+            }
+        })
+        .child(
+            text(label.into())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(t.text_ui))
+                .text_color(move || button_colors(variant()).2),
+        )
+}
+
 /// Command-backed button with Cadio sharp-corner styling, command availability, and handle tracking.
 pub(in super::super) fn command_button(
     w: Window,
@@ -287,7 +327,25 @@ pub(super) fn task_number_field(
         parts.bind_trigger(el)
     };
 
+    let key_get = key.clone();
     let key_change = key.clone();
+    let input_parts = use_input_parts(InputPartsConfig::new(
+        format!("cadio.task:field:{key}"),
+        label.clone(),
+        move || {
+            w.read(|s| {
+                let raw = s
+                    .task
+                    .as_ref()
+                    .map_or_else(String::new, |task| task.input_value(&key_get));
+                match raw.trim().parse::<f64>() {
+                    Ok(v) if v.is_finite() => format!("{v}"),
+                    _ => raw,
+                }
+            })
+        },
+        move |v| w.run("ui.task_param", json!({"key": key_change, "value": v})),
+    ));
     let mut field_box = row()
         .w_full()
         .h(px(t.control_height + 2.))
@@ -301,20 +359,19 @@ pub(super) fn task_number_field(
                 .border_color(crate::theme::nsh::border),
         )
         .child(
-            input()
-                .test_id(&format!("task:field:{key}"))
-                .value(move || value.get())
-                .flex_1()
-                .min_w(px(0.))
-                .h(px(t.control_height))
-                .px(px(6.))
-                .font_family("monospace")
-                .text_size(px(t.text_ui))
-                .text_color(crate::theme::nsh::foreground)
-                .bg(crate::theme::nsh::card)
-                .on_change(move |v: &str| {
-                    let _ = w.run("ui.task_param", json!({"key": key_change, "value": v}));
-                }),
+            input_parts.bind_text_input(
+                input()
+                    .test_id(&format!("task:field:{key}"))
+                    .value(move || value.get())
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h(px(t.control_height))
+                    .px(px(6.))
+                    .font_family("monospace")
+                    .text_size(px(t.text_ui))
+                    .text_color(crate::theme::nsh::foreground)
+                    .bg(crate::theme::nsh::card),
+            ),
         );
     if !unit.is_empty() {
         field_box = field_box.child(
@@ -341,4 +398,46 @@ pub(super) fn task_number_field(
                 .text_color(crate::theme::nsh::dim),
         )
         .child(field_box)
+}
+
+/// Generic text field for non-numeric task parameters wired to `use_input_parts`.
+pub(super) fn task_text_field(w: Window, key: String, label: String) -> View {
+    let t = w.colors();
+    let field = key.clone();
+    let value = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            s.task
+                .as_ref()
+                .map_or_else(String::new, |task| task.input_value(&field))
+        })
+    });
+    let key_get = key.clone();
+    let key_set = key.clone();
+    let input_parts = use_input_parts(InputPartsConfig::new(
+        format!("cadio.task:field:{key}"),
+        label.clone(),
+        move || {
+            w.read(|s| {
+                s.task
+                    .as_ref()
+                    .map_or_else(String::new, |task| task.input_value(&key_get))
+            })
+        },
+        move |v| w.run("ui.task_param", json!({"key": key_set, "value": v})),
+    ));
+    col()
+        .w_full()
+        .gap(px(3.))
+        .child(text(label).text_color(crate::theme::nsh::dim))
+        .child(
+            input_parts.bind_text_input(
+                input()
+                    .test_id(&format!("task:field:{key}"))
+                    .value(move || value.get())
+                    .h(px(t.control_height))
+                    .text_color(crate::theme::nsh::foreground)
+                    .bg(crate::theme::nsh::secondary),
+            ),
+        )
 }

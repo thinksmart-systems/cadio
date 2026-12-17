@@ -473,6 +473,7 @@ pub(super) fn viewport_banner(
 
 /// Full-height right-dock panel for Patch Review and document Compare.
 pub(super) fn side_panel(w: Window) -> View {
+    nsh_ui_sdk::provide_agent_scope(nsh_ui_sdk::AgentScope::section("diff:panel"));
     let key = computed(move || {
         w.changed.get();
         w.read(|s| {
