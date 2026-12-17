@@ -40,7 +40,7 @@ pub(super) fn resolve_side(input: DockInputs) -> Side {
     match input.override_tab {
         Some(Side::Diff) if input.diff_open => return Side::Diff,
         Some(Side::Review) if input.agent_open => return Side::Review,
-        Some(Side::Properties) => return Side::Properties,
+        Some(Side::Properties) if input.diff_open || input.agent_open => return Side::Properties,
         _ => {}
     }
     if input.diff_open {
@@ -87,7 +87,8 @@ pub(super) fn install_auto_focus(
             dock_override.set(Some(Side::Diff));
         } else if a_open && !was_a {
             dock_override.set(Some(Side::Review));
-        } else if (matches!(dock_override.get_untracked(), Some(Side::Diff)) && !d_open)
+        } else if (!d_open && !a_open)
+            || (matches!(dock_override.get_untracked(), Some(Side::Diff)) && !d_open)
             || (matches!(dock_override.get_untracked(), Some(Side::Review)) && !a_open)
         {
             dock_override.set(None);
@@ -206,6 +207,16 @@ mod tests {
                 ..Default::default()
             }),
             Side::Properties
+        );
+        // Once auxiliary panels close, a stale Properties override must not block Source/Design.
+        assert_eq!(
+            resolve_side(DockInputs {
+                side_open: true,
+                source_side: true,
+                override_tab: Some(Side::Properties),
+                ..Default::default()
+            }),
+            Side::Source
         );
     }
 }
