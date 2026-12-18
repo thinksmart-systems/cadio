@@ -114,6 +114,7 @@ fn rust_dsl_material_assignments_round_trip_and_cli_eval_pipeline_works() {
             Part::new("housing")
                 .box_("base", 30.0, 20.0, 4.0, 4.0)
                 .material("base", "carbon_fiber")
+                .material("asm/bolt#1", "rubber_grip")
         }
     "#;
     let evaluated = cadio_design::eval_rust_dsl(source).expect("eval Rust DSL with material");
@@ -125,8 +126,17 @@ fn rust_dsl_material_assignments_round_trip_and_cli_eval_pipeline_works() {
             .map(String::as_str),
         Some("carbon_fiber")
     );
+    assert_eq!(
+        evaluated
+            .document
+            .entity_materials
+            .get("asm/bolt#1")
+            .map(String::as_str),
+        Some("rubber_grip")
+    );
     let text = evaluated.document.to_text();
     assert!(text.contains("! material housing/base carbon_fiber\n"));
+    assert!(text.contains("! material asm/bolt#1 rubber_grip\n"));
     let parsed = cadio_model::Document::parse(&text).expect("parse serialized .cadio");
     let lifted = cadio_design::lift_document(&parsed);
     assert!(
@@ -136,10 +146,45 @@ fn rust_dsl_material_assignments_round_trip_and_cli_eval_pipeline_works() {
         "lifted source must retain .material():\n{}",
         lifted.source
     );
+    assert!(
+        lifted
+            .source
+            .contains(".material(\"asm/bolt#1\", \"rubber_grip\")"),
+        "lifted source must retain assembly occurrence material:\n{}",
+        lifted.source
+    );
     let re_eval = cadio_design::eval_rust_dsl(&lifted.source).expect("re-eval lifted source");
     assert_eq!(
         re_eval.document.entity_materials,
         evaluated.document.entity_materials
+    );
+
+    // Removing a DSL-owned `.material(...)` on re-evaluation clears the obsolete assignment.
+    let mut d = Driver::new();
+    d.call("doc.apply_rust_dsl", json!({ "source": source }))
+        .unwrap();
+    assert_eq!(
+        d.session()
+            .entity_materials()
+            .get("housing/base")
+            .map(String::as_str),
+        Some("carbon_fiber")
+    );
+    let source_without_material = r#"
+        use cadio_design::Part;
+        pub fn housing() -> Part {
+            Part::new("housing")
+                .box_("base", 30.0, 20.0, 4.0, 4.0)
+        }
+    "#;
+    d.call(
+        "doc.apply_rust_dsl",
+        json!({ "source": source_without_material }),
+    )
+    .unwrap();
+    assert!(
+        !d.session().entity_materials().contains_key("housing/base"),
+        "removing DSL-owned .material() must clear it on re-evaluation"
     );
 
     // End-to-end `cadio eval` CLI pipeline: Rust DSL -> .cadio + .step + PNG + JSON report.

@@ -225,7 +225,7 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
         if !items.is_empty() {
             emit_part_body(&mut body, &mut imports, &mut bindings, part_name, items);
         }
-        mounts::emit_entity_materials(&mut body, document, part_name, part_index);
+        mounts::emit_entity_materials(&mut body, document, part_name, part_index, &part_order);
         body.push_line("}");
     }
 

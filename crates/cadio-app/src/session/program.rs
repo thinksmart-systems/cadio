@@ -869,6 +869,15 @@ pub(crate) fn rust_edit(
     document.id = session.document.id.clone();
     document.units = session.unit();
     let mut merged_materials = session.entity_materials().clone();
+    if let Some(prev_source) = session.authored_rust_source()
+        && let Ok(prev_eval) = cadio_design::eval_rust_dsl(prev_source)
+    {
+        for (entity, prev_mat) in prev_eval.document.entity_materials {
+            if merged_materials.get(&entity) == Some(&prev_mat) {
+                merged_materials.remove(&entity);
+            }
+        }
+    }
     merged_materials.extend(document.entity_materials);
     document.entity_materials = merged_materials;
     copy_configurations(session, &mut document);

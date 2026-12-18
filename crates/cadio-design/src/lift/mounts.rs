@@ -315,12 +315,17 @@ pub(super) fn emit_entity_materials(
     document: &Document,
     part_name: &str,
     part_index: usize,
+    part_order: &[String],
 ) {
     let prefix = format!("{part_name}/");
     for (entity_id, material) in &document.entity_materials {
         let local = if let Some(stripped) = entity_id.strip_prefix(&prefix) {
             Some(stripped)
-        } else if !entity_id.contains('/') && part_index == 0 {
+        } else if part_index == 0
+            && !part_order
+                .iter()
+                .any(|other| entity_id.starts_with(&format!("{other}/")))
+        {
             Some(entity_id.as_str())
         } else {
             None
