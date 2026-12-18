@@ -23,14 +23,14 @@ async-channel = { version = "2", optional = true }
 nsh-base = { version = "=0.10.0", default-features = false, features = ["editor"], optional = true }
 nsh-core = { version = "=0.10.0", features = ["shader", "svg"], optional = true }
 nsh-gpu = { version = "=0.10.0", optional = true }
-nsh-ui-sdk = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.15.0", default-features = false, optional = true }
+nsh-ui-sdk = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.16.0", default-features = false, optional = true }
 cadio-model.workspace = true
 cadio-kernel.workspace = true
 cadio-viewer.workspace = true
 cadio-exchange.workspace = true
 cadio-design.workspace = true
-nsh-ui-agent = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.15.0", features = ["mcp"] }
-nsh-agent-mcp = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.15.0" }
+nsh-ui-agent = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.16.0", features = ["mcp"] }
+nsh-agent-mcp = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.16.0" }
 alan-app-sdk = { git = "https://github.com/thinksmart-systems/alan", rev = "49327adec9757009b652f38cc822b03fed44ba18" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

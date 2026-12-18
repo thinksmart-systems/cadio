@@ -388,6 +388,7 @@ pub(super) fn named(
     content: View,
 ) -> View {
     let element = element_ref();
+    nsh_ui_sdk::bind_presence_element(format!("cadio.{name}"), element);
     let scroller = use_context::<ribbon::ScrollGeometry>();
     let scroll_cleanup = scroller.clone();
     let live = std::rc::Rc::new(std::cell::Cell::new(true));
