@@ -43,6 +43,38 @@ impl CaptureView {
     }
 }
 
+/// Viewport rendering mode name for `view.render_mode` and `view.capture`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderModeName {
+    Interactive,
+    #[serde(alias = "rt")]
+    StudioRt,
+}
+
+impl RenderModeName {
+    fn to_render_mode(self) -> cadio_viewer::RenderMode {
+        match self {
+            Self::Interactive => cadio_viewer::RenderMode::Interactive,
+            Self::StudioRt => cadio_viewer::RenderMode::StudioRt,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenderModeParams {
+    /// Rendering mode (`interactive`, `studio_rt`, or `rt`); absent toggles between modes.
+    #[serde(default)]
+    pub mode: Option<RenderModeName>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RenderModeResult {
+    pub mode: String,
+    pub changed: bool,
+}
+
 /// What a picture of the viewport is asked for.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +102,13 @@ pub struct CaptureParams {
     /// Camera preset (`current`, `front`, `back`, `right`, `left`, `top`, `iso`, or `quad`).
     #[serde(default)]
     pub view: Option<CaptureView>,
+    /// Optional rendering mode override (`interactive`, `studio_rt`, or `rt`).
+    #[serde(default)]
+    pub render_mode: Option<RenderModeName>,
+    /// Samples per pixel for deterministic `studio_rt` / `rt` convergence (`1..=512`, default `16`).
+    #[serde(default)]
+    #[schemars(title = "SPP", range(min = 1, max = 512))]
+    pub spp: Option<u32>,
 }
 
 fn capture_width() -> u32 {
@@ -916,6 +955,29 @@ pub(super) fn navigation(commands: &mut Vec<Command>) {
         .preset("Aluminum", "material", "aluminum")
         .preset("Slate", "material", "slate")
         .preset("Acrylic", "material", "acrylic"),
+        command::<RenderModeParams, RenderModeResult>(
+            "view.render_mode",
+            "Switch viewport between interactive rasterizer and Studio RT path tracer",
+            "Render mode",
+            Group::Display,
+            None,
+            |ctx, params| {
+                let target = match params.mode {
+                    Some(name) => name.to_render_mode(),
+                    None => match ctx.session.view().render_mode() {
+                        cadio_viewer::RenderMode::Interactive => cadio_viewer::RenderMode::StudioRt,
+                        cadio_viewer::RenderMode::StudioRt => cadio_viewer::RenderMode::Interactive,
+                    },
+                };
+                let changed = ctx.session.view_mut().set_render_mode(target);
+                Ok(RenderModeResult {
+                    mode: target.label().to_owned(),
+                    changed,
+                })
+            },
+        )
+        .preset("Interactive", "mode", "interactive")
+        .preset("Studio RT", "mode", "studio_rt"),
         command::<ExplodeParams, ExplodeResult>(
             "view.explode",
             "Set display-only radial assembly explode factor (0..=100%) or toggle the explode HUD",
@@ -1334,6 +1396,11 @@ pub(super) fn capture(commands: &mut Vec<Command>) {
                         "light" => Some(false),
                         _ => None,
                     },
+                    render_mode: params
+                        .render_mode
+                        .map(RenderModeName::to_render_mode)
+                        .unwrap_or_else(|| view.render_mode()),
+                    spp: params.spp.unwrap_or(16).clamp(1, 512),
                 };
 
                 let capture = match backend {

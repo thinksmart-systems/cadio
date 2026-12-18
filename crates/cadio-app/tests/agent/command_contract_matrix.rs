@@ -1,22 +1,17 @@
-//! Systematic 100% contract matrix across every registered command in `system.commands`:
-//! 1. Pulls the live command table via `system.commands` and fails if any command lacks a contract.
-//! 2. Validates metadata and closed JSON parameter/result schemas for every command.
-//! 3. Executes a valid invocation in an appropriate seeded state and asserts meaningful result shape.
-//! 4. Verifies Undo behavior (doc.undo / design.undo restoration or explicit non-undoable class).
-//! 5. Executes an invalid/refusal invocation and asserts structured error with zero partial mutation.
+//! 100% contract matrix across every registered command in `system.commands`:
+//! - validates metadata and closed JSON parameter/result schemas for every command,
+//! - executes valid invocations in seeded states and checks undo contracts,
+//! - executes invalid/refusal invocations and asserts zero partial mutation.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
-
-use serde_json::{Value, json};
-
+use super::TempDirGuard;
 use cadio_app::agent::{AgentCore, Request, Response};
 use cadio_app::session::{HandleInfo, ParamCheck, Registry, Session, UiSnapshot, builtin, program};
 use cadio_exchange::step_text;
 use cadio_kernel::{Limit, extrude};
 use cadio_model::{Profile, Tolerance, Unit};
-
-use super::TempDirGuard;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SeedKind {
@@ -45,21 +40,16 @@ pub(super) enum SeedKind {
     WithCustomFeature,
 }
 
+/// Undo semantics for a command: `DocUndo` (`doc.undo`), `DesignUndo` (`design.undo`), `ReadOnly`,
+/// `NaUiOrStaging`, `FileIoOrLifecycle`, `HistoryNav`, or `ChannelOrDispatch`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum UndoContract {
-    /// Pushes a document undo frame; `doc.undo` restores prior document/feature/param state.
     DocUndo,
-    /// Design source file edit; `design.undo` restores the source file and project.
     DesignUndo,
-    /// Read-only inspection/query; leaves revision, undo_depth, features, and program unchanged.
     ReadOnly,
-    /// UI/camera/selection/sketch/pending staging; does not push a document undo step.
     NaUiOrStaging,
-    /// File I/O or full document lifecycle replacement (`doc.new`, `doc.open`, `doc.save`, `doc.export_*`, etc.).
     FileIoOrLifecycle,
-    /// History/undo navigation command itself (`doc.undo`, `doc.redo`, `edit.undo`, `doc.rollback`, `ui.agent_undo`).
     HistoryNav,
-    /// Channel control or dispatch wrapper (`agent.*`, `plan.run`, `system.press`, `ui.palette_run`).
     ChannelOrDispatch,
 }
 
@@ -1365,6 +1355,16 @@ fn contract_matrix() -> Vec<ContractSpec> {
             invalid_params: |_| json!({ "material": "unobtanium" }),
             expect_result_keys: &["material", "changed"],
             result_check: Some(|r| r["material"] == json!("aluminum")),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "view.render_mode",
+            seed: Empty,
+            undo: NaUiOrStaging,
+            valid_params: |_| json!({ "mode": "studio_rt" }),
+            invalid_params: |_| json!({ "mode": "raymarch_invalid" }),
+            expect_result_keys: &["mode", "changed"],
+            result_check: Some(|r| r["mode"] == json!("studio_rt")),
             needs_allow_paths: false,
         },
         ContractSpec {
