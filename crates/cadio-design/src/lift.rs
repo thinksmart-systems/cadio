@@ -199,7 +199,7 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
     let mut part_fn_names = Vec::new();
     let mut part_entries = Vec::new();
 
-    for part_name in &part_order {
+    for (part_index, part_name) in part_order.iter().enumerate() {
         let fn_name = unique_ident(&sanitize_ident(part_name, "part"), &mut used_fn_names);
         part_fn_names.push(fn_name.clone());
         part_entries.push(part_name.clone());
@@ -221,11 +221,11 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
         body.push_line(&format!("pub fn {fn_name}() -> Part {{"));
         emit_param_decls(&mut body, &document.parameters, let_names);
         body.push_str(&format!("    Part::new({})", rust_str(part_name)));
-
         body.push_line("");
         if !items.is_empty() {
             emit_part_body(&mut body, &mut imports, &mut bindings, part_name, items);
         }
+        mounts::emit_entity_materials(&mut body, document, part_name, part_index);
         body.push_line("}");
     }
 

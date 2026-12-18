@@ -309,3 +309,28 @@ fn collect<'a>(
     }
     Ok(products)
 }
+
+pub(super) fn emit_entity_materials(
+    body: &mut SourceWriter,
+    document: &Document,
+    part_name: &str,
+    part_index: usize,
+) {
+    let prefix = format!("{part_name}/");
+    for (entity_id, material) in &document.entity_materials {
+        let local = if let Some(stripped) = entity_id.strip_prefix(&prefix) {
+            Some(stripped)
+        } else if !entity_id.contains('/') && part_index == 0 {
+            Some(entity_id.as_str())
+        } else {
+            None
+        };
+        if let Some(target) = local {
+            body.push_line(&format!(
+                "        .material({}, {})",
+                rust_str(target),
+                rust_str(material)
+            ));
+        }
+    }
+}

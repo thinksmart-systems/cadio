@@ -1,9 +1,36 @@
 use cadio_app::distribution;
 
+const TOP_USAGE: &str = "\
+usage: cadio [OPTIONS] [document.cadio]
+       cadio <COMMAND> [ARGS]
+
+DESKTOP OPTIONS:
+  --agent            Start the local agent Unix-socket channel on launch
+  --light            Launch with light viewport theme
+  -V, --version      Print Cadio version
+  -h, --help         Show this help message
+
+COMMANDS:
+  eval <file.rs|file.cadio> [OPTIONS]
+                     Evaluate a Rust DSL or .cadio file, print B-Rep report, save/export/render
+  run <plan|file.cadio> [--against <base.cadio>]
+                     Execute a command plan or replay a .cadio document headlessly
+  init [name] [--from <document.cadio>]
+                     Scaffold a Rust design project
+  agent <subcommand> Drive a running Cadio window over its Unix socket
+  mcp [OPTIONS]      Start the Cadio MCP server on stdio
+  lsp                Start the Cadio Rust DSL language server on stdio
+  merge-driver       Git 3-way merge driver for .cadio documents
+  update             Check for or install Cadio updates";
+
 fn main() -> std::process::ExitCode {
     cadio_app::trace::init_tracing();
     let mut args = std::env::args().skip(1);
     let first = args.next();
+    if matches!(first.as_deref(), Some("--help" | "-h")) {
+        println!("{TOP_USAGE}");
+        return std::process::ExitCode::SUCCESS;
+    }
     if matches!(first.as_deref(), Some("--version" | "-V")) {
         println!(
             "cadio {}",
@@ -264,6 +291,12 @@ fn main() -> std::process::ExitCode {
         std::process::exit(0);
     }
 
+    // `cadio eval <file.rs|file.cadio> [...]` evaluates Rust DSL or .cadio headlessly,
+    // prints the B-Rep report, and optionally saves, exports, or renders GPU views.
+    if let Some("eval") = first.as_deref() {
+        return cadio_app::eval_cli::run(args.collect());
+    }
+
     // `cadio lsp` speaks `Content-Length`-framed LSP on stdio for `cadio-design` Rust DSL.
     if let Some("lsp") = first.as_deref() {
         cadio_app::lsp::run(args.collect());
@@ -275,9 +308,10 @@ fn main() -> std::process::ExitCode {
         for arg in first.into_iter().chain(args) {
             match arg.as_str() {
                 "--nsh" | "--light" => {}
+                "--agent" => cadio_app::shell_nsh::request_agent_startup(),
                 _ if !arg.starts_with('-') && path.is_none() => path = Some(arg.into()),
                 _ => {
-                    eprintln!("usage: cadio [--light] [document.cadio]");
+                    eprintln!("{TOP_USAGE}");
                     std::process::exit(2);
                 }
             }

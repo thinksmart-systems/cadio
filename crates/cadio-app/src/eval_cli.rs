@@ -1,0 +1,463 @@
+//! Headless `cadio eval <file.rs|file.cadio>` pipeline: evaluate Rust DSL or `.cadio`
+//! documents, load optional external PBR packs, save/export artifacts, and render GPU views.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use serde_json::json;
+
+use crate::agent::{Host, Request};
+
+pub const EVAL_USAGE: &str = "\
+usage: cadio eval <file.rs|file.cadio> [OPTIONS]
+
+Evaluate a Cadio Rust DSL (.rs) or document (.cadio), print its B-Rep topology/mass
+report, and optionally save, export, or render GPU studio views in a single command.
+
+OPTIONS:
+  --pbr-pack <name>=<dir>          Register an external PBR texture folder (repeatable)
+  --save <out.cadio>               Write canonical .cadio document
+  --export-step <out.step>         Export B-Rep STEP AP214/AP242
+  --export-stl <out.stl>           Export binary STL mesh
+  --render <out.png>               Render isometric PBR viewport PNG
+  --section <axis>=<off>:<out.png> Render GPU section cutaway PNG (axis: x|y|z; repeatable)
+  --explode <factor>:<out.png>     Render radial exploded assembly PNG (0..100; repeatable)
+  --style <shaded|shaded_edges|wireframe>
+                                   Display style for renders (default: shaded)
+  --width <px>                     Render width in pixels (default: 1280)
+  --height <px>                    Render height in pixels (default: 800)
+  --report-json <path>             Write B-Rep JSON report to file instead of stdout
+  -h, --help                       Show this help message";
+
+#[derive(Debug)]
+struct SectionSpec {
+    axis: String,
+    offset: f64,
+    out: PathBuf,
+}
+
+#[derive(Debug)]
+struct ExplodeSpec {
+    factor: f64,
+    out: PathBuf,
+}
+
+#[derive(Debug)]
+struct EvalArgs {
+    input: PathBuf,
+    pbr_packs: Vec<(String, PathBuf)>,
+    save: Option<PathBuf>,
+    export_step: Option<PathBuf>,
+    export_stl: Option<PathBuf>,
+    render: Option<PathBuf>,
+    sections: Vec<SectionSpec>,
+    explodes: Vec<ExplodeSpec>,
+    style: String,
+    width: u32,
+    height: u32,
+    report_json: Option<PathBuf>,
+}
+
+pub fn run(args: Vec<String>) -> ExitCode {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+        let _ = writeln!(std::io::stdout(), "{EVAL_USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let parsed = match parse_args(&args) {
+        Ok(parsed) => parsed,
+        Err(msg) => {
+            let _ = writeln!(std::io::stderr(), "error: {msg}\n\n{EVAL_USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match execute(&parsed) {
+        Ok(report) => {
+            let pretty = match serde_json::to_string_pretty(&report) {
+                Ok(text) => text,
+                Err(err) => {
+                    let _ = writeln!(std::io::stderr(), "error: cannot serialize report: {err}");
+                    return ExitCode::from(1);
+                }
+            };
+            if let Some(ref out_path) = parsed.report_json {
+                if let Err(err) = write_bytes(out_path, format!("{pretty}\n").as_bytes()) {
+                    let _ = writeln!(std::io::stderr(), "error: {err}");
+                    return ExitCode::from(1);
+                }
+            } else {
+                let _ = writeln!(std::io::stdout(), "{pretty}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            let _ = writeln!(std::io::stderr(), "error: {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
+    let mut input: Option<PathBuf> = None;
+    let mut pbr_packs = Vec::new();
+    let mut save = None;
+    let mut export_step = None;
+    let mut export_stl = None;
+    let mut render = None;
+    let mut sections = Vec::new();
+    let mut explodes = Vec::new();
+    let mut style = "shaded".to_owned();
+    let mut width: u32 = 1280;
+    let mut height: u32 = 800;
+    let mut report_json = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        let next_val = |idx: &mut usize, name: &str| -> Result<String, String> {
+            *idx += 1;
+            args.get(*idx)
+                .cloned()
+                .ok_or_else(|| format!("missing value for {name}"))
+        };
+        match flag {
+            "--pbr-pack" => {
+                let raw = next_val(&mut i, "--pbr-pack")?;
+                let (name, dir) = raw
+                    .split_once('=')
+                    .ok_or_else(|| format!("--pbr-pack expects <name>=<dir>, got `{raw}`"))?;
+                if name.is_empty() || dir.is_empty() {
+                    return Err(format!("--pbr-pack expects <name>=<dir>, got `{raw}`"));
+                }
+                pbr_packs.push((name.to_owned(), PathBuf::from(dir)));
+            }
+            "--save" => save = Some(PathBuf::from(next_val(&mut i, "--save")?)),
+            "--export-step" => {
+                export_step = Some(PathBuf::from(next_val(&mut i, "--export-step")?));
+            }
+            "--export-stl" => export_stl = Some(PathBuf::from(next_val(&mut i, "--export-stl")?)),
+            "--render" => render = Some(PathBuf::from(next_val(&mut i, "--render")?)),
+            "--section" => {
+                let raw = next_val(&mut i, "--section")?;
+                sections.push(parse_section_spec(&raw)?);
+            }
+            "--explode" => {
+                let raw = next_val(&mut i, "--explode")?;
+                explodes.push(parse_explode_spec(&raw)?);
+            }
+            "--style" => {
+                let value = next_val(&mut i, "--style")?;
+                if !matches!(value.as_str(), "shaded" | "shaded_edges" | "wireframe") {
+                    return Err(format!(
+                        "unknown --style `{value}`; expected shaded, shaded_edges, or wireframe"
+                    ));
+                }
+                style = value;
+            }
+            "--width" => {
+                let value = next_val(&mut i, "--width")?;
+                width = value
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid --width `{value}`"))?;
+            }
+            "--height" => {
+                let value = next_val(&mut i, "--height")?;
+                height = value
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid --height `{value}`"))?;
+            }
+            "--report-json" => {
+                report_json = Some(PathBuf::from(next_val(&mut i, "--report-json")?));
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("unknown option `{other}`"));
+            }
+            positional => {
+                if input.replace(PathBuf::from(positional)).is_some() {
+                    return Err(format!("unexpected extra input `{positional}`"));
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let input = input.ok_or_else(|| "missing input file (<file.rs|file.cadio>)".to_owned())?;
+    Ok(EvalArgs {
+        input,
+        pbr_packs,
+        save,
+        export_step,
+        export_stl,
+        render,
+        sections,
+        explodes,
+        style,
+        width,
+        height,
+        report_json,
+    })
+}
+
+fn parse_section_spec(raw: &str) -> Result<SectionSpec, String> {
+    let (plane, out) = raw
+        .split_once(':')
+        .ok_or_else(|| format!("--section expects <axis>=<offset>:<out.png>, got `{raw}`"))?;
+    let (axis_raw, offset_raw) = plane
+        .split_once('=')
+        .ok_or_else(|| format!("--section expects <axis>=<offset>:<out.png>, got `{raw}`"))?;
+    let axis = axis_raw.trim().to_ascii_lowercase();
+    if !matches!(axis.as_str(), "x" | "y" | "z") {
+        return Err(format!(
+            "invalid section axis `{axis_raw}`; expected x, y, or z"
+        ));
+    }
+    let offset = offset_raw
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| format!("invalid section offset `{offset_raw}`"))?;
+    if out.is_empty() {
+        return Err(format!("missing output path in --section `{raw}`"));
+    }
+    Ok(SectionSpec {
+        axis,
+        offset,
+        out: PathBuf::from(out),
+    })
+}
+
+fn parse_explode_spec(raw: &str) -> Result<ExplodeSpec, String> {
+    let (factor_raw, out) = raw
+        .split_once(':')
+        .ok_or_else(|| format!("--explode expects <factor>:<out.png>, got `{raw}`"))?;
+    let factor = factor_raw
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| format!("invalid explode factor `{factor_raw}`"))?;
+    if !(0.0..=100.0).contains(&factor) {
+        return Err(format!("explode factor {factor} out of range 0..=100"));
+    }
+    if out.is_empty() {
+        return Err(format!("missing output path in --explode `{raw}`"));
+    }
+    Ok(ExplodeSpec {
+        factor,
+        out: PathBuf::from(out),
+    })
+}
+
+fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
+    let source = std::fs::read_to_string(&args.input)
+        .map_err(|err| format!("cannot read {}: {err}", args.input.display()))?;
+    let mut host = Host::new();
+
+    // Load either a `.cadio` document or a `cadio-design` Rust DSL source file.
+    let is_cadio = args
+        .input
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cadio"))
+        || source.trim_start().starts_with("# cadio-document");
+    if is_cadio {
+        call_host(
+            &mut host,
+            "doc.load_text",
+            json!({ "text": source }),
+            vec![],
+        )?;
+    } else {
+        call_host(
+            &mut host,
+            "doc.apply_rust_dsl",
+            json!({ "source": source }),
+            vec![],
+        )?;
+    }
+
+    // Register external PBR texture packs without overwriting entity assignments.
+    for (name, dir) in &args.pbr_packs {
+        let allow = allow_scope_for(dir);
+        call_host(
+            &mut host,
+            "view.material",
+            json!({
+                "material": name,
+                "pack_dir": dir.display().to_string(),
+            }),
+            allow,
+        )?;
+    }
+
+    if let Some(ref out_path) = args.save {
+        ensure_parent_dir(out_path)?;
+        call_host(
+            &mut host,
+            "doc.save",
+            json!({ "path": out_path.display().to_string() }),
+            allow_scope_for(out_path),
+        )?;
+    }
+    if let Some(ref out_path) = args.export_step {
+        ensure_parent_dir(out_path)?;
+        call_host(
+            &mut host,
+            "doc.export_step",
+            json!({ "path": out_path.display().to_string() }),
+            allow_scope_for(out_path),
+        )?;
+    }
+    if let Some(ref out_path) = args.export_stl {
+        ensure_parent_dir(out_path)?;
+        call_host(
+            &mut host,
+            "doc.export_stl",
+            json!({ "path": out_path.display().to_string() }),
+            allow_scope_for(out_path),
+        )?;
+    }
+
+    let needs_render =
+        args.render.is_some() || !args.sections.is_empty() || !args.explodes.is_empty();
+    if needs_render {
+        call_host(
+            &mut host,
+            "view.style",
+            json!({ "style": args.style }),
+            vec![],
+        )?;
+        call_host(&mut host, "view.fit", json!({}), vec![])?;
+    }
+
+    if let Some(ref out_path) = args.render {
+        capture_png(&mut host, out_path, args.width, args.height)?;
+    }
+    for sec in &args.sections {
+        call_host(
+            &mut host,
+            "view.section",
+            json!({ "enabled": true, "axis": sec.axis, "offset": sec.offset, "flip": false }),
+            vec![],
+        )?;
+        capture_png(&mut host, &sec.out, args.width, args.height)?;
+        call_host(
+            &mut host,
+            "view.section",
+            json!({ "enabled": false }),
+            vec![],
+        )?;
+    }
+    for exp in &args.explodes {
+        call_host(
+            &mut host,
+            "view.explode",
+            json!({ "factor": exp.factor, "open": false }),
+            vec![],
+        )?;
+        call_host(&mut host, "view.fit", json!({}), vec![])?;
+        capture_png(&mut host, &exp.out, args.width, args.height)?;
+        call_host(
+            &mut host,
+            "view.explode",
+            json!({ "factor": 0.0, "open": false }),
+            vec![],
+        )?;
+    }
+
+    call_host(&mut host, "observe.report", json!({}), vec![])
+}
+
+fn call_host(
+    host: &mut Host,
+    id: &str,
+    params: serde_json::Value,
+    allow_paths: Vec<PathBuf>,
+) -> Result<serde_json::Value, String> {
+    let resp = host.call(Request {
+        id: id.to_owned(),
+        params,
+        token: String::new(),
+        if_revision: None,
+        allow_paths,
+    });
+    if resp.ok {
+        Ok(resp.result.unwrap_or(serde_json::Value::Null))
+    } else {
+        let msg = resp
+            .error
+            .and_then(|e| e.get("message").and_then(|m| m.as_str()).map(str::to_owned))
+            .unwrap_or_else(|| "command failed".to_owned());
+        Err(format!("{id}: {msg}"))
+    }
+}
+
+fn capture_png(host: &mut Host, out_path: &Path, width: u32, height: u32) -> Result<(), String> {
+    let res = call_host(
+        host,
+        "view.capture",
+        json!({
+            "width": width,
+            "height": height,
+            "backend": "auto",
+            "background": [18, 20, 24],
+        }),
+        vec![],
+    )?;
+    let encoded = res
+        .get("data")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "view.capture response missing base64 `data`".to_owned())?;
+    let bytes = decode_base64(encoded)?;
+    write_bytes(out_path, &bytes)
+}
+
+fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' | b' ' | b'\t' => continue,
+            _ => return Err(format!("invalid base64 byte 0x{b:02x} from view.capture")),
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
+fn ensure_parent_dir(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("cannot create directory {}: {err}", parent.display()))?;
+    }
+    Ok(())
+}
+
+fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    ensure_parent_dir(path)?;
+    std::fs::write(path, bytes).map_err(|err| format!("cannot write {}: {err}", path.display()))
+}
+
+fn allow_scope_for(path: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        dirs.push(cwd);
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        dirs.push(parent.to_path_buf());
+    } else {
+        dirs.push(path.to_path_buf());
+    }
+    dirs
+}

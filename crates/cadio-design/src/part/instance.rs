@@ -259,3 +259,28 @@ impl Instances {
         (result, pose)
     }
 }
+
+impl Part {
+    /// The named parameter expressions declared on this part.
+    pub fn parameters(&self) -> &BTreeMap<String, String> {
+        &self.parameters
+    }
+
+    /// The parameter bindings declared on this part.
+    pub fn bindings(&self) -> &BTreeMap<String, String> {
+        &self.bindings
+    }
+
+    /// Assign a persisted PBR material preset or loaded pack name to an entity on this part.
+    pub fn material(mut self, entity: impl Into<String>, material: impl Into<String>) -> Self {
+        let raw_entity = entity.into();
+        let qualified = self.resolve(&raw_entity);
+        self.entity_materials.insert(qualified, material.into());
+        self
+    }
+
+    /// Persisted per-entity material assignments declared on this part.
+    pub fn entity_materials(&self) -> &BTreeMap<String, String> {
+        &self.entity_materials
+    }
+}

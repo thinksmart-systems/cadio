@@ -127,6 +127,11 @@ pub(super) fn build_evaluated_design(
         for (target, expr) in tp.part.bindings() {
             document.bindings.insert(target.clone(), expr.clone());
         }
+        for (entity, material) in tp.part.entity_materials() {
+            document
+                .entity_materials
+                .insert(entity.clone(), material.clone());
+        }
         explicit_binds.extend(tp.explicit_binds.iter().cloned());
 
         let records = tp.part.lower();
