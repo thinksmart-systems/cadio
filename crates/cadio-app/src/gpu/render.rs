@@ -352,19 +352,35 @@ impl Renderer {
         }
         let (material, metallic) = self.material.get().studio_uniforms();
         let half_line = 0.625 * self.line_scale.get();
+        let light_dir = [0.56, 0.76, 0.33];
+        let shadow_enabled = u32::from(self.studio_shadows(mesh));
+        let light_view_projection = if shadow_enabled != 0 {
+            transpose(directional_shadow_matrix(
+                mesh.bounds_min,
+                mesh.bounds_max,
+                light_dir,
+            ))
+        } else {
+            [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ]
+        };
         Uniforms {
             // WGSL matrices are column-major and the viewer's is row-major, so it is
             // transposed on the way to the shader. Getting this wrong does not shift the
             // picture, it shears it: the first version drew a diagonal band across the
             // viewport and every other test still passed.
             view_projection: transpose(view_projection),
-            light: [0.56, 0.76, 0.33, 0.0],
+            light: [light_dir[0], light_dir[1], light_dir[2], 0.0],
             edge_colour: studio::edge_colour(self),
             viewport: [
                 self.width as f32,
                 self.height as f32,
                 half_line,
-                if self.studio_shadows(mesh) {
+                if shadow_enabled != 0 {
                     9.0 * self.line_scale.get()
                 } else {
                     0.
@@ -375,7 +391,9 @@ impl Renderer {
             material,
             metallic,
             highlight_count,
-            _padding: [0; 2],
+            shadow_enabled,
+            _padding: 0,
+            light_view_projection,
             highlights,
         }
     }
@@ -565,6 +583,28 @@ impl Renderer {
         pass.draw(0..mesh.count, 0..1);
     }
 
+    fn encode_shadow_map(&self, mesh: &Mesh, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("cadio shadow map"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.shadow_depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.shadow_map);
+        pass.set_bind_group(0, &self.shadow_bind_group, &[]);
+        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+        pass.draw(0..mesh.count, 0..1);
+    }
+
     fn encode_scene(
         &self,
         mesh: &Mesh,
@@ -580,6 +620,7 @@ impl Renderer {
 
         if self.studio_shadows(mesh) {
             self.encode_ids(mesh, encoder);
+            self.encode_shadow_map(mesh, encoder);
         }
         let ghost = self.ghost.get();
         let faces = self.faces.get();
@@ -773,4 +814,71 @@ impl Renderer {
         );
         frame
     }
+}
+
+/// Tight orthographic light-space view-projection matrix (row-major, WebGPU `[0, 1]` depth)
+/// enclosing `bounds_min..bounds_max` along directional key light `light_dir`.
+fn directional_shadow_matrix(
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+    light_dir: [f32; 3],
+) -> [[f32; 4]; 4] {
+    // Light rays travel along `-l` (from the studio key towards the scene).
+    let l = normalize(light_dir);
+    let forward = [-l[0], -l[1], -l[2]];
+    let up_ref = if forward[1].abs() < 0.95 {
+        [0.0, 1.0, 0.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let right = normalize(cross(up_ref, forward));
+    let up = cross(forward, right);
+
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut min_z = f32::INFINITY;
+    let mut max_z = f32::NEG_INFINITY;
+    for &x in &[bounds_min[0], bounds_max[0]] {
+        for &y in &[bounds_min[1], bounds_max[1]] {
+            for &z in &[bounds_min[2], bounds_max[2]] {
+                let p = [x, y, z];
+                let lx = dot(p, right);
+                let ly = dot(p, up);
+                let lz = dot(p, forward);
+                min_x = min_x.min(lx);
+                max_x = max_x.max(lx);
+                min_y = min_y.min(ly);
+                max_y = max_y.max(ly);
+                min_z = min_z.min(lz);
+                max_z = max_z.max(lz);
+            }
+        }
+    }
+    let span_x = (max_x - min_x).max(0.5);
+    let span_y = (max_y - min_y).max(0.5);
+    let span_z = (max_z - min_z).max(0.5);
+    let pad_xy = span_x.max(span_y) * 0.06;
+    let pad_z = span_z * 0.08;
+    min_x -= pad_xy;
+    max_x += pad_xy;
+    min_y -= pad_xy;
+    max_y += pad_xy;
+    min_z -= pad_z;
+    max_z += pad_z;
+
+    let sx = 2.0 / (max_x - min_x);
+    let sy = 2.0 / (max_y - min_y);
+    let sz = 1.0 / (max_z - min_z);
+    let tx = -(max_x + min_x) / (max_x - min_x);
+    let ty = -(max_y + min_y) / (max_y - min_y);
+    let tz = -min_z / (max_z - min_z);
+
+    [
+        [right[0] * sx, right[1] * sx, right[2] * sx, tx],
+        [up[0] * sy, up[1] * sy, up[2] * sy, ty],
+        [forward[0] * sz, forward[1] * sz, forward[2] * sz, tz],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
 }

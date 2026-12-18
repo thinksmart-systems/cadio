@@ -1292,3 +1292,104 @@ fn pbr_metals_have_high_dynamic_contrast_and_crevice_ao() {
         "16-tap contact SSAO must visibly darken the concave wall-floor crevice (got {darkened_pixels} px)"
     );
 }
+
+#[test]
+fn directional_pcf_shadow_map_casts_visible_part_on_part_shadow() {
+    use cadio_app::session::{CaptureStyle, DisplayStyle, MaterialPreset};
+    use cadio_viewer::{CameraState, NamedView, Viewport};
+
+    // Place a wide receiver base plate and an elevated canopy block offset along the studio
+    // key light direction `[0.56, 0.76, 0.33]` so the canopy casts a clear shadow onto the base.
+    let mut host = Host::new();
+    let base = call(
+        &mut host,
+        "doc.create_body",
+        json!({ "name": "receiver", "width": 80.0, "height": 8.0, "above": 40.0, "below": 40.0 }),
+    );
+    assert!(base.ok, "create receiver: {base:?}");
+    let base_id = base.result.as_ref().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        call(
+            &mut host,
+            "doc.place",
+            json!({ "id": base_id, "x": 0.0, "y": 0.0, "z": 0.0 })
+        )
+        .ok
+    );
+
+    let canopy = call(
+        &mut host,
+        "doc.create_body",
+        json!({ "name": "canopy", "width": 26.0, "height": 6.0, "above": 13.0, "below": 13.0 }),
+    );
+    assert!(canopy.ok, "create canopy: {canopy:?}");
+    let canopy_id = canopy.result.as_ref().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        call(
+            &mut host,
+            "doc.place",
+            json!({ "id": canopy_id, "x": 14.0, "y": 24.0, "z": 8.0 })
+        )
+        .ok
+    );
+
+    let scene = host.session().scene();
+    let viewport = Viewport::new(384.0, 288.0);
+    let mut camera = CameraState::new(cadio_viewer::Vec3::ZERO, 120.0);
+    camera.set_named_view(NamedView::Iso);
+    if let Some(bounds) = host.session().scene_bounds() {
+        camera.fit(bounds, viewport);
+    }
+
+    let Some(unshadowed) = cadio_app::gpu::capture_styled(
+        &scene,
+        &camera,
+        384,
+        288,
+        DARK_BG,
+        CaptureStyle {
+            display: DisplayStyle::Shaded,
+            material: MaterialPreset::BrushedAluminum,
+            ground_shadow: false,
+            ..Default::default()
+        },
+    ) else {
+        return;
+    };
+    let shadowed = cadio_app::gpu::capture_styled(
+        &scene,
+        &camera,
+        384,
+        288,
+        DARK_BG,
+        CaptureStyle {
+            display: DisplayStyle::Shaded,
+            material: MaterialPreset::BrushedAluminum,
+            ground_shadow: true,
+            ..Default::default()
+        },
+    )
+    .expect("shadowed capture");
+
+    let img_lit = image::load_from_memory(&unshadowed.png)
+        .expect("valid PNG")
+        .to_rgba8();
+    let img_shd = image::load_from_memory(&shadowed.png)
+        .expect("valid PNG")
+        .to_rgba8();
+    let cast_shadow_pixels = img_lit
+        .pixels()
+        .zip(img_shd.pixels())
+        .filter(|(a, b)| luma(a.0) > 60.0 && luma(a.0) - luma(b.0) >= 18.0)
+        .count();
+    assert!(
+        cast_shadow_pixels >= 400,
+        "2048x2048 PCF shadow map must cast a clear part-on-part shadow on the receiver plate (got {cast_shadow_pixels} px)"
+    );
+}

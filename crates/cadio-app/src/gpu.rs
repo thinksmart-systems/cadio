@@ -152,7 +152,9 @@ struct Uniforms {
     material: [f32; 4],
     metallic: f32,
     highlight_count: u32,
-    _padding: [u32; 2],
+    shadow_enabled: u32,
+    _padding: u32,
+    light_view_projection: [[f32; 4]; 4],
     highlights: [GpuHighlight; MAX_HIGHLIGHTS],
 }
 
@@ -222,6 +224,9 @@ pub struct Renderer {
     gizmo_sweep: wgpu::RenderPipeline,
     picking: wgpu::RenderPipeline,
     picking_section: wgpu::RenderPipeline,
+    shadow_map: wgpu::RenderPipeline,
+    shadow_depth: wgpu::TextureView,
+    shadow_bind_group: wgpu::BindGroup,
     edge_colour: std::cell::Cell<[f32; 4]>,
     section_plane: std::cell::Cell<[f32; 4]>,
     material: std::cell::Cell<MaterialPreset>,

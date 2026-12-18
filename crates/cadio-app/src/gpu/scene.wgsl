@@ -16,8 +16,9 @@ struct Uniforms {
     material: vec4<f32>,
     metallic: f32,
     highlight_count: u32,
-    pad1: u32,
+    shadow_enabled: u32,
     pad2: u32,
+    light_view_projection: mat4x4<f32>,
     highlights: array<Highlight, 64u>,
 };
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -55,6 +56,8 @@ struct PbrTable {
 @group(0) @binding(5) var pbr_mra: texture_2d_array<f32>;
 @group(0) @binding(6) var pbr_sampler: sampler;
 @group(0) @binding(7) var<uniform> pbr_table: PbrTable;
+@group(0) @binding(8) var shadow_map: texture_depth_2d;
+@group(0) @binding(9) var shadow_sampler: sampler_comparison;
 
 fn entity_material_slot(entity_index: u32) -> u32 {
     if (entity_index >= 256u) {
@@ -115,10 +118,41 @@ fn key_specular(n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>, min_a
     return fresnel * distribution * (0.5 * nl / max(masking, 1e-5));
 }
 
+// 3x3 hardware PCF directional shadow visibility in [0, 1] (1 = fully lit).
+fn shadow_visibility(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
+    if (uniforms.shadow_enabled == 0u) {
+        return 1.0;
+    }
+    let l = normalize(uniforms.light.xyz);
+    let nl = max(dot(n, l), 0.0);
+    if (nl <= 0.001) {
+        return 1.0;
+    }
+    // Project surface point into light clip space; WebGPU NDC z is [0, 1].
+    let clip = uniforms.light_view_projection * vec4<f32>(world_pos, 1.0);
+    let ndc = clip.xyz / max(clip.w, 1e-5);
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
+        return 1.0;
+    }
+    let dims = vec2<f32>(textureDimensions(shadow_map));
+    let texel = 1.0 / max(dims, vec2<f32>(1.0));
+    let bias = max(0.0022 * (1.0 - nl), 0.0008);
+    let cmp_z = clamp(ndc.z - bias, 0.0, 1.0);
+    var vis = 0.0;
+    for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+        for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+            let off = vec2<f32>(f32(dx), f32(dy)) * texel * 1.25;
+            vis += textureSampleCompare(shadow_map, shadow_sampler, uv + off, cmp_z);
+        }
+    }
+    return mix(1.0, vis / 9.0, smoothstep(0.0, 0.16, nl));
+}
+
 // High-dynamic industrial PBR shading for textured materials (engineering presets and
 // external PBR packs): unclamped metallic specular lobe, directional key + IBL contrast
-// shaping (no flat 0.76 washout), and ACES Filmic tone mapping.
-fn shade_studio_ao(n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, roughness: f32, metal: f32, ao: f32) -> vec3<f32> {
+// shaping (no flat 0.76 washout), real-time PCF shadows, and ACES Filmic tone mapping.
+fn shade_studio_ao(n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, roughness: f32, metal: f32, ao: f32, shadow: f32) -> vec3<f32> {
     let l = normalize(uniforms.light.xyz);
     let nl = max(dot(n, l), 0.0);
     let f0 = mix(vec3<f32>(0.04), base, metal);
@@ -128,10 +162,11 @@ fn shade_studio_ao(n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, roughness: f32, 
     // studio shadows alternating with bright softbox ribbons.
     let raw_refl = radiance(reflect(-v, n), roughness);
     let reflected = pow(max(raw_refl * 0.78, vec3<f32>(0.0)), vec3<f32>(1.65)) * 1.95;
-    let irradiance = radiance(n, 1.0) * 0.42 + vec3<f32>(0.78) * nl;
+    let ibl_shadow = mix(0.38, 1.0, shadow);
+    let irradiance = radiance(n, 1.0) * 0.42 * ibl_shadow + vec3<f32>(0.78) * nl * shadow;
     let diffuse = (1.0 - fresnel) * (1.0 - metal) * base * irradiance * ao;
     let spec_ao = mix(0.28, 1.0, ao);
-    let spec = (1.65 * key_specular(n, v, roughness, f0, 0.004) + fresnel * reflected) * spec_ao;
+    let spec = (1.65 * key_specular(n, v, roughness, f0, 0.004) * shadow + fresnel * reflected * ibl_shadow) * spec_ao;
     return aces_filmic((diffuse + spec) * 0.72);
 }
 
@@ -146,6 +181,11 @@ fn shade_studio(n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, roughness: f32, met
             + (1.0 - fresnel) * (1.0 - metal) * base * bounce;
     let high = max(lit - 0.65, vec3<f32>(0.0));
     return min(lit, vec3<f32>(0.65)) + high / (1.0 + high / 0.35);
+}
+
+@vertex
+fn vs_shadow_depth(in: In) -> @builtin(position) vec4<f32> {
+    return uniforms.light_view_projection * vec4<f32>(in.position, 1.0);
 }
 
 struct In {
@@ -355,11 +395,13 @@ fn exterior(in: Out) -> vec4<f32> {
     let pbr = pbr_table.materials[min(slot, 31u)];
     let flags = pbr.layer_flags.y;
     let is_textured = (flags & 1u) != 0u;
+    let shadow = shadow_visibility(in.world_pos, n);
     if (!is_textured) {
+        let studio_shadow = mix(0.76, 1.0, shadow);
         if (slot == 0u) {
-            return vec4<f32>(shade_studio(n, v, uniforms.material.rgb, uniforms.material.a, uniforms.metallic), 1.0);
+            return vec4<f32>(shade_studio(n, v, uniforms.material.rgb, uniforms.material.a, uniforms.metallic) * studio_shadow, 1.0);
         }
-        return vec4<f32>(shade_studio(n, v, pbr.base_color_roughness.rgb, pbr.base_color_roughness.a, pbr.params.x), 1.0);
+        return vec4<f32>(shade_studio(n, v, pbr.base_color_roughness.rgb, pbr.base_color_roughness.a, pbr.params.x) * studio_shadow, 1.0);
     }
 
     // Physical-scale triplanar projection (document coordinates converted to millimetres / tile_mm).
@@ -398,7 +440,7 @@ fn exterior(in: Out) -> vec4<f32> {
     let wn_z = vec3<f32>(tn_z.x + n.x, tn_z.y + n.y, tn_z.z * n.z);
     let perturbed_n = normalize(wn_x * blend.x + wn_y * blend.y + wn_z * blend.z);
 
-    return vec4<f32>(shade_studio_ao(perturbed_n, v, albedo, roughness, pbr.params.x, ao), 1.0);
+    return vec4<f32>(shade_studio_ao(perturbed_n, v, albedo, roughness, pbr.params.x, ao, shadow), 1.0);
 }
 
 @fragment

@@ -123,6 +123,18 @@ pub(super) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                     min_binding_size: None,
                 },
             ),
+            fragment(
+                8,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            ),
+            fragment(
+                9,
+                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+            ),
         ],
     })
 }
@@ -133,6 +145,7 @@ pub(super) fn bind(
     layout: &wgpu::BindGroupLayout,
     uniforms: &wgpu::Buffer,
     pbr: &super::pbr::PbrLibrary,
+    shadow_depth: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     static MAP: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(studio);
     let cube = device
@@ -163,6 +176,15 @@ pub(super) fn bind(
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
         mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        ..Default::default()
+    });
+    let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("cadio shadow sampler"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        compare: Some(wgpu::CompareFunction::LessEqual),
         ..Default::default()
     });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -200,6 +222,14 @@ pub(super) fn bind(
             wgpu::BindGroupEntry {
                 binding: 7,
                 resource: pbr.table_buffer().as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(shadow_depth),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::Sampler(&shadow_sampler),
             },
         ],
     })
