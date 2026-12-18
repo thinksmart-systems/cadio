@@ -567,6 +567,44 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let studio_backdrop = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cadio studio backdrop"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_backdrop"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_studio_backdrop"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: SCENE_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        });
         let ground_shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("cadio ground shadow"),
             layout: Some(&layout),
@@ -925,6 +963,7 @@ impl Renderer {
             surface_section,
             section_stencil,
             section_cap,
+            studio_backdrop,
             ground_shadow,
             ghost_surface,
             ghost_edges,
@@ -944,6 +983,7 @@ impl Renderer {
             material: std::cell::Cell::new(MaterialPreset::Clay),
             camera_eye: std::cell::Cell::new([0.0; 4]),
             ground_shadow_on: std::cell::Cell::new(false),
+            dark_theme: std::cell::Cell::new(true),
             line_scale: std::cell::Cell::new(1.0),
             ghost: std::cell::Cell::new(false),
             faces: std::cell::Cell::new(true),

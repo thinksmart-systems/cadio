@@ -17,7 +17,7 @@ struct Uniforms {
     metallic: f32,
     highlight_count: u32,
     shadow_enabled: u32,
-    pad2: u32,
+    studio_flags: u32,
     light_view_projection: mat4x4<f32>,
     highlights: array<Highlight, 64u>,
 };
@@ -88,7 +88,7 @@ fn unpack_normal(sample: vec3<f32>, flip_y: bool, strength: f32) -> vec3<f32> {
 fn radiance(direction: vec3<f32>, roughness: f32) -> vec3<f32> {
     let lod = roughness * f32(textureNumLevels(studio) - 1u);
     let raw = textureSampleLevel(studio, studio_filter, direction, lod).rgb;
-    return 6.0 * raw * raw;
+    return 8.0 * raw * raw;
 }
 
 // ACES Filmic tone mapping (Narkowicz 2015 fit) for textured PBR materials:
@@ -516,10 +516,61 @@ fn fs_section_cap(in: CapOut) -> @location(0) vec4<f32> {
     return vec4<f32>(colour, 1.0);
 }
 
+struct BackdropOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_backdrop(@builtin(vertex_index) i: u32) -> BackdropOut {
+    let xy = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    let pos = xy[i];
+    var out: BackdropOut;
+    out.clip = vec4<f32>(pos, 1.0, 1.0);
+    out.uv = vec2<f32>(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5);
+    return out;
+}
+
+@fragment
+fn fs_studio_backdrop(in: BackdropOut) -> @location(0) vec4<f32> {
+    let uv = clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    let light_theme = (uniforms.studio_flags & 2u) != 0u;
+    let center_d = length((uv - vec2<f32>(0.50, 0.44)) * vec2<f32>(1.25, 1.0));
+    let spot = exp(-center_d * center_d * 2.6);
+    let vignette = clamp(1.0 - 0.30 * dot(uv - vec2<f32>(0.5), uv - vec2<f32>(0.5)) * 2.4, 0.68, 1.0);
+    if (light_theme) {
+        let top = vec3<f32>(0.78, 0.81, 0.86);
+        let horizon = vec3<f32>(0.90, 0.92, 0.95);
+        let floor = vec3<f32>(0.74, 0.77, 0.82);
+        let vertical = select(
+            mix(top, horizon, smoothstep(0.0, 0.62, uv.y)),
+            mix(horizon, floor, smoothstep(0.62, 1.0, uv.y)),
+            uv.y > 0.62,
+        );
+        let col = (vertical + vec3<f32>(0.04, 0.04, 0.045) * spot) * mix(0.92, 1.0, vignette);
+        return vec4<f32>(col, 1.0);
+    }
+    let top = vec3<f32>(0.015, 0.018, 0.025);
+    let horizon = vec3<f32>(0.044, 0.050, 0.064);
+    let floor = vec3<f32>(0.018, 0.021, 0.028);
+    let vertical = select(
+        mix(top, horizon, smoothstep(0.0, 0.64, uv.y)),
+        mix(horizon, floor, smoothstep(0.64, 1.0, uv.y)),
+        uv.y > 0.64,
+    );
+    let col = (vertical + vec3<f32>(0.024, 0.027, 0.035) * spot) * vignette;
+    return vec4<f32>(col, 1.0);
+}
+
 struct ShadowOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) inner: vec3<f32>,
+    @location(2) world_pos: vec3<f32>,
 };
 
 @vertex
@@ -528,11 +579,58 @@ fn vs_shadow(in: In) -> ShadowOut {
     out.clip = uniforms.view_projection * vec4<f32>(in.position, 1.0);
     out.uv = in.normal.xy;
     out.inner = in.other;
+    out.world_pos = in.position;
     return out;
+}
+
+// Wider 3x3 PCF kernel tuned for soft studio penumbras on the automatic ground shadow catcher.
+fn ground_shadow_pcf(world_pos: vec3<f32>, ground_n: vec3<f32>) -> f32 {
+    if (uniforms.shadow_enabled == 0u) {
+        return 1.0;
+    }
+    let l = normalize(uniforms.light.xyz);
+    let nl = max(dot(ground_n, l), 0.0);
+    if (nl <= 0.001) {
+        return 1.0;
+    }
+    let clip = uniforms.light_view_projection * vec4<f32>(world_pos, 1.0);
+    let ndc = clip.xyz / max(clip.w, 1e-5);
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
+        return 1.0;
+    }
+    let dims = vec2<f32>(textureDimensions(shadow_map));
+    let texel = 1.0 / max(dims, vec2<f32>(1.0));
+    let bias = max(0.0018 * (1.0 - nl), 0.0006);
+    let cmp_z = clamp(ndc.z - bias, 0.0, 1.0);
+    var vis = 0.0;
+    for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+        for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+            let off = vec2<f32>(f32(dx), f32(dy)) * texel * 2.25;
+            vis += textureSampleCompare(shadow_map, shadow_sampler, uv + off, cmp_z);
+        }
+    }
+    return vis / 9.0;
 }
 
 @fragment
 fn fs_ground_shadow(in: ShadowOut) -> @location(0) vec4<f32> {
+    if ((uniforms.studio_flags & 1u) != 0u) {
+        let radius = length(in.uv);
+        if (radius >= 1.0) {
+            discard;
+        }
+        let edge_fade = 1.0 - smoothstep(0.58, 1.0, radius);
+        let ground_n = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), in.inner.z > 0.5);
+        let pcf_occ = 1.0 - ground_shadow_pcf(in.world_pos, ground_n);
+        let contact_r = length(in.uv / max(in.inner.xy, vec2<f32>(0.15)));
+        let contact_ao = (1.0 - smoothstep(0.18, 1.15, contact_r));
+        let alpha = clamp((0.46 * pcf_occ + 0.24 * contact_ao * contact_ao) * edge_fade, 0.0, 0.62);
+        if (alpha <= 1.0e-4) {
+            discard;
+        }
+        return vec4<f32>(0.003, 0.004, 0.006, alpha);
+    }
     if (in.inner.z > 0.5) {
         // The transparent viewport is composited over the shell's dot grid.
         // Leave the grid visible through the penumbra, including through holes.

@@ -153,7 +153,7 @@ struct Uniforms {
     metallic: f32,
     highlight_count: u32,
     shadow_enabled: u32,
-    _padding: u32,
+    studio_flags: u32,
     light_view_projection: [[f32; 4]; 4],
     highlights: [GpuHighlight; MAX_HIGHLIGHTS],
 }
@@ -190,6 +190,7 @@ pub struct Mesh {
     bounds_min: [f32; 3],
     bounds_max: [f32; 3],
     shadows: (wgpu::Buffer, u32),
+    ground_catcher: (wgpu::Buffer, u32),
 }
 
 impl Mesh {
@@ -213,6 +214,7 @@ pub struct Renderer {
     surface_section: wgpu::RenderPipeline,
     section_stencil: wgpu::RenderPipeline,
     section_cap: wgpu::RenderPipeline,
+    studio_backdrop: wgpu::RenderPipeline,
     ground_shadow: wgpu::RenderPipeline,
     ghost_surface: wgpu::RenderPipeline,
     ghost_edges: wgpu::RenderPipeline,
@@ -232,6 +234,7 @@ pub struct Renderer {
     material: std::cell::Cell<MaterialPreset>,
     camera_eye: std::cell::Cell<[f32; 4]>,
     ground_shadow_on: std::cell::Cell<bool>,
+    dark_theme: std::cell::Cell<bool>,
     /// Device pixels per logical pixel: a line is a logical width, so it scales with the screen.
     line_scale: std::cell::Cell<f32>,
     /// See-through: faces translucent, every edge drawn, nothing depth-tested away.
@@ -309,6 +312,7 @@ pub fn capture_styled(
     renderer.set_camera(camera);
     renderer.set_section_plane(style.section_plane);
     renderer.set_ground_shadow(style.ground_shadow);
+    renderer.set_dark_theme(dark_theme);
     let viewport = cadio_viewer::Viewport::new(width as f32, height as f32);
     let matrix = camera.view_projection(viewport)?;
     let mesh = renderer.upload(scene, camera, viewport);

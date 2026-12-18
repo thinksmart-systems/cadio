@@ -123,6 +123,8 @@ impl Renderer {
             camera.z_up(),
             reference,
         );
+        let ground_catcher =
+            build_ground_catcher(&self.device, (bounds_min, bounds_max), camera.z_up());
         let vertices = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -172,6 +174,7 @@ impl Renderer {
             bounds_min,
             bounds_max,
             shadows,
+            ground_catcher,
         }
     }
 
@@ -238,6 +241,11 @@ impl Renderer {
     /// Enable or disable the soft ground contact shadow under the scene (defaults to `false`).
     pub fn set_ground_shadow(&self, enabled: bool) {
         self.ground_shadow_on.set(enabled);
+    }
+
+    /// Select dark (`true`) or light (`false`) studio cyclorama theme (defaults to `true`).
+    pub fn set_dark_theme(&self, dark: bool) {
+        self.dark_theme.set(dark);
     }
 
     /// Replace the 3D viewport gizmo primitives rendered on top of the scene (defaults empty).
@@ -343,6 +351,10 @@ impl Renderer {
             && !self.section_active()
     }
 
+    fn studio_pbr_stage(&self, mesh: &Mesh) -> bool {
+        self.studio_shadows(mesh) && self.pbr.borrow().has_textured_material()
+    }
+
     fn uniforms(&self, mesh: &Mesh, view_projection: [[f32; 4]; 4]) -> Uniforms {
         let stored = self.highlights.borrow();
         let highlight_count = stored.len().min(MAX_HIGHLIGHTS) as u32;
@@ -354,11 +366,14 @@ impl Renderer {
         let half_line = 0.625 * self.line_scale.get();
         let light_dir = [0.56, 0.76, 0.33];
         let shadow_enabled = u32::from(self.studio_shadows(mesh));
+        let studio_pbr = self.studio_pbr_stage(mesh);
+        let studio_flags = u32::from(studio_pbr) | (u32::from(!self.dark_theme.get()) << 1);
         let light_view_projection = if shadow_enabled != 0 {
             transpose(directional_shadow_matrix(
                 mesh.bounds_min,
                 mesh.bounds_max,
                 light_dir,
+                studio_pbr,
             ))
         } else {
             [
@@ -392,7 +407,7 @@ impl Renderer {
             metallic,
             highlight_count,
             shadow_enabled,
-            _padding: 0,
+            studio_flags,
             light_view_projection,
             highlights,
         }
@@ -672,6 +687,12 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            let studio_pbr = self.studio_pbr_stage(mesh);
+            if studio_pbr {
+                pass.set_pipeline(&self.studio_backdrop);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
             if mesh.count > 0 && !ghost && faces {
                 if section_active {
                     pass.set_pipeline(&self.surface_section);
@@ -699,8 +720,13 @@ impl Renderer {
             if self.studio_shadows(mesh) {
                 pass.set_pipeline(&self.ground_shadow);
                 pass.set_bind_group(0, &self.bind_group, &[]);
-                pass.set_vertex_buffer(0, mesh.shadows.0.slice(..));
-                pass.draw(0..mesh.shadows.1, 0..1);
+                let (buf, count) = if studio_pbr {
+                    (&mesh.ground_catcher.0, mesh.ground_catcher.1)
+                } else {
+                    (&mesh.shadows.0, mesh.shadows.1)
+                };
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..count, 0..1);
             }
             if mesh.count > 0 && ghost {
                 pass.set_pipeline(&self.ghost_surface);
@@ -822,6 +848,7 @@ fn directional_shadow_matrix(
     bounds_min: [f32; 3],
     bounds_max: [f32; 3],
     light_dir: [f32; 3],
+    extend_ground_far: bool,
 ) -> [[f32; 4]; 4] {
     // Light rays travel along `-l` (from the studio key towards the scene).
     let l = normalize(light_dir);
@@ -859,14 +886,15 @@ fn directional_shadow_matrix(
     let span_x = (max_x - min_x).max(0.5);
     let span_y = (max_y - min_y).max(0.5);
     let span_z = (max_z - min_z).max(0.5);
-    let pad_xy = span_x.max(span_y) * 0.06;
-    let pad_z = span_z * 0.08;
+    let pad_xy = span_x.max(span_y) * if extend_ground_far { 0.08 } else { 0.06 };
+    let pad_z_near = span_z * 0.08;
+    let pad_z_far = span_z * if extend_ground_far { 0.45 } else { 0.08 };
     min_x -= pad_xy;
     max_x += pad_xy;
     min_y -= pad_xy;
     max_y += pad_xy;
-    min_z -= pad_z;
-    max_z += pad_z;
+    min_z -= pad_z_near;
+    max_z += pad_z_far;
 
     let sx = 2.0 / (max_x - min_x);
     let sy = 2.0 / (max_y - min_y);
@@ -881,4 +909,61 @@ fn directional_shadow_matrix(
         [forward[0] * sz, forward[1] * sz, forward[2] * sz, tz],
         [0.0, 0.0, 0.0, 1.0],
     ]
+}
+
+/// Build an automatic ground shadow catcher plane positioned cleanly beneath the model's
+/// lowest bound, sized to catch angled directional PCF shadows and subtle contact AO.
+fn build_ground_catcher(
+    device: &wgpu::Device,
+    (bounds_min, bounds_max): ([f32; 3], [f32; 3]),
+    z_up: bool,
+) -> (wgpu::Buffer, u32) {
+    let (cx, cy, cz, qx, qy, inner) = if z_up {
+        let cx = (bounds_min[0] + bounds_max[0]) * 0.5;
+        let cy = (bounds_min[1] + bounds_max[1]) * 0.5;
+        let rx = ((bounds_max[0] - bounds_min[0]) * 0.5).max(0.25);
+        let ry = ((bounds_max[1] - bounds_min[1]) * 0.5).max(0.25);
+        let h = (bounds_max[2] - bounds_min[2]).max(0.25);
+        let eps = (rx.max(ry) * 0.002).clamp(0.002, 0.05);
+        let qx = (rx * 2.6 + h * 0.9).max(rx * 2.8);
+        let qy = (ry * 2.6 + h * 1.1).max(ry * 2.8);
+        (cx, cy, bounds_min[2] - eps, qx, qy, [rx / qx, ry / qy, 1.0])
+    } else {
+        let cx = (bounds_min[0] + bounds_max[0]) * 0.5;
+        let cz = (bounds_min[2] + bounds_max[2]) * 0.5;
+        let rx = ((bounds_max[0] - bounds_min[0]) * 0.5).max(0.25);
+        let rz = ((bounds_max[2] - bounds_min[2]) * 0.5).max(0.25);
+        let h = (bounds_max[1] - bounds_min[1]).max(0.25);
+        let eps = (rx.max(rz) * 0.002).clamp(0.002, 0.05);
+        let qx = (rx * 2.6 + h * 0.9).max(rx * 2.8);
+        let qz = (rz * 2.6 + h * 0.9).max(rz * 2.8);
+        (cx, bounds_min[1] - eps, cz, qx, qz, [rx / qx, rz / qz, 0.0])
+    };
+    let corner = |dx: f32, dz: f32, u: f32, v: f32| Vertex {
+        position: if z_up {
+            [cx + dx, cy + dz, cz]
+        } else {
+            [cx + dx, cy, cz + dz]
+        },
+        normal: [u, v, 0.0],
+        id: 0,
+        other: inner,
+        side: 0.0,
+        edge_id: 0,
+    };
+    let p0 = corner(-qx, -qy, -1.0, -1.0);
+    let p1 = corner(-qx, qy, -1.0, 1.0);
+    let p2 = corner(qx, qy, 1.0, 1.0);
+    let p3 = corner(qx, -qy, 1.0, -1.0);
+    let quad = if z_up {
+        [p0, p2, p1, p0, p3, p2]
+    } else {
+        [p0, p1, p2, p0, p2, p3]
+    };
+    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("cadio ground shadow catcher"),
+        contents: bytemuck::cast_slice(&quad),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    (buffer, quad.len() as u32)
 }

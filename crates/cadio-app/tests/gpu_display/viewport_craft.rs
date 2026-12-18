@@ -1393,3 +1393,99 @@ fn directional_pcf_shadow_map_casts_visible_part_on_part_shadow() {
         "2048x2048 PCF shadow map must cast a clear part-on-part shadow on the receiver plate (got {cast_shadow_pixels} px)"
     );
 }
+
+#[test]
+fn expanded_industrial_pbr_presets_and_studio_ground_catcher_render_cleanly() {
+    use cadio_app::session::{CaptureStyle, DisplayStyle};
+    use cadio_viewer::{CameraState, NamedView, Viewport};
+
+    let mut host = Host::new();
+    let req = json!({ "name": "roller", "radius": 18.0, "height": 42.0 });
+    assert!(call(&mut host, "doc.create_cylinder", req).ok);
+    let scene = host.session().scene();
+    let mut camera = CameraState::new(cadio_viewer::Vec3::ZERO, 100.0);
+    camera.set_named_view(NamedView::Iso);
+    if let Some(b) = host.session().scene_bounds() {
+        camera.fit(b, Viewport::new(320.0, 240.0));
+    }
+    let names = [
+        "anodized_red",
+        "anodized_cobalt",
+        "polished_brass",
+        "copper",
+        "chrome_steel",
+        "cast_iron",
+        "clear_acrylic",
+    ];
+    let mut stats = std::collections::BTreeMap::new();
+    let mut pngs = Vec::new();
+    for name in names {
+        assert!(cadio_app::gpu::MaterialPreset::parse(name).is_some());
+        let style = CaptureStyle {
+            display: DisplayStyle::Shaded,
+            material_override: Some(name.to_owned()),
+            ground_shadow: false,
+            ..Default::default()
+        };
+        let Some(cap) = cadio_app::gpu::capture_styled(&scene, &camera, 320, 240, DARK_BG, style)
+        else {
+            return;
+        };
+        let img = image::load_from_memory(&cap.png).unwrap().to_rgba8();
+        let (mut sr, mut sb, mut sl, mut lo, mut hi, mut n) =
+            (0.0, 0.0, 0.0, 255.0f32, 0.0f32, 0usize);
+        for px in img.pixels() {
+            if (0..3).any(|c| px.0[c].abs_diff(DARK_BG[c]) > 16) {
+                let l = luma(px.0);
+                sr += f64::from(px.0[0]);
+                sb += f64::from(px.0[2]);
+                sl += f64::from(l);
+                lo = lo.min(l);
+                hi = hi.max(l);
+                n += 1;
+            }
+        }
+        assert!(n > 1_500, "{name} foreground too small: {n}");
+        stats.insert(name, (sr / n as f64, sb / n as f64, sl / n as f64, lo, hi));
+        pngs.push((name, cap.png));
+    }
+    for i in 0..pngs.len() {
+        for j in (i + 1)..pngs.len() {
+            assert_ne!(pngs[i].1, pngs[j].1, "{} == {}", pngs[i].0, pngs[j].0);
+        }
+    }
+    assert!(stats["anodized_red"].0 > stats["anodized_red"].1 + 30.0);
+    assert!(stats["anodized_cobalt"].1 > stats["anodized_cobalt"].0 + 30.0);
+    assert!(stats["polished_brass"].0 > stats["polished_brass"].1 + 25.0);
+    assert!(stats["copper"].0 > stats["copper"].1 + 30.0);
+    assert!(
+        stats["chrome_steel"].4 >= 210.0
+            && stats["chrome_steel"].4 - stats["chrome_steel"].3 >= 110.0
+    );
+    assert!(stats["cast_iron"].2 + 15.0 < stats["chrome_steel"].2);
+
+    // Studio cyclorama gradient backdrop + automatic PCF ground shadow catcher in studio PBR mode.
+    let studio_style = CaptureStyle {
+        display: DisplayStyle::Shaded,
+        material_override: Some("chrome_steel".to_owned()),
+        ground_shadow: true,
+        ..Default::default()
+    };
+    let studio = cadio_app::gpu::capture_styled(&scene, &camera, 320, 240, DARK_BG, studio_style)
+        .expect("studio capture");
+    let img = image::load_from_memory(&studio.png).unwrap().to_rgba8();
+    let (corner_l, mid_bg_l) = (luma(img.get_pixel(4, 4).0), luma(img.get_pixel(28, 108).0));
+    assert!(
+        mid_bg_l > corner_l + 8.0,
+        "backdrop: {corner_l:.1} -> {mid_bg_l:.1}"
+    );
+    let floor_ref = luma(img.get_pixel(12, 184).0);
+    let dark_floor = (145..228)
+        .flat_map(|y| (64..256).map(move |x| (x, y)))
+        .filter(|&(x, y)| floor_ref - luma(img.get_pixel(x, y).0) >= 6.0)
+        .count();
+    assert!(
+        dark_floor >= 200,
+        "ground shadow catcher darkened {dark_floor} px"
+    );
+}
