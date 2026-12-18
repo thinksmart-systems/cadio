@@ -411,6 +411,9 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         || !args.explodes.is_empty()
         || !args.animations.is_empty();
     if needs_render {
+        host.session_mut()
+            .view_mut()
+            .set_viewport(args.width as f32, args.height as f32);
         call_host(
             &mut host,
             "view.style",
@@ -460,6 +463,18 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         std::fs::create_dir_all(&abs_dir)
             .map_err(|err| format!("cannot create directory {}: {err}", abs_dir.display()))?;
         let prev_param = if anim.kind == AnimateKind::Param {
+            if let Some(cfg_name) = host.session().active_configuration()
+                && host
+                    .session()
+                    .configurations()
+                    .get(cfg_name)
+                    .is_some_and(|cfg| cfg.parameters.contains_key(&anim.target))
+            {
+                return Err(format!(
+                    "parameter `{}` is overridden by active configuration `{cfg_name}`; cannot sweep with --animate-param",
+                    anim.target
+                ));
+            }
             let existing = host
                 .session()
                 .parameters()
@@ -494,7 +509,7 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
                     call_host(
                         &mut host,
                         "doc.set_parameter",
-                        json!({ "name": anim.target, "expr": format!("{value:.6}") }),
+                        json!({ "name": anim.target, "expr": value.to_string() }),
                         vec![],
                     )?;
                 }
