@@ -251,3 +251,117 @@ fn a_bad_tolerance_or_domain_is_refused_by_name() {
         Err(SsiError::InvalidDomain)
     );
 }
+
+fn assert_d2_matches_finite_differences(surface: &SurfaceDef, u: f64, v: f64) {
+    let d2 = super::tangency::evaluate_d2(surface, u, v);
+    let h = 1e-5;
+    let c = surface.eval(u, v);
+    let up = surface.eval(u + h, v);
+    let um = surface.eval(u - h, v);
+    let vp = surface.eval(u, v + h);
+    let vm = surface.eval(u, v - h);
+    let inv2h = 0.5 / h;
+    let duu_fd = (up.du - um.du) * inv2h;
+    let duv_fd = (up.dv - um.dv) * inv2h;
+    let dvv_fd = (vp.dv - vm.dv) * inv2h;
+    let scale =
+        1.0 + d2.du.length() + d2.dv.length() + d2.duu.length() + d2.duv.length() + d2.dvv.length();
+    assert!(
+        d2.point.distance(c.point) <= 1e-12 * scale,
+        "point mismatch {}",
+        d2.point.distance(c.point)
+    );
+    assert!(
+        (d2.du - c.du).length() <= 1e-6 * scale,
+        "du {:?} vs {:?}",
+        d2.du,
+        c.du
+    );
+    assert!(
+        (d2.dv - c.dv).length() <= 1e-6 * scale,
+        "dv {:?} vs {:?}",
+        d2.dv,
+        c.dv
+    );
+    assert!(
+        (d2.duu - duu_fd).length() <= 1e-6 * scale,
+        "duu {:?} vs {:?}",
+        d2.duu,
+        duu_fd
+    );
+    assert!(
+        (d2.duv - duv_fd).length() <= 1e-6 * scale,
+        "duv {:?} vs {:?}",
+        d2.duv,
+        duv_fd
+    );
+    assert!(
+        (d2.dvv - dvv_fd).length() <= 1e-6 * scale,
+        "dvv {:?} vs {:?}",
+        d2.dvv,
+        dvv_fd
+    );
+}
+
+#[test]
+fn analytic_second_derivatives_match_differences_and_classify_tangency() {
+    use super::tangency::{TangencyKind, classify_tangent_point};
+    let tolerance = Tolerance::default();
+
+    let extrusion = SurfaceDef::Extrusion {
+        generator: Box::new(CurveDef::circle(
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            2.0,
+        )),
+        direction: Vector3::new(0.0, 0.0, 1.0),
+    };
+    let revolution = SurfaceDef::Revolution {
+        axis_origin: Point3::new(0.0, 0.0, 0.0),
+        axis_dir: Vector3::new(0.0, 0.0, 1.0),
+        generator: Box::new(CurveDef::line(
+            Point3::new(2.0, 0.0, 0.0),
+            Point3::new(2.0, 0.0, 1.0),
+        )),
+    };
+
+    for surface in [&extrusion, &revolution] {
+        for (u, v) in [(0.3, 1.0), (0.7, 0.25), (0.9, 0.75)] {
+            assert_d2_matches_finite_differences(surface, u, v);
+        }
+    }
+
+    // Both parameterizations carry the same cylinder. A plane along a tangent generator touches
+    // along that generator, and the difference of second fundamental forms has one zero direction
+    // along the axis: a parabolic tangency line.
+    let generator_point = match &extrusion {
+        SurfaceDef::Extrusion { generator, .. } => generator.point_at(0.0),
+        _ => Point3::new(2.0, 0.0, 0.0),
+    };
+    let radial = Vector3::from(generator_point)
+        .normalized()
+        .unwrap_or(Vector3::new(1.0, 0.0, 0.0));
+    let plane = SurfaceDef::Plane {
+        origin: generator_point,
+        normal: radial,
+    };
+    let touching = generator_point + Vector3::new(0.0, 0.0, 1.0);
+    let Some((pu, pv)) = plane.invert(touching, None, 1e-6) else {
+        panic!("the touching point lies on the tangent plane");
+    };
+    for surface in [&extrusion, &revolution] {
+        let Some((u, v)) = surface.invert(touching, None, 1e-6) else {
+            continue;
+        };
+        let params = Params([u, v, pu, pv]);
+        match classify_tangent_point(surface, &plane, params, tolerance) {
+            Some(TangencyKind::Parabolic { direction, .. }) => {
+                assert!(
+                    direction.z.abs() > 0.99,
+                    "tangent line must run along the cylinder axis, got {direction:?}"
+                );
+            }
+            other => panic!("expected parabolic tangency line, got {other:?}"),
+        }
+    }
+}

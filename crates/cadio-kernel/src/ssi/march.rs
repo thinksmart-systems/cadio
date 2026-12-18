@@ -451,6 +451,53 @@ fn correct_holding_to(
     (agreement(a, b, params).0.length() <= target).then_some(params)
 }
 
+/// A boundary pin solved until its parameter step vanishes, so two faces meeting at a seam agree
+/// on the endpoint even where the surfaces are tangent and the residual approaches zero
+/// quadratically.
+fn correct_holding_to_boundary(
+    a: &SurfaceDef,
+    b: &SurfaceDef,
+    start: Params,
+    held: usize,
+    tolerance: Tolerance,
+) -> Option<Params> {
+    let free: Vec<usize> = (0..4).filter(|index| *index != held).collect();
+    let floor = precision(tolerance);
+    let mut params = start;
+    let mut last_step = f64::INFINITY;
+    for _ in 0..64 {
+        let (residual, columns, _, _) = agreement(a, b, params);
+        let length = residual.length();
+        if !length.is_finite() {
+            return None;
+        }
+        // Near a tangency the residual approaches zero quadratically, so stopping on a residual
+        // bound would leave the parameter short of the seam. Stop once the Newton step itself has
+        // vanished; a regular point reaches that in one extra iteration after its residual lands.
+        if last_step <= 1e-12 * (1.0 + params.get(held).abs()) {
+            return (length <= floor).then_some(params);
+        }
+        let mut matrix = vec![vec![0.0; free.len()]; free.len()];
+        for (row, entries) in matrix.iter_mut().enumerate() {
+            for (column, index) in free.iter().enumerate() {
+                entries[column] = component(columns[*index], row);
+            }
+        }
+        let step = solve(matrix, vec![-residual.x, -residual.y, -residual.z])?;
+        if step.iter().any(|value| !value.is_finite()) {
+            return None;
+        }
+        let mut next = params;
+        for (column, index) in free.iter().enumerate() {
+            next.set(*index, params.get(*index) + step[column]);
+        }
+        params = unwrap_against(next, params, a, b);
+        params.set(held, start.get(held));
+        last_step = step.iter().map(|value| value.abs()).fold(0.0_f64, f64::max);
+    }
+    (agreement(a, b, params).0.length() <= floor).then_some(params)
+}
+
 /// Newton with one parameter held on a domain boundary, so the endpoint lands on the trim rather
 /// than past it, and only when the free parameters stayed inside their own patches.
 #[allow(clippy::too_many_arguments)]
@@ -467,9 +514,10 @@ fn correct_on_boundary(
     let mut pinned = start;
     pinned.set(fixed, value);
     // Solve boundary endpoints to near machine precision so adjacent seam-patched faces meet at
-    // the exact same point regardless of which side the march approached the seam from.
-    let tight = (tolerance.linear() * 1e-6).max(1e-13);
-    let end = correct_holding_to(a, b, pinned, fixed, tight)
+    // the exact same point regardless of which side the march approached the seam from. Near a
+    // tangency the agreement residual vanishes quadratically, so convergence is judged by the
+    // parameter step rather than by the residual floor alone.
+    let end = correct_holding_to_boundary(a, b, pinned, fixed, tolerance)
         .or_else(|| correct_holding(a, b, pinned, fixed, tolerance))?;
     for index in (0..4).filter(|index| *index != fixed) {
         let bounds = limits(index, a, domain_a, b, domain_b);

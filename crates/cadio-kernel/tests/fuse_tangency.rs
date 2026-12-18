@@ -572,3 +572,427 @@ fn coplanar_hollow_boss_union_keeps_plate_top_and_inner_cap() {
         .expect("fuse coplanar hollow boss union");
     check_body("fuse", &fused.body);
 }
+
+fn cyl_axis(centre: Point3, axis: Vector3, radius: f64, length: f64) -> Body {
+    let axis = axis.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0));
+    let (right, _) = cadio_model::CurveDef::basis(axis);
+    extrude_on(
+        &Profile::circle(radius),
+        Plane::new(centre, axis, right),
+        Limit::offset(length * 0.5),
+        Limit::offset(length * 0.5),
+        Tolerance::default(),
+    )
+    .unwrap()
+}
+
+/// A cylindrical shell split into two half-turn lateral faces at the periodic seam, with each cap
+/// split into matching half-disks. Every face states its own parameter box.
+fn seam_patched_cylinder(radius: f64, half_height: f64) -> Body {
+    use cadio_model::{
+        BodyKind, Coedge, CurveDef, CurveRef, Domain, Edge, EntityId, Face, Loop, Shell,
+        SurfaceRef, Vertex,
+    };
+    use std::f64::consts::{PI, TAU};
+    let tol = Tolerance::default();
+    let id = EntityId::new;
+    let a0 = Point3::new(0.0, radius, -half_height);
+    let b0 = Point3::new(0.0, -radius, -half_height);
+    let a1 = Point3::new(0.0, radius, half_height);
+    let b1 = Point3::new(0.0, -radius, half_height);
+    let vertices = vec![
+        Vertex {
+            id: id(1),
+            point: a0,
+            tolerance: tol,
+        },
+        Vertex {
+            id: id(2),
+            point: b0,
+            tolerance: tol,
+        },
+        Vertex {
+            id: id(3),
+            point: a1,
+            tolerance: tol,
+        },
+        Vertex {
+            id: id(4),
+            point: b1,
+            tolerance: tol,
+        },
+    ];
+    let arcs = |centre_z: f64| {
+        vec![
+            CurveDef::Circle {
+                centre: Point3::new(0.0, 0.0, centre_z),
+                normal: Vector3::new(0.0, 0.0, 1.0),
+                radius,
+                start: 0.0,
+                span: PI,
+            },
+            CurveDef::Circle {
+                centre: Point3::new(0.0, 0.0, centre_z),
+                normal: Vector3::new(0.0, 0.0, 1.0),
+                radius,
+                start: 0.0,
+                span: -PI,
+            },
+        ]
+    };
+    let mut curves = Vec::new();
+    curves.extend(arcs(-half_height));
+    curves.extend(arcs(half_height));
+    for (from, to) in [(a0, a1), (b0, b1), (a1, b1), (a0, b0)] {
+        curves.push(CurveDef::line(from, to));
+    }
+    let edges = vec![
+        Edge {
+            id: id(10),
+            curve: CurveRef(0),
+            vertices: [id(1), id(2)],
+            tolerance: tol,
+        },
+        Edge {
+            id: id(11),
+            curve: CurveRef(1),
+            vertices: [id(1), id(2)],
+            tolerance: tol,
+        },
+        Edge {
+            id: id(12),
+            curve: CurveRef(2),
+            vertices: [id(3), id(4)],
+            tolerance: tol,
+        },
+        Edge {
+            id: id(13),
+            curve: CurveRef(3),
+            vertices: [id(3), id(4)],
+            tolerance: tol,
+        },
+        Edge {
+            id: id(14),
+            curve: CurveRef(4),
+            vertices: [id(1), id(3)],
+            tolerance: tol,
+        },
+        Edge {
+            id: id(15),
+            curve: CurveRef(5),
+            vertices: [id(2), id(4)],
+            tolerance: tol,
+        },
+        Edge {
+            id: id(16),
+            curve: CurveRef(6),
+            vertices: [id(3), id(4)],
+            tolerance: tol,
+        },
+        Edge {
+            id: id(17),
+            curve: CurveRef(7),
+            vertices: [id(1), id(2)],
+            tolerance: tol,
+        },
+    ];
+    let face = |fid: u64, surface: usize, domain: Domain, loop_edges: Vec<(u64, Sense)>| Face {
+        id: id(fid),
+        surface: SurfaceRef(surface),
+        sense: Sense::Forward,
+        loops: vec![Loop {
+            internal: false,
+            split: None,
+            coedges: loop_edges
+                .into_iter()
+                .map(|(edge, sense)| Coedge {
+                    edge: id(edge),
+                    sense,
+                    pcurve: None,
+                })
+                .collect(),
+        }],
+        domain: Some(domain),
+        tolerance: tol,
+    };
+    let faces = vec![
+        face(
+            20,
+            0,
+            Domain::new(0.0, PI, 0.0, 2.0 * half_height),
+            vec![
+                (10, Sense::Forward),
+                (15, Sense::Forward),
+                (12, Sense::Reversed),
+                (14, Sense::Reversed),
+            ],
+        ),
+        face(
+            21,
+            0,
+            Domain::new(PI, TAU, 0.0, 2.0 * half_height),
+            vec![
+                (11, Sense::Reversed),
+                (14, Sense::Forward),
+                (13, Sense::Forward),
+                (15, Sense::Reversed),
+            ],
+        ),
+        face(
+            22,
+            1,
+            Domain::new(-radius, radius, -radius, radius),
+            vec![(16, Sense::Reversed), (12, Sense::Forward)],
+        ),
+        face(
+            23,
+            1,
+            Domain::new(-radius, radius, -radius, radius),
+            vec![(13, Sense::Reversed), (16, Sense::Forward)],
+        ),
+        face(
+            24,
+            2,
+            Domain::new(-radius, radius, -radius, radius),
+            vec![(17, Sense::Forward), (10, Sense::Reversed)],
+        ),
+        face(
+            25,
+            2,
+            Domain::new(-radius, radius, -radius, radius),
+            vec![(11, Sense::Forward), (17, Sense::Reversed)],
+        ),
+    ];
+    let mut body = Body {
+        id: id(100),
+        kind: BodyKind::Solid,
+        sweep: None,
+        shells: vec![Shell {
+            boundary: None,
+            faces,
+        }],
+        edges,
+        vertices,
+        surfaces: vec![
+            SurfaceDef::Cylinder {
+                origin: Point3::new(0.0, 0.0, -half_height),
+                axis: Vector3::new(0.0, 0.0, 1.0),
+                radius,
+            },
+            SurfaceDef::Plane {
+                origin: Point3::new(0.0, 0.0, half_height),
+                normal: Vector3::new(0.0, 0.0, 1.0),
+            },
+            SurfaceDef::Plane {
+                origin: Point3::new(0.0, 0.0, -half_height),
+                normal: Vector3::new(0.0, 0.0, -1.0),
+            },
+        ],
+        curves,
+        tolerance: tol,
+    };
+    cadio_kernel::pcurve::fill_pcurves(&mut body);
+    body
+}
+
+#[test]
+fn cylinder_tangent_to_box_face_closes_with_exact_volume() {
+    use BooleanOperation::{Removal, Union};
+    use std::f64::consts::PI;
+    let tol = Tolerance::default();
+    let stock = box_body(0.0, 0.0, 0.0, 10.0, 10.0, 10.0);
+    let inside = cyl_axis(
+        Point3::new(5.0, 5.0, 8.0),
+        Vector3::new(1.0, 0.0, 0.0),
+        2.0,
+        4.0,
+    );
+    let outside = cyl_axis(
+        Point3::new(5.0, 5.0, -2.0),
+        Vector3::new(1.0, 0.0, 0.0),
+        2.0,
+        4.0,
+    );
+    let bore = PI * 4.0 * 4.0;
+    for (label, tool, operation, expected) in [
+        ("internal union", &inside, Union, 1000.0),
+        ("internal removal", &inside, Removal, 1000.0 - bore),
+        ("external union", &outside, Union, 1000.0 + bore),
+        ("external removal", &outside, Removal, 1000.0),
+    ] {
+        let result = cadio_kernel::fuse::general_fuse(&stock, tool, operation, tol)
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        validate(&result.body).unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        assert!(
+            is_closed(&tessellate(&result.body, tol).unwrap()),
+            "{label}: tangent result mesh must close"
+        );
+        let volume = mass::volume(&result.body);
+        assert!(
+            (volume - expected).abs() <= 1e-5,
+            "{label}: volume {volume} != {expected}"
+        );
+    }
+}
+
+#[test]
+fn tangent_cylinders_produce_valid_closed_bodies_with_exact_volume() {
+    use BooleanOperation::{Removal, Union};
+    use std::f64::consts::PI;
+    let tol = Tolerance::default();
+    let small = cyl_axis(
+        Point3::new(0.0, 0.0, 5.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        2.0,
+        10.0,
+    );
+    let external = cyl_axis(
+        Point3::new(5.0, 0.0, 5.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        3.0,
+        10.0,
+    );
+    let large = cyl_axis(
+        Point3::new(0.0, 0.0, 5.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        5.0,
+        10.0,
+    );
+    let internal = cyl_axis(
+        Point3::new(3.0, 0.0, 5.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        2.0,
+        10.0,
+    );
+    let small_volume = PI * 4.0 * 10.0;
+    let external_volume = PI * 9.0 * 10.0;
+    let large_volume = PI * 25.0 * 10.0;
+    let internal_volume = PI * 4.0 * 10.0;
+    for (label, left, right, operation, expected) in [
+        (
+            "external union",
+            &small,
+            &external,
+            Union,
+            small_volume + external_volume,
+        ),
+        ("external removal", &small, &external, Removal, small_volume),
+        ("internal union", &large, &internal, Union, large_volume),
+        (
+            "internal removal",
+            &large,
+            &internal,
+            Removal,
+            large_volume - internal_volume,
+        ),
+    ] {
+        let result = cadio_kernel::fuse::general_fuse(left, right, operation, tol)
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        validate(&result.body).unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        let volume = mass::volume(&result.body);
+        assert!(
+            (volume - expected).abs() <= 1e-5,
+            "{label}: volume {volume} != {expected}"
+        );
+    }
+}
+
+#[test]
+fn periodic_seam_crossing_boolean_has_matching_arcs_and_exact_volume() {
+    use BooleanOperation::{Intersection, Removal, Union};
+    use std::f64::consts::PI;
+    let tol = Tolerance::default();
+    let cylinder = cyl_axis(
+        Point3::new(0.0, 0.0, 0.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        3.0,
+        10.0,
+    );
+    let notch = box_body(-5.0, 2.0, -2.0, 10.0, 3.0, 4.0);
+    let segment = 9.0 * (2.0_f64 / 3.0).acos() - 2.0 * 5.0_f64.sqrt();
+    let notch_volume = 4.0 * segment;
+    let cylinder_volume = 90.0 * PI;
+    for (label, operation, expected) in [
+        ("notch removal", Removal, cylinder_volume - notch_volume),
+        ("notch union", Union, cylinder_volume + 120.0 - notch_volume),
+    ] {
+        let result = cadio_kernel::fuse::general_fuse(&cylinder, &notch, operation, tol)
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        validate(&result.body).unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        assert!(
+            is_closed(&tessellate(&result.body, tol).unwrap()),
+            "{label}: seam-crossing mesh must close"
+        );
+        let volume = mass::volume(&result.body);
+        assert!(
+            (volume - expected).abs() <= 1e-4,
+            "{label}: volume {volume} != {expected}"
+        );
+    }
+
+    // The same crossing on a cylinder whose lateral surface is split into two seam patches.
+    let patched = seam_patched_cylinder(3.0, 5.0);
+    validate(&patched).expect("the seam-patched cylinder itself is valid");
+    for (label, operation, expected) in [
+        (
+            "patched notch removal",
+            Removal,
+            cylinder_volume - notch_volume,
+        ),
+        (
+            "patched notch union",
+            Union,
+            cylinder_volume + 120.0 - notch_volume,
+        ),
+    ] {
+        let result = cadio_kernel::fuse::general_fuse(&patched, &notch, operation, tol)
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        validate(&result.body).unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        assert!(
+            is_closed(&tessellate(&result.body, tol).unwrap()),
+            "{label}: patched seam-crossing mesh must close"
+        );
+        let volume = mass::volume(&result.body);
+        assert!(
+            (volume - expected).abs() <= 1e-4,
+            "{label}: volume {volume} != {expected}"
+        );
+    }
+
+    // Two equal perpendicular cylinders meet along ellipses that cross the seam at tangency
+    // points. Splitting one cylinder into seam patches clamps those branches on both faces, so
+    // their endpoints must weld exactly across the seam rather than leave a gap.
+    let crossing = cyl_axis(
+        Point3::new(0.0, 0.0, 0.0),
+        Vector3::new(1.0, 0.0, 0.0),
+        3.0,
+        10.0,
+    );
+    let steinmetz = 16.0 * 27.0 / 3.0;
+    for (label, operation, expected) in [
+        ("patched Steinmetz intersection", Intersection, steinmetz),
+        (
+            "patched Steinmetz removal",
+            Removal,
+            cylinder_volume - steinmetz,
+        ),
+        (
+            "patched Steinmetz union",
+            Union,
+            2.0 * cylinder_volume - steinmetz,
+        ),
+    ] {
+        let result = cadio_kernel::fuse::general_fuse(&patched, &crossing, operation, tol)
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        validate(&result.body).unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        assert!(
+            is_closed(&tessellate(&result.body, tol).unwrap()),
+            "{label}: patched crossing mesh must close"
+        );
+        let volume = mass::volume(&result.body);
+        assert!(
+            (volume - expected).abs() <= 1e-4,
+            "{label}: volume {volume} != {expected}"
+        );
+    }
+}
