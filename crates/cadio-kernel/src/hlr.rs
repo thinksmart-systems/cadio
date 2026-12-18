@@ -1,10 +1,11 @@
 //! Deterministic B-Rep Hidden-Line Removal (HLR) and 2D drawing projection.
 //!
 //! Derives view-dependent 2D engineering curves (`Line`, `Arc`, `Circle`) from exact
-//! B-Rep topology and analytic surface silhouettes (`Cylinder`, `Cone`, `Sphere`),
-//! splitting and classifying segments into `Visible`, `Hidden`, `Silhouette`, `Centerline`,
-//! and `Hatch` using exact 2D analytic splitting and BVH-accelerated `SurfaceEval` ray-surface
-//! occlusion without hash-order non-determinism,
+//! B-Rep topology and surface silhouettes (analytic `Cylinder`, `Cone`, `Sphere`, plus
+//! `Torus`, `Revolution`, `Extrusion`, `Offset`, and `Nurbs` surfaces by grid marching
+//! with refined crossings), splitting and classifying segments into `Visible`, `Hidden`,
+//! `Silhouette`, `Centerline`, and `Hatch` using exact 2D analytic splitting and BVH-accelerated
+//! `SurfaceEval` ray-surface occlusion without hash-order non-determinism,
 //! plus planar section views with 45-degree hatching, automatic dimensions, and engineering
 //! drawing assembly.
 

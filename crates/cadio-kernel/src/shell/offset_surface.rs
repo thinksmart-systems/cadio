@@ -1,5 +1,157 @@
 use super::*;
 
+fn offset_cone_surface(
+    body: &Body,
+    face: &Face,
+    apex: &Point3,
+    axis: &Vector3,
+    slope: f64,
+    d_signed: f64,
+    tolerance: Tolerance,
+) -> Result<(SurfaceDef, Option<Domain>), KernelError> {
+    let min_r = tolerance.linear().max(1e-9);
+    let ax = axis.normalized().ok_or(KernelError::Degenerate {
+        what: "cone axis is zero",
+    })?;
+    if !slope.is_finite() || slope.abs() <= 1e-12 {
+        return Err(KernelError::Degenerate {
+            what: "cone slope is zero",
+        });
+    }
+    if !d_signed.is_finite() {
+        return Err(KernelError::Degenerate {
+            what: "cone offset distance is not finite",
+        });
+    }
+    let delta_apex = -d_signed * (1.0 + slope * slope).sqrt() / slope;
+    let new_apex = *apex + ax * delta_apex;
+    // Verify non-apex vertices do not collapse past the cone apex.
+    for loop_ in &face.loops {
+        for coedge in &loop_.coedges {
+            if let Some(edge) = body.edge(coedge.edge) {
+                for vid in edge.vertices {
+                    if let Some(v) = body.vertex(vid) {
+                        if v.point.distance(*apex) <= min_r {
+                            continue;
+                        }
+                        let along = (v.point - new_apex).dot(ax);
+                        let new_r = slope * along;
+                        if !new_r.is_finite() || new_r <= min_r {
+                            return Err(KernelError::Degenerate {
+                                what: "cone offset collapses past apex",
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let new_dom = face
+        .domain
+        .map(|dom| Domain::new(dom.u0, dom.u1, dom.v0 - delta_apex, dom.v1 - delta_apex));
+    Ok((SurfaceDef::cone(new_apex, ax, slope), new_dom))
+}
+
+fn guard_nurbs_offset_curvature(patch: &NurbsSurface, d_signed: f64) -> Result<(), KernelError> {
+    let ([u_low, u_high], [v_low, v_high]) = patch.domain();
+    let check_steps = 10usize;
+    for i in 0..=check_steps {
+        let u = u_low + (u_high - u_low) * i as f64 / check_steps as f64;
+        for j in 0..=check_steps {
+            let v = v_low + (v_high - v_low) * j as f64 / check_steps as f64;
+            let d2 = nurbs_ops::evaluate_surface_d2(patch, u, v);
+            if d2.normal.length() <= 1e-12 {
+                continue;
+            }
+            for k in d2.principal_curvatures {
+                // Symmetric collapse guard from the supplied offset direction.
+                if 1.0 - d_signed * k <= 1e-4 {
+                    return Err(KernelError::Degenerate {
+                        what: "NURBS surface offset collapses curvature",
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate that a signed offset of `surface` does not pass its local radius of curvature,
+/// collapse an analytic radius, or leave the supported offset closure.
+fn guard_offset_collapse(
+    body: &Body,
+    face: &Face,
+    surface: &SurfaceDef,
+    d_signed: f64,
+    tolerance: Tolerance,
+) -> Result<(), KernelError> {
+    let min_r = tolerance.linear().max(1e-9);
+    if !d_signed.is_finite() {
+        return Err(KernelError::Degenerate {
+            what: "offset distance is not finite",
+        });
+    }
+    match surface {
+        SurfaceDef::Plane { normal, .. } => {
+            if normal.normalized().is_none() {
+                return Err(KernelError::Degenerate {
+                    what: "plane normal is zero",
+                });
+            }
+            Ok(())
+        }
+        SurfaceDef::Cylinder { radius, .. } => {
+            let new_radius = *radius + d_signed;
+            if !new_radius.is_finite() || new_radius <= min_r {
+                return Err(KernelError::Degenerate {
+                    what: "cylinder offset collapses radius to zero or negative",
+                });
+            }
+            Ok(())
+        }
+        SurfaceDef::Sphere { radius, .. } => {
+            let new_radius = *radius + d_signed;
+            if !new_radius.is_finite() || new_radius <= min_r {
+                return Err(KernelError::Degenerate {
+                    what: "sphere offset collapses radius to zero or negative",
+                });
+            }
+            Ok(())
+        }
+        SurfaceDef::Cone { apex, axis, slope } => {
+            offset_cone_surface(body, face, apex, axis, *slope, d_signed, tolerance).map(|_| ())
+        }
+        SurfaceDef::Torus {
+            major_radius,
+            minor_radius,
+            ..
+        } => {
+            let new_minor = *minor_radius + d_signed;
+            if !new_minor.is_finite() || new_minor <= min_r {
+                return Err(KernelError::Degenerate {
+                    what: "torus offset collapses minor radius",
+                });
+            }
+            if new_minor >= *major_radius - min_r {
+                return Err(KernelError::Degenerate {
+                    what: "torus offset becomes self-intersecting spindle",
+                });
+            }
+            Ok(())
+        }
+        SurfaceDef::Nurbs(patch) => guard_nurbs_offset_curvature(patch, d_signed),
+        SurfaceDef::Offset { base, distance } => {
+            guard_offset_collapse(body, face, base, *distance + d_signed, tolerance)
+        }
+        SurfaceDef::Extrusion { .. } | SurfaceDef::Revolution { .. } => {
+            Err(KernelError::unsupported(
+                Capability::Boolean(BooleanOperation::Removal),
+                "surface kind is outside the offset closure",
+            ))
+        }
+    }
+}
+
 pub(super) fn offset_surface_def(
     body: &Body,
     face: &Face,
@@ -47,41 +199,7 @@ pub(super) fn offset_surface_def(
             Ok((SurfaceDef::sphere(*centre, new_radius), face.domain))
         }
         SurfaceDef::Cone { apex, axis, slope } => {
-            let ax = axis.normalized().ok_or(KernelError::Degenerate {
-                what: "cone axis is zero",
-            })?;
-            if !slope.is_finite() || slope.abs() <= 1e-12 {
-                return Err(KernelError::Degenerate {
-                    what: "cone slope is zero",
-                });
-            }
-            let delta_apex = -d_signed * (1.0 + slope * slope).sqrt() / *slope;
-            let new_apex = *apex + ax * delta_apex;
-            // Verify non-apex vertices do not collapse past the cone apex.
-            for loop_ in &face.loops {
-                for coedge in &loop_.coedges {
-                    if let Some(edge) = body.edge(coedge.edge) {
-                        for vid in edge.vertices {
-                            if let Some(v) = body.vertex(vid) {
-                                if v.point.distance(*apex) <= min_r {
-                                    continue;
-                                }
-                                let along = (v.point - new_apex).dot(ax);
-                                let new_r = *slope * along;
-                                if new_r <= min_r {
-                                    return Err(KernelError::Degenerate {
-                                        what: "cone offset collapses past apex",
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            let new_dom = face
-                .domain
-                .map(|dom| Domain::new(dom.u0, dom.u1, dom.v0 - delta_apex, dom.v1 - delta_apex));
-            Ok((SurfaceDef::cone(new_apex, ax, *slope), new_dom))
+            offset_cone_surface(body, face, apex, axis, *slope, d_signed, tolerance)
         }
         SurfaceDef::Torus {
             centre,
@@ -106,11 +224,13 @@ pub(super) fn offset_surface_def(
             ))
         }
         SurfaceDef::Nurbs(patch) => {
+            guard_nurbs_offset_curvature(patch, d_signed)?;
             let off_surf = offset_nurbs_surface_or_exact(patch, d_signed, tolerance)?;
             Ok((off_surf, face.domain))
         }
         SurfaceDef::Offset { base, distance: d0 } => {
             let total = *d0 + d_signed;
+            guard_offset_collapse(body, face, base, total, tolerance)?;
             Ok((simplify_offset(base, total), face.domain))
         }
         _ => Err(KernelError::unsupported(
@@ -361,25 +481,6 @@ fn offset_nurbs_surface_or_exact(
     tolerance: Tolerance,
 ) -> Result<SurfaceDef, KernelError> {
     let ([u_low, u_high], [v_low, v_high]) = patch.domain();
-    let check_steps = 10usize;
-    for i in 0..=check_steps {
-        let u = u_low + (u_high - u_low) * i as f64 / check_steps as f64;
-        for j in 0..=check_steps {
-            let v = v_low + (v_high - v_low) * j as f64 / check_steps as f64;
-            let d2 = nurbs_ops::evaluate_surface_d2(patch, u, v);
-            if d2.normal.length() <= 1e-12 {
-                continue;
-            }
-            for k in d2.principal_curvatures {
-                // Principal curvatures in `evaluate_surface_d2` are signed against `normal`.
-                if 1.0 - d_signed * k <= 1e-4 {
-                    return Err(KernelError::Degenerate {
-                        what: "NURBS surface offset collapses curvature",
-                    });
-                }
-            }
-        }
-    }
 
     // Interpolate on a clamped cubic B-spline grid over `[u_low, u_high] x [v_low, v_high]`,
     // refining if mid-span deviation exceeds `tolerance.linear()`.

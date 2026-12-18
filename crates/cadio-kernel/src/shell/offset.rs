@@ -41,11 +41,23 @@ pub fn offset_solid(body: &Body, distance: f64, tolerance: Tolerance) -> Result<
         let mut out = convex_body(&shifted, tolerance, &refuse)?;
         out.sweep = None;
         map_validation(validate(&out))?;
+        ensure_positive_offset_volume(&out)?;
         return Ok(out);
     }
 
     let (out, _) = offset_solid_mapped(body, distance, tolerance)?;
+    ensure_positive_offset_volume(&out)?;
     Ok(out)
+}
+
+fn ensure_positive_offset_volume(body: &Body) -> Result<(), KernelError> {
+    let volume = crate::mass::try_volume(body)?;
+    if !volume.is_finite() || volume <= 0.0 {
+        return Err(KernelError::Degenerate {
+            what: "offset solid inverted or has non-positive volume",
+        });
+    }
+    Ok(())
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -98,9 +110,7 @@ pub(super) fn offset_solid_mapped_with_open_step(
             _ => None,
         };
         let support = plane.as_ref().unwrap_or(surface);
-        let step = if open_set.is_some_and(|s| s.contains(&face.id))
-            && matches!(support, SurfaceDef::Plane { .. })
-        {
+        let step = if open_set.is_some_and(|s| s.contains(&face.id)) {
             open_plane_step.unwrap_or(0.0)
         } else {
             distance
@@ -248,6 +258,7 @@ pub(super) fn offset_solid_mapped_with_open_step(
             Some(&new_vertex_pts),
             tolerance,
         )?;
+        map_validation(validate(&evolved))?;
         let edge_map = evolved.edges.iter().map(|e| (e.id, e.id)).collect();
         let face_map = evolved
             .shells

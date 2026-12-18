@@ -15,34 +15,74 @@ pub(super) fn curved_shell_faces(
     wall: f64,
     tolerance: Tolerance,
 ) -> Result<Body, KernelError> {
-    let (inner, map) = offset_solid_mapped_with_open(body, -wall, Some(open_set), tolerance)?;
+    let (inner, map) = match offset_solid_mapped_with_open(body, -wall, Some(open_set), tolerance) {
+        Ok(result) => result,
+        Err(open_err) => {
+            if !opens_split_carrier(body, open_set) {
+                return Err(open_err);
+            }
+            // A carrier split into multiple faces (e.g. two sphere or torus patches) cannot keep
+            // an open patch on the unoffset carrier while its kept neighbour offsets away:
+            // their shared boundary no longer lies on the open carrier. Offset every face by
+            // the wall so the kept and open patches still meet along one rim.
+            offset_solid_mapped_with_open(body, -wall, None, tolerance).map_err(|_| open_err)?
+        }
+    };
     let inner_open_set: BTreeSet<EntityId> = open_set
         .iter()
         .filter_map(|id| map.face_map.get(id).copied())
         .collect();
 
-    if let Ok(sewn) =
-        assemble_curved_shell(body, &inner, &map, open_set, &inner_open_set, tolerance)
+    let sewn = match assemble_curved_shell(body, &inner, &map, open_set, &inner_open_set, tolerance)
     {
-        return Ok(sewn);
-    }
+        Ok(sewn) => return Ok(sewn),
+        Err(err) => err,
+    };
 
-    // Fallback: general boolean trimming if direct rim bridging cannot resolve overlapping
-    // inner cavities (only when all open faces are planar so `+wall` cuts cleanly through them).
-    let open_all_planar = open_set.iter().all(|fid| {
-        find_face(body, *fid)
-            .is_some_and(|f| matches!(body.surface(f.surface), Some(SurfaceDef::Plane { .. })))
-    });
-    if open_all_planar
-        && let Ok((trim_inner, _)) =
-            offset_solid_mapped_with_open_step(body, -wall, Some(open_set), Some(wall), tolerance)
+    // Fallback: step every open face outward by `+wall` so the trimmed inner cavity opens
+    // cleanly through curved as well as planar faces, then trim with a general boolean.
+    if let Ok((trim_inner, _)) =
+        offset_solid_mapped_with_open_step(body, -wall, Some(open_set), Some(wall), tolerance)
         && let Ok(res) =
             crate::fuse::general_fuse(body, &trim_inner, BooleanOperation::Removal, tolerance)
     {
         return Ok(res.body);
     }
 
-    assemble_curved_shell(body, &inner, &map, open_set, &inner_open_set, tolerance)
+    Err(sewn)
+}
+
+/// Whether an open face borders a kept face on the same carrier surface. Only then does
+/// leaving the open patch unoffset split one carrier between two offset distances.
+fn opens_split_carrier(body: &Body, open_set: &BTreeSet<EntityId>) -> bool {
+    let adj = Adjacency::build(body);
+    for face in body.shells.iter().flat_map(|s| &s.faces) {
+        if !open_set.contains(&face.id) {
+            continue;
+        }
+        let carrier = body.surface(face.surface);
+        for loop_ in &face.loops {
+            for coedge in &loop_.coedges {
+                let Some(neighbors) = adj.edge_faces.get(&coedge.edge) else {
+                    continue;
+                };
+                for neighbor_id in neighbors {
+                    if open_set.contains(neighbor_id) {
+                        continue;
+                    }
+                    let Some(neighbor) = find_face(body, *neighbor_id) else {
+                        continue;
+                    };
+                    if neighbor.surface == face.surface
+                        || (carrier.is_some() && body.surface(neighbor.surface) == carrier)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 fn assemble_curved_shell(
@@ -172,13 +212,21 @@ fn assemble_curved_shell(
                         single_rim = false;
                         break;
                     };
+                    let Some(&out_eid) = out_e_map.get(&coedge.edge) else {
+                        single_rim = false;
+                        break;
+                    };
+                    let Some(&mapped_in_eid) = in_e_map.get(&in_eid) else {
+                        single_rim = false;
+                        break;
+                    };
                     rim_coedges_outer.push(Coedge {
-                        edge: out_e_map[&coedge.edge],
+                        edge: out_eid,
                         sense: coedge.sense,
                         pcurve: None,
                     });
                     rim_coedges_inner.push(Coedge {
-                        edge: in_e_map[&in_eid],
+                        edge: mapped_in_eid,
                         sense: flip_sense(coedge.sense),
                         pcurve: None,
                     });
@@ -311,27 +359,17 @@ fn assemble_curved_shell(
                     continue;
                 };
                 let in_edge = req_edge(inner, in_eid)?;
-                let out_e = out_e_map[&coedge.edge];
-                let in_e = in_e_map[&in_eid];
+                let out_e = *out_e_map.get(&coedge.edge).ok_or(KernelError::Degenerate {
+                    what: "missing outer rim edge mapping",
+                })?;
+                let in_e = *in_e_map.get(&in_eid).ok_or(KernelError::Degenerate {
+                    what: "missing inner rim edge mapping",
+                })?;
 
                 let [v0, v1] = orig_edge.vertices;
                 let [iv0, iv1] = in_edge.vertices;
                 let c0 = req_curve(body, orig_edge.curve)?;
                 let c1 = req_curve(inner, in_edge.curve)?;
-                let kept_face_id = adj_faces
-                    .iter()
-                    .copied()
-                    .find(|fid| !open_set.contains(fid))
-                    .ok_or(KernelError::Degenerate {
-                        what: "missing kept adjacent face",
-                    })?;
-                let kept_face = find_face(body, kept_face_id).ok_or(KernelError::Degenerate {
-                    what: "missing kept face",
-                })?;
-                let kept_sense =
-                    find_coedge_sense(kept_face, coedge.edge).ok_or(KernelError::Degenerate {
-                        what: "missing kept coedge sense",
-                    })?;
 
                 if v0 == v1 {
                     let (wall_surf, loops) = closed_rim(
@@ -340,20 +378,31 @@ fn assemble_curved_shell(
                         [(out_e, coedge.sense), (in_e, flip_sense(coedge.sense))],
                         tolerance,
                     )?;
-                    let wall_sense =
-                        orient_rim_wall_sense(&wall_surf, c0, c1, kept_face, kept_sense, body)?;
+                    let wall_sense = orient_rim_wall_to_open_face(&wall_surf, c0, c1, face, body)?;
                     b.add_face(wall_surf, wall_sense, loops, None);
                 } else {
                     let p_o0 = req_vertex(body, v0)?;
                     let p_o1 = req_vertex(body, v1)?;
                     let p_i0 = req_vertex(inner, iv0)?;
                     let p_i1 = req_vertex(inner, iv1)?;
-                    let se0 = *side_edges.entry(v0).or_insert_with(|| {
-                        b.add_edge(CurveDef::line(p_o0, p_i0), [out_v_map[&v0], in_v_map[&iv0]])
-                    });
-                    let se1 = *side_edges.entry(v1).or_insert_with(|| {
-                        b.add_edge(CurveDef::line(p_o1, p_i1), [out_v_map[&v1], in_v_map[&iv1]])
-                    });
+                    let ov0 = *out_v_map.get(&v0).ok_or(KernelError::Degenerate {
+                        what: "missing outer rim vertex mapping",
+                    })?;
+                    let ov1 = *out_v_map.get(&v1).ok_or(KernelError::Degenerate {
+                        what: "missing outer rim vertex mapping",
+                    })?;
+                    let iv0_new = *in_v_map.get(&iv0).ok_or(KernelError::Degenerate {
+                        what: "missing inner rim vertex mapping",
+                    })?;
+                    let iv1_new = *in_v_map.get(&iv1).ok_or(KernelError::Degenerate {
+                        what: "missing inner rim vertex mapping",
+                    })?;
+                    let se0 = *side_edges
+                        .entry(v0)
+                        .or_insert_with(|| b.add_edge(CurveDef::line(p_o0, p_i0), [ov0, iv0_new]));
+                    let se1 = *side_edges
+                        .entry(v1)
+                        .or_insert_with(|| b.add_edge(CurveDef::line(p_o1, p_i1), [ov1, iv1_new]));
 
                     let co = |edge, sense| Coedge {
                         edge,
@@ -378,8 +427,7 @@ fn assemble_curved_shell(
 
                     let (wall_surf, wall_dom) =
                         build_open_rim_surface(c0, c1, p_o0, p_o1, p_i0, p_i1, tolerance)?;
-                    let wall_sense =
-                        orient_rim_wall_sense(&wall_surf, c0, c1, kept_face, kept_sense, body)?;
+                    let wall_sense = orient_rim_wall_to_open_face(&wall_surf, c0, c1, face, body)?;
                     b.add_face(
                         wall_surf,
                         wall_sense,
@@ -609,6 +657,35 @@ fn build_ruled_nurbs_between_curves(
     )
     .map_err(|_| KernelError::Degenerate {
         what: "ruled NURBS surface is invalid",
+    })
+}
+
+/// Orient a rim wall that bridges an open face to its offset boundary.
+///
+/// With the open face carrier unchanged, the rim wall lies on that carrier, so its outward
+/// normal follows the removed face's outward normal rather than the winding of an adjacent
+/// face's trim loop.
+fn orient_rim_wall_to_open_face(
+    wall_surf: &SurfaceDef,
+    c0: &CurveDef,
+    c1: &CurveDef,
+    open_face: &Face,
+    body: &Body,
+) -> Result<Sense, KernelError> {
+    let p0 = c0.point_at(0.5);
+    let p1 = c1.point_at(0.5);
+    let mid = Point3::new(
+        0.5 * (p0.x + p1.x),
+        0.5 * (p0.y + p1.y),
+        0.5 * (p0.z + p1.z),
+    );
+    let surf_n = surface_normal_at(wall_surf, Sense::Forward, mid);
+    let target_surf = req_surface(body, open_face.surface)?;
+    let target_n = surface_normal_at(target_surf, open_face.sense, p0);
+    Ok(if surf_n.dot(target_n) >= 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
     })
 }
 

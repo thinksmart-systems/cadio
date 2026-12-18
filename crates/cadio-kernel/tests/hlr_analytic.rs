@@ -1,14 +1,19 @@
 //! Falsifiable tests for pure analytic B-Rep HLR splitting and SurfaceEval occlusion.
 
 #![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
+use std::collections::BTreeSet;
+
+use cadio_kernel::classify::point_in_face_uv;
 use cadio_kernel::hlr::{
     ProjectedCurve2D, ProjectedEdgeKind, ProjectedSegment, ProjectionView, project_body,
     project_scene,
 };
+use cadio_kernel::surface_eval::SurfaceEval;
 use cadio_kernel::{Limit, extrude_on};
 use cadio_model::{
-    Body, BodyKind, Coedge, CurveDef, CurveRef, Edge, EntityId, Face, Loop, Plane, Point3, Profile,
-    Sense, Shell, SurfaceDef, SurfaceRef, Tolerance, Vector3, Vertex,
+    Body, BodyKind, Coedge, CurveDef, CurveRef, Domain, Edge, EntityId, Face, Loop, NurbsCurve,
+    NurbsSurface, Plane, Point3, Profile, Sense, Shell, SurfaceDef, SurfaceRef, Tolerance, Vector3,
+    Vertex,
 };
 
 fn make_cylinder_at(cx: f64, cy: f64, cz: f64, radius: f64, height: f64) -> Body {
@@ -403,4 +408,338 @@ fn torus_rim_occludes_rear_bar_without_bvh_miss() {
         bar_hidden_count > 0,
         "rear bar behind torus rim must have Hidden segments"
     );
+}
+
+fn single_face_body(surface: SurfaceDef, domain: Option<Domain>) -> Body {
+    let tol = Tolerance::default();
+    Body {
+        id: EntityId::new(1),
+        kind: BodyKind::Sheet,
+        sweep: None,
+        shells: vec![Shell {
+            boundary: None,
+            faces: vec![Face {
+                id: EntityId::new(2),
+                surface: SurfaceRef(0),
+                sense: Sense::Forward,
+                loops: Vec::new(),
+                tolerance: tol,
+                domain,
+            }],
+        }],
+        edges: Vec::new(),
+        vertices: Vec::new(),
+        surfaces: vec![surface],
+        curves: Vec::new(),
+        tolerance: tol,
+    }
+}
+
+fn make_revolution_body() -> Body {
+    let control = vec![
+        Point3::new(2.0, 0.0, 0.0),
+        Point3::new(4.0, 0.0, 1.2),
+        Point3::new(0.8, 0.0, 2.4),
+        Point3::new(2.2, 0.0, 3.6),
+    ];
+    let generator = NurbsCurve::new(
+        3,
+        control,
+        vec![1.0; 4],
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+    )
+    .expect("cubic revolution generator");
+    single_face_body(
+        SurfaceDef::revolution(
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            CurveDef::Nurbs(generator),
+        ),
+        Some(Domain::new(0.0, std::f64::consts::TAU, 0.0, 1.0)),
+    )
+}
+
+fn make_nurbs_paraboloid_body() -> Body {
+    let axis = [-4.0, 0.0, 4.0];
+    let height = [2.0, -2.0, 2.0];
+    let control: Vec<Vec<Point3>> = (0..3)
+        .map(|i| {
+            (0..3)
+                .map(|j| Point3::new(axis[i], axis[j], height[i] + height[j]))
+                .collect()
+        })
+        .collect();
+    let weights = vec![vec![1.0; 3]; 3];
+    let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let nurbs =
+        NurbsSurface::new(2, 2, control, weights, knots.clone(), knots).expect("paraboloid nurbs");
+    single_face_body(
+        SurfaceDef::Nurbs(Box::new(nurbs)),
+        Some(Domain::new(0.0, 1.0, 0.0, 1.0)),
+    )
+}
+
+fn front_camera_basis() -> (Vector3, Vector3, Vector3) {
+    (
+        Vector3::new(1.0, 0.0, 0.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(0.0, -1.0, 0.0),
+    )
+}
+
+fn silhouette_seeds(
+    surface: &SurfaceDef,
+    right: Vector3,
+    up: Vector3,
+    forward: Vector3,
+    domain: Domain,
+) -> Vec<((f64, f64), [f64; 2])> {
+    const STEPS: usize = 96;
+    let mut seeds = Vec::new();
+    for i in 0..=STEPS {
+        let u = domain.u0 + (domain.u1 - domain.u0) * i as f64 / STEPS as f64;
+        for j in 0..=STEPS {
+            let v = domain.v0 + (domain.v1 - domain.v0) * j as f64 / STEPS as f64;
+            let sample = surface.eval(u, v);
+            if sample.normal.dot(forward).abs() > 0.5 {
+                continue;
+            }
+            let p = Vector3::from(sample.point);
+            seeds.push(((u, v), [p.dot(right), p.dot(up)]));
+        }
+    }
+    seeds
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lift_silhouette_point(
+    surface: &SurfaceDef,
+    right: Vector3,
+    up: Vector3,
+    forward: Vector3,
+    domain: Domain,
+    period_u: Option<f64>,
+    period_v: Option<f64>,
+    seeds: &[((f64, f64), [f64; 2])],
+    q: [f64; 2],
+) -> Option<(f64, f64)> {
+    let distance_sq = |p: [f64; 2]| (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2);
+    let periodic_u = period_u
+        .is_some_and(|p| p > 0.0 && ((domain.u1 - domain.u0) - p).abs() <= 1e-6 * p.abs().max(1.0));
+    let periodic_v = period_v
+        .is_some_and(|p| p > 0.0 && ((domain.v1 - domain.v0) - p).abs() <= 1e-6 * p.abs().max(1.0));
+    let span_u = (domain.u1 - domain.u0).abs().max(1e-9);
+    let span_v = (domain.v1 - domain.v0).abs().max(1e-9);
+    let residual = |u: f64, v: f64| -> [f64; 3] {
+        let sample = surface.eval(u, v);
+        let p = Vector3::from(sample.point);
+        [
+            p.dot(right) - q[0],
+            p.dot(up) - q[1],
+            sample.normal.dot(forward),
+        ]
+    };
+    let dot3 = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let sub3 = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let norm_sq = |a: [f64; 3]| dot3(a, a);
+
+    let refine = |mut u: f64, mut v: f64| -> Option<(f64, f64)> {
+        for _ in 0..24 {
+            let r = residual(u, v);
+            let current = norm_sq(r);
+            if current <= 1e-24 {
+                break;
+            }
+            let hu = span_u * 1e-6;
+            let hv = span_v * 1e-6;
+            let column = |along_u: bool, h: f64| -> [f64; 3] {
+                let (can_plus, can_minus) = if along_u {
+                    (
+                        periodic_u || u + h <= domain.u1,
+                        periodic_u || u - h >= domain.u0,
+                    )
+                } else {
+                    (
+                        periodic_v || v + h <= domain.v1,
+                        periodic_v || v - h >= domain.v0,
+                    )
+                };
+                let (diff, denom) = match (can_plus, can_minus) {
+                    (true, true) => {
+                        let plus = if along_u {
+                            residual(u + h, v)
+                        } else {
+                            residual(u, v + h)
+                        };
+                        let minus = if along_u {
+                            residual(u - h, v)
+                        } else {
+                            residual(u, v - h)
+                        };
+                        (sub3(plus, minus), 2.0 * h)
+                    }
+                    (true, false) => {
+                        let plus = if along_u {
+                            residual(u + h, v)
+                        } else {
+                            residual(u, v + h)
+                        };
+                        (sub3(plus, r), h)
+                    }
+                    (false, true) => {
+                        let minus = if along_u {
+                            residual(u - h, v)
+                        } else {
+                            residual(u, v - h)
+                        };
+                        (sub3(r, minus), h)
+                    }
+                    (false, false) => ([0.0; 3], 1.0),
+                };
+                [diff[0] / denom, diff[1] / denom, diff[2] / denom]
+            };
+            let ju = column(true, hu);
+            let jv = column(false, hv);
+            let a = dot3(ju, ju);
+            let b = dot3(ju, jv);
+            let c = dot3(jv, jv);
+            let g0 = dot3(ju, r);
+            let g1 = dot3(jv, r);
+            let det = a * c - b * b;
+            if !det.is_finite() || det.abs() <= 1e-24 * (a * c).max(1.0) {
+                break;
+            }
+            let mut du = (-c * g0 + b * g1) / det;
+            let mut dv = (b * g0 - a * g1) / det;
+            let step_ratio = (du.abs() / span_u).max(dv.abs() / span_v);
+            if step_ratio > 0.1 {
+                du *= 0.1 / step_ratio;
+                dv *= 0.1 / step_ratio;
+            }
+            let mut alpha = 1.0;
+            let mut accepted = false;
+            for _ in 0..10 {
+                let cand_u = u + alpha * du;
+                let cand_v = v + alpha * dv;
+                if norm_sq(residual(cand_u, cand_v)) < current {
+                    u = cand_u;
+                    v = cand_v;
+                    accepted = true;
+                    break;
+                }
+                alpha *= 0.5;
+            }
+            if !accepted {
+                break;
+            }
+        }
+        let wrap_or_clamp = |value: f64, low: f64, high: f64, periodic: bool| -> f64 {
+            if periodic {
+                low + (value - low).rem_euclid(high - low)
+            } else {
+                value.clamp(low, high)
+            }
+        };
+        let uv = (
+            wrap_or_clamp(u, domain.u0, domain.u1, periodic_u),
+            wrap_or_clamp(v, domain.v0, domain.v1, periodic_v),
+        );
+        let r = residual(uv.0, uv.1);
+        (norm_sq(r) <= 1e-14).then_some(uv)
+    };
+
+    let mut candidates: Vec<(f64, f64, f64)> = seeds
+        .iter()
+        .map(|&((u, v), p)| (distance_sq(p), u, v))
+        .collect();
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for &(_, u, v) in candidates.iter().take(24) {
+        if let Some(uv) = refine(u, v) {
+            return Some(uv);
+        }
+    }
+    None
+}
+
+fn assert_curved_silhouettes_lie_on_surface(body: &Body, view: ProjectionView) {
+    let tol = Tolerance::default();
+    let proj = project_body(body, "curved", view, tol);
+    let silhouettes: Vec<_> = proj
+        .segments
+        .iter()
+        .filter(|s| s.kind == ProjectedEdgeKind::Silhouette)
+        .collect();
+    assert!(
+        !silhouettes.is_empty(),
+        "curved body must emit visible Silhouette curves, got {:?}",
+        proj.segments
+    );
+    let face = &body.shells[0].faces[0];
+    let surface = body.surface(face.surface).expect("face surface");
+    let domain = face.domain.expect("test face states a domain");
+    let (right, up, forward) = match view {
+        ProjectionView::Front => front_camera_basis(),
+        _ => panic!("test expects Front view"),
+    };
+    let (period_u, period_v) = surface.period();
+    let seeds = silhouette_seeds(surface, right, up, forward, domain);
+    assert!(!seeds.is_empty(), "surface must expose silhouette seeds");
+
+    let mut points: BTreeSet<(u64, u64)> = BTreeSet::new();
+    for seg in &silhouettes {
+        match seg.curve {
+            ProjectedCurve2D::Line { start, end } => {
+                points.insert((start[0].to_bits(), start[1].to_bits()));
+                points.insert((end[0].to_bits(), end[1].to_bits()));
+            }
+            other => panic!("curved silhouette must be a polyline of lines, got {other:?}"),
+        }
+    }
+    assert!(!points.is_empty(), "silhouettes must carry sampled points");
+
+    for (xb, yb) in points {
+        let q = [f64::from_bits(xb), f64::from_bits(yb)];
+        let uv = lift_silhouette_point(
+            surface, right, up, forward, domain, period_u, period_v, &seeds, q,
+        )
+        .unwrap_or_else(|| panic!("emitted silhouette point {q:?} must lift onto the surface"));
+        let sample = surface.eval(uv.0, uv.1);
+        let p = Vector3::from(sample.point);
+        let projected = [p.dot(right) - q[0], p.dot(up) - q[1]];
+        let proj_err = (projected[0].powi(2) + projected[1].powi(2)).sqrt();
+        assert!(
+            proj_err < 1e-3,
+            "lifted surface point must project back to {q:?}, error={proj_err} at uv={uv:?}"
+        );
+        let normal_dot = sample.normal.dot(forward).abs();
+        assert!(
+            normal_dot < 1e-3,
+            "silhouette sample at uv={uv:?} must satisfy |n·v_view| < 1e-3, got {normal_dot}"
+        );
+        assert!(
+            point_in_face_uv(body, face, uv, tol),
+            "silhouette sample uv={uv:?} must lie within the face trim"
+        );
+    }
+}
+
+#[test]
+fn torus_silhouette_points_lie_on_surface_within_trim() {
+    let body = make_torus_body(10.0, 3.0);
+    assert!(matches!(body.surfaces[0], SurfaceDef::Torus { .. }));
+    assert_curved_silhouettes_lie_on_surface(&body, ProjectionView::Front);
+}
+
+#[test]
+fn revolution_silhouette_points_lie_on_surface_within_trim() {
+    let body = make_revolution_body();
+    assert!(matches!(body.surfaces[0], SurfaceDef::Revolution { .. }));
+    assert_curved_silhouettes_lie_on_surface(&body, ProjectionView::Front);
+}
+
+#[test]
+fn nurbs_silhouette_points_lie_on_surface_within_trim() {
+    let body = make_nurbs_paraboloid_body();
+    assert!(matches!(body.surfaces[0], SurfaceDef::Nurbs(_)));
+    assert_curved_silhouettes_lie_on_surface(&body, ProjectionView::Front);
 }
