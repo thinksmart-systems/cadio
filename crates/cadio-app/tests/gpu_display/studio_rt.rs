@@ -227,3 +227,57 @@ fn studio_rt_progressive_accumulation_resets_and_converges_deterministically() {
         ProgressiveStep::Accumulated { sample_count: 1 }
     );
 }
+
+#[test]
+fn studio_rt_micro_surfaces_and_adaptive_denoiser_render_sharply() {
+    let host = host_with_plate();
+    let scene = host.session().scene();
+    let mut camera = CameraState::new(cadio_viewer::Vec3::ZERO, 30.0);
+    camera.set_named_view(NamedView::Iso);
+    let viewport = Viewport::new(96.0, 72.0);
+    if let Some(bounds) = host.session().scene_bounds() {
+        camera.fit(bounds, viewport);
+    }
+    let bg = [20, 22, 26];
+
+    // Exercise 1-pass tight denoiser (spp >= 32) across procedural triplanar micro-surfaces.
+    for preset_name in [
+        "brushed_aluminum",
+        "carbon_fiber",
+        "cast_iron",
+        "knurled_steel",
+    ] {
+        let style = CaptureStyle {
+            material_override: Some(preset_name.to_owned()),
+            render_mode: RenderMode::StudioRt,
+            spp: 32,
+            ground_shadow: true,
+            dark_theme: Some(true),
+            ..CaptureStyle::default()
+        };
+        let cap = render_studio_rt(&scene, &camera, 96, 72, bg, &style, 32)
+            .expect("GPU path tracer should render micro-surface preset");
+        let img = image::load_from_memory(&cap.png)
+            .expect("decode png")
+            .to_rgba8();
+        assert_eq!(img.dimensions(), (96, 72));
+        assert!(img.pixels().all(|p| p.0[3] == 255));
+    }
+
+    // Exercise 0-pass converged Monte Carlo path (spp >= 128).
+    let raw_style = CaptureStyle {
+        material_override: Some("anodized_red".to_owned()),
+        render_mode: RenderMode::StudioRt,
+        spp: 128,
+        ground_shadow: true,
+        dark_theme: Some(true),
+        ..CaptureStyle::default()
+    };
+    let cap_raw = render_studio_rt(&scene, &camera, 48, 36, bg, &raw_style, 128)
+        .expect("GPU path tracer should render 128-spp raw path");
+    let img_raw = image::load_from_memory(&cap_raw.png)
+        .expect("decode png")
+        .to_rgba8();
+    assert_eq!(img_raw.dimensions(), (48, 36));
+    assert!(img_raw.pixels().all(|p| p.0[3] == 255));
+}

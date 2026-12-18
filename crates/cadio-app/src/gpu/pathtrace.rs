@@ -22,6 +22,36 @@ use wgpu::util::DeviceExt as _;
 const WORKGROUP_SIZE: u32 = 8;
 const DEFAULT_EXPOSURE: f32 = 1.05;
 
+const RT_BLIT_WGSL: &str = r#"
+@group(0) @binding(0) var rt_tex: texture_2d<f32>;
+
+@vertex
+fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let xy = array(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+    return vec4<f32>(xy[i], 0.0, 1.0);
+}
+
+fn srgb_to_linear(v: f32) -> f32 {
+    let c = clamp(v, 0.0, 1.0);
+    return select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045);
+}
+
+@fragment
+fn fs_direct(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let dims = vec2<i32>(textureDimensions(rt_tex));
+    let coord = clamp(vec2<i32>(pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+    return vec4<f32>(textureLoad(rt_tex, coord, 0).rgb, 1.0);
+}
+
+@fragment
+fn fs_to_linear(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let dims = vec2<i32>(textureDimensions(rt_tex));
+    let coord = clamp(vec2<i32>(pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+    let c = textureLoad(rt_tex, coord, 0).rgb;
+    return vec4<f32>(srgb_to_linear(c.r), srgb_to_linear(c.g), srgb_to_linear(c.b), 1.0);
+}
+"#;
+
 /// Outcome of a single progressive Studio RT viewport frame tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProgressiveStep {
@@ -117,8 +147,8 @@ struct GpuBvhBuffers {
 struct RtTargets {
     _accum: [wgpu::Texture; 2],
     accum_views: [wgpu::TextureView; 2],
-    _guide: wgpu::Texture,
-    guide_view: wgpu::TextureView,
+    _guide: [wgpu::Texture; 2],
+    guide_views: [wgpu::TextureView; 2],
     _denoise: [wgpu::Texture; 2],
     denoise_views: [wgpu::TextureView; 2],
     output: wgpu::Texture,
@@ -149,7 +179,8 @@ impl RtTargets {
         };
         let (a0, av0) = make_hdr("cadio rt accum 0");
         let (a1, av1) = make_hdr("cadio rt accum 1");
-        let (guide, guide_view) = make_hdr("cadio rt guide");
+        let (g0, gv0) = make_hdr("cadio rt guide 0");
+        let (g1, gv1) = make_hdr("cadio rt guide 1");
         let (d0, dv0) = make_hdr("cadio rt denoise 0");
         let (d1, dv1) = make_hdr("cadio rt denoise 1");
 
@@ -170,8 +201,8 @@ impl RtTargets {
         Self {
             _accum: [a0, a1],
             accum_views: [av0, av1],
-            _guide: guide,
-            guide_view,
+            _guide: [g0, g1],
+            guide_views: [gv0, gv1],
             _denoise: [d0, d1],
             denoise_views: [dv0, dv1],
             output,
@@ -187,11 +218,13 @@ pub struct StudioPathTracer {
     trace_bgl: wgpu::BindGroupLayout,
     atrous_bgl: wgpu::BindGroupLayout,
     tonemap_bgl: wgpu::BindGroupLayout,
+    blit_bgl: wgpu::BindGroupLayout,
+    blit_pipelines: std::cell::RefCell<Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>>,
     trace_pipeline: wgpu::ComputePipeline,
     atrous_pipeline: wgpu::ComputePipeline,
     tonemap_pipeline: wgpu::ComputePipeline,
     pt_uniforms: wgpu::Buffer,
-    denoise_uniforms: [wgpu::Buffer; 3],
+    denoise_uniforms: [wgpu::Buffer; 2],
     tonemap_uniforms: wgpu::Buffer,
     targets: RtTargets,
     bvh: Option<GpuBvhBuffers>,
@@ -207,8 +240,16 @@ impl StudioPathTracer {
     /// Create a new Studio RT path tracer on the shared process GPU device.
     pub fn new(width: u32, height: u32) -> Option<Self> {
         let (device, queue) = shared_device()?;
-        let device = device.clone();
-        let queue = queue.clone();
+        Some(Self::on_device(
+            device.clone(),
+            queue.clone(),
+            width,
+            height,
+        ))
+    }
+
+    /// Create a new Studio RT path tracer on an existing `wgpu` device and queue.
+    pub fn on_device(device: wgpu::Device, queue: wgpu::Queue, width: u32, height: u32) -> Self {
         let width = width.max(1);
         let height = height.max(1);
 
@@ -227,6 +268,7 @@ impl StudioPathTracer {
                 unfilterable_tex_entry(4),
                 storage_tex_entry(5, wgpu::TextureFormat::Rgba32Float),
                 storage_tex_entry(6, wgpu::TextureFormat::Rgba32Float),
+                unfilterable_tex_entry(7),
             ],
         });
 
@@ -247,6 +289,20 @@ impl StudioPathTracer {
                 unfilterable_tex_entry(21),
                 storage_tex_entry(22, wgpu::TextureFormat::Rgba8Unorm),
             ],
+        });
+
+        let blit_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cadio rt blit bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
         });
 
         let make_pipeline = |label: &str, bgl: &wgpu::BindGroupLayout, entry: &str| {
@@ -284,15 +340,15 @@ impl StudioPathTracer {
                     height,
                     step_size: step,
                     _pad: 0,
-                    sigma_color: 0.35,
-                    sigma_normal: 0.18,
-                    sigma_depth: 0.15,
+                    sigma_color: 0.20,
+                    sigma_normal: 0.08,
+                    sigma_depth: 0.02,
                     _pad2: 0.0,
                 }),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             })
         };
-        let denoise_uniforms = [make_dn_buf(1), make_dn_buf(2), make_dn_buf(4)];
+        let denoise_uniforms = [make_dn_buf(1), make_dn_buf(2)];
 
         let tonemap_uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cadio rt tonemap uniforms"),
@@ -311,12 +367,14 @@ impl StudioPathTracer {
 
         let targets = RtTargets::new(&device, width, height);
 
-        Some(Self {
+        Self {
             device,
             queue,
             trace_bgl,
             atrous_bgl,
             tonemap_bgl,
+            blit_bgl,
+            blit_pipelines: std::cell::RefCell::new(Vec::new()),
             trace_pipeline,
             atrous_pipeline,
             tonemap_pipeline,
@@ -331,7 +389,7 @@ impl StudioPathTracer {
             sample_count: 0,
             last_camera: None,
             last_scene_generation: None,
-        })
+        }
     }
 
     /// Resize path-tracer targets and reset progressive accumulation.
@@ -413,10 +471,11 @@ impl StudioPathTracer {
         });
     }
 
-    /// Advance progressive Studio RT accumulation by 1 sample when idle, or signal interactive
+    /// Encode one progressive Studio RT sample into `encoder` when idle, or signal interactive
     /// rasterizer fallback during active camera manipulation.
-    pub fn step_progressive(
+    pub fn encode_progressive_step(
         &mut self,
+        encoder: &mut wgpu::CommandEncoder,
         camera: &cadio_viewer::CameraState,
         background: [u8; 3],
         style: &CaptureStyle,
@@ -445,19 +504,123 @@ impl StudioPathTracer {
         self.queue
             .write_buffer(&self.pt_uniforms, 0, bytemuck::bytes_of(&uniforms));
 
+        self.encode_trace_pass(encoder);
+        self.sample_count = self.sample_count.saturating_add(1);
+        self.encode_denoise_and_tonemap(encoder);
+
+        ProgressiveStep::Accumulated {
+            sample_count: self.sample_count,
+        }
+    }
+
+    /// Advance progressive Studio RT accumulation by 1 sample when idle, or signal interactive
+    /// rasterizer fallback during active camera manipulation.
+    pub fn step_progressive(
+        &mut self,
+        camera: &cadio_viewer::CameraState,
+        background: [u8; 3],
+        style: &CaptureStyle,
+        is_interacting: bool,
+    ) -> ProgressiveStep {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("cadio rt progressive frame"),
             });
-        self.encode_trace_pass(&mut encoder);
-        self.encode_denoise_and_tonemap(&mut encoder);
-        self.queue.submit(Some(encoder.finish()));
-
-        self.sample_count = self.sample_count.saturating_add(1);
-        ProgressiveStep::Accumulated {
-            sample_count: self.sample_count,
+        let step =
+            self.encode_progressive_step(&mut encoder, camera, background, style, is_interacting);
+        if matches!(step, ProgressiveStep::Accumulated { .. }) {
+            self.queue.submit(Some(encoder.finish()));
         }
+        step
+    }
+
+    /// Blit the tonemapped Studio RT output texture onto a desktop viewport swapchain target.
+    pub fn encode_present(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+    ) {
+        let mut pipelines = self.blit_pipelines.borrow_mut();
+        let pipeline = match pipelines.iter().position(|(f, _)| *f == format) {
+            Some(idx) => &pipelines[idx].1,
+            None => {
+                let shader = self
+                    .device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("cadio rt blit shader"),
+                        source: wgpu::ShaderSource::Wgsl(RT_BLIT_WGSL.into()),
+                    });
+                let layout = self
+                    .device
+                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("cadio rt blit layout"),
+                        bind_group_layouts: &[Some(&self.blit_bgl)],
+                        immediate_size: 0,
+                    });
+                let fs_entry = if format.is_srgb() {
+                    "fs_to_linear"
+                } else {
+                    "fs_direct"
+                };
+                let pipeline =
+                    self.device
+                        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                            label: Some("cadio rt blit pipeline"),
+                            layout: Some(&layout),
+                            vertex: wgpu::VertexState {
+                                module: &shader,
+                                entry_point: Some("vs_main"),
+                                buffers: &[],
+                                compilation_options: Default::default(),
+                            },
+                            fragment: Some(wgpu::FragmentState {
+                                module: &shader,
+                                entry_point: Some(fs_entry),
+                                compilation_options: Default::default(),
+                                targets: &[Some(wgpu::ColorTargetState {
+                                    format,
+                                    blend: None,
+                                    write_mask: wgpu::ColorWrites::ALL,
+                                })],
+                            }),
+                            primitive: Default::default(),
+                            depth_stencil: None,
+                            multisample: Default::default(),
+                            cache: None,
+                            multiview_mask: None,
+                        });
+                pipelines.push((format, pipeline));
+                &pipelines[pipelines.len() - 1].1
+            }
+        };
+
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cadio rt blit bg"),
+            layout: &self.blit_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&self.targets.output_view),
+            }],
+        });
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("cadio rt present"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bg, &[]);
+        pass.draw(0..3, 0..1);
     }
 
     /// Deterministically render `spp` samples for headless `view.capture` and read back RGBA8 bytes.
@@ -682,7 +845,15 @@ impl StudioPathTracer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&self.targets.guide_view),
+                    resource: wgpu::BindingResource::TextureView(
+                        &self.targets.guide_views[write_idx],
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(
+                        &self.targets.guide_views[read_idx],
+                    ),
                 },
             ],
         });
@@ -706,22 +877,8 @@ impl StudioPathTracer {
     fn encode_denoise_and_tonemap(&self, encoder: &mut wgpu::CommandEncoder) {
         let wg_x = self.width.div_ceil(WORKGROUP_SIZE);
         let wg_y = self.height.div_ceil(WORKGROUP_SIZE);
+        let spp = self.sample_count.max(1);
 
-        // Update uniform dimensions in case of resize.
-        for (i, step) in [1i32, 2, 4].iter().enumerate() {
-            let dn = DenoiseUniforms {
-                width: self.width,
-                height: self.height,
-                step_size: *step,
-                _pad: 0,
-                sigma_color: 0.35 / (1.0 + i as f32 * 0.35),
-                sigma_normal: 0.18,
-                sigma_depth: 0.15,
-                _pad2: 0.0,
-            };
-            self.queue
-                .write_buffer(&self.denoise_uniforms[i], 0, bytemuck::bytes_of(&dn));
-        }
         let tm = TonemapUniforms {
             width: self.width,
             height: self.height,
@@ -735,61 +892,74 @@ impl StudioPathTracer {
         self.queue
             .write_buffer(&self.tonemap_uniforms, 0, bytemuck::bytes_of(&tm));
 
-        // 3-pass edge-preserving A-Trous denoiser:
-        // pass 0: accum[accum_index] -> denoise[0]
-        // pass 1: denoise[0] -> denoise[1]
-        // pass 2: denoise[1] -> denoise[0]
-        let passes = [
-            (
+        // Adaptive edge-preserving A-Trous denoiser schedule:
+        // - spp >= 128: skip spatial blur entirely (converged Monte Carlo is razor-sharp)
+        // - spp >= 32:  1 tight pass (step_size = 1, sigma_color = 0.08, sigma_normal = 0.08, sigma_depth = 0.015)
+        // - spp < 32:   2 passes (step_size = 1, 2) with adaptive sigma_color and strict normal/depth edges
+        let hdr_view: &wgpu::TextureView = if spp >= 128 {
+            &self.targets.accum_views[self.accum_index]
+        } else if spp >= 32 {
+            let dn = DenoiseUniforms {
+                width: self.width,
+                height: self.height,
+                step_size: 1,
+                _pad: 0,
+                sigma_color: 0.08,
+                sigma_normal: 0.08,
+                sigma_depth: 0.015,
+                _pad2: 0.0,
+            };
+            self.queue
+                .write_buffer(&self.denoise_uniforms[0], 0, bytemuck::bytes_of(&dn));
+            self.encode_atrous_pass(
+                encoder,
                 &self.targets.accum_views[self.accum_index],
                 &self.targets.denoise_views[0],
-                0usize,
-            ),
-            (
+                0,
+                wg_x,
+                wg_y,
+            );
+            &self.targets.denoise_views[0]
+        } else {
+            let base_sigma = (0.26 / (1.0 + (spp as f32).sqrt() * 0.25)).clamp(0.09, 0.24);
+            let configs = [
+                (1i32, base_sigma, 0.08f32, 0.02f32),
+                (2i32, base_sigma * 0.70, 0.08f32, 0.02f32),
+            ];
+            for (i, &(step, sigma_color, sigma_normal, sigma_depth)) in configs.iter().enumerate() {
+                let dn = DenoiseUniforms {
+                    width: self.width,
+                    height: self.height,
+                    step_size: step,
+                    _pad: 0,
+                    sigma_color,
+                    sigma_normal,
+                    sigma_depth,
+                    _pad2: 0.0,
+                };
+                self.queue
+                    .write_buffer(&self.denoise_uniforms[i], 0, bytemuck::bytes_of(&dn));
+            }
+            self.encode_atrous_pass(
+                encoder,
+                &self.targets.accum_views[self.accum_index],
+                &self.targets.denoise_views[0],
+                0,
+                wg_x,
+                wg_y,
+            );
+            self.encode_atrous_pass(
+                encoder,
                 &self.targets.denoise_views[0],
                 &self.targets.denoise_views[1],
-                1usize,
-            ),
-            (
-                &self.targets.denoise_views[1],
-                &self.targets.denoise_views[0],
-                2usize,
-            ),
-        ];
+                1,
+                wg_x,
+                wg_y,
+            );
+            &self.targets.denoise_views[1]
+        };
 
-        for (src_view, dst_view, idx) in passes {
-            let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("cadio rt atrous bg"),
-                layout: &self.atrous_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 10,
-                        resource: self.denoise_uniforms[idx].as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 11,
-                        resource: wgpu::BindingResource::TextureView(src_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 12,
-                        resource: wgpu::BindingResource::TextureView(&self.targets.guide_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 13,
-                        resource: wgpu::BindingResource::TextureView(dst_view),
-                    },
-                ],
-            });
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("cadio rt atrous pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.atrous_pipeline);
-            pass.set_bind_group(0, &bg, &[]);
-            pass.dispatch_workgroups(wg_x, wg_y, 1);
-        }
-
-        // ACES Filmic tonemap: denoise[0] -> output (rgba8unorm)
+        // ACES Filmic tonemap: hdr_view -> output (rgba8unorm)
         let tm_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cadio rt tonemap bg"),
             layout: &self.tonemap_bgl,
@@ -800,7 +970,7 @@ impl StudioPathTracer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 21,
-                    resource: wgpu::BindingResource::TextureView(&self.targets.denoise_views[0]),
+                    resource: wgpu::BindingResource::TextureView(hdr_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 22,
@@ -814,6 +984,48 @@ impl StudioPathTracer {
         });
         pass.set_pipeline(&self.tonemap_pipeline);
         pass.set_bind_group(0, &tm_bg, &[]);
+        pass.dispatch_workgroups(wg_x, wg_y, 1);
+    }
+
+    fn encode_atrous_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        src_view: &wgpu::TextureView,
+        dst_view: &wgpu::TextureView,
+        uniform_idx: usize,
+        wg_x: u32,
+        wg_y: u32,
+    ) {
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cadio rt atrous bg"),
+            layout: &self.atrous_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: self.denoise_uniforms[uniform_idx].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::TextureView(src_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: wgpu::BindingResource::TextureView(
+                        &self.targets.guide_views[self.accum_index],
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: wgpu::BindingResource::TextureView(dst_view),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("cadio rt atrous pass"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.atrous_pipeline);
+        pass.set_bind_group(0, &bg, &[]);
         pass.dispatch_workgroups(wg_x, wg_y, 1);
     }
 }

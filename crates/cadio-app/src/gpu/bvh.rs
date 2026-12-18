@@ -51,6 +51,13 @@ pub struct GpuTri {
     pub _pad5: u32,
 }
 
+/// Procedural triplanar micro-surface kind packed into [`GpuMaterial::surface_kind`].
+pub const SURFACE_SMOOTH: f32 = 0.0;
+pub const SURFACE_BRUSHED_METAL: f32 = 1.0;
+pub const SURFACE_CARBON_FIBER: f32 = 2.0;
+pub const SURFACE_CAST_IRON: f32 = 3.0;
+pub const SURFACE_MACHINED_STEEL: f32 = 4.0;
+
 /// GPU-packed physically-based material parameters (32 bytes).
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -60,7 +67,7 @@ pub struct GpuMaterial {
     pub roughness: f32,
     pub ior: f32,
     pub transmission: f32,
-    pub _pad: f32,
+    pub surface_kind: f32,
 }
 
 impl GpuMaterial {
@@ -79,13 +86,20 @@ impl GpuMaterial {
             MaterialPreset::ClearAcrylic => ([0.88, 0.94, 0.98], 0.0, 0.06, 1.49, 0.82),
             _ => ([r, g, b], metallic, roughness, 1.50, 0.0),
         };
+        let surface_kind = match preset {
+            MaterialPreset::BrushedAluminum => SURFACE_BRUSHED_METAL,
+            MaterialPreset::CarbonFiber => SURFACE_CARBON_FIBER,
+            MaterialPreset::CastIron => SURFACE_CAST_IRON,
+            MaterialPreset::ChromeSteel | MaterialPreset::KnurledSteel => SURFACE_MACHINED_STEEL,
+            _ => SURFACE_SMOOTH,
+        };
         Self {
             base_color,
             metallic: metallic.clamp(0.0, 1.0),
             roughness: roughness.clamp(0.04, 1.0),
             ior,
             transmission,
-            _pad: 0.0,
+            surface_kind,
         }
     }
 }
@@ -465,7 +479,7 @@ fn resolve_material_slot(
             roughness: 0.45,
             ior: 1.5,
             transmission: 0.0,
-            _pad: 0.0,
+            surface_kind: SURFACE_SMOOTH,
         }
     } else {
         GpuMaterial::from_preset(MaterialPreset::default())
@@ -766,6 +780,34 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuBvhNode>(), 32);
         assert_eq!(std::mem::size_of::<GpuTri>(), 96);
         assert_eq!(std::mem::size_of::<GpuMaterial>(), 32);
+    }
+
+    #[test]
+    fn gpu_material_surface_kind_packs_micro_surface_presets() {
+        assert_eq!(
+            GpuMaterial::from_preset(MaterialPreset::AnodizedRed).surface_kind,
+            SURFACE_SMOOTH
+        );
+        assert_eq!(
+            GpuMaterial::from_preset(MaterialPreset::BrushedAluminum).surface_kind,
+            SURFACE_BRUSHED_METAL
+        );
+        assert_eq!(
+            GpuMaterial::from_preset(MaterialPreset::CarbonFiber).surface_kind,
+            SURFACE_CARBON_FIBER
+        );
+        assert_eq!(
+            GpuMaterial::from_preset(MaterialPreset::CastIron).surface_kind,
+            SURFACE_CAST_IRON
+        );
+        assert_eq!(
+            GpuMaterial::from_preset(MaterialPreset::ChromeSteel).surface_kind,
+            SURFACE_MACHINED_STEEL
+        );
+        assert_eq!(
+            GpuMaterial::from_preset(MaterialPreset::KnurledSteel).surface_kind,
+            SURFACE_MACHINED_STEEL
+        );
     }
 
     #[test]

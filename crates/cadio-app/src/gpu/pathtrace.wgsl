@@ -59,7 +59,7 @@ struct GpuMaterial {
     roughness: f32,
     ior: f32,
     transmission: f32,
-    _pad: f32,
+    surface_kind: f32,
 };
 
 struct DenoiseUniforms {
@@ -84,7 +84,7 @@ struct TonemapUniforms {
     _pad4: f32,
 };
 
-// --- Path trace pass bindings (0..6) ---
+// --- Path trace pass bindings (0..7) ---
 @group(0) @binding(0) var<uniform> pt: PtUniforms;
 @group(0) @binding(1) var<storage, read> bvh_nodes: array<GpuBvhNode>;
 @group(0) @binding(2) var<storage, read> triangles: array<GpuTri>;
@@ -92,6 +92,7 @@ struct TonemapUniforms {
 @group(0) @binding(4) var accum_in: texture_2d<f32>;
 @group(0) @binding(5) var accum_out: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(6) var guide_out: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(7) var prev_guide_in: texture_2d<f32>;
 
 // --- A-Trous denoiser pass bindings (10..13) ---
 @group(0) @binding(10) var<uniform> dn: DenoiseUniforms;
@@ -165,49 +166,202 @@ fn g1_smith_ggx(ndotx: f32, alpha: f32) -> f32 {
     return (2.0 * ndotx) / max(denom, 1.0e-6);
 }
 
-// --- Procedural Studio HDRI Environment ---
-// Overhead softbox key light + cool fill softbox + warm/cool key-rim strips.
+// --- Procedural KeyShot-Style High-Contrast Studio Softbox Rig ---
+// Crisp rectangular overhead key softbox + sharp cool rim strip + warm rear accent strip
+// separated by dark negative-fill studio void so metallic surfaces show razor-sharp reflections.
+fn rect_softbox(
+    d: vec3<f32>,
+    center_dir: vec3<f32>,
+    up_hint: vec3<f32>,
+    half_w: f32,
+    half_h: f32,
+    feather: f32,
+) -> f32 {
+    let ndot = dot(d, center_dir);
+    if ndot <= 0.05 {
+        return 0.0;
+    }
+    let right = normalize(cross(up_hint, center_dir));
+    let up = cross(center_dir, right);
+    let inv_z = 1.0 / ndot;
+    let u = abs(dot(d, right) * inv_z);
+    let v = abs(dot(d, up) * inv_z);
+    let mx = 1.0 - smoothstep(half_w - feather, half_w + feather, u);
+    let my = 1.0 - smoothstep(half_h - feather, half_h + feather, v);
+    return mx * my;
+}
+
 fn studio_env(dir: vec3<f32>) -> vec3<f32> {
     let z_up = pt.cam_up.w > 0.5;
     let d = select(dir, vec3<f32>(dir.x, dir.z, -dir.y), z_up);
     let up = clamp(d.y, -1.0, 1.0);
 
-    // Smooth studio cyclorama base dome
+    // Dark negative-fill studio dome between softboxes for crisp dark/bright metallic contrast.
     let is_dark = pt.background.w > 0.5;
-    let floor_col = select(vec3<f32>(0.42, 0.43, 0.45), vec3<f32>(0.08, 0.09, 0.11), is_dark);
-    let horizon_col = select(vec3<f32>(0.68, 0.70, 0.74), vec3<f32>(0.22, 0.24, 0.28), is_dark);
-    let zenith_col = select(vec3<f32>(0.52, 0.56, 0.62), vec3<f32>(0.16, 0.19, 0.24), is_dark);
+    let floor_col = select(vec3<f32>(0.13, 0.14, 0.16), vec3<f32>(0.015, 0.017, 0.022), is_dark);
+    let horizon_col = select(vec3<f32>(0.25, 0.27, 0.31), vec3<f32>(0.048, 0.053, 0.066), is_dark);
+    let zenith_col = select(vec3<f32>(0.15, 0.17, 0.21), vec3<f32>(0.022, 0.026, 0.036), is_dark);
 
     var rad = select(
-        mix(horizon_col, floor_col, clamp(-up * 1.4, 0.0, 1.0)),
-        mix(horizon_col, zenith_col, clamp(up * 1.1, 0.0, 1.0)),
+        mix(horizon_col, floor_col, clamp(-up * 1.6, 0.0, 1.0)),
+        mix(horizon_col, zenith_col, clamp(up * 1.25, 0.0, 1.0)),
         up >= 0.0,
     );
 
-    // 1. Primary overhead studio softbox (warm-neutral rectangular light panel)
-    let key_dir = normalize(vec3<f32>(0.34, 0.86, 0.38));
-    let key_align = max(dot(d, key_dir), 0.0);
-    let key_box = smoothstep(0.76, 0.94, key_align);
-    let key_halo = pow(key_align, 6.0) * 0.45;
-    rad = rad + vec3<f32>(4.4, 4.25, 4.0) * (key_box + key_halo);
+    // 1. Primary crisp rectangular overhead key softbox (warm-neutral)
+    let key_dir = normalize(vec3<f32>(0.26, 0.90, 0.34));
+    let key_mask = rect_softbox(d, key_dir, vec3<f32>(0.0, 0.0, 1.0), 0.44, 0.24, 0.035);
+    rad = rad + vec3<f32>(6.6, 6.45, 6.15) * key_mask;
 
-    // 2. Cool fill softbox (left-front)
-    let fill_dir = normalize(vec3<f32>(-0.76, 0.42, 0.49));
-    let fill_align = max(dot(d, fill_dir), 0.0);
-    let fill_box = smoothstep(0.72, 0.92, fill_align);
-    rad = rad + vec3<f32>(1.75, 1.98, 2.35) * (fill_box + pow(fill_align, 5.0) * 0.30);
+    // 2. Sharp cool rear-left rim light strip (crisp specular silhouette edge)
+    let rim_cool_dir = normalize(vec3<f32>(-0.34, 0.46, -0.82));
+    let rim_cool = rect_softbox(d, rim_cool_dir, vec3<f32>(0.0, 1.0, 0.0), 0.14, 0.52, 0.028);
+    rad = rad + vec3<f32>(4.1, 4.75, 5.7) * rim_cool;
 
-    // 3. Cool rear rim strip (crisp specular silhouette highlight)
-    let rim_cool_dir = normalize(vec3<f32>(-0.28, 0.52, -0.81));
-    let rim_cool = smoothstep(0.84, 0.96, max(dot(d, rim_cool_dir), 0.0));
-    rad = rad + vec3<f32>(2.8, 3.15, 3.7) * rim_cool;
+    // 3. Sharp warm right-rear accent strip
+    let rim_warm_dir = normalize(vec3<f32>(0.82, 0.32, -0.48));
+    let rim_warm = rect_softbox(d, rim_warm_dir, vec3<f32>(0.0, 1.0, 0.0), 0.12, 0.44, 0.028);
+    rad = rad + vec3<f32>(3.5, 2.85, 2.25) * rim_warm;
 
-    // 4. Warm right-rear rim strip
-    let rim_warm_dir = normalize(vec3<f32>(0.80, 0.34, -0.49));
-    let rim_warm = smoothstep(0.85, 0.96, max(dot(d, rim_warm_dir), 0.0));
-    rad = rad + vec3<f32>(2.5, 2.05, 1.65) * rim_warm;
+    // 4. Controlled soft front-left fill card (keeps dark faces readable without washing out)
+    let fill_dir = normalize(vec3<f32>(-0.78, 0.36, 0.51));
+    let fill_mask = rect_softbox(d, fill_dir, vec3<f32>(0.0, 1.0, 0.0), 0.38, 0.26, 0.085);
+    rad = rad + vec3<f32>(1.25, 1.42, 1.68) * fill_mask;
 
     return rad;
+}
+
+// --- Procedural Triplanar Micro-Surface Textures ---
+// surface_kind: 0=smooth/anodized, 1=brushed metal, 2=carbon fiber 2x2 twill,
+//               3=cast iron micro-grain, 4=machined steel lathe/mill lines.
+fn hash21(p: vec2<f32>) -> f32 {
+    let q = fract(p * vec2<f32>(123.34, 456.21));
+    let r = q + dot(q, q + 45.32);
+    return fract(r.x * r.y);
+}
+
+fn value_noise2(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash21(i);
+    let b = hash21(i + vec2<f32>(1.0, 0.0));
+    let c = hash21(i + vec2<f32>(0.0, 1.0));
+    let d = hash21(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+struct MicroPlaneSample {
+    albedo_mul: f32,
+    rough_delta: f32,
+    bump_u: f32,
+    bump_v: f32,
+};
+
+fn sample_micro_plane(uv: vec2<f32>, kind: i32) -> MicroPlaneSample {
+    var out: MicroPlaneSample;
+    out.albedo_mul = 1.0;
+    out.rough_delta = 0.0;
+    out.bump_u = 0.0;
+    out.bump_v = 0.0;
+
+    if kind == 1 {
+        // Brushed aluminum / metal: fine anisotropic directional streaks
+        let n1 = value_noise2(uv * vec2<f32>(0.8, 26.0));
+        let n2 = value_noise2(uv * vec2<f32>(2.4, 68.0) + vec2<f32>(13.7, 5.3));
+        let streak = (n1 * 0.65 + n2 * 0.35) - 0.5;
+        let eps = 0.012;
+        let dv = value_noise2((uv + vec2<f32>(0.0, eps)) * vec2<f32>(0.8, 26.0)) - n1;
+        out.albedo_mul = 1.0 + streak * 0.12;
+        out.rough_delta = streak * 0.11;
+        out.bump_v = clamp(dv * 1.4, -0.07, 0.07);
+    } else if kind == 2 {
+        // Carbon fiber 2x2 twill weave
+        let wuv = uv * 2.4;
+        let cell = floor(wuv);
+        let f = fract(wuv);
+        let phase = ((i32(cell.x) + i32(cell.y)) % 4 + 4) % 4;
+        let is_warp = phase < 2;
+        let strand_u = sin(f.x * PI);
+        let strand_v = sin(f.y * PI);
+        let profile = select(strand_v, strand_u, is_warp);
+        let micro_fibers = sin(select(f.x, f.y, is_warp) * TWO_PI * 4.0) * 0.06;
+        let sheen = select(-0.22, 0.24, is_warp);
+        out.albedo_mul = clamp(0.76 + profile * 0.34 + sheen + micro_fibers, 0.55, 1.42);
+        out.rough_delta = select(0.07, -0.05, is_warp) + (1.0 - profile) * 0.06;
+        let slope_u = cos(f.x * PI) * 0.14;
+        let slope_v = cos(f.y * PI) * 0.14;
+        out.bump_u = select(slope_u * 0.25, slope_u, is_warp);
+        out.bump_v = select(slope_v, slope_v * 0.25, is_warp);
+    } else if kind == 3 {
+        // Cast iron micro-grain: multi-octave isotropic sand-cast pitting
+        let g1 = value_noise2(uv * 9.0);
+        let g2 = value_noise2(uv * 24.0 + vec2<f32>(7.1, 19.3));
+        let grain = (g1 * 0.55 + g2 * 0.45) - 0.5;
+        let eps = 0.018;
+        let gx = value_noise2((uv + vec2<f32>(eps, 0.0)) * 24.0 + vec2<f32>(7.1, 19.3)) - g2;
+        let gy = value_noise2((uv + vec2<f32>(0.0, eps)) * 24.0 + vec2<f32>(7.1, 19.3)) - g2;
+        out.albedo_mul = 1.0 + grain * 0.22;
+        out.rough_delta = grain * 0.18;
+        out.bump_u = clamp(gx * 0.32, -0.12, 0.12);
+        out.bump_v = clamp(gy * 0.32, -0.12, 0.12);
+    } else if kind == 4 {
+        // Machined steel: fine CNC lathe / mill toolpath ridges
+        let ridge = sin(uv.y * 44.0) * 0.7 + sin(uv.y * 88.0 + 0.8) * 0.3;
+        let feed = value_noise2(uv * vec2<f32>(3.0, 14.0)) - 0.5;
+        let slope = cos(uv.y * 44.0) * 0.065;
+        out.albedo_mul = 1.0 + ridge * 0.065 + feed * 0.04;
+        out.rough_delta = ridge * 0.045 + feed * 0.03;
+        out.bump_v = slope;
+    }
+    return out;
+}
+
+struct MicroSurface {
+    base_color: vec3<f32>,
+    roughness: f32,
+    normal: vec3<f32>,
+};
+
+fn eval_micro_surface(
+    hit_pos: vec3<f32>,
+    n: vec3<f32>,
+    geom_n: vec3<f32>,
+    mat: GpuMaterial,
+) -> MicroSurface {
+    let kind = i32(round(mat.surface_kind));
+    if kind <= 0 {
+        return MicroSurface(mat.base_color, clamp(mat.roughness, 0.04, 1.0), n);
+    }
+
+    let aw = pow(abs(n), vec3<f32>(4.0));
+    let tw = aw / max(aw.x + aw.y + aw.z, 1.0e-5);
+    let freq = 24.0 / max(pt.ground_info.z, 1.0);
+    let p = hit_pos * freq;
+
+    let sx = sample_micro_plane(p.zy, kind);
+    let sy = sample_micro_plane(p.xz, kind);
+    let sz = sample_micro_plane(p.xy, kind);
+
+    let albedo_mul = sx.albedo_mul * tw.x + sy.albedo_mul * tw.y + sz.albedo_mul * tw.z;
+    let rough_delta = sx.rough_delta * tw.x + sy.rough_delta * tw.y + sz.rough_delta * tw.z;
+
+    // World-space normal perturbation blended from each triplanar projection axis.
+    let perturb_x = vec3<f32>(0.0, sx.bump_v, sx.bump_u);
+    let perturb_y = vec3<f32>(sy.bump_u, 0.0, sy.bump_v);
+    let perturb_z = vec3<f32>(sz.bump_u, sz.bump_v, 0.0);
+    let perturb = perturb_x * tw.x + perturb_y * tw.y + perturb_z * tw.z;
+
+    var perturbed_n = normalize(n + perturb);
+    if dot(perturbed_n, geom_n) < 0.05 {
+        perturbed_n = normalize(mix(perturbed_n, geom_n, 0.35));
+    }
+
+    return MicroSurface(
+        clamp(mat.base_color * albedo_mul, vec3<f32>(0.005), vec3<f32>(0.99)),
+        clamp(mat.roughness + rough_delta, 0.04, 1.0),
+        perturbed_n,
+    );
 }
 
 // --- Ray-AABB & BVH Traversal ---
@@ -501,12 +655,15 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
 
         let mat = materials[hit.material_index];
+        let micro = eval_micro_surface(hit_pos, n, geom_n, mat);
+        n = micro.normal;
+        let base_color = micro.base_color;
         let wo = -ray_dir;
         let ndotv = max(dot(n, wo), 1.0e-4);
-        let roughness = clamp(mat.roughness, 0.04, 1.0);
+        let roughness = micro.roughness;
         let alpha = roughness * roughness;
 
-        let f0 = mix(vec3<f32>(0.04), mat.base_color, mat.metallic);
+        let f0 = mix(vec3<f32>(0.04), base_color, mat.metallic);
         let fresnel = fresnel_schlick(ndotv, f0);
         let f_max = max(fresnel.x, max(fresnel.y, fresnel.z));
         let p_spec = clamp(f_max * (0.55 + 0.45 * mat.metallic) + 0.20 * mat.metallic, 0.08, 0.96);
@@ -542,7 +699,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             } else {
                 let cos_t = sqrt(max(1.0 - sin2_t, 0.0));
                 let wi = normalize(-eta * wo + (eta * cos_i - cos_t) * n);
-                throughput = throughput * mix(vec3<f32>(1.0), mat.base_color, 0.45);
+                throughput = throughput * mix(vec3<f32>(1.0), base_color, 0.45);
                 ray_origin = hit_pos - geom_n * ray_eps;
                 ray_dir = wi;
             }
@@ -550,7 +707,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             // Lambertian diffuse GI bounce
             let wi = sample_cosine_hemisphere(n, rand01(&rng), rand01(&rng));
             let kd = (vec3<f32>(1.0) - fresnel) * (1.0 - mat.metallic);
-            throughput = throughput * (mat.base_color * kd / max(1.0 - p_spec, 0.05));
+            throughput = throughput * (base_color * kd / max(1.0 - p_spec, 0.05));
             ray_origin = hit_pos + geom_n * ray_eps;
             ray_dir = wi;
         }
@@ -570,21 +727,27 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let coord = vec2<i32>(i32(gid.x), i32(gid.y));
     var accumulated = vec4<f32>(radiance, 1.0);
+    var out_guide = guide;
     if sample_idx > 0u {
         let prev = textureLoad(accum_in, coord, 0);
         let weight = 1.0 / f32(sample_idx + 1u);
         accumulated = vec4<f32>(mix(prev.rgb, radiance, weight), 1.0);
+
+        // Keep valid geometry guides stable across jittered silhouette subpixels so sky misses
+        // never erase geometry boundaries in the denoiser guide buffer.
+        let prev_guide = textureLoad(prev_guide_in, coord, 0);
+        if prev_guide.w > 0.0 {
+            out_guide = prev_guide;
+        } else if prev_guide.w < 0.0 && guide.w == 0.0 {
+            out_guide = prev_guide;
+        }
     }
 
     textureStore(accum_out, coord, accumulated);
-    textureStore(guide_out, coord, guide);
+    textureStore(guide_out, coord, out_guide);
 }
 
 // --- Pass 2: Edge-Preserving A-Trous Spatial Denoiser ---
-fn luminance(c: vec3<f32>) -> f32 {
-    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
-}
-
 fn b3_weight(d: i32) -> f32 {
     let ad = abs(d);
     if ad == 0 {
@@ -612,7 +775,6 @@ fn atrous_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let l0 = luminance(c0);
     let n0 = g0.xyz;
     let z0 = g0.w;
     let is_ground0 = z0 < 0.0;
@@ -635,8 +797,9 @@ fn atrous_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
 
             let kw = b3_weight(dx) * b3_weight(dy);
-            let l1 = luminance(c1);
-            let w_col = exp(-abs(l0 - l1) / max(dn.sigma_color, 1.0e-4));
+            // Full RGB vector distance prevents chromatic bleeding across adjacent colored parts.
+            let col_dist = length(c0 - c1);
+            let w_col = exp(-col_dist / max(dn.sigma_color, 1.0e-4));
 
             var w_geom = 1.0;
             if !is_ground0 {
