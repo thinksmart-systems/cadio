@@ -18,7 +18,7 @@ use std::f64::consts::PI;
 use std::fmt;
 
 use cadio_kernel::constraint::{
-    AssemblySystem3, ConstraintError, ConstraintStatus, RigidBody3, SolveOptions,
+    AssemblySystem3, ConstraintError, ConstraintStatus, Point3, RigidBody3, SolveOptions, Vector3,
     rotation_increment,
 };
 use cadio_model::OccurrencePlacement;

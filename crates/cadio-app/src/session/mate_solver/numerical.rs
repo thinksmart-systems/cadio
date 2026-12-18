@@ -5,12 +5,12 @@ use std::f64::consts::{PI, TAU};
 
 use cadio_kernel::constraint::{
     AssemblyConstraint3, AssemblySystem3, ConstraintError, ConstraintState, ConstraintStatus,
-    DenseMatrix, Point3, RigidBody3, SolveOptions, Vector3, rotation_increment,
+    DenseMatrix, Point3, RigidBody3, SolveOptions, Vector3, qr_column_pivoted, rotation_increment,
 };
 use cadio_model::OccurrencePlacement;
 use cadio_model::mate::{
-    AssemblyMate, MateError, MateKind, SolvedMateInfo, TopologyAnchor, anchor_world_frame,
-    solve_mate_tree,
+    AssemblyMate, MateDofKind, MateError, MateKind, SolvedMateInfo, TopologyAnchor,
+    anchor_world_frame, solve_mate_tree,
 };
 
 use super::{

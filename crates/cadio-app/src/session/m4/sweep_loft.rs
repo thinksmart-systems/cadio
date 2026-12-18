@@ -694,7 +694,7 @@ impl Session {
         )
     }
 
-    fn push_body_feature(
+    pub(super) fn push_body_feature(
         &mut self,
         body: Body,
         recipe: Recipe,

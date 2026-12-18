@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use cadio_kernel::constraint::{Point3, SolveOptions};
-use cadio_model::mate::AssemblyMate;
+use cadio_model::mate::{AssemblyMate, MateError};
 use cadio_model::{Body, OccurrencePlacement, Tolerance};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

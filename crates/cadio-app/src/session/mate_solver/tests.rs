@@ -1,6 +1,6 @@
 use super::*;
 use crate::session::Session;
-use cadio_model::mate::{MateKind, TopologyAnchor};
+use cadio_model::mate::{MateKind, TopologyAnchor, anchor_world_frame};
 
 fn anchor(entity: &str, origin: [f64; 3], normal: [f64; 3], ref_axis: [f64; 3]) -> TopologyAnchor {
     TopologyAnchor::new(entity, origin, normal, ref_axis, "anchor")
