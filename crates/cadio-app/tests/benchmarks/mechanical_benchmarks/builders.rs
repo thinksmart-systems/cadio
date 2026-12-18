@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::{call_strict, save_session_via_doc_save, strict_registry};
 
-fn nema17_bracket_constraints(foot_length: f64) -> Value {
+pub(super) fn nema17_bracket_constraints(foot_length: f64) -> Value {
     json!([
         {"kind": "fixed", "vertex": 0, "x": 0.0, "y": 0.0},
         {"kind": "horizontal", "segment": 0},
@@ -307,7 +307,7 @@ pub(super) fn build_flanged_coupling_document(dir: &Path) -> String {
     save_session_via_doc_save(&registry, &mut session, dir, "flanged_coupling.cadio")
 }
 
-fn rect_constraints_centered(width: f64, height: f64) -> Value {
+pub(super) fn rect_constraints_centered(width: f64, height: f64) -> Value {
     json!([
         {"kind": "fixed", "vertex": 0, "x": -0.5 * width, "y": -0.5 * height},
         {"kind": "horizontal", "segment": 0},

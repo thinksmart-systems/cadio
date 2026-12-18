@@ -12,10 +12,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use cadio_app::agent::{AgentCore, Request, Response};
-use cadio_app::session::{HandleInfo, ParamCheck, Registry, Session, UiSnapshot, builtin, program};
+use cadio_app::session::{HandleInfo, ParamCheck, Registry, Session, UiSnapshot, builtin};
 use serde_json::{Value, json};
 
-use self::seed::seed_session;
+use self::seed::{
+    sample_dxf, sample_svg, seed_session, write_fast_design_project, write_leaf_document,
+    write_unsewn_six_face_step,
+};
 use super::TempDirGuard;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

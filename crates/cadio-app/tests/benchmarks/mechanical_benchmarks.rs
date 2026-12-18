@@ -20,6 +20,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use builders::{nema17_bracket_constraints, rect_constraints_centered};
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 use cadio_app::session::HandleInfo;
 use cadio_app::session::{ParamCheck, Registry, Session, UiSnapshot, builtin, program};

@@ -1,12 +1,13 @@
 use std::path::Path;
 
-use cadio_app::session::{Registry, Session};
+use cadio_app::agent::AgentCore;
+use cadio_app::session::{HandleInfo, Registry, Session, UiSnapshot, builtin, program};
 use cadio_exchange::step_text;
 use cadio_kernel::{Limit, extrude};
 use cadio_model::{Profile, Tolerance, Unit};
 use serde_json::{Value, json};
 
-use super::{SeedContext, SeedKind, call_core};
+use super::{SeedContext, SeedKind, call_core, ui_for_session};
 
 pub(super) fn seed_session(
     kind: SeedKind,
@@ -372,7 +373,7 @@ pub fn plate() -> Part {
                 .expect("write autosave file");
         }
         SeedKind::WithCustomFeature => {
-            super::custom_feature_contracts::seed(registry, &mut session)
+            crate::custom_feature_contracts::seed(registry, &mut session)
         }
     }
 
@@ -431,7 +432,7 @@ fn first_edge_id(session: &Session, feature_id: &str) -> u64 {
 }
 
 /// One box part as a `.cadio` document, so a link to it reads a real file.
-fn write_leaf_document(path: &Path, width: f64) {
+pub(super) fn write_leaf_document(path: &Path, width: f64) {
     let mut session = Session::new();
     let ui = UiSnapshot::default();
     let registry = Registry::new(builtin());
@@ -446,7 +447,7 @@ fn write_leaf_document(path: &Path, width: f64) {
     std::fs::write(path, program::save(&session).to_text()).expect("write leaf document");
 }
 
-fn write_unsewn_six_face_step(path: &Path) {
+pub(super) fn write_unsewn_six_face_step(path: &Path) {
     let box_ = extrude(
         &Profile::rectangle(20.0, 10.0),
         Limit::offset(5.0),
@@ -485,7 +486,7 @@ fn write_unsewn_six_face_step(path: &Path) {
     std::fs::write(path, out_lines.join("\n") + "\n").expect("write unsewn STEP");
 }
 
-fn sample_dxf() -> &'static str {
+pub(super) fn sample_dxf() -> &'static str {
     "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n\
      0\nSECTION\n2\nENTITIES\n\
      0\nLWPOLYLINE\n8\n0\n90\n4\n70\n1\n\
@@ -496,14 +497,14 @@ fn sample_dxf() -> &'static str {
      0\nENDSEC\n0\nEOF\n"
 }
 
-fn sample_svg() -> &'static str {
+pub(super) fn sample_svg() -> &'static str {
     r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm" viewBox="0 0 20 10">
   <rect x="0" y="0" width="20" height="10" />
 </svg>
 "#
 }
 
-fn write_fast_design_project(dir: &Path) {
+pub(super) fn write_fast_design_project(dir: &Path) {
     std::fs::create_dir_all(dir.join("src")).expect("create design src");
     std::fs::write(
         dir.join("Cadio.toml"),

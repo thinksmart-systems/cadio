@@ -1,12 +1,9 @@
 use std::path::Path;
 
-use cadio_app::session::{Registry, Session};
+use cadio_app::session::{Registry, Session, program};
 use serde_json::json;
 
-use super::{
-    TempDir, assert_closed_solid, call_strict, feature_body, parse_stdout_json, run_cadio_cli,
-    save_session_via_doc_save, strict_registry, verify_step_and_stl_exports,
-};
+use super::{TempDir, assert_closed_solid, call_strict, feature_body, strict_registry};
 
 #[test]
 fn stage1_step_interop_bracket_benchmark() {
