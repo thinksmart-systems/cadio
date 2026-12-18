@@ -348,6 +348,33 @@ fn intersect_shadow(origin: vec3<f32>, dir: vec3<f32>, max_dist: f32) -> bool {
     return hit.hit;
 }
 
+fn studio_backdrop(uv: vec2<f32>, is_dark: bool) -> vec3<f32> {
+    let u = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    let center_d = length((u - vec2<f32>(0.50, 0.44)) * vec2<f32>(1.25, 1.0));
+    let spot = exp(-center_d * center_d * 2.6);
+    let vignette = clamp(1.0 - 0.30 * dot(u - vec2<f32>(0.5), u - vec2<f32>(0.5)) * 2.4, 0.68, 1.0);
+    if !is_dark {
+        let top = vec3<f32>(0.78, 0.81, 0.86);
+        let horizon = vec3<f32>(0.90, 0.92, 0.95);
+        let floor_col = vec3<f32>(0.74, 0.77, 0.82);
+        let vertical = select(
+            mix(top, horizon, smoothstep(0.0, 0.62, u.y)),
+            mix(horizon, floor_col, smoothstep(0.62, 1.0, u.y)),
+            u.y > 0.62,
+        );
+        return (vertical + vec3<f32>(0.04, 0.04, 0.045) * spot) * mix(0.92, 1.0, vignette);
+    }
+    let top = vec3<f32>(0.018, 0.022, 0.030);
+    let horizon = vec3<f32>(0.052, 0.059, 0.074);
+    let floor_col = vec3<f32>(0.020, 0.024, 0.032);
+    let vertical = select(
+        mix(top, horizon, smoothstep(0.0, 0.64, u.y)),
+        mix(horizon, floor_col, smoothstep(0.64, 1.0, u.y)),
+        u.y > 0.64,
+    );
+    return (vertical + vec3<f32>(0.018, 0.020, 0.026) * spot) * vignette;
+}
+
 fn intersect_ground(origin: vec3<f32>, dir: vec3<f32>, world_up: vec3<f32>) -> f32 {
     if pt.ground_info.y < 0.5 || pt.dims.w == 0u {
         return -1.0;
@@ -397,6 +424,12 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let z_up = pt.cam_up.w > 0.5;
     let world_up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), z_up);
 
+    let screen_uv = vec2<f32>(
+        (f32(gid.x) + 0.5) / f32(pt.dims.x),
+        (f32(gid.y) + 0.5) / f32(pt.dims.y),
+    );
+    let backdrop_col = studio_backdrop(screen_uv, pt.background.w > 0.5);
+
     var radiance = vec3<f32>(0.0);
     var throughput = vec3<f32>(1.0);
     var guide = vec4<f32>(0.0, 0.0, 0.0, 0.0); // xyz = primary normal, w = depth (>0 geom, -1 ground, 0 sky)
@@ -430,13 +463,13 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     rand01(&rng) < 0.65,
                 );
                 let occluded = intersect_shadow(shadow_origin, shadow_dir, T_MAX);
-                let shadow_alpha = select(0.0, 0.58 * fade, occluded);
-                let shadow_tint = pt.background.rgb * (1.0 - shadow_alpha);
+                let shadow_alpha = select(0.0, 0.62 * fade, occluded);
+                let shadow_tint = backdrop_col * (1.0 - shadow_alpha);
                 radiance = radiance + throughput * shadow_tint;
                 break;
             } else {
                 // Secondary bounce hitting studio floor: soft neutral bounce
-                let floor_bounce = mix(pt.background.rgb, vec3<f32>(0.24, 0.25, 0.27), 0.35) * fade
+                let floor_bounce = mix(backdrop_col, vec3<f32>(0.24, 0.25, 0.27), 0.35) * fade
                     + studio_env(ray_dir) * (1.0 - fade);
                 radiance = radiance + throughput * floor_bounce;
                 break;
@@ -445,8 +478,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
         if !hit.hit {
             if bounce == 0u {
-                // Keep background clean and faithful to the requested viewport ground.
-                radiance = pt.background.rgb;
+                // Studio cyclorama gradient matching the 120fps Interactive Studio backdrop.
+                radiance = backdrop_col;
                 guide = vec4<f32>(0.0, 0.0, 0.0, 0.0);
             } else {
                 let env_col = clamp(studio_env(ray_dir), vec3<f32>(0.0), vec3<f32>(12.0));

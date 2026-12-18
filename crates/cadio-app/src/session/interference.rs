@@ -129,23 +129,48 @@ impl Session {
         }
 
         let tolerance = cadio_model::Tolerance::default();
-        let mut clashes = Vec::new();
-        let mut entities = std::collections::BTreeSet::new();
+        // Pre-place each unique body once and share its BVH + separating hull across all pairs.
+        let mut id_to_idx: std::collections::BTreeMap<&str, usize> =
+            std::collections::BTreeMap::new();
+        let mut unique_ids: Vec<&str> = Vec::new();
+        let mut placed_bodies: Vec<std::borrow::Cow<'_, cadio_model::Body>> = Vec::new();
+        let mut pair_indices: Vec<(usize, usize)> = Vec::with_capacity(pairs.len());
         for (fa, fb) in pairs {
             let (Some(body_a), Some(body_b)) = (fa.body.as_ref(), fb.body.as_ref()) else {
                 continue;
             };
-            let placed_a = fa.placement.apply_body(body_a);
-            let placed_b = fb.placement.apply_body(body_b);
-            if let Ok(Some(hit)) =
-                cadio_kernel::interference::exact_interference(&placed_a, &placed_b, tolerance)
+            let idx_a = *id_to_idx.entry(fa.id.as_str()).or_insert_with(|| {
+                let idx = placed_bodies.len();
+                unique_ids.push(fa.id.as_str());
+                placed_bodies.push(fa.placement.apply_body(body_a));
+                idx
+            });
+            let idx_b = *id_to_idx.entry(fb.id.as_str()).or_insert_with(|| {
+                let idx = placed_bodies.len();
+                unique_ids.push(fb.id.as_str());
+                placed_bodies.push(fb.placement.apply_body(body_b));
+                idx
+            });
+            pair_indices.push((idx_a, idx_b));
+        }
+
+        let mut clashes = Vec::new();
+        let mut entities = std::collections::BTreeSet::new();
+        for (i, j, result) in cadio_kernel::interference::exact_interference_selected_pairs(
+            placed_bodies.iter().map(std::ops::Deref::deref),
+            pair_indices,
+            tolerance,
+        ) {
+            if let Ok(Some(hit)) = result
                 && hit.overlap_volume > 0.0
             {
-                entities.insert(fa.id.clone());
-                entities.insert(fb.id.clone());
+                let id_a = unique_ids[i].to_owned();
+                let id_b = unique_ids[j].to_owned();
+                entities.insert(id_a.clone());
+                entities.insert(id_b.clone());
                 clashes.push(ClashPair {
-                    a: fa.id.clone(),
-                    b: fb.id.clone(),
+                    a: id_a,
+                    b: id_b,
                     overlap: hit.overlap_volume,
                     resolution: hit.resolution.unwrap_or(tolerance.linear()),
                     samples: 0,

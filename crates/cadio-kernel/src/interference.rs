@@ -9,13 +9,13 @@
 //!    via [`crate::classify::classify_point`] detects genuine overlap, fall back to high-resolution
 //!    ray-grid estimation (`fallback_used: true`).
 
-use cadio_model::{Body, BodyKind, Point3, Tolerance};
+use cadio_model::{Body, BodyKind, Point3, SurfaceDef, Tolerance, Vector3};
 
 use crate::capability::{BooleanOperation, Capability};
 use crate::classify::{PointClassifier, PointLocation, sample_interior_point};
 use crate::error::KernelError;
 use crate::fuse::general_fuse;
-use crate::gap::bodies_gap;
+use crate::gap::{BodyFaces, bodies_within_tolerance_indexed};
 use crate::mass::volume;
 use crate::spatial::{Aabb3, Bvh};
 use crate::tessellate::Triangle;
@@ -518,7 +518,7 @@ fn meshes_cross(one: &[Triangle], other: &[Triangle]) -> bool {
 
 /// Exact B-Rep interference between two bodies.
 ///
-/// Runs AABB/BVH + [`bodies_gap`] broad-phase, exact [`general_fuse`] intersection +
+/// Runs AABB/BVH + [`crate::gap::bodies_gap`] broad-phase, exact [`general_fuse`] intersection +
 /// [`mass::volume`](volume), and falls back to 64³ ray-grid estimation only when `general_fuse`
 /// refuses a singular pair that [`crate::classify::classify_point`] confirms has genuine interior overlap.
 pub fn exact_interference(
@@ -548,9 +548,25 @@ pub fn exact_interferences<'a>(
         })
 }
 
+/// Measure an explicit list of `(i, j)` index pairs into `bodies`, reusing each body's
+/// face BVH and separating-plane hull across all pairs.
+pub fn exact_interference_selected_pairs<'a>(
+    bodies: impl IntoIterator<Item = &'a Body>,
+    pairs: Vec<(usize, usize)>,
+    tolerance: Tolerance,
+) -> impl Iterator<Item = (usize, usize, Result<Option<ExactHit>, KernelError>)> + 'a {
+    let bodies: Vec<_> = bodies.into_iter().map(IndexedBody::new).collect();
+    pairs.into_iter().map(move |(i, j)| {
+        let hit = exact_interference_inner(&bodies[i], &bodies[j], tolerance);
+        (i, j, hit.map(|hit| hit.map(|(exact, _)| exact)))
+    })
+}
+
 struct IndexedBody<'a> {
     body: &'a Body,
     bounds: std::cell::OnceCell<Option<(Aabb3, Bvh)>>,
+    hull: std::cell::OnceCell<Option<SeparatingHull>>,
+    gap_faces: std::cell::OnceCell<BodyFaces<'a>>,
 }
 
 impl<'a> IndexedBody<'a> {
@@ -558,6 +574,8 @@ impl<'a> IndexedBody<'a> {
         Self {
             body,
             bounds: std::cell::OnceCell::new(),
+            hull: std::cell::OnceCell::new(),
+            gap_faces: std::cell::OnceCell::new(),
         }
     }
 
@@ -566,6 +584,208 @@ impl<'a> IndexedBody<'a> {
             .get_or_init(|| body_bounds_and_bvh(self.body, tolerance))
             .as_ref()
     }
+
+    fn hull(&self) -> Option<&SeparatingHull> {
+        self.hull
+            .get_or_init(|| SeparatingHull::of(self.body))
+            .as_ref()
+    }
+
+    fn gap_faces(&self, tolerance: Tolerance) -> &BodyFaces<'a> {
+        self.gap_faces
+            .get_or_init(|| BodyFaces::of(self.body, tolerance))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FaceBulge {
+    /// Planar faces have zero chordal sag along any direction.
+    Planar,
+    /// Cylinders and cones have zero chordal sag along their own axis.
+    Axial(Vector3),
+    /// General curved surfaces carry a conservative coarse-mesh chordal sag margin.
+    Curved,
+}
+
+struct SeparatingHull {
+    axes: Vec<Vector3>,
+    faces: Vec<(FaceBulge, Vec<Point3>)>,
+    triangles: Vec<Triangle>,
+    tri_bvh: Bvh,
+    ray_grid: RayGrid,
+}
+
+const SAT_COARSE_TOL: f64 = 1e-2;
+const SAT_CURVED_SAG_MARGIN: f64 = 5e-2;
+
+impl SeparatingHull {
+    fn of(body: &Body) -> Option<Self> {
+        let coarse = Tolerance::stated(SAT_COARSE_TOL, SAT_COARSE_TOL, SAT_COARSE_TOL)?;
+        let tess = crate::tessellate::tessellate_faces(body, coarse).ok()?;
+        if tess.is_empty() {
+            return None;
+        }
+        let mut axes: Vec<Vector3> = Vec::new();
+        let push_axis = |axes: &mut Vec<Vector3>, dir: Vector3| {
+            let Some(u) = dir.normalized() else {
+                return;
+            };
+            if axes.len() >= 32 {
+                return;
+            }
+            if !axes
+                .iter()
+                .any(|existing| existing.dot(u).abs() > 1.0 - 1e-6)
+            {
+                axes.push(u);
+            }
+        };
+        let mut face_kind = std::collections::BTreeMap::new();
+        for shell in &body.shells {
+            for face in &shell.faces {
+                let kind = match body.surface(face.surface) {
+                    Some(SurfaceDef::Plane { normal, .. }) => {
+                        push_axis(&mut axes, *normal);
+                        FaceBulge::Planar
+                    }
+                    Some(SurfaceDef::Cylinder { axis, .. } | SurfaceDef::Cone { axis, .. }) => {
+                        push_axis(&mut axes, *axis);
+                        axis.normalized()
+                            .map_or(FaceBulge::Curved, FaceBulge::Axial)
+                    }
+                    Some(SurfaceDef::Torus { axis, .. }) => {
+                        push_axis(&mut axes, *axis);
+                        FaceBulge::Curved
+                    }
+                    _ => FaceBulge::Curved,
+                };
+                face_kind.insert(face.id, kind);
+            }
+        }
+        let mut faces = Vec::with_capacity(tess.len());
+        let mut triangles = Vec::new();
+        let mut tri_boxes = Vec::new();
+        for (fid, tris) in tess {
+            if tris.is_empty() {
+                continue;
+            }
+            let kind = face_kind.get(&fid).copied().unwrap_or(FaceBulge::Curved);
+            let mut pts = Vec::with_capacity(tris.len() * 3);
+            for tri in tris {
+                pts.push(tri.a);
+                pts.push(tri.b);
+                pts.push(tri.c);
+                let idx = triangles.len();
+                let tbox =
+                    Aabb3::from_points([tri.a, tri.b, tri.c])?.expanded(SAT_CURVED_SAG_MARGIN);
+                tri_boxes.push((idx, tbox));
+                triangles.push(tri);
+            }
+            faces.push((kind, pts));
+        }
+        if faces.is_empty() || axes.is_empty() {
+            return None;
+        }
+        let tri_bvh = Bvh::build(&tri_boxes);
+        let ray_grid = RayGrid::of(&triangles);
+        Some(Self {
+            axes,
+            faces,
+            triangles,
+            tri_bvh,
+            ray_grid,
+        })
+    }
+
+    /// Conservative `[min, max]` projection interval of this body along unit axis `axis`.
+    fn project(&self, axis: Vector3) -> (f64, f64) {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for (kind, pts) in &self.faces {
+            let bulge = match kind {
+                FaceBulge::Planar => 0.0,
+                FaceBulge::Axial(a) if a.dot(axis).abs() > 1.0 - 1e-6 => 0.0,
+                FaceBulge::Axial(_) | FaceBulge::Curved => SAT_CURVED_SAG_MARGIN,
+            };
+            let mut f_lo = f64::INFINITY;
+            let mut f_hi = f64::NEG_INFINITY;
+            for &p in pts {
+                let d = Vector3::from(p).dot(axis);
+                if d < f_lo {
+                    f_lo = d;
+                }
+                if d > f_hi {
+                    f_hi = d;
+                }
+            }
+            lo = lo.min(f_lo - bulge);
+            hi = hi.max(f_hi + bulge);
+        }
+        (lo, hi)
+    }
+
+    /// Returns `true` when either:
+    /// 1. A separating plane exists along any candidate axis (disjoint or flush-touching), OR
+    /// 2. The conservative triangle-BVH meshes are separated by more than `2 * SAT_CURVED_SAG_MARGIN`
+    ///    and neither body is nested inside the other (handles concave/nested clearances like a
+    ///    piston inside a bore or a bolt inside a hole in microseconds).
+    fn separated_from(&self, other: &Self, tol: f64) -> bool {
+        for &axis in self.axes.iter().chain(other.axes.iter()) {
+            let (lo_a, hi_a) = self.project(axis);
+            let (lo_b, hi_b) = other.project(axis);
+            if hi_a <= lo_b + tol || hi_b <= lo_a + tol {
+                return true;
+            }
+        }
+        let margin = 2.0 * SAT_CURVED_SAG_MARGIN + tol;
+        let any_close_pair =
+            self.tri_bvh
+                .overlap_pairs(&other.tri_bvh)
+                .into_iter()
+                .any(|(ia, ib)| {
+                    !tris_separated_by_plane(&self.triangles[ia], &other.triangles[ib], margin)
+                });
+        if !any_close_pair {
+            let a_in_b = self.triangles.first().is_some_and(|t| {
+                other
+                    .ray_grid
+                    .crossings([t.a.x, t.a.y, t.a.z], &other.triangles)
+                    % 2
+                    == 1
+            });
+            let b_in_a = other.triangles.first().is_some_and(|t| {
+                self.ray_grid
+                    .crossings([t.a.x, t.a.y, t.a.z], &self.triangles)
+                    % 2
+                    == 1
+            });
+            if !a_in_b && !b_in_a {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Conservative plane-separation test between two triangles: returns `true` when all vertices of
+/// one triangle lie strictly farther than `margin` on one side of the other triangle's plane.
+fn tris_separated_by_plane(a: &Triangle, b: &Triangle, margin: f64) -> bool {
+    for (plane_tri, query_tri) in [(a, b), (b, a)] {
+        let e1 = plane_tri.b - plane_tri.a;
+        let e2 = plane_tri.c - plane_tri.a;
+        let Some(normal) = e1.cross(e2).normalized() else {
+            continue;
+        };
+        let d0 = (query_tri.a - plane_tri.a).dot(normal);
+        let d1 = (query_tri.b - plane_tri.a).dot(normal);
+        let d2 = (query_tri.c - plane_tri.a).dot(normal);
+        if (d0 > margin && d1 > margin && d2 > margin)
+            || (d0 < -margin && d1 < -margin && d2 < -margin)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn exact_interference_inner(
@@ -592,7 +812,8 @@ fn exact_interference_inner(
         });
     };
 
-    let (a, b) = (a.body, b.body);
+    let (indexed_a, indexed_b) = (a, b);
+    let (a, b) = (indexed_a.body, indexed_b.body);
     if !box_a.expanded(tolerance.linear()).intersects(box_b) {
         return Ok(None);
     }
@@ -602,9 +823,20 @@ fn exact_interference_inner(
     {
         return Ok(None);
     }
+    // Tight separating-plane broad-phase: eliminates tilted non-overlapping pairs and flush
+    // mating faces (zero 3D overlap volume) in microseconds without running exact surface gap
+    // or full B-Rep boolean intersection.
+    if let (Some(hull_a), Some(hull_b)) = (indexed_a.hull(), indexed_b.hull())
+        && hull_a.separated_from(hull_b, tolerance.linear())
+    {
+        return Ok(None);
+    }
 
-    let gap = bodies_gap(a, b, tolerance)?;
-    if gap.distance > tolerance.linear() {
+    if !bodies_within_tolerance_indexed(
+        indexed_a.gap_faces(tolerance),
+        indexed_b.gap_faces(tolerance),
+        tolerance,
+    )? {
         return Ok(None);
     }
 
