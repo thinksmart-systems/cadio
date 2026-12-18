@@ -174,7 +174,11 @@ fn collect<'a>(
         .any(|(_, r)| r.params.get("assembly_path").is_some())
     {
         let name = "assembly";
-        bindings.bind_placements(name, records)?;
+        if let Some(res) = bindings.flat_assembly_bind.take() {
+            res?;
+        } else {
+            bindings.bind_placements(name, records)?;
+        }
         return Ok(vec![(
             name.into(),
             records.iter().map(|&(i, r)| Step::Original(i, r)).collect(),
@@ -308,4 +312,41 @@ fn collect<'a>(
         steps.push(Step::Original(index, r));
     }
     Ok(products)
+}
+
+pub(super) fn emit_entity_materials(
+    body: &mut SourceWriter,
+    document: &Document,
+    bindings: &LiftContext<'_>,
+    part_name: &str,
+    part_index: usize,
+    part_order: &[String],
+) {
+    let prefix = format!("{part_name}/");
+    for (entity_id, material) in &document.entity_materials {
+        let resolved = bindings.definition(entity_id).unwrap_or(entity_id.as_str());
+        let local = if let Some(stripped) = resolved
+            .strip_prefix(&prefix)
+            .filter(|rest| !rest.contains('/'))
+        {
+            Some(stripped)
+        } else if part_index == 0
+            && !part_order.iter().any(|other| {
+                resolved
+                    .strip_prefix(&format!("{other}/"))
+                    .is_some_and(|rest| !rest.contains('/'))
+            })
+        {
+            Some(resolved)
+        } else {
+            None
+        };
+        if let Some(target) = local {
+            body.push_line(&format!(
+                "        .material({}, {})",
+                rust_str(target),
+                rust_str(material)
+            ));
+        }
+    }
 }

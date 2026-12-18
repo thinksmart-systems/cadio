@@ -101,6 +101,7 @@ pub struct Part {
     confirmations: Vec<Confirmation>,
     placement: crate::placement::Placement,
     pub(crate) custom_features: Vec<CustomFeatureInstance>,
+    pub(crate) entity_materials: BTreeMap<String, String>,
 }
 
 impl Part {
@@ -115,6 +116,7 @@ impl Part {
             confirmations: Vec::new(),
             placement: crate::placement::Placement::origin(),
             custom_features: Vec::new(),
+            entity_materials: BTreeMap::new(),
         }
     }
 
@@ -149,16 +151,6 @@ impl Part {
         };
         self.bindings.insert(qualified_target, expr.into());
         self
-    }
-
-    /// The named parameter expressions declared on this part.
-    pub fn parameters(&self) -> &BTreeMap<String, String> {
-        &self.parameters
-    }
-
-    /// The parameter bindings declared on this part.
-    pub fn bindings(&self) -> &BTreeMap<String, String> {
-        &self.bindings
     }
 
     /// Say where this part sits in the design. A part that never says sits at the origin.
@@ -320,6 +312,7 @@ impl Part {
         document.parameters = self.parameters.clone();
         document.bindings = self.bindings.clone();
         document.custom_features = self.custom_features.clone();
+        document.entity_materials = self.entity_materials.clone();
         for record in self.lower() {
             document.push(record);
         }

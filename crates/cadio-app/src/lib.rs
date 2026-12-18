@@ -14,6 +14,7 @@ pub mod agent_cli;
 mod dimension_edit;
 pub mod distribution;
 pub mod drawing;
+pub mod eval_cli;
 
 #[cfg(feature = "nsh-workbench")]
 pub(crate) mod gallery;

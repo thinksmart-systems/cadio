@@ -834,6 +834,11 @@ const METHOD_DOCS: &[(&str, &str, &str)] = &[
         "Extrude a profile or inline `LoftSection` with optional thin-wall thickness or geometric limit (`Offset`, `Next`, `ThroughAll`, `Last`, `UntilGeometry`).",
     ),
     (
+        "material",
+        "Part::material(self, entity, material) -> Part",
+        "Assign a persisted PBR material preset or loaded pack name to `entity` (e.g. `brushed_aluminum`, `anodized_black`, `carbon_fiber`, `knurled_steel`, `matte_abs`, `rubber_grip`).",
+    ),
+    (
         "fillet",
         "Part::fillet(self, id, target, radius) -> Part",
         "Round vertical edges of `target` by `radius` mm.",

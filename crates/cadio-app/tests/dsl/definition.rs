@@ -105,3 +105,220 @@ fn a_mirror_creates_the_placed_body_and_a_datum_leaves_it_alone() {
         assert!((centre[2] + 3.).abs() < 1e-6, "{centre:?}");
     }
 }
+
+#[test]
+fn rust_dsl_material_assignments_round_trip_and_cli_eval_pipeline_works() {
+    let source = r#"
+        use cadio_design::Part;
+        pub fn housing() -> Part {
+            Part::new("housing")
+                .box_("base", 30.0, 20.0, 4.0, 4.0)
+                .material("base", "carbon_fiber")
+                .material("asm/bolt#1", "rubber_grip")
+        }
+    "#;
+    let evaluated = cadio_design::eval_rust_dsl(source).expect("eval Rust DSL with material");
+    assert_eq!(
+        evaluated
+            .document
+            .entity_materials
+            .get("housing/base")
+            .map(String::as_str),
+        Some("carbon_fiber")
+    );
+    assert_eq!(
+        evaluated
+            .document
+            .entity_materials
+            .get("asm/bolt#1")
+            .map(String::as_str),
+        Some("rubber_grip")
+    );
+    let text = evaluated.document.to_text();
+    assert!(text.contains("! material housing/base carbon_fiber\n"));
+    assert!(text.contains("! material asm/bolt#1 rubber_grip\n"));
+    let parsed = cadio_model::Document::parse(&text).expect("parse serialized .cadio");
+    let lifted = cadio_design::lift_document(&parsed);
+    assert!(
+        lifted
+            .source
+            .contains(".material(\"base\", \"carbon_fiber\")"),
+        "lifted source must retain .material():\n{}",
+        lifted.source
+    );
+    assert!(
+        lifted
+            .source
+            .contains(".material(\"asm/bolt#1\", \"rubber_grip\")"),
+        "lifted source must retain assembly occurrence material:\n{}",
+        lifted.source
+    );
+    let re_eval = cadio_design::eval_rust_dsl(&lifted.source).expect("re-eval lifted source");
+    assert_eq!(
+        re_eval.document.entity_materials,
+        evaluated.document.entity_materials
+    );
+
+    // Removing a DSL-owned `.material(...)` on re-evaluation clears the obsolete assignment.
+    let mut d = Driver::new();
+    d.call("doc.apply_rust_dsl", json!({ "source": source }))
+        .unwrap();
+    assert_eq!(
+        d.session()
+            .entity_materials()
+            .get("housing/base")
+            .map(String::as_str),
+        Some("carbon_fiber")
+    );
+    let source_without_material = r#"
+        use cadio_design::Part;
+        pub fn housing() -> Part {
+            Part::new("housing")
+                .box_("base", 30.0, 20.0, 4.0, 4.0)
+        }
+    "#;
+    d.call(
+        "doc.apply_rust_dsl",
+        json!({ "source": source_without_material }),
+    )
+    .unwrap();
+    assert!(
+        !d.session().entity_materials().contains_key("housing/base"),
+        "removing DSL-owned .material() must clear it on re-evaluation"
+    );
+
+    // End-to-end `cadio eval` CLI pipeline: Rust DSL -> .cadio + .step + PNG + JSON report.
+    let tmp = std::env::temp_dir().join(format!("cadio-eval-cli-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let dsl_path = tmp.join("housing.rs");
+    let cadio_out = tmp.join("housing.cadio");
+    let step_out = tmp.join("housing.step");
+    let png_out = tmp.join("iso.png");
+    let sec_out = tmp.join("section.png");
+    let report_out = tmp.join("report.json");
+    std::fs::write(&dsl_path, source).unwrap();
+
+    let exit = cadio_app::eval_cli::run(vec![
+        dsl_path.display().to_string(),
+        "--save".to_owned(),
+        cadio_out.display().to_string(),
+        "--export-step".to_owned(),
+        step_out.display().to_string(),
+        "--render".to_owned(),
+        png_out.display().to_string(),
+        "--section".to_owned(),
+        format!("z=0:{}", sec_out.display()),
+        "--width".to_owned(),
+        "320".to_owned(),
+        "--height".to_owned(),
+        "240".to_owned(),
+        "--report-json".to_owned(),
+        report_out.display().to_string(),
+    ]);
+    assert_eq!(exit, std::process::ExitCode::SUCCESS);
+    assert!(
+        std::fs::read_to_string(&cadio_out)
+            .unwrap()
+            .contains("! material housing/base carbon_fiber")
+    );
+    assert!(
+        std::fs::read_to_string(&step_out)
+            .unwrap()
+            .contains("ISO-10303-21;")
+    );
+    assert!(std::fs::metadata(&png_out).unwrap().len() > 500);
+    assert!(std::fs::metadata(&sec_out).unwrap().len() > 500);
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&report_out).unwrap()).unwrap();
+    assert_eq!(report["bodies"], json!(1));
+
+    // Relative output paths must resolve against cwd so Host path policy accepts them.
+    let rel_name = format!("target/cadio-eval-rel-test-{}.cadio", std::process::id());
+    let rel_exit = cadio_app::eval_cli::run(vec![
+        dsl_path.display().to_string(),
+        "--save".to_owned(),
+        rel_name.clone(),
+        "--report-json".to_owned(),
+        report_out.display().to_string(),
+    ]);
+    assert_eq!(rel_exit, std::process::ExitCode::SUCCESS);
+    assert!(
+        std::fs::read_to_string(&rel_name)
+            .unwrap()
+            .contains("! material housing/base carbon_fiber")
+    );
+    let _ = std::fs::remove_file(&rel_name);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn part_program_and_lifted_occurrence_materials_preserve_identities() {
+    use cadio_design::{Part, lift_document};
+    use cadio_model::{Document, DocumentId, Record, Unit};
+
+    // Single-part builders (`Part::program` / `Part::text`) must carry `.material(...)`.
+    let part = Part::new("housing")
+        .box_("base", 30.0, 20.0, 4.0, 4.0)
+        .material("base", "brushed_titanium");
+    let single_doc = part.program(Unit::Millimetre);
+    assert_eq!(
+        single_doc
+            .entity_materials
+            .get("housing/base")
+            .map(String::as_str),
+        Some("brushed_titanium")
+    );
+    assert!(
+        part.text(Unit::Millimetre)
+            .contains("! material housing/base brushed_titanium")
+    );
+
+    // Lifting an occurrence moved into the flat assembly must remap its material target.
+    let mut doc = Document::new(DocumentId::new("asm").unwrap(), "asm", Unit::Millimetre);
+    doc.push(Record::new(
+        "housing/base",
+        "doc.create_body",
+        json!({
+            "kind": "box",
+            "x": 10.0,
+            "y": 10.0,
+            "z": 10.0,
+            "origin": [0.0, 0.0, 0.0]
+        }),
+    ));
+    let mut occ = Record::new(
+        "housing/copy",
+        "doc.occurrence",
+        json!({
+            "definition": "housing/base",
+            "x": 25.0,
+            "y": 0.0,
+            "z": 0.0,
+            "quantity": 1
+        }),
+    );
+    occ.resolved
+        .insert("created".to_owned(), vec!["housing/copy".to_owned()]);
+    doc.push(occ);
+    doc.entity_materials
+        .insert("housing/copy".to_owned(), "anodized_cobalt".to_owned());
+
+    let lifted = lift_document(&doc);
+    assert!(
+        lifted
+            .source
+            .contains(r#".material("assembly/housing/base#1", "anodized_cobalt")"#),
+        "expected lifted occurrence material to remap to assembly/housing/base#1, got:\n{}",
+        lifted.source
+    );
+    let re_eval = cadio_design::eval_rust_dsl(&lifted.source).unwrap();
+    assert_eq!(
+        re_eval
+            .document
+            .entity_materials
+            .get("assembly/housing/base#1")
+            .map(String::as_str),
+        Some("anodized_cobalt")
+    );
+}

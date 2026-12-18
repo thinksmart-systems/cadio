@@ -495,6 +495,23 @@ impl EvalCtx<'_> {
                 });
                 Ok(Value::Part(tp))
             }
+            "material" => {
+                check_arity(method, args, 2, span, self.source)?;
+                let entity = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
+                let material = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
+                if !cadio_model::document::is_valid_anchor_feature_id(&entity) {
+                    return Err(self
+                        .source
+                        .err(span, format!("invalid material entity id `{entity}`")));
+                }
+                if !cadio_model::document::is_valid_material_name(&material) {
+                    return Err(self
+                        .source
+                        .err(span, format!("invalid material name `{material}`")));
+                }
+                tp.part = tp.part.material(&entity, &material);
+                Ok(Value::Part(tp))
+            }
             "fillet_selected" => {
                 check_arity(method, args, 4, span, self.source)?;
                 self.eval_fillet_selected(tp, args, arg_exprs, line, span)

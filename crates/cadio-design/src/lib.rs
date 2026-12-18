@@ -109,6 +109,11 @@ pub fn emit(parts: &[Part], manifest: &Manifest) -> Document {
         document
             .custom_features
             .extend(part.custom_features().iter().cloned());
+        for (entity, material) in part.entity_materials() {
+            document
+                .entity_materials
+                .insert(entity.clone(), material.clone());
+        }
         for record in part.lower() {
             document.push(record);
         }

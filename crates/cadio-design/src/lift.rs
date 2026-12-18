@@ -194,12 +194,28 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
         &assembly_records,
     );
 
+    let mut chosen_ids_by_part: BTreeMap<String, BTreeMap<usize, String>> = BTreeMap::new();
+    for part_name in &part_order {
+        let items = part_records
+            .get(part_name)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        chosen_ids_by_part.insert(part_name.clone(), bindings.choose_ids(part_name, items));
+    }
+    if !assembly_records.is_empty()
+        && !assembly_records
+            .iter()
+            .any(|(_, r)| r.params.get("assembly_path").is_some())
+    {
+        bindings.flat_assembly_bind = Some(bindings.bind_placements("assembly", &assembly_records));
+    }
+
     let mut body = SourceWriter::default();
     let mut used_fn_names = BTreeSet::new();
     let mut part_fn_names = Vec::new();
     let mut part_entries = Vec::new();
 
-    for part_name in &part_order {
+    for (part_index, part_name) in part_order.iter().enumerate() {
         let fn_name = unique_ident(&sanitize_ident(part_name, "part"), &mut used_fn_names);
         part_fn_names.push(fn_name.clone());
         part_entries.push(part_name.clone());
@@ -208,6 +224,7 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
             .get(part_name)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
+        let chosen_ids = chosen_ids_by_part.remove(part_name).unwrap_or_default();
         let let_names = part_params
             .get(part_name.as_str())
             .map(Vec::as_slice)
@@ -221,11 +238,25 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
         body.push_line(&format!("pub fn {fn_name}() -> Part {{"));
         emit_param_decls(&mut body, &document.parameters, let_names);
         body.push_str(&format!("    Part::new({})", rust_str(part_name)));
-
         body.push_line("");
         if !items.is_empty() {
-            emit_part_body(&mut body, &mut imports, &mut bindings, part_name, items);
+            emit_part_body(
+                &mut body,
+                &mut imports,
+                &mut bindings,
+                part_name,
+                items,
+                &chosen_ids,
+            );
         }
+        mounts::emit_entity_materials(
+            &mut body,
+            document,
+            &bindings,
+            part_name,
+            part_index,
+            &part_order,
+        );
         body.push_line("}");
     }
 
@@ -386,9 +417,8 @@ fn emit_part_body(
     bindings: &mut LiftContext<'_>,
     part_name: &str,
     items: &[(usize, &Record, String)],
+    chosen_ids: &BTreeMap<usize, String>,
 ) {
-    let chosen_ids = bindings.choose_ids(part_name, items);
-
     // Pre-pair `doc.create_profile` with its matching `doc.set_constraints` in the same part.
     let mut profile_by_key: BTreeMap<String, usize> = BTreeMap::new();
     let mut paired_constraints: BTreeMap<usize, (usize, &Record, SetConstraintsParams)> =

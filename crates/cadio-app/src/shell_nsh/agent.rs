@@ -131,6 +131,13 @@ impl Drop for Listener {
     }
 }
 
+static CLI_AGENT_STARTUP: AtomicBool = AtomicBool::new(false);
+
+/// Request starting the local Unix-socket agent listener on desktop launch (`cadio --agent`).
+pub fn request_agent_startup() {
+    CLI_AGENT_STARTUP.store(true, Ordering::Relaxed);
+}
+
 pub(super) fn mount(
     workbench: Rc<RefCell<Workbench>>,
     core: Rc<RefCell<AgentCore>>,
@@ -166,7 +173,10 @@ pub(super) fn mount(
     cleanup(move || {
         close.borrow_mut().take();
     });
-    let startup = Cell::new(std::env::var_os("CADIO_AGENT").is_some_and(|v| v != "0"));
+    let startup = Cell::new(
+        CLI_AGENT_STARTUP.load(Ordering::Relaxed)
+            || std::env::var_os("CADIO_AGENT").is_some_and(|v| v != "0"),
+    );
     effect(move || {
         changed.get();
         let requested = workbench.borrow_mut().take_agent_request();
