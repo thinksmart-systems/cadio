@@ -503,15 +503,17 @@ fn fs_section_cap(in: CapOut) -> @location(0) vec4<f32> {
     let diag = (dot(in.world_pos, u) + dot(in.world_pos, v)) / pitch;
     let fw = max(fwidth(diag), 1.0e-4);
     let dist = abs(fract(diag + 0.5) - 0.5);
-    let stripe_half = 0.085;
-    let stripe = 1.0 - smoothstep(stripe_half - fw, stripe_half + fw, dist);
-    let aa_fade = 1.0 - smoothstep(0.25, 0.45, fw);
+    // Razor-thin ISO technical drafting hairline (~6-7% duty cycle) with crisp fwidth AA
+    let stripe_half = max(0.032, fw * 0.55);
+    let stripe = 1.0 - smoothstep(stripe_half - fw * 0.75, stripe_half + fw * 0.75, dist);
+    let aa_fade = 1.0 - smoothstep(0.22, 0.42, fw);
     let hatch = stripe * aa_fade;
 
     let l_key = normalize(uniforms.light.xyz);
-    let orient = 0.88 + 0.12 * (dot(n, l_key) * 0.5 + 0.5);
-    let fill_tint = vec3<f32>(0.29, 0.35, 0.43) * orient;
-    let stripe_tint = vec3<f32>(0.10, 0.13, 0.18) * orient;
+    let orient = 0.93 + 0.07 * (dot(n, l_key) * 0.5 + 0.5);
+    // Calm matte charcoal-slate fill with subtle lighter technical hairline strokes
+    let fill_tint = vec3<f32>(0.15, 0.18, 0.23) * orient;
+    let stripe_tint = vec3<f32>(0.27, 0.31, 0.38) * orient;
     let colour = mix(fill_tint, stripe_tint, hatch);
     return vec4<f32>(colour, 1.0);
 }

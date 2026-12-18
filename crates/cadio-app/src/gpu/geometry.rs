@@ -351,7 +351,7 @@ pub(super) fn section_cap_quad(
     let origin = sub(center, scale(n, signed));
     let (u, v) = basis(n);
     let half = radius * 3.0;
-    let pitch = (radius / 10.0).max(0.05);
+    let pitch = (radius / 18.0).max(0.05);
     let corner = |su: f32, sv: f32| {
         let pos = add(origin, add(scale(u, su * half), scale(v, sv * half)));
         Vertex {
