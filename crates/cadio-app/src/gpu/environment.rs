@@ -3,8 +3,10 @@
 use super::{dot, normalize};
 use wgpu::util::DeviceExt as _;
 
-const SIZE: u32 = 64;
+const SIZE: u32 = 128;
 const LEVELS: u32 = 4;
+/// Peak linear radiance encoded into the filterable UNORM studio cubemap via `sqrt(c / HDR_PEAK)`.
+const HDR_PEAK: f32 = 6.0;
 
 fn studio() -> Vec<u8> {
     let mut pixels = Vec::new();
@@ -13,6 +15,7 @@ fn studio() -> Vec<u8> {
             let width = SIZE >> level;
             let coord = |i: u32| (2 * i + 1) as f32 / width as f32 - 1.;
             let roughness = level as f32 / (LEVELS - 1) as f32;
+            let rough4 = roughness.powi(4);
             for y in 0..width {
                 for x in 0..width {
                     let (u, v) = (coord(x), coord(y));
@@ -24,10 +27,9 @@ fn studio() -> Vec<u8> {
                         4 => [u, -v, 1.],
                         _ => [-u, -v, -1.],
                     });
-                    // Spherical Gaussian softboxes. Broaden their variance
-                    // with the microfacet slope and reduce peak radiance.
-                    let panel = |axis, variance: f32| {
-                        let spread = variance + 0.5 * roughness.powi(4);
+                    // Spherical Gaussian softboxes with smooth microfacet lobe broadening.
+                    let panel = |axis: [f32; 3], variance: f32| {
+                        let spread = variance + 0.50 * rough4;
                         variance / spread * ((dot(ray, normalize(axis)) - 1.) / spread).exp()
                     };
                     let key = panel([0.56, 0.76, 0.33], 0.14);
@@ -39,8 +41,12 @@ fn studio() -> Vec<u8> {
                         ambient + 1.80 * key + 1.27 * rim + 0.84 * fill,
                         ambient + 1.73 * key + 1.39 * rim + 0.96 * fill,
                     ];
-                    // Store linear radiance in [0,3] using a filterable UNORM image.
-                    pixels.extend(rgb.map(|channel| (channel * 85.).round() as u8));
+                    // Gamma-2 HDR encoding in [0, HDR_PEAK] preserves dark studio precision
+                    // while remaining universally filterable on all WebGPU/Vulkan/lavapipe targets.
+                    pixels.extend(rgb.map(|channel| {
+                        let encoded = (channel / HDR_PEAK).clamp(0.0, 1.0).sqrt();
+                        (encoded * 255.0).round() as u8
+                    }));
                     pixels.push(255);
                 }
             }

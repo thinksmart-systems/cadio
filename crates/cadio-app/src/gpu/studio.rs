@@ -10,8 +10,13 @@ pub(super) const MOUNT_Z: f32 = 26.;
 /// value change across facets, so a lighter stroke suffices over shaded faces.
 pub(super) fn edge_colour(renderer: &super::Renderer) -> [f32; 4] {
     let mut colour = renderer.edge_colour.get();
-    if renderer.material.get() == super::MaterialPreset::Aluminum
-        && renderer.faces.get()
+    if matches!(
+        renderer.material.get(),
+        super::MaterialPreset::Aluminum
+            | super::MaterialPreset::BrushedAluminum
+            | super::MaterialPreset::AnodizedBlack
+            | super::MaterialPreset::KnurledSteel
+    ) && renderer.faces.get()
         && !renderer.ghost.get()
         && !renderer.section_active()
     {

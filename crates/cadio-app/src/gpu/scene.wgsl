@@ -84,44 +84,68 @@ fn unpack_normal(sample: vec3<f32>, flip_y: bool, strength: f32) -> vec3<f32> {
 
 fn radiance(direction: vec3<f32>, roughness: f32) -> vec3<f32> {
     let lod = roughness * f32(textureNumLevels(studio) - 1u);
-    return 3.0 * textureSampleLevel(studio, studio_filter, direction, lod).rgb;
+    let raw = textureSampleLevel(studio, studio_filter, direction, lod).rgb;
+    return 6.0 * raw * raw;
+}
+
+// ACES Filmic tone mapping (Narkowicz 2015 fit) for textured PBR materials:
+// rolls bright HDR metallic highlights smoothly into [0, 1] with rich shadow contrast.
+fn aces_filmic(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // A direct key supplements the broad studio. GGX distribution and
-// height-correlated Smith masking, with a finite light angular radius.
-fn key_specular(n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+// height-correlated Smith masking, with configurable specular floor (`min_a2`).
+fn key_specular(n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>, min_a2: f32) -> vec3<f32> {
     let l = normalize(uniforms.light.xyz);
-    let nl = max(dot(n,l), 0.0);
-    let nv = max(dot(n,v), 0.0);
-    let h = (v+l) * inverseSqrt(max(dot(v+l, v+l), 1e-6));
-    let nh = clamp(dot(n,h), 0.0, 1.0);
-    let a2 = max(pow(roughness, 4.0), 0.04);
-    let denom = nh * nh * (a2-1.0) + 1.0;
+    let nl = max(dot(n, l), 0.0);
+    let nv = max(dot(n, v), 0.0);
+    let h = (v + l) * inverseSqrt(max(dot(v + l, v + l), 1e-6));
+    let nh = clamp(dot(n, h), 0.0, 1.0);
+    let a2 = max(pow(roughness, 4.0), min_a2);
+    let denom = nh * nh * (a2 - 1.0) + 1.0;
     let distribution = a2 / (3.141593 * denom * denom);
-    let masking = nl * sqrt(nv*nv*(1.0-a2) + a2) + nv * sqrt(nl*nl*(1.0-a2) + a2);
-    let fresnel = mix(f0, vec3<f32>(1.0), pow(1.0-clamp(dot(v,h),0.0,1.0),5.0));
+    let masking = nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2);
+    let fresnel = mix(f0, vec3<f32>(1.0), pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0));
     return fresnel * distribution * (0.5 * nl / max(masking, 1e-5));
 }
 
-// Schlick Fresnel with a roughness-limited grazing response. Metals tint
-// reflected light and contribute no diffuse term.
+// High-dynamic industrial PBR shading for textured materials (engineering presets and
+// external PBR packs): unclamped metallic specular lobe, directional key + IBL contrast
+// shaping (no flat 0.76 washout), and ACES Filmic tone mapping.
 fn shade_studio_ao(n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, roughness: f32, metal: f32, ao: f32) -> vec3<f32> {
+    let l = normalize(uniforms.light.xyz);
+    let nl = max(dot(n, l), 0.0);
     let f0 = mix(vec3<f32>(0.04), base, metal);
-    let grazing = pow(1.0 - clamp(dot(n, v),0.0,1.0), 5.0);
+    let grazing = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 5.0);
     let fresnel = mix(f0, max(f0, vec3<f32>(1.0 - roughness)), grazing);
-    let reflected = radiance(reflect(-v, n), roughness);
-    // A neutral diffuse return from the studio walls softens the broadest lobe.
-    let bounce = mix(vec3<f32>(0.76), radiance(n, 1.0), 0.55) * ao;
-    let spec_ao = mix(0.55, 1.0, ao);
-    let lit = 1.25 * key_specular(n, v, roughness, f0) + fresnel * reflected * spec_ao
-            + (1.0 - fresnel) * (1.0 - metal) * base * bounce;
-    // Roll high radiance into the display range without clipping bright panels.
-    let high = max(lit - 0.65, vec3<f32>(0.0));
-    return min(lit, vec3<f32>(0.65)) + high / (1.0 + high / 0.35);
+    // Contrast-shape the studio IBL reflection for textured PBR so metals reflect deep
+    // studio shadows alternating with bright softbox ribbons.
+    let raw_refl = radiance(reflect(-v, n), roughness);
+    let reflected = pow(max(raw_refl * 0.78, vec3<f32>(0.0)), vec3<f32>(1.65)) * 1.95;
+    let irradiance = radiance(n, 1.0) * 0.42 + vec3<f32>(0.78) * nl;
+    let diffuse = (1.0 - fresnel) * (1.0 - metal) * base * irradiance * ao;
+    let spec_ao = mix(0.28, 1.0, ao);
+    let spec = (1.65 * key_specular(n, v, roughness, f0, 0.004) + fresnel * reflected) * spec_ao;
+    return aces_filmic((diffuse + spec) * 0.72);
 }
 
+// Calibrated smooth Studio shading for untextured CAD viewport presets (Clay, Aluminum, Slate, Acrylic).
 fn shade_studio(n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, roughness: f32, metal: f32) -> vec3<f32> {
-    return shade_studio_ao(n, v, base, roughness, metal, 1.0);
+    let f0 = mix(vec3<f32>(0.04), base, metal);
+    let grazing = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 5.0);
+    let fresnel = mix(f0, max(f0, vec3<f32>(1.0 - roughness)), grazing);
+    let reflected = radiance(reflect(-v, n), roughness);
+    let bounce = mix(vec3<f32>(0.76), radiance(n, 1.0), 0.55);
+    let lit = 1.25 * key_specular(n, v, roughness, f0, 0.04) + fresnel * reflected
+            + (1.0 - fresnel) * (1.0 - metal) * base * bounce;
+    let high = max(lit - 0.65, vec3<f32>(0.0));
+    return min(lit, vec3<f32>(0.65)) + high / (1.0 + high / 0.35);
 }
 
 struct In {
