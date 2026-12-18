@@ -178,14 +178,35 @@ pub(super) fn build_evaluated_design(
         let at_line = source.map_or(1, |m| m.line);
         let meta_opt =
             placement::mount_fields(&ctx.assemblies, &leaf, driven_by.get(&leaf.id), at_line);
+        let resolved_def = crate::definition_of(&raw_parts, &leaf.definition);
         let record = leaf
-            .record(
-                &raw_assemblies,
-                crate::definition_of(&raw_parts, &leaf.definition),
-            )
+            .record(&raw_assemblies, resolved_def.clone())
             .map_err(|err| DslEvalError::new(at_line, 1, err))?;
         let record_index = document.program.len();
         let record_id = leaf.id;
+        if !document.entity_materials.contains_key(&record_id) {
+            let inherited = resolved_def
+                .as_deref()
+                .and_then(|def| document.entity_materials.get(def))
+                .or_else(|| document.entity_materials.get(&leaf.definition))
+                .or_else(|| {
+                    raw_parts
+                        .iter()
+                        .find(|p| p.name() == leaf.definition)
+                        .and_then(|part| {
+                            part.features()
+                                .iter()
+                                .rev()
+                                .find_map(|f| document.entity_materials.get(&f.id.qualified()))
+                        })
+                })
+                .cloned();
+            if let Some(material) = inherited {
+                document
+                    .entity_materials
+                    .insert(record_id.clone(), material);
+            }
+        }
         document.push(record.at(SourceLocation::new("src/lib.rs", at_line as u32)));
         if let Some(meta) = meta_opt {
             for entry in &meta.fields {

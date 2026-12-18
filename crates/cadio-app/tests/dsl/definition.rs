@@ -373,3 +373,224 @@ fn cadio_eval_animate_param_renders_distinct_motion_frames_and_rejects_unknown_p
     assert_ne!(bad_exit, std::process::ExitCode::SUCCESS);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn assembly_occurrences_inherit_part_materials_while_explicit_overrides_win() {
+    let source = r#"
+        use cadio_design::{Assembly, Part, Placement, mm};
+        pub fn crankcase() -> Part {
+            Part::new("crankcase")
+                .box_("block", 40.0, 30.0, 10.0, 10.0)
+                .fillet("rounded", "block", 1.5)
+                .material("block", "brushed_aluminum")
+        }
+        pub fn cylinder() -> Part {
+            Part::new("cylinder")
+                .box_("body", 16.0, 16.0, 12.0, 12.0)
+                .fillet("rounded", "body", 1.0)
+                .material("rounded", "anodized_cobalt")
+                .material("v_twin_engine/cylinder#2", "carbon_fiber")
+        }
+        pub fn v_twin_engine() -> Result<Assembly, String> {
+            let mut assembly = Assembly::new("v_twin_engine");
+            assembly = assembly.place("crankcase", Placement::origin(), 1)?;
+            assembly = assembly.place("cylinder", Placement::at(mm(60.0), mm(0.0), mm(0.0)), 1)?;
+            assembly = assembly.place("cylinder", Placement::at(mm(-60.0), mm(0.0), mm(0.0)), 1)?;
+            Ok(assembly)
+        }
+    "#;
+    let evaluated = cadio_design::eval_rust_dsl(source).expect("eval assembly with materials");
+    assert_eq!(
+        evaluated
+            .document
+            .entity_materials
+            .get("v_twin_engine/crankcase#1")
+            .map(String::as_str),
+        Some("brushed_aluminum"),
+        "occurrence must inherit material from resolved part body"
+    );
+    assert_eq!(
+        evaluated
+            .document
+            .entity_materials
+            .get("v_twin_engine/cylinder#1")
+            .map(String::as_str),
+        Some("anodized_cobalt"),
+        "occurrence must inherit material from part's final feature"
+    );
+    assert_eq!(
+        evaluated
+            .document
+            .entity_materials
+            .get("v_twin_engine/cylinder#2")
+            .map(String::as_str),
+        Some("carbon_fiber"),
+        "explicit per-occurrence material override must win over inherited part material"
+    );
+
+    let mut d = Driver::new();
+    d.call("doc.apply_rust_dsl", json!({ "source": source }))
+        .unwrap();
+    assert_eq!(
+        d.session()
+            .entity_materials()
+            .get("v_twin_engine/crankcase#1")
+            .map(String::as_str),
+        Some("brushed_aluminum")
+    );
+    assert_eq!(
+        d.session()
+            .entity_materials()
+            .get("v_twin_engine/cylinder#1")
+            .map(String::as_str),
+        Some("anodized_cobalt")
+    );
+    assert_eq!(
+        d.session()
+            .entity_materials()
+            .get("v_twin_engine/cylinder#2")
+            .map(String::as_str),
+        Some("carbon_fiber")
+    );
+
+    // An explicit session-level `view.material` override on an occurrence must survive an
+    // unrelated Rust source edit instead of being overwritten by the unchanged inherited default.
+    d.call(
+        "view.material",
+        json!({
+            "entity": "v_twin_engine/crankcase#1",
+            "material": "rubber_grip"
+        }),
+    )
+    .unwrap();
+    let edited_source = source.replace("40.0, 30.0", "42.0, 30.0");
+    d.call("doc.apply_rust_dsl", json!({ "source": edited_source }))
+        .unwrap();
+    assert_eq!(
+        d.session()
+            .entity_materials()
+            .get("v_twin_engine/crankcase#1")
+            .map(String::as_str),
+        Some("rubber_grip"),
+        "session-level occurrence override must survive unrelated Rust edits"
+    );
+}
+
+#[test]
+fn cadio_eval_reports_assembly_interferences_and_enforces_strict_mode() {
+    let colliding_source = r#"
+        use cadio_design::{Assembly, Part, Placement, mm};
+        pub fn block_a() -> Part {
+            Part::new("block_a").box_("body", 20.0, 20.0, 10.0, 10.0)
+        }
+        pub fn block_b() -> Part {
+            Part::new("block_b").box_("body", 20.0, 20.0, 10.0, 10.0)
+        }
+        pub fn clash_asm() -> Result<Assembly, String> {
+            let mut assembly = Assembly::new("clash_asm");
+            assembly = assembly.place("block_a", Placement::origin(), 1)?;
+            assembly = assembly.place("block_b", Placement::at(mm(5.0), mm(0.0), mm(0.0)), 1)?;
+            Ok(assembly)
+        }
+    "#;
+    let clear_source = r#"
+        use cadio_design::{Assembly, Part, Placement, mm};
+        pub fn block_a() -> Part {
+            Part::new("block_a").box_("body", 20.0, 20.0, 10.0, 10.0)
+        }
+        pub fn block_b() -> Part {
+            Part::new("block_b").box_("body", 20.0, 20.0, 10.0, 10.0)
+        }
+        pub fn clear_asm() -> Result<Assembly, String> {
+            let mut assembly = Assembly::new("clear_asm");
+            assembly = assembly.place("block_a", Placement::origin(), 1)?;
+            assembly = assembly.place("block_b", Placement::at(mm(40.0), mm(0.0), mm(0.0)), 1)?;
+            Ok(assembly)
+        }
+    "#;
+
+    let tmp = std::env::temp_dir().join(format!(
+        "cadio-eval-interference-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let clash_path = tmp.join("clash.rs");
+    let clear_path = tmp.join("clear.rs");
+    let clash_report_path = tmp.join("clash_report.json");
+    let strict_report_path = tmp.join("strict_report.json");
+    let clear_report_path = tmp.join("clear_report.json");
+    std::fs::write(&clash_path, colliding_source).unwrap();
+    std::fs::write(&clear_path, clear_source).unwrap();
+
+    // Non-strict mode reports the collision in JSON and exits 0.
+    let exit_warn = cadio_app::eval_cli::run(vec![
+        clash_path.display().to_string(),
+        "--report-json".to_owned(),
+        clash_report_path.display().to_string(),
+    ]);
+    assert_eq!(exit_warn, std::process::ExitCode::SUCCESS);
+    let clash_report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&clash_report_path).unwrap()).unwrap();
+    assert_eq!(clash_report["interference_count"], json!(1));
+    let pairs = clash_report["interferences"].as_array().unwrap();
+    assert_eq!(pairs.len(), 1);
+    assert!(
+        pairs[0]["overlap_volume"].as_f64().unwrap_or(0.0) > 0.0,
+        "expected positive overlap volume, got {pairs:?}"
+    );
+
+    // Strict mode fails with non-zero exit when interference_count > 0.
+    let exit_strict_fail = cadio_app::eval_cli::run(vec![
+        clash_path.display().to_string(),
+        "--strict-interference".to_owned(),
+        "--report-json".to_owned(),
+        strict_report_path.display().to_string(),
+    ]);
+    assert_ne!(exit_strict_fail, std::process::ExitCode::SUCCESS);
+    let strict_report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&strict_report_path).unwrap()).unwrap();
+    assert_eq!(strict_report["interference_count"], json!(1));
+
+    // Non-colliding assembly passes under --strict-interference with interference_count == 0,
+    // and --render-mode rt --spp <N> produces a valid PNG (using RT or graceful fallback).
+    let rt_png_path = tmp.join("clear_rt.png");
+    let exit_clear = cadio_app::eval_cli::run(vec![
+        clear_path.display().to_string(),
+        "--strict-interference".to_owned(),
+        "--render".to_owned(),
+        rt_png_path.display().to_string(),
+        "--render-mode".to_owned(),
+        "rt".to_owned(),
+        "--spp".to_owned(),
+        "8".to_owned(),
+        "--width".to_owned(),
+        "200".to_owned(),
+        "--height".to_owned(),
+        "150".to_owned(),
+        "--report-json".to_owned(),
+        clear_report_path.display().to_string(),
+    ]);
+    assert_eq!(exit_clear, std::process::ExitCode::SUCCESS);
+    assert!(std::fs::metadata(&rt_png_path).unwrap().len() > 500);
+    let clear_report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&clear_report_path).unwrap()).unwrap();
+    assert_eq!(clear_report["interference_count"], json!(0));
+    assert_eq!(clear_report["interferences"], json!([]));
+
+    // Invalid --render-mode and --spp values are rejected.
+    let bad_mode = cadio_app::eval_cli::run(vec![
+        clear_path.display().to_string(),
+        "--render-mode".to_owned(),
+        "bogus".to_owned(),
+    ]);
+    assert_ne!(bad_mode, std::process::ExitCode::SUCCESS);
+    let bad_spp = cadio_app::eval_cli::run(vec![
+        clear_path.display().to_string(),
+        "--spp".to_owned(),
+        "0".to_owned(),
+    ]);
+    assert_ne!(bad_spp, std::process::ExitCode::SUCCESS);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
