@@ -187,5 +187,22 @@ fn rust_dsl_material_assignments_round_trip_and_cli_eval_pipeline_works() {
     let report: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&report_out).unwrap()).unwrap();
     assert_eq!(report["bodies"], json!(1));
+
+    // Relative output paths must resolve against cwd so Host path policy accepts them.
+    let rel_name = format!("target/cadio-eval-rel-test-{}.cadio", std::process::id());
+    let rel_exit = cadio_app::eval_cli::run(vec![
+        dsl_path.display().to_string(),
+        "--save".to_owned(),
+        rel_name.clone(),
+        "--report-json".to_owned(),
+        report_out.display().to_string(),
+    ]);
+    assert_eq!(rel_exit, std::process::ExitCode::SUCCESS);
+    assert!(
+        std::fs::read_to_string(&rel_name)
+            .unwrap()
+            .contains("! material housing/base carbon_fiber")
+    );
+    let _ = std::fs::remove_file(&rel_name);
     let _ = std::fs::remove_dir_all(&tmp);
 }

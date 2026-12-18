@@ -272,45 +272,59 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         )?;
     }
 
-    // Register external PBR texture packs without overwriting entity assignments.
-    for (name, dir) in &args.pbr_packs {
-        let allow = allow_scope_for(dir);
+    // Register external PBR texture packs without altering the global default material
+    // of unassigned bodies.
+    if !args.pbr_packs.is_empty() {
+        let prev_global = host.session().view().material_name().to_owned();
+        for (name, dir) in &args.pbr_packs {
+            let abs_dir = resolve_abs_path(dir)?;
+            let allow = allow_scope_for(&abs_dir);
+            call_host(
+                &mut host,
+                "view.material",
+                json!({
+                    "material": name,
+                    "pack_dir": abs_dir.display().to_string(),
+                }),
+                allow,
+            )?;
+        }
         call_host(
             &mut host,
             "view.material",
-            json!({
-                "material": name,
-                "pack_dir": dir.display().to_string(),
-            }),
-            allow,
+            json!({ "material": prev_global }),
+            vec![],
         )?;
     }
 
     if let Some(ref out_path) = args.save {
-        ensure_parent_dir(out_path)?;
+        let abs_out = resolve_abs_path(out_path)?;
+        ensure_parent_dir(&abs_out)?;
         call_host(
             &mut host,
             "doc.save",
-            json!({ "path": out_path.display().to_string() }),
-            allow_scope_for(out_path),
+            json!({ "path": abs_out.display().to_string() }),
+            allow_scope_for(&abs_out),
         )?;
     }
     if let Some(ref out_path) = args.export_step {
-        ensure_parent_dir(out_path)?;
+        let abs_out = resolve_abs_path(out_path)?;
+        ensure_parent_dir(&abs_out)?;
         call_host(
             &mut host,
             "doc.export_step",
-            json!({ "path": out_path.display().to_string() }),
-            allow_scope_for(out_path),
+            json!({ "path": abs_out.display().to_string() }),
+            allow_scope_for(&abs_out),
         )?;
     }
     if let Some(ref out_path) = args.export_stl {
-        ensure_parent_dir(out_path)?;
+        let abs_out = resolve_abs_path(out_path)?;
+        ensure_parent_dir(&abs_out)?;
         call_host(
             &mut host,
             "doc.export_stl",
-            json!({ "path": out_path.display().to_string() }),
-            allow_scope_for(out_path),
+            json!({ "path": abs_out.display().to_string() }),
+            allow_scope_for(&abs_out),
         )?;
     }
 
@@ -445,6 +459,16 @@ fn ensure_parent_dir(path: &Path) -> Result<(), String> {
 fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     ensure_parent_dir(path)?;
     std::fs::write(path, bytes).map_err(|err| format!("cannot write {}: {err}", path.display()))
+}
+
+fn resolve_abs_path(path: &Path) -> Result<PathBuf, String> {
+    if path.is_absolute() {
+        Ok(path.to_path_buf())
+    } else {
+        let cwd = std::env::current_dir()
+            .map_err(|err| format!("cannot resolve working directory: {err}"))?;
+        Ok(cwd.join(path))
+    }
 }
 
 fn allow_scope_for(path: &Path) -> Vec<PathBuf> {
