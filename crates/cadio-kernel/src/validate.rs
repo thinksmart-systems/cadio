@@ -5,7 +5,9 @@
 
 use std::collections::BTreeMap;
 
-use cadio_model::{Body, BodyKind, Coedge, CurveDef, Face, Loop, Point3, Sense, Vector3, VertexId};
+use cadio_model::{
+    Body, BodyKind, Coedge, CurveDef, EdgeId, Face, Loop, Point3, Sense, Vector3, VertexId,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValidationError {
@@ -138,10 +140,10 @@ fn validate_solid(body: &Body) -> Result<(), ValidationError> {
     // inner loops: a face with a hole is an annulus, not a disk, and the plain formula
     // would be wrong by one for each. A closed edge (a circle) ends where it starts,
     // which changes the vertex count, so the check applies only to bodies without one.
-    let closed = body
-        .edges
-        .iter()
-        .any(|edge| edge.vertices[0] == edge.vertices[1]);
+    let closed = body.edges.iter().any(|edge| {
+        let [start, end] = edge.vertex_ids();
+        start == end
+    });
     if closed {
         return Ok(());
     }
@@ -206,11 +208,13 @@ fn validate_wire(body: &Body) -> Result<(), ValidationError> {
     }
     for edge in &body.edges {
         // Two distinct vertices on one point are an edge of no length, whatever its curve says.
-        let [one, two] = edge.vertices;
+        let [one, two] = edge.vertex_ids();
         if one != two {
-            let (Some(a), Some(b)) = (body.vertex(one), body.vertex(two)) else {
+            let (Some(a), Some(b)) = (body.vertex_by_id(one), body.vertex_by_id(two)) else {
                 return Err(ValidationError::DanglingVertex);
             };
+            debug_assert_eq!(a.vertex_id(), one);
+            debug_assert_eq!(b.vertex_id(), two);
             if a.point.distance(b.point) <= edge.tolerance.linear() {
                 return Err(ValidationError::DegenerateEdge);
             }
@@ -218,8 +222,7 @@ fn validate_wire(body: &Body) -> Result<(), ValidationError> {
         let Some(curve) = body.curve(edge.curve) else {
             return Err(ValidationError::DanglingVertex);
         };
-        for id in edge.vertices {
-            let vertex_id = VertexId::from_entity(id);
+        for vertex_id in edge.vertex_ids() {
             let Some(vertex) = body.vertex_by_id(vertex_id) else {
                 return Err(ValidationError::DanglingVertex);
             };
@@ -237,9 +240,9 @@ fn walk_faces(body: &Body, rule: EdgeRule) -> Result<(), ValidationError> {
     if body.shells.is_empty() {
         return Err(ValidationError::EmptyShell);
     }
-    let mut uses: BTreeMap<u64, usize> = BTreeMap::new();
-    let mut forward: BTreeMap<u64, usize> = BTreeMap::new();
-    let mut reversed: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut uses: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    let mut forward: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    let mut reversed: BTreeMap<EdgeId, usize> = BTreeMap::new();
 
     for shell in &body.shells {
         if shell.faces.is_empty() {
@@ -256,10 +259,11 @@ fn walk_faces(body: &Body, rule: EdgeRule) -> Result<(), ValidationError> {
                 check_loop_chain(body, loop_)?;
                 for coedge in &loop_.coedges {
                     check_coedge(body, face, coedge)?;
-                    *uses.entry(coedge.edge.value()).or_default() += 1;
+                    let edge_id = coedge.edge_id();
+                    *uses.entry(edge_id).or_default() += 1;
                     match coedge.sense {
-                        Sense::Forward => *forward.entry(coedge.edge.value()).or_default() += 1,
-                        Sense::Reversed => *reversed.entry(coedge.edge.value()).or_default() += 1,
+                        Sense::Forward => *forward.entry(edge_id).or_default() += 1,
+                        Sense::Reversed => *reversed.entry(edge_id).or_default() += 1,
                     }
                 }
             }
@@ -291,10 +295,13 @@ fn check_loop_chain(body: &Body, loop_: &Loop) -> Result<(), ValidationError> {
     for index in 0..loop_.coedges.len() {
         let this = &loop_.coedges[index];
         let next = &loop_.coedges[(index + 1) % loop_.coedges.len()];
-        let ends = |coedge: &Coedge| {
-            body.edge(coedge.edge).map(|edge| match coedge.sense {
-                Sense::Forward => (edge.vertices[0], edge.vertices[1]),
-                Sense::Reversed => (edge.vertices[1], edge.vertices[0]),
+        let ends = |coedge: &Coedge| -> Option<(VertexId, VertexId)> {
+            body.edge_by_id(coedge.edge_id()).map(|edge| {
+                let [start, end] = edge.vertex_ids();
+                match coedge.sense {
+                    Sense::Forward => (start, end),
+                    Sense::Reversed => (end, start),
+                }
             })
         };
         if let (Some((_, end)), Some((start, _))) = (ends(this), ends(next))
@@ -402,10 +409,11 @@ fn check_coedge(body: &Body, face: &Face, coedge: &Coedge) -> Result<(), Validat
     let Some(curve) = body.curve(edge.curve) else {
         return Err(ValidationError::DanglingVertex);
     };
-    for vertex in edge.vertices {
-        let Some(found) = body.vertex(vertex) else {
+    for vertex_id in edge.vertex_ids() {
+        let Some(found) = body.vertex_by_id(vertex_id) else {
             return Err(ValidationError::DanglingVertex);
         };
+        debug_assert_eq!(found.vertex_id(), vertex_id);
         // A vertex is where its own curve is. Topology alone cannot see a body whose edges
         // and corners have drifted apart, and every consumer of the body would read the
         // curve and the corner as two different facts.
@@ -435,8 +443,8 @@ fn check_tolerance_order(body: &Body) -> Result<(), ValidationError> {
     // The edge's half of the order is read from the edge list, not from the faces: a wire has no face to walk
     // to, and its corners are pinned against its edges just as a solid's are (docs/adr/0038).
     for edge in &body.edges {
-        for id in edge.vertices {
-            if let Some(vertex) = body.vertex(id)
+        for vertex_id in edge.vertex_ids() {
+            if let Some(vertex) = body.vertex_by_id(vertex_id)
                 && vertex.tolerance.linear() < edge.tolerance.linear()
             {
                 return Err(ValidationError::ToleranceOrder);
@@ -447,7 +455,7 @@ fn check_tolerance_order(body: &Body) -> Result<(), ValidationError> {
         for face in &shell.faces {
             for loop_ in &face.loops {
                 for coedge in &loop_.coedges {
-                    let Some(edge) = body.edge(coedge.edge) else {
+                    let Some(edge) = body.edge_by_id(coedge.edge_id()) else {
                         continue;
                     };
                     if edge.tolerance.linear() < face.tolerance.linear() {

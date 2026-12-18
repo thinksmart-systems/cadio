@@ -291,10 +291,10 @@ impl Face {
         if coedges.is_empty() {
             return false;
         }
-        let mut seen: std::collections::BTreeMap<EntityId, (bool, bool)> =
+        let mut seen: std::collections::BTreeMap<EdgeId, (bool, bool)> =
             std::collections::BTreeMap::new();
         for c in coedges {
-            let entry = seen.entry(c.edge).or_insert((false, false));
+            let entry = seen.entry(c.edge_id()).or_insert((false, false));
             match c.sense {
                 Sense::Forward => entry.0 = true,
                 Sense::Reversed => entry.1 = true,
@@ -532,17 +532,28 @@ impl Body {
 
     /// Typed equivalent of [`Body::faces_of_edge`].
     pub fn faces_of_edge_id(&self, id: EdgeId) -> Vec<FaceId> {
-        self.faces_of_edge(id.as_entity())
-            .into_iter()
-            .map(FaceId::from_entity)
-            .collect()
+        let mut faces = Vec::new();
+        for shell in &self.shells {
+            for face in &shell.faces {
+                let uses = face
+                    .loops
+                    .iter()
+                    .any(|loop_| loop_.coedges.iter().any(|coedge| coedge.edge_id() == id));
+                let face_id = face.face_id();
+                if uses && !faces.contains(&face_id) {
+                    faces.push(face_id);
+                }
+            }
+        }
+        faces
     }
 
     /// Typed equivalent of [`Body::edges_of_vertex`].
     pub fn edges_of_vertex_id(&self, id: VertexId) -> Vec<EdgeId> {
-        self.edges_of_vertex(id.as_entity())
-            .into_iter()
-            .map(EdgeId::from_entity)
+        self.edges
+            .iter()
+            .filter(|edge| edge.vertex_ids().contains(&id))
+            .map(Edge::edge_id)
             .collect()
     }
 
@@ -554,16 +565,14 @@ impl Body {
     /// The tolerance one entity states for itself, falling back to the body's when it states none. Every kernel
     /// construction initialises an entity from the body it belongs to.
     pub fn tolerance_of(&self, id: EntityId) -> Tolerance {
-        if let Some(vertex) = self.vertex(id) {
+        if let Some(vertex) = self.vertex_by_id(VertexId::from_entity(id)) {
             return vertex.tolerance;
         }
-        if let Some(edge) = self.edge(id) {
+        if let Some(edge) = self.edge_by_id(EdgeId::from_entity(id)) {
             return edge.tolerance;
         }
-        for face in self.shells.iter().flat_map(|shell| shell.faces.iter()) {
-            if face.id == id {
-                return face.tolerance;
-            }
+        if let Some(face) = self.face_by_id(FaceId::from_entity(id)) {
+            return face.tolerance;
         }
         self.tolerance
     }
@@ -571,27 +580,17 @@ impl Body {
     /// The faces that use an edge, in the body's own order — shells, then faces, then the order of each face's
     /// loops. An edge used twice by one face appears once: the answer is a set, stated in a stable order.
     pub fn faces_of_edge(&self, id: EntityId) -> Vec<EntityId> {
-        let mut faces = Vec::new();
-        for shell in &self.shells {
-            for face in &shell.faces {
-                let uses = face
-                    .loops
-                    .iter()
-                    .any(|loop_| loop_.coedges.iter().any(|coedge| coedge.edge == id));
-                if uses && !faces.contains(&face.id) {
-                    faces.push(face.id);
-                }
-            }
-        }
-        faces
+        self.faces_of_edge_id(EdgeId::from_entity(id))
+            .into_iter()
+            .map(FaceId::as_entity)
+            .collect()
     }
 
     /// The edges that touch a vertex, in the body's own edge order.
     pub fn edges_of_vertex(&self, id: EntityId) -> Vec<EntityId> {
-        self.edges
-            .iter()
-            .filter(|edge| edge.vertices.contains(&id))
-            .map(|edge| edge.id)
+        self.edges_of_vertex_id(VertexId::from_entity(id))
+            .into_iter()
+            .map(EdgeId::as_entity)
             .collect()
     }
 
@@ -606,8 +605,9 @@ impl Body {
     /// The stored curve's direction relative to the edge's ordered vertices.
     /// A closed edge keeps its stated turn since its endpoints coincide.
     pub fn edge_curve_sense(&self, edge: &Edge) -> Sense {
-        if edge.vertices[0] != edge.vertices[1]
-            && let [Some(a), Some(b)] = edge.vertices.map(|id| self.vertex(id))
+        let [start_id, end_id] = edge.vertex_ids();
+        if start_id != end_id
+            && let (Some(a), Some(b)) = (self.vertex_by_id(start_id), self.vertex_by_id(end_id))
             && let Some(curve) = self.curve(edge.curve)
         {
             let start = curve.point_at(0.);

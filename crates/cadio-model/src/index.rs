@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::topology::{Body, Edge, EdgeId, EntityId, Vertex, VertexId};
+use crate::topology::{Body, Edge, EdgeId, EntityId, FaceId, Vertex, VertexId};
 
 /// Where each entity of one kind stands, by id, plus its neighbours.
 ///
@@ -150,27 +150,29 @@ impl BodyIndex {
             body.vertices
                 .iter()
                 .enumerate()
-                .map(|(position, vertex)| (vertex.id.value(), position as u32))
+                .map(|(position, vertex)| (vertex.vertex_id().value(), position as u32))
                 .collect(),
         );
         let edges = positions(
             body.edges
                 .iter()
                 .enumerate()
-                .map(|(position, edge)| (edge.id.value(), position as u32))
+                .map(|(position, edge)| (edge.edge_id().value(), position as u32))
                 .collect(),
         );
 
         // One edge, one face: a face that uses the same edge twice contributes once, because the question is which
         // faces bound the edge and not how many loops mention it.
         let mut edge_face_pairs: Vec<(u64, EntityId)> = Vec::new();
-        let mut seen: BTreeSet<(u64, u64)> = BTreeSet::new();
+        let mut seen: BTreeSet<(EdgeId, FaceId)> = BTreeSet::new();
         for shell in &body.shells {
             for face in &shell.faces {
+                let face_id = face.face_id();
                 for loop_ in &face.loops {
                     for coedge in &loop_.coedges {
-                        if seen.insert((coedge.edge.value(), face.id.value())) {
-                            edge_face_pairs.push((coedge.edge.value(), face.id));
+                        let edge_id = coedge.edge_id();
+                        if seen.insert((edge_id, face_id)) {
+                            edge_face_pairs.push((edge_id.value(), face_id.as_entity()));
                         }
                     }
                 }
@@ -182,10 +184,11 @@ impl BodyIndex {
         // already answers once; the index has to agree with it.
         let mut vertex_edge_pairs: Vec<(u64, EntityId)> = Vec::new();
         for edge in &body.edges {
-            let mut named = BTreeSet::new();
-            for vertex in edge.vertices {
-                if named.insert(vertex.value()) {
-                    vertex_edge_pairs.push((vertex.value(), edge.id));
+            let edge_id = edge.edge_id();
+            let mut named: BTreeSet<VertexId> = BTreeSet::new();
+            for vertex_id in edge.vertex_ids() {
+                if named.insert(vertex_id) {
+                    vertex_edge_pairs.push((vertex_id.value(), edge_id.as_entity()));
                 }
             }
         }
