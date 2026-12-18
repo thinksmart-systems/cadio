@@ -452,6 +452,28 @@ fn assembly_occurrences_inherit_part_materials_while_explicit_overrides_win() {
             .map(String::as_str),
         Some("carbon_fiber")
     );
+
+    // An explicit session-level `view.material` override on an occurrence must survive an
+    // unrelated Rust source edit instead of being overwritten by the unchanged inherited default.
+    d.call(
+        "view.material",
+        json!({
+            "entity": "v_twin_engine/crankcase#1",
+            "material": "rubber_grip"
+        }),
+    )
+    .unwrap();
+    let edited_source = source.replace("40.0, 30.0", "42.0, 30.0");
+    d.call("doc.apply_rust_dsl", json!({ "source": edited_source }))
+        .unwrap();
+    assert_eq!(
+        d.session()
+            .entity_materials()
+            .get("v_twin_engine/crankcase#1")
+            .map(String::as_str),
+        Some("rubber_grip"),
+        "session-level occurrence override must survive unrelated Rust edits"
+    );
 }
 
 #[test]
@@ -530,18 +552,27 @@ fn cadio_eval_reports_assembly_interferences_and_enforces_strict_mode() {
         serde_json::from_str(&std::fs::read_to_string(&strict_report_path).unwrap()).unwrap();
     assert_eq!(strict_report["interference_count"], json!(1));
 
-    // Non-colliding assembly passes under --strict-interference with interference_count == 0.
+    // Non-colliding assembly passes under --strict-interference with interference_count == 0,
+    // and --render-mode rt --spp <N> produces a valid PNG (using RT or graceful fallback).
+    let rt_png_path = tmp.join("clear_rt.png");
     let exit_clear = cadio_app::eval_cli::run(vec![
         clear_path.display().to_string(),
         "--strict-interference".to_owned(),
+        "--render".to_owned(),
+        rt_png_path.display().to_string(),
         "--render-mode".to_owned(),
-        "interactive".to_owned(),
+        "rt".to_owned(),
         "--spp".to_owned(),
-        "16".to_owned(),
+        "8".to_owned(),
+        "--width".to_owned(),
+        "200".to_owned(),
+        "--height".to_owned(),
+        "150".to_owned(),
         "--report-json".to_owned(),
         clear_report_path.display().to_string(),
     ]);
     assert_eq!(exit_clear, std::process::ExitCode::SUCCESS);
+    assert!(std::fs::metadata(&rt_png_path).unwrap().len() > 500);
     let clear_report: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&clear_report_path).unwrap()).unwrap();
     assert_eq!(clear_report["interference_count"], json!(0));

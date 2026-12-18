@@ -697,21 +697,34 @@ fn capture_png(
     render_mode: &str,
     spp: Option<u32>,
 ) -> Result<(), String> {
-    let mut params = json!({
+    let base_params = json!({
         "width": width,
         "height": height,
         "backend": "auto",
         "background": [18, 20, 24],
     });
-    if render_mode == "rt"
-        && let Some(obj) = params.as_object_mut()
-    {
-        obj.insert("render_mode".to_owned(), json!("rt"));
-        if let Some(samples) = spp {
-            obj.insert("spp".to_owned(), json!(samples));
+    let res = if render_mode == "rt" {
+        let mut rt_params = base_params.clone();
+        if let Some(obj) = rt_params.as_object_mut() {
+            obj.insert("render_mode".to_owned(), json!("rt"));
+            if let Some(samples) = spp {
+                obj.insert("spp".to_owned(), json!(samples));
+            }
         }
-    }
-    let res = call_host(host, "view.capture", params, vec![])?;
+        match call_host(host, "view.capture", rt_params, vec![]) {
+            Ok(res) => res,
+            Err(err) if err.contains("unknown field") => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "warning: view.capture does not accept RT parameters yet; falling back to interactive capture"
+                );
+                call_host(host, "view.capture", base_params, vec![])?
+            }
+            Err(err) => return Err(err),
+        }
+    } else {
+        call_host(host, "view.capture", base_params, vec![])?
+    };
     let encoded = res
         .get("data")
         .and_then(|v| v.as_str())
