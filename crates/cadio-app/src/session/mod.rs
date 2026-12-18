@@ -986,6 +986,8 @@ pub struct ViewState {
     grid: bool,
     /// How the sheet presents the model.
     display: DisplayStyle,
+    /// Viewport rendering mode (`Interactive` rasterizer vs `StudioRt` path tracer).
+    render_mode: cadio_viewer::RenderMode,
     /// Studio shading material preset. A look, not a document fact.
     material: MaterialPreset,
     /// Optional custom global PBR pack name overriding `material`.
@@ -1017,6 +1019,7 @@ impl Default for ViewState {
             selection: Selection::new(PickFilter::Both),
             grid: true,
             display: DisplayStyle::default(),
+            render_mode: cadio_viewer::RenderMode::Interactive,
             material: MaterialPreset::default(),
             material_override: None,
             pbr_packs: BTreeMap::new(),
@@ -1055,6 +1058,19 @@ impl ViewState {
 
     pub fn display(&self) -> DisplayStyle {
         self.display
+    }
+
+    pub fn render_mode(&self) -> cadio_viewer::RenderMode {
+        self.render_mode
+    }
+
+    /// Switch between Interactive rasterizer and Studio RT path tracer; returns whether it changed.
+    pub fn set_render_mode(&mut self, mode: cadio_viewer::RenderMode) -> bool {
+        if self.render_mode == mode {
+            return false;
+        }
+        self.render_mode = mode;
+        true
     }
 
     /// Change the style and the pick filter together: what is not painted is

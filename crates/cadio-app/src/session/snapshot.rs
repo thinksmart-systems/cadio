@@ -147,6 +147,8 @@ pub struct CaptureStyle {
     pub section_plane: [f32; 4],
     pub ground_shadow: bool,
     pub dark_theme: Option<bool>,
+    pub render_mode: cadio_viewer::RenderMode,
+    pub spp: u32,
 }
 
 impl Default for CaptureStyle {
@@ -161,6 +163,8 @@ impl Default for CaptureStyle {
             section_plane: [0.0; 4],
             ground_shadow: true,
             dark_theme: None,
+            render_mode: cadio_viewer::RenderMode::Interactive,
+            spp: 16,
         }
     }
 }

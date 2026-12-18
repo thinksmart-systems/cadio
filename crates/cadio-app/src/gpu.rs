@@ -19,8 +19,10 @@
 //! background as wall. The fixture ring, by contrast, is drawn as 48 flat quads and *should*
 //! look faceted; that is its geometry, and the CPU path drew it the same way.
 
+pub mod bvh;
 mod environment;
 mod geometry;
+pub mod pathtrace;
 pub mod pbr;
 mod pipeline;
 mod presentation;
@@ -28,6 +30,7 @@ mod render;
 mod studio;
 
 use crate::session::Capture;
+pub use pathtrace::render_studio_rt;
 pub use pbr::{MaterialPreset, PbrPackManifest, PbrTexturePack, load_pbr_pack_from_dir};
 use presentation::{Presentation, SCENE_FORMAT, Targets};
 use wgpu::util::DeviceExt as _;
@@ -285,6 +288,11 @@ pub fn capture_styled(
     background: [u8; 3],
     style: crate::session::CaptureStyle,
 ) -> Option<Capture> {
+    if style.render_mode == cadio_viewer::RenderMode::StudioRt {
+        return pathtrace::render_studio_rt(
+            scene, camera, width, height, background, &style, style.spp,
+        );
+    }
     let renderer = Renderer::new_culling(width, height)?;
     let material = MaterialPreset::parse(style.material.label()).unwrap_or_default();
     renderer.sync_pbr_packs(&style.pbr_packs, style.unit_scale_mm);

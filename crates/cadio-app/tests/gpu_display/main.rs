@@ -23,6 +23,7 @@ mod gpu_wave9;
 mod loop_convention;
 mod open_surface;
 mod ring_orientation;
+mod studio_rt;
 mod surface_display_matrix;
 mod viewport_craft;
 mod wall_coverage;

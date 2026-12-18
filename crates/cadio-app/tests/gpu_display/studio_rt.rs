@@ -1,0 +1,229 @@
+//! Studio RT progressive GPU path-tracer integration tests.
+
+use serde_json::{Value, json};
+
+use cadio_app::agent::{Host, Request, Response};
+use cadio_app::gpu::pathtrace::{ProgressiveStep, StudioPathTracer, render_studio_rt};
+use cadio_app::session::{CaptureStyle, MaterialPreset};
+use cadio_viewer::{CameraState, NamedView, RenderMode, Viewport};
+
+fn call(host: &mut Host, id: &str, params: Value) -> Response {
+    host.call(Request {
+        id: id.to_owned(),
+        params,
+        token: String::new(),
+        if_revision: None,
+        allow_paths: Vec::new(),
+    })
+}
+
+fn unbase64(text: &str) -> Vec<u8> {
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let index = |byte: u8| {
+        alphabet
+            .iter()
+            .position(|candidate| *candidate == byte)
+            .expect("valid base64 character") as u32
+    };
+    let mut out = Vec::new();
+    for chunk in text.as_bytes().chunks(4) {
+        let mut packed = 0u32;
+        let mut padding = 0;
+        for (place, byte) in chunk.iter().enumerate() {
+            if *byte == b'=' {
+                padding += 1;
+                packed <<= 6;
+            } else {
+                packed |= index(*byte) << (18 - 6 * place);
+            }
+        }
+        out.push((packed >> 16) as u8);
+        if padding < 2 {
+            out.push((packed >> 8) as u8);
+        }
+        if padding < 1 {
+            out.push(packed as u8);
+        }
+    }
+    out
+}
+
+fn host_with_plate() -> Host {
+    let mut host = Host::new();
+    let made = call(
+        &mut host,
+        "doc.create_body",
+        json!({ "width": 20.0, "height": 12.0, "below": 5.0, "above": 5.0 }),
+    );
+    assert!(made.ok, "{made:?}");
+    let mat = call(
+        &mut host,
+        "view.material",
+        json!({ "material": "aluminum" }),
+    );
+    assert!(mat.ok, "{mat:?}");
+    host
+}
+
+#[test]
+fn view_render_mode_switches_and_toggles() {
+    let mut host = host_with_plate();
+
+    let to_rt = call(&mut host, "view.render_mode", json!({ "mode": "rt" }));
+    assert!(to_rt.ok, "{to_rt:?}");
+    let res = to_rt.result.expect("render_mode result");
+    assert_eq!(res["mode"], json!("studio_rt"));
+    assert_eq!(res["changed"], json!(true));
+
+    // Setting the same mode again reports changed: false.
+    let same = call(
+        &mut host,
+        "view.render_mode",
+        json!({ "mode": "studio_rt" }),
+    );
+    assert!(same.ok, "{same:?}");
+    assert_eq!(same.result.expect("result")["changed"], json!(false));
+
+    // Omitting `mode` toggles back to interactive.
+    let toggled = call(&mut host, "view.render_mode", json!({}));
+    assert!(toggled.ok, "{toggled:?}");
+    let res = toggled.result.expect("toggle result");
+    assert_eq!(res["mode"], json!("interactive"));
+    assert_eq!(res["changed"], json!(true));
+}
+
+#[test]
+fn studio_rt_capture_produces_shaded_pixels_and_ground_shadow() {
+    let mut host = host_with_plate();
+    let bg = [210u8, 214u8, 220u8];
+    let captured = call(
+        &mut host,
+        "view.capture",
+        json!({
+            "width": 256,
+            "height": 192,
+            "backend": "gpu",
+            "render_mode": "rt",
+            "spp": 16,
+            "background": bg,
+        }),
+    );
+    assert!(captured.ok, "studio_rt capture failed: {captured:?}");
+    let result = captured.result.expect("capture result");
+    assert_eq!(result["mime"], json!("image/png"));
+    assert_eq!(result["width"], json!(256));
+    assert_eq!(result["height"], json!(192));
+
+    let png = unbase64(result["data"].as_str().expect("base64 png"));
+    let img = image::load_from_memory(&png)
+        .expect("decode png")
+        .to_rgba8();
+    assert_eq!(img.dimensions(), (256, 192));
+
+    // Measure shaded foreground coverage, luminance diversity (highlights/reflections),
+    // and ground shadow pixels below the background luminance.
+    let corner = img.get_pixel(2, 2).0;
+    let bg_luma = 0.2126 * f32::from(corner[0])
+        + 0.7152 * f32::from(corner[1])
+        + 0.0722 * f32::from(corner[2]);
+
+    let mut non_bg_pixels = 0usize;
+    let mut shadow_pixels = 0usize;
+    let mut min_luma = 255.0f32;
+    let mut max_luma = 0.0f32;
+
+    for pixel in img.pixels() {
+        let [r, g, b, a] = pixel.0;
+        assert_eq!(a, 255, "studio_rt output must be opaque");
+        let diff = (i32::from(r) - i32::from(corner[0])).abs()
+            + (i32::from(g) - i32::from(corner[1])).abs()
+            + (i32::from(b) - i32::from(corner[2])).abs();
+        let luma = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
+        if diff > 10 {
+            non_bg_pixels += 1;
+            min_luma = min_luma.min(luma);
+            max_luma = max_luma.max(luma);
+            if luma < bg_luma - 12.0 {
+                shadow_pixels += 1;
+            }
+        }
+    }
+
+    assert!(
+        non_bg_pixels > 2_000,
+        "expected substantial shaded model + shadow coverage, got {non_bg_pixels} pixels"
+    );
+    assert!(
+        max_luma - min_luma > 30.0,
+        "expected rich studio shading/reflection dynamic range, got {min_luma:.1}..{max_luma:.1}"
+    );
+    assert!(
+        shadow_pixels > 100,
+        "expected ground shadow-catcher or shaded dark facets, got {shadow_pixels} pixels"
+    );
+}
+
+#[test]
+fn studio_rt_progressive_accumulation_resets_and_converges_deterministically() {
+    let host = host_with_plate();
+    let scene = host.session().scene();
+    let mut camera = CameraState::new(cadio_viewer::Vec3::ZERO, 30.0);
+    camera.set_named_view(NamedView::Iso);
+    let viewport = Viewport::new(128.0, 96.0);
+    if let Some(bounds) = host.session().scene_bounds() {
+        camera.fit(bounds, viewport);
+    }
+
+    let style = CaptureStyle {
+        material: MaterialPreset::Aluminum,
+        render_mode: RenderMode::StudioRt,
+        spp: 8,
+        ground_shadow: true,
+        ..CaptureStyle::default()
+    };
+    let bg = [24, 26, 30];
+
+    // 1. Deterministic headless capture: identical inputs yield identical PNG bytes.
+    let cap_a = render_studio_rt(&scene, &camera, 128, 96, bg, &style, 8)
+        .expect("GPU path tracer should render");
+    let cap_b = render_studio_rt(&scene, &camera, 128, 96, bg, &style, 8)
+        .expect("GPU path tracer should render deterministically");
+    assert_eq!(
+        cap_a.png, cap_b.png,
+        "headless studio_rt capture must be deterministic"
+    );
+
+    // 2. Dual-mode progressive accumulation contract: idle accumulates, interaction falls back,
+    //    and camera change resets sample count.
+    let mut tracer = StudioPathTracer::new(128, 96).expect("GPU device available");
+    tracer.update_scene(&scene, &camera, viewport, &style, 1);
+
+    assert_eq!(
+        tracer.step_progressive(&camera, bg, &style, false),
+        ProgressiveStep::Accumulated { sample_count: 1 }
+    );
+    assert_eq!(
+        tracer.step_progressive(&camera, bg, &style, false),
+        ProgressiveStep::Accumulated { sample_count: 2 }
+    );
+    assert_eq!(
+        tracer.step_progressive(&camera, bg, &style, true),
+        ProgressiveStep::InteractiveFallback
+    );
+    assert_eq!(tracer.sample_count(), 0);
+
+    // Accumulate again, then orbit camera to verify automatic reset.
+    assert_eq!(
+        tracer.step_progressive(&camera, bg, &style, false),
+        ProgressiveStep::Accumulated { sample_count: 1 }
+    );
+    assert_eq!(
+        tracer.step_progressive(&camera, bg, &style, false),
+        ProgressiveStep::Accumulated { sample_count: 2 }
+    );
+    camera.orbit(0.25, 0.05);
+    assert_eq!(
+        tracer.step_progressive(&camera, bg, &style, false),
+        ProgressiveStep::Accumulated { sample_count: 1 }
+    );
+}

@@ -17,6 +17,7 @@ mod maths;
 mod pick;
 mod select;
 pub mod software_render;
+mod view;
 
 use std::fmt;
 use std::sync::Arc;
@@ -33,6 +34,7 @@ pub use select::Selection;
 pub use software_render::{
     SoftwareImage, SoftwareRenderOptions, SoftwareView, render_scene, scene_bounds,
 };
+pub use view::RenderMode;
 
 /// Identity of one engineering entity, spelled by whoever builds the scene.
 ///
