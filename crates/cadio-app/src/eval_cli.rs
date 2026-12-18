@@ -29,8 +29,11 @@ OPTIONS:
                                    Sweep a scalar assembly mate and render N PNG frames (repeatable)
   --style <shaded|shaded_edges|wireframe>
                                    Display style for renders (default: shaded)
+  --render-mode <interactive|rt>   Render mode for captures (default: interactive)
+  --spp <N>                        Samples per pixel for RT captures (positive integer)
   --width <px>                     Render width in pixels (default: 1280)
   --height <px>                    Render height in pixels (default: 800)
+  --strict-interference            Fail with non-zero exit if any body interference is found
   --report-json <path>             Write B-Rep JSON report to file instead of stdout
   -h, --help                       Show this help message";
 
@@ -75,8 +78,11 @@ struct EvalArgs {
     explodes: Vec<ExplodeSpec>,
     animations: Vec<AnimateSpec>,
     style: String,
+    render_mode: String,
+    spp: Option<u32>,
     width: u32,
     height: u32,
+    strict_interference: bool,
     report_json: Option<PathBuf>,
 }
 
@@ -109,6 +115,17 @@ pub fn run(args: Vec<String>) -> ExitCode {
             } else {
                 let _ = writeln!(std::io::stdout(), "{pretty}");
             }
+            let interference_count = report
+                .get("interference_count")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            if parsed.strict_interference && interference_count > 0 {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "error: --strict-interference failed: {interference_count} colliding body pair(s) detected"
+                );
+                return ExitCode::from(1);
+            }
             ExitCode::SUCCESS
         }
         Err(err) => {
@@ -129,8 +146,11 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
     let mut explodes = Vec::new();
     let mut animations = Vec::new();
     let mut style = "shaded".to_owned();
+    let mut render_mode = "interactive".to_owned();
+    let mut spp: Option<u32> = None;
     let mut width: u32 = 1280;
     let mut height: u32 = 800;
+    let mut strict_interference = false;
     let mut report_json = None;
 
     let mut i = 0;
@@ -184,6 +204,25 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
                 }
                 style = value;
             }
+            "--render-mode" => {
+                let value = next_val(&mut i, "--render-mode")?;
+                if !matches!(value.as_str(), "interactive" | "rt") {
+                    return Err(format!(
+                        "unknown --render-mode `{value}`; expected interactive or rt"
+                    ));
+                }
+                render_mode = value;
+            }
+            "--spp" => {
+                let value = next_val(&mut i, "--spp")?;
+                let parsed_spp = value
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid --spp `{value}`"))?;
+                if parsed_spp == 0 {
+                    return Err("--spp must be >= 1".to_owned());
+                }
+                spp = Some(parsed_spp);
+            }
             "--width" => {
                 let value = next_val(&mut i, "--width")?;
                 width = value
@@ -195,6 +234,9 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
                 height = value
                     .parse::<u32>()
                     .map_err(|_| format!("invalid --height `{value}`"))?;
+            }
+            "--strict-interference" => {
+                strict_interference = true;
             }
             "--report-json" => {
                 report_json = Some(PathBuf::from(next_val(&mut i, "--report-json")?));
@@ -223,8 +265,11 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
         explodes,
         animations,
         style,
+        render_mode,
+        spp,
         width,
         height,
+        strict_interference,
         report_json,
     })
 }
@@ -424,7 +469,14 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
     }
 
     if let Some(ref out_path) = args.render {
-        capture_png(&mut host, out_path, args.width, args.height)?;
+        capture_png(
+            &mut host,
+            out_path,
+            args.width,
+            args.height,
+            &args.render_mode,
+            args.spp,
+        )?;
     }
     for sec in &args.sections {
         call_host(
@@ -433,7 +485,14 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
             json!({ "enabled": true, "axis": sec.axis, "offset": sec.offset, "flip": false }),
             vec![],
         )?;
-        capture_png(&mut host, &sec.out, args.width, args.height)?;
+        capture_png(
+            &mut host,
+            &sec.out,
+            args.width,
+            args.height,
+            &args.render_mode,
+            args.spp,
+        )?;
         call_host(
             &mut host,
             "view.section",
@@ -449,7 +508,14 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
             vec![],
         )?;
         call_host(&mut host, "view.fit", json!({}), vec![])?;
-        capture_png(&mut host, &exp.out, args.width, args.height)?;
+        capture_png(
+            &mut host,
+            &exp.out,
+            args.width,
+            args.height,
+            &args.render_mode,
+            args.spp,
+        )?;
         call_host(
             &mut host,
             "view.explode",
@@ -523,7 +589,14 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
                 }
             }
             let frame_path = abs_dir.join(format!("frame_{frame_idx:03}.png"));
-            capture_png(&mut host, &frame_path, args.width, args.height)?;
+            capture_png(
+                &mut host,
+                &frame_path,
+                args.width,
+                args.height,
+                &args.render_mode,
+                args.spp,
+            )?;
         }
         if let Some(orig_expr) = prev_param {
             call_host(
@@ -543,7 +616,53 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         }
     }
 
-    call_host(&mut host, "observe.report", json!({}), vec![])
+    let clash_report = call_host(
+        &mut host,
+        "observe.clash",
+        json!({ "highlight": false }),
+        vec![],
+    )?;
+    let interferences = clash_report
+        .get("clashes")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let interference_count = interferences.len();
+    if interference_count > 0 {
+        let _ = writeln!(
+            std::io::stderr(),
+            "warning: {interference_count} pairwise body interference(s) detected:"
+        );
+        for pair in &interferences {
+            let a = pair
+                .get("a")
+                .and_then(|v| v.as_str())
+                .unwrap_or("<unknown>");
+            let b = pair
+                .get("b")
+                .and_then(|v| v.as_str())
+                .unwrap_or("<unknown>");
+            let volume = pair
+                .get("overlap_volume")
+                .or_else(|| pair.get("overlap"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let _ = writeln!(
+                std::io::stderr(),
+                "  - {a} <-> {b} (overlap volume: {volume:.4})"
+            );
+        }
+    }
+
+    let mut report = call_host(&mut host, "observe.report", json!({}), vec![])?;
+    if let Some(obj) = report.as_object_mut() {
+        obj.insert("interference_count".to_owned(), json!(interference_count));
+        obj.insert(
+            "interferences".to_owned(),
+            serde_json::Value::Array(interferences),
+        );
+    }
+    Ok(report)
 }
 
 fn call_host(
@@ -570,18 +689,29 @@ fn call_host(
     }
 }
 
-fn capture_png(host: &mut Host, out_path: &Path, width: u32, height: u32) -> Result<(), String> {
-    let res = call_host(
-        host,
-        "view.capture",
-        json!({
-            "width": width,
-            "height": height,
-            "backend": "auto",
-            "background": [18, 20, 24],
-        }),
-        vec![],
-    )?;
+fn capture_png(
+    host: &mut Host,
+    out_path: &Path,
+    width: u32,
+    height: u32,
+    render_mode: &str,
+    spp: Option<u32>,
+) -> Result<(), String> {
+    let mut params = json!({
+        "width": width,
+        "height": height,
+        "backend": "auto",
+        "background": [18, 20, 24],
+    });
+    if render_mode == "rt"
+        && let Some(obj) = params.as_object_mut()
+    {
+        obj.insert("render_mode".to_owned(), json!("rt"));
+        if let Some(samples) = spp {
+            obj.insert("spp".to_owned(), json!(samples));
+        }
+    }
+    let res = call_host(host, "view.capture", params, vec![])?;
     let encoded = res
         .get("data")
         .and_then(|v| v.as_str())
