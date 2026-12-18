@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::topology::{Body, Edge, EntityId, Vertex};
+use crate::topology::{Body, Edge, EdgeId, EntityId, Vertex, VertexId};
 
 /// Where each entity of one kind stands, by id, plus its neighbours.
 ///
@@ -204,6 +204,16 @@ impl BodyIndex {
 
     pub fn edge<'a>(&self, body: &'a Body, id: EntityId) -> Option<&'a Edge> {
         body.edges.get(self.edges.position(id)?)
+    }
+
+    /// Typed lookup for a [`Vertex`] by [`VertexId`].
+    pub fn vertex_by_id<'a>(&self, body: &'a Body, id: VertexId) -> Option<&'a Vertex> {
+        self.vertex(body, id.as_entity())
+    }
+
+    /// Typed lookup for an [`Edge`] by [`EdgeId`].
+    pub fn edge_by_id<'a>(&self, body: &'a Body, id: EdgeId) -> Option<&'a Edge> {
+        self.edge(body, id.as_entity())
     }
 
     /// The faces bounding an edge, in the body's own face order.

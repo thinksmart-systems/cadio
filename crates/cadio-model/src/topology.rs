@@ -35,6 +35,101 @@ impl std::fmt::Display for EntityId {
     }
 }
 
+macro_rules! define_typed_id {
+    ($(#[$meta:meta])* $name:ident, $prefix:literal) => {
+        $(#[$meta])*
+        #[repr(transparent)]
+        #[derive(
+            Serialize,
+            Deserialize,
+            JsonSchema,
+            Clone,
+            Copy,
+            Debug,
+            PartialEq,
+            Eq,
+            PartialOrd,
+            Ord,
+            Hash,
+        )]
+        #[serde(transparent)]
+        pub struct $name(EntityId);
+
+        impl $name {
+            /// Construct a typed topology identity from a raw numeric value.
+            pub const fn new(value: u64) -> Self {
+                Self(EntityId::new(value))
+            }
+
+            /// Wrap an untyped [`EntityId`] as this topology kind.
+            pub const fn from_entity(id: EntityId) -> Self {
+                Self(id)
+            }
+
+            /// Unwrap into the underlying untyped [`EntityId`].
+            pub const fn as_entity(self) -> EntityId {
+                self.0
+            }
+
+            /// Raw numeric identity value.
+            pub const fn value(self) -> u64 {
+                self.0.value()
+            }
+        }
+
+        impl From<EntityId> for $name {
+            fn from(id: EntityId) -> Self {
+                Self(id)
+            }
+        }
+
+        impl From<$name> for EntityId {
+            fn from(id: $name) -> Self {
+                id.0
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{}{}", $prefix, self.0.value())
+            }
+        }
+    };
+}
+
+define_typed_id!(
+    /// Zero-cost typed identity for a [`Vertex`].
+    ///
+    /// Prevents accidentally passing an [`EdgeId`], [`FaceId`], or [`BodyId`] where a vertex is expected:
+    ///
+    /// ```compile_fail
+    /// use cadio_model::{EdgeId, VertexId};
+    ///
+    /// fn takes_vertex(_: VertexId) {}
+    /// takes_vertex(EdgeId::new(1));
+    /// ```
+    VertexId,
+    "v"
+);
+
+define_typed_id!(
+    /// Zero-cost typed identity for an [`Edge`].
+    EdgeId,
+    "ed"
+);
+
+define_typed_id!(
+    /// Zero-cost typed identity for a [`Face`].
+    FaceId,
+    "f"
+);
+
+define_typed_id!(
+    /// Zero-cost typed identity for a [`Body`].
+    BodyId,
+    "b"
+);
+
 /// Which way a face or coedge runs relative to its underlying definition.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Sense {
@@ -79,6 +174,13 @@ pub struct Vertex {
     pub tolerance: Tolerance,
 }
 
+impl Vertex {
+    /// Typed identity of this vertex.
+    pub const fn vertex_id(&self) -> VertexId {
+        VertexId::from_entity(self.id)
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Edge {
     pub id: EntityId,
@@ -91,6 +193,21 @@ pub struct Edge {
     /// the one it is built from. The body's own tolerance is the widest of the three.
     #[serde(default)]
     pub tolerance: Tolerance,
+}
+
+impl Edge {
+    /// Typed identity of this edge.
+    pub const fn edge_id(&self) -> EdgeId {
+        EdgeId::from_entity(self.id)
+    }
+
+    /// Typed endpoint vertex identities `[start, end]`.
+    pub const fn vertex_ids(&self) -> [VertexId; 2] {
+        [
+            VertexId::from_entity(self.vertices[0]),
+            VertexId::from_entity(self.vertices[1]),
+        ]
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -109,6 +226,11 @@ pub struct Coedge {
 }
 
 impl Coedge {
+    /// Typed identity of the edge referenced by this coedge.
+    pub const fn edge_id(&self) -> EdgeId {
+        EdgeId::from_entity(self.edge)
+    }
+
     /// The point at `t` on this coedge's rim, in the direction the coedge runs.
     ///
     /// A `Reversed` coedge runs its pcurve backwards, the same `1.0 - t` it applies to its edge: one
@@ -154,6 +276,11 @@ impl Loop {
 }
 
 impl Face {
+    /// Typed identity of this face.
+    pub const fn face_id(&self) -> FaceId {
+        FaceId::from_entity(self.id)
+    }
+
     /// Whether a face has a single loop where every edge is traversed both forward and reversed (a
     /// pure seam slit on a closed periodic surface such as a whole torus).
     pub fn is_pure_seam_loop(&self) -> bool {
@@ -311,6 +438,11 @@ pub struct Body {
 }
 
 impl Body {
+    /// Typed identity of this body.
+    pub const fn body_id(&self) -> BodyId {
+        BodyId::from_entity(self.id)
+    }
+
     /// X coordinate for a new body laid out beside this one.
     pub fn adjacent_x(&self, x: f64, width: f64) -> f64 {
         x + self.layout_width() * 0.5 + width * 0.5 + 10.0
@@ -369,6 +501,49 @@ impl Body {
             return Some(vertex);
         }
         self.vertices.iter().find(|vertex| vertex.id == id)
+    }
+
+    /// Typed lookup for a [`Vertex`] by [`VertexId`].
+    ///
+    /// ```compile_fail
+    /// use cadio_model::{Body, EdgeId};
+    ///
+    /// fn wrong_id(body: &Body, edge: EdgeId) {
+    ///     let _ = body.vertex_by_id(edge);
+    /// }
+    /// ```
+    pub fn vertex_by_id(&self, id: VertexId) -> Option<&Vertex> {
+        self.vertex(id.as_entity())
+    }
+
+    /// Typed lookup for an [`Edge`] by [`EdgeId`].
+    pub fn edge_by_id(&self, id: EdgeId) -> Option<&Edge> {
+        self.edge(id.as_entity())
+    }
+
+    /// Typed lookup for a [`Face`] by [`FaceId`].
+    pub fn face_by_id(&self, id: FaceId) -> Option<&Face> {
+        let target = id.as_entity();
+        self.shells
+            .iter()
+            .flat_map(|shell| shell.faces.iter())
+            .find(|face| face.id == target)
+    }
+
+    /// Typed equivalent of [`Body::faces_of_edge`].
+    pub fn faces_of_edge_id(&self, id: EdgeId) -> Vec<FaceId> {
+        self.faces_of_edge(id.as_entity())
+            .into_iter()
+            .map(FaceId::from_entity)
+            .collect()
+    }
+
+    /// Typed equivalent of [`Body::edges_of_vertex`].
+    pub fn edges_of_vertex_id(&self, id: VertexId) -> Vec<EdgeId> {
+        self.edges_of_vertex(id.as_entity())
+            .into_iter()
+            .map(EdgeId::from_entity)
+            .collect()
     }
 
     /// This body's entities by id and their neighbours, built once so later questions are array reads.
@@ -520,6 +695,26 @@ impl Builder {
             journal.created(id);
         }
         id
+    }
+
+    /// Mint a fresh typed [`VertexId`].
+    pub fn vertex_id(&mut self) -> VertexId {
+        VertexId::from_entity(self.id())
+    }
+
+    /// Mint a fresh typed [`EdgeId`].
+    pub fn edge_id(&mut self) -> EdgeId {
+        EdgeId::from_entity(self.id())
+    }
+
+    /// Mint a fresh typed [`FaceId`].
+    pub fn face_id(&mut self) -> FaceId {
+        FaceId::from_entity(self.id())
+    }
+
+    /// Mint a fresh typed [`BodyId`].
+    pub fn body_id(&mut self) -> BodyId {
+        BodyId::from_entity(self.id())
     }
 
     /// The journal, if this builder keeps one.
@@ -688,5 +883,143 @@ impl TopologyJournal {
     /// Whether nothing has happened yet.
     pub fn is_empty(&self) -> bool {
         self.changes.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod typed_id_tests {
+    use std::any::TypeId;
+    use std::mem::{align_of, size_of};
+
+    use super::*;
+    use crate::geometry::Vector3;
+
+    #[test]
+    fn typed_ids_are_zero_cost_distinct_types() {
+        assert_eq!(size_of::<VertexId>(), size_of::<EntityId>());
+        assert_eq!(size_of::<EdgeId>(), size_of::<EntityId>());
+        assert_eq!(size_of::<FaceId>(), size_of::<EntityId>());
+        assert_eq!(size_of::<BodyId>(), size_of::<EntityId>());
+        assert_eq!(align_of::<VertexId>(), align_of::<EntityId>());
+        assert_eq!(align_of::<EdgeId>(), align_of::<EntityId>());
+        assert_eq!(align_of::<FaceId>(), align_of::<EntityId>());
+        assert_eq!(align_of::<BodyId>(), align_of::<EntityId>());
+
+        let types = [
+            TypeId::of::<EntityId>(),
+            TypeId::of::<VertexId>(),
+            TypeId::of::<EdgeId>(),
+            TypeId::of::<FaceId>(),
+            TypeId::of::<BodyId>(),
+        ];
+        for i in 0..types.len() {
+            for j in (i + 1)..types.len() {
+                assert_ne!(types[i], types[j]);
+            }
+        }
+    }
+
+    #[test]
+    fn typed_ids_roundtrip_with_entity_id_and_json() {
+        let raw = EntityId::new(42);
+        let v: VertexId = raw.into();
+        let e: EdgeId = raw.into();
+        let f: FaceId = raw.into();
+        let b: BodyId = raw.into();
+
+        assert_eq!(EntityId::from(v), raw);
+        assert_eq!(EntityId::from(e), raw);
+        assert_eq!(EntityId::from(f), raw);
+        assert_eq!(EntityId::from(b), raw);
+        assert_eq!(v.value(), 42);
+        assert_eq!(v.to_string(), "v42");
+        assert_eq!(e.to_string(), "ed42");
+        assert_eq!(f.to_string(), "f42");
+        assert_eq!(b.to_string(), "b42");
+
+        // Transparent serde representation matches EntityId on the wire.
+        let raw_json = serde_json::to_string(&raw).unwrap();
+        assert_eq!(serde_json::to_string(&v).unwrap(), raw_json);
+        assert_eq!(serde_json::to_string(&e).unwrap(), raw_json);
+        assert_eq!(serde_json::to_string(&f).unwrap(), raw_json);
+        assert_eq!(serde_json::to_string(&b).unwrap(), raw_json);
+    }
+
+    #[test]
+    fn body_and_index_typed_accessors_match_untyped_lookups() {
+        let mut builder = Builder::new();
+        let body_id = builder.body_id();
+        let v0 = builder.vertex_id();
+        let v1 = builder.vertex_id();
+        let e0 = builder.edge_id();
+        let f0 = builder.face_id();
+
+        let body = Body {
+            id: body_id.into(),
+            kind: BodyKind::Sheet,
+            sweep: None,
+            shells: vec![Shell::new(vec![Face {
+                id: f0.into(),
+                surface: SurfaceRef(0),
+                sense: Sense::Forward,
+                loops: vec![Loop::outer(vec![Coedge {
+                    edge: e0.into(),
+                    sense: Sense::Forward,
+                    pcurve: None,
+                }])],
+                domain: None,
+                tolerance: Tolerance::default(),
+            }])],
+            edges: vec![Edge {
+                id: e0.into(),
+                curve: CurveRef(0),
+                vertices: [v0.into(), v1.into()],
+                tolerance: Tolerance::default(),
+            }],
+            vertices: vec![
+                Vertex {
+                    id: v0.into(),
+                    point: Point3::new(0.0, 0.0, 0.0),
+                    tolerance: Tolerance::default(),
+                },
+                Vertex {
+                    id: v1.into(),
+                    point: Point3::new(1.0, 0.0, 0.0),
+                    tolerance: Tolerance::default(),
+                },
+            ],
+            surfaces: vec![SurfaceDef::Plane {
+                origin: Point3::new(0.0, 0.0, 0.0),
+                normal: Vector3::new(0.0, 0.0, 1.0),
+            }],
+            curves: vec![CurveDef::Line {
+                origin: Point3::new(0.0, 0.0, 0.0),
+                direction: Vector3::new(1.0, 0.0, 0.0),
+                length: 1.0,
+            }],
+            tolerance: Tolerance::default(),
+        };
+
+        assert_eq!(body.body_id(), body_id);
+        assert_eq!(body.vertex_by_id(v0).map(Vertex::vertex_id), Some(v0));
+        assert_eq!(body.vertex_by_id(v1).map(Vertex::vertex_id), Some(v1));
+        assert!(body.vertex_by_id(VertexId::new(999)).is_none());
+
+        let edge = body.edge_by_id(e0).unwrap();
+        assert_eq!(edge.edge_id(), e0);
+        assert_eq!(edge.vertex_ids(), [v0, v1]);
+
+        let face = body.face_by_id(f0).unwrap();
+        assert_eq!(face.face_id(), f0);
+        assert_eq!(face.loops[0].coedges[0].edge_id(), e0);
+        assert_eq!(body.faces_of_edge_id(e0), vec![f0]);
+        assert_eq!(body.edges_of_vertex_id(v0), vec![e0]);
+
+        let index = body.index();
+        assert_eq!(
+            index.vertex_by_id(&body, v0).map(Vertex::vertex_id),
+            Some(v0)
+        );
+        assert_eq!(index.edge_by_id(&body, e0).map(Edge::edge_id), Some(e0));
     }
 }

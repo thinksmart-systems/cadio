@@ -3,7 +3,7 @@
 //! Run with `cargo kani -p cadio-model` when Kani is installed.
 
 use crate::tolerance::Tolerance;
-use crate::topology::{Builder, EntityId, Sense, TopologyChange};
+use crate::topology::{BodyId, Builder, EdgeId, EntityId, FaceId, Sense, TopologyChange, VertexId};
 
 /// Every accepted `Tolerance::stated` value is strictly positive, finite, and
 /// within its domain upper bound (`< f64::MAX` for linear/resolution, `< PI` for angular).
@@ -82,6 +82,26 @@ fn entity_id_value_and_order_invariants() {
     assert_eq!(b.value(), b_raw);
     assert_eq!(a == b, a_raw == b_raw);
     assert_eq!(a.cmp(&b), a_raw.cmp(&b_raw));
+}
+
+/// Typed topology IDs (`VertexId`, `EdgeId`, `FaceId`, `BodyId`) preserve round-trip
+/// equality and ordering with their underlying `EntityId`.
+#[kani::proof]
+fn typed_ids_preserve_entity_id_roundtrip_and_order() {
+    let a_raw: u64 = kani::any();
+    let b_raw: u64 = kani::any();
+
+    let va = VertexId::new(a_raw);
+    let vb = VertexId::new(b_raw);
+    let ea = EdgeId::new(a_raw);
+    let fa = FaceId::new(a_raw);
+    let ba = BodyId::new(a_raw);
+
+    assert_eq!(va.as_entity(), EntityId::new(a_raw));
+    assert_eq!(ea.as_entity(), EntityId::new(a_raw));
+    assert_eq!(fa.as_entity(), EntityId::new(a_raw));
+    assert_eq!(ba.as_entity(), EntityId::new(a_raw));
+    assert_eq!(va.cmp(&vb), a_raw.cmp(&b_raw));
 }
 
 /// `Sense::flipped` is a fixed-point-free involution.

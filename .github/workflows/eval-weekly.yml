@@ -1,0 +1,47 @@
+name: Weekly Kernel Eval
+
+on:
+  schedule:
+    # Run every Monday at 05:00 UTC.
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_OFFLINE: "true"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CADIO_JOBS: "4"
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  kernel-eval:
+    name: Blend Lab Kernel Eval
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-ci
+      - uses: extractions/setup-just@v2
+      - name: Run offline Blend Lab evaluator
+        run: |
+          set -euo pipefail
+          just kernel-eval > kernel-eval.json
+          jq -e 'type == "object" and (.results | type == "array") and (.results | length > 0)' kernel-eval.json >/dev/null
+          jq '{groups}' kernel-eval.json
+      - name: Upload kernel-eval JSON report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-eval-report
+          path: kernel-eval.json
+          retention-days: 30
+          if-no-files-found: error
