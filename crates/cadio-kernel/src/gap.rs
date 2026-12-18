@@ -25,7 +25,7 @@
 
 use cadio_model::{Body, BodyKind, Domain, EntityId, Face, Point3, SurfaceDef, Tolerance};
 
-use crate::classify::{PointLocation, classify_point, point_body_distance};
+use crate::classify::{DistanceIndex, PointLocation, classify_point, point_body_distance};
 use crate::error::KernelError;
 use crate::spatial::{Aabb3, Bvh};
 use crate::ssi::{SsiOutcome, intersect_surfaces};
@@ -96,8 +96,8 @@ pub fn bodies_gap(a: &Body, b: &Body, tolerance: Tolerance) -> Result<Gap, Kerne
 
     // Both directions are swept: a small feature of `b` facing a large face of `a` is a basin the
     // seeds of `a`'s face may never enter, and the same question asked from the other side reaches it.
-    let forward = sweep(&one, &other, tolerance, None);
-    let backward = sweep(&other, &one, tolerance, forward)
+    let forward = sweep(&one, &other, tolerance, None, 0.0);
+    let backward = sweep(&other, &one, tolerance, forward, 0.0)
         .map(|(distance, from, onto)| (distance, onto, from));
     let best = match (forward, backward) {
         (Some(found), Some(also)) if also.0 < found.0 => Some(also),
@@ -116,24 +116,66 @@ pub fn bodies_gap(a: &Body, b: &Body, tolerance: Tolerance) -> Result<Gap, Kerne
     }
 }
 
+/// Fast-path boolean query for interference broad-phase using prebuilt [`BodyFaces`],
+/// returning `true` iff `bodies_gap(a, b)` would be `<= tolerance.linear()`, short-circuiting as
+/// soon as any witness within tolerance is found.
+pub(crate) fn bodies_within_tolerance_indexed(
+    one: &BodyFaces<'_>,
+    other: &BodyFaces<'_>,
+    tolerance: Tolerance,
+) -> Result<bool, KernelError> {
+    if one.faces.is_empty() || other.faces.is_empty() {
+        return Err(KernelError::Degenerate {
+            what: "a body with no faces has no distance to another",
+        });
+    }
+    if meet(one, other, tolerance).is_some()
+        || contained(one.body, other.body, tolerance).is_some()
+        || contained(other.body, one.body, tolerance).is_some()
+    {
+        return Ok(true);
+    }
+    let threshold = tolerance.linear();
+    let forward = sweep(one, other, tolerance, None, threshold);
+    if forward.is_some_and(|(d, _, _)| d <= threshold) {
+        return Ok(true);
+    }
+    let backward = sweep(other, one, tolerance, forward, threshold);
+    Ok(backward.is_some_and(|(d, _, _)| d <= threshold))
+}
+
 /// One body's faces, in its own order, with the box of each and the tree over those boxes.
-struct BodyFaces<'a> {
+pub(crate) struct BodyFaces<'a> {
     body: &'a Body,
     faces: Vec<&'a Face>,
     bounds: Vec<Option<Aabb3>>,
+    param_domains: Vec<Option<Domain>>,
     tree: Bvh,
+    distance_index: Option<DistanceIndex<'a>>,
 }
 
 impl<'a> BodyFaces<'a> {
-    fn of(body: &'a Body, tolerance: Tolerance) -> Self {
+    pub(crate) fn of(body: &'a Body, tolerance: Tolerance) -> Self {
         let faces: Vec<&Face> = body.shells.iter().flat_map(|shell| &shell.faces).collect();
         let bounds = face_bounds(body, &faces, tolerance);
+        let param_domains = faces
+            .iter()
+            .map(|face| {
+                body.surface(face.surface).map(|surface| {
+                    let ((u0, u1), (v0, v1)) = parameter_box(body, face, surface, tolerance);
+                    Domain::new(u0, u1, v0, v1)
+                })
+            })
+            .collect();
         let tree = Bvh::build(&indexed(&bounds));
+        let distance_index = DistanceIndex::new(body, tolerance).ok();
         Self {
             body,
             faces,
             bounds,
+            param_domains,
             tree,
+            distance_index,
         }
     }
 }
@@ -270,6 +312,7 @@ fn sweep(
     target: &BodyFaces<'_>,
     tolerance: Tolerance,
     best: Option<(f64, EntityId, EntityId)>,
+    early_stop: f64,
 ) -> Option<(f64, EntityId, EntityId)> {
     let mut best = best;
     for (index, face) in source.faces.iter().enumerate() {
@@ -291,7 +334,7 @@ fn sweep(
             let mut reached = f64::INFINITY;
             let mut stalled = 0;
             for _ in 0..PROJECTIONS {
-                let Some(near) = closest_on_body(target.body, point, tolerance) else {
+                let Some(near) = closest_on_body(target, point, tolerance) else {
                     break;
                 };
                 if best.is_none_or(|found| near.0 < found.0) {
@@ -306,13 +349,13 @@ fn sweep(
                         break;
                     }
                 }
-                if near.0 == 0.0 {
+                if near.0 <= early_stop {
                     return best;
                 }
                 // Back onto this body: the next projection starts from a point that really is on the
                 // surface it is projected from, so every step measures a pair of boundary points, and
                 // the face it lands on is the one the pair is named after.
-                let Some(back) = closest_on_body(source.body, near.2, tolerance) else {
+                let Some(back) = closest_on_body(source, near.2, tolerance) else {
                     break;
                 };
                 let movement = back.2.distance(point);
@@ -431,31 +474,39 @@ fn contained(inner: &Body, outer: &Body, tolerance: Tolerance) -> Option<[Entity
 /// is clamped into the face's own parameter box, which for these parameterisations is the closest
 /// point of the bounded patch because the two partials are perpendicular.
 fn closest_on_body(
-    body: &Body,
+    target: &BodyFaces<'_>,
     point: Point3,
     tolerance: Tolerance,
 ) -> Option<(f64, EntityId, Point3)> {
-    let mut best = point_body_distance(body, point, tolerance)
-        .ok()
+    let mut best = target
+        .distance_index
+        .as_ref()
+        .and_then(|idx| idx.distance(point).ok())
         .map(|extrema| (extrema.distance, extrema.face, extrema.point));
-    for shell in &body.shells {
-        for face in &shell.faces {
-            let Some(surface) = body.surface(face.surface) else {
-                continue;
-            };
-            let ((u0, u1), (v0, v1)) = parameter_box(body, face, surface, tolerance);
-            let Some(projection) =
-                surface.closest_point(point, Some(Domain::new(u0, u1, v0, v1)), tolerance.linear())
-            else {
-                continue;
-            };
-            if !in_face(body, face, (projection.u, projection.v), tolerance) {
-                continue;
-            }
-            if best.is_none_or(|found| projection.distance < found.0) {
-                best = Some((projection.distance, face.id, projection.point));
-            }
+    let candidates: Vec<usize> = match best {
+        Some((dist, _, _)) => target
+            .tree
+            .query_aabb(Aabb3::new(point, point).expanded(dist + tolerance.linear())),
+        None => (0..target.faces.len()).collect(),
+    };
+    for idx in candidates {
+        let face = target.faces[idx];
+        let (Some(surface), Some(domain)) =
+            (target.body.surface(face.surface), target.param_domains[idx])
+        else {
+            continue;
+        };
+        let Some(projection) = surface.closest_point(point, Some(domain), tolerance.linear())
+        else {
+            continue;
+        };
+        if best.is_some_and(|found| projection.distance >= found.0) {
+            continue;
         }
+        if !in_face(target.body, face, (projection.u, projection.v), tolerance) {
+            continue;
+        }
+        best = Some((projection.distance, face.id, projection.point));
     }
     best
 }

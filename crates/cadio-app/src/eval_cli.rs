@@ -4,6 +4,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
 use serde_json::json;
 
@@ -368,7 +369,14 @@ fn parse_animate_spec(kind: AnimateKind, raw: &str) -> Result<AnimateSpec, Strin
     })
 }
 
+fn progress(msg: &str) {
+    let mut err = std::io::stderr().lock();
+    let _ = writeln!(err, "[cadio eval] {msg}");
+    let _ = err.flush();
+}
+
 fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
+    let total_start = Instant::now();
     let source = std::fs::read_to_string(&args.input)
         .map_err(|err| format!("cannot read {}: {err}", args.input.display()))?;
     let mut host = Host::new();
@@ -379,6 +387,8 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cadio"))
         || source.trim_start().starts_with("# cadio-document");
+    let load_start = Instant::now();
+    progress(&format!("loading {} ...", args.input.display()));
     if is_cadio {
         call_host(
             &mut host,
@@ -394,6 +404,14 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
             vec![],
         )?;
     }
+    let load_ms = load_start.elapsed().as_millis();
+    let body_count = host
+        .session()
+        .computed_features()
+        .iter()
+        .filter(|f| !f.suppressed && !f.hidden && f.body.is_some())
+        .count();
+    progress(&format!("loaded {body_count} body(s) in {load_ms}ms"));
 
     // Register external PBR texture packs without altering the global default material
     // of unassigned bodies.
@@ -469,6 +487,15 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
     }
 
     if let Some(ref out_path) = args.render {
+        let render_start = Instant::now();
+        progress(&format!(
+            "rendering {} ({}, {}x{}{}) ...",
+            out_path.display(),
+            args.render_mode,
+            args.width,
+            args.height,
+            args.spp.map(|s| format!(", {s}spp")).unwrap_or_default()
+        ));
         capture_png(
             &mut host,
             out_path,
@@ -477,6 +504,11 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
             &args.render_mode,
             args.spp,
         )?;
+        progress(&format!(
+            "rendered {} in {}ms",
+            out_path.display(),
+            render_start.elapsed().as_millis()
+        ));
     }
     for sec in &args.sections {
         call_host(
@@ -616,18 +648,27 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         }
     }
 
+    let clash_start = Instant::now();
+    let pair_count = body_count.saturating_mul(body_count.saturating_sub(1)) / 2;
+    progress(&format!(
+        "checking pairwise interference ({body_count} bodies, {pair_count} pairs) ..."
+    ));
     let clash_report = call_host(
         &mut host,
         "observe.clash",
         json!({ "highlight": false }),
         vec![],
     )?;
+    let clash_ms = clash_start.elapsed().as_millis();
     let interferences = clash_report
         .get("clashes")
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
     let interference_count = interferences.len();
+    progress(&format!(
+        "interference check done in {clash_ms}ms ({interference_count} clash(es))"
+    ));
     if interference_count > 0 {
         let _ = writeln!(
             std::io::stderr(),
@@ -655,11 +696,21 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
     }
 
     let mut report = call_host(&mut host, "observe.report", json!({}), vec![])?;
+    let total_ms = total_start.elapsed().as_millis();
+    progress(&format!("total elapsed: {total_ms}ms"));
     if let Some(obj) = report.as_object_mut() {
         obj.insert("interference_count".to_owned(), json!(interference_count));
         obj.insert(
             "interferences".to_owned(),
             serde_json::Value::Array(interferences),
+        );
+        obj.insert(
+            "timings_ms".to_owned(),
+            json!({
+                "load": load_ms,
+                "interference": clash_ms,
+                "total": total_ms,
+            }),
         );
     }
     Ok(report)

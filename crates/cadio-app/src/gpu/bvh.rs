@@ -64,15 +64,23 @@ pub struct GpuMaterial {
 }
 
 impl GpuMaterial {
-    /// Convert a built-in [`MaterialPreset`] into physically-based path-tracing parameters.
+    /// Convert a built-in [`MaterialPreset`] into physically-based linear path-tracing parameters.
     pub fn from_preset(preset: MaterialPreset) -> Self {
         let ([r, g, b, roughness], metallic) = preset.studio_uniforms();
-        let (ior, transmission) = match preset {
-            MaterialPreset::Acrylic => (1.49, 0.58),
-            _ => (1.50, 0.0),
+        // Textured dark presets carry their true dark linear albedo in their texture maps,
+        // so calibrate their scalar RT albedo to match the textured dark studio appearance.
+        let (base_color, metallic, roughness, ior, transmission) = match preset {
+            MaterialPreset::AnodizedBlack => ([0.028, 0.030, 0.034], 0.85, 0.34, 1.50, 0.0),
+            MaterialPreset::CarbonFiber => ([0.025, 0.027, 0.031], 0.14, 0.26, 1.50, 0.0),
+            MaterialPreset::RubberGrip => ([0.018, 0.019, 0.021], 0.0, 0.84, 1.50, 0.0),
+            MaterialPreset::CastIron => ([0.048, 0.050, 0.055], 0.82, 0.58, 1.50, 0.0),
+            MaterialPreset::MatteAbs => ([0.055, 0.060, 0.068], 0.0, 0.58, 1.50, 0.0),
+            MaterialPreset::Acrylic => ([r, g, b], 0.0, roughness, 1.49, 0.58),
+            MaterialPreset::ClearAcrylic => ([0.88, 0.94, 0.98], 0.0, 0.06, 1.49, 0.82),
+            _ => ([r, g, b], metallic, roughness, 1.50, 0.0),
         };
         Self {
-            base_color: [r, g, b],
+            base_color,
             metallic: metallic.clamp(0.0, 1.0),
             roughness: roughness.clamp(0.04, 1.0),
             ior,

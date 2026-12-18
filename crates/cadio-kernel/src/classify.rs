@@ -356,82 +356,129 @@ pub(crate) fn classify_faces(
 /// distance cannot hold a closer point, so the set that remains is exactly the one that can win.
 /// The answer on each face is the surface's own projection when the trim carries it and the rim's
 /// own curve when it does not, both exact rather than a triangle's chord.
+/// Precomputed per-face trim charts and BVH for fast repeated exact point-to-body distance queries.
+pub(crate) struct DistanceIndex<'a> {
+    body: &'a Body,
+    tolerance: Tolerance,
+    faces: Vec<&'a Face>,
+    charts: Vec<Option<Chart>>,
+    boxes_len: usize,
+    overall: Option<Aabb3>,
+    tree: Bvh,
+}
+
+impl<'a> DistanceIndex<'a> {
+    pub(crate) fn new(body: &'a Body, tolerance: Tolerance) -> Result<Self, KernelError> {
+        if body.kind == BodyKind::Wire || body.face_count() == 0 {
+            return Err(KernelError::unsupported(
+                Capability::MassProperties,
+                "a distance to a body needs a surface, and a wire has none",
+            ));
+        }
+        let faces: Vec<&Face> = body.shells.iter().flat_map(|shell| &shell.faces).collect();
+        let charts: Vec<Option<Chart>> = faces
+            .iter()
+            .map(|face| chart_of(body, face, tolerance))
+            .collect();
+        let boxes: Vec<(usize, Aabb3)> = faces
+            .iter()
+            .enumerate()
+            .filter_map(|(index, face)| {
+                let surface = body.surface(face.surface)?;
+                let chart = charts[index].as_ref()?;
+                Some((index, face_bounds(surface, chart, tolerance)))
+            })
+            .collect();
+        let overall = boxes.iter().map(|(_, bounds)| *bounds).reduce(Aabb3::union);
+        let boxes_len = boxes.len();
+        let tree = Bvh::build(&boxes);
+        Ok(Self {
+            body,
+            tolerance,
+            faces,
+            charts,
+            boxes_len,
+            overall,
+            tree,
+        })
+    }
+
+    pub(crate) fn distance(&self, point: Point3) -> Result<ExtremaResult, KernelError> {
+        // The search starts where the body's own box ends: no face is nearer than that, and a query far
+        // out in space is then one question rather than a climb from a tolerance.
+        let reach = self
+            .overall
+            .map(|bounds| box_distance(&bounds, point))
+            .unwrap_or(0.0)
+            .max(linear(self.tolerance) * 4.0);
+        let mut radius = reach;
+        let mut answer: Option<(usize, Extremum)> = None;
+        for _ in 0..64 {
+            let candidates = self
+                .tree
+                .query_aabb(Aabb3::new(point, point).expanded(radius));
+            if candidates.is_empty() {
+                radius *= 2.0;
+                continue;
+            }
+            let Some(found) = closest_of(
+                &self.faces,
+                &self.charts,
+                self.body,
+                point,
+                self.tolerance,
+                &candidates,
+            ) else {
+                break;
+            };
+            let (_, extremum) = found;
+            // A face outside this box stands further than the best distance found inside it, so the
+            // answer is exact once the best distance is inside the box — or once every face is in it.
+            if extremum.distance <= radius || candidates.len() == self.boxes_len {
+                answer = Some(found);
+                break;
+            }
+            // The next question is asked at the distance that was found: a face can only win by standing
+            // nearer than it, and its own box is at least as near as its surface.
+            radius = extremum.distance;
+        }
+        // Whatever the walk settled on, a body with a face is answered exactly: the whole list is asked
+        // when the broad phase did not close in one place.
+        let (index, extremum) = match answer {
+            Some(found) => found,
+            None => {
+                let all: Vec<usize> = (0..self.faces.len()).collect();
+                closest_of(
+                    &self.faces,
+                    &self.charts,
+                    self.body,
+                    point,
+                    self.tolerance,
+                    &all,
+                )
+                .ok_or_else(|| {
+                    KernelError::unsupported(
+                        Capability::MassProperties,
+                        "no face of this body has a position to measure against",
+                    )
+                })?
+            }
+        };
+        Ok(ExtremaResult {
+            face: self.faces[index].id,
+            point: extremum.point,
+            uv: extremum.uv,
+            distance: extremum.distance,
+        })
+    }
+}
+
 pub fn point_body_distance(
     body: &Body,
     point: Point3,
     tolerance: Tolerance,
 ) -> Result<ExtremaResult, KernelError> {
-    if body.kind == BodyKind::Wire || body.face_count() == 0 {
-        return Err(KernelError::unsupported(
-            Capability::MassProperties,
-            "a distance to a body needs a surface, and a wire has none",
-        ));
-    }
-    let faces: Vec<&Face> = body.shells.iter().flat_map(|shell| &shell.faces).collect();
-    let charts: Vec<Option<Chart>> = faces
-        .iter()
-        .map(|face| chart_of(body, face, tolerance))
-        .collect();
-    let boxes: Vec<(usize, Aabb3)> = faces
-        .iter()
-        .enumerate()
-        .filter_map(|(index, face)| {
-            let surface = body.surface(face.surface)?;
-            let chart = charts[index].as_ref()?;
-            Some((index, face_bounds(surface, chart, tolerance)))
-        })
-        .collect();
-    let tree = Bvh::build(&boxes);
-
-    // The search starts where the body's own box ends: no face is nearer than that, and a query far
-    // out in space is then one question rather than a climb from a tolerance.
-    let reach = boxes
-        .iter()
-        .map(|(_, bounds)| *bounds)
-        .reduce(Aabb3::union)
-        .map(|bounds| box_distance(&bounds, point))
-        .unwrap_or(0.0)
-        .max(linear(tolerance) * 4.0);
-    let mut radius = reach;
-    let mut answer: Option<(usize, Extremum)> = None;
-    for _ in 0..64 {
-        let candidates = tree.query_aabb(Aabb3::new(point, point).expanded(radius));
-        if candidates.is_empty() {
-            radius *= 2.0;
-            continue;
-        }
-        let Some(found) = closest_of(&faces, &charts, body, point, tolerance, &candidates) else {
-            break;
-        };
-        let (_, extremum) = found;
-        // A face outside this box stands further than the best distance found inside it, so the
-        // answer is exact once the best distance is inside the box — or once every face is in it.
-        if extremum.distance <= radius || candidates.len() == boxes.len() {
-            answer = Some(found);
-            break;
-        }
-        // The next question is asked at the distance that was found: a face can only win by standing
-        // nearer than it, and its own box is at least as near as its surface.
-        radius = extremum.distance;
-    }
-    // Whatever the walk settled on, a body with a face is answered exactly: the whole list is asked
-    // when the broad phase did not close in one place.
-    let all: Vec<usize> = (0..faces.len()).collect();
-    let (index, extremum) = match answer {
-        Some(found) => found,
-        None => closest_of(&faces, &charts, body, point, tolerance, &all).ok_or_else(|| {
-            KernelError::unsupported(
-                Capability::MassProperties,
-                "no face of this body has a position to measure against",
-            )
-        })?,
-    };
-    Ok(ExtremaResult {
-        face: faces[index].id,
-        point: extremum.point,
-        uv: extremum.uv,
-        distance: extremum.distance,
-    })
+    DistanceIndex::new(body, tolerance)?.distance(point)
 }
 
 /// Classification of a split half-edge or sub-face cell at a tangent junction between two faces.
