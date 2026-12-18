@@ -18,10 +18,12 @@ use serde::{Deserialize, Serialize};
 pub const PBR_TEX_SIZE: u32 = 256;
 /// Mipmap count (`256 -> 128 -> 64 -> 32 -> 16`).
 pub const PBR_MIP_LEVELS: u32 = 5;
-/// Pre-allocated texture array layer capacity (6 built-in textured presets + 10 dynamic packs).
-pub const PBR_MAX_LAYERS: u32 = 16;
+/// Number of built-in procedural PBR texture layers.
+const BUILTIN_TEXTURE_LAYERS: usize = 9;
+/// Pre-allocated texture array layer capacity (9 built-in procedural layers + 10 dynamic packs).
+pub const PBR_MAX_LAYERS: u32 = (BUILTIN_TEXTURE_LAYERS + 10) as u32;
 /// Maximum number of simultaneously registered external PBR texture packs.
-pub const PBR_MAX_DYNAMIC_PACKS: usize = (PBR_MAX_LAYERS as usize) - 6;
+pub const PBR_MAX_DYNAMIC_PACKS: usize = (PBR_MAX_LAYERS as usize) - BUILTIN_TEXTURE_LAYERS;
 /// Total material descriptor slots in the GPU uniform table.
 pub const PBR_MAX_MATERIALS: usize = 32;
 /// Maximum entity indices addressed in the per-entity material slot table (`64 * 4`).
@@ -42,6 +44,13 @@ pub enum MaterialPreset {
     Acrylic,
     BrushedAluminum,
     AnodizedBlack,
+    AnodizedRed,
+    AnodizedCobalt,
+    PolishedBrass,
+    Copper,
+    ChromeSteel,
+    CastIron,
+    ClearAcrylic,
     CarbonFiber,
     MatteAbs,
     KnurledSteel,
@@ -56,6 +65,13 @@ impl MaterialPreset {
         Self::Acrylic,
         Self::BrushedAluminum,
         Self::AnodizedBlack,
+        Self::AnodizedRed,
+        Self::AnodizedCobalt,
+        Self::PolishedBrass,
+        Self::Copper,
+        Self::ChromeSteel,
+        Self::CastIron,
+        Self::ClearAcrylic,
         Self::CarbonFiber,
         Self::MatteAbs,
         Self::KnurledSteel,
@@ -70,6 +86,13 @@ impl MaterialPreset {
             Self::Acrylic => "acrylic",
             Self::BrushedAluminum => "brushed_aluminum",
             Self::AnodizedBlack => "anodized_black",
+            Self::AnodizedRed => "anodized_red",
+            Self::AnodizedCobalt => "anodized_cobalt",
+            Self::PolishedBrass => "polished_brass",
+            Self::Copper => "copper",
+            Self::ChromeSteel => "chrome_steel",
+            Self::CastIron => "cast_iron",
+            Self::ClearAcrylic => "clear_acrylic",
             Self::CarbonFiber => "carbon_fiber",
             Self::MatteAbs => "matte_abs",
             Self::KnurledSteel => "knurled_steel",
@@ -85,6 +108,13 @@ impl MaterialPreset {
             "acrylic" => Some(Self::Acrylic),
             "brushed_aluminum" | "brushed-aluminum" => Some(Self::BrushedAluminum),
             "anodized_black" | "anodized-black" => Some(Self::AnodizedBlack),
+            "anodized_red" | "anodized-red" => Some(Self::AnodizedRed),
+            "anodized_cobalt" | "anodized-cobalt" => Some(Self::AnodizedCobalt),
+            "polished_brass" | "polished-brass" => Some(Self::PolishedBrass),
+            "copper" => Some(Self::Copper),
+            "chrome_steel" | "chrome-steel" => Some(Self::ChromeSteel),
+            "cast_iron" | "cast-iron" => Some(Self::CastIron),
+            "clear_acrylic" | "clear-acrylic" => Some(Self::ClearAcrylic),
             "carbon_fiber" | "carbon-fiber" => Some(Self::CarbonFiber),
             "matte_abs" | "matte-abs" => Some(Self::MatteAbs),
             "knurled_steel" | "knurled-steel" => Some(Self::KnurledSteel),
@@ -98,7 +128,7 @@ impl MaterialPreset {
         self.texture_layer().is_some()
     }
 
-    /// Texture array layer index for built-in textured presets (`0..6`).
+    /// Texture array layer index for built-in textured presets (`0..9`).
     pub(crate) fn texture_layer(self) -> Option<u32> {
         match self {
             Self::BrushedAluminum => Some(0),
@@ -107,6 +137,9 @@ impl MaterialPreset {
             Self::MatteAbs => Some(3),
             Self::KnurledSteel => Some(4),
             Self::RubberGrip => Some(5),
+            Self::CastIron => Some(6),
+            Self::AnodizedRed | Self::AnodizedCobalt => Some(7),
+            Self::PolishedBrass | Self::Copper | Self::ChromeSteel | Self::ClearAcrylic => Some(8),
             Self::Clay | Self::Aluminum | Self::Slate | Self::Acrylic => None,
         }
     }
@@ -120,6 +153,13 @@ impl MaterialPreset {
             Self::Acrylic => ([0.28, 0.50, 0.76, 0.22], 0.0),
             Self::BrushedAluminum => ([0.86, 0.88, 0.90, 0.36], 0.96),
             Self::AnodizedBlack => ([0.20, 0.21, 0.23, 0.52], 0.85),
+            Self::AnodizedRed => ([0.74, 0.06, 0.08, 0.34], 0.86),
+            Self::AnodizedCobalt => ([0.07, 0.24, 0.78, 0.34], 0.86),
+            Self::PolishedBrass => ([0.94, 0.74, 0.30, 0.16], 0.98),
+            Self::Copper => ([0.95, 0.52, 0.36, 0.20], 0.98),
+            Self::ChromeSteel => ([0.88, 0.90, 0.93, 0.10], 1.0),
+            Self::CastIron => ([0.22, 0.23, 0.25, 0.68], 0.82),
+            Self::ClearAcrylic => ([0.82, 0.91, 0.97, 0.08], 0.0),
             Self::CarbonFiber => ([0.22, 0.23, 0.25, 0.38], 0.08),
             Self::MatteAbs => ([0.28, 0.30, 0.34, 0.64], 0.0),
             Self::KnurledSteel => ([0.72, 0.74, 0.77, 0.40], 0.95),
@@ -137,19 +177,25 @@ impl MaterialPreset {
                 layer_flags: [0, 0, 0, 0],
             },
             Some(layer) => {
-                let (tile_mm, normal_strength, ao_strength) = match self {
-                    Self::BrushedAluminum => (36.0, 0.55, 0.45),
-                    Self::AnodizedBlack => (18.0, 0.45, 0.55),
-                    Self::CarbonFiber => (16.0, 0.80, 0.70),
-                    Self::MatteAbs => (14.0, 0.45, 0.50),
-                    Self::KnurledSteel => (22.0, 0.95, 0.85),
-                    Self::RubberGrip => (14.0, 0.65, 0.70),
-                    _ => (30.0, 0.60, 0.60),
+                // Fine physical triplanar tile scales (mm) keep weave/knurl crisp at real CAD dimensions.
+                let (tint_rough, tile_mm, normal_strength, ao_strength) = match self {
+                    Self::BrushedAluminum => ([1.0, 1.0, 1.0, 1.0], 24.0, 0.55, 0.45),
+                    Self::AnodizedBlack => ([1.0, 1.0, 1.0, 1.0], 12.0, 0.45, 0.55),
+                    Self::AnodizedRed => ([0.74, 0.06, 0.08, 0.78], 12.0, 0.38, 0.45),
+                    Self::AnodizedCobalt => ([0.07, 0.24, 0.78, 0.78], 12.0, 0.38, 0.45),
+                    Self::PolishedBrass => ([0.94, 0.74, 0.30, 0.90], 18.0, 0.22, 0.30),
+                    Self::Copper => ([0.95, 0.52, 0.36, 1.05], 18.0, 0.26, 0.35),
+                    Self::ChromeSteel => ([0.88, 0.90, 0.93, 0.55], 20.0, 0.12, 0.20),
+                    Self::CastIron => ([1.0, 1.0, 1.0, 1.0], 14.0, 0.85, 0.80),
+                    Self::ClearAcrylic => ([0.82, 0.91, 0.97, 0.45], 24.0, 0.06, 0.15),
+                    Self::CarbonFiber => ([1.0, 1.0, 1.0, 1.0], 8.0, 0.80, 0.70),
+                    Self::MatteAbs => ([1.0, 1.0, 1.0, 1.0], 10.0, 0.45, 0.50),
+                    Self::KnurledSteel => ([1.0, 1.0, 1.0, 1.0], 10.0, 0.95, 0.85),
+                    Self::RubberGrip => ([1.0, 1.0, 1.0, 1.0], 9.0, 0.65, 0.70),
+                    _ => ([1.0, 1.0, 1.0, 1.0], 20.0, 0.60, 0.60),
                 };
-                // For textured presets, base_color_roughness.rgb is white tint (albedo carries colour)
-                // and base_color_roughness.a is roughness scale (1.0 = use texture roughness directly).
                 PbrMaterialGpu {
-                    base_color_roughness: [1.0, 1.0, 1.0, 1.0],
+                    base_color_roughness: tint_rough,
                     params: [metallic, tile_mm, normal_strength, ao_strength],
                     layer_flags: [layer, FLAG_TEXTURED, 0, 0],
                 }
@@ -542,6 +588,24 @@ impl PbrLibrary {
         self.slots_by_name.insert(key, slot);
         self.dirty = true;
         Ok(slot)
+    }
+
+    /// Whether the active global material or any entity override uses a textured PBR material.
+    pub(crate) fn has_textured_material(&self) -> bool {
+        if (self.table.materials[0].layer_flags[1] & FLAG_TEXTURED) != 0 {
+            return true;
+        }
+        for word in &self.table.entity_slot {
+            for &slot in word {
+                if slot != 0
+                    && (slot as usize) < PBR_MAX_MATERIALS
+                    && (self.table.materials[slot as usize].layer_flags[1] & FLAG_TEXTURED) != 0
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub(crate) fn sync(&mut self, queue: &wgpu::Queue) {
@@ -1006,6 +1070,9 @@ fn build_builtin_packs() -> Vec<PbrTexturePack> {
         gen_matte_abs(),
         gen_knurled_steel(),
         gen_rubber_grip(),
+        gen_cast_iron(),
+        gen_neutral_anodized(),
+        gen_polished_metal(),
     ]
 }
 
@@ -1166,6 +1233,68 @@ fn gen_rubber_grip() -> PbrTexturePack {
     pack_procedural(MaterialPreset::RubberGrip, albedo, &height, &rough, 2.8)
 }
 
+fn gen_cast_iron() -> PbrTexturePack {
+    let dim = PBR_TEX_SIZE as usize;
+    let mut albedo = Vec::with_capacity(dim * dim * 4);
+    let mut height = vec![0.0f32; dim * dim];
+    let mut rough = vec![0.0f32; dim * dim];
+    for y in 0..dim {
+        let v = y as f32 / dim as f32;
+        for x in 0..dim {
+            let u = x as f32 / dim as f32;
+            let pit = 0.50 * tile_noise(u, v, 32, 32, 163)
+                + 0.35 * tile_noise(u, v, 96, 96, 179)
+                + 0.15 * tile_noise(u, v, 16, 16, 191);
+            let i = y * dim + x;
+            height[i] = pit;
+            rough[i] = 0.56 + 0.22 * (1.0 - pit);
+            let c = (50.0 + 22.0 * pit).clamp(36.0, 80.0) as u8;
+            albedo.extend_from_slice(&[c, c + 1, c + 3, 255]);
+        }
+    }
+    pack_procedural(MaterialPreset::CastIron, albedo, &height, &rough, 4.2)
+}
+
+fn gen_neutral_anodized() -> PbrTexturePack {
+    let dim = PBR_TEX_SIZE as usize;
+    let mut albedo = Vec::with_capacity(dim * dim * 4);
+    let mut height = vec![0.0f32; dim * dim];
+    let mut rough = vec![0.0f32; dim * dim];
+    for y in 0..dim {
+        let v = y as f32 / dim as f32;
+        for x in 0..dim {
+            let u = x as f32 / dim as f32;
+            let bead = 0.6 * tile_noise(u, v, 80, 80, 211) + 0.4 * tile_noise(u, v, 160, 160, 223);
+            let i = y * dim + x;
+            height[i] = bead;
+            rough[i] = 0.38 + 0.10 * bead;
+            let c = (242.0 + 12.0 * (bead - 0.5)).clamp(228.0, 255.0) as u8;
+            albedo.extend_from_slice(&[c, c, c, 255]);
+        }
+    }
+    pack_procedural(MaterialPreset::AnodizedRed, albedo, &height, &rough, 1.5)
+}
+
+fn gen_polished_metal() -> PbrTexturePack {
+    let dim = PBR_TEX_SIZE as usize;
+    let mut albedo = Vec::with_capacity(dim * dim * 4);
+    let mut height = vec![0.0f32; dim * dim];
+    let mut rough = vec![0.0f32; dim * dim];
+    for y in 0..dim {
+        let v = y as f32 / dim as f32;
+        for x in 0..dim {
+            let u = x as f32 / dim as f32;
+            let lap = 0.65 * tile_noise(u, v, 8, 96, 239) + 0.35 * tile_noise(u, v, 32, 32, 251);
+            let i = y * dim + x;
+            height[i] = lap;
+            rough[i] = 0.14 + 0.08 * lap;
+            let c = (246.0 + 8.0 * (lap - 0.5)).clamp(235.0, 255.0) as u8;
+            albedo.extend_from_slice(&[c, c, c, 255]);
+        }
+    }
+    pack_procedural(MaterialPreset::PolishedBrass, albedo, &height, &rough, 0.9)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1191,7 +1320,7 @@ mod tests {
     #[test]
     fn builtin_procedural_packs_have_exact_mip_sizes_and_valid_normals() {
         let packs = build_builtin_packs();
-        assert_eq!(packs.len(), 6);
+        assert_eq!(packs.len(), BUILTIN_TEXTURE_LAYERS);
         let expected_bytes: usize = (0..PBR_MIP_LEVELS)
             .map(|l| {
                 let d = (PBR_TEX_SIZE >> l) as usize;
