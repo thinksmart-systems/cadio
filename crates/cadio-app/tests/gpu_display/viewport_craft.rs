@@ -1157,3 +1157,138 @@ fn per_entity_materials_preserve_authored_rust_source_and_survive_rust_edits() {
         "doc.apply_rust_dsl must retain enclosing document entity_materials"
     );
 }
+
+#[test]
+fn pbr_metals_have_high_dynamic_contrast_and_crevice_ao() {
+    use cadio_app::session::{CaptureStyle, DisplayStyle, MaterialPreset};
+    use cadio_viewer::{CameraState, NamedView, Viewport};
+
+    // 1) Smooth metallic cylinder in BrushedAluminum must exhibit strong studio highlight-to-shadow
+    //    dynamic contrast (unclamped microfacet specular + ACES Filmic + HDR studio IBL).
+    let mut host = Host::new();
+    let cyl = call(
+        &mut host,
+        "doc.create_cylinder",
+        json!({ "name": "shaft", "radius": 18.0, "height": 50.0 }),
+    );
+    assert!(cyl.ok, "doc.create_cylinder: {cyl:?}");
+    let scene = host.session().scene();
+    let viewport = Viewport::new(384.0, 288.0);
+    let mut camera = CameraState::new(cadio_viewer::Vec3::ZERO, 100.0);
+    camera.set_named_view(NamedView::Iso);
+    if let Some(bounds) = host.session().scene_bounds() {
+        camera.fit(bounds, viewport);
+    }
+    let Some(metal_cap) = cadio_app::gpu::capture_styled(
+        &scene,
+        &camera,
+        384,
+        288,
+        DARK_BG,
+        CaptureStyle {
+            display: DisplayStyle::Shaded,
+            material: MaterialPreset::BrushedAluminum,
+            ground_shadow: false,
+            ..Default::default()
+        },
+    ) else {
+        return;
+    };
+    let metal_img = image::load_from_memory(&metal_cap.png)
+        .expect("valid PNG")
+        .to_rgba8();
+    let mut fg_lumas: Vec<f32> = metal_img
+        .pixels()
+        .filter(|px| {
+            let d = (i16::from(px.0[0]) - i16::from(DARK_BG[0])).abs()
+                + (i16::from(px.0[1]) - i16::from(DARK_BG[1])).abs()
+                + (i16::from(px.0[2]) - i16::from(DARK_BG[2])).abs();
+            d > 12
+        })
+        .map(|px| luma(px.0))
+        .collect();
+    assert!(
+        fg_lumas.len() > 2_000,
+        "expected >2000 cylinder foreground pixels, got {}",
+        fg_lumas.len()
+    );
+    fg_lumas.sort_by(|a, b| a.total_cmp(b));
+    let p05 = fg_lumas[fg_lumas.len() * 5 / 100];
+    let p98 = fg_lumas[fg_lumas.len() * 98 / 100];
+    assert!(
+        p98 - p05 >= 100.0 && p98 / p05.max(1.0) >= 2.0,
+        "BrushedAluminum cylinder must show crisp metallic studio contrast: p05={p05:.1}, p98={p98:.1}"
+    );
+
+    // 2) Concave 90-degree interior junction with SSAO (`ground_shadow: true`) must be measurably
+    //    darker in the assembly than with SSAO disabled (`ground_shadow: false`).
+    let mut l_host = Host::new();
+    assert!(
+        call(
+            &mut l_host,
+            "doc.create_body",
+            json!({ "name": "floor", "width": 50.0, "height": 50.0, "above": 4.0, "below": 4.0 })
+        )
+        .ok
+    );
+    let wall = call(
+        &mut l_host,
+        "doc.create_body",
+        json!({ "name": "wall", "width": 10.0, "height": 50.0, "above": 22.0, "below": 4.0 }),
+    );
+    assert!(wall.ok);
+    let wall_id = wall.result.as_ref().unwrap()["id"].as_str().unwrap();
+    assert!(
+        call(
+            &mut l_host,
+            "doc.place",
+            json!({ "id": wall_id, "x": -18.0, "y": 0.0, "z": 18.0 })
+        )
+        .ok
+    );
+    let l_scene = l_host.session().scene();
+    let mut l_cam = CameraState::new(cadio_viewer::Vec3::ZERO, 100.0);
+    l_cam.set_named_view(NamedView::Iso);
+    if let Some(bounds) = l_host.session().scene_bounds() {
+        l_cam.fit(bounds, viewport);
+    }
+    let no_ao = cadio_app::gpu::capture_styled(
+        &l_scene,
+        &l_cam,
+        384,
+        288,
+        DARK_BG,
+        CaptureStyle {
+            display: DisplayStyle::Shaded,
+            material: MaterialPreset::Clay,
+            ground_shadow: false,
+            ..Default::default()
+        },
+    )
+    .expect("no-AO capture");
+    let with_ao = cadio_app::gpu::capture_styled(
+        &l_scene,
+        &l_cam,
+        384,
+        288,
+        DARK_BG,
+        CaptureStyle {
+            display: DisplayStyle::Shaded,
+            material: MaterialPreset::Clay,
+            ground_shadow: true,
+            ..Default::default()
+        },
+    )
+    .expect("AO capture");
+    let img_no_ao = image::load_from_memory(&no_ao.png).unwrap().to_rgba8();
+    let img_with_ao = image::load_from_memory(&with_ao.png).unwrap().to_rgba8();
+    let darkened_pixels = img_no_ao
+        .pixels()
+        .zip(img_with_ao.pixels())
+        .filter(|(a, b)| luma(a.0) > 40.0 && luma(a.0) - luma(b.0) >= 6.0)
+        .count();
+    assert!(
+        darkened_pixels >= 150,
+        "16-tap contact SSAO must visibly darken the concave wall-floor crevice (got {darkened_pixels} px)"
+    );
+}
