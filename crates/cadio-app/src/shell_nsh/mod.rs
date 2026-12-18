@@ -45,13 +45,18 @@ mod viewport;
 
 type Shared = Rc<RefCell<state::Workbench>>;
 
+pub(super) fn cadio_agent_actor() -> nsh_ui_sdk::AgentActor {
+    nsh_ui_sdk::AgentActor::new("cadio-agent", "Agent")
+}
+
 /// Mount the native editor and its interactive GPU viewport in the current NSH root.
 pub fn native_workbench(
     state: Rc<RefCell<state::Workbench>>,
     changed: Signal<u64>,
 ) -> impl IntoElement {
     crate::theme::nsh::apply_default();
-    let sdk_bridge = nsh_ui_sdk::use_live_agent_bridge();
+    let sdk_bridge = nsh_ui_sdk::use_live_agent_bridge().with_actor(cadio_agent_actor());
+    let presence = nsh_ui_sdk::use_agent_presence();
     state.borrow_mut().attach_sdk_bridge(sdk_bridge.clone());
     let detach_state = Rc::downgrade(&state);
     cleanup(move || {
@@ -71,11 +76,27 @@ pub fn native_workbench(
         }
     });
     let agent_core = Rc::new(RefCell::new(crate::agent::AgentCore::new()));
-    agent::mount(state.clone(), agent_core.clone(), sdk_bridge, changed);
+    agent::mount(
+        state.clone(),
+        agent_core.clone(),
+        sdk_bridge,
+        presence.clone(),
+        changed,
+    );
     alan_bar::mount(state.clone(), agent_core, changed);
     let camera_rev = signal(0_u64);
     let viewport = viewport::viewport(state.clone(), changed, camera_rev);
-    controls::workbench_with_camera(state, changed, camera_rev, viewport)
+    view()
+        .relative()
+        .w_full()
+        .h_full()
+        .child(controls::workbench_with_camera(
+            state, changed, camera_rev, viewport,
+        ))
+        .child(
+            nsh_ui_sdk::AgentPresenceOverlay::new(presence)
+                .style(crate::theme::nsh::agent_cursor_style()),
+        )
 }
 
 #[cfg(feature = "nsh")]
@@ -87,7 +108,7 @@ struct LaunchProps {
 #[cfg(feature = "nsh")]
 #[component]
 fn WorkbenchRoot(props: LaunchProps, _cx: Scope<NoEvent>) -> impl IntoElement {
-    let bridge = nsh_ui_sdk::use_live_agent_bridge();
+    let bridge = nsh_ui_sdk::use_live_agent_bridge().with_actor(cadio_agent_actor());
     let mut workbench = state::Workbench::at_start();
     workbench.attach_sdk_bridge(bridge);
     workbench.follow_system = !std::env::args().any(|arg| arg == "--light");
@@ -227,5 +248,63 @@ mod tests {
             std::env::var(CADIO_BACKGROUND_ENV).ok().as_deref(),
         );
         assert_eq!(background_launch_requested(), expected);
+    }
+
+    #[test]
+    fn agent_presence_records_domain_actions_and_skips_observe_commands() {
+        use nsh_core::element::{Runtime, create_root};
+        use nsh_ui_sdk::{AgentPresenceStore, use_agent_presence};
+
+        let rt = Runtime::default();
+        let _guard = rt.enter();
+        let mut presence_out: Option<AgentPresenceStore> = None;
+        let _root = create_root(|| {
+            presence_out = Some(use_agent_presence());
+        });
+        let presence = presence_out.expect("presence initialized");
+        let registry = crate::session::Registry::new(crate::session::builtin::builtin());
+
+        super::agent::report_domain_presence(&presence, &registry, "doc.box", true);
+        let cursor = presence
+            .cursor_for("cadio-agent")
+            .expect("domain action recorded");
+        assert_eq!(cursor.actor.name, "Agent");
+        assert_eq!(cursor.action, "doc.box");
+        assert!(cursor.bounds.is_none());
+        assert!(cursor.detail.is_none());
+        assert!(cursor.active);
+
+        // Read-only observe, agent/system inspection, and SDK commands must not overwrite the active cursor.
+        for skipped in [
+            "observe.design",
+            "agent.status",
+            "agent.journal",
+            "system.commands",
+            "ui.sdk_snapshot",
+            "ui.sdk_act",
+        ] {
+            super::agent::report_domain_presence(&presence, &registry, skipped, true);
+        }
+        let unchanged = presence
+            .cursor_for("cadio-agent")
+            .expect("cursor preserved");
+        assert_eq!(unchanged.action, "doc.box");
+
+        super::agent::report_domain_presence(&presence, &registry, "doc.fillet", false);
+        let refused = presence
+            .cursor_for("cadio-agent")
+            .expect("refused domain action recorded");
+        assert_eq!(refused.action, "doc.fillet");
+        assert_eq!(refused.detail.as_deref(), Some("refused"));
+    }
+
+    #[test]
+    fn cadio_agent_cursor_style_matches_industrial_reticle_contract() {
+        let style = crate::theme::nsh::agent_cursor_style();
+        assert_eq!(style.shape, nsh_ui_sdk::AgentCursorShape::Reticle);
+        assert_eq!(style.corner_radius, 0.0);
+        assert_eq!(style.border_width, 1.0);
+        assert!(style.show_highlight_ring);
+        assert!(style.show_label);
     }
 }

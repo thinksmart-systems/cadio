@@ -590,4 +590,99 @@ mod tests {
             "expected value change in {changes:?}"
         );
     }
+
+    #[test]
+    fn live_bridge_act_emits_presence_events_for_cadio_actor_without_stealing_focus() {
+        use nsh_ui_sdk::{
+            AgentPresenceStore, is_agent_action_in_progress, should_activate_window,
+            use_agent_presence,
+        };
+
+        let rt = Runtime::default();
+        let _guard = rt.enter();
+        let mut bridge_out: Option<LiveAgentBridge> = None;
+        let mut presence_out: Option<AgentPresenceStore> = None;
+        let suppressed_during_press = Arc::new(Mutex::new(None::<bool>));
+
+        let root = create_root(|| {
+            let bridge = use_live_agent_bridge().with_actor(crate::shell_nsh::cadio_agent_actor());
+            let presence = use_agent_presence();
+            let flag = Arc::clone(&suppressed_during_press);
+            let _ = use_button_parts(ButtonPartsConfig::new(
+                "cadio.test_presence_btn",
+                "Run Check",
+                move || {
+                    let suppressed =
+                        is_agent_action_in_progress() && !should_activate_window(true, true, false);
+                    *flag.lock().expect("lock") = Some(suppressed);
+                    Ok(())
+                },
+            ));
+            bridge_out = Some(bridge);
+            presence_out = Some(presence);
+        });
+
+        let bridge = bridge_out.expect("bridge initialized");
+        let presence = presence_out.expect("presence initialized");
+        assert!(presence.active_cursors().is_empty());
+
+        let result = execute_sdk_act(
+            Some(&bridge),
+            SdkActParams {
+                steps: vec![SdkActStepParams {
+                    target: "cadio.test_presence_btn".into(),
+                    row: None,
+                    action: "press".into(),
+                    args: Vec::new(),
+                    confirm_token: None,
+                    approval_id: None,
+                }],
+                continue_on_error: false,
+            },
+            None,
+        )
+        .expect("act succeeds");
+
+        assert_eq!(result["ok"], serde_json::json!(true));
+        assert_eq!(
+            *suppressed_during_press.lock().expect("lock"),
+            Some(true),
+            "window activation must stay suppressed while agent action executes"
+        );
+        assert!(
+            !is_agent_action_in_progress(),
+            "agent action guard must be cleared after act returns"
+        );
+
+        let cursor = presence
+            .cursor_for("cadio-agent")
+            .expect("cadio-agent cursor emitted");
+        assert_eq!(cursor.actor.name, "Agent");
+        assert_eq!(cursor.action, "press");
+        assert_eq!(cursor.label.as_deref(), Some("Run Check"));
+        assert!(cursor.active);
+
+        // Read-only agent/system inspection queries must preserve the widget cursor.
+        let registry = crate::session::Registry::new(crate::session::builtin::builtin());
+        for query in [
+            "agent.status",
+            "agent.journal",
+            "system.commands",
+            "ui.sdk_snapshot",
+        ] {
+            crate::shell_nsh::agent::report_domain_presence(&presence, &registry, query, true);
+        }
+        let preserved = presence
+            .cursor_for("cadio-agent")
+            .expect("widget cursor preserved after read-only queries");
+        assert_eq!(preserved.action, "press");
+        assert_eq!(preserved.label.as_deref(), Some("Run Check"));
+        assert_eq!(preserved.target_ref, cursor.target_ref);
+
+        root.0.dispose();
+        assert!(
+            presence.cursors().is_empty(),
+            "disposing root must clear agent presence state"
+        );
+    }
 }

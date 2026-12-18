@@ -27,7 +27,8 @@ pub(super) fn filters(w: Window) -> View {
         },
         move |filter| w.run("ui.agent_filter", json!({"filter": filter})),
     ));
-    let mut tools = tabs_parts.bind_list(view().flex().flex_row().items_center().gap(px(4.)));
+    let mut tools =
+        tabs_parts.bind_list_with_presence(view().flex().flex_row().items_center().gap(px(4.)));
     for (name, label, filter, value) in [
         ("agent:filter:all", "All", "all", AgentFilterName::All),
         (

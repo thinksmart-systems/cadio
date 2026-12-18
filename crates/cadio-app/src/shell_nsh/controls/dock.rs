@@ -189,7 +189,7 @@ pub(super) fn tab_bar(w: Window, props: TabBarProps) -> View {
         },
     ));
 
-    let mut tabs = tabs_parts.bind_list(
+    let mut tabs = tabs_parts.bind_list_with_presence(
         view()
             .flex()
             .flex_row()

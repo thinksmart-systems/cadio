@@ -240,7 +240,7 @@ pub(in super::super) fn reactive_button(
                 .text_size(px(t.text_ui))
                 .text_color(move || button_colors(variant()).2),
         );
-    parts.bind_trigger(body)
+    parts.bind_trigger_with_presence(body)
 }
 
 /// Local non-command button with Cadio sharp-corner styling and `nsh-ui-sdk` control ID.
@@ -398,7 +398,7 @@ pub(super) fn task_number_field(
                     .text_size(px(t.text_ui))
                     .text_color(crate::theme::nsh::foreground),
             );
-        parts.bind_trigger(el)
+        parts.bind_trigger_with_presence(el)
     };
 
     let key_get = key.clone();

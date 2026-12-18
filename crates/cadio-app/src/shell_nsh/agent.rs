@@ -138,10 +138,37 @@ pub fn request_agent_startup() {
     CLI_AGENT_STARTUP.store(true, Ordering::Relaxed);
 }
 
+pub(super) fn report_domain_presence(
+    presence: &nsh_ui_sdk::AgentPresenceStore,
+    registry: &crate::session::Registry,
+    request_id: &str,
+    ok: bool,
+) {
+    if matches!(
+        request_id,
+        "ui.sdk_snapshot" | "ui.sdk_act" | "agent.status" | "agent.journal" | "system.commands"
+    ) {
+        return;
+    }
+    let command = registry.get(request_id);
+    if command.is_some_and(|cmd| cmd.group == crate::session::Group::Observe) {
+        return;
+    }
+    let label = command.map(|cmd| cmd.label.to_owned());
+    let detail = (!ok).then(|| "refused".to_owned());
+    presence.report_domain_action(
+        super::cadio_agent_actor(),
+        request_id.to_owned(),
+        label,
+        detail,
+    );
+}
+
 pub(super) fn mount(
     workbench: Rc<RefCell<Workbench>>,
     core: Rc<RefCell<AgentCore>>,
     sdk_bridge: nsh_ui_sdk::LiveAgentBridge,
+    presence: nsh_ui_sdk::AgentPresenceStore,
     changed: Signal<u64>,
 ) {
     let (sender, receiver) = async_channel::bounded::<Call>(32);
@@ -156,6 +183,7 @@ pub(super) fn mount(
                     .send(Response::refused("stopped", "the window stopped listening"));
                 continue;
             }
+            let request_id = call.request.id.clone();
             let mut core = dispatch.borrow_mut();
             core.clients(call.clients.load(Ordering::Relaxed));
             let response = super::state::answer_agent_with_sdk(
@@ -164,6 +192,7 @@ pub(super) fn mount(
                 Some(&sdk_bridge),
                 call.request,
             );
+            report_domain_presence(&presence, &ui.borrow().registry, &request_id, response.ok);
             let _ = call.reply.send(response);
             drop(core);
             changed.update(|version| *version = version.wrapping_add(1));

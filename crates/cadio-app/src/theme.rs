@@ -519,6 +519,15 @@ pub mod nsh {
         custom("cadio-warning", |t| t.accent)
     }
 
+    /// Industrial CAD virtual cursor preset for `nsh_ui_sdk::AgentPresenceOverlay`:
+    /// 0 px sharp-corner reticle, 1 px hairline highlight ring, and Cadio's signal accent.
+    pub fn agent_cursor_style() -> nsh_ui_sdk::AgentCursorStyle {
+        nsh_ui_sdk::AgentCursorStyle::industrial_reticle()
+            .accent_hex(super::SIGNAL)
+            .corner_radius(super::RADIUS_CONTROL)
+            .border_width(1.0)
+    }
+
     pub fn ok() -> AdaptiveColor {
         custom("cadio-ok", |t| t.primary)
     }

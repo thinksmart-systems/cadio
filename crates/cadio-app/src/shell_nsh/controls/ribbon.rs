@@ -486,7 +486,7 @@ pub(super) fn render(w: Window, inspector: Memo<bool>) -> View {
         move || w.read(|s| s.ribbon.clone()),
         move |tab| w.run("ui.tab", json!({"tab": tab})),
     ));
-    let mut tabs = tabs_parts.bind_list(
+    let mut tabs = tabs_parts.bind_list_with_presence(
         row()
             .h(px(crate::theme::TOOL_ROW))
             .w_full()
