@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use cadio_model::{Body, EntityId, Face, Point3, Sense, Vector3};
+use cadio_model::{Body, EdgeId, EntityId, Face, FaceId, Point3, Sense, Vector3};
 
 use super::{
     Repair, SAMPLES, arc_length, drop_coedges, higher_degree, inflated, max_curve_surface_distance,
@@ -46,7 +46,7 @@ impl Repair {
     /// by design and a real arc length, so it is never a micro edge unless its arc length itself is
     /// below `min_edge_length` (a zero-length / degenerate pole edge).
     fn collapse_micro_edges(&mut self, body: &mut Body) {
-        let mut deleted: BTreeSet<u64> = BTreeSet::new();
+        let mut deleted: BTreeSet<EdgeId> = BTreeSet::new();
         for edge in body.edges.clone() {
             let Some(curve) = body.curve(edge.curve) else {
                 continue;
@@ -54,7 +54,7 @@ impl Repair {
             let arc = arc_length(curve);
             if edge.vertices[0] == edge.vertices[1] {
                 if arc < self.options.min_edge_length {
-                    deleted.insert(edge.id.value());
+                    deleted.insert(edge.edge_id());
                     self.journal.deleted(edge.id);
                     self.collapsed_micro_edges += 1;
                     self.modified = true;
@@ -70,17 +70,22 @@ impl Repair {
             // Two distinct vertices at the same point on a non-micro closed curve are unified
             // into a periodic edge rather than left as a DegenerateEdge.
             if arc >= self.options.min_edge_length && separation <= edge.tolerance.linear() {
-                let (keep, drop) = higher_degree(body, edge.vertices[0], edge.vertices[1]);
+                let [v0_id, v1_id] = edge.vertex_ids();
+                let (keep, drop) = higher_degree(body, v0_id, v1_id);
                 self.unify(keep, drop);
                 let keep = self.resolve(keep);
                 let drop = self.resolve(drop);
                 if keep != drop {
-                    if let Some(vertex) = body.vertices.iter_mut().find(|vertex| vertex.id == keep)
+                    if let Some(vertex) = body
+                        .vertices
+                        .iter_mut()
+                        .find(|vertex| vertex.vertex_id() == keep)
                     {
                         let t = inflated(vertex.tolerance.linear(), separation);
                         vertex.tolerance.set_linear(t);
                     }
-                    self.journal.merged(vec![keep, drop], keep);
+                    self.journal
+                        .merged(vec![keep.as_entity(), drop.as_entity()], keep.as_entity());
                     self.modified = true;
                 }
                 continue;
@@ -88,17 +93,23 @@ impl Repair {
             if arc >= self.options.min_edge_length || separation >= self.options.min_edge_length {
                 continue;
             }
-            let (keep, drop) = higher_degree(body, edge.vertices[0], edge.vertices[1]);
+            let [v0_id, v1_id] = edge.vertex_ids();
+            let (keep, drop) = higher_degree(body, v0_id, v1_id);
             self.unify(keep, drop);
             let keep = self.resolve(keep);
             let drop = self.resolve(drop);
             // The corner that survives stands for a run of `separation`, so it must say it may.
-            if let Some(vertex) = body.vertices.iter_mut().find(|vertex| vertex.id == keep) {
+            if let Some(vertex) = body
+                .vertices
+                .iter_mut()
+                .find(|vertex| vertex.vertex_id() == keep)
+            {
                 let t = inflated(vertex.tolerance.linear(), separation);
                 vertex.tolerance.set_linear(t);
             }
-            deleted.insert(edge.id.value());
-            self.journal.merged(vec![keep, drop], keep);
+            deleted.insert(edge.edge_id());
+            self.journal
+                .merged(vec![keep.as_entity(), drop.as_entity()], keep.as_entity());
             self.journal.deleted(edge.id);
             self.collapsed_micro_edges += 1;
             self.modified = true;
@@ -110,7 +121,7 @@ impl Repair {
                     let mut total_arc = 0.0;
                     let mut active_count = 0usize;
                     for coedge in &loop_.coedges {
-                        if deleted.contains(&coedge.edge.value()) {
+                        if deleted.contains(&coedge.edge_id()) {
                             continue;
                         }
                         if let Some(edge) = body.edge(coedge.edge)
@@ -122,7 +133,7 @@ impl Repair {
                     }
                     if active_count > 0 && total_arc < self.options.min_edge_length {
                         for coedge in &loop_.coedges {
-                            if deleted.insert(coedge.edge.value()) {
+                            if deleted.insert(coedge.edge_id()) {
                                 self.journal.deleted(coedge.edge);
                                 self.collapsed_micro_edges += 1;
                                 self.modified = true;
@@ -135,8 +146,7 @@ impl Repair {
         if deleted.is_empty() {
             return;
         }
-        body.edges
-            .retain(|edge| !deleted.contains(&edge.id.value()));
+        body.edges.retain(|edge| !deleted.contains(&edge.edge_id()));
         let mut dropped_faces: Vec<EntityId> = Vec::new();
         for shell in &mut body.shells {
             for face in &mut shell.faces {
@@ -159,8 +169,8 @@ impl Repair {
     /// Detect and collapse 2-edge, 3-edge, and 4-edge sliver faces.
     fn collapse_sliver_faces(&mut self, body: &mut Body) {
         let body_extent = body.extent().max(1e-6);
-        let mut deleted_faces: BTreeSet<u64> = BTreeSet::new();
-        let mut deleted_edges: BTreeSet<u64> = BTreeSet::new();
+        let mut deleted_faces: BTreeSet<FaceId> = BTreeSet::new();
+        let mut deleted_edges: BTreeSet<EdgeId> = BTreeSet::new();
         let face_snapshot: Vec<Face> = body
             .shells
             .iter()
@@ -168,7 +178,7 @@ impl Repair {
             .collect();
 
         for face in &face_snapshot {
-            if deleted_faces.contains(&face.id.value()) {
+            if deleted_faces.contains(&face.face_id()) {
                 continue;
             }
             if face.loops.len() != 1 {
@@ -179,10 +189,7 @@ impl Repair {
             if !(2..=4).contains(&n) {
                 continue;
             }
-            if coedges
-                .iter()
-                .any(|c| deleted_edges.contains(&c.edge.value()))
-            {
+            if coedges.iter().any(|c| deleted_edges.contains(&c.edge_id())) {
                 continue;
             }
             let mut lengths = Vec::with_capacity(n);
@@ -272,66 +279,76 @@ impl Repair {
 
             // Collapse short edges by unifying their endpoints.
             for &s_idx in &short_indices {
-                let s_id = coedges[s_idx].edge;
-                if let Some(s_edge) = body.edge(s_id).cloned() {
-                    let v0 = self.resolve(s_edge.vertices[0]);
-                    let v1 = self.resolve(s_edge.vertices[1]);
+                let s_id = coedges[s_idx].edge_id();
+                if let Some(s_edge) = body.edge_by_id(s_id).cloned() {
+                    let [sv0, sv1] = s_edge.vertex_ids();
+                    let v0 = self.resolve(sv0);
+                    let v1 = self.resolve(sv1);
                     if v0 != v1 {
                         let sep = body
-                            .vertex(v0)
-                            .zip(body.vertex(v1))
+                            .vertex_by_id(v0)
+                            .zip(body.vertex_by_id(v1))
                             .map(|(a, b)| a.point.distance(b.point))
                             .unwrap_or(max_width);
                         let base_v_tol = body
-                            .vertex(v0)
+                            .vertex_by_id(v0)
                             .map(|v| v.tolerance.linear())
                             .unwrap_or(0.0)
-                            .max(body.vertex(v1).map(|v| v.tolerance.linear()).unwrap_or(0.0));
+                            .max(
+                                body.vertex_by_id(v1)
+                                    .map(|v| v.tolerance.linear())
+                                    .unwrap_or(0.0),
+                            );
                         let (kv, dv) = higher_degree(body, v0, v1);
                         self.unify(kv, dv);
                         let kv = self.resolve(kv);
-                        if let Some(v) = body.vertices.iter_mut().find(|v| v.id == kv) {
+                        if let Some(v) = body.vertices.iter_mut().find(|v| v.vertex_id() == kv) {
                             let t = inflated(v.tolerance.linear().max(base_v_tol), sep * 0.5);
                             v.tolerance.set_linear(t);
                         }
-                        self.journal.merged(vec![kv, dv], kv);
+                        self.journal
+                            .merged(vec![kv.as_entity(), dv.as_entity()], kv.as_entity());
                     }
-                    if deleted_edges.insert(s_id.value()) {
-                        self.journal.deleted(s_id);
+                    if deleted_edges.insert(s_id) {
+                        self.journal.deleted(s_id.as_entity());
                     }
                 }
             }
 
             // Merge drop_edge into keep_edge.
             let reverse = keep_coedge.sense == drop_coedge.sense;
+            let [keep_v0, keep_v1] = keep_edge.vertex_ids();
+            let [drop_v0, drop_v1] = drop_edge.vertex_ids();
             let (dv0, dv1) = if reverse {
-                (drop_edge.vertices[1], drop_edge.vertices[0])
+                (drop_v1, drop_v0)
             } else {
-                (drop_edge.vertices[0], drop_edge.vertices[1])
+                (drop_v0, drop_v1)
             };
-            let kv0 = self.resolve(keep_edge.vertices[0]);
+            let kv0 = self.resolve(keep_v0);
             let dv0 = self.resolve(dv0);
             let mut merged_v0_tol = body
-                .vertex(kv0)
+                .vertex_by_id(kv0)
                 .map(|v| v.tolerance.linear())
                 .unwrap_or(0.0)
-                .max(body.vertex(dv0).map_or(0.0, |v| v.tolerance.linear()));
+                .max(body.vertex_by_id(dv0).map_or(0.0, |v| v.tolerance.linear()));
             if kv0 != dv0 {
                 let (kv, dv) = higher_degree(body, kv0, dv0);
                 self.unify(kv, dv);
-                self.journal.merged(vec![kv, dv], kv);
+                self.journal
+                    .merged(vec![kv.as_entity(), dv.as_entity()], kv.as_entity());
             }
-            let kv1 = self.resolve(keep_edge.vertices[1]);
+            let kv1 = self.resolve(keep_v1);
             let dv1 = self.resolve(dv1);
             let mut merged_v1_tol = body
-                .vertex(kv1)
+                .vertex_by_id(kv1)
                 .map(|v| v.tolerance.linear())
                 .unwrap_or(0.0)
-                .max(body.vertex(dv1).map_or(0.0, |v| v.tolerance.linear()));
+                .max(body.vertex_by_id(dv1).map_or(0.0, |v| v.tolerance.linear()));
             if kv1 != dv1 {
                 let (kv, dv) = higher_degree(body, kv1, dv1);
                 self.unify(kv, dv);
-                self.journal.merged(vec![kv, dv], kv);
+                self.journal
+                    .merged(vec![kv.as_entity(), dv.as_entity()], kv.as_entity());
             }
 
             let margin = max_width * 0.5;
@@ -346,15 +363,15 @@ impl Repair {
                 (self.resolve(kv0), merged_v0_tol),
                 (self.resolve(kv1), merged_v1_tol),
             ] {
-                if let Some(v) = body.vertices.iter_mut().find(|v| v.id == vid) {
+                if let Some(v) = body.vertices.iter_mut().find(|v| v.vertex_id() == vid) {
                     v.tolerance.widen_linear(req_tol);
                 }
             }
 
-            deleted_edges.insert(drop_edge.id.value());
+            deleted_edges.insert(drop_edge.edge_id());
             self.journal
                 .merged(vec![keep_edge.id, drop_edge.id], keep_edge.id);
-            deleted_faces.insert(face.id.value());
+            deleted_faces.insert(face.face_id());
             self.journal.deleted(face.id);
             self.sliver_faces_removed += 1;
             self.modified = true;
@@ -364,7 +381,7 @@ impl Repair {
             let surfaces = body.surfaces.clone();
             for shell in &mut body.shells {
                 for other_face in &mut shell.faces {
-                    if deleted_faces.contains(&other_face.id.value()) {
+                    if deleted_faces.contains(&other_face.face_id()) {
                         continue;
                     }
                     let mut touched = false;
@@ -398,11 +415,11 @@ impl Repair {
             return;
         }
         body.edges
-            .retain(|edge| !deleted_edges.contains(&edge.id.value()));
+            .retain(|edge| !deleted_edges.contains(&edge.edge_id()));
         for shell in &mut body.shells {
             shell
                 .faces
-                .retain(|face| !deleted_faces.contains(&face.id.value()));
+                .retain(|face| !deleted_faces.contains(&face.face_id()));
             for face in &mut shell.faces {
                 face.loops.retain(|loop_| !loop_.coedges.is_empty());
             }

@@ -2,15 +2,15 @@
 use super::*;
 use std::collections::BTreeSet;
 
-fn rim(loops: &mut Vec<Loop>, edge: EntityId) -> Option<Loop> {
+fn rim(loops: &mut Vec<Loop>, edge: EdgeId) -> Option<Loop> {
     let index = loops
         .iter()
-        .position(|l| l.coedges.iter().any(|c| c.edge == edge))?;
+        .position(|l| l.coedges.iter().any(|c| c.edge_id() == edge))?;
     let rim = loops.remove(index);
     rim.split.is_none().then_some(rim)
 }
 
-pub(super) fn join(body: &Body, first: &Face, second: &Face, edge: EntityId) -> Option<Vec<Loop>> {
+pub(super) fn join(body: &Body, first: &Face, second: &Face, edge: EdgeId) -> Option<Vec<Loop>> {
     let mut left = first.loops.clone();
     let mut right = second.loops.clone();
     if body.surface(first.surface) != body.surface(second.surface) {
@@ -20,15 +20,15 @@ pub(super) fn join(body: &Body, first: &Face, second: &Face, edge: EntityId) -> 
     }
     let one = rim(&mut left, edge)?;
     let other = rim(&mut right, edge)?;
-    let mut edges = BTreeMap::new();
+    let mut edges: BTreeMap<EdgeId, Coedge> = BTreeMap::new();
     for c in one.coedges {
-        if edges.insert(c.edge, c).is_some() {
+        if edges.insert(c.edge_id(), c).is_some() {
             return None;
         }
     }
     let mut boundary = Vec::new();
     for c in other.coedges {
-        match edges.remove(&c.edge) {
+        match edges.remove(&c.edge_id()) {
             Some(opposite) if opposite.sense != c.sense => {}
             Some(_) => return None,
             None => boundary.push(c),
@@ -50,7 +50,7 @@ pub(super) fn join(body: &Body, first: &Face, second: &Face, edge: EntityId) -> 
         }
         // Separated seams can surround holes. A pinched rim would admit
         // two successors at the same vertex, so leave that pair alone.
-        let mut next = BTreeMap::new();
+        let mut next: BTreeMap<VertexId, (VertexId, Coedge)> = BTreeMap::new();
         for c in boundary {
             let (start, end) = coedge_ends(body, &c)?;
             if next.insert(start, (end, c)).is_some() {
@@ -64,7 +64,7 @@ pub(super) fn join(body: &Body, first: &Face, second: &Face, edge: EntityId) -> 
             let mut points = Vec::new();
             loop {
                 let (end, c) = next.remove(&at)?;
-                points.push(body.vertex(at)?.point);
+                points.push(body.vertex_by_id(at)?.point);
                 coedges.push(c);
                 at = end;
                 if at == start {
@@ -90,12 +90,12 @@ pub(super) fn join(body: &Body, first: &Face, second: &Face, edge: EntityId) -> 
         left.insert(0, outer?);
     }
     left.extend(right);
-    let mut seen = BTreeSet::new();
+    let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
     if left.is_empty()
         || !left
             .iter()
             .flat_map(|l| &l.coedges)
-            .all(|c| seen.insert(c.edge))
+            .all(|c| seen.insert(c.edge_id()))
     {
         return None;
     }

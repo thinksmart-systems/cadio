@@ -19,8 +19,8 @@ mod topology;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadio_model::{
-    Body, BodyKind, Builder, CurveDef, Edge, EntityId, Loop, Point3, Sense, SolidBoundary,
-    SurfaceDef, TopologyChange, TopologyJournal, Vector3, Vertex,
+    Body, BodyKind, Builder, CurveDef, Edge, EdgeId, EntityId, Loop, Point3, Sense, SolidBoundary,
+    SurfaceDef, TopologyChange, TopologyJournal, Vector3, Vertex, VertexId,
 };
 
 use crate::error::KernelError;
@@ -234,7 +234,7 @@ pub fn heal_body(body: &Body, options: HealOptions) -> Result<(Body, HealReport)
 struct Repair {
     options: HealOptions,
     /// Vertex identities that have become one: `old -> surviving`.
-    rep: BTreeMap<u64, u64>,
+    rep: BTreeMap<VertexId, VertexId>,
     /// Whether a pass changed the topology or the geometry, which makes the input's `sweep` a fact
     /// about a body that no longer exists.
     modified: bool,
@@ -256,16 +256,16 @@ impl Repair {
         entry.remaining = remaining;
     }
 
-    fn resolve(&self, id: EntityId) -> EntityId {
+    fn resolve(&self, id: VertexId) -> VertexId {
         resolve(&self.rep, id)
     }
 
     /// Make `drop` the same vertex as `keep`, keeping `keep`'s position.
-    fn unify(&mut self, keep: EntityId, drop: EntityId) {
+    fn unify(&mut self, keep: VertexId, drop: VertexId) {
         let keep = self.resolve(keep);
         let drop = self.resolve(drop);
         if keep != drop {
-            self.rep.insert(drop.value(), keep.value());
+            self.rep.insert(drop, keep);
         }
     }
 
@@ -285,7 +285,7 @@ impl Repair {
             .edges
             .iter()
             .filter(|edge| {
-                let (forward, reversed) = uses.get(&edge.id.value()).copied().unwrap_or((0, 0));
+                let (forward, reversed) = uses.get(&edge.edge_id()).copied().unwrap_or((0, 0));
                 !(forward == 1 && reversed == 1)
             })
             .count();
@@ -393,12 +393,12 @@ impl Repair {
 ///
 /// A loop's `split` is a position in its own coedge list; dropping something before it would leave
 /// it pointing at a different rim, so the index is restated rather than retained.
-fn drop_coedges(loop_: &mut Loop, deleted: &BTreeSet<u64>) {
+fn drop_coedges(loop_: &mut Loop, deleted: &BTreeSet<EdgeId>) {
     let old_split = loop_.split;
     let mut split = None;
     let mut kept = Vec::with_capacity(loop_.coedges.len());
     for (index, coedge) in loop_.coedges.iter().enumerate() {
-        if deleted.contains(&coedge.edge.value()) {
+        if deleted.contains(&coedge.edge_id()) {
             continue;
         }
         if old_split == Some(index) {
@@ -417,7 +417,7 @@ fn topologically_closed(body: &Body) -> bool {
         && body
             .edges
             .iter()
-            .all(|edge| uses.get(&edge.id.value()).copied() == Some((1, 1)))
+            .all(|edge| uses.get(&edge.edge_id()).copied() == Some((1, 1)))
 }
 
 /// Restate a journal's changes in the identities a rebuilt body actually holds.
@@ -427,14 +427,15 @@ fn topologically_closed(body: &Body) -> bool {
 /// the input identity it was.
 fn remap_journal(
     journal: &TopologyJournal,
-    rep: &BTreeMap<u64, u64>,
+    rep: &BTreeMap<VertexId, VertexId>,
     final_ids: &BTreeMap<u64, EntityId>,
 ) -> TopologyJournal {
     let final_id = |id: EntityId| {
-        final_ids
-            .get(&id.value())
-            .copied()
-            .or_else(|| final_ids.get(&resolve(rep, id).value()).copied())
+        final_ids.get(&id.value()).copied().or_else(|| {
+            final_ids
+                .get(&resolve(rep, VertexId::from_entity(id)).value())
+                .copied()
+        })
     };
     let mut written = TopologyJournal::default();
     for change in journal.changes() {
@@ -459,27 +460,27 @@ fn remap_journal(
 }
 
 /// Follow a chain of vertex merges to the identity that survived.
-fn resolve(rep: &BTreeMap<u64, u64>, id: EntityId) -> EntityId {
-    let mut current = id.value();
+fn resolve(rep: &BTreeMap<VertexId, VertexId>, id: VertexId) -> VertexId {
+    let mut current = id;
     for _ in 0..=rep.len() {
         match rep.get(&current) {
             Some(next) if *next != current => current = *next,
             _ => break,
         }
     }
-    EntityId::new(current)
+    current
 }
 
 /// The endpoint with more edges through it, so a corner does not move onto a split point.
-fn higher_degree(body: &Body, one: EntityId, two: EntityId) -> (EntityId, EntityId) {
-    let degree = |id: EntityId| {
+fn higher_degree(body: &Body, one: VertexId, two: VertexId) -> (VertexId, VertexId) {
+    let degree = |id: VertexId| {
         body.edges
             .iter()
-            .filter(|edge| edge.vertices.contains(&id))
+            .filter(|edge| edge.vertex_ids().contains(&id))
             .count()
     };
     let (first, second) = (degree(one), degree(two));
-    if first > second || (first == second && one.value() < two.value()) {
+    if first > second || (first == second && one < two) {
         (one, two)
     } else {
         (two, one)
@@ -487,11 +488,11 @@ fn higher_degree(body: &Body, one: EntityId, two: EntityId) -> (EntityId, Entity
 }
 
 /// How many uses each edge has, forward and reversed.
-fn edge_uses(body: &Body) -> BTreeMap<u64, (usize, usize)> {
-    let mut uses: BTreeMap<u64, (usize, usize)> = BTreeMap::new();
+fn edge_uses(body: &Body) -> BTreeMap<EdgeId, (usize, usize)> {
+    let mut uses: BTreeMap<EdgeId, (usize, usize)> = BTreeMap::new();
     for face in body.shells.iter().flat_map(|shell| &shell.faces) {
         for coedge in face.loops.iter().flat_map(|loop_| &loop_.coedges) {
-            let entry = uses.entry(coedge.edge.value()).or_default();
+            let entry = uses.entry(coedge.edge_id()).or_default();
             match coedge.sense {
                 Sense::Forward => entry.0 += 1,
                 Sense::Reversed => entry.1 += 1,
@@ -525,19 +526,17 @@ fn inflated(stated: f64, measured: f64) -> f64 {
 }
 
 /// Apply the vertex merges, then drop entities no loop or edge still names.
-fn normalize(body: &mut Body, rep: &BTreeMap<u64, u64>) {
+fn normalize(body: &mut Body, rep: &BTreeMap<VertexId, VertexId>) {
     for edge in &mut body.edges {
-        edge.vertices = [
-            resolve(rep, edge.vertices[0]),
-            resolve(rep, edge.vertices[1]),
-        ];
+        let [v0, v1] = edge.vertex_ids();
+        edge.vertices = [resolve(rep, v0).as_entity(), resolve(rep, v1).as_entity()];
     }
-    let mut referenced: BTreeSet<u64> = BTreeSet::new();
+    let mut referenced: BTreeSet<EdgeId> = BTreeSet::new();
     for shell in &mut body.shells {
         for face in &mut shell.faces {
             for loop_ in &mut face.loops {
                 for coedge in &loop_.coedges {
-                    referenced.insert(coedge.edge.value());
+                    referenced.insert(coedge.edge_id());
                 }
             }
             face.loops.retain(|loop_| !loop_.coedges.is_empty());
@@ -546,47 +545,47 @@ fn normalize(body: &mut Body, rep: &BTreeMap<u64, u64>) {
     }
     body.shells.retain(|shell| !shell.faces.is_empty());
     body.edges
-        .retain(|edge| referenced.contains(&edge.id.value()));
-    let mut used: BTreeSet<u64> = BTreeSet::new();
+        .retain(|edge| referenced.contains(&edge.edge_id()));
+    let mut used: BTreeSet<VertexId> = BTreeSet::new();
     for edge in &body.edges {
-        for vertex in edge.vertices {
-            used.insert(vertex.value());
+        for vertex in edge.vertex_ids() {
+            used.insert(vertex);
         }
     }
     body.vertices
-        .retain(|vertex| used.contains(&vertex.id.value()));
+        .retain(|vertex| used.contains(&vertex.vertex_id()));
 }
 
 /// Restate the containment order `tol(vertex) ≥ tol(edge) ≥ tol(face)` and `tol(body) ≥ tol(face)`,
 /// raising what is too tight and never lowering what an entity already asked for.
 fn enforce_tolerance_order(body: &mut Body) {
-    let mut stated_by_faces: BTreeMap<u64, f64> = BTreeMap::new();
+    let mut stated_by_faces: BTreeMap<EdgeId, f64> = BTreeMap::new();
     for face in body.shells.iter().flat_map(|shell| &shell.faces) {
         for loop_ in &face.loops {
             for coedge in &loop_.coedges {
                 stated_by_faces
-                    .entry(coedge.edge.value())
+                    .entry(coedge.edge_id())
                     .and_modify(|stated| *stated = stated.max(face.tolerance.linear()))
                     .or_insert(face.tolerance.linear());
             }
         }
     }
     for edge in &mut body.edges {
-        if let Some(stated) = stated_by_faces.get(&edge.id.value()) {
+        if let Some(stated) = stated_by_faces.get(&edge.edge_id()) {
             edge.tolerance.widen_linear(*stated);
         }
     }
-    let mut stated_by_edges: BTreeMap<u64, f64> = BTreeMap::new();
+    let mut stated_by_edges: BTreeMap<VertexId, f64> = BTreeMap::new();
     for edge in &body.edges {
-        for vertex in edge.vertices {
+        for vertex in edge.vertex_ids() {
             stated_by_edges
-                .entry(vertex.value())
+                .entry(vertex)
                 .and_modify(|stated| *stated = stated.max(edge.tolerance.linear()))
                 .or_insert(edge.tolerance.linear());
         }
     }
     for vertex in &mut body.vertices {
-        if let Some(stated) = stated_by_edges.get(&vertex.id.value()) {
+        if let Some(stated) = stated_by_edges.get(&vertex.vertex_id()) {
             vertex.tolerance.widen_linear(*stated);
         }
     }
