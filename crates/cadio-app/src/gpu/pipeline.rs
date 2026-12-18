@@ -818,11 +818,89 @@ impl Renderer {
             cache: None,
         });
 
+        let shadow_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("cadio shadow uniforms"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+        let shadow_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("cadio shadow map layout"),
+                bind_group_layouts: &[Some(&shadow_bind_group_layout)],
+                immediate_size: 0,
+            });
+        let shadow_map_size = 2048u32.min(device.limits().max_texture_dimension_2d);
+        let shadow_depth = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("cadio shadow depth"),
+                size: wgpu::Extent3d {
+                    width: shadow_map_size,
+                    height: shadow_map_size,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: PICK_DEPTH,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_map = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cadio shadow map"),
+            layout: Some(&shadow_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_shadow_depth"),
+                compilation_options: Default::default(),
+                buffers: &[Some(VERTEX_LAYOUT)],
+            },
+            fragment: None,
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Back),
+                front_face: wgpu::FrontFace::Ccw,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: PICK_DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cadio uniforms"),
             size: std::mem::size_of::<Uniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
+        });
+        let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cadio shadow uniforms"),
+            layout: &shadow_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            }],
         });
         let section_cap_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cadio section cap"),
@@ -831,7 +909,14 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let pbr = pbr::PbrLibrary::new(device, queue);
-        let bind_group = environment::bind(device, queue, &bind_group_layout, &uniforms, &pbr);
+        let bind_group = environment::bind(
+            device,
+            queue,
+            &bind_group_layout,
+            &uniforms,
+            &pbr,
+            &shadow_depth,
+        );
         let targets = Targets::new(device, width, height);
         Self {
             device: device.clone(),
@@ -851,6 +936,9 @@ impl Renderer {
             gizmo_sweep,
             picking,
             picking_section,
+            shadow_map,
+            shadow_depth,
+            shadow_bind_group,
             edge_colour: std::cell::Cell::new(linear_edge(0x19, 0x1d, 0x24)),
             section_plane: std::cell::Cell::new([0.0; 4]),
             material: std::cell::Cell::new(MaterialPreset::Clay),
