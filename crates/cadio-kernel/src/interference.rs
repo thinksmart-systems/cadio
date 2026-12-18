@@ -518,7 +518,7 @@ fn meshes_cross(one: &[Triangle], other: &[Triangle]) -> bool {
 
 /// Exact B-Rep interference between two bodies.
 ///
-/// Runs AABB/BVH + [`bodies_gap`] broad-phase, exact [`general_fuse`] intersection +
+/// Runs AABB/BVH + [`crate::gap::bodies_gap`] broad-phase, exact [`general_fuse`] intersection +
 /// [`mass::volume`](volume), and falls back to 64³ ray-grid estimation only when `general_fuse`
 /// refuses a singular pair that [`crate::classify::classify_point`] confirms has genuine interior overlap.
 pub fn exact_interference(
