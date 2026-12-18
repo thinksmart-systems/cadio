@@ -1,0 +1,487 @@
+//! Synchronized 3D and parameter-space spline fitting for SSI branches.
+
+use super::*;
+
+// ---------------------------------------------------------------------------------------------
+// Fitting the branch
+// ---------------------------------------------------------------------------------------------
+
+/// The anchor counts a fit may try, coarsest first: a branch is fitted on the fewest anchors whose
+/// curve stays inside the caller's tolerance, so the resolution follows the geometry rather than a
+/// guess.
+///
+/// The count is high because a cubic cannot do better: interpolating a circle of radius `R` with
+/// `n` spans leaves about `(5/384)·h⁴·|f⁗|` with `h = 2πR/n`, which is `1e-7·R` only from a few
+/// hundred spans up. A looser tolerance stops at the first budget that passes, so a plane's line
+/// costs one span and a free-form branch costs what it costs.
+const ANCHOR_BUDGET: [usize; 10] = [24, 48, 96, 192, 384, 768, 1536, 3072, 6144, 12288];
+/// How many places the reported agreement is measured at.
+const ERROR_SAMPLES: usize = 101;
+/// How many trace samples one anchor-count check visits.
+const CHECK_SAMPLES: usize = 2048;
+
+fn point_of(value: [f64; 3]) -> Point3 {
+    Point3::new(value[0], value[1], value[2])
+}
+
+/// The trace's own chord-length parameters: the one parameterization all three fitted curves share.
+fn chord_params(samples: &[Sample]) -> Vec<f64> {
+    let mut ts = vec![0.0];
+    for window in samples.windows(2) {
+        let last = ts.last().copied().unwrap_or(0.0);
+        ts.push(last + window[0].point.distance(window[1].point));
+    }
+    let total = ts.last().copied().unwrap_or(0.0);
+    if total.is_finite() && total > 0.0 {
+        for t in ts.iter_mut() {
+            *t /= total;
+        }
+    } else {
+        let count = samples.len();
+        ts = (0..count)
+            .map(|index| index as f64 / (count.saturating_sub(1)).max(1) as f64)
+            .collect();
+    }
+    ts
+}
+
+/// The anchor stations of one budget: the branch in space, in each parameter plane, and the shared
+/// parameters they are stated at.
+struct Stations {
+    curve: Vec<[f64; 3]>,
+    plane_a: Vec<[f64; 3]>,
+    plane_b: Vec<[f64; 3]>,
+    ts: Vec<f64>,
+}
+
+fn stations(samples: &[Sample], ts: &[f64], budget: usize) -> Stations {
+    let count = samples.len();
+    let budget = budget.clamp(2, count);
+    let mut stations = Stations {
+        curve: Vec::with_capacity(budget),
+        plane_a: Vec::with_capacity(budget),
+        plane_b: Vec::with_capacity(budget),
+        ts: Vec::with_capacity(budget),
+    };
+    for step in 0..budget {
+        let index = step * (count - 1) / (budget - 1);
+        let sample = samples[index];
+        stations
+            .curve
+            .push([sample.point.x, sample.point.y, sample.point.z]);
+        stations.plane_a.push([sample.ua, sample.va, 0.0]);
+        stations.plane_b.push([sample.ub, sample.vb, 0.0]);
+        stations.ts.push(ts[index]);
+    }
+    stations
+}
+
+/// A cubic B-spline that *is* the twice-differentiable spline through the stations.
+///
+/// The spline's second derivatives are solved once, and each span's cubic Bézier then follows from
+/// its two end values and those second derivatives. The B-spline states that chain with triple
+/// interior knots, which is exactly the knot vector whose spans are their own Bézier segments — so
+/// no control net has to be recovered by a solve, and the curve is the spline, not an approximation
+/// of it. That matters here because the same spline is read in 3D and in both parameter planes: a
+/// curve fitted to a curve would leave the three disagreeing between stations.
+pub(super) fn spline_curve(values: &[[f64; 3]], ts: &[f64], closed: bool) -> Option<NurbsCurve> {
+    let count = values.len();
+    if count < 2 || ts.len() != count {
+        return None;
+    }
+    let second = spline_second(values, ts, closed)?;
+    let spans = count - 1;
+    let mut control = Vec::with_capacity(3 * spans + 1);
+    for span in 0..spans {
+        let width = ts[span + 1] - ts[span];
+        if width <= 0.0 {
+            return None;
+        }
+        let start = values[span];
+        let end = values[span + 1];
+        let mut first = [0.0; 3];
+        let mut last = [0.0; 3];
+        for axis in 0..3 {
+            let secant = (end[axis] - start[axis]) / width;
+            let slope_start =
+                secant - width * (2.0 * second[span][axis] + second[span + 1][axis]) / 6.0;
+            let slope_end =
+                secant + width * (second[span][axis] + 2.0 * second[span + 1][axis]) / 6.0;
+            first[axis] = start[axis] + slope_start * width / 3.0;
+            last[axis] = end[axis] - slope_end * width / 3.0;
+        }
+        control.push(point_of(start));
+        control.push(point_of(first));
+        control.push(point_of(last));
+    }
+    control.push(point_of(values[spans]));
+
+    let mut knots = vec![ts[0]; 4];
+    for value in ts.iter().take(spans).skip(1) {
+        knots.extend([*value; 3]);
+    }
+    knots.extend([ts[spans]; 4]);
+    NurbsCurve::new(3, control, vec![1.0; 3 * spans + 1], knots).ok()
+}
+
+/// The second derivative of the interpolating spline at every station.
+///
+/// A branch that closes is solved with the seam's own continuity conditions — the second derivative
+/// and the tangent both continue across it — so the curve has no seam defect to hide: the closing
+/// point's parameters are one period from the opening point's, and only their derivatives meet.
+fn spline_second(values: &[[f64; 3]], ts: &[f64], closed: bool) -> Option<Vec<[f64; 3]>> {
+    let count = values.len();
+    if count < 2 || ts.len() != count || !ts.windows(2).all(|pair| pair[1] > pair[0]) {
+        return None;
+    }
+    let spans = count - 1;
+    if spans < 2 {
+        return Some(vec![[0.0; 3]; count]);
+    }
+    let mut lower = vec![0.0; count];
+    let mut diagonal = vec![0.0; count];
+    let mut upper = vec![0.0; count];
+    let mut rhs = vec![[0.0; 3]; count];
+
+    if closed {
+        // The seam's span runs from the last distinct station to the closing station, which states
+        // its values one drift away from the opening one.
+        let drift: [f64; 3] = std::array::from_fn(|axis| values[spans][axis] - values[0][axis]);
+        let seam_span = ts[spans] - ts[spans - 1];
+        let seam_value: [f64; 3] =
+            std::array::from_fn(|axis| values[spans - 1][axis] - drift[axis]);
+        for row in 0..spans {
+            let (before, previous) = if row == 0 {
+                (seam_span, seam_value)
+            } else {
+                (ts[row] - ts[row - 1], values[row - 1])
+            };
+            let after = ts[row + 1] - ts[row];
+            lower[row] = before;
+            diagonal[row] = 2.0 * (before + after);
+            upper[row] = after;
+            for axis in 0..3 {
+                let ahead = (values[row + 1][axis] - values[row][axis]) / after;
+                let behind = (values[row][axis] - previous[axis]) / before;
+                rhs[row][axis] = 6.0 * (ahead - behind);
+            }
+        }
+        let solved = solve_cyclic(
+            &lower[..spans],
+            &diagonal[..spans],
+            &upper[..spans],
+            rhs[..spans].to_vec(),
+        )?;
+        let mut second = solved;
+        second.push(second[0]);
+        return Some(second);
+    }
+
+    // An open branch is held at zero curvature at both ends: a fitted branch ends where a trim cuts
+    // it, and nothing about the trim states a curvature there.
+    for row in 1..spans {
+        let before = ts[row] - ts[row - 1];
+        let after = ts[row + 1] - ts[row];
+        lower[row] = before;
+        diagonal[row] = 2.0 * (before + after);
+        upper[row] = after;
+        for axis in 0..3 {
+            let ahead = (values[row + 1][axis] - values[row][axis]) / after;
+            let behind = (values[row][axis] - values[row - 1][axis]) / before;
+            rhs[row][axis] = 6.0 * (ahead - behind);
+        }
+    }
+    diagonal[0] = 1.0;
+    diagonal[spans] = 1.0;
+    solve_tridiagonal(&lower, &diagonal, &upper, rhs)
+}
+
+/// The Thomas algorithm, one right-hand side per axis.
+fn solve_tridiagonal(
+    lower: &[f64],
+    diagonal: &[f64],
+    upper: &[f64],
+    rhs: Vec<[f64; 3]>,
+) -> Option<Vec<[f64; 3]>> {
+    let size = diagonal.len();
+    if size == 0 || rhs.len() != size || lower.len() != size || upper.len() != size {
+        return None;
+    }
+    let mut diagonal = diagonal.to_vec();
+    let mut rhs = rhs;
+    for row in 1..size {
+        let pivot = diagonal[row - 1];
+        if pivot.abs() <= f64::MIN_POSITIVE {
+            return None;
+        }
+        let factor = lower[row] / pivot;
+        diagonal[row] -= factor * upper[row - 1];
+        let previous = rhs[row - 1];
+        for (entry, value) in rhs[row].iter_mut().zip(previous) {
+            *entry -= factor * value;
+        }
+    }
+    let mut solution = vec![[0.0; 3]; size];
+    for row in (0..size).rev() {
+        let pivot = diagonal[row];
+        if pivot.abs() <= f64::MIN_POSITIVE {
+            return None;
+        }
+        let mut value = rhs[row];
+        if row + 1 < size {
+            let ahead = solution[row + 1];
+            for (entry, offset) in value.iter_mut().zip(ahead) {
+                *entry -= upper[row] * offset;
+            }
+        }
+        for (entry, offset) in solution[row].iter_mut().zip(value) {
+            *entry = offset / pivot;
+        }
+    }
+    Some(solution)
+}
+
+/// The same solve for a system whose first and last unknowns also meet, as a closing branch's do.
+///
+/// Sherman–Morrison turns the cyclic system into one tridiagonal solve and one correction of it,
+/// which keeps the cost linear in the number of stations.
+fn solve_cyclic(
+    lower: &[f64],
+    diagonal: &[f64],
+    upper: &[f64],
+    rhs: Vec<[f64; 3]>,
+) -> Option<Vec<[f64; 3]>> {
+    let size = diagonal.len();
+    if size == 0 || rhs.len() != size || lower.len() != size || upper.len() != size {
+        return None;
+    }
+    if size == 1 {
+        return Some(rhs);
+    }
+    let gamma = -diagonal[0];
+    let bottom = lower[0];
+    let top = upper[size - 1];
+    let mut cut_diagonal = diagonal.to_vec();
+    // The rank-one update adds `gamma` at the first unknown and `top·bottom/gamma` at the last
+    // one, so both diagonal entries give that back before the tridiagonal solve.
+    cut_diagonal[0] = diagonal[0] - gamma;
+    cut_diagonal[size - 1] = diagonal[size - 1] - top * bottom / gamma;
+    let mut cut_lower = lower.to_vec();
+    cut_lower[0] = 0.0;
+    let mut cut_upper = upper.to_vec();
+    cut_upper[size - 1] = 0.0;
+
+    let plain = solve_tridiagonal(&cut_lower, &cut_diagonal, &cut_upper, rhs)?;
+    let mut correction_rhs = vec![[0.0; 3]; size];
+    correction_rhs[0] = [gamma; 3];
+    correction_rhs[size - 1] = [top; 3];
+    let correction = solve_tridiagonal(&cut_lower, &cut_diagonal, &cut_upper, correction_rhs)?;
+
+    let mut solution = vec![[0.0; 3]; size];
+    for axis in 0..3 {
+        let weight = (bottom / gamma) * correction[size - 1][axis] + correction[0][axis];
+        let denominator = 1.0 + weight;
+        if denominator.abs() <= f64::MIN_POSITIVE {
+            return None;
+        }
+        let numerator = (bottom / gamma) * plain[size - 1][axis] + plain[0][axis];
+        let factor = numerator / denominator;
+        for index in 0..size {
+            solution[index][axis] = plain[index][axis] - factor * correction[index][axis];
+        }
+    }
+    Some(solution)
+}
+
+fn to_plane(curve: &NurbsCurve) -> Option<NurbsCurve2> {
+    let control = curve
+        .control
+        .iter()
+        .map(|point| Point2::new(point.x, point.y))
+        .collect();
+    NurbsCurve2::new(
+        curve.degree,
+        control,
+        curve.weights.clone(),
+        curve.knots.clone(),
+    )
+    .ok()
+}
+
+/// How far the fitted 3D curve, the first surface's point and the second surface's point stand
+/// apart at one parameter.
+fn disagreement(
+    curve_3d: &NurbsCurve,
+    pcurve_a: &PCurve,
+    pcurve_b: &PCurve,
+    a: &SurfaceDef,
+    b: &SurfaceDef,
+    t: f64,
+) -> f64 {
+    let point = curve_3d.point_at(t);
+    let left = pcurve_a.point_at(t);
+    let right = pcurve_b.point_at(t);
+    let on_a = a.eval(left.x, left.y).point;
+    let on_b = b.eval(right.x, right.y).point;
+    point
+        .distance(on_a)
+        .max(point.distance(on_b))
+        .max(on_a.distance(on_b))
+}
+
+/// The worst disagreement over the whole trace, at the trace's own parameters: the check an anchor
+/// budget has to pass before its curve is reported.
+fn trace_disagreement(
+    curve_3d: &NurbsCurve,
+    pcurve_a: &PCurve,
+    pcurve_b: &PCurve,
+    samples: &[Sample],
+    ts: &[f64],
+    a: &SurfaceDef,
+    b: &SurfaceDef,
+) -> f64 {
+    let stride = (samples.len() / CHECK_SAMPLES).max(1);
+    let mut worst: f64 = 0.0;
+    for index in (0..samples.len()).step_by(stride) {
+        worst = worst.max(disagreement(curve_3d, pcurve_a, pcurve_b, a, b, ts[index]));
+        worst = worst.max(samples[index].point.distance(curve_3d.point_at(ts[index])));
+    }
+    worst.max(
+        samples[samples.len() - 1]
+            .point
+            .distance(curve_3d.point_at(ts[samples.len() - 1])),
+    )
+}
+
+/// The reported agreement, on the curve's own parameter range.
+pub(super) fn branch_error(
+    curve_3d: &NurbsCurve,
+    pcurve_a: &PCurve,
+    pcurve_b: &PCurve,
+    a: &SurfaceDef,
+    b: &SurfaceDef,
+) -> f64 {
+    let mut worst: f64 = 0.0;
+    for step in 0..ERROR_SAMPLES {
+        let t = step as f64 / (ERROR_SAMPLES - 1) as f64;
+        worst = worst.max(disagreement(curve_3d, pcurve_a, pcurve_b, a, b, t));
+    }
+    if worst.is_finite() {
+        worst
+    } else {
+        f64::INFINITY
+    }
+}
+
+pub(super) fn fit_branch(
+    trace: &Trace,
+    a: &SurfaceDef,
+    b: &SurfaceDef,
+    tolerance: Tolerance,
+) -> Result<SsiBranch, SsiError> {
+    let mut points = trace.samples.clone();
+    if trace.closed {
+        // A closed branch is one curve: its last span runs back into its first point. The closing
+        // station keeps the *parameters* the trail arrived at, not the ones it started from — on a
+        // closing direction those differ by one period, and a parameter curve that jumped back
+        // would tear the very seam the branch closes across.
+        let first = trace.samples[0];
+        let last = trace.samples[trace.samples.len() - 1];
+        let closing = unwrap_against(first.params(), last.params(), a, b);
+        points.push(Sample {
+            point: first.point,
+            ua: closing.get(U_A),
+            va: closing.get(V_A),
+            ub: closing.get(U_B),
+            vb: closing.get(V_B),
+        });
+    }
+    if !trace.closed && points.len() >= 3 {
+        let total: f64 = points
+            .windows(2)
+            .map(|w| w[0].point.distance(w[1].point))
+            .sum();
+        let min_gap = total * 1e-7;
+        if min_gap > 0.0 {
+            let last = points[points.len() - 1];
+            let mut filtered = Vec::with_capacity(points.len());
+            filtered.push(points[0]);
+            for &sample in &points[1..points.len() - 1] {
+                if sample.point.distance(filtered[filtered.len() - 1].point) > min_gap {
+                    filtered.push(sample);
+                }
+            }
+            while filtered.len() > 1
+                && last.point.distance(filtered[filtered.len() - 1].point) <= min_gap
+            {
+                filtered.pop();
+            }
+            filtered.push(last);
+            if filtered.len() >= 3 {
+                points = filtered;
+            }
+        }
+    }
+    if points.len() < 3 {
+        return Err(SsiError::Fitting("a branch of fewer than three samples"));
+    }
+    let ts = chord_params(&points);
+    let target = tolerance.linear();
+    let mut fallback: Option<SsiBranch> = None;
+    let mut previous = 0;
+    for budget in ANCHOR_BUDGET {
+        let selected = budget.clamp(2, points.len());
+        if selected == previous {
+            break;
+        }
+        previous = selected;
+        let stations = stations(&points, &ts, selected);
+        let Some(curve_3d) = spline_curve(&stations.curve, &stations.ts, trace.closed) else {
+            continue;
+        };
+        let (Some(plane_a), Some(plane_b)) = (
+            spline_curve(&stations.plane_a, &stations.ts, trace.closed),
+            spline_curve(&stations.plane_b, &stations.ts, trace.closed),
+        ) else {
+            continue;
+        };
+        let (Some(pcurve_a), Some(pcurve_b)) = (to_plane(&plane_a), to_plane(&plane_b)) else {
+            continue;
+        };
+        let pcurve_a = PCurve::Nurbs2(pcurve_a);
+        let pcurve_b = PCurve::Nurbs2(pcurve_b);
+        let measured = trace_disagreement(&curve_3d, &pcurve_a, &pcurve_b, &points, &ts, a, b)
+            .max(branch_error(&curve_3d, &pcurve_a, &pcurve_b, a, b));
+        let branch = SsiBranch {
+            curve_3d,
+            pcurve_a,
+            pcurve_b,
+            closed: trace.closed,
+            max_error: measured,
+        };
+        if measured <= target {
+            return Ok(branch);
+        }
+        fallback = Some(branch);
+    }
+    // A budget the geometry outran is reported with the error it has rather than dropped: the
+    // caller reads `max_error` and decides, and a missing branch would be a lie about topology.
+    fallback.ok_or(SsiError::Fitting(
+        "a branch no cubic spline could represent",
+    ))
+}
+
+// ---------------------------------------------------------------------------------------------
+// A point on a bounded patch
+// ---------------------------------------------------------------------------------------------
+
+pub(super) fn on_patch(
+    surface: &SurfaceDef,
+    domain: Domain,
+    point: Point3,
+    tolerance: f64,
+) -> bool {
+    surface
+        .closest_point(point, Some(domain), tolerance)
+        .is_some_and(|projection| projection.distance <= tolerance)
+}
