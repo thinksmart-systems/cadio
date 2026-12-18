@@ -8,7 +8,9 @@ use std::{
     time::Duration,
 };
 
-use cadio_viewer::{CameraState, EntityId, PickFilter, PickKind, SceneEntity, Viewport};
+use cadio_viewer::{
+    CameraState, EntityId, PickFilter, PickKind, RenderMode, SceneEntity, Viewport,
+};
 use nsh_core::{PointerEvents, element::NativeEvent, prelude::*};
 use nsh_gpu::{GpuFrame, GpuRenderer, renderer_source};
 use serde::{Deserialize, Serialize};
@@ -47,14 +49,18 @@ struct CameraView {
     filter: PickFilter,
 }
 
+const MAX_PROGRESSIVE_RT_SPP: u32 = 64;
+
 struct Snapshot {
     paint_revision: u64,
     epoch: u64,
+    rt_scene_rev: u64,
     geometry: Arc<Geometry>,
     view: CameraView,
     highlights: Vec<gpu::Highlight>,
     gizmos: Vec<gpu::GizmoPrimitive>,
     display: DisplayStyle,
+    render_mode: RenderMode,
     material: MaterialPreset,
     material_override: Option<String>,
     entity_materials: std::collections::BTreeMap<String, String>,
@@ -204,6 +210,18 @@ impl Snapshot {
         let entity_materials = session.entity_materials().clone();
         let pbr_packs = v.pbr_packs().clone();
         let unit_scale_mm = session.unit().millimetres_per_unit() as f32;
+        let render_mode = v.render_mode();
+        let rt_scene_rev = old.map_or(1, |s| {
+            s.rt_scene_rev.wrapping_add(u64::from(
+                !Arc::ptr_eq(&s.geometry, &geometry)
+                    || s.display != v.display()
+                    || s.material != v.material()
+                    || s.material_override != material_override
+                    || s.entity_materials != entity_materials
+                    || s.pbr_packs != pbr_packs
+                    || s.dark != dark,
+            ))
+        });
         let paint_revision = old.map_or(1, |s| {
             s.paint_revision.wrapping_add(u64::from(
                 s.view != view
@@ -212,6 +230,7 @@ impl Snapshot {
                     || s.gizmos != gizmos
                     || s.dark != dark
                     || s.display != v.display()
+                    || s.render_mode != render_mode
                     || s.material != v.material()
                     || s.material_override != material_override
                     || s.entity_materials != entity_materials
@@ -223,10 +242,12 @@ impl Snapshot {
             paint_revision,
             gizmos,
             epoch,
+            rt_scene_rev,
             geometry,
             view,
             highlights,
             display: v.display(),
+            render_mode,
             material: v.material(),
             material_override,
             entity_materials,
@@ -251,6 +272,7 @@ struct Mailbox {
     clicks: Vec<PickRequest>,
     hover: Option<PickRequest>,
     serial: u64,
+    interacting: bool,
 }
 
 type SharedFrame = Arc<Mutex<Mailbox>>;
@@ -258,6 +280,7 @@ type SharedFrame = Arc<Mutex<Mailbox>>;
 struct ModelRenderer {
     shared: SharedFrame,
     renderer: Option<gpu::Renderer>,
+    path_tracer: Option<gpu::pathtrace::StudioPathTracer>,
     mesh: Option<(Arc<Geometry>, usize, usize, gpu::Mesh)>,
     last_paint: Option<(u64, u32, u32, u32)>,
     first: bool,
@@ -282,11 +305,11 @@ impl ModelRenderer {
         .entered();
         crate::trace::frame_gap();
         let _encode = crate::trace::Guard::new(crate::trace::start(), "native viewport encode");
-        let (snapshot, requests) = {
+        let (snapshot, requests, interacting) = {
             let mut mailbox = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             let mut requests = std::mem::take(&mut mailbox.clicks);
             requests.extend(mailbox.hover.take());
-            (mailbox.snapshot.clone(), requests)
+            (mailbox.snapshot.clone(), requests, mailbox.interacting)
         };
         let (width, height) = (frame.width(), frame.height());
         let renderer = self.renderer.get_or_insert_with(|| {
@@ -309,58 +332,131 @@ impl ModelRenderer {
         );
         let target = frame.target().clone();
         let format = frame.format();
-        if self.last_paint == Some(paint_key)
+        let rt_eligible = snapshot.render_mode == RenderMode::StudioRt
+            && !interacting
+            && snapshot.display.paints_faces()
+            && !snapshot.display.see_through();
+        let mut presented_rt = false;
+        if rt_eligible {
+            let tracer = self.path_tracer.get_or_insert_with(|| {
+                gpu::pathtrace::StudioPathTracer::on_device(
+                    frame.device().clone(),
+                    frame.queue().clone(),
+                    width,
+                    height,
+                )
+            });
+            tracer.resize(width, height);
+            let rt_style = crate::session::CaptureStyle {
+                display: snapshot.display,
+                material: snapshot.material,
+                material_override: snapshot.material_override.clone(),
+                entity_materials: snapshot.entity_materials.clone(),
+                pbr_packs: snapshot.pbr_packs.clone(),
+                unit_scale_mm: snapshot.unit_scale_mm,
+                section_plane: snapshot.view.plane,
+                ground_shadow: snapshot.view.plane == [0.; 4],
+                dark_theme: Some(snapshot.dark),
+                render_mode: RenderMode::StudioRt,
+                spp: MAX_PROGRESSIVE_RT_SPP,
+            };
+            let bg_tok = crate::theme::tokens(snapshot.dark).viewport;
+            let byte = |x: f32| (255. * x).round() as u8;
+            let bg = [byte(bg_tok.r), byte(bg_tok.g), byte(bg_tok.b)];
+            tracer.update_scene(
+                &geometry.scene,
+                camera,
+                vp,
+                &rt_style,
+                snapshot.rt_scene_rev,
+            );
+            if self.last_paint == Some(paint_key) && tracer.sample_count() >= MAX_PROGRESSIVE_RT_SPP
+            {
+                tracer.encode_present(frame.encoder(), &target, format);
+                presented_rt = true;
+            } else if let gpu::pathtrace::ProgressiveStep::Accumulated { sample_count } =
+                tracer.encode_progressive_step(frame.encoder(), camera, bg, &rt_style, false)
+            {
+                tracer.encode_present(frame.encoder(), &target, format);
+                self.last_paint = Some(paint_key);
+                presented_rt = true;
+                frame.emit(
+                    "rt_progress",
+                    json!({"spp": sample_count, "target": MAX_PROGRESSIVE_RT_SPP}),
+                );
+            }
+        } else if let Some(tracer) = self.path_tracer.as_mut() {
+            tracer.reset_accumulation();
+        }
+        if !presented_rt {
+            if self.last_paint == Some(paint_key)
+                && self
+                    .mesh
+                    .as_ref()
+                    .is_some_and(|(g, _, _, _)| Arc::ptr_eq(g, geometry))
+            {
+                renderer.encode_present(&target, format, frame.encoder());
+            } else {
+                let density = gpu::Renderer::density(&geometry.scene, camera, vp);
+                let edges = gpu::Renderer::edge_density(&geometry.scene, camera, vp);
+                if self.mesh.as_ref().is_none_or(|(g, d, e, _)| {
+                    !Arc::ptr_eq(g, geometry) || *d != density || *e != edges
+                }) {
+                    self.mesh = Some((
+                        geometry.clone(),
+                        density,
+                        edges,
+                        renderer.upload_studio(&geometry.scene, camera, vp, geometry.reference),
+                    ));
+                }
+                let Some((_, _, _, mesh)) = self.mesh.as_ref() else {
+                    return;
+                };
+                let style = snapshot.display;
+                renderer.set_line_scale(frame.scale());
+                renderer.set_camera(camera);
+                renderer.sync_pbr_packs(&snapshot.pbr_packs, snapshot.unit_scale_mm);
+                renderer.set_material(
+                    gpu::MaterialPreset::parse(snapshot.material.label()).unwrap_or_default(),
+                );
+                if let Some(ref custom) = snapshot.material_override {
+                    renderer.set_material_by_name(custom);
+                }
+                renderer.apply_entity_materials(&geometry.scene, &snapshot.entity_materials);
+                renderer.set_parts(style.paints_faces(), style.paints_edges());
+                renderer.set_ghost(style.see_through());
+                let t = crate::theme::tokens(snapshot.dark);
+                let edge = if style.paints_faces() {
+                    t.body_edge
+                } else {
+                    t.ink
+                };
+                let byte = |x: f32| (255. * x).round() as u8;
+                renderer.set_edge_colour((byte(edge.r), byte(edge.g), byte(edge.b)));
+                renderer.set_section_plane(snapshot.view.plane);
+                renderer.set_ground_shadow(
+                    style.paints_faces() && !style.see_through() && snapshot.view.plane == [0.; 4],
+                );
+                renderer.set_highlights(&snapshot.highlights);
+                renderer.set_gizmos(&snapshot.gizmos);
+                renderer.encode_display(mesh, matrix, &target, format, frame.encoder());
+                self.last_paint = Some(paint_key);
+            }
+        }
+        if !requests.is_empty()
             && self
                 .mesh
                 .as_ref()
-                .is_some_and(|(g, _, _, _)| Arc::ptr_eq(g, geometry))
+                .is_none_or(|(g, _, _, _)| !Arc::ptr_eq(g, geometry))
         {
-            renderer.encode_present(&target, format, frame.encoder());
-        } else {
             let density = gpu::Renderer::density(&geometry.scene, camera, vp);
             let edges = gpu::Renderer::edge_density(&geometry.scene, camera, vp);
-            if self.mesh.as_ref().is_none_or(|(g, d, e, _)| {
-                !Arc::ptr_eq(g, geometry) || *d != density || *e != edges
-            }) {
-                self.mesh = Some((
-                    geometry.clone(),
-                    density,
-                    edges,
-                    renderer.upload_studio(&geometry.scene, camera, vp, geometry.reference),
-                ));
-            }
-            let Some((_, _, _, mesh)) = self.mesh.as_ref() else {
-                return;
-            };
-            let style = snapshot.display;
-            renderer.set_line_scale(frame.scale());
-            renderer.set_camera(camera);
-            renderer.sync_pbr_packs(&snapshot.pbr_packs, snapshot.unit_scale_mm);
-            renderer.set_material(
-                gpu::MaterialPreset::parse(snapshot.material.label()).unwrap_or_default(),
-            );
-            if let Some(ref custom) = snapshot.material_override {
-                renderer.set_material_by_name(custom);
-            }
-            renderer.apply_entity_materials(&geometry.scene, &snapshot.entity_materials);
-            renderer.set_parts(style.paints_faces(), style.paints_edges());
-            renderer.set_ghost(style.see_through());
-            let t = crate::theme::tokens(snapshot.dark);
-            let edge = if style.paints_faces() {
-                t.body_edge
-            } else {
-                t.ink
-            };
-            let byte = |x: f32| (255. * x).round() as u8;
-            renderer.set_edge_colour((byte(edge.r), byte(edge.g), byte(edge.b)));
-            renderer.set_section_plane(snapshot.view.plane);
-            renderer.set_ground_shadow(
-                style.paints_faces() && !style.see_through() && snapshot.view.plane == [0.; 4],
-            );
-            renderer.set_highlights(&snapshot.highlights);
-            renderer.set_gizmos(&snapshot.gizmos);
-            renderer.encode_display(mesh, matrix, &target, format, frame.encoder());
-            self.last_paint = Some(paint_key);
+            self.mesh = Some((
+                geometry.clone(),
+                density,
+                edges,
+                renderer.upload_studio(&geometry.scene, camera, vp, geometry.reference),
+            ));
         }
         let Some((_, _, _, mesh)) = self.mesh.as_ref() else {
             return;
@@ -394,6 +490,7 @@ struct Interaction {
     changed: Signal<u64>,
     wake: Signal<u64>,
     ready: Signal<bool>,
+    rt_spp: Signal<Option<(u32, u32)>>,
 }
 
 impl Interaction {
@@ -449,6 +546,27 @@ impl Interaction {
                 eprintln!("CADIO_VIEWPORT native-gpu {}", event.data);
             }
             self.ready.set(true);
+            return;
+        }
+        if event.name.as_ref() == "rt_progress" {
+            let spp = event.data["spp"].as_u64().unwrap_or(0) as u32;
+            let target = event.data["target"]
+                .as_u64()
+                .unwrap_or(u64::from(MAX_PROGRESSIVE_RT_SPP)) as u32;
+            self.rt_spp.set(Some((spp, target)));
+            if spp < target {
+                let state = self.state.clone();
+                let frame = self.frame.clone();
+                let wake = self.wake;
+                nsh_core::element::set_timeout(Duration::from_millis(16), move || {
+                    let rt_on =
+                        state.borrow().session().view().render_mode() == RenderMode::StudioRt;
+                    let interacting = frame.lock().unwrap_or_else(|e| e.into_inner()).interacting;
+                    if rt_on && !interacting {
+                        wake.update(|n| *n = n.wrapping_add(1));
+                    }
+                });
+            }
             return;
         }
         if event.name.as_ref() != "pick" {
@@ -559,6 +677,8 @@ pub(super) fn viewport(
         }
     });
     let wake = signal(0_u64);
+    let rt_spp = signal(None::<(u32, u32)>);
+    let wheel_settle_gen = Rc::new(std::cell::Cell::new(0_u64));
     let bounds = signal([0.0_f32; 2]);
     let first = {
         let wb = state.borrow();
@@ -569,12 +689,14 @@ pub(super) fn viewport(
         clicks: vec![],
         hover: None,
         serial: 0,
+        interacting: false,
     }));
     let source = renderer_source({
         let frame = frame.clone();
         move || ModelRenderer {
             shared: frame.clone(),
             renderer: None,
+            path_tracer: None,
             mesh: None,
             last_paint: None,
             first: true,
@@ -587,6 +709,7 @@ pub(super) fn viewport(
         changed,
         wake,
         ready,
+        rt_spp,
     };
     let theme_state = state.clone();
     let dark = computed(move || {
@@ -759,18 +882,32 @@ pub(super) fn viewport(
                 }
                 changed.update(|n| *n = n.wrapping_add(1));
             }
-            Some(Motion::Pan([dx, dy])) => command(
-                &move_input.state,
-                camera_rev,
-                "view.pan",
-                json!({"dx":dx,"dy":dy}),
-            ),
-            Some(Motion::Orbit([dx, dy])) => command(
-                &move_input.state,
-                camera_rev,
-                "view.orbit",
-                json!({"yaw":-dx*0.01,"pitch":-dy*0.01}),
-            ),
+            Some(Motion::Pan([dx, dy])) => {
+                move_input
+                    .frame
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .interacting = true;
+                command(
+                    &move_input.state,
+                    camera_rev,
+                    "view.pan",
+                    json!({"dx":dx,"dy":dy}),
+                );
+            }
+            Some(Motion::Orbit([dx, dy])) => {
+                move_input
+                    .frame
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .interacting = true;
+                command(
+                    &move_input.state,
+                    camera_rev,
+                    "view.orbit",
+                    json!({"yaw":-dx*0.01,"pitch":-dy*0.01}),
+                );
+            }
             Some(Motion::Marquee(start, end)) => marquee.set(Some((start, end))),
             None if e.pressed_button.is_none() => move_input.pick(p, false, e.modifiers.shift),
             _ => {}
@@ -780,10 +917,17 @@ pub(super) fn viewport(
         leave.state.borrow_mut().end_sketch_vertex_drag();
         *pointer.borrow_mut() = Pointer::default();
         marquee.set(None);
-        let mut m = leave.frame.lock().unwrap_or_else(|e| e.into_inner());
-        m.serial = m.serial.wrapping_add(1);
-        m.hover = None;
-        drop(m);
+        let was_interacting = {
+            let mut m = leave.frame.lock().unwrap_or_else(|e| e.into_inner());
+            m.serial = m.serial.wrapping_add(1);
+            m.hover = None;
+            std::mem::replace(&mut m.interacting, false)
+        };
+        if was_interacting
+            && leave.state.borrow().session().view().render_mode() == RenderMode::StudioRt
+        {
+            leave.wake.update(|n| *n = n.wrapping_add(1));
+        }
         if leave.state.borrow().previewed_task().is_none()
             && leave
                 .state
@@ -804,6 +948,15 @@ pub(super) fn viewport(
     });
     let gpu = gpu.on_press_up(move |e: &PressEvent| {
         marquee.set(None);
+        let was_interacting = {
+            let mut m = input.frame.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut m.interacting, false)
+        };
+        if was_interacting
+            && input.state.borrow().session().view().render_mode() == RenderMode::StudioRt
+        {
+            input.wake.update(|n| *n = n.wrapping_add(1));
+        }
         if input.state.borrow().gizmo().drag.is_some() {
             if let Err(e) = input.state.borrow_mut().end_gizmo() {
                 eprintln!("gizmo release: {e}");
@@ -834,12 +987,35 @@ pub(super) fn viewport(
             None => {}
         }
     });
+    let schedule_settle = {
+        let frame = frame.clone();
+        let state = state.clone();
+        let settle_gen = wheel_settle_gen.clone();
+        move || {
+            frame.lock().unwrap_or_else(|e| e.into_inner()).interacting = true;
+            let next_gen = settle_gen.get().wrapping_add(1);
+            settle_gen.set(next_gen);
+            let gen_ref = settle_gen.clone();
+            let f = frame.clone();
+            let s = state.clone();
+            nsh_core::element::set_timeout(Duration::from_millis(180), move || {
+                if gen_ref.get() == next_gen {
+                    f.lock().unwrap_or_else(|e| e.into_inner()).interacting = false;
+                    if s.borrow().session().view().render_mode() == RenderMode::StudioRt {
+                        wake.update(|n| *n = n.wrapping_add(1));
+                    }
+                }
+            });
+        }
+    };
+    let wheel_settle = schedule_settle.clone();
     let gpu = gpu.on_wheel(move |e: &WheelEvent| {
         let lines = match e.delta {
             WheelDelta::Lines(p) => p.y,
             WheelDelta::Points(p) => p.y.0 / 40.,
         };
         if lines != 0. {
+            wheel_settle();
             command(
                 &wheel_state,
                 camera_rev,
@@ -850,6 +1026,7 @@ pub(super) fn viewport(
     });
     let gpu = gpu.on_pinch(move |e: &PinchEvent| {
         if e.delta.0 != 0.0 {
+            schedule_settle();
             command(
                 &pinch,
                 camera_rev,
@@ -859,6 +1036,7 @@ pub(super) fn viewport(
         }
     });
     let gpu = gpu.on_native_event(move |e: &NativeEvent| events.result(e));
+    let rt_caption_state = state.clone();
     let overlay_state = state.clone();
     let under_key_state = state.clone();
     let under_key = computed(move || {
@@ -1010,7 +1188,28 @@ pub(super) fn viewport(
                 .child(
                     text(move || {
                         if ready.get() {
-                            caption.get()
+                            changed.get();
+                            let base = caption.get();
+                            let rt_on = rt_caption_state.borrow().session().view().render_mode()
+                                == RenderMode::StudioRt;
+                            if rt_on {
+                                let rt_label = match rt_spp.get() {
+                                    Some((spp, target)) if spp >= target => {
+                                        format!("Studio RT · {spp} spp")
+                                    }
+                                    Some((spp, target)) => {
+                                        format!("Studio RT · {spp}/{target} spp")
+                                    }
+                                    None => "Studio RT".into(),
+                                };
+                                if base.is_empty() {
+                                    rt_label
+                                } else {
+                                    format!("{base} · {rt_label}")
+                                }
+                            } else {
+                                base
+                            }
                         } else if fallback.get() {
                             format!("{} · Software", caption.get())
                         } else {
@@ -1270,6 +1469,11 @@ mod tests {
         assert!(Arc::ptr_eq(&first.geometry, &selected.geometry));
         assert_eq!(first.epoch, selected.epoch);
         assert!(!selected.highlights.is_empty());
+        wb.call("view.render_mode", json!({"mode":"rt"})).unwrap();
+        let rt_snap = Snapshot::new(&wb, size, Some(&selected));
+        assert_eq!(rt_snap.render_mode, RenderMode::StudioRt);
+        assert_ne!(rt_snap.paint_revision, selected.paint_revision);
+        assert!(Arc::ptr_eq(&selected.geometry, &rt_snap.geometry));
         wb.call("view.orbit", json!({"yaw":0.1,"pitch":0.2}))
             .unwrap();
         let orbited = Snapshot::new(&wb, size, Some(&selected));

@@ -150,6 +150,7 @@ fn current(s: &Workbench, id: &str, value: &str) -> bool {
         "view.material" => v.material().label() == value,
         "view.toggle_grid" => v.grid(),
         "view.projection" => v.camera().projection() == cadio_viewer::Projection::Orthographic,
+        "view.render_mode" => v.render_mode() == cadio_viewer::RenderMode::StudioRt,
         "view.section" => v.section().enabled,
         "view.explode" => v.explode() > 0.,
         "view.named" => {

@@ -342,6 +342,7 @@ fn nav(w: Window) -> View {
             let v = s.session().view();
             (
                 v.camera().projection(),
+                v.render_mode(),
                 v.section(),
                 s.panels().measure,
                 v.grid(),
@@ -369,8 +370,19 @@ fn nav(w: Window) -> View {
         .items_center()
         .pointer_events(nsh_core::PointerEvents::BoxNone);
     wrapper.child(dynamic(move || {
-        let (projection, section, measure, grid, marquee, gizmo, explode, factor, preview, bore) =
-            states.get();
+        let (
+            projection,
+            render_mode,
+            section,
+            measure,
+            grid,
+            marquee,
+            gizmo,
+            explode,
+            factor,
+            preview,
+            bore,
+        ) = states.get();
         if preview.is_some() {
             let back = actions::command(w, "context:return_current", "Current model")
                 .w_full()
@@ -410,6 +422,7 @@ fn nav(w: Window) -> View {
                 ));
         }
         let ortho = projection == cadio_viewer::Projection::Orthographic;
+        let rt_on = render_mode == cadio_viewer::RenderMode::StudioRt;
         let active = |control: View, on| {
             control.bg(move || {
                 if on {
@@ -562,6 +575,26 @@ fn nav(w: Window) -> View {
                 .px(px(6.))
                 .justify_center(),
                 ortho,
+            ))
+            .child(active(
+                button(
+                    w,
+                    "nav:render_mode",
+                    if rt_on { "Studio RT" } else { "RT" },
+                    "view.render_mode",
+                    json!({}),
+                )
+                .px(px(6.))
+                .justify_center()
+                .tooltip(super::controls::tooltip_text(
+                    t,
+                    if rt_on {
+                        "Studio RT progressive path tracer (click for 120fps Interactive)".into()
+                    } else {
+                        "Switch to Studio RT progressive path tracer".into()
+                    },
+                )),
+                rt_on,
             ));
         for (name, label, id, on) in [
             ("normal_to", "Normal to", "view.normal_to", false),
