@@ -11,8 +11,7 @@ use crate::{
     source::active_design_file,
 };
 use nsh_core::{
-    AlertDialogRequest, DialogButton, DialogButtonStyle, element::dialog, file_dialog::OpenDialog,
-    prelude::*,
+    AlertDialogRequest, DialogButton, DialogButtonStyle, file_dialog::OpenDialog, prelude::*,
 };
 use serde_json::{Value, json};
 
@@ -85,66 +84,92 @@ impl Report {
 }
 
 pub(super) fn open(w: Window) -> View {
-    super::controls::local_button(w, "design:open", "Project…", move || {
-        let tab = w.read(Workbench::active_tab_id);
-        spawn(async move {
-            let paths = match pick_paths(OpenDialog::folders().title("Open a Cadio design project"))
-                .await
-            {
-                Ok(Some(files)) => files,
-                Ok(None) => return,
-                Err(e) => {
-                    w.workbench_event(|_| Err(crate::session::CommandError::Refused(e)));
-                    return;
-                }
-            };
-            let Some(path) = paths.first() else {
-                return;
-            };
-            if tab != w.read(Workbench::active_tab_id) {
-                return;
-            }
-            let (name, builder) = match inspect_builder(path) {
-                Ok(info) => info,
-                Err(e) => {
+    super::controls::pane(
+        w,
+        "design:open",
+        super::controls::ui::action_button(
+            w,
+            "cadio.design:open",
+            "Project…",
+            super::controls::ui::ButtonVariant::Outline,
+            move || {
+                if let Err(reason) = super::native_panel::guard_open_panel() {
                     w.workbench_event(|_| {
-                        Err(crate::session::CommandError::Refused(e.to_string()))
+                        Err(crate::session::CommandError::Refused(reason.clone()))
                     });
-                    return;
+                    return Err(reason);
                 }
-            };
-            if !w.read(|s| s.session().is_design_builder_trusted(path, &builder)) {
-                let answer = dialog(AlertDialogRequest {
-                    id: 0,
-                    title: Some(format!("Trust the builder for {name}?")),
-                    message: Some(format!(
-                        "Opening {} will run this project command on your computer:\n\n{builder}",
-                        path.display()
-                    )),
-                    buttons: vec![
-                        DialogButton {
-                            text: "Cancel".into(),
-                            style: DialogButtonStyle::Cancel,
-                        },
-                        DialogButton {
-                            text: "Trust and open".into(),
-                            style: DialogButtonStyle::Default,
-                        },
-                    ],
-                    cancelable: true,
-                    sheet: true,
-                    input: None,
-                })
-                .await;
-                if answer.index != 1 {
-                    return;
-                }
-            }
-            if tab == w.read(Workbench::active_tab_id) {
-                w.workbench_event(|s| s.open_design_directory(path, &builder));
-            }
-        });
-    })
+                let tab = w.read(Workbench::active_tab_id);
+                spawn(async move {
+                    let paths = match super::native_panel::open_paths(
+                        OpenDialog::folders().title("Open a Cadio design project"),
+                    )
+                    .await
+                    {
+                        Ok(Some(files)) => files,
+                        Ok(None) => return,
+                        Err(e) => {
+                            w.workbench_event(|_| Err(crate::session::CommandError::Refused(e)));
+                            return;
+                        }
+                    };
+                    let Some(path) = paths.first() else {
+                        return;
+                    };
+                    if tab != w.read(Workbench::active_tab_id) {
+                        return;
+                    }
+                    let (name, builder) = match inspect_builder(path) {
+                        Ok(info) => info,
+                        Err(e) => {
+                            w.workbench_event(|_| {
+                                Err(crate::session::CommandError::Refused(e.to_string()))
+                            });
+                            return;
+                        }
+                    };
+                    if !w.read(|s| s.session().is_design_builder_trusted(path, &builder)) {
+                        let answer = match super::native_panel::alert_dialog(AlertDialogRequest {
+                            id: 0,
+                            title: Some(format!("Trust the builder for {name}?")),
+                            message: Some(format!(
+                                "Opening {} will run this project command on your computer:\n\n{builder}",
+                                path.display()
+                            )),
+                            buttons: vec![
+                                DialogButton {
+                                    text: "Cancel".into(),
+                                    style: DialogButtonStyle::Cancel,
+                                },
+                                DialogButton {
+                                    text: "Trust and open".into(),
+                                    style: DialogButtonStyle::Default,
+                                },
+                            ],
+                            cancelable: true,
+                            sheet: true,
+                            input: None,
+                        }) {
+                            Ok(future) => future.await,
+                            Err(reason) => {
+                                w.workbench_event(|_| {
+                                    Err(crate::session::CommandError::Refused(reason))
+                                });
+                                return;
+                            }
+                        };
+                        if answer.index != 1 {
+                            return;
+                        }
+                    }
+                    if tab == w.read(Workbench::active_tab_id) {
+                        w.workbench_event(|s| s.open_design_directory(path, &builder));
+                    }
+                });
+                Ok(())
+            },
+        ),
+    )
 }
 
 fn label(w: Window, word: impl Into<String>) -> View {
