@@ -334,6 +334,7 @@ pub(super) fn section_cap_quad(
     plane: [f32; 4],
     bounds_min: [f32; 3],
     bounds_max: [f32; 3],
+    entity_index: u32,
 ) -> [Vertex; 6] {
     let len = (plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2])
         .sqrt()
@@ -357,7 +358,7 @@ pub(super) fn section_cap_quad(
         Vertex {
             position: pos,
             normal: n,
-            id: 0,
+            id: entity_index,
             other: pos,
             side: pitch,
             edge_id: 0,
@@ -368,6 +369,26 @@ pub(super) fn section_cap_quad(
     let p2 = corner(1.0, 1.0);
     let p3 = corner(-1.0, 1.0);
     [p0, p1, p2, p0, p2, p3]
+}
+
+/// Returns `true` when the axis-aligned bounding box straddles or touches `plane`.
+pub(super) fn aabb_crosses_plane(
+    plane: [f32; 4],
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+) -> bool {
+    let mut min_d = f32::INFINITY;
+    let mut max_d = f32::NEG_INFINITY;
+    for &x in &[bounds_min[0], bounds_max[0]] {
+        for &y in &[bounds_min[1], bounds_max[1]] {
+            for &z in &[bounds_min[2], bounds_max[2]] {
+                let d = plane[0] * x + plane[1] * y + plane[2] * z + plane[3];
+                min_d = min_d.min(d);
+                max_d = max_d.max(d);
+            }
+        }
+    }
+    min_d <= 1.0e-4 && max_d >= -1.0e-4
 }
 
 pub(super) fn gizmo_display_colour(primitive: &GizmoPrimitive) -> [f32; 4] {

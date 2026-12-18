@@ -182,6 +182,17 @@ struct GizmoBuffers {
 /// This is the difference between a renderer and a screenshot tool. Building the vertices and
 /// uploading them every frame cost more than the drawing did (measured: 72 ms of vertex
 /// building against 10 ms of drawing), so the mesh is made once and only the camera changes.
+pub(super) const MAX_SECTION_CAP_PARTS: usize = 512;
+
+#[derive(Clone, Copy, Debug)]
+struct SectionPartRange {
+    start: u32,
+    count: u32,
+    visible: u32,
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+}
+
 pub struct Mesh {
     generation: u64,
     vertices: wgpu::Buffer,
@@ -194,6 +205,7 @@ pub struct Mesh {
     bounds_max: [f32; 3],
     shadows: (wgpu::Buffer, u32),
     ground_catcher: (wgpu::Buffer, u32),
+    section_parts: Vec<SectionPartRange>,
 }
 
 impl Mesh {
