@@ -1,11 +1,11 @@
 //! Solid operand checks and topology-preserving face simplification.
 //! All solid combinations use the same cellular decomposition.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cadio_model::{
-    Body, Coedge, CurveDef, EntityId, Face, Loop, Point2, Point3, Sense, SurfaceDef, Tolerance,
-    Vector3,
+    Body, Coedge, CurveDef, EdgeId, Face, FaceId, Loop, Point2, Point3, Sense, SurfaceDef,
+    Tolerance, Vector3, VertexId,
 };
 
 use crate::capability::{BooleanOperation, Capability};
@@ -70,20 +70,22 @@ fn merged(
     }
     // A refused pair is named by identity, not by index: joining a pair removes a face, and every
     // index above it shifts, so an index-keyed refusal would block unrelated faces.
-    let mut refused: std::collections::BTreeSet<(EntityId, EntityId)> =
-        std::collections::BTreeSet::new();
+    let mut refused: BTreeSet<(FaceId, FaceId)> = BTreeSet::new();
     for _ in 0..4096 {
         let Some(pair) = mergeable(&body, tolerance.linear(), &refused) else {
             break;
         };
         let ids = (
-            body.shells[pair.shell].faces[pair.one].id,
-            body.shells[pair.shell].faces[pair.other].id,
+            body.shells[pair.shell].faces[pair.one].face_id(),
+            body.shells[pair.shell].faces[pair.other].face_id(),
         );
         // The join keeps the face at index `one`, so its id is what the pair became.
         if merge_pair(&mut body, &pair) {
             // The two faces became one: the journal says which, and the survivor is the id the result carries.
-            journal.merged(vec![ids.0, ids.1], ids.0);
+            journal.merged(
+                vec![ids.0.as_entity(), ids.1.as_entity()],
+                ids.0.as_entity(),
+            );
             // A former pinch can disappear when another cell fills the gap.
             // Only refusals between unchanged faces still apply.
             refused.retain(|&(a, b)| a != ids.0 && b != ids.0);
@@ -95,13 +97,13 @@ fn merged(
     // nothing about the body. An identity that is gone is part of the history too.
     let with_vertices = body.clone();
     prune_vertices(&mut body);
-    let kept: std::collections::BTreeSet<u64> = body
+    let kept: BTreeSet<VertexId> = body
         .vertices
         .iter()
-        .map(|vertex| vertex.id.value())
+        .map(cadio_model::Vertex::vertex_id)
         .collect();
     for vertex in &with_vertices.vertices {
-        if !kept.contains(&vertex.id.value()) {
+        if !kept.contains(&vertex.vertex_id()) {
             journal.deleted(vertex.id);
         }
     }
@@ -114,8 +116,8 @@ fn merged(
 /// This is the condition a join preserves, and the condition the tessellator's closedness proves;
 /// reading it off the topology avoids meshing the whole body to learn it.
 fn closed_surface(body: &Body) -> bool {
-    let mut forward: BTreeMap<EntityId, usize> = BTreeMap::new();
-    let mut reversed: BTreeMap<EntityId, usize> = BTreeMap::new();
+    let mut forward: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    let mut reversed: BTreeMap<EdgeId, usize> = BTreeMap::new();
     for shell in &body.shells {
         for face in &shell.faces {
             for loop_ in &face.loops {
@@ -134,8 +136,8 @@ fn closed_surface(body: &Body) -> bool {
                         return false;
                     }
                     match coedge.sense {
-                        Sense::Forward => *forward.entry(coedge.edge).or_default() += 1,
-                        Sense::Reversed => *reversed.entry(coedge.edge).or_default() += 1,
+                        Sense::Forward => *forward.entry(coedge.edge_id()).or_default() += 1,
+                        Sense::Reversed => *reversed.entry(coedge.edge_id()).or_default() += 1,
                     }
                 }
             }
@@ -143,21 +145,23 @@ fn closed_surface(body: &Body) -> bool {
     }
     !body.edges.is_empty()
         && body.edges.iter().all(|edge| {
-            forward.get(&edge.id).copied() == Some(1) && reversed.get(&edge.id).copied() == Some(1)
+            let eid = edge.edge_id();
+            forward.get(&eid).copied() == Some(1) && reversed.get(&eid).copied() == Some(1)
         })
 }
 
 /// The vertex a coedge starts at and the one it ends at, as its edge and sense state them.
-fn coedge_ends(body: &Body, coedge: &Coedge) -> Option<(EntityId, EntityId)> {
-    let edge = body.edge(coedge.edge)?;
+fn coedge_ends(body: &Body, coedge: &Coedge) -> Option<(VertexId, VertexId)> {
+    let edge = body.edge_by_id(coedge.edge_id())?;
+    let [v0, v1] = edge.vertex_ids();
     Some(match coedge.sense {
-        Sense::Forward => (edge.vertices[0], edge.vertices[1]),
-        Sense::Reversed => (edge.vertices[1], edge.vertices[0]),
+        Sense::Forward => (v0, v1),
+        Sense::Reversed => (v1, v0),
     })
 }
 
 /// A pair of faces named in one order, so a refusal found from either side is the same key.
-fn refused_pair(one: EntityId, other: EntityId) -> (EntityId, EntityId) {
+fn refused_pair(one: FaceId, other: FaceId) -> (FaceId, FaceId) {
     if one <= other {
         (one, other)
     } else {
@@ -183,20 +187,16 @@ struct Mergeable {
     shell: usize,
     one: usize,
     other: usize,
-    edge: EntityId,
+    edge: EdgeId,
 }
 
 /// Find one pair of faces on one surface that share one edge and can be joined.
-fn mergeable(
-    body: &Body,
-    linear: f64,
-    refused: &std::collections::BTreeSet<(EntityId, EntityId)>,
-) -> Option<Mergeable> {
+fn mergeable(body: &Body, linear: f64, refused: &BTreeSet<(FaceId, FaceId)>) -> Option<Mergeable> {
     for (shell_index, shell) in body.shells.iter().enumerate() {
-        let mut users: BTreeMap<EntityId, Vec<usize>> = BTreeMap::new();
+        let mut users: BTreeMap<EdgeId, Vec<usize>> = BTreeMap::new();
         for (face_index, face) in shell.faces.iter().enumerate() {
             for coedge in face.loops.iter().flat_map(|loop_| loop_.coedges.iter()) {
-                users.entry(coedge.edge).or_default().push(face_index);
+                users.entry(coedge.edge_id()).or_default().push(face_index);
             }
         }
         for (edge, faces) in users {
@@ -208,7 +208,10 @@ fn mergeable(
             if one == other || shell.faces[one].sense != shell.faces[other].sense {
                 continue;
             }
-            if refused.contains(&refused_pair(shell.faces[one].id, shell.faces[other].id)) {
+            if refused.contains(&refused_pair(
+                shell.faces[one].face_id(),
+                shell.faces[other].face_id(),
+            )) {
                 continue;
             }
             let (Some(first), Some(second)) = (
@@ -252,15 +255,16 @@ fn merge_pair(body: &mut Body, pair: &Mergeable) -> bool {
     let faces = &mut body.shells[pair.shell].faces;
     faces[pair.one].loops = loops;
     faces.remove(pair.other);
-    let still_used: std::collections::BTreeSet<EntityId> = body
+    let still_used: BTreeSet<EdgeId> = body
         .shells
         .iter()
         .flat_map(|shell| shell.faces.iter())
         .flat_map(|face| face.loops.iter())
         .flat_map(|loop_| loop_.coedges.iter())
-        .map(|coedge| coedge.edge)
+        .map(Coedge::edge_id)
         .collect();
-    body.edges.retain(|edge| still_used.contains(&edge.id));
+    body.edges
+        .retain(|edge| still_used.contains(&edge.edge_id()));
     true
 }
 
@@ -360,9 +364,13 @@ fn on_segment(from: Point2, to: Point2, point: Point2) -> bool {
 
 /// The vertices no edge names any more, which a merge leaves behind.
 fn prune_vertices(body: &mut Body) {
-    let used: std::collections::BTreeSet<EntityId> =
-        body.edges.iter().flat_map(|edge| edge.vertices).collect();
-    body.vertices.retain(|vertex| used.contains(&vertex.id));
+    let used: BTreeSet<VertexId> = body
+        .edges
+        .iter()
+        .flat_map(cadio_model::Edge::vertex_ids)
+        .collect();
+    body.vertices
+        .retain(|vertex| used.contains(&vertex.vertex_id()));
 }
 
 /// Whether two surfaces are one surface, within a tolerance.
@@ -457,10 +465,13 @@ pub(crate) fn boundary_error(body: &Body, a: &Body, b: &Body, tolerance: Toleran
     // Name the edge that does not close and the faces that name it, and say whether the pair
     // touches without enclosing anything: that is the case this closure cannot decide, and it
     // is a different sentence from "the result is not a manifold".
-    let mut users: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
+    let mut users: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
     for face in body.shells.iter().flat_map(|shell| shell.faces.iter()) {
         for coedge in face.loops.iter().flat_map(|loop_| loop_.coedges.iter()) {
-            users.entry(coedge.edge).or_default().push(face.id);
+            users
+                .entry(coedge.edge_id())
+                .or_default()
+                .push(face.face_id());
         }
     }
     let open = users
@@ -496,7 +507,7 @@ pub(crate) fn boundary_error(body: &Body, a: &Body, b: &Body, tolerance: Toleran
     }
 }
 
-/// Deterministic manifold closure check using `BTreeMap<EntityId, usize>` coedge counts.
+/// Deterministic manifold closure check using `BTreeMap<EdgeId, usize>` coedge counts.
 ///
 /// A body with coedges is open if any referenced edge is used fewer than twice. A body with
 /// no coedges/edges is closed only when every face lies on a closed full-period surface
@@ -506,12 +517,12 @@ pub(crate) fn is_closed_manifold(body: &Body) -> bool {
     if face_count == 0 {
         return false;
     }
-    let mut edge_uses: BTreeMap<EntityId, usize> = BTreeMap::new();
+    let mut edge_uses: BTreeMap<EdgeId, usize> = BTreeMap::new();
     for shell in &body.shells {
         for face in &shell.faces {
             for loop_ in &face.loops {
                 for coedge in &loop_.coedges {
-                    *edge_uses.entry(coedge.edge).or_insert(0) += 1;
+                    *edge_uses.entry(coedge.edge_id()).or_insert(0) += 1;
                 }
             }
         }

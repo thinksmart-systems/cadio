@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cadio_model::{Body, BodyKind, Edge, EntityId, Face, Point3, Sense, Shell};
+use cadio_model::{Body, BodyKind, Edge, EdgeId, EntityId, Face, Point3, Sense, Shell};
 
 use crate::spatial::{Aabb3, Bvh};
 use crate::tessellate::{mesh_volume, tessellate};
@@ -19,7 +19,7 @@ impl Repair {
             .edges
             .iter()
             .filter(|e| {
-                let (f, r) = uses.get(&e.id.value()).copied().unwrap_or((0, 0));
+                let (f, r) = uses.get(&e.edge_id()).copied().unwrap_or((0, 0));
                 f + r == 1
             })
             .count();
@@ -33,7 +33,7 @@ impl Repair {
             body.edges
                 .iter()
                 .filter(|e| {
-                    let (f, r) = uses_after.get(&e.id.value()).copied().unwrap_or((0, 0));
+                    let (f, r) = uses_after.get(&e.edge_id()).copied().unwrap_or((0, 0));
                     f + r == 1
                 })
                 .count()
@@ -51,7 +51,7 @@ impl Repair {
             .edges
             .iter()
             .filter(|e| {
-                let (f, r) = uses.get(&e.id.value()).copied().unwrap_or((0, 0));
+                let (f, r) = uses.get(&e.edge_id()).copied().unwrap_or((0, 0));
                 (f + r == 2) && !(f == 1 && r == 1)
             })
             .count();
@@ -68,12 +68,12 @@ impl Repair {
         }
         let checked = body.edges.len();
         type CoedgeLocation = (usize, usize, usize, usize, Sense);
-        let mut edge_uses_map: BTreeMap<u64, Vec<CoedgeLocation>> = BTreeMap::new();
+        let mut edge_uses_map: BTreeMap<EdgeId, Vec<CoedgeLocation>> = BTreeMap::new();
         for (s_idx, shell) in body.shells.iter().enumerate() {
             for (f_idx, face) in shell.faces.iter().enumerate() {
                 for (l_idx, loop_) in face.loops.iter().enumerate() {
                     for (c_idx, coedge) in loop_.coedges.iter().enumerate() {
-                        edge_uses_map.entry(coedge.edge.value()).or_default().push((
+                        edge_uses_map.entry(coedge.edge_id()).or_default().push((
                             s_idx,
                             f_idx,
                             l_idx,
@@ -89,7 +89,7 @@ impl Repair {
         let mut split_count = 0usize;
         let mut remaining = 0usize;
 
-        for (eid_val, uses) in edge_uses_map {
+        for (eid, uses) in edge_uses_map {
             if uses.len() <= 2 {
                 if uses.len() == 2 && uses[0].4 == uses[1].4 {
                     if uses[0].0 == uses[1].0 && uses[0].1 == uses[1].1 {
@@ -97,9 +97,7 @@ impl Repair {
                         remaining += 1;
                         continue;
                     }
-                    let Some(orig_edge) =
-                        body.edges.iter().find(|e| e.id.value() == eid_val).cloned()
-                    else {
+                    let Some(orig_edge) = body.edge_by_id(eid).cloned() else {
                         continue;
                     };
                     let new_id = EntityId::new(next_id);
@@ -119,8 +117,7 @@ impl Repair {
                 continue;
             }
 
-            let Some(orig_edge) = body.edges.iter().find(|e| e.id.value() == eid_val).cloned()
-            else {
+            let Some(orig_edge) = body.edge_by_id(eid).cloned() else {
                 continue;
             };
             let fwd_idx = uses.iter().position(|u| u.4 == Sense::Forward);
@@ -163,11 +160,11 @@ impl Repair {
                 .iter()
                 .flat_map(|s| s.faces.iter().cloned())
                 .collect();
-            let mut edge_to_faces: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+            let mut edge_to_faces: BTreeMap<EdgeId, Vec<usize>> = BTreeMap::new();
             for (f_idx, face) in all_faces.iter().enumerate() {
                 for coedge in face.loops.iter().flat_map(|l| &l.coedges) {
                     edge_to_faces
-                        .entry(coedge.edge.value())
+                        .entry(coedge.edge_id())
                         .or_default()
                         .push(f_idx);
                 }
@@ -184,7 +181,7 @@ impl Repair {
                 while let Some(curr) = queue.pop_front() {
                     comp.push(all_faces[curr].clone());
                     for coedge in all_faces[curr].loops.iter().flat_map(|l| &l.coedges) {
-                        if let Some(neighbors) = edge_to_faces.get(&coedge.edge.value()) {
+                        if let Some(neighbors) = edge_to_faces.get(&coedge.edge_id()) {
                             for &nb in neighbors {
                                 if !visited[nb] {
                                     visited[nb] = true;
@@ -219,7 +216,7 @@ impl Repair {
         let mut samples: BTreeMap<usize, Vec<Point3>> = BTreeMap::new();
         let mut boxes: Vec<(usize, Aabb3)> = Vec::new();
         for (position, edge) in body.edges.iter().enumerate() {
-            let (forward, reversed) = uses.get(&edge.id.value()).copied().unwrap_or((0, 0));
+            let (forward, reversed) = uses.get(&edge.edge_id()).copied().unwrap_or((0, 0));
             // Only a free rim is a sewing candidate: one use. An edge two faces already share has
             // nothing to weld, and one used twice the same way is orientation's question, not
             // sewing's.
@@ -259,11 +256,11 @@ impl Repair {
                 continue;
             }
             let (first_forward, first_reversed) = uses
-                .get(&body.edges[first].id.value())
+                .get(&body.edges[first].edge_id())
                 .copied()
                 .unwrap_or((0, 0));
             let (second_forward, second_reversed) = uses
-                .get(&body.edges[second].id.value())
+                .get(&body.edges[second].edge_id())
                 .copied()
                 .unwrap_or((0, 0));
             // A weld reads the second rim the way the curves agreed, so that is the sense it brings
@@ -290,12 +287,10 @@ impl Repair {
         let keep_edge = body.edges[keep].clone();
         let drop_edge = body.edges[drop].clone();
         let (keep_vertices, drop_vertices) = if reversed {
-            (
-                keep_edge.vertices,
-                [drop_edge.vertices[1], drop_edge.vertices[0]],
-            )
+            let [d0, d1] = drop_edge.vertex_ids();
+            (keep_edge.vertex_ids(), [d1, d0])
         } else {
-            (keep_edge.vertices, drop_edge.vertices)
+            (keep_edge.vertex_ids(), drop_edge.vertex_ids())
         };
         self.unify(keep_vertices[0], drop_vertices[0]);
         self.unify(keep_vertices[1], drop_vertices[1]);
@@ -308,7 +303,7 @@ impl Repair {
             self.resolve(keep_vertices[0]),
             self.resolve(keep_vertices[1]),
         ] {
-            if let Some(vertex) = body.vertices.iter_mut().find(|v| v.id == vid) {
+            if let Some(vertex) = body.vertices.iter_mut().find(|v| v.vertex_id() == vid) {
                 vertex.tolerance.widen_linear(new_edge_tol);
             }
         }
@@ -366,16 +361,16 @@ impl Repair {
         if count == 0 {
             return;
         }
-        let mut edge_uses: BTreeMap<u64, Vec<(usize, Sense)>> = BTreeMap::new();
-        let mut face_edges: Vec<Vec<(u64, Sense)>> = vec![Vec::new(); count];
+        let mut edge_uses: BTreeMap<EdgeId, Vec<(usize, Sense)>> = BTreeMap::new();
+        let mut face_edges: Vec<Vec<(EdgeId, Sense)>> = vec![Vec::new(); count];
         for (index, (shell, face)) in places.iter().enumerate() {
             for loop_ in &body.shells[*shell].faces[*face].loops {
                 for coedge in &loop_.coedges {
                     edge_uses
-                        .entry(coedge.edge.value())
+                        .entry(coedge.edge_id())
                         .or_default()
                         .push((index, coedge.sense));
-                    face_edges[index].push((coedge.edge.value(), coedge.sense));
+                    face_edges[index].push((coedge.edge_id(), coedge.sense));
                 }
             }
         }

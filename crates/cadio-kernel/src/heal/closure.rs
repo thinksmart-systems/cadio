@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadio_model::{
-    Body, BodyKind, Coedge, CurveDef, CurveRef, Edge, EntityId, Point3, Sense, SurfaceDef, Vertex,
+    Body, BodyKind, Coedge, CurveDef, CurveRef, Edge, EdgeId, EntityId, Point3, Sense, SurfaceDef,
+    Vertex, VertexId,
 };
 
 use crate::nurbs_ops::split_curve;
@@ -16,7 +17,7 @@ impl Repair {
     pub(super) fn run_align_edge_curves(&mut self, body: &mut Body) {
         let mut checked = 0usize;
         let mut fixed = 0usize;
-        let mut reversed_edge_ids: BTreeSet<u64> = BTreeSet::new();
+        let mut reversed_edge_ids: BTreeSet<EdgeId> = BTreeSet::new();
 
         for idx in 0..body.edges.len() {
             let edge = body.edges[idx].clone();
@@ -43,7 +44,7 @@ impl Repair {
                 let cref = CurveRef(body.curves.len());
                 body.curves.push(reversed);
                 body.edges[idx].curve = cref;
-                reversed_edge_ids.insert(edge.id.value());
+                reversed_edge_ids.insert(edge.edge_id());
                 fixed += 1;
                 self.modified = true;
             }
@@ -54,7 +55,7 @@ impl Repair {
                 for face in &mut shell.faces {
                     for loop_ in &mut face.loops {
                         for coedge in &mut loop_.coedges {
-                            if reversed_edge_ids.contains(&coedge.edge.value()) {
+                            if reversed_edge_ids.contains(&coedge.edge_id()) {
                                 coedge.pcurve = None;
                             }
                         }
@@ -123,15 +124,17 @@ impl Repair {
             };
             let sep = v0.point.distance(v1.point);
             if sep <= edge.tolerance.linear().max(tol) {
-                let (keep, drop) = higher_degree(body, edge.vertices[0], edge.vertices[1]);
+                let [v0_id, v1_id] = edge.vertex_ids();
+                let (keep, drop) = higher_degree(body, v0_id, v1_id);
                 self.unify(keep, drop);
                 let keep = self.resolve(keep);
                 let drop = self.resolve(drop);
                 if keep != drop {
-                    if let Some(v) = body.vertices.iter_mut().find(|v| v.id == keep) {
+                    if let Some(v) = body.vertices.iter_mut().find(|v| v.vertex_id() == keep) {
                         v.tolerance.set_linear(inflated(v.tolerance.linear(), sep));
                     }
-                    self.journal.merged(vec![keep, drop], keep);
+                    self.journal
+                        .merged(vec![keep.as_entity(), drop.as_entity()], keep.as_entity());
                     self.modified = true;
                     fixed += 1;
                 }
@@ -147,7 +150,7 @@ impl Repair {
         let tol = self.options.sew_tolerance.max(1e-4);
         let mut checked = 0usize;
         let mut fixed = 0usize;
-        let mut deleted_edges: BTreeSet<u64> = BTreeSet::new();
+        let mut deleted_edges: BTreeSet<EdgeId> = BTreeSet::new();
 
         for shell in &body.shells {
             for face in &shell.faces {
@@ -199,7 +202,7 @@ impl Repair {
                     }
                     if all_near_singularity && total_arc <= min_len {
                         for coedge in &loop_.coedges {
-                            if deleted_edges.insert(coedge.edge.value()) {
+                            if deleted_edges.insert(coedge.edge_id()) {
                                 self.journal.deleted(coedge.edge);
                                 fixed += 1;
                                 self.modified = true;
@@ -219,8 +222,7 @@ impl Repair {
                     face.loops.retain(|l| !l.coedges.is_empty());
                 }
             }
-            body.edges
-                .retain(|e| !deleted_edges.contains(&e.id.value()));
+            body.edges.retain(|e| !deleted_edges.contains(&e.edge_id()));
         }
         (checked, fixed)
     }
@@ -237,7 +239,7 @@ impl Repair {
             .edges
             .iter()
             .filter(|e| {
-                let (f, r) = uses.get(&e.id.value()).copied().unwrap_or((0, 0));
+                let (f, r) = uses.get(&e.edge_id()).copied().unwrap_or((0, 0));
                 f + r == 1
             })
             .cloned()
@@ -246,15 +248,16 @@ impl Repair {
             return (free_edges.len(), 0);
         }
 
-        let mut free_vertex_ids: BTreeSet<u64> = BTreeSet::new();
+        let mut free_vertex_ids: BTreeSet<VertexId> = BTreeSet::new();
         for e in &free_edges {
-            free_vertex_ids.insert(e.vertices[0].value());
-            free_vertex_ids.insert(e.vertices[1].value());
+            let [v0, v1] = e.vertex_ids();
+            free_vertex_ids.insert(v0);
+            free_vertex_ids.insert(v1);
         }
         let free_vertices: Vec<Vertex> = body
             .vertices
             .iter()
-            .filter(|v| free_vertex_ids.contains(&v.id.value()))
+            .filter(|v| free_vertex_ids.contains(&v.vertex_id()))
             .cloned()
             .collect();
 
@@ -368,30 +371,25 @@ impl Repair {
         let mut fixed = 0usize;
 
         loop {
-            let mut vertex_edges: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+            let mut vertex_edges: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
             for (idx, edge) in body.edges.iter().enumerate() {
-                if edge.vertices[0] == edge.vertices[1] {
+                let [v0, v1] = edge.vertex_ids();
+                if v0 == v1 {
                     continue;
                 }
-                vertex_edges
-                    .entry(edge.vertices[0].value())
-                    .or_default()
-                    .push(idx);
-                vertex_edges
-                    .entry(edge.vertices[1].value())
-                    .or_default()
-                    .push(idx);
+                vertex_edges.entry(v0).or_default().push(idx);
+                vertex_edges.entry(v1).or_default().push(idx);
             }
 
             let mut merged_one = false;
-            for (v_val, e_indices) in vertex_edges {
+            for (v_tid, e_indices) in vertex_edges {
                 if e_indices.len() != 2 || e_indices[0] == e_indices[1] {
                     continue;
                 }
                 checked += 1;
                 let e1 = body.edges[e_indices[0]].clone();
                 let e2 = body.edges[e_indices[1]].clone();
-                let v_id = EntityId::new(v_val);
+                let v_id = v_tid.as_entity();
 
                 // Orient both edges so e1 ends at v_id and e2 starts at v_id.
                 let (e1_start, e1_rev) = if e1.vertices[1] == v_id {
@@ -440,7 +438,7 @@ impl Repair {
                                     coedge.pcurve = None;
                                 }
                             }
-                            drop_coedges(loop_, &BTreeSet::from([e2.id.value()]));
+                            drop_coedges(loop_, &BTreeSet::from([e2.edge_id()]));
                         }
                     }
                 }
