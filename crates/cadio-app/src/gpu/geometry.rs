@@ -771,8 +771,9 @@ mod tests {
         assert_eq!(std::mem::size_of::<Vertex>(), 48);
         assert_eq!(std::mem::size_of::<GizmoVertex>(), 40);
         assert_eq!(std::mem::size_of::<GpuHighlight>(), 32);
-        assert_eq!(std::mem::offset_of!(Uniforms, highlights), 176);
-        assert_eq!(std::mem::size_of::<Uniforms>(), 2224);
+        assert_eq!(std::mem::offset_of!(Uniforms, light_view_projection), 176);
+        assert_eq!(std::mem::offset_of!(Uniforms, highlights), 240);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 2288);
     }
 
     #[test]
