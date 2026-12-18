@@ -40,6 +40,7 @@ pub(super) fn part_ribbon<'a>(
 ) -> Result<PartedRibbon<'a>, KernelError> {
     use crate::surface_eval::SurfaceEval;
 
+    continuity.validate()?;
     let radius = law.representative();
 
     let index = body.index();
@@ -558,10 +559,10 @@ pub(super) fn part_ribbon<'a>(
         let cos_half = (0.5 * (1.0 + d0.dot(d2))).max(1e-6).sqrt();
         let bisector = (d0 + d2).normalized().unwrap_or(d0);
         ctrl_mid.push(ctrl_c[i] + bisector * (r_i / cos_half));
-        w_mid.push(cos_half);
+        w_mid.push(continuity.middle_weight(cos_half));
     }
     let (ribbon_nurbs, g2_sections) = match continuity {
-        BlendContinuity::G1Circular => {
+        BlendContinuity::G1Circular | BlendContinuity::Conic { .. } => {
             let knots_v = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
             let mut control = Vec::with_capacity(n_u);
             let mut weights = Vec::with_capacity(n_u);
