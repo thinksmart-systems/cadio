@@ -34,6 +34,26 @@ Three larger mechanical assembly benchmarks live under [`examples/benchmarks/`](
 - [`benchmarks/flanged_coupling.cadio`](benchmarks/flanged_coupling.cadio)
 - [`benchmarks/enclosure_shell.cadio`](benchmarks/enclosure_shell.cadio)
 
+## Parametric Rust DSL Showcases (`examples/showcase/`)
+
+Full-scale parametric multi-body mechanical assemblies authored in Cadio's pure-Rust DSL (`cadio-design`), verified for strict zero geometric interference and driven by analytical kinematic bindings:
+
+| Showcase | File | Highlights |
+| --- | --- | --- |
+| **60° 4-Stroke V-Twin Engine** | [`showcase/v_twin_engine_4stroke.rs`](showcase/v_twin_engine_4stroke.rs) | **236** functional B-Rep parts, **193** analytical kinematic bindings driven by `crank_deg` (`0..720°`), **0 clashes** across 27,730 body pairs: split billet crankcase, main roller bearings, counterweighted crank webs, offset crankpin, side-by-side articulating connecting rods with bronze bushings, 3-ring hollow pistons, 1:2 meshed brass timing gears, camshaft + lobes, pushrods, anodized-red rocker arms, 4 poppet valves + springs, copper headers, and carbon-fiber mufflers |
+
+Evaluate, render with Studio RT, export STEP, or generate a 720° 4-stroke animation in one command:
+
+```sh
+cargo run --release --offline --locked --bin cadio -- eval examples/showcase/v_twin_engine_4stroke.rs \
+  --strict-interference \
+  --render-mode rt --spp 64 --width 1920 --height 1200 \
+  --render v_twin_rt_iso.png \
+  --section z=5.8:v_twin_section.png \
+  --explode 45:v_twin_exploded.png \
+  --export-step v_twin_engine_4stroke.step
+```
+
 ## Design intent and delivery scope
 
 The counts below refer to placed solids in a document STEP export. A named part export contains only its definition in local coordinates. A hidden template contributes through its occurrences. A suppressed blank, mate or fit adds no material. Use explicit engineering placements for seats, pins and patterns. A position chosen to display a new body beside its neighbor cannot establish a fit.
