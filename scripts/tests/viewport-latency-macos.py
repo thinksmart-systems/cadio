@@ -13,7 +13,7 @@ def run(args,tmp):
     fixture=Path(args.document).resolve()
     binary=Path(args.binary).resolve()
     env={**os.environ,"CADIO_DATA_HOME":str(tmp/"data"),"CADIO_AGENT_DIR":str(agent),"CADIO_AGENT":"1",
-         "CADIO_NO_UPDATE_CHECK":"1","CADIO_NSH_BACKGROUND":"1","CADIO_TRACE_FRAMES":"1","CADIO_TRACE_BATCH":"1"}
+         "CADIO_NO_UPDATE_CHECK":"1","NSH_AGENT_BACKGROUND":"1","CADIO_TRACE_FRAMES":"1","CADIO_TRACE_BATCH":"1"}
     log=open(tmp/"app.log","w")
     argv=[binary] if args.legacy else [binary,"--nsh",fixture]
     proc=subprocess.Popen(argv,env=env,stdout=log,stderr=log)

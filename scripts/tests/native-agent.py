@@ -13,7 +13,7 @@ def run(exe, base, alan):
     agent = base/"channel"
     agent.mkdir(mode=0o700)
     env = {**os.environ, "CADIO_AGENT":"1", "CADIO_AGENT_DIR":str(agent),
-           "CADIO_NSH_BACKGROUND":"1","CADIO_DATA_HOME":str(base/"data"),"CADIO_NO_UPDATE_CHECK":"1"}
+           "NSH_AGENT_BACKGROUND":"1","CADIO_DATA_HOME":str(base/"data"),"CADIO_NO_UPDATE_CHECK":"1"}
     runtime = base/"rt"
     env.update(HOME=str(base), XDG_DATA_HOME=str(base/"xdg"), TMPDIR=str(base),
                ALAN_INSTANCE_RUNTIME_DIR=str(runtime), ALAN_NO_UPDATE_CHECK="1")

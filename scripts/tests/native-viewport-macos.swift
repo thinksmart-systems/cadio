@@ -121,7 +121,7 @@ func run() throws {
   env["CADIO_NO_UPDATE_CHECK"] = "1"
   env["CADIO_AGENT"] = "1"
   env["CADIO_AGENT_DIR"] = agent.path
-  env["CADIO_NSH_BACKGROUND"] = "1"
+  env["NSH_AGENT_BACKGROUND"] = "1"
   env["CADIO_SOFTWARE_RENDERING"] = cpu ? "1" : "0"
   env["CADIO_TRACE_VIEW"] = "1"
   let pixelsOnly = argv.contains("--pixels-only")
