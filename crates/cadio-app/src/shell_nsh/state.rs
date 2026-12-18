@@ -976,6 +976,10 @@ impl Workbench {
             "ui.refusal_recover" => self.recover_refusal(params, policy),
             "ui.picker" => {
                 let _: builtin::NoParams = parsed(params)?;
+                if let Err(reason) = super::native_panel::guard_open_panel() {
+                    self.status = reason.clone();
+                    return Err(refusal(reason));
+                }
                 self.picker = true;
                 Ok(done(json!({"open":true})))
             }

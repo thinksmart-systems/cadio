@@ -35,6 +35,7 @@ mod journal;
 mod lifecycle;
 #[cfg(all(feature = "nsh", target_os = "linux"))]
 mod linux;
+mod native_panel;
 mod parameters;
 mod review;
 mod shortcuts;

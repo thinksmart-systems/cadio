@@ -77,6 +77,10 @@ fn choose(w: Window, id: &'static str, title: &'static str, error: Signal<String
         title,
         ButtonVariant::Outline,
         move || {
+            if let Err(reason) = super::native_panel::guard_open_panel() {
+                error.set(reason.clone());
+                return Err(reason);
+            }
             let started = w.read(|s| s.active_tab_id());
             spawn(async move {
                 use nsh_core::file_dialog::{FileFilter, OpenDialog};
@@ -84,7 +88,7 @@ fn choose(w: Window, id: &'static str, title: &'static str, error: Signal<String
                     .title(title)
                     .button_label(title)
                     .filter(FileFilter::new("Cadio documents", ["cadio"]));
-                match pick_paths(dialog).await {
+                match super::native_panel::open_paths(dialog).await {
                     Ok(Some(files)) if started == w.read(|s| s.active_tab_id()) => {
                         if let Some(path) = files.first() {
                             error.set(w.run(id, json!({"path":path})).err().unwrap_or_default());

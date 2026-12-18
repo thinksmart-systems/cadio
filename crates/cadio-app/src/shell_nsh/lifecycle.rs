@@ -1,5 +1,5 @@
 use super::{Shared, state::Workbench};
-use nsh_core::{AlertDialogRequest, DialogButton, DialogButtonStyle, element::dialog, prelude::*};
+use nsh_core::{AlertDialogRequest, DialogButton, DialogButtonStyle, prelude::*};
 use std::rc::Rc;
 
 /// The desktop owns tabs in one workbench window. Closing either the window or
@@ -19,10 +19,7 @@ pub(super) fn close_handler(state: Shared, changed: Signal<u64>) -> Rc<dyn Fn()>
         if state.borrow().quit_dialog {
             return;
         }
-        state.borrow_mut().quit_dialog = true;
-        changed.update(|n| *n = n.wrapping_add(1));
-        let state = state.clone();
-        let answer = dialog(AlertDialogRequest {
+        let answer = match super::native_panel::alert_dialog(AlertDialogRequest {
             id: 0,
             title: Some("Quit Cadio?".into()),
             message: Some(
@@ -42,7 +39,17 @@ pub(super) fn close_handler(state: Shared, changed: Signal<u64>) -> Rc<dyn Fn()>
             cancelable: true,
             sheet: false,
             input: None,
-        });
+        }) {
+            Ok(answer) => answer,
+            Err(reason) => {
+                state.borrow_mut().status = reason;
+                changed.update(|n| *n = n.wrapping_add(1));
+                return;
+            }
+        };
+        state.borrow_mut().quit_dialog = true;
+        changed.update(|n| *n = n.wrapping_add(1));
+        let state = state.clone();
         spawn(async move {
             let reply = answer.await;
             state.borrow_mut().quit_dialog = false;

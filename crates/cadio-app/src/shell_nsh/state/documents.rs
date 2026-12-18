@@ -84,6 +84,10 @@ impl Workbench {
             && params.as_object().is_some_and(|p| p.is_empty())
             && self.session().path().is_none()
         {
+            if let Err(reason) = super::super::native_panel::guard_save_panel() {
+                self.status = reason.clone();
+                return Err(CommandError::Refused(reason));
+            }
             let tab = &self.tabs[self.active];
             self.save_picker = Some(SaveTarget {
                 tab: tab.id,
