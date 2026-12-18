@@ -197,6 +197,15 @@ pub(super) fn cylinder_domain_strip(
             "strip_domain"
         );
     }
+    // This grid joins vertices by straight chords. Any NURBS rim needs the cached
+    // interior samples shared with its neighbour (handled by `trimmed_parameter_surface`).
+    for loop_ in &face.loops {
+        for c in &loop_.coedges {
+            if matches!(body.curve(body.edge(c.edge)?.curve)?, CurveDef::Nurbs(_)) {
+                return None;
+            }
+        }
+    }
     // A face states its two rims as two loops, or as one loop whose `split` says where the second rim
     // starts. Both are read here, so a band bounded by two closed rims is meshed the same way a lobe
     // bounded by the two halves of one crossing curve is.
@@ -209,13 +218,6 @@ pub(super) fn cylinder_domain_strip(
             // index.
             let ring = face.loops.first()?;
             let turn = ring.split?;
-            // This grid joins vertices by straight chords. A curved rim
-            // needs the cached interior samples shared with its neighbour.
-            for c in &ring.coedges {
-                if matches!(body.curve(body.edge(c.edge)?.curve)?, CurveDef::Nurbs(_)) {
-                    return None;
-                }
-            }
             if turn == 0 || turn + 1 >= only.len() {
                 return None;
             }
@@ -388,17 +390,29 @@ pub(super) fn cylinder_strip(
     tolerance: Tolerance,
 ) -> Option<Vec<Triangle>> {
     // A strip between two arcs is open at their common endpoints. Separate
-    // complete rims must stitch the last sample to the first on both loops.
-    // Leave those to the periodic triangulator, which preserves shared nodes.
-    if face.loops.len() == 2
-        && face.loops.iter().all(|ring| {
-            let [coedge] = ring.coedges.as_slice() else {
-                return false;
-            };
-            body.edge(coedge.edge)
-                .is_some_and(|e| e.vertices[0] == e.vertices[1])
-        })
-    {
+    // complete rims (whether single-edge or multi-edge closed loops) must stitch
+    // the last sample to the first on both loops. Leave those to the periodic
+    // triangulator, which preserves shared nodes.
+    let loop_is_closed = |ring: &cadio_model::Loop| -> bool {
+        let (Some(first), Some(last)) = (ring.coedges.first(), ring.coedges.last()) else {
+            return false;
+        };
+        let (Some(e0), Some(e1)) = (body.edge(first.edge), body.edge(last.edge)) else {
+            return false;
+        };
+        let start = if first.sense == Sense::Forward {
+            e0.vertices[0]
+        } else {
+            e0.vertices[1]
+        };
+        let end = if last.sense == Sense::Forward {
+            e1.vertices[1]
+        } else {
+            e1.vertices[0]
+        };
+        start == end
+    };
+    if face.loops.len() == 2 && face.loops.iter().all(loop_is_closed) {
         return None;
     }
     let rings = rings_of_cached(body, face, edge_cache, tolerance);

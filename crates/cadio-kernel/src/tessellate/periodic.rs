@@ -132,6 +132,35 @@ pub(super) fn trimmed_parameter_surface(
     }
     if let Some(period) = period_u {
         open_perforated_band(&mut rings, &mut parameter, period);
+        // If `parameter[0]` is a seam-split outer boundary spanning one full period (so
+        // `open_perforated_band` did not run) and there are inner hole loops, align every
+        // hole's `u` coordinate into `parameter[0]`'s `[u_min, u_max]` chart window.
+        if parameter.len() >= 2 {
+            let outer_min = parameter[0]
+                .iter()
+                .map(|p| p.x)
+                .fold(f64::INFINITY, f64::min);
+            let outer_max = parameter[0]
+                .iter()
+                .map(|p| p.x)
+                .fold(f64::NEG_INFINITY, f64::max);
+            if (outer_max - outer_min) >= period * 0.5 {
+                let outer_mid = 0.5 * (outer_min + outer_max);
+                for hole in parameter.iter_mut().skip(1) {
+                    let h_min = hole.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+                    let h_max = hole.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+                    if (h_max - h_min) < period * 0.75 {
+                        let h_mid = 0.5 * (h_min + h_max);
+                        let shift = ((outer_mid - h_mid) / period).round() * period;
+                        if shift != 0.0 {
+                            for p in hole.iter_mut() {
+                                p.x += shift;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     if parameter.len() == 1 && signed_parameter_area(&parameter[0]).abs() <= 1e-12 {
         return Ok(None);
@@ -566,8 +595,11 @@ fn stitch_periodic_rings(
         item.0 += shift;
     }
     for j in 1..n_b {
-        while b[j].0 < b[j - 1].0 - 1e-12 {
+        while b[j].0 < b[j - 1].0 - tau * 0.5 {
             b[j].0 += tau;
+        }
+        if b[j].0 < b[j - 1].0 {
+            b[j].0 = b[j - 1].0;
         }
     }
 
