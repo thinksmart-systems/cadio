@@ -1,10 +1,10 @@
 //! Analytic and quadric `SurfaceDef` fixture body constructors.
 
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::f64::consts::{PI, TAU};
 
 use cadio_model::{
-    Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Domain, Edge, Face, Loop, Plane, Point3,
-    Sense, Shell, SurfaceDef, SurfaceRef, Vector3, Vertex,
+    Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Domain, Edge, EntityId, Face, Loop,
+    Point3, Sense, Shell, SurfaceDef, SurfaceRef, Tolerance, Vector3, Vertex,
 };
 
 pub(super) fn open_plane_sheet() -> Body {

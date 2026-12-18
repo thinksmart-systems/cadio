@@ -4,16 +4,14 @@
 mod fixtures_analytic;
 mod fixtures_freeform;
 
-use std::f64::consts::{FRAC_PI_2, PI};
+use std::f64::consts::FRAC_PI_2;
 
 use cadio_app::agent::{Host, Request, Response};
 use cadio_app::gpu::{Renderer, band_vertices};
 use cadio_app::session::{EvaluatedDocument, Feature, Placement, Session, display};
 use cadio_kernel::fillet_variable::fillet_edge_variable;
 use cadio_kernel::loft::{LoftSection, SweepOptions, loft_sections, sweep_along_curve};
-use cadio_model::{
-    Body, CurveDef, EntityId, NurbsCurve, Plane, Point3, Profile, SurfaceDef, Tolerance, Vector3,
-};
+use cadio_model::{Body, CurveDef, Plane, Point3, Profile, SurfaceDef, Tolerance, Vector3};
 use cadio_viewer::{CameraState, NamedView, SceneCurve, SceneEntity, Vec3, Viewport};
 use serde_json::{Value, json};
 

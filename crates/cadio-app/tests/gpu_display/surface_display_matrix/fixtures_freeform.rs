@@ -3,8 +3,9 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use cadio_model::{
-    Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Domain, Edge, Face, Loop, NurbsCurve,
-    NurbsSurface, Point3, Sense, Shell, SurfaceDef, SurfaceRef, Vector3, Vertex,
+    Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Domain, Edge, EntityId, Face, Loop,
+    NurbsCurve, NurbsSurface, Point3, Sense, Shell, SurfaceDef, SurfaceRef, Tolerance, Vector3,
+    Vertex,
 };
 
 pub(super) fn open_nurbs_extrusion_sheet() -> Body {
