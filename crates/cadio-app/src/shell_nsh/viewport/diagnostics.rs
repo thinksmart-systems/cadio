@@ -9,23 +9,27 @@ pub(super) const FRAME_BUDGET_120FPS_MS: f64 = 1_000.0 / 120.0;
 const FRAME_BUDGET_120FPS_US: u64 = 8_333;
 const FRAME_WINDOW_CAPACITY: usize = 120;
 
-/// Summary of a fixed-size frame timing window against the 120 FPS (8.33 ms) budget.
+/// Summary of a fixed-size CPU viewport-encoding timing window against the 120 FPS (8.33 ms) budget.
+///
+/// Measures CPU-side viewport command encoding latency (`ModelRenderer::render_inner`); asynchronous
+/// GPU execution and compositor presentation are outside this measurement.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct FrameBudgetSummary {
     pub(super) count: usize,
-    pub(super) p50_ms: f64,
-    pub(super) p95_ms: f64,
-    pub(super) p99_ms: f64,
-    pub(super) max_ms: f64,
-    pub(super) over_budget_count: usize,
+    pub(super) cpu_encode_p50_ms: f64,
+    pub(super) cpu_encode_p95_ms: f64,
+    pub(super) cpu_encode_p99_ms: f64,
+    pub(super) cpu_encode_max_ms: f64,
+    pub(super) cpu_encode_over_budget_count: usize,
     pub(super) budget_ms: f64,
 }
 
-/// Zero-overhead-when-disabled ring buffer tracking viewport frame durations against
-/// the 120 FPS (8.33 ms) budget.
+/// Zero-overhead-when-disabled ring buffer tracking CPU-side viewport-encoding durations
+/// against the 120 FPS (8.33 ms) frame budget.
 ///
 /// When `RUST_LOG` is unset, no `tracing` subscriber is installed, so `tracing::enabled!`
-/// short-circuits before `Instant::now()` is even called.
+/// short-circuits before `Instant::now()` is even called. Because `wgpu` command buffers
+/// execute asynchronously on the GPU, these percentiles track CPU encoding latency only.
 pub(super) struct FrameBudgetRecorder {
     samples_us: [u64; FRAME_WINDOW_CAPACITY],
     len: usize,
@@ -105,41 +109,41 @@ impl FrameBudgetRecorder {
 
         Some(FrameBudgetSummary {
             count: self.len,
-            p50_ms: percentile_us(window, 50) as f64 / 1_000.0,
-            p95_ms: percentile_us(window, 95) as f64 / 1_000.0,
-            p99_ms: percentile_us(window, 99) as f64 / 1_000.0,
-            max_ms: max_us as f64 / 1_000.0,
-            over_budget_count,
+            cpu_encode_p50_ms: percentile_us(window, 50) as f64 / 1_000.0,
+            cpu_encode_p95_ms: percentile_us(window, 95) as f64 / 1_000.0,
+            cpu_encode_p99_ms: percentile_us(window, 99) as f64 / 1_000.0,
+            cpu_encode_max_ms: max_us as f64 / 1_000.0,
+            cpu_encode_over_budget_count: over_budget_count,
             budget_ms: FRAME_BUDGET_120FPS_MS,
         })
     }
 
     fn emit_summary(summary: &FrameBudgetSummary) {
-        if summary.p99_ms > summary.budget_ms {
+        if summary.cpu_encode_p99_ms > summary.budget_ms {
             tracing::warn!(
                 target: "cadio::perf::frame_budget",
                 count = summary.count,
-                p50_ms = summary.p50_ms,
-                p95_ms = summary.p95_ms,
-                p99_ms = summary.p99_ms,
-                max_ms = summary.max_ms,
-                over_budget_count = summary.over_budget_count,
+                cpu_encode_p50_ms = summary.cpu_encode_p50_ms,
+                cpu_encode_p95_ms = summary.cpu_encode_p95_ms,
+                cpu_encode_p99_ms = summary.cpu_encode_p99_ms,
+                cpu_encode_max_ms = summary.cpu_encode_max_ms,
+                cpu_encode_over_budget_count = summary.cpu_encode_over_budget_count,
                 budget_ms = summary.budget_ms,
-                within_budget = false,
-                "viewport 120fps frame budget exceeded"
+                cpu_encode_within_budget = false,
+                "viewport 120fps cpu-encode budget exceeded"
             );
         } else {
             tracing::debug!(
                 target: "cadio::perf::frame_budget",
                 count = summary.count,
-                p50_ms = summary.p50_ms,
-                p95_ms = summary.p95_ms,
-                p99_ms = summary.p99_ms,
-                max_ms = summary.max_ms,
-                over_budget_count = summary.over_budget_count,
+                cpu_encode_p50_ms = summary.cpu_encode_p50_ms,
+                cpu_encode_p95_ms = summary.cpu_encode_p95_ms,
+                cpu_encode_p99_ms = summary.cpu_encode_p99_ms,
+                cpu_encode_max_ms = summary.cpu_encode_max_ms,
+                cpu_encode_over_budget_count = summary.cpu_encode_over_budget_count,
                 budget_ms = summary.budget_ms,
-                within_budget = true,
-                "viewport 120fps frame budget summary"
+                cpu_encode_within_budget = true,
+                "viewport 120fps cpu-encode budget summary"
             );
         }
     }
@@ -283,12 +287,12 @@ mod tests {
         assert_eq!(summary.count, 120);
         // Nearest-rank on 120 sorted elements (100..=12000us):
         // P50 -> idx 59 (60th = 6.0ms), P95 -> idx 113 (114th = 11.4ms), P99 -> idx 118 (119th = 11.9ms)
-        assert!((summary.p50_ms - 6.0).abs() < 1e-6);
-        assert!((summary.p95_ms - 11.4).abs() < 1e-6);
-        assert!((summary.p99_ms - 11.9).abs() < 1e-6);
-        assert!((summary.max_ms - 12.0).abs() < 1e-6);
+        assert!((summary.cpu_encode_p50_ms - 6.0).abs() < 1e-6);
+        assert!((summary.cpu_encode_p95_ms - 11.4).abs() < 1e-6);
+        assert!((summary.cpu_encode_p99_ms - 11.9).abs() < 1e-6);
+        assert!((summary.cpu_encode_max_ms - 12.0).abs() < 1e-6);
         // Samples > 8333us are 8400us..=12000us -> 120 - 83 = 37 frames over budget.
-        assert_eq!(summary.over_budget_count, 37);
+        assert_eq!(summary.cpu_encode_over_budget_count, 37);
         assert!((summary.budget_ms - FRAME_BUDGET_120FPS_MS).abs() < 1e-9);
     }
 
@@ -308,7 +312,7 @@ mod tests {
             latest = recorder.record_sample(Duration::from_millis(2));
         }
         let summary = latest.expect("second window emits summary");
-        assert_eq!(summary.over_budget_count, 0);
-        assert!((summary.p99_ms - 2.0).abs() < 1e-6);
+        assert_eq!(summary.cpu_encode_over_budget_count, 0);
+        assert!((summary.cpu_encode_p99_ms - 2.0).abs() < 1e-6);
     }
 }
