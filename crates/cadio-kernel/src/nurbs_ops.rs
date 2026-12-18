@@ -22,7 +22,10 @@ mod surface_ops;
 
 use basis::*;
 pub use canonic::surface_to_canonic;
-pub use surface_ops::{concatenate_surfaces_u, extrapolate_surface, fill_n_sided_patch};
+pub use surface_ops::{
+    concatenate_surfaces_u, concatenate_surfaces_v, extrapolate_surface, fill_n_sided_patch,
+    fit_nurbs_surface,
+};
 
 /// A point in homogeneous coordinates: `(w·x, w·y, w·z, w)`.
 type Homogeneous = [f64; 4];

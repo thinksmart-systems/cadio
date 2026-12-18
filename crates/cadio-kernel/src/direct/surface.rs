@@ -3,6 +3,7 @@
 use cadio_model::{Body, CurveDef, EntityId, Face, Point3, Sense, SurfaceDef, Vector3};
 
 use crate::error::KernelError;
+use crate::surface_eval::SurfaceEval;
 
 use super::{find_face, unsupported};
 
@@ -61,6 +62,37 @@ pub(super) fn validate_surface(surface: &SurfaceDef, min_scale: f64) -> Result<(
                 });
             }
             Ok(())
+        }
+        SurfaceDef::Torus {
+            centre,
+            axis,
+            major_radius,
+            minor_radius,
+        } => {
+            if !finite_point(*centre)
+                || !finite_vector(*axis)
+                || axis.normalized().is_none()
+                || !major_radius.is_finite()
+                || *major_radius <= min_scale
+                || !minor_radius.is_finite()
+                || *minor_radius <= min_scale
+            {
+                return Err(KernelError::Degenerate {
+                    what: "torus must have positive radii, finite centre, and non-zero axis",
+                });
+            }
+            Ok(())
+        }
+        SurfaceDef::Nurbs(ns) => ns.validate().map_err(|_| KernelError::Degenerate {
+            what: "nurbs surface is not a well-formed rational B-spline surface",
+        }),
+        SurfaceDef::Offset { base, distance } => {
+            if !distance.is_finite() {
+                return Err(KernelError::Degenerate {
+                    what: "offset surface must have a finite distance",
+                });
+            }
+            validate_surface(base, min_scale)
         }
         _ => Err(unsupported(
             "surface kind is outside the direct modeling closure",
@@ -141,8 +173,65 @@ pub(super) fn offset_surface(
             }
             Ok(SurfaceDef::cone(new_apex, ax, *slope))
         }
+        SurfaceDef::Torus {
+            centre,
+            axis,
+            major_radius,
+            minor_radius,
+        } => {
+            let new_minor = *minor_radius + sense_sign * distance;
+            if !new_minor.is_finite() || new_minor <= min_r {
+                return Err(KernelError::Degenerate {
+                    what: "torus offset collapses minor radius to zero or negative",
+                });
+            }
+            Ok(SurfaceDef::torus(*centre, *axis, *major_radius, new_minor))
+        }
+        SurfaceDef::Offset {
+            base,
+            distance: base_dist,
+        } => {
+            let new_dist = *base_dist + sense_sign * distance;
+            if !new_dist.is_finite() {
+                return Err(KernelError::Degenerate {
+                    what: "offset surface distance is not finite",
+                });
+            }
+            let base_radius = match &**base {
+                SurfaceDef::Cylinder { radius, .. } | SurfaceDef::Sphere { radius, .. } => {
+                    Some(*radius)
+                }
+                SurfaceDef::Torus { minor_radius, .. } => Some(*minor_radius),
+                _ => None,
+            };
+            if let Some(radius) = base_radius
+                && (!(radius + new_dist).is_finite() || radius + new_dist <= min_r)
+            {
+                return Err(KernelError::Degenerate {
+                    what: "offset surface collapses its base radius to zero or negative",
+                });
+            }
+            Ok(SurfaceDef::offset((**base).clone(), new_dist))
+        }
+        SurfaceDef::Nurbs(ns) => {
+            let (nu, nv) = (ns.control.len().max(9), ns.control[0].len().max(9));
+            let ([u0, u1], [v0, v1]) = ns.domain();
+            let mut grid = vec![vec![Point3::default(); nv]; nu];
+            for (iu, row) in grid.iter_mut().enumerate() {
+                let u = u0 + (u1 - u0) * iu as f64 / (nu - 1) as f64;
+                for (iv, slot) in row.iter_mut().enumerate() {
+                    let v = v0 + (v1 - v0) * iv as f64 / (nv - 1) as f64;
+                    let eval = crate::nurbs_ops::evaluate_surface_d2(ns, u, v);
+                    *slot = eval.point + eval.normal * (sense_sign * distance);
+                }
+            }
+            let degree_u = ns.degree_u.min(nu - 1);
+            let degree_v = ns.degree_v.min(nv - 1);
+            let fitted = crate::nurbs_ops::fit_nurbs_surface(&grid, degree_u, degree_v)?;
+            Ok(SurfaceDef::nurbs(fitted))
+        }
         _ => Err(unsupported(
-            "offset_faces supports only planar, cylindrical, conical, and spherical faces",
+            "offset_faces supports only planar, cylindrical, conical, spherical, toroidal, offset, and NURBS faces",
         )),
     }
 }
@@ -166,8 +255,32 @@ pub(super) fn translate_surface(
         SurfaceDef::Sphere { centre, radius } => {
             Ok(SurfaceDef::sphere(*centre + translation, *radius))
         }
+        SurfaceDef::Torus {
+            centre,
+            axis,
+            major_radius,
+            minor_radius,
+        } => Ok(SurfaceDef::torus(
+            *centre + translation,
+            *axis,
+            *major_radius,
+            *minor_radius,
+        )),
+        SurfaceDef::Offset { base, distance } => Ok(SurfaceDef::offset(
+            translate_surface(base, translation)?,
+            *distance,
+        )),
+        SurfaceDef::Nurbs(ns) => {
+            let mut translated = (**ns).clone();
+            for row in &mut translated.control {
+                for point in row {
+                    *point = *point + translation;
+                }
+            }
+            Ok(SurfaceDef::nurbs(translated))
+        }
         _ => Err(unsupported(
-            "move_faces supports only planar, cylindrical, conical, and spherical faces",
+            "move_faces supports only planar, cylindrical, conical, spherical, toroidal, offset, and NURBS faces",
         )),
     }
 }
@@ -259,7 +372,12 @@ pub(super) fn solve_vertex_intersection(
                 })?;
                 planes.push((*origin, n));
             }
-            SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. } | SurfaceDef::Sphere { .. } => {
+            SurfaceDef::Cylinder { .. }
+            | SurfaceDef::Cone { .. }
+            | SurfaceDef::Sphere { .. }
+            | SurfaceDef::Torus { .. }
+            | SurfaceDef::Offset { .. }
+            | SurfaceDef::Nurbs(_) => {
                 has_curved = true;
             }
             _ => {
@@ -303,18 +421,11 @@ pub(super) fn solve_vertex_intersection(
     for _ in 0..32 {
         let mut residuals = Vec::with_capacity(surfaces.len());
         let mut normals = Vec::with_capacity(surfaces.len());
-        let mut max_r = 0.0f64;
-
         for s in surfaces {
             let (r, n) = signed_distance_and_normal(s, p)?;
-            max_r = max_r.max(r.abs());
             residuals.push(r);
             normals.push(n);
         }
-        if max_r <= 1e-12 {
-            return Ok(p);
-        }
-
         // Normal equations: (J^T J + lambda I) dx = -J^T r.
         // Use adaptive Tikhonov damping so rank-1 / rank-2 cases (e.g., 1 or 2 surfaces)
         // still project cleanly along the surface normal(s) without singular 3x3 determinant.
@@ -581,6 +692,42 @@ fn signed_distance_and_normal(
                 .unwrap_or(radial_dir);
             Ok((dist, n))
         }
+        SurfaceDef::Torus {
+            centre,
+            axis,
+            major_radius,
+            minor_radius,
+        } => {
+            let ax = axis.normalized().ok_or(KernelError::Degenerate {
+                what: "zero torus axis",
+            })?;
+            let off = point - *centre;
+            let along = off.dot(ax);
+            let radial_vec = off - ax * along;
+            let r = radial_vec.length();
+            let radial_dir = radial_vec
+                .normalized()
+                .unwrap_or_else(|| CurveDef::basis(ax).0);
+            let tube = radial_dir * (r - *major_radius) + ax * along;
+            let dist = tube.length() - *minor_radius;
+            let n = tube.normalized().unwrap_or(radial_dir);
+            Ok((dist, n))
+        }
+        SurfaceDef::Offset { base, distance } => {
+            let (dist, normal) = signed_distance_and_normal(base, point)?;
+            Ok((dist - *distance, normal))
+        }
+        SurfaceDef::Nurbs(_) => {
+            let projection = SurfaceEval::closest_point(surface, point, None, 1.0).ok_or(
+                KernelError::Degenerate {
+                    what: "NURBS surface closest point could not be found",
+                },
+            )?;
+            let sample = SurfaceEval::eval(surface, projection.u, projection.v);
+            let normal = sample.normal;
+            let signed = (point - projection.point).dot(normal);
+            Ok((signed, normal))
+        }
         _ => Err(unsupported(
             "surface kind is outside the direct modeling closure",
         )),
@@ -591,7 +738,7 @@ fn solve_3x3(a: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
     let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
         - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
         + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
-    if det.abs() <= 1e-14 || !det.is_finite() {
+    if det.abs() <= 1e-30 || !det.is_finite() {
         return None;
     }
     let inv = 1.0 / det;

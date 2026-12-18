@@ -699,3 +699,197 @@ fn fill_n_sided_patch_maintains_g1_normals_along_full_spokes_on_non_planar_penta
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Judge: NURBS surface fitting interpolates a point grid and its derivatives agree with geometry
+// ---------------------------------------------------------------------------------------------
+
+fn assert_fitted_grid(
+    grid: &[Vec<Point3>],
+    degree_u: usize,
+    degree_v: usize,
+    label: &str,
+) -> NurbsSurface {
+    use cadio_kernel::surface_eval::SurfaceEval;
+    let surface = fit_nurbs_surface(grid, degree_u, degree_v)
+        .unwrap_or_else(|error| panic!("{label} fit: {error}"));
+    surface
+        .validate()
+        .unwrap_or_else(|error| panic!("{label} fitted surface invalid: {error}"));
+    assert_eq!(surface.degree_u, degree_u);
+    assert_eq!(surface.degree_v, degree_v);
+    assert!(surface.is_polynomial(), "{label} fit carries unit weights");
+    assert_eq!(surface.control.len(), grid.len());
+    assert_eq!(surface.control[0].len(), grid[0].len());
+
+    let surface_def = cadio_model::SurfaceDef::nurbs(surface.clone());
+    let mut worst: f64 = 0.0;
+    for row in grid {
+        for &point in row {
+            let projection = surface_def
+                .closest_point(point, None, 1e-6)
+                .unwrap_or_else(|| panic!("{label} projection of a grid point failed"));
+            worst = worst.max(projection.distance);
+        }
+    }
+    assert!(
+        worst < 1e-6,
+        "{label}: grid points miss the fitted surface by {worst:e}"
+    );
+
+    let ([u0, u1], [v0, v1]) = surface.domain();
+    let interior_u = &surface.knots_u[(degree_u + 1)..(surface.knots_u.len() - degree_u - 1)];
+    let interior_v = &surface.knots_v[(degree_v + 1)..(surface.knots_v.len() - degree_v - 1)];
+    let fraction_u = [0.37, 0.61, 0.23, 0.77, 0.89, 0.13]
+        .into_iter()
+        .find(|&f| {
+            interior_u
+                .iter()
+                .all(|k| ((u0 + f * (u1 - u0)) - k).abs() > 1e-2)
+        })
+        .unwrap_or(0.37);
+    let fraction_v = [0.61, 0.37, 0.23, 0.77, 0.89, 0.13]
+        .into_iter()
+        .find(|&f| {
+            interior_v
+                .iter()
+                .all(|k| ((v0 + f * (v1 - v0)) - k).abs() > 1e-2)
+        })
+        .unwrap_or(0.61);
+    let u = u0 + fraction_u * (u1 - u0);
+    let v = v0 + fraction_v * (v1 - v0);
+    let at = evaluate_surface_d2(&surface, u, v);
+    assert!(at.point.x.is_finite() && at.point.y.is_finite() && at.point.z.is_finite());
+    assert_scalar("unit surface normal", at.normal.length(), 1.0, 1e-6);
+    let du_ref = difference_first(|t| evaluate_surface_d2(&surface, t, v).point, u);
+    assert_close("du from the fitted surface", at.du, du_ref, 1e-4);
+    let dv_ref = difference_first(|t| evaluate_surface_d2(&surface, u, t).point, v);
+    assert_close("dv from the fitted surface", at.dv, dv_ref, 1e-4);
+    let duu_ref = difference_second(|t| evaluate_surface_d2(&surface, t, v).point, u);
+    assert_close("duu from the fitted surface", at.duu, duu_ref, 1e-3);
+    let dvv_ref = difference_second(|t| evaluate_surface_d2(&surface, u, t).point, v);
+    assert_close("dvv from the fitted surface", at.dvv, dvv_ref, 1e-3);
+    surface
+}
+
+/// Judge: a bicubic, saddle, and cylindrical point grid is interpolated to 1e-6 and its derivatives
+/// agree with the evaluated geometry. Falsified by: missing a collocation pass, fitting the wrong
+/// tensor direction, or returning a degenerate/invalid knot vector.
+#[test]
+fn fit_nurbs_surface_interpolates_grids_and_derivatives() {
+    let mut bicubic_grid = Vec::with_capacity(5);
+    for i in 0..5 {
+        let u = i as f64 / 4.0;
+        let mut row = Vec::with_capacity(5);
+        for j in 0..5 {
+            let v = j as f64 / 4.0;
+            let z = 0.4 * u * u * u - 0.7 * u * v * v + 0.5 * u * u * v + 0.2 * v * v * v + 0.1 * u
+                - 0.05 * v;
+            row.push(point(2.0 * u, 3.0 * v, z));
+        }
+        bicubic_grid.push(row);
+    }
+    assert_fitted_grid(&bicubic_grid, 3, 3, "bicubic");
+
+    let mut saddle_grid = Vec::with_capacity(5);
+    for i in 0..5 {
+        let u = -1.0 + 0.5 * i as f64;
+        let mut row = Vec::with_capacity(5);
+        for j in 0..5 {
+            let v = -1.0 + 0.5 * j as f64;
+            row.push(point(u, v, u * u - v * v));
+        }
+        saddle_grid.push(row);
+    }
+    assert_fitted_grid(&saddle_grid, 2, 2, "saddle");
+
+    let rows = 33;
+    let cols = 5;
+    let (radius, span, height) = (2.0, std::f64::consts::FRAC_PI_2, 3.0);
+    let mut cylinder_grid = Vec::with_capacity(rows);
+    for i in 0..rows {
+        let angle = span * i as f64 / (rows - 1) as f64;
+        let mut row = Vec::with_capacity(cols);
+        for j in 0..cols {
+            let z = height * (j as f64 / (cols - 1) as f64 - 0.5);
+            row.push(point(radius * angle.cos(), radius * angle.sin(), z));
+        }
+        cylinder_grid.push(row);
+    }
+    let fitted = assert_fitted_grid(&cylinder_grid, 3, 3, "cylinder");
+    let mut dense_worst: f64 = 0.0;
+    for iu in 0..=64 {
+        let u = iu as f64 / 64.0;
+        let angle = span * u;
+        for iv in 0..=8 {
+            let v = iv as f64 / 8.0;
+            let z = height * (v - 0.5);
+            let expected = point(radius * angle.cos(), radius * angle.sin(), z);
+            let gap = evaluate_surface_d2(&fitted, u, v).point.distance(expected);
+            dense_worst = dense_worst.max(gap);
+        }
+    }
+    assert!(
+        dense_worst < 1e-6,
+        "cylindrical grid fit is {dense_worst:e} away from the cylinder"
+    );
+}
+
+/// Judge: two patches adjacent along `v` join with G1 continuity and the G1 join multiplicity.
+/// Falsified by: transposing only one way, leaving the patches joined along `u`, or losing the
+/// tangent plane across the v seam.
+#[test]
+fn concatenate_surfaces_v_joins_g1_patches() {
+    let base = NurbsSurface::new(
+        3,
+        3,
+        vec![
+            vec![
+                point(0.0, 0.0, 0.0),
+                point(0.0, 1.0, 0.2),
+                point(0.0, 2.0, 0.1),
+                point(0.0, 3.0, 0.0),
+            ],
+            vec![
+                point(1.0, 0.0, 0.5),
+                point(1.0, 1.0, 0.7),
+                point(1.0, 2.0, 0.6),
+                point(1.0, 3.0, 0.5),
+            ],
+            vec![
+                point(2.0, 0.0, 0.5),
+                point(2.0, 1.0, 0.7),
+                point(2.0, 2.0, 0.6),
+                point(2.0, 3.0, 0.5),
+            ],
+            vec![
+                point(3.0, 0.0, 0.0),
+                point(3.0, 1.0, 0.2),
+                point(3.0, 2.0, 0.1),
+                point(3.0, 3.0, 0.0),
+            ],
+        ],
+        vec![vec![1.0; 4]; 4],
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+    )
+    .expect("cubic surface");
+    let (left, right) = split_surface_v(&base, 0.5).expect("split along v");
+    let joined =
+        concatenate_surfaces_v(&[left, right], Continuity::G1, 1e-6).expect("G1 v-concatenation");
+    joined.validate().expect("valid v-concatenated surface");
+    assert_eq!(joined.degree_u, 3);
+    assert_eq!(joined.degree_v, 3);
+    let mult = joined
+        .knots_v
+        .iter()
+        .filter(|k| (**k - 1.0).abs() <= 1e-12)
+        .count();
+    assert_eq!(mult, 2, "G1 v-join multiplicity should be p_max - 1 = 2");
+    let d_l = evaluate_surface_d2(&joined, 0.5, 1.0 - 1e-6);
+    let d_r = evaluate_surface_d2(&joined, 0.5, 1.0 + 1e-6);
+    assert!(
+        d_l.normal.dot(d_r.normal) > 0.9999,
+        "normals must match across the G1 v join"
+    );
+}
