@@ -801,6 +801,7 @@ fn hemisphere_and_bounded_nurbs_loft_frustum_shell_cleanly() {
             end_tangent: Some(Vector3::new(0.0, 0.0, 1.0)),
             start_magnitude: 5.0,
             end_magnitude: 5.0,
+            guides: Vec::new(),
         },
         loft_tol,
     )

@@ -17,15 +17,20 @@ pub(super) struct Panel {
 /// The columns are interpolated rather than the surface, because one station's ring is one
 /// control polygon: an interpolant that passes through every section's own polygon passes through
 /// every section's own ring, which is the property a loft is stated in.
-pub(super) fn panel(net: &Net, rows: &[Vec<Point3>], window: Window) -> Result<Panel, KernelError> {
-    panel_with_options(net, rows, window, LoftOptions::default())
+pub(super) fn panel(
+    rows: &[Vec<Point3>],
+    row_weights: &[&[f64]],
+    window: Window,
+) -> Result<Panel, KernelError> {
+    let options = LoftOptions::default();
+    panel_with_options(rows, row_weights, window, &options)
 }
 
 pub(super) fn panel_with_options(
-    net: &Net,
     rows: &[Vec<Point3>],
+    row_weights: &[&[f64]],
     window: Window,
-    options: LoftOptions,
+    options: &LoftOptions,
 ) -> Result<Panel, KernelError> {
     if options.start_tangent.is_none() && options.end_tangent.is_none() {
         let (degree, knots, params) = v_layout(rows);
@@ -35,12 +40,20 @@ pub(super) fn panel_with_options(
         for column in 0..columns {
             let at = 2 * window.from + column;
             let values: Vec<Point3> = rows.iter().map(|row| row[at]).collect();
-            let fitted =
-                interpolate(&values, degree, &knots, &params).ok_or(KernelError::Degenerate {
-                    what: "the sections do not determine a smooth wall between them",
-                })?;
-            control.push(fitted);
-            weights.push(vec![net.weights[at]; rows.len()]);
+            let column_weights: Vec<f64> = row_weights.iter().map(|row| row[at]).collect();
+            if weights_vary(&column_weights) {
+                let fitted = fit_homogeneous(&values, &column_weights, degree, &knots, &params)?;
+                control.push(fitted.0);
+                weights.push(fitted.1);
+            } else {
+                let fitted = interpolate(&values, degree, &knots, &params).ok_or(
+                    KernelError::Degenerate {
+                        what: "the sections do not determine a smooth wall between them",
+                    },
+                )?;
+                control.push(fitted);
+                weights.push(vec![column_weights[0]; rows.len()]);
+            }
         }
         let surface = cadio_model::NurbsSurface::new(
             2,
@@ -72,6 +85,7 @@ pub(super) fn panel_with_options(
     for column in 0..columns {
         let at = 2 * window.from + column;
         let values: Vec<Point3> = rows.iter().map(|row| row[at]).collect();
+        let column_weights: Vec<f64> = row_weights.iter().map(|row| row[at]).collect();
         let d_start = match options.start_tangent {
             Some(t) => t * options.start_magnitude,
             None => {
@@ -86,13 +100,60 @@ pub(super) fn panel_with_options(
                 (Vector3::from(values[k - 1]) - Vector3::from(values[k - 2])) * (1.0 / dt)
             }
         };
-        let fitted = interpolate_with_tangents(&values, &knots, &params, d_start, d_end).ok_or(
-            KernelError::Degenerate {
+        if weights_vary(&column_weights) {
+            let dt_start = (params[1] - params[0]).max(1e-12);
+            let dt_end = (params[k - 1] - params[k - 2]).max(1e-12);
+            let dw_start = (column_weights[1] - column_weights[0]) / dt_start;
+            let dw_end = (column_weights[k - 1] - column_weights[k - 2]) / dt_end;
+            let h_values: Vec<Point3> = values
+                .iter()
+                .zip(&column_weights)
+                .map(|(point, weight)| {
+                    Point3::new(point.x * weight, point.y * weight, point.z * weight)
+                })
+                .collect();
+            let w_values: Vec<Point3> = column_weights
+                .iter()
+                .map(|weight| Point3::new(*weight, 0.0, 0.0))
+                .collect();
+            let h_start = d_start * column_weights[0] + Vector3::from(values[0]) * dw_start;
+            let h_end = d_end * column_weights[k - 1] + Vector3::from(values[k - 1]) * dw_end;
+            let h_control = interpolate_with_tangents(&h_values, &knots, &params, h_start, h_end)
+                .ok_or(KernelError::Degenerate {
                 what: "the tangent-constrained sections do not determine a smooth wall",
-            },
-        )?;
-        control.push(fitted);
-        weights.push(vec![net.weights[at]; n_ctrl]);
+            })?;
+            let w_control = interpolate_with_tangents(
+                &w_values,
+                &knots,
+                &params,
+                Vector3::new(dw_start, 0.0, 0.0),
+                Vector3::new(dw_end, 0.0, 0.0),
+            )
+            .ok_or(KernelError::Degenerate {
+                what: "the tangent-constrained sections do not determine a smooth wall",
+            })?;
+            let mut points = Vec::with_capacity(n_ctrl);
+            let mut control_weights = Vec::with_capacity(n_ctrl);
+            for (h, w) in h_control.iter().zip(&w_control) {
+                let weight = w.x;
+                if !(weight.is_finite() && weight > 1e-12) {
+                    return Err(KernelError::Degenerate {
+                        what: "the interpolated section weights are not positive along the loft",
+                    });
+                }
+                points.push(Point3::new(h.x / weight, h.y / weight, h.z / weight));
+                control_weights.push(weight);
+            }
+            control.push(points);
+            weights.push(control_weights);
+        } else {
+            let fitted = interpolate_with_tangents(&values, &knots, &params, d_start, d_end)
+                .ok_or(KernelError::Degenerate {
+                    what: "the tangent-constrained sections do not determine a smooth wall",
+                })?;
+            control.push(fitted);
+            weights.push(vec![column_weights[0]; n_ctrl]);
+        }
     }
     let surface = cadio_model::NurbsSurface::new(
         2,
@@ -106,6 +167,53 @@ pub(super) fn panel_with_options(
         what: "the tangent-constrained loft surface is not a well-formed NURBS surface",
     })?;
     Ok(Panel { surface, params })
+}
+
+fn weights_vary(weights: &[f64]) -> bool {
+    weights
+        .iter()
+        .any(|weight| (weight - weights[0]).abs() > 1e-12)
+}
+
+/// Fit control points and weights in homogeneous coordinates so every section's rational curve is
+/// reproduced exactly.
+fn fit_homogeneous(
+    values: &[Point3],
+    weights: &[f64],
+    degree: usize,
+    knots: &[f64],
+    params: &[f64],
+) -> Result<(Vec<Point3>, Vec<f64>), KernelError> {
+    let homogeneous: Vec<Point3> = values
+        .iter()
+        .zip(weights)
+        .map(|(point, weight)| Point3::new(point.x * weight, point.y * weight, point.z * weight))
+        .collect();
+    let weight_values: Vec<Point3> = weights
+        .iter()
+        .map(|weight| Point3::new(*weight, 0.0, 0.0))
+        .collect();
+    let h_control =
+        interpolate(&homogeneous, degree, knots, params).ok_or(KernelError::Degenerate {
+            what: "the sections do not determine a smooth wall between them",
+        })?;
+    let w_control =
+        interpolate(&weight_values, degree, knots, params).ok_or(KernelError::Degenerate {
+            what: "the sections do not determine a smooth wall between them",
+        })?;
+    let mut points = Vec::with_capacity(h_control.len());
+    let mut control_weights = Vec::with_capacity(w_control.len());
+    for (h, w) in h_control.iter().zip(&w_control) {
+        let weight = w.x;
+        if !(weight.is_finite() && weight > 1e-12) {
+            return Err(KernelError::Degenerate {
+                what: "the interpolated section weights are not positive along the loft",
+            });
+        }
+        points.push(Point3::new(h.x / weight, h.y / weight, h.z / weight));
+        control_weights.push(weight);
+    }
+    Ok((points, control_weights))
 }
 
 /// The flat disc that closes a ring: `v` runs from the rim to the ring's own centre.

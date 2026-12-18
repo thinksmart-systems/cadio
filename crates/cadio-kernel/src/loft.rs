@@ -51,6 +51,8 @@ use cadio_model::{
 use crate::capability::Capability;
 use crate::error::KernelError;
 
+mod compatible;
+mod guides;
 mod surface;
 mod topology;
 
@@ -91,8 +93,8 @@ impl LoftSection {
     }
 }
 
-/// Options for tangent-constrained lofting between sections.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Options for lofting between sections.
+#[derive(Debug, Clone, PartialEq)]
 pub struct LoftOptions {
     /// Optional tangent direction at the start section (`v = 0`).
     pub start_tangent: Option<Vector3>,
@@ -102,6 +104,8 @@ pub struct LoftOptions {
     pub start_magnitude: f64,
     /// Magnitude multiplier `m_1` for `end_tangent`.
     pub end_magnitude: f64,
+    /// Optional 3D rails that intermediate cross-sections track.
+    pub guides: Vec<CurveDef>,
 }
 
 impl Default for LoftOptions {
@@ -111,6 +115,7 @@ impl Default for LoftOptions {
             end_tangent: None,
             start_magnitude: 1.0,
             end_magnitude: 1.0,
+            guides: Vec::new(),
         }
     }
 }
@@ -195,9 +200,8 @@ pub fn sweep_along_curve(
 ///
 /// Two sections are joined by a ruled patch; three or more are interpolated in `v` with a cubic
 /// through interior knots, so the wall is smooth across the sections instead of creased at them.
-/// Every section has to be the same profile — the same count of lines and arcs, and the same
-/// sweeps — because one patch carries all of them, and a section that is a different shape would
-/// need a surface this build cannot state.
+/// Sections may have different profiles: their quadratic nets are subdivided to a common piece
+/// count and their seams are aligned before the wall carries them.
 pub fn loft_sections(sections: &[LoftSection], tolerance: Tolerance) -> Result<Body, KernelError> {
     loft_sections_with_options(sections, LoftOptions::default(), tolerance)
 }
@@ -245,36 +249,43 @@ pub fn loft_sections_with_options(
     for section in sections {
         nets.push(profile_net(&section.profile)?);
     }
-    for net in &nets[1..] {
-        if net.weights.len() != nets[0].weights.len()
-            || net
-                .weights
-                .iter()
-                .zip(&nets[0].weights)
-                .any(|(one, other)| (one - other).abs() > 1e-12)
-        {
-            return Err(KernelError::unsupported(
-                Capability::Sweep,
-                "the sections are not the same profile: a loft needs matching segments, so every \
-                 section has the same count of lines and arcs and the same sweeps as the first",
-            ));
-        }
-    }
-    let stations = section_stations(sections, tolerance)?;
-    let net = &nets[0];
-    let rows: Vec<Vec<Point3>> = sections
-        .iter()
-        .zip(&nets)
-        .map(|(section, net)| {
-            net.points
-                .iter()
-                .map(|point| section.plane.point_at(point.x, point.y, 0.0))
-                .collect()
-        })
-        .collect();
+    compatible::harmonize_nets(&mut nets, sections)?;
+    let section_stations = section_stations(sections, tolerance)?;
+    let (stations, rows, row_weights) = if options.guides.is_empty() {
+        let rows: Vec<Vec<Point3>> = sections
+            .iter()
+            .zip(&nets)
+            .map(|(section, net)| {
+                net.points
+                    .iter()
+                    .map(|point| section.plane.point_at(point.x, point.y, 0.0))
+                    .collect()
+            })
+            .collect();
+        let row_weights: Vec<Vec<f64>> = nets.iter().map(|net| net.weights.clone()).collect();
+        (section_stations, rows, row_weights)
+    } else {
+        let guided = guides::guided_rows(
+            sections,
+            &nets,
+            &section_stations,
+            &options.guides,
+            tolerance,
+        )?;
+        (guided.stations, guided.rows, guided.weights)
+    };
+    let weight_refs: Vec<&[f64]> = row_weights.iter().map(Vec::as_slice).collect();
     let mut builder = Builder::new();
     let mut body = empty_body(&mut builder, tolerance);
-    open_wall(&mut builder, &mut body, net, &stations, &rows, options)?;
+    open_wall(
+        &mut builder,
+        &mut body,
+        &nets,
+        &stations,
+        &rows,
+        &weight_refs,
+        &options,
+    )?;
     finish(body)
 }
 
@@ -292,13 +303,16 @@ pub(crate) fn skin_stations(
     if closed {
         closed_wall(&mut builder, &mut body, &net, stations, &rows)?;
     } else {
+        let weight_refs: Vec<&[f64]> = rows.iter().map(|_| net.weights.as_slice()).collect();
+        let options = LoftOptions::default();
         open_wall(
             &mut builder,
             &mut body,
-            &net,
+            std::slice::from_ref(&net),
             stations,
             &rows,
-            LoftOptions::default(),
+            &weight_refs,
+            &options,
         )?;
     }
     finish(body)
@@ -312,17 +326,20 @@ pub(crate) fn skin_stations(
 fn open_wall(
     builder: &mut Builder,
     body: &mut Body,
-    net: &Net,
+    nets: &[Net],
     stations: &[Station],
     rows: &[Vec<Point3>],
-    options: LoftOptions,
+    row_weights: &[&[f64]],
+    options: &LoftOptions,
 ) -> Result<(), KernelError> {
+    let first_net = &nets[0];
+    let last_net = &nets[nets.len() - 1];
     let last = rows.len() - 1;
     // A normal jump is an edge. A single patch fitted through a crease
     // would smooth it away when the wall is offset.
     let mut windows = Vec::new();
     let mut from = 0;
-    for to in 1..net.pieces {
+    for to in 1..first_net.pieces {
         let i = 2 * to;
         if rows.iter().any(|row| {
             let (a, b) = (row[i] - row[i - 1], row[i + 1] - row[i]);
@@ -335,26 +352,26 @@ fn open_wall(
     }
     let creased = !windows.is_empty();
     if !creased && same_shape(&rows[0], &rows[last]) {
-        from = net.pieces / 2;
+        from = first_net.pieces / 2;
         windows.push(Window { from: 0, to: from });
     }
     windows.push(Window {
         from,
-        to: net.pieces,
+        to: first_net.pieces,
     });
     // One ring of topology per end, stated for the whole profile and read a window at a time: the
     // panels either side of a cut then share that cut's corners, which is what lets one meridian
     // and one radial seam be stated once and read from both.
     let whole = Window {
         from: 0,
-        to: net.pieces,
+        to: first_net.pieces,
     };
-    let low = add_ring(builder, body, net, &rows[0], whole)?;
-    let high = add_ring(builder, body, net, &rows[last], whole)?;
+    let low = add_ring(builder, body, first_net, &rows[0], whole)?;
+    let high = add_ring(builder, body, last_net, &rows[last], whole)?;
     let middle = rows.len() / 2;
     let panels: Vec<Panel> = windows
         .iter()
-        .map(|window| panel_with_options(net, rows, *window, options))
+        .map(|window| panel_with_options(rows, row_weights, *window, options))
         .collect::<Result<_, KernelError>>()?;
     // One meridian per corner the panels are cut at, stated once and read from both sides: two
     // panels either side of a cut then use one edge, once in each sense.
@@ -384,7 +401,7 @@ fn open_wall(
                 last: meridians[(index + 1) % windows.len()],
                 sense: wall_sense(
                     &panel.surface,
-                    net,
+                    &rows[middle],
                     *window,
                     &stations[middle],
                     panel.params[middle],
@@ -401,9 +418,9 @@ fn open_wall(
                 what: "two stations stand in one place, so the sweep has no side to cap",
             })
     };
-    for (ring, from, to, rim, way) in [
-        (&low, 0usize, 1usize, Sense::Reversed, -1.0),
-        (&high, last - 1, last, Sense::Forward, 1.0),
+    for (ring, net, from, to, rim, way) in [
+        (&low, first_net, 0usize, 1usize, Sense::Reversed, -1.0),
+        (&high, last_net, last - 1, last, Sense::Forward, 1.0),
     ] {
         let outward = advance(stations[from].centre, stations[to].centre)? * way;
         // A crease stops at its ring. Extending it to the centre would split
@@ -414,7 +431,7 @@ fn open_wall(
             let reference = SurfaceRef(body.surfaces.len());
             body.surfaces
                 .push(SurfaceDef::plane(stations[index].centre, normal));
-            let coedges = ring_coedges(ring, 0, net.pieces, rim, 0.)
+            let coedges = ring_coedges(ring, 0, first_net.pieces, rim, 0.)
                 .into_iter()
                 .map(|(edge, sense, _)| Coedge {
                     edge,
@@ -542,10 +559,13 @@ fn closed_wall(
     for stand in [0usize, middle] {
         rings.push(add_ring(builder, body, net, &rows[stand], whole)?);
     }
+    let weight_refs: Vec<&[f64]> = rows.iter().map(|_| net.weights.as_slice()).collect();
     for (index, (from, to)) in runs.iter().enumerate() {
+        let run_rows = &rows[*from..=*to];
+        let run_weights = &weight_refs[*from..=*to];
         let panels = [
-            panel(net, &rows[*from..=*to], windows[0])?,
-            panel(net, &rows[*from..=*to], windows[1])?,
+            panel(run_rows, run_weights, windows[0])?,
+            panel(run_rows, run_weights, windows[1])?,
         ];
         let low = &rings[index];
         let high = if index + 1 < runs.len() {
@@ -575,7 +595,7 @@ fn closed_wall(
             let panel = &panels[half];
             let sense = wall_sense(
                 &panel.surface,
-                net,
+                &rows[*from + middle],
                 *window,
                 seam_station,
                 panel.params[middle],
@@ -620,21 +640,6 @@ struct Net {
     points: Vec<Point2>,
     weights: Vec<f64>,
     pieces: usize,
-}
-
-impl Net {
-    /// The unit tangent of a piece, in the profile's own plane.
-    fn outgoing(&self, piece: usize) -> Point2 {
-        let start = self.points[2 * piece];
-        let end = self.points[(2 * piece + 2) % (self.points.len() - 1)];
-        let d = Point2::new(end.x - start.x, end.y - start.y);
-        let length = d.x.hypot(d.y);
-        if length <= f64::MIN_POSITIVE {
-            Point2::new(1.0, 0.0)
-        } else {
-            Point2::new(d.x / length, d.y / length)
-        }
-    }
 }
 
 /// Which pieces of the profile one patch covers, `from..to` in piece indices.
