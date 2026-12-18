@@ -662,6 +662,23 @@ mod tests {
         assert_eq!(cursor.label.as_deref(), Some("Run Check"));
         assert!(cursor.active);
 
+        // Read-only agent/system inspection queries must preserve the widget cursor.
+        let registry = crate::session::Registry::new(crate::session::builtin::builtin());
+        for query in [
+            "agent.status",
+            "agent.journal",
+            "system.commands",
+            "ui.sdk_snapshot",
+        ] {
+            crate::shell_nsh::agent::report_domain_presence(&presence, &registry, query, true);
+        }
+        let preserved = presence
+            .cursor_for("cadio-agent")
+            .expect("widget cursor preserved after read-only queries");
+        assert_eq!(preserved.action, "press");
+        assert_eq!(preserved.label.as_deref(), Some("Run Check"));
+        assert_eq!(preserved.target_ref, cursor.target_ref);
+
         root.0.dispose();
         assert!(
             presence.cursors().is_empty(),

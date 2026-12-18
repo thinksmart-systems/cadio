@@ -274,10 +274,17 @@ mod tests {
         assert!(cursor.detail.is_none());
         assert!(cursor.active);
 
-        // Read-only observe and SDK commands must not overwrite the active cursor.
-        super::agent::report_domain_presence(&presence, &registry, "observe.design", true);
-        super::agent::report_domain_presence(&presence, &registry, "ui.sdk_snapshot", true);
-        super::agent::report_domain_presence(&presence, &registry, "ui.sdk_act", true);
+        // Read-only observe, agent/system inspection, and SDK commands must not overwrite the active cursor.
+        for skipped in [
+            "observe.design",
+            "agent.status",
+            "agent.journal",
+            "system.commands",
+            "ui.sdk_snapshot",
+            "ui.sdk_act",
+        ] {
+            super::agent::report_domain_presence(&presence, &registry, skipped, true);
+        }
         let unchanged = presence
             .cursor_for("cadio-agent")
             .expect("cursor preserved");

@@ -144,7 +144,10 @@ pub(super) fn report_domain_presence(
     request_id: &str,
     ok: bool,
 ) {
-    if matches!(request_id, "ui.sdk_snapshot" | "ui.sdk_act") {
+    if matches!(
+        request_id,
+        "ui.sdk_snapshot" | "ui.sdk_act" | "agent.status" | "agent.journal" | "system.commands"
+    ) {
         return;
     }
     let command = registry.get(request_id);
