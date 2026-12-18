@@ -23,6 +23,10 @@ OPTIONS:
   --render <out.png>               Render isometric PBR viewport PNG
   --section <axis>=<off>:<out.png> Render GPU section cutaway PNG (axis: x|y|z; repeatable)
   --explode <factor>:<out.png>     Render radial exploded assembly PNG (0..100; repeatable)
+  --animate-param <name>=<start>..<end>:<frames>:<out_dir>
+                                   Sweep a document parameter and render N PNG frames (repeatable)
+  --animate-mate <id>=<start>..<end>:<frames>:<out_dir>
+                                   Sweep a scalar assembly mate and render N PNG frames (repeatable)
   --style <shaded|shaded_edges|wireframe>
                                    Display style for renders (default: shaded)
   --width <px>                     Render width in pixels (default: 1280)
@@ -43,6 +47,22 @@ struct ExplodeSpec {
     out: PathBuf,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnimateKind {
+    Param,
+    Mate,
+}
+
+#[derive(Debug)]
+struct AnimateSpec {
+    kind: AnimateKind,
+    target: String,
+    start: f64,
+    end: f64,
+    frames: usize,
+    out_dir: PathBuf,
+}
+
 #[derive(Debug)]
 struct EvalArgs {
     input: PathBuf,
@@ -53,6 +73,7 @@ struct EvalArgs {
     render: Option<PathBuf>,
     sections: Vec<SectionSpec>,
     explodes: Vec<ExplodeSpec>,
+    animations: Vec<AnimateSpec>,
     style: String,
     width: u32,
     height: u32,
@@ -106,6 +127,7 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
     let mut render = None;
     let mut sections = Vec::new();
     let mut explodes = Vec::new();
+    let mut animations = Vec::new();
     let mut style = "shaded".to_owned();
     let mut width: u32 = 1280;
     let mut height: u32 = 800;
@@ -144,6 +166,14 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
             "--explode" => {
                 let raw = next_val(&mut i, "--explode")?;
                 explodes.push(parse_explode_spec(&raw)?);
+            }
+            "--animate-param" => {
+                let raw = next_val(&mut i, "--animate-param")?;
+                animations.push(parse_animate_spec(AnimateKind::Param, &raw)?);
+            }
+            "--animate-mate" => {
+                let raw = next_val(&mut i, "--animate-mate")?;
+                animations.push(parse_animate_spec(AnimateKind::Mate, &raw)?);
             }
             "--style" => {
                 let value = next_val(&mut i, "--style")?;
@@ -191,6 +221,7 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
         render,
         sections,
         explodes,
+        animations,
         style,
         width,
         height,
@@ -242,6 +273,53 @@ fn parse_explode_spec(raw: &str) -> Result<ExplodeSpec, String> {
     Ok(ExplodeSpec {
         factor,
         out: PathBuf::from(out),
+    })
+}
+
+fn parse_animate_spec(kind: AnimateKind, raw: &str) -> Result<AnimateSpec, String> {
+    let flag = match kind {
+        AnimateKind::Param => "--animate-param",
+        AnimateKind::Mate => "--animate-mate",
+    };
+    let usage = format!("{flag} expects <target>=<start>..<end>:<frames>:<out_dir>, got `{raw}`");
+    let (target, rest) = raw.split_once('=').ok_or_else(|| usage.clone())?;
+    let target = target.trim();
+    if target.is_empty() {
+        return Err(usage);
+    }
+    let (range_str, after_range) = rest.split_once(':').ok_or_else(|| usage.clone())?;
+    let (frames_str, out_dir) = after_range.split_once(':').ok_or_else(|| usage.clone())?;
+    let (start_str, end_str) = range_str.split_once("..").ok_or_else(|| usage.clone())?;
+    let start = start_str
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| format!("invalid animation start `{start_str}` in {flag}"))?;
+    let end = end_str
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| format!("invalid animation end `{end_str}` in {flag}"))?;
+    if !start.is_finite() || !end.is_finite() {
+        return Err(format!("animation bounds must be finite in {flag}"));
+    }
+    let frames = frames_str
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| format!("invalid frame count `{frames_str}` in {flag}"))?;
+    if !(2..=360).contains(&frames) {
+        return Err(format!(
+            "animation frame count {frames} out of range 2..=360 in {flag}"
+        ));
+    }
+    if out_dir.is_empty() {
+        return Err(format!("missing output directory in {flag} `{raw}`"));
+    }
+    Ok(AnimateSpec {
+        kind,
+        target: target.to_owned(),
+        start,
+        end,
+        frames,
+        out_dir: PathBuf::from(out_dir),
     })
 }
 
@@ -328,8 +406,10 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         )?;
     }
 
-    let needs_render =
-        args.render.is_some() || !args.sections.is_empty() || !args.explodes.is_empty();
+    let needs_render = args.render.is_some()
+        || !args.sections.is_empty()
+        || !args.explodes.is_empty()
+        || !args.animations.is_empty();
     if needs_render {
         call_host(
             &mut host,
@@ -373,6 +453,79 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
             json!({ "factor": 0.0, "open": false }),
             vec![],
         )?;
+    }
+
+    for anim in &args.animations {
+        let abs_dir = resolve_abs_path(&anim.out_dir)?;
+        std::fs::create_dir_all(&abs_dir)
+            .map_err(|err| format!("cannot create directory {}: {err}", abs_dir.display()))?;
+        let prev_param = if anim.kind == AnimateKind::Param {
+            let existing = host
+                .session()
+                .parameters()
+                .get(&anim.target)
+                .cloned()
+                .ok_or_else(|| format!("unknown parameter `{}` in --animate-param", anim.target))?;
+            Some(existing)
+        } else {
+            None
+        };
+        let prev_mate = if anim.kind == AnimateKind::Mate {
+            host.session()
+                .mates()
+                .iter()
+                .find(|m| m.id == anim.target)
+                .and_then(|m| match m.kind {
+                    cadio_model::MateKind::Distance { value }
+                    | cadio_model::MateKind::Angle { degrees: value }
+                    | cadio_model::MateKind::Revolute { angle: value }
+                    | cadio_model::MateKind::Slider { offset: value } => Some(value),
+                    _ => None,
+                })
+        } else {
+            None
+        };
+        let denom = (anim.frames - 1) as f64;
+        for frame_idx in 0..anim.frames {
+            let t = frame_idx as f64 / denom;
+            let value = anim.start + (anim.end - anim.start) * t;
+            match anim.kind {
+                AnimateKind::Param => {
+                    call_host(
+                        &mut host,
+                        "doc.set_parameter",
+                        json!({ "name": anim.target, "expr": format!("{value:.6}") }),
+                        vec![],
+                    )?;
+                }
+                AnimateKind::Mate => {
+                    call_host(
+                        &mut host,
+                        cadio_model::commands::SET_MATE_VALUE,
+                        json!({ "id": anim.target, "value": value }),
+                        vec![],
+                    )?;
+                }
+            }
+            let frame_path = abs_dir.join(format!("frame_{frame_idx:03}.png"));
+            capture_png(&mut host, &frame_path, args.width, args.height)?;
+        }
+        if let Some(orig_expr) = prev_param {
+            call_host(
+                &mut host,
+                "doc.set_parameter",
+                json!({ "name": anim.target, "expr": orig_expr }),
+                vec![],
+            )?;
+        }
+        if let Some(orig_val) = prev_mate {
+            call_host(
+                &mut host,
+                cadio_model::commands::SET_MATE_VALUE,
+                json!({ "id": anim.target, "value": orig_val }),
+                vec![],
+            )?;
+        }
     }
 
     call_host(&mut host, "observe.report", json!({}), vec![])

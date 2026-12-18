@@ -322,3 +322,54 @@ fn part_program_and_lifted_occurrence_materials_preserve_identities() {
         Some("anodized_cobalt")
     );
 }
+
+#[test]
+fn cadio_eval_animate_param_renders_distinct_motion_frames_and_rejects_unknown_param() {
+    let source = r#"
+        use cadio_design::Part;
+        pub fn slider() -> Part {
+            let stroke = 10.0;
+            Part::new("slider")
+                .box_("block", stroke, 12.0, 4.0, 4.0)
+                .material("block", "brushed_titanium")
+        }
+    "#;
+    let tmp = std::env::temp_dir().join(format!("cadio-eval-anim-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let dsl_path = tmp.join("slider.rs");
+    let frames_dir = tmp.join("frames");
+    let report_out = tmp.join("report.json");
+    std::fs::write(&dsl_path, source).unwrap();
+
+    let exit = cadio_app::eval_cli::run(vec![
+        dsl_path.display().to_string(),
+        "--animate-param".to_owned(),
+        format!("stroke=10..30:3:{}", frames_dir.display()),
+        "--width".to_owned(),
+        "240".to_owned(),
+        "--height".to_owned(),
+        "180".to_owned(),
+        "--report-json".to_owned(),
+        report_out.display().to_string(),
+    ]);
+    assert_eq!(exit, std::process::ExitCode::SUCCESS);
+    let f0 = std::fs::read(frames_dir.join("frame_000.png")).unwrap();
+    let f1 = std::fs::read(frames_dir.join("frame_001.png")).unwrap();
+    let f2 = std::fs::read(frames_dir.join("frame_002.png")).unwrap();
+    assert!(f0.len() > 500 && f1.len() > 500 && f2.len() > 500);
+    assert_ne!(f0, f2, "animated sweep must produce distinct frame pixels");
+
+    // Unknown parameter must fail loudly instead of silently rendering static frames.
+    let bad_exit = cadio_app::eval_cli::run(vec![
+        dsl_path.display().to_string(),
+        "--animate-param".to_owned(),
+        format!("nonexistent=0..10:2:{}", frames_dir.display()),
+        "--width".to_owned(),
+        "160".to_owned(),
+        "--height".to_owned(),
+        "120".to_owned(),
+    ]);
+    assert_ne!(bad_exit, std::process::ExitCode::SUCCESS);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
