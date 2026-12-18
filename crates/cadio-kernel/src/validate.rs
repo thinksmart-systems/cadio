@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use cadio_model::{Body, BodyKind, Coedge, CurveDef, Face, Loop, Point3, Sense, Vector3};
+use cadio_model::{Body, BodyKind, Coedge, CurveDef, Face, Loop, Point3, Sense, Vector3, VertexId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValidationError {
@@ -72,12 +72,21 @@ impl ValidationError {
 /// on its curve, a rim on its surface, tolerances in order, loops that close — is checked for all three.
 #[tracing::instrument(level = "debug", skip(body), fields(kind = ?body.kind))]
 pub fn validate(body: &Body) -> Result<(), ValidationError> {
-    match body.kind {
+    let result = match body.kind {
         BodyKind::Solid => validate_solid(body),
         BodyKind::Sheet => validate_sheet(body),
         BodyKind::Wire => validate_wire(body),
         BodyKind::NonManifold => validate_non_manifold(body),
+    };
+    if result.is_ok() {
+        debug_assert_eq!(body.body_id().as_entity(), body.id);
+        debug_assert!(
+            body.kind != BodyKind::Solid || body.face_count() > 0,
+            "validated solid body {} must have at least one face",
+            body.body_id()
+        );
     }
+    result
 }
 
 /// How often one edge may be used by the faces of a body.
@@ -210,9 +219,11 @@ fn validate_wire(body: &Body) -> Result<(), ValidationError> {
             return Err(ValidationError::DanglingVertex);
         };
         for id in edge.vertices {
-            let Some(vertex) = body.vertex(id) else {
+            let vertex_id = VertexId::from_entity(id);
+            let Some(vertex) = body.vertex_by_id(vertex_id) else {
                 return Err(ValidationError::DanglingVertex);
             };
+            debug_assert_eq!(vertex.vertex_id(), vertex_id);
             if !on_curve(curve, vertex.point, vertex.tolerance.linear()) {
                 return Err(ValidationError::VertexOffCurve);
             }
@@ -298,15 +309,19 @@ fn check_loop_chain(body: &Body, loop_: &Loop) -> Result<(), ValidationError> {
 /// What one coedge states: an edge of real length whose curve lies on the face's surface, whose corners
 /// stand on that curve, and whose pcurve describes the same run as the curve in space.
 fn check_coedge(body: &Body, face: &Face, coedge: &Coedge) -> Result<(), ValidationError> {
+    let edge_id = coedge.edge_id();
     let edge = body
-        .edge(coedge.edge)
+        .edge_by_id(edge_id)
         .ok_or(ValidationError::DanglingVertex)?;
+    debug_assert_eq!(edge.edge_id(), edge_id);
     // Two distinct vertices on one point are an edge of no length, whatever its curve says.
-    let [one, two] = edge.vertices;
+    let [one, two] = edge.vertex_ids();
     if one != two {
-        let (Some(a), Some(b)) = (body.vertex(one), body.vertex(two)) else {
+        let (Some(a), Some(b)) = (body.vertex_by_id(one), body.vertex_by_id(two)) else {
             return Err(ValidationError::DanglingVertex);
         };
+        debug_assert_eq!(a.vertex_id(), one);
+        debug_assert_eq!(b.vertex_id(), two);
         if a.point.distance(b.point) <= edge.tolerance.linear() {
             return Err(ValidationError::DegenerateEdge);
         }

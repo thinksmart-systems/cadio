@@ -25,7 +25,7 @@ use crate::{
 };
 
 mod diagnostics;
-use diagnostics::Diagnostics;
+use diagnostics::{Diagnostics, FrameBudgetRecorder};
 
 struct Geometry {
     key: u64,
@@ -261,10 +261,19 @@ struct ModelRenderer {
     mesh: Option<(Arc<Geometry>, usize, usize, gpu::Mesh)>,
     last_paint: Option<(u64, u32, u32, u32)>,
     first: bool,
+    frame_budget: FrameBudgetRecorder,
 }
 
 impl GpuRenderer for ModelRenderer {
     fn render(&mut self, frame: &mut GpuFrame<'_>) {
+        let budget_start = self.frame_budget.begin_frame();
+        self.render_inner(frame);
+        self.frame_budget.finish_frame(budget_start);
+    }
+}
+
+impl ModelRenderer {
+    fn render_inner(&mut self, frame: &mut GpuFrame<'_>) {
         let _frame_span = tracing::debug_span!(
             "cadio.frame",
             width = frame.width(),
@@ -569,6 +578,7 @@ pub(super) fn viewport(
             mesh: None,
             last_paint: None,
             first: true,
+            frame_budget: FrameBudgetRecorder::new(),
         }
     });
     let controller = Interaction {

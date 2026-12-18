@@ -54,9 +54,9 @@ jobs:
             case "$path" in
               website/*) website=true ;;
               .github/workflows/ci.yml) website=true; scope=full ;;
-              formal/*|openspec/*|fuzz/*|deny.toml) if [[ "$scope" == none ]]; then scope=quality; fi ;;
+              formal/*|openspec/*|fuzz/*|ast-grep/*|deny.toml) if [[ "$scope" == none ]]; then scope=quality; fi ;;
               docs/agent-workflow.md|docs/architecture.md|docs/roadmap.md|docs/decisions/just-ui-default.md|docs/evidence/*) scope=full ;;
-              docs/*|README.md|.github/workflows/kani-weekly.yml|.github/workflows/mutation-weekly.yml) ;;
+              docs/*|README.md|.github/workflows/kani-weekly.yml|.github/workflows/mutation-weekly.yml|.github/workflows/eval-weekly.yml) ;;
               *) scope=full ;;
             esac
           done < "$RUNNER_TEMP/paths"
@@ -121,17 +121,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install OpenSpec and Quint
-        run: npm install -g @fission-ai/openspec @informalsystems/quint@0.35.0
+      - name: Install OpenSpec, Quint, and ast-grep
+        run: npm install -g @fission-ai/openspec @informalsystems/quint@0.35.0 @ast-grep/cli
       - uses: taiki-e/install-action@cargo-deny
       - uses: taiki-e/install-action@cargo-machete
-      - name: Check format, architecture, dependencies, and specifications
+      - name: Check format, architecture, AST lints, dependencies, and specifications
         env:
           CADIO_QUALITY_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
           CARGO_NET_OFFLINE: "false"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          just fmt-check static-checks governance-test spec-check deny unused-deps formal-check fuzz-check
+          just fmt-check static-checks ast-check governance-test spec-check deny unused-deps formal-check fuzz-check
 
   macos-check:
     name: macOS Workspace Check (cargo check --workspace)

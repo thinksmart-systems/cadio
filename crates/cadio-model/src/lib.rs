@@ -71,6 +71,7 @@ pub use sketch::{Profile, ProfileError, ProjectedEdgeLink, Segment, SketchSpline
 pub use surface::SurfaceDef;
 pub use tolerance::Tolerance;
 pub use topology::{
-    Body, BodyKind, Builder, Coedge, CurveRef, Domain, Edge, EntityId, Face, Loop, Sense, Shell,
-    SolidBoundary, SurfaceRef, Sweep, TopologyChange, TopologyJournal, Vertex,
+    Body, BodyId, BodyKind, Builder, Coedge, CurveRef, Domain, Edge, EdgeId, EntityId, Face,
+    FaceId, Loop, Sense, Shell, SolidBoundary, SurfaceRef, Sweep, TopologyChange, TopologyJournal,
+    Vertex, VertexId,
 };
