@@ -191,6 +191,7 @@ pub(super) struct LiftContext<'a> {
     pub(super) definitions: BTreeMap<String, Option<String>>,
     pub(super) final_parts: BTreeMap<String, String>,
     pub(super) bindings_by_record: BTreeMap<&'a str, BTreeMap<&'a str, &'a str>>,
+    pub(super) flat_assembly_bind: Option<Result<(), String>>,
 }
 
 impl<'a> LiftContext<'a> {
@@ -210,6 +211,7 @@ impl<'a> LiftContext<'a> {
             bindings_by_record,
             definitions: BTreeMap::new(),
             final_parts: BTreeMap::new(),
+            flat_assembly_bind: None,
         }
     }
 }

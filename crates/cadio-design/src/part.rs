@@ -312,6 +312,7 @@ impl Part {
         document.parameters = self.parameters.clone();
         document.bindings = self.bindings.clone();
         document.custom_features = self.custom_features.clone();
+        document.entity_materials = self.entity_materials.clone();
         for record in self.lower() {
             document.push(record);
         }

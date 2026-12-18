@@ -251,3 +251,74 @@ fn rust_dsl_material_assignments_round_trip_and_cli_eval_pipeline_works() {
     let _ = std::fs::remove_file(&rel_name);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn part_program_and_lifted_occurrence_materials_preserve_identities() {
+    use cadio_design::{Part, lift_document};
+    use cadio_model::{Document, DocumentId, Record, Unit};
+
+    // Single-part builders (`Part::program` / `Part::text`) must carry `.material(...)`.
+    let part = Part::new("housing")
+        .box_("base", 30.0, 20.0, 4.0, 4.0)
+        .material("base", "brushed_titanium");
+    let single_doc = part.program(Unit::Millimetre);
+    assert_eq!(
+        single_doc
+            .entity_materials
+            .get("housing/base")
+            .map(String::as_str),
+        Some("brushed_titanium")
+    );
+    assert!(
+        part.text(Unit::Millimetre)
+            .contains("! material housing/base brushed_titanium")
+    );
+
+    // Lifting an occurrence moved into the flat assembly must remap its material target.
+    let mut doc = Document::new(DocumentId::new("asm").unwrap(), "asm", Unit::Millimetre);
+    doc.push(Record::new(
+        "housing/base",
+        "doc.create_body",
+        json!({
+            "kind": "box",
+            "x": 10.0,
+            "y": 10.0,
+            "z": 10.0,
+            "origin": [0.0, 0.0, 0.0]
+        }),
+    ));
+    let mut occ = Record::new(
+        "housing/copy",
+        "doc.occurrence",
+        json!({
+            "definition": "housing/base",
+            "x": 25.0,
+            "y": 0.0,
+            "z": 0.0,
+            "quantity": 1
+        }),
+    );
+    occ.resolved
+        .insert("created".to_owned(), vec!["housing/copy".to_owned()]);
+    doc.push(occ);
+    doc.entity_materials
+        .insert("housing/copy".to_owned(), "anodized_cobalt".to_owned());
+
+    let lifted = lift_document(&doc);
+    assert!(
+        lifted
+            .source
+            .contains(r#".material("assembly/housing/base#1", "anodized_cobalt")"#),
+        "expected lifted occurrence material to remap to assembly/housing/base#1, got:\n{}",
+        lifted.source
+    );
+    let re_eval = cadio_design::eval_rust_dsl(&lifted.source).unwrap();
+    assert_eq!(
+        re_eval
+            .document
+            .entity_materials
+            .get("assembly/housing/base#1")
+            .map(String::as_str),
+        Some("anodized_cobalt")
+    );
+}
