@@ -626,7 +626,11 @@ pub(super) fn exact_cut(
     }
     // A cut that is not one circle is restated on **this** face's chart: a cut stated against the
     // surface across it is a curve and a pcurve that do not agree here, and this is where the face's
-    // own statement of it is made.
+    // own statement of it is made. The branch's own spline already agrees where it was built on
+    // this face; keeping it preserves the shared parameterization across seam patches.
+    if pcurve::agrees(surface, &cut.curve_3d, &cut.pcurve, tolerance.linear()) {
+        return Some(cut.clone());
+    }
     let pcurve = analytical_or_sampled(&cut.curve_3d)?;
     Some(SplitCurve::new(cut.curve_3d.clone(), pcurve, cut.closed))
 }
