@@ -534,3 +534,137 @@ fn concave_planar_side_open_exercises_general_3d_shelling() {
         "side-open L vol {vol} vs {expected}"
     );
 }
+
+// -------------------------------------------------------------------------------------------------
+// Curved open-face shelling & local offset curvature guards
+// -------------------------------------------------------------------------------------------------
+
+fn revolved_tube(inner: f64, outer: f64, height: f64) -> Body {
+    let profile = Profile::polyline(&[
+        Point2::new(inner, 0.0),
+        Point2::new(outer, 0.0),
+        Point2::new(outer, height),
+        Point2::new(inner, height),
+    ])
+    .expect("tube profile");
+    revolve(
+        &profile,
+        revolve::plane_for(Axis::Z),
+        Axis::Z,
+        Tolerance::default(),
+    )
+    .expect("revolved tube")
+}
+
+fn outer_cylinder_face(body: &Body) -> EntityId {
+    body.shells[0]
+        .faces
+        .iter()
+        .find(|f| matches!(body.surface(f.surface), Some(SurfaceDef::Cylinder { radius, .. }) if (*radius - 10.0).abs() < 1e-6))
+        .expect("outer cylindrical face")
+        .id
+}
+
+fn top_planar_face(body: &Body) -> EntityId {
+    body.shells[0]
+        .faces
+        .iter()
+        .find(|f| {
+            matches!(body.surface(f.surface), Some(SurfaceDef::Plane { normal, .. }) if normal.z.abs() > 0.99)
+                && body
+                    .vertices
+                    .iter()
+                    .any(|v| v.point.z > 19.9 && f.loops.iter().any(|l| l.coedges.iter().any(|c| body.edge(c.edge).is_some_and(|e| e.vertices.contains(&v.id)))))
+        })
+        .expect("top planar face")
+        .id
+}
+
+#[test]
+fn revolved_tube_with_open_curved_face_shells_to_analytic_volume() {
+    let tube = revolved_tube(5.0, 10.0, 20.0);
+    let outer = outer_cylinder_face(&tube);
+    let wall = 1.0;
+    let shelled = shell_faces(&tube, &[outer], wall, Tolerance::default())
+        .expect("tube with open curved side shells");
+    validate(&shelled).expect("open curved tube validates");
+    let mesh = tessellate(&shelled, Tolerance::default()).expect("mesh");
+    assert!(is_closed(&mesh), "open curved tube closes");
+    let expected = PI
+        * ((10.0_f64.powi(2) - 5.0_f64.powi(2)) * 20.0
+            - (10.0_f64.powi(2) - 6.0_f64.powi(2)) * 18.0);
+    let vol = mass::volume(&shelled);
+    assert!((vol - expected).abs() < 1e-3, "vol {vol} vs {expected}");
+}
+
+#[test]
+fn revolved_tube_with_mixed_curved_and_planar_open_faces_shells_to_analytic_volume() {
+    let tube = revolved_tube(5.0, 10.0, 20.0);
+    let opens = [outer_cylinder_face(&tube), top_planar_face(&tube)];
+    let wall = 1.0;
+    let shelled = shell_faces(&tube, &opens, wall, Tolerance::default())
+        .expect("tube with mixed open faces shells");
+    validate(&shelled).expect("mixed-open tube validates");
+    let mesh = tessellate(&shelled, Tolerance::default()).expect("mesh");
+    assert!(is_closed(&mesh), "mixed-open tube closes");
+    let expected = PI
+        * ((10.0_f64.powi(2) - 5.0_f64.powi(2)) * 20.0
+            - (10.0_f64.powi(2) - 6.0_f64.powi(2)) * 19.0);
+    let vol = mass::volume(&shelled);
+    assert!((vol - expected).abs() < 1e-3, "vol {vol} vs {expected}");
+}
+
+#[test]
+fn offset_solid_refuses_curvature_collapse_for_all_support_kinds() {
+    let tol = Tolerance::default();
+
+    let cyl = cylinder_body(10.0, 20.0);
+    assert!(matches!(
+        offset_solid(&cyl, -10.0, tol),
+        Err(cadio_kernel::KernelError::Degenerate { .. })
+    ));
+    assert!(matches!(
+        offset_solid(&cyl, -12.0, tol),
+        Err(cadio_kernel::KernelError::Degenerate { .. })
+    ));
+
+    let ball = sphere_ball(Point3::default(), 10.0);
+    assert!(matches!(
+        offset_solid(&ball, -10.0, tol),
+        Err(cadio_kernel::KernelError::Degenerate { .. })
+    ));
+    assert!(matches!(
+        offset_solid(&ball, -12.0, tol),
+        Err(cadio_kernel::KernelError::Degenerate { .. })
+    ));
+
+    let tor = torus_body(Point3::default(), 12.0, 4.0);
+    assert!(matches!(
+        offset_solid(&tor, -4.0, tol),
+        Err(cadio_kernel::KernelError::Degenerate { .. })
+    ));
+    assert!(matches!(
+        offset_solid(&tor, 8.0, tol),
+        Err(cadio_kernel::KernelError::Degenerate { .. })
+    ));
+    let tor_valid = offset_solid(&tor, 4.0, tol).expect("torus outward below spindle limit");
+    validate(&tor_valid).expect("valid outward torus validates");
+
+    let tube = revolved_tube(5.0, 10.0, 20.0);
+    assert!(matches!(
+        offset_solid(&tube, -20.0, tol),
+        Err(cadio_kernel::KernelError::Degenerate { .. })
+    ));
+    let tube_valid = offset_solid(&tube, 1.0, tol).expect("tube outward valid");
+    validate(&tube_valid).expect("outward tube validates");
+
+    // Offset-wrapped spherical carrier must still guard the base surface's curvature.
+    let mut wrapped = sphere_ball(Point3::default(), 10.0);
+    wrapped.surfaces[0] = SurfaceDef::offset(SurfaceDef::sphere(Point3::default(), 10.0), 0.0);
+    assert!(matches!(
+        offset_solid(&wrapped, -10.0, tol),
+        Err(cadio_kernel::KernelError::Degenerate { .. })
+    ));
+    let wrapped_valid = offset_solid(&wrapped, 1.0, tol).expect("wrapped sphere outward valid");
+    validate(&wrapped_valid).expect("wrapped sphere validates");
+}

@@ -368,39 +368,73 @@ pub(super) fn refine_silhouette_crossing(
     if fb == 0.0 {
         return b;
     }
-    let mut t0 = 0.0_f64;
-    let mut t1 = 1.0_f64;
-    let mut f0 = fa;
-    let mut f1 = fb;
+    let at = |t: f64| -> (f64, f64) { (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t) };
+    let eval = |t: f64| -> f64 {
+        let (u, v) = at(t);
+        surface.eval(u, v).normal.dot(view_forward)
+    };
+    let mut lo = 0.0_f64;
+    let mut hi = 1.0_f64;
+    let mut flo = fa;
+    let mut fhi = fb;
     let mut best_t = (fa.abs() / (fa.abs() + fb.abs())).clamp(0.0, 1.0);
-    for iter in 0..12 {
-        let tm = if iter % 2 == 0 && (f1 - f0).abs() > 1e-18 {
-            let sec = t0 - f0 * (t1 - t0) / (f1 - f0);
-            let margin = 0.05 * (t1 - t0);
-            if sec.is_finite() && sec > t0 + margin && sec < t1 - margin {
-                sec
-            } else {
-                0.5 * (t0 + t1)
-            }
-        } else {
-            0.5 * (t0 + t1)
-        };
-        let um = a.0 + (b.0 - a.0) * tm;
-        let vm = a.1 + (b.1 - a.1) * tm;
-        let fm = surface.eval(um, vm).normal.dot(view_forward);
-        best_t = tm;
-        if fm.abs() <= 1e-12 || (t1 - t0) <= 1e-12 {
+    let mut best_f = eval(best_t);
+    for _ in 0..24 {
+        if best_f.abs() <= 1e-12 || hi - lo <= 1e-12 {
             break;
         }
-        if (fm >= 0.0) == (f0 >= 0.0) {
-            t0 = tm;
-            f0 = fm;
+        // Safeguarded Newton on f(t) = n(u(t), v(t)) · view_forward along the grid segment.
+        const STEP: f64 = 1e-5;
+        let t_lo = (best_t - STEP).max(0.0);
+        let t_hi = (best_t + STEP).min(1.0);
+        let deriv = if t_hi > t_lo {
+            (eval(t_hi) - eval(t_lo)) / (t_hi - t_lo)
         } else {
-            t1 = tm;
-            f1 = fm;
+            0.0
+        };
+        let newton = if deriv.is_finite() && deriv.abs() > 1e-12 {
+            best_t - best_f / deriv
+        } else {
+            f64::NAN
+        };
+        let mut cand = newton;
+        let mut fm = if cand > lo && cand < hi {
+            eval(cand)
+        } else {
+            f64::NAN
+        };
+        if !fm.is_finite() || fm.abs() >= best_f.abs() {
+            // Damped Newton did not improve: fall back to secant or bisection inside the bracket.
+            let secant = if (fhi - flo).abs() > 1e-18 {
+                lo - flo * (hi - lo) / (fhi - flo)
+            } else {
+                f64::NAN
+            };
+            let margin = 0.05 * (hi - lo);
+            cand = if secant.is_finite() && secant > lo + margin && secant < hi - margin {
+                secant
+            } else {
+                0.5 * (lo + hi)
+            };
+            fm = eval(cand);
+        }
+        if fm.abs() < best_f.abs() {
+            best_t = cand;
+            best_f = fm;
+        }
+        if fm.abs() <= 1e-12 {
+            break;
+        }
+        if (fm >= 0.0) == (flo >= 0.0) {
+            lo = cand;
+            flo = fm;
+        } else {
+            hi = cand;
+            fhi = fm;
         }
     }
-    (a.0 + (b.0 - a.0) * best_t, a.1 + (b.1 - a.1) * best_t)
+    let (u, v) = at(best_t);
+    (u, v)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -628,6 +662,9 @@ pub(super) fn extract_curved_surface_silhouettes(
     let prepared_trim = (has_trim && !uv_chains.is_empty())
         .then(|| PreparedFaceTrim::new(body, face, tol))
         .flatten();
+    // A trimmed face whose trim chart cannot be prepared must not lose all of its silhouettes:
+    // keep the domain-bounded chains rather than silently dropping the face.
+    let trim_active = prepared_trim.is_some();
     let in_face_uv = |uv| {
         prepared_trim
             .as_ref()
@@ -664,7 +701,7 @@ pub(super) fn extract_curved_surface_silhouettes(
     };
 
     for chain in uv_chains {
-        if !has_trim {
+        if !has_trim || !trim_active {
             polylines_3d.push(chain.into_iter().map(eval_pt).collect());
             continue;
         }
