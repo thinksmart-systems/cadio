@@ -25,41 +25,39 @@ pub fn fillet_edges_with_overflow(
             what: "a blend names no edge",
         });
     }
+    if edges.len() > 1 {
+        return fillet_multi_edges_with_overflow(body, edges, keep_edges, radius, mode, tolerance);
+    }
+    let tol = stated(body, tolerance);
     if keep_edges.is_empty() {
-        let tol = stated(body, tolerance);
-        if edges.len() == 1 {
-            let index = body.index();
-            if let Ok(plan) = plan_of(body, &index, edges[0], Shape::Fillet(radius), tol) {
-                let edge_mid = plan.points[0].midpoint(plan.points[1]);
-                for side_idx in [0usize, 1usize] {
-                    let sf_id = plan.sides[side_idx].face;
-                    if let Some(sf) = find_face(body, sf_id) {
-                        let span =
-                            face_span_along_inward(body, sf, edge_mid, plan.sides[side_idx].inward);
-                        if span > tol.linear() && plan.setbacks[side_idx] >= span - tol.linear() {
-                            return Err(KernelError::unsupported(
-                                Capability::FilletFourEdges,
-                                format!(
-                                    "blend setback overflows and absorbs Face({})",
-                                    sf_id.value()
-                                ),
-                            ));
-                        }
+        let index = body.index();
+        if let Ok(plan) = plan_of(body, &index, edges[0], Shape::Fillet(radius), tol) {
+            let edge_mid = plan.points[0].midpoint(plan.points[1]);
+            for side_idx in [0usize, 1usize] {
+                let sf_id = plan.sides[side_idx].face;
+                if let Some(sf) = find_face(body, sf_id) {
+                    let span =
+                        face_span_along_inward(body, sf, edge_mid, plan.sides[side_idx].inward);
+                    if span > tol.linear() && plan.setbacks[side_idx] >= span - tol.linear() {
+                        return Err(KernelError::unsupported(
+                            Capability::FilletFourEdges,
+                            format!(
+                                "blend setback overflows and absorbs Face({})",
+                                sf_id.value()
+                            ),
+                        ));
                     }
                 }
             }
         }
         return fillet_edges(body, edges, radius, tolerance);
     }
-    if edges.len() != 1 {
-        return Err(refuse(
-            "keep-edge overflow relimitation currently operates on one primary edge at a time",
-        ));
-    }
-    let tol = stated(body, tolerance);
     let edge_id = edges[0];
     let index = body.index();
-    let plan = plan_of(body, &index, edge_id, Shape::Fillet(radius), tol)?;
+    let plan = match plan_of(body, &index, edge_id, Shape::Fillet(radius), tol) {
+        Ok(plan) => plan,
+        Err(_) => return fillet_edges(body, edges, radius, tol),
+    };
     let centre = plan.centre.ok_or(KernelError::Degenerate {
         what: "overflow fillet states no centre line",
     })?;
@@ -561,6 +559,204 @@ pub fn fillet_edges_with_overflow(
             }
         }
     }
+}
+
+/// Whether blending `edge_id` at `radius` hits a keep-edge or absorbs one of its faces.
+fn overflow_required(
+    body: &Body,
+    index: &BodyIndex,
+    edge_id: EntityId,
+    keep_edges: &[EntityId],
+    radius: f64,
+    tol: Tolerance,
+) -> Result<bool, KernelError> {
+    let plan = plan_of(body, index, edge_id, Shape::Fillet(radius), tol)?;
+    let edge_mid = plan.points[0].midpoint(plan.points[1]);
+    for side_idx in [0usize, 1usize] {
+        let sf_id = plan.sides[side_idx].face;
+        if let Some(sf) = find_face(body, sf_id) {
+            let span = face_span_along_inward(body, sf, edge_mid, plan.sides[side_idx].inward);
+            if span > tol.linear() && plan.setbacks[side_idx] >= span - tol.linear() {
+                return Ok(true);
+            }
+        }
+    }
+    for &ke_id in keep_edges {
+        if ke_id == edge_id {
+            continue;
+        }
+        let ke_faces = index.faces_of_edge(ke_id);
+        for side_idx in [0usize, 1usize] {
+            let side_face = plan.sides[side_idx].face;
+            if ke_faces.contains(&side_face)
+                && let Some(&adj_face) = ke_faces.iter().find(|&&f| f != side_face)
+            {
+                let Some(ke) = body.edge(ke_id) else {
+                    continue;
+                };
+                let (Some(v0), Some(v1)) =
+                    (body.vertex(ke.vertices[0]), body.vertex(ke.vertices[1]))
+                else {
+                    continue;
+                };
+                let ke_mid = v0.point.midpoint(v1.point);
+                let dist_to_ke = (ke_mid - edge_mid).dot(plan.sides[side_idx].inward);
+                if dist_to_ke > 0.0 && plan.setbacks[side_idx] >= dist_to_ke - tol.linear() {
+                    let _ = adj_face;
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Multi-edge overflow dispatch: each selected edge is relimitated in turn on the body the
+/// previous step produced, relocating the remaining edges and keep-edges by their own geometry.
+fn fillet_multi_edges_with_overflow(
+    body: &Body,
+    edges: &[EntityId],
+    keep_edges: &[EntityId],
+    radius: f64,
+    mode: OverflowMode,
+    tolerance: Tolerance,
+) -> Result<BlendResult, KernelError> {
+    let unique = validate_unique_edges(body, edges)?;
+    for &keep in keep_edges {
+        if body.edge(keep).is_none() {
+            return Err(KernelError::Degenerate {
+                what: "a keep-edge overflow names an edge this body does not have",
+            });
+        }
+    }
+    if keep_edges.is_empty() {
+        let tol = stated(body, tolerance);
+        let index = body.index();
+        for &edge_id in &unique {
+            if let Ok(plan) = plan_of(body, &index, edge_id, Shape::Fillet(radius), tol) {
+                let edge_mid = plan.points[0].midpoint(plan.points[1]);
+                for side_idx in [0usize, 1usize] {
+                    let sf_id = plan.sides[side_idx].face;
+                    if let Some(sf) = find_face(body, sf_id) {
+                        let span =
+                            face_span_along_inward(body, sf, edge_mid, plan.sides[side_idx].inward);
+                        if span > tol.linear() && plan.setbacks[side_idx] >= span - tol.linear() {
+                            return Err(KernelError::unsupported(
+                                Capability::FilletFourEdges,
+                                format!(
+                                    "blend setback overflows and absorbs Face({})",
+                                    sf_id.value()
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        return fillet_edges(body, edges, radius, tolerance);
+    }
+
+    let tol = stated(body, tolerance);
+    let components = variable::edge_connected_components(body, &unique);
+    let mut current = body.clone();
+    let mut tracker = crate::cell_tracker::CellTracker::new();
+    let mut total_journal = TopologyJournal::default();
+    for component in components {
+        let mut comp_keys = Vec::with_capacity(component.len());
+        for &eid in &component {
+            let key = variable::edge_geom_key(body, eid).ok_or(KernelError::Degenerate {
+                what: "the blend names an edge this body does not have",
+            })?;
+            comp_keys.push((eid, key));
+        }
+        let keep_keys: Vec<(EntityId, variable::EdgeGeomKey)> = keep_edges
+            .iter()
+            .filter_map(|&ke| Some((ke, variable::edge_geom_key(body, ke)?)))
+            .collect();
+        let mut live_component: Vec<EntityId> = Vec::new();
+        for &(orig_eid, key) in &comp_keys {
+            for id in variable::relocate_edges(&tracker, &current, orig_eid, key, tol) {
+                if !live_component.contains(&id) {
+                    live_component.push(id);
+                }
+            }
+        }
+        if live_component.is_empty() {
+            continue;
+        }
+        let mut live_keep_all: Vec<EntityId> = Vec::new();
+        for &(ke_orig, ke_key) in &keep_keys {
+            for id in variable::relocate_edges(&tracker, &current, ke_orig, ke_key, tol) {
+                if live_component.contains(&id) {
+                    continue;
+                }
+                if !live_keep_all.contains(&id) {
+                    live_keep_all.push(id);
+                }
+            }
+        }
+        // A multi-edge component that does not overflow any keep-edge and does not absorb a face
+        // is the ordinary chain/corner blend, so hand the whole chain to the shared machinery.
+        if live_component.len() > 1 {
+            let index = current.index();
+            let mut needs_overflow = false;
+            for &edge_id in &live_component {
+                if matches!(
+                    overflow_required(&current, &index, edge_id, &live_keep_all, radius, tol),
+                    Ok(true)
+                ) {
+                    needs_overflow = true;
+                }
+            }
+            if !needs_overflow {
+                let step = fillet_edges(&current, &live_component, radius, tol)?;
+                tracker.push_journal_with_bodies(&step.journal, &current, &step.body);
+                for change in step.journal.changes() {
+                    match change.clone() {
+                        TopologyChange::Created { id } => total_journal.created(id),
+                        TopologyChange::Split { from, into } => total_journal.split(from, into),
+                        TopologyChange::Merged { from, into } => total_journal.merged(from, into),
+                        TopologyChange::Deleted { id } => total_journal.deleted(id),
+                    }
+                }
+                current = step.body;
+                continue;
+            }
+        }
+        for &(orig_eid, key) in &comp_keys {
+            let live = variable::relocate_edges(&tracker, &current, orig_eid, key, tol);
+            let Some(&edge_id) = live.first() else {
+                continue;
+            };
+            let mut live_keeps: Vec<EntityId> = Vec::new();
+            for &(ke_orig, ke_key) in &keep_keys {
+                if ke_orig == orig_eid {
+                    continue;
+                }
+                for id in variable::relocate_edges(&tracker, &current, ke_orig, ke_key, tol) {
+                    if !live.contains(&id) && !live_keeps.contains(&id) {
+                        live_keeps.push(id);
+                    }
+                }
+            }
+            let step =
+                fillet_edges_with_overflow(&current, &[edge_id], &live_keeps, radius, mode, tol)?;
+            tracker.push_journal_with_bodies(&step.journal, &current, &step.body);
+            for change in step.journal.changes() {
+                match change.clone() {
+                    TopologyChange::Created { id } => total_journal.created(id),
+                    TopologyChange::Split { from, into } => total_journal.split(from, into),
+                    TopologyChange::Merged { from, into } => total_journal.merged(from, into),
+                    TopologyChange::Deleted { id } => total_journal.deleted(id),
+                }
+            }
+            current = step.body;
+        }
+    }
+    Ok(BlendResult {
+        body: current,
+        journal: total_journal,
+    })
 }
 
 fn face_span_along_inward(body: &Body, face: &Face, edge_mid: Point3, inward: Vector3) -> f64 {

@@ -132,7 +132,7 @@ fn uniform_constant_radius(
 }
 
 /// Partition `edges` into vertex-connected components, preserving deterministic input order.
-fn edge_connected_components(body: &Body, edges: &[EntityId]) -> Vec<Vec<EntityId>> {
+pub(super) fn edge_connected_components(body: &Body, edges: &[EntityId]) -> Vec<Vec<EntityId>> {
     let n = edges.len();
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut by_vertex: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
@@ -180,7 +180,7 @@ fn edge_connected_components(body: &Body, edges: &[EntityId]) -> Vec<Vec<EntityI
 }
 
 #[derive(Clone, Copy)]
-struct EdgeGeomKey {
+pub(super) struct EdgeGeomKey {
     p0: Point3,
     pm: Point3,
     p1: Point3,
@@ -188,7 +188,7 @@ struct EdgeGeomKey {
     circle: Option<(Point3, Vector3, f64)>,
 }
 
-fn edge_geom_key(body: &Body, eid: EntityId) -> Option<EdgeGeomKey> {
+pub(super) fn edge_geom_key(body: &Body, eid: EntityId) -> Option<EdgeGeomKey> {
     let e = body.edge(eid)?;
     let c = body.curve(e.curve)?;
     let p0 = body
@@ -227,7 +227,12 @@ fn point_on_segment(p: Point3, a: Point3, b: Point3, slack: f64) -> bool {
     p.distance(proj) <= slack
 }
 
-fn score_edge_match(body: &Body, cand: EntityId, key: EdgeGeomKey, slack: f64) -> Option<f64> {
+pub(super) fn score_edge_match(
+    body: &Body,
+    cand: EntityId,
+    key: EdgeGeomKey,
+    slack: f64,
+) -> Option<f64> {
     let ck = edge_geom_key(body, cand)?;
     if ck.closed != key.closed {
         return None;
@@ -273,7 +278,7 @@ fn is_circle_subarc(body: &Body, cand: EntityId, key: EdgeGeomKey, slack: f64) -
     })
 }
 
-fn relocate_edges(
+pub(super) fn relocate_edges(
     tracker: &crate::cell_tracker::CellTracker,
     body: &Body,
     orig_id: EntityId,

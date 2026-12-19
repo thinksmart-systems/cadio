@@ -4,7 +4,10 @@
 //! body was swept from would refuse every solid a boolean rebuilt, and the measurements below would
 //! then be measurements of the sweep rather than of the boundary the blend was given.
 #![allow(clippy::expect_used, reason = "test fixtures")]
-use cadio_kernel::blend::{chamfer_edges, fillet_edges, fillet_faces, propagate_tangent_chain};
+use cadio_kernel::blend::{
+    BlendContinuity, OverflowMode, chamfer_edges, fillet_edges, fillet_edges_with_continuity,
+    fillet_edges_with_overflow, fillet_faces, propagate_tangent_chain,
+};
 use cadio_kernel::capability::{BooleanOperation, Limit};
 use cadio_kernel::fuse::general_fuse;
 use cadio_kernel::{extrude, mass, tessellate, validate};
@@ -160,3 +163,5 @@ fn holed_plate(hole: f64, width: f64, thickness: f64) -> Body {
 mod chains_and_trims;
 mod edges_and_corners;
 mod post_boolean_and_faces;
+
+mod conic_overflow_chamfer;

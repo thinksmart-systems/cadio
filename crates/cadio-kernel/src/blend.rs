@@ -454,12 +454,37 @@ pub fn fillet_edges_chordal(
 }
 
 /// Cross-section continuity mode for rolling-ball edge blends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BlendContinuity {
     /// Standard circular-arc cross-section (`G1` tangent-continuous to both support faces).
     G1Circular,
     /// Degree-5 curvature-continuous cross-section (`G2` tangent- and curvature-continuous to both support faces).
     G2Curvature,
+    /// Rational quadratic conic cross-section with shape parameter `rho` in `(0, 1)`:
+    /// `rho = 0.5` is parabolic, `rho < 0.5` elliptical, and `rho > 0.5` hyperbolic.
+    Conic { rho: f64 },
+}
+
+impl BlendContinuity {
+    /// Validate that a conic shape parameter lies strictly inside `(0, 1)`.
+    pub(crate) fn validate(self) -> Result<(), KernelError> {
+        if let BlendContinuity::Conic { rho } = self
+            && !(rho.is_finite() && rho > 0.0 && rho < 1.0)
+        {
+            return Err(KernelError::Degenerate {
+                what: "a conic blend needs a finite shape parameter rho strictly between 0 and 1",
+            });
+        }
+        Ok(())
+    }
+
+    /// Middle control-point weight for the cross-section; `circular` is the circular-arc weight.
+    pub(super) fn middle_weight(self, circular: f64) -> f64 {
+        match self {
+            BlendContinuity::Conic { rho } => rho / (1.0 - rho),
+            _ => circular,
+        }
+    }
 }
 
 /// Fillet the named edges at constant `radius` with `G2` curvature-continuous cross-sections.
@@ -483,6 +508,32 @@ pub fn fillet_edges_g2(
     )
 }
 
+/// Fillet the named edges at constant `radius` with explicit [`BlendContinuity`].
+pub fn fillet_edges_with_continuity(
+    body: &Body,
+    edges: &[EntityId],
+    radius: f64,
+    continuity: BlendContinuity,
+    tolerance: Tolerance,
+) -> Result<BlendResult, KernelError> {
+    if !(radius.is_finite() && radius > 0.0) {
+        return Err(KernelError::Degenerate {
+            what: "a blend needs a positive, finite distance or radius",
+        });
+    }
+    continuity.validate()?;
+    if continuity == BlendContinuity::G1Circular {
+        return fillet_edges(body, edges, radius, tolerance);
+    }
+    fillet_edges_variable_with_continuity(
+        body,
+        edges,
+        RadiusLaw::Constant(radius),
+        continuity,
+        tolerance,
+    )
+}
+
 /// Fillet one or more edges using a variable [`RadiusLaw`] and explicit [`BlendContinuity`].
 pub fn fillet_edges_variable_with_continuity(
     body: &Body,
@@ -491,6 +542,7 @@ pub fn fillet_edges_variable_with_continuity(
     continuity: BlendContinuity,
     tolerance: Tolerance,
 ) -> Result<BlendResult, KernelError> {
+    continuity.validate()?;
     if continuity == BlendContinuity::G1Circular {
         return fillet_edges_variable(body, edges, law, tolerance);
     }
