@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 use image::imageops::FilterType;
 use serde::{Deserialize, Serialize};
 
+use super::pbr_table::storage_buffer;
+pub use super::pbr_table::{PbrGlobals, PbrTable};
+
 /// Texture resolution (width = height) for every layer in the GPU PBR texture arrays.
 pub const PBR_TEX_SIZE: u32 = 256;
 /// Mipmap count (`256 -> 128 -> 64 -> 32 -> 16`).
@@ -24,10 +27,6 @@ const BUILTIN_TEXTURE_LAYERS: usize = 9;
 pub const PBR_MAX_LAYERS: u32 = (BUILTIN_TEXTURE_LAYERS + 10) as u32;
 /// Maximum number of simultaneously registered external PBR texture packs.
 pub const PBR_MAX_DYNAMIC_PACKS: usize = (PBR_MAX_LAYERS as usize) - BUILTIN_TEXTURE_LAYERS;
-/// Total material descriptor slots in the GPU uniform table.
-pub const PBR_MAX_MATERIALS: usize = 32;
-/// Maximum entity indices addressed in the per-entity material slot table (`64 * 4`).
-pub const PBR_MAX_ENTITIES: usize = 256;
 
 /// Flag bit: material samples triplanar PBR texture maps (`albedo`, `normal`, `roughness`, `ao`).
 pub const FLAG_TEXTURED: u32 = 1 << 0;
@@ -267,7 +266,7 @@ impl PbrTexturePack {
 
 /// GPU-side uniform descriptor for one material slot (48 bytes, std140-aligned).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct PbrMaterialGpu {
     /// Linear base tint RGB (`[1,1,1]` when textured) + roughness / roughness scale in A.
     pub base_color_roughness: [f32; 4],
@@ -277,34 +276,7 @@ pub struct PbrMaterialGpu {
     pub layer_flags: [u32; 4],
 }
 
-/// GPU-side uniform table binding all material slots and per-entity slot overrides.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct PbrTableUniform {
-    pub materials: [PbrMaterialGpu; PBR_MAX_MATERIALS],
-    /// Packed `u32` slot indices for entity indices `0..256` (`entity_slot[idx / 4][idx % 4]`).
-    /// `0` means use the active global studio preset (slot 0).
-    pub entity_slot: [[u32; 4]; PBR_MAX_ENTITIES / 4],
-    /// `[millimetres_per_unit, 0, 0, 0]` converting document world coordinates to millimetres.
-    pub unit_scale_mm: [f32; 4],
-}
-
-impl Default for PbrTableUniform {
-    fn default() -> Self {
-        let mut materials = [PbrMaterialGpu::default(); PBR_MAX_MATERIALS];
-        materials[0] = MaterialPreset::default().gpu_material();
-        for (i, preset) in MaterialPreset::ALL.iter().enumerate() {
-            materials[i + 1] = preset.gpu_material();
-        }
-        Self {
-            materials,
-            entity_slot: [[0; 4]; PBR_MAX_ENTITIES / 4],
-            unit_scale_mm: [1.0, 0.0, 0.0, 0.0],
-        }
-    }
-}
-
-/// Manages the GPU PBR texture arrays, sampler, uniform table, and dynamic external packs.
+/// Manages the GPU PBR texture arrays, sampler, storage tables, and dynamic external packs.
 pub(crate) struct PbrLibrary {
     albedo_tex: wgpu::Texture,
     normal_tex: wgpu::Texture,
@@ -313,15 +285,19 @@ pub(crate) struct PbrLibrary {
     normal_view: wgpu::TextureView,
     mra_view: wgpu::TextureView,
     sampler: wgpu::Sampler,
-    table_buffer: wgpu::Buffer,
-    table: PbrTableUniform,
-    /// Map from canonical material name (lowercase) -> material slot index in `1..PBR_MAX_MATERIALS`.
+    globals_buffer: wgpu::Buffer,
+    materials_buffer: wgpu::Buffer,
+    entity_slots_buffer: wgpu::Buffer,
+    globals: PbrGlobals,
+    table: PbrTable,
+    /// Map from canonical material name (lowercase) -> material slot index.
     slots_by_name: BTreeMap<String, u32>,
     /// Currently uploaded dynamic packs (canonical name -> cached `Arc` identity).
     loaded_packs: BTreeMap<String, std::sync::Arc<PbrTexturePack>>,
     next_dynamic_layer: u32,
     next_dynamic_slot: u32,
     dirty: bool,
+    bind_group_dirty: bool,
 }
 
 impl PbrLibrary {
@@ -374,14 +350,31 @@ impl PbrLibrary {
             ..Default::default()
         });
 
-        let table = PbrTableUniform::default();
-        let table_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cadio pbr table"),
-            size: std::mem::size_of::<PbrTableUniform>() as u64,
+        let table = PbrTable::default();
+        let globals = PbrGlobals::default();
+        let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cadio pbr globals"),
+            size: std::mem::size_of::<PbrGlobals>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        queue.write_buffer(&table_buffer, 0, bytemuck::bytes_of(&table));
+        queue.write_buffer(&globals_buffer, 0, bytemuck::bytes_of(&globals));
+        let materials_buffer = storage_buffer(
+            device,
+            "cadio pbr materials",
+            (table.materials.len() * std::mem::size_of::<PbrMaterialGpu>()) as u64,
+        );
+        queue.write_buffer(&materials_buffer, 0, bytemuck::cast_slice(&table.materials));
+        let entity_slots_buffer = storage_buffer(
+            device,
+            "cadio pbr entity slots",
+            (table.entity_slots.len() * std::mem::size_of::<u32>()) as u64,
+        );
+        queue.write_buffer(
+            &entity_slots_buffer,
+            0,
+            bytemuck::cast_slice(&table.entity_slots),
+        );
 
         let mut slots_by_name = BTreeMap::new();
         for (i, preset) in MaterialPreset::ALL.iter().enumerate() {
@@ -396,13 +389,17 @@ impl PbrLibrary {
             normal_view,
             mra_view,
             sampler,
-            table_buffer,
+            globals_buffer,
+            materials_buffer,
+            entity_slots_buffer,
+            globals,
             table,
             slots_by_name,
             loaded_packs: BTreeMap::new(),
             next_dynamic_layer: BUILTINS.len() as u32,
             next_dynamic_slot: (MaterialPreset::ALL.len() + 1) as u32,
             dirty: false,
+            bind_group_dirty: false,
         }
     }
 
@@ -422,8 +419,20 @@ impl PbrLibrary {
         &self.sampler
     }
 
-    pub(crate) fn table_buffer(&self) -> &wgpu::Buffer {
-        &self.table_buffer
+    pub(crate) fn globals_buffer(&self) -> &wgpu::Buffer {
+        &self.globals_buffer
+    }
+
+    pub(crate) fn materials_buffer(&self) -> &wgpu::Buffer {
+        &self.materials_buffer
+    }
+
+    pub(crate) fn entity_slots_buffer(&self) -> &wgpu::Buffer {
+        &self.entity_slots_buffer
+    }
+
+    pub(crate) fn take_bind_group_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.bind_group_dirty)
     }
 
     /// Update global material slot 0 from a built-in preset.
@@ -454,9 +463,6 @@ impl PbrLibrary {
     /// Pass `None` to clear the override and inherit the global material.
     pub(crate) fn set_entity_material(&mut self, entity_index: u32, name: Option<&str>) -> bool {
         let idx = entity_index as usize;
-        if idx >= PBR_MAX_ENTITIES {
-            return false;
-        }
         let slot = match name {
             None => 0u32,
             Some(name) => {
@@ -467,10 +473,7 @@ impl PbrLibrary {
                 s
             }
         };
-        let word = idx / 4;
-        let lane = idx % 4;
-        if self.table.entity_slot[word][lane] != slot {
-            self.table.entity_slot[word][lane] = slot;
+        if self.table.set_entity_slot(idx, slot) {
             self.dirty = true;
         }
         true
@@ -478,8 +481,8 @@ impl PbrLibrary {
 
     /// Clear all per-entity material overrides.
     pub(crate) fn clear_entity_materials(&mut self) {
-        if self.table.entity_slot.iter().any(|w| *w != [0; 4]) {
-            self.table.entity_slot = [[0; 4]; PBR_MAX_ENTITIES / 4];
+        if self.table.entity_slots.iter().any(|&slot| slot != 0) {
+            self.table.entity_slots.fill(0);
             self.dirty = true;
         }
     }
@@ -513,8 +516,8 @@ impl PbrLibrary {
         } else {
             1.0
         };
-        if (self.table.unit_scale_mm[0] - scale).abs() > 1e-6 {
-            self.table.unit_scale_mm[0] = scale;
+        if (self.globals.unit_scale_mm[0] - scale).abs() > 1e-6 {
+            self.globals.unit_scale_mm[0] = scale;
             self.dirty = true;
         }
         let up_to_date = self.loaded_packs.len() == packs.len()
@@ -529,8 +532,8 @@ impl PbrLibrary {
         let builtin_count = MaterialPreset::ALL.len();
         self.slots_by_name
             .retain(|_, slot| (*slot as usize) <= builtin_count);
-        for slot in (builtin_count + 1)..PBR_MAX_MATERIALS {
-            self.table.materials[slot] = PbrMaterialGpu::default();
+        for material in &mut self.table.materials[(builtin_count + 1)..] {
+            *material = PbrMaterialGpu::default();
         }
         self.loaded_packs.clear();
         self.next_dynamic_layer = (PBR_MAX_LAYERS as usize - PBR_MAX_DYNAMIC_PACKS) as u32;
@@ -567,9 +570,7 @@ impl PbrLibrary {
             self.dirty = true;
             return Ok(existing_slot);
         }
-        if self.next_dynamic_layer >= PBR_MAX_LAYERS
-            || (self.next_dynamic_slot as usize) >= PBR_MAX_MATERIALS
-        {
+        if self.next_dynamic_layer >= PBR_MAX_LAYERS {
             return Err(format!(
                 "PBR texture array capacity ({PBR_MAX_LAYERS} layers) reached"
             ));
@@ -582,6 +583,7 @@ impl PbrLibrary {
         upload_layer_mips(queue, &self.albedo_tex, layer, &pack.albedo_mips);
         upload_layer_mips(queue, &self.normal_tex, layer, &pack.normal_mips);
         upload_layer_mips(queue, &self.mra_tex, layer, &pack.mra_mips);
+        self.table.ensure_material(slot as usize);
         self.table.materials[slot as usize] = pack.gpu_material(layer);
         self.loaded_packs
             .insert(key.clone(), std::sync::Arc::clone(pack));
@@ -595,23 +597,47 @@ impl PbrLibrary {
         if (self.table.materials[0].layer_flags[1] & FLAG_TEXTURED) != 0 {
             return true;
         }
-        for word in &self.table.entity_slot {
-            for &slot in word {
-                if slot != 0
-                    && (slot as usize) < PBR_MAX_MATERIALS
-                    && (self.table.materials[slot as usize].layer_flags[1] & FLAG_TEXTURED) != 0
-                {
-                    return true;
-                }
-            }
-        }
-        false
+        self.table.entity_slots.iter().any(|&slot| {
+            slot != 0
+                && self
+                    .table
+                    .materials
+                    .get(slot as usize)
+                    .is_some_and(|m| (m.layer_flags[1] & FLAG_TEXTURED) != 0)
+        })
     }
 
-    pub(crate) fn sync(&mut self, queue: &wgpu::Queue) {
+    pub(crate) fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let materials_size =
+            (self.table.materials.len() * std::mem::size_of::<PbrMaterialGpu>()) as u64;
+        let slots_size = (self.table.entity_slots.len() * std::mem::size_of::<u32>()) as u64;
+        let mut reallocated = false;
+        if self.materials_buffer.size() != materials_size {
+            self.materials_buffer = storage_buffer(device, "cadio pbr materials", materials_size);
+            reallocated = true;
+            self.dirty = true;
+        }
+        if self.entity_slots_buffer.size() != slots_size {
+            self.entity_slots_buffer = storage_buffer(device, "cadio pbr entity slots", slots_size);
+            reallocated = true;
+            self.dirty = true;
+        }
         if self.dirty {
-            queue.write_buffer(&self.table_buffer, 0, bytemuck::bytes_of(&self.table));
+            queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&self.globals));
+            queue.write_buffer(
+                &self.materials_buffer,
+                0,
+                bytemuck::cast_slice(&self.table.materials),
+            );
+            queue.write_buffer(
+                &self.entity_slots_buffer,
+                0,
+                bytemuck::cast_slice(&self.table.entity_slots),
+            );
             self.dirty = false;
+        }
+        if reallocated {
+            self.bind_group_dirty = true;
         }
     }
 }
@@ -1302,10 +1328,7 @@ mod tests {
     #[test]
     fn material_preset_roundtrips_and_wgsl_layout_matches() {
         assert_eq!(std::mem::size_of::<PbrMaterialGpu>(), 48);
-        assert_eq!(
-            std::mem::size_of::<PbrTableUniform>(),
-            PBR_MAX_MATERIALS * 48 + (PBR_MAX_ENTITIES / 4) * 16 + 16
-        );
+        assert_eq!(std::mem::size_of::<PbrGlobals>(), 16);
         for &preset in MaterialPreset::ALL {
             assert_eq!(MaterialPreset::parse(preset.as_str()), Some(preset));
             assert_eq!(
@@ -1315,6 +1338,35 @@ mod tests {
         }
         assert_eq!(MaterialPreset::parse("unknown"), None);
         assert_eq!(MaterialPreset::default(), MaterialPreset::Clay);
+    }
+
+    #[test]
+    fn entity_slots_grow_with_no_fixed_cap() {
+        let mut table = PbrTable::default();
+        let entries = [
+            (0usize, 7u32),
+            (255, 19),
+            (530, 2),
+            (50_000, 23),
+            (1_000_000, 17),
+        ];
+        for &(index, slot) in &entries {
+            assert!(table.set_entity_slot(index, slot));
+            assert_eq!(table.entity_slot(index), Some(slot), "entity {index}");
+        }
+        for &(index, slot) in &entries {
+            assert_eq!(
+                table.entity_slot(index),
+                Some(slot),
+                "entity {index} stayed intact"
+            );
+        }
+        table.ensure_material(10_000);
+        table.materials[10_000] = MaterialPreset::KnurledSteel.gpu_material();
+        assert_eq!(
+            table.materials[10_000],
+            MaterialPreset::KnurledSteel.gpu_material()
+        );
     }
 
     #[test]

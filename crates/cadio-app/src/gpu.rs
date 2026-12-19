@@ -24,6 +24,7 @@ mod environment;
 mod geometry;
 pub mod pathtrace;
 pub mod pbr;
+mod pbr_table;
 mod pipeline;
 mod presentation;
 mod render;
@@ -270,7 +271,9 @@ pub struct Renderer {
     pick_passes: std::cell::Cell<u64>,
     uniforms: wgpu::Buffer,
     pbr: std::cell::RefCell<pbr::PbrLibrary>,
-    bind_group: wgpu::BindGroup,
+    bind_group_layout: wgpu::BindGroupLayout,
+    studio: environment::StudioResources,
+    bind_group: std::cell::RefCell<wgpu::BindGroup>,
     width: u32,
     height: u32,
 }

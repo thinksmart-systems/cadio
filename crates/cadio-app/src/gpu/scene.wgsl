@@ -45,9 +45,7 @@ struct PbrMaterial {
     layer_flags: vec4<u32>,  // x: texture_layer, y: flags (bit0=textured, bit1=flip_normal_y)
 };
 
-struct PbrTable {
-    materials: array<PbrMaterial, 32u>,
-    entity_slot: array<vec4<u32>, 64u>,
+struct PbrGlobals {
     unit_scale_mm: vec4<f32>,
 };
 
@@ -55,24 +53,24 @@ struct PbrTable {
 @group(0) @binding(4) var pbr_normal: texture_2d_array<f32>;
 @group(0) @binding(5) var pbr_mra: texture_2d_array<f32>;
 @group(0) @binding(6) var pbr_sampler: sampler;
-@group(0) @binding(7) var<uniform> pbr_table: PbrTable;
+@group(0) @binding(7) var<uniform> pbr_globals: PbrGlobals;
 @group(0) @binding(8) var shadow_map: texture_depth_2d;
 @group(0) @binding(9) var shadow_sampler: sampler_comparison;
+@group(0) @binding(10) var<storage, read> pbr_materials: array<PbrMaterial>;
+@group(0) @binding(11) var<storage, read> entity_slots: array<u32>;
 
 fn entity_material_slot(entity_index: u32) -> u32 {
-    if (entity_index >= 256u) {
+    if (entity_index >= arrayLength(&entity_slots)) {
         return 0u;
     }
-    let word = pbr_table.entity_slot[entity_index >> 2u];
-    let lane = entity_index & 3u;
-    if (lane == 0u) {
-        return word.x;
-    } else if (lane == 1u) {
-        return word.y;
-    } else if (lane == 2u) {
-        return word.z;
+    return entity_slots[entity_index];
+}
+
+fn material_for_slot(slot: u32) -> PbrMaterial {
+    if (slot >= arrayLength(&pbr_materials)) {
+        return pbr_materials[0];
     }
-    return word.w;
+    return pbr_materials[slot];
 }
 
 fn unpack_normal(sample: vec3<f32>, flip_y: bool, strength: f32) -> vec3<f32> {
@@ -392,7 +390,7 @@ fn exterior(in: Out) -> vec4<f32> {
         return vec4<f32>(shade_studio(n, v, in.tint, 0.38, 1.0), 1.0);
     }
     let slot = entity_material_slot(in.entity_index);
-    let pbr = pbr_table.materials[min(slot, 31u)];
+    let pbr = material_for_slot(slot);
     let flags = pbr.layer_flags.y;
     let is_textured = (flags & 1u) != 0u;
     let shadow = shadow_visibility(in.world_pos, n);
@@ -405,7 +403,7 @@ fn exterior(in: Out) -> vec4<f32> {
     }
 
     // Physical-scale triplanar projection (document coordinates converted to millimetres / tile_mm).
-    let world_mm = in.world_pos * max(pbr_table.unit_scale_mm.x, 1.0e-4);
+    let world_mm = in.world_pos * max(pbr_globals.unit_scale_mm.x, 1.0e-4);
     let inv_tile = 1.0 / max(pbr.params.y, 1.0);
     let uv_x = world_mm.yz * inv_tile;
     let uv_y = world_mm.xz * inv_tile;
@@ -521,7 +519,7 @@ fn fs_section_cap(in: CapOut) -> @location(0) vec4<f32> {
         stripe_tint = vec3<f32>(0.27, 0.31, 0.38) * orient;
     } else {
         // Material-matched solid cut cap: read the part's real PBR material albedo.
-        let mat = pbr_table.materials[slot];
+        let mat = material_for_slot(slot);
         var base = mat.base_color_roughness.rgb;
         if ((mat.layer_flags.y & 1u) != 0u) {
             let tex_rgb = textureSampleLevel(
