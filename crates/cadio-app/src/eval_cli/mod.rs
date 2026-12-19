@@ -2,13 +2,23 @@
 //! documents, load optional external PBR packs, save/export artifacts, and render GPU views.
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
 use serde_json::json;
 
 use crate::agent::{Host, Request};
+use motion::{MotionCheckSpec, parse_motion_check_spec, run_motion_checks};
+
+mod gif;
+mod motion;
+mod render;
+
+use render::{
+    allow_scope_for, apply_camera, capture_png, capture_png_bytes, ensure_parent_dir,
+    resolve_abs_path, write_bytes,
+};
 
 pub const EVAL_USAGE: &str = "\
 usage: cadio eval <file.rs|file.cadio> [OPTIONS]
@@ -22,7 +32,12 @@ OPTIONS:
   --export-step <out.step>         Export B-Rep STEP AP214/AP242
   --export-stl <out.stl>           Export binary STL mesh
   --render <out.png>               Render isometric PBR viewport PNG
-  --section <axis>=<off>:<out.png> Render GPU section cutaway PNG (axis: x|y|z; repeatable)
+  --section <axis>=<off>[:<out.png>]
+                                   Render GPU section cutaway PNG (axis: x|y|z; repeatable).
+                                   A bare <axis>=<off> sets the active section plane used by
+                                   --render and animation frames.
+  --animate-section <axis>=<off>   Apply a section cutaway plane during animation frames
+                                   (axis: x|y|z)
   --explode <factor>:<out.png>     Render radial exploded assembly PNG (0..100; repeatable)
   --animate-param <name>=<start>..<end>:<frames>:<out_dir>
                                    Sweep a document parameter and render N PNG frames (repeatable)
@@ -30,6 +45,15 @@ OPTIONS:
                                    Sweep a scalar assembly mate and render N PNG frames (repeatable)
   --animate-gif <out.gif>          Assemble animation frames into a looping animated GIF89a
   --fps <N>                        Frame rate for --animate-gif (1..=60, default: 12)
+  --camera <az_deg>,<el_deg>[,<dist_scale>]
+                                   Explicit orbit camera angles and optional fitted distance
+                                   scale (1.0 = default fit; <1 closer, >1 farther)
+  --check-motion <param>=<start>..<end>:<steps>
+                                   Sweep a parameter across <steps> evenly-spaced phases and
+                                   check pairwise interference at each phase (repeatable).
+                                   Phases start at <start> inclusive and stop before <end>
+                                   (phase i = start + i*(end-start)/steps for i in 0..steps),
+                                   so periodic sweeps do not repeat the closing endpoint.
   --style <shaded|shaded_edges|wireframe>
                                    Display style for renders (default: shaded)
   --render-mode <interactive|rt>   Render mode for captures (default: interactive)
@@ -37,6 +61,7 @@ OPTIONS:
   --width <px>                     Render width in pixels (default: 1280)
   --height <px>                    Render height in pixels (default: 800)
   --strict-interference            Fail with non-zero exit if any body interference is found
+                                   (including any --check-motion phase clash)
   --report-json <path>             Write B-Rep JSON report to file instead of stdout
   -h, --help                       Show this help message";
 
@@ -44,7 +69,20 @@ OPTIONS:
 struct SectionSpec {
     axis: String,
     offset: f64,
-    out: PathBuf,
+    out: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct SectionPlaneSpec {
+    axis: String,
+    offset: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CameraSpec {
+    az_deg: f64,
+    el_deg: f64,
+    dist_scale: f64,
 }
 
 #[derive(Debug)]
@@ -78,10 +116,13 @@ struct EvalArgs {
     export_stl: Option<PathBuf>,
     render: Option<PathBuf>,
     sections: Vec<SectionSpec>,
+    active_section: Option<SectionPlaneSpec>,
     explodes: Vec<ExplodeSpec>,
     animations: Vec<AnimateSpec>,
     animate_gif: Option<PathBuf>,
     fps: u16,
+    camera: Option<CameraSpec>,
+    motion_checks: Vec<MotionCheckSpec>,
     style: String,
     render_mode: String,
     spp: Option<u32>,
@@ -124,10 +165,21 @@ pub fn run(args: Vec<String>) -> ExitCode {
                 .get("interference_count")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
+            let motion_clash_count = report
+                .get("motion_clash_count")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
             if parsed.strict_interference && interference_count > 0 {
                 let _ = writeln!(
                     std::io::stderr(),
                     "error: --strict-interference failed: {interference_count} colliding body pair(s) detected"
+                );
+                return ExitCode::from(1);
+            }
+            if parsed.strict_interference && motion_clash_count > 0 {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "error: --strict-interference failed: {motion_clash_count} collision(s) detected across --check-motion phases"
                 );
                 return ExitCode::from(1);
             }
@@ -148,10 +200,13 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
     let mut export_stl = None;
     let mut render = None;
     let mut sections = Vec::new();
+    let mut active_section = None;
     let mut explodes = Vec::new();
     let mut animations = Vec::new();
     let mut animate_gif = None;
     let mut fps: u16 = 12;
+    let mut camera = None;
+    let mut motion_checks = Vec::new();
     let mut style = "shaded".to_owned();
     let mut render_mode = "interactive".to_owned();
     let mut spp: Option<u32> = None;
@@ -188,7 +243,19 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
             "--render" => render = Some(PathBuf::from(next_val(&mut i, "--render")?)),
             "--section" => {
                 let raw = next_val(&mut i, "--section")?;
-                sections.push(parse_section_spec(&raw)?);
+                let spec = parse_section_spec(&raw)?;
+                if spec.out.is_some() {
+                    sections.push(spec);
+                } else {
+                    active_section = Some(SectionPlaneSpec {
+                        axis: spec.axis,
+                        offset: spec.offset,
+                    });
+                }
+            }
+            "--animate-section" => {
+                let raw = next_val(&mut i, "--animate-section")?;
+                active_section = Some(parse_section_plane(&raw)?);
             }
             "--explode" => {
                 let raw = next_val(&mut i, "--explode")?;
@@ -204,6 +271,14 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
             }
             "--animate-gif" => {
                 animate_gif = Some(PathBuf::from(next_val(&mut i, "--animate-gif")?));
+            }
+            "--camera" => {
+                let raw = next_val(&mut i, "--camera")?;
+                camera = Some(parse_camera_spec(&raw)?);
+            }
+            "--check-motion" => {
+                let raw = next_val(&mut i, "--check-motion")?;
+                motion_checks.push(parse_motion_check_spec(&raw)?);
             }
             "--fps" => {
                 let value = next_val(&mut i, "--fps")?;
@@ -287,10 +362,13 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
         export_stl,
         render,
         sections,
+        active_section,
         explodes,
         animations,
         animate_gif,
         fps,
+        camera,
+        motion_checks,
         style,
         render_mode,
         spp,
@@ -302,12 +380,30 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
 }
 
 fn parse_section_spec(raw: &str) -> Result<SectionSpec, String> {
-    let (plane, out) = raw
-        .split_once(':')
-        .ok_or_else(|| format!("--section expects <axis>=<offset>:<out.png>, got `{raw}`"))?;
-    let (axis_raw, offset_raw) = plane
-        .split_once('=')
-        .ok_or_else(|| format!("--section expects <axis>=<offset>:<out.png>, got `{raw}`"))?;
+    let (plane, out) = match raw.split_once(':') {
+        Some((plane, out)) => {
+            if out.is_empty() {
+                return Err(format!("missing output path in --section `{raw}`"));
+            }
+            (plane, Some(PathBuf::from(out)))
+        }
+        None => (raw, None),
+    };
+    let parsed = parse_section_plane_with_flag("--section", plane)?;
+    Ok(SectionSpec {
+        axis: parsed.axis,
+        offset: parsed.offset,
+        out,
+    })
+}
+
+fn parse_section_plane(raw: &str) -> Result<SectionPlaneSpec, String> {
+    parse_section_plane_with_flag("--animate-section", raw)
+}
+
+fn parse_section_plane_with_flag(flag: &str, raw: &str) -> Result<SectionPlaneSpec, String> {
+    let usage = format!("{flag} expects <axis>=<offset>, got `{raw}`");
+    let (axis_raw, offset_raw) = raw.split_once('=').ok_or_else(|| usage.clone())?;
     let axis = axis_raw.trim().to_ascii_lowercase();
     if !matches!(axis.as_str(), "x" | "y" | "z") {
         return Err(format!(
@@ -317,14 +413,42 @@ fn parse_section_spec(raw: &str) -> Result<SectionSpec, String> {
     let offset = offset_raw
         .trim()
         .parse::<f64>()
-        .map_err(|_| format!("invalid section offset `{offset_raw}`"))?;
-    if out.is_empty() {
-        return Err(format!("missing output path in --section `{raw}`"));
+        .map_err(|_| format!("invalid section offset `{offset_raw}` in {flag}"))?;
+    if !offset.is_finite() {
+        return Err(format!("section offset must be finite in {flag}"));
     }
-    Ok(SectionSpec {
-        axis,
-        offset,
-        out: PathBuf::from(out),
+    Ok(SectionPlaneSpec { axis, offset })
+}
+
+fn parse_camera_spec(raw: &str) -> Result<CameraSpec, String> {
+    let usage = format!("--camera expects <az_deg>,<el_deg>[,<dist_scale>], got `{raw}`");
+    let parts: Vec<&str> = raw.split(',').map(str::trim).collect();
+    if parts.len() != 2 && parts.len() != 3 {
+        return Err(usage);
+    }
+    let az_deg = parts[0]
+        .parse::<f64>()
+        .map_err(|_| format!("invalid camera azimuth `{}` in --camera", parts[0]))?;
+    let el_deg = parts[1]
+        .parse::<f64>()
+        .map_err(|_| format!("invalid camera elevation `{}` in --camera", parts[1]))?;
+    let dist_scale = if let Some(scale) = parts.get(2) {
+        scale
+            .parse::<f64>()
+            .map_err(|_| format!("invalid camera distance scale `{scale}` in --camera"))?
+    } else {
+        1.0
+    };
+    if !az_deg.is_finite() || !el_deg.is_finite() || !dist_scale.is_finite() {
+        return Err("camera angles and distance scale must be finite".to_owned());
+    }
+    if dist_scale <= 0.0 {
+        return Err("--camera distance scale must be > 0".to_owned());
+    }
+    Ok(CameraSpec {
+        az_deg,
+        el_deg,
+        dist_scale,
     })
 }
 
@@ -509,7 +633,25 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
             json!({ "style": args.style }),
             vec![],
         )?;
-        call_host(&mut host, "view.fit", json!({}), vec![])?;
+        if let Some(ref camera) = args.camera {
+            apply_camera(&mut host, camera)?;
+        } else {
+            call_host(&mut host, "view.fit", json!({}), vec![])?;
+            call_host(&mut host, "view.zoom", json!({ "factor": 0.88 }), vec![])?;
+        }
+        if let Some(ref section) = args.active_section {
+            call_host(
+                &mut host,
+                "view.section",
+                json!({
+                    "enabled": true,
+                    "axis": section.axis,
+                    "offset": section.offset,
+                    "flip": false,
+                }),
+                vec![],
+            )?;
+        }
     }
 
     if let Some(ref out_path) = args.render {
@@ -537,6 +679,9 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         ));
     }
     for sec in &args.sections {
+        let Some(out) = &sec.out else {
+            continue;
+        };
         call_host(
             &mut host,
             "view.section",
@@ -545,18 +690,32 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         )?;
         capture_png(
             &mut host,
-            &sec.out,
+            out,
             args.width,
             args.height,
             &args.render_mode,
             args.spp,
         )?;
-        call_host(
-            &mut host,
-            "view.section",
-            json!({ "enabled": false }),
-            vec![],
-        )?;
+        if let Some(ref active) = args.active_section {
+            call_host(
+                &mut host,
+                "view.section",
+                json!({
+                    "enabled": true,
+                    "axis": active.axis,
+                    "offset": active.offset,
+                    "flip": false,
+                }),
+                vec![],
+            )?;
+        } else {
+            call_host(
+                &mut host,
+                "view.section",
+                json!({ "enabled": false }),
+                vec![],
+            )?;
+        }
     }
     for exp in &args.explodes {
         call_host(
@@ -686,13 +845,22 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
             gif_path.display(),
             args.fps
         ));
-        let gif_bytes = encode_png_frames_to_gif(&gif_frames, args.fps)?;
+        let gif_bytes = gif::encode_png_frames_to_gif(&gif_frames, args.fps)?;
         write_bytes(gif_path, &gif_bytes)?;
         progress(&format!(
             "wrote {} ({} bytes) in {}ms",
             gif_path.display(),
             gif_bytes.len(),
             gif_start.elapsed().as_millis()
+        ));
+    }
+
+    let motion_start = Instant::now();
+    let (motion_checks, motion_clash_count) = run_motion_checks(&mut host, &args.motion_checks)?;
+    let motion_ms = motion_start.elapsed().as_millis();
+    if !args.motion_checks.is_empty() {
+        progress(&format!(
+            "motion check done in {motion_ms}ms ({motion_clash_count} phase clash(es))"
         ));
     }
 
@@ -752,11 +920,17 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
             "interferences".to_owned(),
             serde_json::Value::Array(interferences),
         );
+        obj.insert("motion_clash_count".to_owned(), json!(motion_clash_count));
+        obj.insert(
+            "motion_checks".to_owned(),
+            serde_json::Value::Array(motion_checks),
+        );
         obj.insert(
             "timings_ms".to_owned(),
             json!({
                 "load": load_ms,
                 "interference": clash_ms,
+                "motion": motion_ms,
                 "total": total_ms,
             }),
         );
@@ -764,7 +938,7 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
     Ok(report)
 }
 
-fn call_host(
+pub(super) fn call_host(
     host: &mut Host,
     id: &str,
     params: serde_json::Value,
@@ -788,447 +962,5 @@ fn call_host(
     }
 }
 
-fn capture_png(
-    host: &mut Host,
-    out_path: &Path,
-    width: u32,
-    height: u32,
-    render_mode: &str,
-    spp: Option<u32>,
-) -> Result<(), String> {
-    let bytes = capture_png_bytes(host, width, height, render_mode, spp)?;
-    write_bytes(out_path, &bytes)
-}
-
-fn capture_png_bytes(
-    host: &mut Host,
-    width: u32,
-    height: u32,
-    render_mode: &str,
-    spp: Option<u32>,
-) -> Result<Vec<u8>, String> {
-    let base_params = json!({
-        "width": width,
-        "height": height,
-        "backend": "auto",
-        "background": [18, 20, 24],
-    });
-    let res = if render_mode == "rt" {
-        let mut rt_params = base_params.clone();
-        if let Some(obj) = rt_params.as_object_mut() {
-            obj.insert("render_mode".to_owned(), json!("rt"));
-            if let Some(samples) = spp {
-                obj.insert("spp".to_owned(), json!(samples));
-            }
-        }
-        match call_host(host, "view.capture", rt_params, vec![]) {
-            Ok(res) => res,
-            Err(err) if err.contains("unknown field") => {
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "warning: view.capture does not accept RT parameters yet; falling back to interactive capture"
-                );
-                call_host(host, "view.capture", base_params, vec![])?
-            }
-            Err(err) => return Err(err),
-        }
-    } else {
-        call_host(host, "view.capture", base_params, vec![])?
-    };
-    let encoded = res
-        .get("data")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "view.capture response missing base64 `data`".to_owned())?;
-    decode_base64(encoded)
-}
-
-fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
-    let mut out = Vec::with_capacity(input.len() * 3 / 4);
-    let mut buf: u32 = 0;
-    let mut bits: u32 = 0;
-    for b in input.bytes() {
-        let val = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' | b'\n' | b'\r' | b' ' | b'\t' => continue,
-            _ => return Err(format!("invalid base64 byte 0x{b:02x} from view.capture")),
-        };
-        buf = (buf << 6) | u32::from(val);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((buf >> bits) & 0xff) as u8);
-        }
-    }
-    Ok(out)
-}
-
-fn ensure_parent_dir(path: &Path) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("cannot create directory {}: {err}", parent.display()))?;
-    }
-    Ok(())
-}
-
-fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    ensure_parent_dir(path)?;
-    std::fs::write(path, bytes).map_err(|err| format!("cannot write {}: {err}", path.display()))
-}
-
-fn resolve_abs_path(path: &Path) -> Result<PathBuf, String> {
-    if path.is_absolute() {
-        Ok(path.to_path_buf())
-    } else {
-        let cwd = std::env::current_dir()
-            .map_err(|err| format!("cannot resolve working directory: {err}"))?;
-        Ok(cwd.join(path))
-    }
-}
-
-fn allow_scope_for(path: &Path) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        dirs.push(cwd);
-    }
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        dirs.push(parent.to_path_buf());
-    } else {
-        dirs.push(path.to_path_buf());
-    }
-    dirs
-}
-
-/// Decode a sequence of PNG frames and encode them as a looping GIF89a animation.
-fn encode_png_frames_to_gif(png_frames: &[Vec<u8>], fps: u16) -> Result<Vec<u8>, String> {
-    if png_frames.is_empty() {
-        return Err("cannot encode animated GIF with zero frames".to_owned());
-    }
-    let mut width = 0u32;
-    let mut height = 0u32;
-    let mut rgba_frames = Vec::with_capacity(png_frames.len());
-    for (idx, bytes) in png_frames.iter().enumerate() {
-        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
-            .map_err(|err| format!("failed to decode animation frame {idx}: {err}"))?
-            .to_rgba8();
-        if idx == 0 {
-            width = img.width();
-            height = img.height();
-        } else if img.width() != width || img.height() != height {
-            return Err(format!(
-                "animation frame {idx} size {}x{} does not match first frame {width}x{height}",
-                img.width(),
-                img.height()
-            ));
-        }
-        rgba_frames.push(img.into_raw());
-    }
-    encode_rgba_frames_to_gif(&rgba_frames, width, height, fps)
-}
-
-/// Pure-Rust GIF89a encoder with a 256-color global palette (6x6x6 RGB cube + 40 studio greys)
-/// and standard variable-width LZW compression.
-fn encode_rgba_frames_to_gif(
-    frames: &[Vec<u8>],
-    width: u32,
-    height: u32,
-    fps: u16,
-) -> Result<Vec<u8>, String> {
-    let w = u16::try_from(width).map_err(|_| format!("GIF width {width} exceeds u16::MAX"))?;
-    let h = u16::try_from(height).map_err(|_| format!("GIF height {height} exceeds u16::MAX"))?;
-    if w == 0 || h == 0 || frames.is_empty() {
-        return Err("GIF requires non-empty frames with non-zero dimensions".to_owned());
-    }
-    let palette = build_studio_palette();
-    let delay_cs = ((100.0 / f64::from(fps.max(1))).round() as u16).max(2);
-
-    let mut out =
-        Vec::with_capacity(frames.len() * (width as usize * height as usize / 4).max(256));
-    // GIF89a header
-    out.extend_from_slice(b"GIF89a");
-    // Logical Screen Descriptor: Global Color Table = 1, 8-bit color, 256 entries (size = 7)
-    out.extend_from_slice(&w.to_le_bytes());
-    out.extend_from_slice(&h.to_le_bytes());
-    out.push(0xF7);
-    out.push(0x00);
-    out.push(0x00);
-    // Global Color Table (256 * 3 bytes)
-    for rgb in &palette {
-        out.extend_from_slice(rgb);
-    }
-    // NETSCAPE2.0 Application Extension for infinite looping
-    out.extend_from_slice(&[
-        0x21, 0xFF, 0x0B, b'N', b'E', b'T', b'S', b'C', b'A', b'P', b'E', b'2', b'.', b'0', 0x03,
-        0x01, 0x00, 0x00, 0x00,
-    ]);
-
-    let pixel_count = usize::from(w) * usize::from(h);
-    let mut indexed = vec![0u8; pixel_count];
-    for frame in frames {
-        if frame.len() != pixel_count * 4 {
-            return Err("unexpected RGBA frame buffer length for GIF encoding".to_owned());
-        }
-        for (dst, px) in indexed.iter_mut().zip(frame.as_chunks::<4>().0) {
-            *dst = quantize_studio_rgb(px[0], px[1], px[2], &palette);
-        }
-        // Graphic Control Extension (disposal = 1 keep, no transparency)
-        out.extend_from_slice(&[0x21, 0xF9, 0x04, 0x04]);
-        out.extend_from_slice(&delay_cs.to_le_bytes());
-        out.extend_from_slice(&[0x00, 0x00]);
-        // Image Descriptor
-        out.push(0x2C);
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&w.to_le_bytes());
-        out.extend_from_slice(&h.to_le_bytes());
-        out.push(0x00);
-        // LZW Minimum Code Size = 8
-        out.push(8);
-        lzw_encode_gif(&indexed, &mut out);
-    }
-    // GIF Trailer
-    out.push(0x3B);
-    Ok(out)
-}
-
-fn build_studio_palette() -> [[u8; 3]; 256] {
-    let mut palette = [[0u8; 3]; 256];
-    let mut idx = 0usize;
-    for r in 0..6u8 {
-        for g in 0..6u8 {
-            for b in 0..6u8 {
-                palette[idx] = [r * 51, g * 51, b * 51];
-                idx += 1;
-            }
-        }
-    }
-    // 40 studio grayscale entries spanning [6..249] for smooth metallic/clay shading
-    for step in 0..40u16 {
-        let v = ((step * 243) / 39 + 6) as u8;
-        palette[idx] = [v, v, v];
-        idx += 1;
-    }
-    palette
-}
-
-#[inline]
-fn quantize_studio_rgb(r: u8, g: u8, b: u8, palette: &[[u8; 3]; 256]) -> u8 {
-    let ri = ((u16::from(r) * 5 + 127) / 255) as usize;
-    let gi = ((u16::from(g) * 5 + 127) / 255) as usize;
-    let bi = ((u16::from(b) * 5 + 127) / 255) as usize;
-    let cube_idx = ri * 36 + gi * 6 + bi;
-    let c = palette[cube_idx];
-    let cube_err = color_dist_sq(r, g, b, c[0], c[1], c[2]);
-
-    let luma = ((u16::from(r) * 77 + u16::from(g) * 150 + u16::from(b) * 29) >> 8) as i32;
-    let gray_step = (((luma - 6) * 39 + 121) / 243).clamp(0, 39) as usize;
-    let gray_idx = 216 + gray_step;
-    let gr = palette[gray_idx];
-    let gray_err = color_dist_sq(r, g, b, gr[0], gr[1], gr[2]);
-
-    if gray_err < cube_err {
-        gray_idx as u8
-    } else {
-        cube_idx as u8
-    }
-}
-
-#[inline]
-fn color_dist_sq(r0: u8, g0: u8, b0: u8, r1: u8, g1: u8, b1: u8) -> u32 {
-    let dr = i32::from(r0) - i32::from(r1);
-    let dg = i32::from(g0) - i32::from(g1);
-    let db = i32::from(b0) - i32::from(b1);
-    (dr * dr + dg * dg + db * db) as u32
-}
-
-struct GifBitWriter<'a> {
-    out: &'a mut Vec<u8>,
-    sub_block: [u8; 255],
-    sub_len: usize,
-    bit_buf: u32,
-    bit_count: u8,
-}
-
-impl<'a> GifBitWriter<'a> {
-    fn new(out: &'a mut Vec<u8>) -> Self {
-        Self {
-            out,
-            sub_block: [0; 255],
-            sub_len: 0,
-            bit_buf: 0,
-            bit_count: 0,
-        }
-    }
-
-    #[inline]
-    fn write_code(&mut self, code: u16, width: u8) {
-        self.bit_buf |= u32::from(code) << self.bit_count;
-        self.bit_count += width;
-        while self.bit_count >= 8 {
-            self.push_byte((self.bit_buf & 0xFF) as u8);
-            self.bit_buf >>= 8;
-            self.bit_count -= 8;
-        }
-    }
-
-    #[inline]
-    fn push_byte(&mut self, b: u8) {
-        self.sub_block[self.sub_len] = b;
-        self.sub_len += 1;
-        if self.sub_len == 255 {
-            self.flush_sub_block();
-        }
-    }
-
-    fn flush_sub_block(&mut self) {
-        if self.sub_len > 0 {
-            self.out.push(self.sub_len as u8);
-            self.out.extend_from_slice(&self.sub_block[..self.sub_len]);
-            self.sub_len = 0;
-        }
-    }
-
-    fn finish(mut self) {
-        if self.bit_count > 0 {
-            self.push_byte((self.bit_buf & 0xFF) as u8);
-        }
-        self.flush_sub_block();
-        self.out.push(0x00);
-    }
-}
-
-fn lzw_encode_gif(pixels: &[u8], out: &mut Vec<u8>) {
-    const CLEAR: u16 = 256;
-    const EOI: u16 = 257;
-    const FIRST_FREE: u16 = 258;
-    const MAX_CODE: u16 = 4095;
-
-    let mut writer = GifBitWriter::new(out);
-    let mut first_child = vec![0u16; 4096];
-    let mut next_sibling = vec![0u16; 4096];
-    let mut child_sym = vec![0u8; 4096];
-
-    let mut code_size: u8 = 9;
-    let mut next_code: u16 = FIRST_FREE;
-    writer.write_code(CLEAR, code_size);
-
-    if let Some((&first, rest)) = pixels.split_first() {
-        let mut prefix = u16::from(first);
-        for &sym in rest {
-            let mut found = 0u16;
-            let mut cur = first_child[usize::from(prefix)];
-            while cur != 0 {
-                if child_sym[usize::from(cur)] == sym {
-                    found = cur;
-                    break;
-                }
-                cur = next_sibling[usize::from(cur)];
-            }
-            if found != 0 {
-                prefix = found;
-            } else {
-                writer.write_code(prefix, code_size);
-                if next_code <= MAX_CODE {
-                    let code = next_code;
-                    child_sym[usize::from(code)] = sym;
-                    next_sibling[usize::from(code)] = first_child[usize::from(prefix)];
-                    first_child[usize::from(prefix)] = code;
-                    first_child[usize::from(code)] = 0;
-                    next_code += 1;
-                    if next_code > (1u16 << code_size) && code_size < 12 {
-                        code_size += 1;
-                    }
-                } else {
-                    writer.write_code(CLEAR, code_size);
-                    first_child.fill(0);
-                    code_size = 9;
-                    next_code = FIRST_FREE;
-                }
-                prefix = u16::from(sym);
-            }
-        }
-        writer.write_code(prefix, code_size);
-    }
-    writer.write_code(EOI, code_size);
-    writer.finish();
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn s(items: &[&str]) -> Vec<String> {
-        items.iter().map(|v| (*v).to_owned()).collect()
-    }
-
-    #[test]
-    fn parse_animate_gif_and_fps_flags() {
-        let parsed = parse_args(&s(&[
-            "model.rs",
-            "--animate-param",
-            "angle=0..90:12:frames",
-            "--animate-gif",
-            "out/spin.gif",
-        ]))
-        .expect("valid animate-gif args");
-        assert_eq!(parsed.animate_gif, Some(PathBuf::from("out/spin.gif")));
-        assert_eq!(parsed.fps, 12);
-        assert_eq!(parsed.animations.len(), 1);
-
-        let custom_fps = parse_args(&s(&[
-            "model.cadio",
-            "--animate-mate",
-            "m1=0..45:6:frames",
-            "--animate-gif",
-            "anim.gif",
-            "--fps",
-            "24",
-        ]))
-        .expect("valid custom fps");
-        assert_eq!(custom_fps.animate_gif, Some(PathBuf::from("anim.gif")));
-        assert_eq!(custom_fps.fps, 24);
-
-        let missing_anim = parse_args(&s(&["model.rs", "--animate-gif", "out.gif"]));
-        assert!(missing_anim.is_err());
-
-        let zero_fps = parse_args(&s(&[
-            "model.rs",
-            "--animate-param",
-            "a=0..1:2:out",
-            "--fps",
-            "0",
-        ]));
-        assert!(zero_fps.is_err());
-
-        let too_high_fps = parse_args(&s(&[
-            "model.rs",
-            "--animate-param",
-            "a=0..1:2:out",
-            "--fps",
-            "61",
-        ]));
-        assert!(too_high_fps.is_err());
-    }
-
-    #[test]
-    fn encode_rgba_frames_produces_valid_looping_gif89a() {
-        let frame_a = [40u8, 80, 200, 255].repeat(16);
-        let frame_b = [200u8, 100, 40, 255].repeat(16);
-        let gif = encode_rgba_frames_to_gif(&[frame_a, frame_b], 4, 4, 12).expect("gif bytes");
-        assert!(gif.starts_with(b"GIF89a"));
-        assert_eq!(gif.last(), Some(&0x3B));
-        assert!(gif.windows(11).any(|w| w == b"NETSCAPE2.0"));
-        let gce_count = gif
-            .windows(4)
-            .filter(|w| *w == [0x21, 0xF9, 0x04, 0x04])
-            .count();
-        assert_eq!(gce_count, 2);
-    }
-}
+mod tests;

@@ -1,0 +1,161 @@
+use super::*;
+
+fn s(items: &[&str]) -> Vec<String> {
+    items.iter().map(|v| (*v).to_owned()).collect()
+}
+
+#[test]
+fn parse_animate_gif_and_fps_flags() {
+    let parsed = parse_args(&s(&[
+        "model.rs",
+        "--animate-param",
+        "angle=0..90:12:frames",
+        "--animate-gif",
+        "out/spin.gif",
+    ]))
+    .expect("valid animate-gif args");
+    assert_eq!(parsed.animate_gif, Some(PathBuf::from("out/spin.gif")));
+    assert_eq!(parsed.fps, 12);
+    assert_eq!(parsed.animations.len(), 1);
+
+    let custom_fps = parse_args(&s(&[
+        "model.cadio",
+        "--animate-mate",
+        "m1=0..45:6:frames",
+        "--animate-gif",
+        "anim.gif",
+        "--fps",
+        "24",
+    ]))
+    .expect("valid custom fps");
+    assert_eq!(custom_fps.animate_gif, Some(PathBuf::from("anim.gif")));
+    assert_eq!(custom_fps.fps, 24);
+
+    let missing_anim = parse_args(&s(&["model.rs", "--animate-gif", "out.gif"]));
+    assert!(missing_anim.is_err());
+
+    let zero_fps = parse_args(&s(&[
+        "model.rs",
+        "--animate-param",
+        "a=0..1:2:out",
+        "--fps",
+        "0",
+    ]));
+    assert!(zero_fps.is_err());
+
+    let too_high_fps = parse_args(&s(&[
+        "model.rs",
+        "--animate-param",
+        "a=0..1:2:out",
+        "--fps",
+        "61",
+    ]));
+    assert!(too_high_fps.is_err());
+}
+
+#[test]
+fn parse_check_motion_flags_are_repeatable() {
+    let parsed = parse_args(&s(&[
+        "model.rs",
+        "--check-motion",
+        "crank_deg=0..720:8",
+        "--check-motion",
+        "lift=0..10:4",
+    ]))
+    .expect("valid check-motion args");
+    assert_eq!(parsed.motion_checks.len(), 2);
+    assert_eq!(parsed.motion_checks[0].parameter, "crank_deg");
+    assert_eq!(parsed.motion_checks[0].start, 0.0);
+    assert_eq!(parsed.motion_checks[0].end, 720.0);
+    assert_eq!(parsed.motion_checks[0].steps, 8);
+    assert_eq!(parsed.motion_checks[1].parameter, "lift");
+
+    assert!(parse_args(&s(&["model.rs", "--check-motion", "a=0..1:0"])).is_err());
+    assert!(parse_args(&s(&["model.rs", "--check-motion", "a=0..1"])).is_err());
+}
+
+#[test]
+fn parse_section_bare_and_animate_section_flags() {
+    let bare = parse_args(&s(&[
+        "model.rs",
+        "--section",
+        "z=2.5",
+        "--animate-param",
+        "angle=0..360:12:frames",
+    ]))
+    .expect("valid bare section");
+    assert!(bare.sections.is_empty());
+    assert_eq!(
+        bare.active_section,
+        Some(SectionPlaneSpec {
+            axis: "z".to_owned(),
+            offset: 2.5,
+        })
+    );
+
+    let animate_section = parse_args(&s(&[
+        "model.rs",
+        "--animate-param",
+        "angle=0..360:12:frames",
+        "--animate-section",
+        "x=-4",
+        "--animate-gif",
+        "cut.gif",
+    ]))
+    .expect("valid animate-section");
+    assert_eq!(
+        animate_section.active_section,
+        Some(SectionPlaneSpec {
+            axis: "x".to_owned(),
+            offset: -4.0,
+        })
+    );
+
+    let output =
+        parse_args(&s(&["model.rs", "--section", "y=0:cut.png"])).expect("valid section output");
+    assert_eq!(output.sections.len(), 1);
+    assert_eq!(output.sections[0].out, Some(PathBuf::from("cut.png")));
+
+    assert!(parse_args(&s(&["model.rs", "--animate-section", "w=0"])).is_err());
+    assert!(parse_args(&s(&["model.rs", "--animate-section", "x=nan"])).is_err());
+    assert!(parse_args(&s(&["model.rs", "--section", "z=0:"])).is_err());
+}
+
+#[test]
+fn parse_camera_flag_with_optional_distance_scale() {
+    let two = parse_args(&s(&["model.rs", "--camera", "30,20"])).expect("valid two-value camera");
+    assert_eq!(
+        two.camera,
+        Some(CameraSpec {
+            az_deg: 30.0,
+            el_deg: 20.0,
+            dist_scale: 1.0,
+        })
+    );
+
+    let three = parse_args(&s(&["model.rs", "--camera", "-45,15.5,0.85"]))
+        .expect("valid three-value camera");
+    assert_eq!(
+        three.camera,
+        Some(CameraSpec {
+            az_deg: -45.0,
+            el_deg: 15.5,
+            dist_scale: 0.85,
+        })
+    );
+
+    for bad in [
+        "45",
+        "45,30,1,2",
+        "a,30",
+        "45,b",
+        "45,30,0",
+        "45,30,-1",
+        "nan,30",
+    ] {
+        assert!(
+            parse_args(&s(&["model.rs", "--camera", bad])).is_err(),
+            "camera spec `{bad}` must be rejected"
+        );
+    }
+}
