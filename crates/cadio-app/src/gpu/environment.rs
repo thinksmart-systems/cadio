@@ -194,58 +194,90 @@ pub(super) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 9,
                 wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
             ),
+            fragment(
+                10,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            ),
+            fragment(
+                11,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            ),
         ],
     })
 }
 
+pub(super) struct StudioResources {
+    cube: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    shadow_sampler: wgpu::Sampler,
+}
+
+impl StudioResources {
+    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        static MAP: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(studio);
+        let cube = device
+            .create_texture_with_data(
+                queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("cadio studio radiance"),
+                    size: wgpu::Extent3d {
+                        width: SIZE,
+                        height: SIZE,
+                        depth_or_array_layers: 6,
+                    },
+                    mip_level_count: LEVELS,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                &MAP,
+            )
+            .create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::Cube),
+                ..Default::default()
+            });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("cadio shadow sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        Self {
+            cube,
+            sampler,
+            shadow_sampler,
+        }
+    }
+}
+
 pub(super) fn bind(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
     layout: &wgpu::BindGroupLayout,
     uniforms: &wgpu::Buffer,
     pbr: &super::pbr::PbrLibrary,
     shadow_depth: &wgpu::TextureView,
+    studio: &StudioResources,
 ) -> wgpu::BindGroup {
-    static MAP: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(studio);
-    let cube = device
-        .create_texture_with_data(
-            queue,
-            &wgpu::TextureDescriptor {
-                label: Some("cadio studio radiance"),
-                size: wgpu::Extent3d {
-                    width: SIZE,
-                    height: SIZE,
-                    depth_or_array_layers: 6,
-                },
-                mip_level_count: LEVELS,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            &MAP,
-        )
-        .create_view(&wgpu::TextureViewDescriptor {
-            dimension: Some(wgpu::TextureViewDimension::Cube),
-            ..Default::default()
-        });
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::MipmapFilterMode::Linear,
-        ..Default::default()
-    });
-    let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("cadio shadow sampler"),
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        compare: Some(wgpu::CompareFunction::LessEqual),
-        ..Default::default()
-    });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("cadio studio"),
         layout,
@@ -256,11 +288,11 @@ pub(super) fn bind(
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::TextureView(&cube),
+                resource: wgpu::BindingResource::TextureView(&studio.cube),
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: wgpu::BindingResource::Sampler(&sampler),
+                resource: wgpu::BindingResource::Sampler(&studio.sampler),
             },
             wgpu::BindGroupEntry {
                 binding: 3,
@@ -280,7 +312,7 @@ pub(super) fn bind(
             },
             wgpu::BindGroupEntry {
                 binding: 7,
-                resource: pbr.table_buffer().as_entire_binding(),
+                resource: pbr.globals_buffer().as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 8,
@@ -288,7 +320,15 @@ pub(super) fn bind(
             },
             wgpu::BindGroupEntry {
                 binding: 9,
-                resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                resource: wgpu::BindingResource::Sampler(&studio.shadow_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: pbr.materials_buffer().as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 11,
+                resource: pbr.entity_slots_buffer().as_entire_binding(),
             },
         ],
     })

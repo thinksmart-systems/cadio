@@ -947,13 +947,14 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let pbr = pbr::PbrLibrary::new(device, queue);
+        let studio = environment::StudioResources::new(device, queue);
         let bind_group = environment::bind(
             device,
-            queue,
             &bind_group_layout,
             &uniforms,
             &pbr,
             &shadow_depth,
+            &studio,
         );
         let targets = Targets::new(device, width, height);
         Self {
@@ -1000,7 +1001,9 @@ impl Renderer {
             pick_passes: std::cell::Cell::new(0),
             uniforms,
             pbr: std::cell::RefCell::new(pbr),
-            bind_group,
+            bind_group_layout,
+            studio,
+            bind_group: std::cell::RefCell::new(bind_group),
             width,
             height,
         }

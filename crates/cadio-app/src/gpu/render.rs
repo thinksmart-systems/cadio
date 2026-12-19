@@ -367,6 +367,23 @@ impl Renderer {
         self.studio_shadows(mesh) && self.pbr.borrow().has_textured_material()
     }
 
+    fn sync_pbr(&self) {
+        let mut pbr = self.pbr.borrow_mut();
+        pbr.sync(&self.device, &self.queue);
+        if pbr.take_bind_group_dirty() {
+            drop(pbr);
+            let pbr = self.pbr.borrow();
+            *self.bind_group.borrow_mut() = environment::bind(
+                &self.device,
+                &self.bind_group_layout,
+                &self.uniforms,
+                &pbr,
+                &self.shadow_depth,
+                &self.studio,
+            );
+        }
+    }
+
     fn uniforms(&self, mesh: &Mesh, view_projection: [[f32; 4]; 4]) -> Uniforms {
         let stored = self.highlights.borrow();
         let highlight_count = stored.len().min(MAX_HIGHLIGHTS) as u32;
@@ -481,7 +498,7 @@ impl Renderer {
             ids.resize(pixels, 0);
             None
         } else {
-            self.pbr.borrow_mut().sync(&self.queue);
+            self.sync_pbr();
             self.queue.write_buffer(
                 &self.uniforms,
                 0,
@@ -605,7 +622,7 @@ impl Renderer {
         } else {
             &self.picking
         });
-        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
         pass.set_vertex_buffer(0, mesh.vertices.slice(..));
         pass.draw(0..mesh.count, 0..1);
     }
@@ -638,7 +655,7 @@ impl Renderer {
         view_projection: [[f32; 4]; 4],
         encoder: &mut wgpu::CommandEncoder,
     ) {
-        self.pbr.borrow_mut().sync(&self.queue);
+        self.sync_pbr();
         self.queue.write_buffer(
             &self.uniforms,
             0,
@@ -729,52 +746,52 @@ impl Renderer {
             let studio_pbr = self.studio_pbr_stage(mesh);
             if studio_pbr {
                 pass.set_pipeline(&self.studio_backdrop);
-                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
                 pass.draw(0..3, 0..1);
             }
             if mesh.count > 0 && !ghost && faces {
                 if section_active {
                     pass.set_pipeline(&self.surface_section);
-                    pass.set_bind_group(0, &self.bind_group, &[]);
+                    pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                     pass.draw(0..mesh.count, 0..1);
 
                     if active_section_parts.is_empty() {
                         pass.set_pipeline(&self.section_stencil);
-                        pass.set_bind_group(0, &self.bind_group, &[]);
+                        pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
                         pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                         pass.draw(0..mesh.count, 0..1);
 
                         pass.set_pipeline(&self.section_cap);
                         pass.set_stencil_reference(0);
-                        pass.set_bind_group(0, &self.bind_group, &[]);
+                        pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
                         pass.set_vertex_buffer(0, self.section_cap_buffer.slice(..));
                         pass.draw(0..6, 0..1);
                     } else {
                         for (idx, part) in active_section_parts.iter().enumerate() {
                             pass.set_pipeline(&self.section_stencil);
-                            pass.set_bind_group(0, &self.bind_group, &[]);
+                            pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
                             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                             pass.draw(part.start..(part.start + part.count), 0..1);
 
                             let cap_start = (idx as u32) * 6;
                             pass.set_pipeline(&self.section_cap);
                             pass.set_stencil_reference(0);
-                            pass.set_bind_group(0, &self.bind_group, &[]);
+                            pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
                             pass.set_vertex_buffer(0, self.section_cap_buffer.slice(..));
                             pass.draw(cap_start..(cap_start + 6), 0..1);
                         }
                     }
                 } else {
                     pass.set_pipeline(&self.surface);
-                    pass.set_bind_group(0, &self.bind_group, &[]);
+                    pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                     pass.draw(0..mesh.count, 0..1);
                 }
             }
             if self.studio_shadows(mesh) {
                 pass.set_pipeline(&self.ground_shadow);
-                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
                 let (buf, count) = if studio_pbr {
                     (&mesh.ground_catcher.0, mesh.ground_catcher.1)
                 } else {
@@ -785,7 +802,7 @@ impl Renderer {
             }
             if mesh.count > 0 && ghost {
                 pass.set_pipeline(&self.ghost_surface);
-                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.draw(0..mesh.count, 0..1);
             }
@@ -794,7 +811,7 @@ impl Renderer {
             // depth against a chord's.
             if has_face_highlights && mesh.count > 0 && (faces || ghost) {
                 pass.set_pipeline(&self.highlight_faces);
-                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.draw(0..mesh.count, 0..1);
             }
@@ -805,13 +822,13 @@ impl Renderer {
                     &self.edges
                 };
                 pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
                 pass.set_vertex_buffer(0, mesh.edges.slice(..));
                 pass.draw(0..mesh.edge_count, 0..1);
             }
             if has_any_highlights && mesh.edge_count > 0 && (edges_on || faces || ghost) {
                 pass.set_pipeline(&self.highlight_lines);
-                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
                 pass.set_vertex_buffer(0, mesh.edges.slice(..));
                 pass.draw(0..mesh.edge_count, 0..1);
             }
@@ -820,12 +837,12 @@ impl Renderer {
                 && let Some(ref solid_buffer) = gizmos.solid_buffer
             {
                 pass.set_pipeline(&self.gizmo_xray);
-                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
                 pass.set_vertex_buffer(0, solid_buffer.slice(..));
                 pass.draw(0..gizmos.solid_count, 0..1);
 
                 pass.set_pipeline(&self.gizmo_solid);
-                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
                 pass.set_vertex_buffer(0, solid_buffer.slice(..));
                 pass.draw(0..gizmos.solid_count, 0..1);
             }
@@ -833,7 +850,7 @@ impl Renderer {
                 && let Some(ref sweep_buffer) = gizmos.sweep_buffer
             {
                 pass.set_pipeline(&self.gizmo_sweep);
-                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
                 pass.set_vertex_buffer(0, sweep_buffer.slice(..));
                 pass.draw(0..gizmos.sweep_count, 0..1);
             }

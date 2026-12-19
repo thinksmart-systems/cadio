@@ -9,6 +9,7 @@ const INV_PI: f32 = 0.31830988618;
 const MAX_BOUNCES: u32 = 4u;
 const T_MIN: f32 = 1.0e-4;
 const T_MAX: f32 = 1.0e9;
+const INDIRECT_CLAMP: f32 = 12.0;
 
 struct PtUniforms {
     // xyz = camera eye, w = 1.0 if orthographic else 0.0
@@ -66,11 +67,11 @@ struct DenoiseUniforms {
     width: u32,
     height: u32,
     step_size: i32,
-    _pad: u32,
+    demodulate_input: u32,
     sigma_color: f32,
     sigma_normal: f32,
     sigma_depth: f32,
-    _pad2: f32,
+    remodulate_output: u32,
 };
 
 struct TonemapUniforms {
@@ -93,12 +94,15 @@ struct TonemapUniforms {
 @group(0) @binding(5) var accum_out: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(6) var guide_out: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(7) var prev_guide_in: texture_2d<f32>;
+@group(0) @binding(8) var albedo_out: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(9) var prev_albedo_in: texture_2d<f32>;
 
-// --- A-Trous denoiser pass bindings (10..13) ---
+// --- A-Trous denoiser pass bindings (10..14) ---
 @group(0) @binding(10) var<uniform> dn: DenoiseUniforms;
 @group(0) @binding(11) var denoise_in: texture_2d<f32>;
 @group(0) @binding(12) var guide_in: texture_2d<f32>;
 @group(0) @binding(13) var denoise_out: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(14) var denoise_albedo: texture_2d<f32>;
 
 // --- Tonemap pass bindings (20..22) ---
 @group(0) @binding(20) var<uniform> tm: TonemapUniforms;
@@ -144,13 +148,26 @@ fn sample_cosine_hemisphere(n: vec3<f32>, u1: f32, u2: f32) -> vec3<f32> {
     return normalize(basis * local_dir);
 }
 
-fn sample_ggx_half_vector(n: vec3<f32>, alpha: f32, u1: f32, u2: f32) -> vec3<f32> {
-    let a2 = alpha * alpha;
-    let phi = TWO_PI * u2;
-    let cos_theta = sqrt(max((1.0 - u1) / max(1.0 + (a2 - 1.0) * u1, 1.0e-6), 0.0));
-    let sin_theta = sqrt(max(1.0 - cos_theta * cos_theta, 0.0));
-    let h_local = vec3<f32>(sin_theta * cos(phi), sin_theta * sin(phi), cos_theta);
+// Heitz 2018 GGX visible-normal (VNDF) sampling eliminates grazing-angle weight spikes.
+fn sample_ggx_vndf(n: vec3<f32>, v: vec3<f32>, alpha: f32, u1: f32, u2: f32) -> vec3<f32> {
     let basis = build_onb(n);
+    let ve = vec3<f32>(dot(basis[0], v), dot(basis[1], v), dot(basis[2], v));
+    let vh = normalize(vec3<f32>(alpha * ve.x, alpha * ve.y, max(ve.z, 1.0e-4)));
+    let lensq = vh.x * vh.x + vh.y * vh.y;
+    let t1 = select(
+        vec3<f32>(1.0, 0.0, 0.0),
+        vec3<f32>(-vh.y, vh.x, 0.0) * inverseSqrt(max(lensq, 1.0e-12)),
+        lensq > 1.0e-12,
+    );
+    let t2 = cross(vh, t1);
+    let r = sqrt(clamp(u1, 0.0, 1.0));
+    let phi = TWO_PI * u2;
+    let p1 = r * cos(phi);
+    let p2 = r * sin(phi);
+    let s = 0.5 * (1.0 + vh.z);
+    let q2 = (1.0 - s) * sqrt(max(1.0 - p1 * p1, 0.0)) + s * p2;
+    let nh = p1 * t1 + q2 * t2 + sqrt(max(1.0 - p1 * p1 - q2 * q2, 0.0)) * vh;
+    let h_local = normalize(vec3<f32>(alpha * nh.x, alpha * nh.y, max(nh.z, 0.0)));
     return normalize(basis * h_local);
 }
 
@@ -587,6 +604,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var radiance = vec3<f32>(0.0);
     var throughput = vec3<f32>(1.0);
     var guide = vec4<f32>(0.0, 0.0, 0.0, 0.0); // xyz = primary normal, w = depth (>0 geom, -1 ground, 0 sky)
+    var primary_albedo = vec3<f32>(1.0);
 
     for (var bounce: u32 = 0u; bounce < MAX_BOUNCES; bounce = bounce + 1u) {
         let hit = intersect_bvh(ray_origin, ray_dir, T_MAX);
@@ -625,7 +643,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // Secondary bounce hitting studio floor: soft neutral bounce
                 let floor_bounce = mix(backdrop_col, vec3<f32>(0.24, 0.25, 0.27), 0.35) * fade
                     + studio_env(ray_dir) * (1.0 - fade);
-                radiance = radiance + throughput * floor_bounce;
+                let contribution = throughput * floor_bounce;
+                radiance = radiance + clamp(contribution, vec3<f32>(0.0), vec3<f32>(INDIRECT_CLAMP));
                 break;
             }
         }
@@ -636,8 +655,9 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 radiance = backdrop_col;
                 guide = vec4<f32>(0.0, 0.0, 0.0, 0.0);
             } else {
-                let env_col = clamp(studio_env(ray_dir), vec3<f32>(0.0), vec3<f32>(12.0));
-                radiance = radiance + throughput * env_col;
+                let env_col = clamp(studio_env(ray_dir), vec3<f32>(0.0), vec3<f32>(INDIRECT_CLAMP));
+                let contribution = throughput * env_col;
+                radiance = radiance + clamp(contribution, vec3<f32>(0.0), vec3<f32>(INDIRECT_CLAMP));
             }
             break;
         }
@@ -658,6 +678,9 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let micro = eval_micro_surface(hit_pos, n, geom_n, mat);
         n = micro.normal;
         let base_color = micro.base_color;
+        if bounce == 0u {
+            primary_albedo = base_color;
+        }
         let wo = -ray_dir;
         let ndotv = max(dot(n, wo), 1.0e-4);
         let roughness = micro.roughness;
@@ -672,18 +695,17 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let xi = rand01(&rng);
 
         if xi < p_spec {
-            // GGX microfacet specular reflection (supports metal-on-metal & glossy CAD reflections)
-            let h = sample_ggx_half_vector(n, alpha, rand01(&rng), rand01(&rng));
+            // GGX VNDF specular reflection (supports metal-on-metal & glossy CAD reflections)
+            let h = sample_ggx_vndf(n, wo, alpha, rand01(&rng), rand01(&rng));
             let wi = reflect(-wo, h);
             let ndotl = dot(n, wi);
             if ndotl <= 1.0e-4 {
                 break;
             }
-            let ndoth = max(dot(n, h), 1.0e-4);
             let vdoth = max(dot(wo, h), 1.0e-4);
             let f_h = fresnel_schlick(vdoth, f0);
-            let g = g1_smith_ggx(ndotv, alpha) * g1_smith_ggx(ndotl, alpha);
-            let weight = (f_h * g * vdoth) / max(ndotv * ndoth * p_spec, 1.0e-4);
+            // VNDF pdf cancels D and G1(view); only Fresnel and Smith G1(light) remain.
+            let weight = (f_h * g1_smith_ggx(ndotl, alpha)) / max(p_spec, 1.0e-4);
             throughput = throughput * clamp(weight, vec3<f32>(0.0), vec3<f32>(8.0));
             ray_origin = hit_pos + geom_n * ray_eps;
             ray_dir = normalize(wi);
@@ -728,6 +750,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let coord = vec2<i32>(i32(gid.x), i32(gid.y));
     var accumulated = vec4<f32>(radiance, 1.0);
     var out_guide = guide;
+    var out_albedo = primary_albedo;
     if sample_idx > 0u {
         let prev = textureLoad(accum_in, coord, 0);
         let weight = 1.0 / f32(sample_idx + 1u);
@@ -736,15 +759,19 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Keep valid geometry guides stable across jittered silhouette subpixels so sky misses
         // never erase geometry boundaries in the denoiser guide buffer.
         let prev_guide = textureLoad(prev_guide_in, coord, 0);
+        let prev_albedo = textureLoad(prev_albedo_in, coord, 0).rgb;
         if prev_guide.w > 0.0 {
             out_guide = prev_guide;
+            out_albedo = prev_albedo;
         } else if prev_guide.w < 0.0 && guide.w == 0.0 {
             out_guide = prev_guide;
+            out_albedo = prev_albedo;
         }
     }
 
     textureStore(accum_out, coord, accumulated);
     textureStore(guide_out, coord, out_guide);
+    textureStore(albedo_out, coord, vec4<f32>(out_albedo, 1.0));
 }
 
 // --- Pass 2: Edge-Preserving A-Trous Spatial Denoiser ---
@@ -766,12 +793,17 @@ fn atrous_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let center = vec2<i32>(i32(gid.x), i32(gid.y));
-    let c0 = textureLoad(denoise_in, center, 0).rgb;
+    let c0_raw = textureLoad(denoise_in, center, 0).rgb;
     let g0 = textureLoad(guide_in, center, 0);
+    let albedo0 = max(textureLoad(denoise_albedo, center, 0).rgb, vec3<f32>(0.05));
+    let demodulate = dn.demodulate_input != 0u;
+    let remodulate = dn.remodulate_output != 0u;
+    let c0 = select(c0_raw, c0_raw / albedo0, demodulate);
 
     // Pure background sky pixels need no spatial filtering.
     if g0.w == 0.0 {
-        textureStore(denoise_out, center, vec4<f32>(c0, 1.0));
+        let out_sky = select(c0, c0 * albedo0, remodulate);
+        textureStore(denoise_out, center, vec4<f32>(out_sky, 1.0));
         return;
     }
 
@@ -788,7 +820,7 @@ fn atrous_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let sy = clamp(center.y + dy * dn.step_size, 0, i32(dn.height) - 1);
             let sample_coord = vec2<i32>(sx, sy);
 
-            let c1 = textureLoad(denoise_in, sample_coord, 0).rgb;
+            let c1_raw = textureLoad(denoise_in, sample_coord, 0).rgb;
             let g1 = textureLoad(guide_in, sample_coord, 0);
 
             // Preserve crisp silhouette boundaries between geometry, ground, and sky.
@@ -796,8 +828,10 @@ fn atrous_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 continue;
             }
 
+            let albedo1 = max(textureLoad(denoise_albedo, sample_coord, 0).rgb, vec3<f32>(0.05));
+            let c1 = select(c1_raw, c1_raw / albedo1, demodulate);
             let kw = b3_weight(dx) * b3_weight(dy);
-            // Full RGB vector distance prevents chromatic bleeding across adjacent colored parts.
+            // Color distance on demodulated radiance filters Monte Carlo variance, not albedo.
             let col_dist = length(c0 - c1);
             let w_col = exp(-col_dist / max(dn.sigma_color, 1.0e-4));
 
@@ -815,7 +849,8 @@ fn atrous_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let out_col = select(c0, sum_col / sum_w, sum_w > 1.0e-5);
-    textureStore(denoise_out, center, vec4<f32>(out_col, 1.0));
+    let final_col = select(out_col, out_col * albedo0, remodulate);
+    textureStore(denoise_out, center, vec4<f32>(final_col, 1.0));
 }
 
 // --- Pass 3: ACES Filmic Tonemapping + Linear-to-sRGB ---

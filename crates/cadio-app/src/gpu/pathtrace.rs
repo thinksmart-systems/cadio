@@ -115,11 +115,11 @@ struct DenoiseUniforms {
     width: u32,
     height: u32,
     step_size: i32,
-    _pad: u32,
+    demodulate_input: u32,
     sigma_color: f32,
     sigma_normal: f32,
     sigma_depth: f32,
-    _pad2: f32,
+    remodulate_output: u32,
 }
 
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -149,6 +149,8 @@ struct RtTargets {
     accum_views: [wgpu::TextureView; 2],
     _guide: [wgpu::Texture; 2],
     guide_views: [wgpu::TextureView; 2],
+    _albedo: [wgpu::Texture; 2],
+    albedo_views: [wgpu::TextureView; 2],
     _denoise: [wgpu::Texture; 2],
     denoise_views: [wgpu::TextureView; 2],
     output: wgpu::Texture,
@@ -181,6 +183,8 @@ impl RtTargets {
         let (a1, av1) = make_hdr("cadio rt accum 1");
         let (g0, gv0) = make_hdr("cadio rt guide 0");
         let (g1, gv1) = make_hdr("cadio rt guide 1");
+        let (al0, alv0) = make_hdr("cadio rt albedo 0");
+        let (al1, alv1) = make_hdr("cadio rt albedo 1");
         let (d0, dv0) = make_hdr("cadio rt denoise 0");
         let (d1, dv1) = make_hdr("cadio rt denoise 1");
 
@@ -203,6 +207,8 @@ impl RtTargets {
             accum_views: [av0, av1],
             _guide: [g0, g1],
             guide_views: [gv0, gv1],
+            _albedo: [al0, al1],
+            albedo_views: [alv0, alv1],
             _denoise: [d0, d1],
             denoise_views: [dv0, dv1],
             output,
@@ -269,6 +275,8 @@ impl StudioPathTracer {
                 storage_tex_entry(5, wgpu::TextureFormat::Rgba32Float),
                 storage_tex_entry(6, wgpu::TextureFormat::Rgba32Float),
                 unfilterable_tex_entry(7),
+                storage_tex_entry(8, wgpu::TextureFormat::Rgba32Float),
+                unfilterable_tex_entry(9),
             ],
         });
 
@@ -279,6 +287,7 @@ impl StudioPathTracer {
                 unfilterable_tex_entry(11),
                 unfilterable_tex_entry(12),
                 storage_tex_entry(13, wgpu::TextureFormat::Rgba32Float),
+                unfilterable_tex_entry(14),
             ],
         });
 
@@ -339,11 +348,11 @@ impl StudioPathTracer {
                     width,
                     height,
                     step_size: step,
-                    _pad: 0,
+                    demodulate_input: 0,
                     sigma_color: 0.20,
                     sigma_normal: 0.08,
                     sigma_depth: 0.02,
-                    _pad2: 0.0,
+                    remodulate_output: 0,
                 }),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             })
@@ -855,6 +864,18 @@ impl StudioPathTracer {
                         &self.targets.guide_views[read_idx],
                     ),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(
+                        &self.targets.albedo_views[write_idx],
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(
+                        &self.targets.albedo_views[read_idx],
+                    ),
+                },
             ],
         });
 
@@ -903,11 +924,11 @@ impl StudioPathTracer {
                 width: self.width,
                 height: self.height,
                 step_size: 1,
-                _pad: 0,
+                demodulate_input: 1,
                 sigma_color: 0.08,
                 sigma_normal: 0.08,
                 sigma_depth: 0.015,
-                _pad2: 0.0,
+                remodulate_output: 1,
             };
             self.queue
                 .write_buffer(&self.denoise_uniforms[0], 0, bytemuck::bytes_of(&dn));
@@ -923,19 +944,21 @@ impl StudioPathTracer {
         } else {
             let base_sigma = (0.26 / (1.0 + (spp as f32).sqrt() * 0.25)).clamp(0.09, 0.24);
             let configs = [
-                (1i32, base_sigma, 0.08f32, 0.02f32),
-                (2i32, base_sigma * 0.70, 0.08f32, 0.02f32),
+                (1i32, base_sigma, 0.08f32, 0.02f32, 1u32, 0u32),
+                (2i32, base_sigma * 0.70, 0.08f32, 0.02f32, 0u32, 1u32),
             ];
-            for (i, &(step, sigma_color, sigma_normal, sigma_depth)) in configs.iter().enumerate() {
+            for (i, &(step, sigma_color, sigma_normal, sigma_depth, demod, remod)) in
+                configs.iter().enumerate()
+            {
                 let dn = DenoiseUniforms {
                     width: self.width,
                     height: self.height,
                     step_size: step,
-                    _pad: 0,
+                    demodulate_input: demod,
                     sigma_color,
                     sigma_normal,
                     sigma_depth,
-                    _pad2: 0.0,
+                    remodulate_output: remod,
                 };
                 self.queue
                     .write_buffer(&self.denoise_uniforms[i], 0, bytemuck::bytes_of(&dn));
@@ -1017,6 +1040,12 @@ impl StudioPathTracer {
                 wgpu::BindGroupEntry {
                     binding: 13,
                     resource: wgpu::BindingResource::TextureView(dst_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: wgpu::BindingResource::TextureView(
+                        &self.targets.albedo_views[self.accum_index],
+                    ),
                 },
             ],
         });
