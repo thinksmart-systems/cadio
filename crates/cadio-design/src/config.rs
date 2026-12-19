@@ -400,15 +400,17 @@ fn export_evaluated(
 fn assembly_step(outcome: &ConfigurationOutcome, manifest: &Manifest) -> Result<String, String> {
     use cadio_exchange::step::{StepOccurrence, step_nested_assembly_text, step_products};
     let assemblies = &outcome.design.assemblies;
-    let placements: Vec<_> = Assembly::try_leaves(assemblies)?
-        .into_iter()
-        .map(|leaf| StepOccurrence {
-            parents: leaf.frames(assemblies),
-            definition: leaf.definition,
-            placement: leaf.placement.to_occurrence_placement(),
-            quantity: i64::from(leaf.quantity),
-        })
-        .collect();
+    let part_placements = crate::part_placements(&outcome.design.parts);
+    let placements: Vec<_> =
+        Assembly::try_leaves_with_part_placements(assemblies, &part_placements)?
+            .into_iter()
+            .map(|leaf| StepOccurrence {
+                parents: leaf.frames(assemblies),
+                definition: leaf.definition,
+                placement: leaf.placement.to_occurrence_placement(),
+                quantity: i64::from(leaf.quantity),
+            })
+            .collect();
     let definitions = outcome
         .bodies
         .iter()

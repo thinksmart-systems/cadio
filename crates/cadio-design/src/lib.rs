@@ -135,10 +135,25 @@ pub fn emit_with_assemblies(
 ) -> Result<Document, String> {
     manifest.validate_entries(parts, assemblies)?;
     let mut document = emit(parts, manifest);
-    emit_assemblies_into(&mut document, assemblies, &|name| {
-        definition_of(parts, name)
-    })?;
+    let placements = part_placements(parts);
+    emit_assemblies_into(
+        &mut document,
+        assemblies,
+        &|name| definition_of(parts, name),
+        &placements,
+    )?;
     Ok(document)
+}
+
+/// The non-origin local placement each part defines, keyed by part name.
+pub(crate) fn part_placements(parts: &[Part]) -> std::collections::BTreeMap<String, Placement> {
+    parts
+        .iter()
+        .filter_map(|part| {
+            let placement = part.placement();
+            (placement != Placement::origin()).then(|| (part.name().to_owned(), placement))
+        })
+        .collect()
 }
 
 /// An in-place edit changes its target. Its own statement ID never creates a body.
@@ -169,11 +184,12 @@ pub(crate) fn emit_assemblies_into(
     document: &mut Document,
     assemblies: &[Assembly],
     definition_of: &dyn Fn(&str) -> Option<String>,
+    part_placements: &std::collections::BTreeMap<String, Placement>,
 ) -> Result<(), String> {
     // A nested assembly is expanded here: the program states where each leaf instance sits, with
     // every parent's placement and declared mate composed, so a replay and a check read one level
     // of instances.
-    for leaf in Assembly::try_leaves(assemblies)? {
+    for leaf in Assembly::try_leaves_with_part_placements(assemblies, part_placements)? {
         document.push(leaf.record(assemblies, definition_of(&leaf.definition))?);
     }
     for assembly in assemblies {

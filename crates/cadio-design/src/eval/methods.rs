@@ -436,6 +436,51 @@ impl EvalCtx<'_> {
                 });
                 Ok(Value::Assembly(ta))
             }
+            "place_assembly" => {
+                check_arity(method, args, 2, span, self.source)?;
+                let sub_assembly = match &args[0] {
+                    Value::Assembly(sub) => sub.assembly.clone(),
+                    Value::Str(name) => self
+                        .assemblies
+                        .iter()
+                        .find(|assembly| assembly.assembly.name() == name)
+                        .map(|assembly| assembly.assembly.clone())
+                        .ok_or_else(|| {
+                            self.source.err(
+                                arg_exprs[0].span(),
+                                format!("unknown assembly `{name}` in `.place_assembly(...)`"),
+                            )
+                        })?,
+                    other => {
+                        return Err(self.source.err(
+                            arg_exprs[0].span(),
+                            format!(
+                                "`.place_assembly(...)` expects an `Assembly`, found {}",
+                                value_kind_name(other)
+                            ),
+                        ));
+                    }
+                };
+                let Value::Placement(p) = &args[1] else {
+                    return Err(self.source.err(
+                        arg_exprs[1].span(),
+                        "`.place_assembly(...)` expects a `Placement`",
+                    ));
+                };
+                let before = ta.assembly.occurrences().len();
+                ta.assembly = ta
+                    .assembly
+                    .place_assembly(&sub_assembly, p.placement)
+                    .map_err(|err| self.source.err(span, err))?;
+                for occ in &ta.assembly.occurrences()[before..] {
+                    ta.occurrence_metas.push(locked_placement_meta(
+                        occ.placement,
+                        line,
+                        "composed by place_assembly",
+                    ));
+                }
+                Ok(Value::Assembly(ta))
+            }
             "fit" => {
                 check_arity(method, args, 4, span, self.source)?;
                 let a = expect_str(&args[0], arg_exprs[0].span(), self.source)?;

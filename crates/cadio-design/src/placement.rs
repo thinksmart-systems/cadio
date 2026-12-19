@@ -76,7 +76,6 @@ impl Placement {
         self.roll
     }
 
-    /// How far the part sits from the origin, in millimetres.
     /// The body this placement stands: turned about its own origin, then moved.
     ///
     /// The spin, the tilt and the roll are which way the body's own coordinates point; the
@@ -99,6 +98,7 @@ impl Placement {
         placed
     }
 
+    /// How far the part sits from the origin, in millimetres.
     pub fn offset(&self) -> [f64; 3] {
         self.offset
     }
@@ -145,34 +145,92 @@ impl Placement {
         }
     }
 
+    /// The rigid transform that applies `child` first and `parent` afterwards.
+    ///
+    /// The rotation product and translation match applying `child.transform_point` and then
+    /// `parent.transform_point` to every point to within floating-point rounding.
+    pub fn compose(parent: impl Into<Placement>, child: impl Into<Placement>) -> Self {
+        let parent = parent.into();
+        let child = child.into();
+        let parent_rot = parent.rotation_matrix();
+        let rot = mat_mul(parent_rot, child.rotation_matrix());
+        let moved = mat_vec(parent_rot, child.offset);
+        let offset = [
+            parent.offset[0] + moved[0],
+            parent.offset[1] + moved[1],
+            parent.offset[2] + moved[2],
+        ]
+        .map(clean_zero);
+        let (turn, tilt, roll) = cadio_model::OccurrencePlacement::angles_from_rotation_matrix(rot);
+        Self {
+            offset,
+            turn: clean_zero(turn),
+            tilt: clean_zero(tilt),
+            roll: clean_zero(roll),
+        }
+    }
+
     /// This placement inside `outer`: the part is placed by `self`, then that is placed by `outer`.
     ///
     /// A nested assembly needs one placement per instance, and the instance is the leaf's own
     /// placement followed by each parent's. The angles compose as a rotation product and the
     /// offset as the point `self`'s translation takes through `outer`.
     pub fn then(&self, outer: &Placement) -> Placement {
-        Self::from_occurrence_placement(
-            outer
-                .to_occurrence_placement()
-                .compose(self.to_occurrence_placement()),
-        )
+        Self::compose(*outer, *self)
     }
 
     /// Where `outer` puts a point this placement's own coordinates state.
     pub fn offset_of_point(&self, point: [f64; 3]) -> [f64; 3] {
-        let (a, b) = (self.turn.to_radians(), self.tilt.to_radians());
-        let g = self.roll.to_radians();
-        let (sa, ca, sb, cb, sg, cg) = (a.sin(), a.cos(), b.sin(), b.cos(), g.sin(), g.cos());
+        self.transform_point(point)
+    }
+
+    /// Apply this placement to a point in the coordinates of the body it places.
+    pub fn transform_point(&self, point: [f64; 3]) -> [f64; 3] {
+        let rotated = mat_vec(self.rotation_matrix(), point);
         [
-            self.offset[0]
-                + (cg * ca + sg * sb * sa) * point[0]
-                + (-cg * sa + sg * sb * ca) * point[1]
-                + sg * cb * point[2],
-            self.offset[1] + cb * sa * point[0] + cb * ca * point[1] - sb * point[2],
-            self.offset[2]
-                + (-sg * ca + cg * sb * sa) * point[0]
-                + (sg * sa + cg * sb * ca) * point[1]
-                + cg * cb * point[2],
+            self.offset[0] + rotated[0],
+            self.offset[1] + rotated[1],
+            self.offset[2] + rotated[2],
         ]
     }
+
+    /// `Ry(roll) * Rx(tilt) * Rz(turn)`, the canonical rotation for this placement.
+    fn rotation_matrix(&self) -> [[f64; 3]; 3] {
+        let (sa, ca) = self.turn.to_radians().sin_cos();
+        let (sb, cb) = self.tilt.to_radians().sin_cos();
+        let (sg, cg) = self.roll.to_radians().sin_cos();
+        [
+            [cg * ca + sg * sb * sa, -cg * sa + sg * sb * ca, sg * cb],
+            [cb * sa, cb * ca, -sb],
+            [-sg * ca + cg * sb * sa, sg * sa + cg * sb * ca, cg * cb],
+        ]
+    }
+}
+
+impl From<&Placement> for Placement {
+    fn from(placement: &Placement) -> Self {
+        *placement
+    }
+}
+
+fn mat_mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mut out = [[0.0; 3]; 3];
+    for row in 0..3 {
+        for col in 0..3 {
+            out[row][col] = (0..3).map(|k| a[row][k] * b[k][col]).sum();
+        }
+    }
+    out
+}
+
+fn mat_vec(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    [
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    ]
+}
+
+fn clean_zero(value: f64) -> f64 {
+    if value.abs() < 1e-12 { 0.0 } else { value }
 }

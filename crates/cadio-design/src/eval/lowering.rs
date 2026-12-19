@@ -168,16 +168,24 @@ pub(super) fn build_evaluated_design(
         .map(|ta| ta.assembly.clone())
         .collect();
 
+    let part_placements = crate::part_placements(&raw_parts);
     let (leaves, driven_by) =
-        Assembly::try_solve_leaves(&raw_assemblies).map_err(|err| DslEvalError::new(1, 1, err))?;
+        Assembly::try_solve_leaves_with_part_placements(&raw_assemblies, &part_placements)
+            .map_err(|err| DslEvalError::new(1, 1, err))?;
     for leaf in leaves {
         let Some(&(assembly, index)) = leaf.path.last() else {
             continue;
         };
         let source = ctx.assemblies[assembly].occurrence_metas.get(index);
         let at_line = source.map_or(1, |m| m.line);
-        let meta_opt =
-            placement::mount_fields(&ctx.assemblies, &leaf, driven_by.get(&leaf.id), at_line);
+        let part_local = part_placements.get(&leaf.definition);
+        let meta_opt = placement::mount_fields(
+            &ctx.assemblies,
+            &leaf,
+            driven_by.get(&leaf.id),
+            at_line,
+            part_local,
+        );
         let resolved_def = crate::definition_of(&raw_parts, &leaf.definition);
         let record = leaf
             .record(&raw_assemblies, resolved_def.clone())
