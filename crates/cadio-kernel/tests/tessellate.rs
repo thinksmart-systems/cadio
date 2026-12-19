@@ -750,3 +750,102 @@ fn a_partial_loop_trimmed_conical_revolution_solid_meshes_closed_with_accurate_v
         "trimmed conical revolution mesh volume {meshed} vs {expected}"
     );
 }
+
+#[test]
+fn a_pointed_cone_revolve_tessellates_to_its_apex_with_outward_watertight_triangles() {
+    let (radius, height) = (19.5, 29.0);
+    let tol = Tolerance::default();
+    let body = cadio_kernel::revolve::revolve(
+        &cadio_kernel::revolve::ring_profile(0.0, radius, 0.0, height),
+        cadio_kernel::revolve::plane_for(cadio_model::Axis::Z),
+        cadio_model::Axis::Z,
+        tol,
+    )
+    .expect("a pointed solid cone");
+    let triangles = tessellate(&body, tol).expect("meshed");
+    assert!(
+        is_closed(&triangles),
+        "the conical wall and the base disc must form a closed mesh"
+    );
+
+    let mut lo = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut hi = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for triangle in &triangles {
+        for p in [triangle.a, triangle.b, triangle.c] {
+            lo = Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+            hi = Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+        }
+    }
+    assert!(
+        (hi.z - height).abs() < 1e-3,
+        "mesh reaches the apex at z={height}: max z is {}",
+        hi.z
+    );
+    assert!(
+        lo.z.abs() < 1e-6,
+        "mesh base stays on z=0: min z is {}",
+        lo.z
+    );
+    for (extreme, expected) in [
+        (lo.x, -radius),
+        (hi.x, radius),
+        (lo.y, -radius),
+        (hi.y, radius),
+    ] {
+        assert!(
+            (extreme - expected).abs() < 1e-3,
+            "cone bounding box coordinate {extreme} vs {expected}"
+        );
+    }
+
+    let mut lateral = 0usize;
+    for triangle in &triangles {
+        let ab = Vector3::new(
+            triangle.b.x - triangle.a.x,
+            triangle.b.y - triangle.a.y,
+            triangle.b.z - triangle.a.z,
+        );
+        let ac = Vector3::new(
+            triangle.c.x - triangle.a.x,
+            triangle.c.y - triangle.a.y,
+            triangle.c.z - triangle.a.z,
+        );
+        let normal = ab.cross(ac);
+        assert!(normal.length() > 1e-12, "no degenerate triangles");
+        let centroid = Point3::new(
+            (triangle.a.x + triangle.b.x + triangle.c.x) / 3.0,
+            (triangle.a.y + triangle.b.y + triangle.c.y) / 3.0,
+            (triangle.a.z + triangle.b.z + triangle.c.z) / 3.0,
+        );
+        let radial = centroid.x.hypot(centroid.y);
+        let on_lateral_surface = [triangle.a.z, triangle.b.z, triangle.c.z]
+            .iter()
+            .any(|z| *z > 1.0);
+        if on_lateral_surface {
+            lateral += 1;
+            assert!(
+                radial > 0.0,
+                "lateral triangle centroid must be off the cone axis"
+            );
+            let outward = Vector3::new(centroid.x / radial, centroid.y / radial, radius / height)
+                .normalized()
+                .expect("outward normal direction");
+            let unit = normal.normalized().expect("triangle normal");
+            assert!(
+                unit.dot(outward) > 0.9,
+                "lateral triangle normal {unit:?} is not outward at centroid {centroid:?}"
+            );
+        }
+    }
+    assert!(
+        lateral > 0,
+        "the conical surface above z=1 must be tessellated, not only the base disc"
+    );
+
+    let exact_volume = std::f64::consts::PI * radius * radius * height / 3.0;
+    let meshed_volume = mesh_volume(&triangles);
+    assert!(
+        (meshed_volume - exact_volume).abs() / exact_volume < 1e-3,
+        "cone mesh volume {meshed_volume} vs exact {exact_volume}"
+    );
+}
