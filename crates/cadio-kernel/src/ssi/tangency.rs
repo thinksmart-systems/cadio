@@ -123,9 +123,46 @@ pub(super) fn evaluate_d2(surface: &SurfaceDef, u: f64, v: f64) -> SurfaceD2 {
                 normal: du.cross(dv).normalized().unwrap_or(Vector3::ZERO),
             }
         }
-        SurfaceDef::Extrusion { .. }
-        | SurfaceDef::Revolution { .. }
-        | SurfaceDef::Offset { .. } => {
+        SurfaceDef::Extrusion {
+            generator,
+            direction,
+        } => {
+            let along = direction.normalized().unwrap_or(Vector3::ZERO);
+            let (first, second) = crate::surface_eval::generator_derivatives(generator, u);
+            let du = first;
+            let dv = along;
+            SurfaceD2 {
+                point: generator.point_at(u) + along * v,
+                du,
+                dv,
+                duu: second,
+                duv: Vector3::ZERO,
+                dvv: Vector3::ZERO,
+                normal: du.cross(dv).normalized().unwrap_or(Vector3::ZERO),
+            }
+        }
+        SurfaceDef::Revolution {
+            axis_origin,
+            axis_dir,
+            generator,
+        } => {
+            let axis = axis_dir.normalized().unwrap_or(Vector3::ZERO);
+            let offset = generator.point_at(v) - *axis_origin;
+            let (first, second) = crate::surface_eval::generator_derivatives(generator, v);
+            let turned = rodrigues(offset, axis, u);
+            let du = axis.cross(turned);
+            let dv = rodrigues(first, axis, u);
+            SurfaceD2 {
+                point: *axis_origin + turned,
+                du,
+                dv,
+                duu: axis.cross(du),
+                duv: axis.cross(dv),
+                dvv: rodrigues(second, axis, u),
+                normal: du.cross(dv).normalized().unwrap_or(Vector3::ZERO),
+            }
+        }
+        SurfaceDef::Offset { .. } => {
             let h = 1e-5;
             let c = surface.eval(u, v);
             let up = surface.eval(u + h, v);
@@ -146,6 +183,13 @@ pub(super) fn evaluate_d2(surface: &SurfaceDef, u: f64, v: f64) -> SurfaceD2 {
     }
 }
 
+/// `offset` turned about the unit `axis` by `angle`, by Rodrigues' formula.
+fn rodrigues(offset: Vector3, axis: Vector3, angle: f64) -> Vector3 {
+    let (sin, cos) = angle.sin_cos();
+    offset * cos + axis.cross(offset) * sin + axis * (axis.dot(offset) * (1.0 - cos))
+}
+
+#[derive(Debug)]
 pub(super) enum TangencyKind {
     Elliptic { point: Point3, normal: Vector3 },
     Hyperbolic { directions: [Vector3; 2] },

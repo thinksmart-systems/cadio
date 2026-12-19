@@ -101,6 +101,10 @@ pub(super) fn assemble_cells(
     let mut curves: Vec<CurveDef> = Vec::new();
     let mut edges: Vec<SharedEdge> = Vec::new();
     let mut edge_senses: Vec<Option<Sense>> = Vec::new();
+    let mut edge_uses: Vec<usize> = Vec::new();
+    let mut edge_origin: Vec<Option<(Side, EntityId)>> = Vec::new();
+    let mut edge_multi_face: Vec<bool> = Vec::new();
+    let mut edge_first_cell: Vec<usize> = Vec::new();
     let mut vertices = VertexTable {
         points: Vec::new(),
         merge: entity * 10.0,
@@ -165,7 +169,8 @@ pub(super) fn assemble_cells(
         }
     }
 
-    for cell in cells {
+    for (cell_index, cell) in cells.iter().enumerate() {
+        let cell_origin = single_origin(&cell.origins);
         let surface = surface_index(&mut surfaces, &cell.surface);
         let mut built_loops = Vec::new();
         for loop_ in &cell.loops {
@@ -174,9 +179,19 @@ pub(super) fn assemble_cells(
                 let from = vertices.id_of(coedge.from, &mut builder);
                 let to = vertices.id_of(coedge.to, &mut builder);
                 let pair = ordered_pair(from, to);
-                let found = edges.iter().position(|edge| {
-                    ordered_pair(edge.vertices[0], edge.vertices[1]) == pair
-                        && edge_curve_match(&edge.curve, &coedge.curve, tolerance).is_some()
+                let found = edges.iter().enumerate().find_map(|(index, edge)| {
+                    // A cut that split one original face leaves its sub-faces sharing that imprint;
+                    // another body's imprint on the same line is its own edge, not this face's.
+                    let other_body_imprint = edge_uses[index] >= 2
+                        && edge_multi_face[index]
+                        && matches!(
+                            (edge_origin[index], cell_origin),
+                            (Some(owner), Some(cell_orig)) if owner != cell_orig
+                        );
+                    (!other_body_imprint
+                        && ordered_pair(edge.vertices[0], edge.vertices[1]) == pair
+                        && edge_curve_match(&edge.curve, &coedge.curve, tolerance).is_some())
+                    .then_some(index)
                 });
                 let (edge_index, same_direction) = match found {
                     Some(index) => {
@@ -199,6 +214,10 @@ pub(super) fn assemble_cells(
                             vertices: [from, to],
                         });
                         edge_senses.push(None);
+                        edge_uses.push(0);
+                        edge_origin.push(cell_origin);
+                        edge_multi_face.push(false);
+                        edge_first_cell.push(cell_index);
                         (edges.len() - 1, true)
                     }
                 };
@@ -249,6 +268,13 @@ pub(super) fn assemble_cells(
                 let sense = if turned { sense.flipped() } else { sense };
                 if edge_senses[edge_index].is_none() {
                     edge_senses[edge_index] = Some(sense);
+                }
+                edge_uses[edge_index] += 1;
+                if edge_first_cell[edge_index] != cell_index {
+                    edge_multi_face[edge_index] = true;
+                }
+                if edge_origin[edge_index] != cell_origin {
+                    edge_origin[edge_index] = None;
                 }
                 built.push(MaterializedCoedge {
                     edge: edge_index,
@@ -650,6 +676,12 @@ pub(super) fn curve_index(curves: &mut Vec<CurveDef>, curve: &CurveDef) -> usize
     }
     curves.push(curve.clone());
     curves.len() - 1
+}
+
+fn single_origin(origins: &BTreeSet<(Side, EntityId)>) -> Option<(Side, EntityId)> {
+    let mut iter = origins.iter();
+    let first = *iter.next()?;
+    iter.next().is_none().then_some(first)
 }
 
 pub(super) fn ordered_pair(one: EntityId, two: EntityId) -> (u64, u64) {

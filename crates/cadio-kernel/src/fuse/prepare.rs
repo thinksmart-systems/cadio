@@ -579,15 +579,55 @@ pub(super) fn outside_trim(
     branch: &crate::ssi::SsiBranch,
     tolerance: Tolerance,
 ) -> bool {
+    let curve = &branch.curve_3d;
+    let [low, high] = curve.domain();
+    outside_trim_hull(
+        body,
+        face,
+        domain,
+        &curve.control,
+        curve.point_at((low + high) * 0.5),
+        branch.max_error,
+        tolerance,
+    )
+}
+
+pub(super) fn outside_trim_curve(
+    body: &Body,
+    face: &Face,
+    domain: Domain,
+    curve: &cadio_model::CurveDef,
+    max_error: f64,
+    tolerance: Tolerance,
+) -> bool {
+    let points = [curve.point_at(0.0), curve.point_at(1.0)];
+    outside_trim_hull(
+        body,
+        face,
+        domain,
+        &points,
+        curve.point_at(0.5),
+        max_error,
+        tolerance,
+    )
+}
+
+fn outside_trim_hull(
+    body: &Body,
+    face: &Face,
+    domain: Domain,
+    control: &[Point3],
+    midpoint: Point3,
+    max_error: f64,
+    tolerance: Tolerance,
+) -> bool {
     let Some(surface @ SurfaceDef::Plane { .. }) = body.surface(face.surface) else {
         return false;
     };
     let origin = surface
         .eval((domain.u0 + domain.u1) * 0.5, (domain.v0 + domain.v1) * 0.5)
         .point;
-    let curve = &branch.curve_3d;
-    let [low, high] = curve.domain();
-    let Some(axis) = (curve.point_at((low + high) * 0.5) - origin).normalized() else {
+    let Some(axis) = (midpoint - origin).normalized() else {
         return false;
     };
     let project = |p: Point3| (p - origin).dot(axis);
@@ -610,6 +650,6 @@ pub(super) fn outside_trim(
         };
         bound = bound.max(extent + edge.tolerance.linear());
     }
-    let margin = tolerance.linear().max(face.tolerance.linear()) + branch.max_error;
-    bound.is_finite() && curve.control.iter().all(|&p| project(p) > bound + margin)
+    let margin = tolerance.linear().max(face.tolerance.linear()) + max_error;
+    bound.is_finite() && control.iter().all(|&p| project(p) > bound + margin)
 }

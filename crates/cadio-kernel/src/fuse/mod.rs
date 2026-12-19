@@ -54,6 +54,7 @@ mod multi;
 mod post;
 mod prepare;
 mod split;
+mod tangent;
 
 use assemble::*;
 use cells::*;
@@ -61,6 +62,7 @@ use multi::*;
 use post::*;
 use prepare::*;
 use split::*;
+use tangent::*;
 
 pub use multi::general_fuse_many;
 
@@ -239,11 +241,10 @@ pub(crate) fn fuse_region(
     let bounds_b = face_bounds(&prepared_b.body, &faces_b, tolerance)?;
     let pairs = overlapping_pairs(&bounds_a, &bounds_b);
 
-    // shortcut: a crossing clipped to *one piece* of a periodic surface states the piece, and the
-    // restated circle is that piece's arc. Two faces on either side of one rim state the same branch
-    // and therefore the same arc; a body whose rim is stated twice with different arcs (the marcher
-    // clipping the same circle differently for two pairs of a seam-patched chart) is not welded
-    // here — `ssi` would have to state the branch once. Upgrade when the marcher clips per branch.
+    // A crossing clipped to *one piece* of a periodic surface states that piece's arc. Each face
+    // keeps the branch's own fitted pcurve, and the march pins a boundary endpoint to the shared
+    // seam to parameter convergence, so complementary arcs across a seam-patched chart meet at
+    // the same endpoint and state the same crossing.
     let mut cuts_a: Vec<Vec<SplitCurve>> = vec![Vec::new(); faces_a.len()];
     let mut cuts_b: Vec<Vec<SplitCurve>> = vec![Vec::new(); faces_b.len()];
     let mut coincident_a: BTreeMap<usize, Vec<(usize, bool)>> = BTreeMap::new();
@@ -346,9 +347,42 @@ pub(crate) fn fuse_region(
                     push_unique_cut(&mut cuts_b[index_b], cut_b, tolerance);
                 }
             }
-            SsiOutcome::Disjoint
-            | SsiOutcome::TangentPoint { .. }
-            | SsiOutcome::TangentLine { .. } => {}
+            SsiOutcome::TangentLine { origin, direction } => {
+                if let Some((cut_a, cut_b)) = tangent_line_cuts(
+                    &prepared_a.body,
+                    face_a,
+                    surface_a,
+                    domain_a,
+                    &prepared_b.body,
+                    face_b,
+                    surface_b,
+                    domain_b,
+                    origin,
+                    direction,
+                    tolerance,
+                ) {
+                    if outside_trim_curve(
+                        &prepared_a.body,
+                        face_a,
+                        domain_a,
+                        &cut_a.curve_3d,
+                        0.0,
+                        tolerance,
+                    ) || outside_trim_curve(
+                        &prepared_b.body,
+                        face_b,
+                        domain_b,
+                        &cut_b.curve_3d,
+                        0.0,
+                        tolerance,
+                    ) {
+                        continue;
+                    }
+                    push_unique_cut(&mut cuts_a[index_a], cut_a, tolerance);
+                    push_unique_cut(&mut cuts_b[index_b], cut_b, tolerance);
+                }
+            }
+            SsiOutcome::Disjoint | SsiOutcome::TangentPoint { .. } => {}
         }
     }
 
@@ -851,9 +885,42 @@ fn split_solid_by_sheet_with_options(
                     push_unique_cut(&mut cuts_sheet[index_sheet], cut, tolerance);
                 }
             }
-            SsiOutcome::Disjoint
-            | SsiOutcome::TangentPoint { .. }
-            | SsiOutcome::TangentLine { .. } => {}
+            SsiOutcome::TangentLine { origin, direction } => {
+                if let Some((solid_cut, sheet_cut)) = tangent_line_cuts(
+                    &prepared_solid.body,
+                    face_solid,
+                    surface_solid,
+                    domain_solid,
+                    &prepared_sheet.body,
+                    face_sheet,
+                    surface_sheet,
+                    domain_sheet,
+                    origin,
+                    direction,
+                    tolerance,
+                ) {
+                    if outside_trim_curve(
+                        &prepared_solid.body,
+                        face_solid,
+                        domain_solid,
+                        &solid_cut.curve_3d,
+                        0.0,
+                        tolerance,
+                    ) || outside_trim_curve(
+                        &prepared_sheet.body,
+                        face_sheet,
+                        domain_sheet,
+                        &sheet_cut.curve_3d,
+                        0.0,
+                        tolerance,
+                    ) {
+                        continue;
+                    }
+                    push_unique_cut(&mut cuts_solid[index_solid], solid_cut, tolerance);
+                    push_unique_cut(&mut cuts_sheet[index_sheet], sheet_cut, tolerance);
+                }
+            }
+            SsiOutcome::Disjoint | SsiOutcome::TangentPoint { .. } => {}
         }
     }
 
