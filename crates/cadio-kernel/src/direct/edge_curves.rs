@@ -193,8 +193,238 @@ pub(super) fn recompute_edge_curve(
                 ))
             }
         }
+        (
+            SurfaceDef::Plane {
+                origin: p_orig,
+                normal: p_norm,
+            },
+            SurfaceDef::Torus {
+                centre,
+                axis,
+                major_radius,
+                minor_radius,
+            },
+        )
+        | (
+            SurfaceDef::Torus {
+                centre,
+                axis,
+                major_radius,
+                minor_radius,
+            },
+            SurfaceDef::Plane {
+                origin: p_orig,
+                normal: p_norm,
+            },
+        ) => intersect_plane_torus(
+            *p_orig,
+            *p_norm,
+            *centre,
+            *axis,
+            *major_radius,
+            *minor_radius,
+            old_curve,
+            p0,
+            p1,
+            is_closed_edge,
+            tol,
+        ),
+        (
+            SurfaceDef::Cylinder {
+                origin: c_orig,
+                axis: c_ax,
+                radius,
+            },
+            SurfaceDef::Torus {
+                centre,
+                axis,
+                major_radius,
+                minor_radius,
+            },
+        )
+        | (
+            SurfaceDef::Torus {
+                centre,
+                axis,
+                major_radius,
+                minor_radius,
+            },
+            SurfaceDef::Cylinder {
+                origin: c_orig,
+                axis: c_ax,
+                radius,
+            },
+        ) => intersect_cylinder_torus(
+            *c_orig,
+            *c_ax,
+            *radius,
+            *centre,
+            *axis,
+            *major_radius,
+            *minor_radius,
+            old_curve,
+            p0,
+            p1,
+            is_closed_edge,
+            tol,
+        ),
         _ => recompute_edge_curve_via_ssi(s_a, s_b, p0, p1, is_closed_edge, tol),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn intersect_plane_torus(
+    p_orig: Point3,
+    p_norm: Vector3,
+    centre: Point3,
+    axis: Vector3,
+    major_radius: f64,
+    minor_radius: f64,
+    old_curve: &CurveDef,
+    p0: Point3,
+    p1: Point3,
+    is_closed_edge: bool,
+    tol: f64,
+) -> Result<CurveDef, KernelError> {
+    let pn = p_norm.normalized().ok_or(KernelError::Degenerate {
+        what: "zero plane normal",
+    })?;
+    let ax = axis.normalized().ok_or(KernelError::Degenerate {
+        what: "zero torus axis",
+    })?;
+    if pn.cross(ax).length() > 1e-7 {
+        return Err(unsupported(
+            "non-axial plane-torus intersection is outside this closure",
+        ));
+    }
+    let along = (p_orig - centre).dot(ax);
+    let h2 = minor_radius * minor_radius - along * along;
+    if h2 < -tol * tol {
+        return Err(KernelError::Degenerate {
+            what: "plane misses the torus",
+        });
+    }
+    let h = h2.max(0.0).sqrt();
+    let off = p0 - centre;
+    let seed_radial = (off - ax * off.dot(ax)).length();
+    let outer = major_radius + h;
+    let inner = major_radius - h;
+    let radius = if inner > tol && (seed_radial - inner).abs() < (seed_radial - outer).abs() {
+        inner
+    } else {
+        outer
+    };
+    let circle_centre = centre + ax * along;
+    let old_normal = match old_curve {
+        CurveDef::Circle { normal, .. } => *normal,
+        _ => ax,
+    };
+    if is_closed_edge {
+        let (start, span) = match old_curve {
+            CurveDef::Circle { start, span, .. } => (*start, *span),
+            _ => (0.0, std::f64::consts::TAU),
+        };
+        return Ok(CurveDef::Circle {
+            centre: circle_centre,
+            normal: old_normal,
+            radius,
+            start,
+            span,
+        });
+    }
+    let ccw = match old_curve {
+        CurveDef::Circle { span, .. } => *span >= 0.0,
+        _ => true,
+    };
+    Ok(CurveDef::arc_between(
+        circle_centre,
+        old_normal,
+        radius,
+        p0,
+        p1,
+        ccw,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn intersect_cylinder_torus(
+    c_orig: Point3,
+    c_ax: Vector3,
+    radius: f64,
+    centre: Point3,
+    axis: Vector3,
+    major_radius: f64,
+    minor_radius: f64,
+    old_curve: &CurveDef,
+    p0: Point3,
+    p1: Point3,
+    is_closed_edge: bool,
+    tol: f64,
+) -> Result<CurveDef, KernelError> {
+    let cax = c_ax.normalized().ok_or(KernelError::Degenerate {
+        what: "zero cylinder axis",
+    })?;
+    let ax = axis.normalized().ok_or(KernelError::Degenerate {
+        what: "zero torus axis",
+    })?;
+    if cax.cross(ax).length() > 1e-7 {
+        return Err(unsupported(
+            "non-parallel cylinder-torus intersection is outside this closure",
+        ));
+    }
+    let offset = centre - c_orig;
+    let perp = offset - ax * offset.dot(ax);
+    let c_offset = c_orig - centre;
+    let c_perp = c_offset - ax * c_offset.dot(ax);
+    if perp.length().max(c_perp.length()) > tol.max(1e-7) {
+        return Err(unsupported(
+            "coaxial cylinder-torus intersection is outside this closure",
+        ));
+    }
+    let radial_diff = radius - major_radius;
+    let h2 = minor_radius * minor_radius - radial_diff * radial_diff;
+    if h2 < -tol * tol {
+        return Err(KernelError::Degenerate {
+            what: "cylinder misses the torus",
+        });
+    }
+    let h = h2.max(0.0).sqrt();
+    let seed_axial = (p0 - centre).dot(ax);
+    let axial = if (seed_axial + h).abs() < (seed_axial - h).abs() {
+        -h
+    } else {
+        h
+    };
+    let circle_centre = centre + ax * axial;
+    let old_normal = match old_curve {
+        CurveDef::Circle { normal, .. } => *normal,
+        _ => ax,
+    };
+    if is_closed_edge {
+        let (start, span) = match old_curve {
+            CurveDef::Circle { start, span, .. } => (*start, *span),
+            _ => (0.0, std::f64::consts::TAU),
+        };
+        return Ok(CurveDef::Circle {
+            centre: circle_centre,
+            normal: old_normal,
+            radius,
+            start,
+            span,
+        });
+    }
+    let ccw = match old_curve {
+        CurveDef::Circle { span, .. } => *span >= 0.0,
+        _ => true,
+    };
+    Ok(CurveDef::arc_between(
+        circle_centre,
+        old_normal,
+        radius,
+        p0,
+        p1,
+        ccw,
+    ))
 }
 
 fn recompute_edge_curve_via_ssi(

@@ -556,6 +556,208 @@ fn newell_normal(points: &[Point3]) -> Option<Vector3> {
     sum.normalized()
 }
 
+/// Concatenate `patches` along `v` into a single `NurbsSurface` with `continuity` (`G1` or `G2`).
+///
+/// Each patch is transposed so its `v` direction becomes `u`, joined by [`concatenate_surfaces_u`],
+/// and transposed back.
+pub fn concatenate_surfaces_v(
+    patches: &[NurbsSurface],
+    continuity: Continuity,
+    tol: f64,
+) -> Result<NurbsSurface, KernelError> {
+    let transposed: Vec<NurbsSurface> = patches
+        .iter()
+        .map(transpose_surface)
+        .collect::<Result<_, _>>()?;
+    let joined = concatenate_surfaces_u(&transposed, continuity, tol)?;
+    transpose_surface(&joined)
+}
+
+fn transpose_surface(surface: &NurbsSurface) -> Result<NurbsSurface, KernelError> {
+    checked_surface(surface)?;
+    let columns = surface.control[0].len();
+    let mut control = Vec::with_capacity(columns);
+    let mut weights = Vec::with_capacity(columns);
+    for column in 0..columns {
+        control.push(
+            surface
+                .control
+                .iter()
+                .map(|row| row[column])
+                .collect::<Vec<_>>(),
+        );
+        weights.push(
+            surface
+                .weights
+                .iter()
+                .map(|row| row[column])
+                .collect::<Vec<_>>(),
+        );
+    }
+    NurbsSurface::new(
+        surface.degree_v,
+        surface.degree_u,
+        control,
+        weights,
+        surface.knots_v.clone(),
+        surface.knots_u.clone(),
+    )
+    .map_err(|_| {
+        refused("a transposed surface that is not a well-formed rational B-spline surface")
+    })
+}
+
+/// Fit a polynomial tensor-product B-spline surface that interpolates `grid[i][j]`.
+///
+/// The global parameters are centripetal, averaged over the non-degenerate columns along `u` and
+/// rows along `v`; the knot vectors are the averaging knots of those parameters. The control net
+/// is recovered by two collocation solves: one along `u` for every column and one along `v` for
+/// every row.
+pub fn fit_nurbs_surface(
+    grid: &[Vec<Point3>],
+    degree_u: usize,
+    degree_v: usize,
+) -> Result<NurbsSurface, KernelError> {
+    if degree_u < 1 || degree_v < 1 {
+        return Err(refused(
+            "a surface fit needs positive degrees in both directions",
+        ));
+    }
+    let rows = grid.len();
+    if rows == 0 || rows <= degree_u {
+        return Err(refused(
+            "a surface fit grid needs more rows than its u degree",
+        ));
+    }
+    let cols = grid[0].len();
+    if cols == 0 || cols <= degree_v {
+        return Err(refused(
+            "a surface fit grid needs more columns than its v degree",
+        ));
+    }
+    if grid.iter().any(|row| row.len() != cols) {
+        return Err(refused("a surface fit grid that is not rectangular"));
+    }
+    for row in grid {
+        for point in row {
+            if !point.x.is_finite() || !point.y.is_finite() || !point.z.is_finite() {
+                return Err(refused("a surface fit grid with a non-finite point"));
+            }
+        }
+    }
+
+    let u_params = global_centripetal(grid, true);
+    let v_params = global_centripetal(grid, false);
+    let knots_u = averaging_knots(&u_params, degree_u);
+    let knots_v = averaging_knots(&v_params, degree_v);
+
+    let matrix_u: Vec<Vec<f64>> = u_params
+        .iter()
+        .map(|&u| basis::basis_row(&knots_u, degree_u, rows, u))
+        .collect();
+    let matrix_v: Vec<Vec<f64>> = v_params
+        .iter()
+        .map(|&v| basis::basis_row(&knots_v, degree_v, cols, v))
+        .collect();
+
+    let mut along_u = vec![vec![Point3::default(); cols]; rows];
+    for column in 0..cols {
+        let rhs = grid
+            .iter()
+            .map(|row| {
+                let point = row[column];
+                [point.x, point.y, point.z, 0.0]
+            })
+            .collect::<Vec<_>>();
+        let solved = basis::solve(matrix_u.clone(), rhs, 3)
+            .ok_or_else(|| refused("a surface fit whose u interpolation could not be solved"))?;
+        for (row, value) in solved.into_iter().enumerate() {
+            along_u[row][column] = Point3::new(value[0], value[1], value[2]);
+        }
+    }
+
+    let mut control = vec![vec![Point3::default(); cols]; rows];
+    for row in 0..rows {
+        let rhs = along_u[row]
+            .iter()
+            .map(|point| [point.x, point.y, point.z, 0.0])
+            .collect::<Vec<_>>();
+        let solved = basis::solve(matrix_v.clone(), rhs, 3)
+            .ok_or_else(|| refused("a surface fit whose v interpolation could not be solved"))?;
+        for (column, value) in solved.into_iter().enumerate() {
+            control[row][column] = Point3::new(value[0], value[1], value[2]);
+        }
+    }
+
+    let surface = NurbsSurface::new(
+        degree_u,
+        degree_v,
+        control,
+        vec![vec![1.0; cols]; rows],
+        knots_u,
+        knots_v,
+    )
+    .map_err(|_| refused("a fitted surface that is not a well-formed B-spline surface"))?;
+    checked_surface(&surface)?;
+    Ok(surface)
+}
+
+/// Global centripetal parameters along `u` (across columns) or `v` (across rows), averaged over
+/// the non-degenerate lines and normalized to `[0, 1]`.
+fn global_centripetal(grid: &[Vec<Point3>], along_u: bool) -> Vec<f64> {
+    let rows = grid.len();
+    let cols = grid[0].len();
+    let (count, lines) = if along_u { (rows, cols) } else { (cols, rows) };
+    let mut sums = vec![0.0_f64; count];
+    let mut used = 0usize;
+    for line in 0..lines {
+        let point = |index: usize| -> Point3 {
+            if along_u {
+                grid[index][line]
+            } else {
+                grid[line][index]
+            }
+        };
+        let mut cumulative = 0.0_f64;
+        let mut values = vec![0.0_f64; count];
+        for index in 1..count {
+            let step = point(index).distance(point(index - 1));
+            cumulative += step.sqrt();
+            values[index] = cumulative;
+        }
+        if cumulative > f64::MIN_POSITIVE && cumulative.is_finite() {
+            used += 1;
+            for index in 0..count {
+                sums[index] += values[index] / cumulative;
+            }
+        }
+    }
+    if used == 0 {
+        return (0..count)
+            .map(|index| index as f64 / (count - 1) as f64)
+            .collect();
+    }
+    (0..count)
+        .map(|index| (sums[index] / used as f64).clamp(0.0, 1.0))
+        .collect()
+}
+
+/// Averaging knot vector for `params` and `degree`, clamped with `degree + 1` zeros and ones.
+fn averaging_knots(params: &[f64], degree: usize) -> Vec<f64> {
+    let count = params.len();
+    let n = count - 1;
+    let mut knots = vec![0.0; degree + 1];
+    for j in 1..=n.saturating_sub(degree) {
+        let mut sum = 0.0;
+        for index in 0..degree {
+            sum += params[j + index];
+        }
+        knots.push(sum / degree as f64);
+    }
+    knots.extend(std::iter::repeat_n(1.0, degree + 1));
+    knots
+}
+
 // ---------------------------------------------------------------------------------------------
 // Surface extrapolation
 // ---------------------------------------------------------------------------------------------

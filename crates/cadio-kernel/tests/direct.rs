@@ -10,8 +10,8 @@ use cadio_kernel::mass::{area, volume};
 use cadio_kernel::revolve::revolve;
 use cadio_kernel::validate::validate;
 use cadio_model::{
-    Body, BodyKind, Builder, CurveDef, EntityId, Face, Loop, Plane, Point2, Point3, Profile,
-    Segment, Sense, Shell, SurfaceDef, Tolerance, Vector3,
+    Body, BodyKind, Builder, CurveDef, EntityId, Face, Loop, NurbsSurface, Plane, Point2, Point3,
+    Profile, Segment, Sense, Shell, SurfaceDef, Tolerance, Vector3,
 };
 
 fn make_box(w: f64, d: f64, h: f64) -> Body {
@@ -913,4 +913,125 @@ fn a_cap_edit_does_not_collapse_half_turn_walls() {
     assert_eq!(moved.face_count(), slot.face_count());
     assert!((volume(&moved) - (200. + 25. * PI) * 8.).abs() < 1e-8);
     assert!(offset_faces(&slot, &[top], -6.).is_err());
+}
+
+fn make_nurbs_top_box() -> (Body, EntityId) {
+    let bx = make_box(10.0, 10.0, 10.0);
+    let top = find_plane_face_by_normal(&bx, Vector3::new(0.0, 0.0, 1.0));
+    let mut control = Vec::new();
+    for i in 0..3 {
+        let x: f64 = match i {
+            0 => -6.0,
+            1 => 0.0,
+            _ => 6.0,
+        };
+        let mut row = Vec::new();
+        for j in 0..3 {
+            let y: f64 = match j {
+                0 => -6.0,
+                1 => 0.0,
+                _ => 6.0,
+            };
+            let z = 5.0 + 0.5 * (1.0 - (x / 6.0).powi(2)) * (1.0 - (y / 6.0).powi(2));
+            row.push(Point3::new(x, y, z));
+        }
+        control.push(row);
+    }
+    let surface = NurbsSurface::new(
+        2,
+        2,
+        control,
+        vec![vec![1.0; 3]; 3],
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+    )
+    .expect("nurbs top patch");
+    let body = replace_face(&bx, top, SurfaceDef::nurbs(surface), Sense::Forward)
+        .expect("replace box top with nurbs");
+    assert_eq!(validate(&body), Ok(()));
+    (body, top)
+}
+
+#[test]
+fn direct_operations_handle_toroidal_fillet_faces() {
+    let cyl = make_cylinder(5.0, 10.0);
+    let top_rim = cyl
+        .edges
+        .iter()
+        .find(|edge| {
+            matches!(
+                cyl.curve(edge.curve),
+                Some(CurveDef::Circle { centre, .. }) if centre.z > 0.0
+            )
+        })
+        .map(|edge| edge.id)
+        .expect("cylinder top rim");
+    let filleted = cadio_kernel::blend::fillet_edges(&cyl, &[top_rim], 2.0, Tolerance::default())
+        .expect("cylindrical rim fillet")
+        .body;
+    assert_eq!(validate(&filleted), Ok(()));
+    let torus_faces: Vec<EntityId> = filleted
+        .shells
+        .iter()
+        .flat_map(|shell| &shell.faces)
+        .filter(|face| {
+            matches!(
+                filleted.surface(face.surface),
+                Some(SurfaceDef::Torus { .. })
+            )
+        })
+        .map(|face| face.id)
+        .collect();
+    assert_eq!(
+        torus_faces.len(),
+        1,
+        "the rim fillet must contain one torus face"
+    );
+    let torus_face = torus_faces[0];
+    let SurfaceDef::Torus { minor_radius, .. } = filleted
+        .surface(filleted.face_by_id(torus_face.into()).unwrap().surface)
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    let minor_radius = *minor_radius;
+
+    let top = find_plane_face_by_normal(&filleted, Vector3::new(0.0, 0.0, 1.0));
+    let bottom = find_plane_face_by_normal(&filleted, Vector3::new(0.0, 0.0, -1.0));
+    let cyl_faces = find_cylinder_faces(&filleted);
+    assert_eq!(
+        cyl_faces.len(),
+        1,
+        "the filleted cylinder keeps one lateral face"
+    );
+
+    let moved = move_faces(&filleted, &[top, torus_face], Vector3::new(0.0, 0.0, 1.0))
+        .expect("move top and toroidal fillet together");
+    assert_eq!(validate(&moved), Ok(()));
+    let moved_bottom = move_faces(&filleted, &[bottom], Vector3::new(0.0, 0.0, -1.0))
+        .expect("move bottom of filleted cylinder");
+    assert_eq!(validate(&moved_bottom), Ok(()));
+
+    let offset = offset_faces(&filleted, &[top, cyl_faces[0], torus_face], 0.2)
+        .expect("offset filleted cylinder");
+    assert_eq!(validate(&offset), Ok(()));
+    let Some(SurfaceDef::Torus {
+        minor_radius: offset_minor,
+        ..
+    }) = offset.surface(offset.face_by_id(torus_face.into()).unwrap().surface)
+    else {
+        unreachable!()
+    };
+    assert!((offset_minor - (minor_radius + 0.2)).abs() < 1e-9);
+    assert!(offset_faces(&filleted, &[torus_face], -5.0).is_err());
+}
+
+#[test]
+fn direct_operations_handle_nurbs_freeform_faces() {
+    let (body, nurbs_face) = make_nurbs_top_box();
+    let moved =
+        move_faces(&body, &[nurbs_face], Vector3::new(0.0, 0.0, 1.0)).expect("move nurbs face");
+    assert_eq!(validate(&moved), Ok(()));
+    let offset = offset_faces(&body, &[nurbs_face], 0.2).expect("offset nurbs face");
+    assert_eq!(validate(&offset), Ok(()));
 }

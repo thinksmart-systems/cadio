@@ -12,10 +12,10 @@ use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
 use cadio_kernel::nurbs::evaluate;
 use cadio_kernel::nurbs_ops::{
     Continuity, CurveDerivatives2, SurfaceDerivatives2, SurfaceSide, concatenate_surfaces_u,
-    elevate_curve_degree, elevate_surface_degree_u, elevate_surface_degree_v, evaluate_curve_d2,
-    evaluate_surface_d2, extrapolate_surface, fill_n_sided_patch, fit_cubic_curve,
-    insert_curve_knot, insert_surface_knot_u, insert_surface_knot_v, split_curve, split_surface_u,
-    split_surface_v,
+    concatenate_surfaces_v, elevate_curve_degree, elevate_surface_degree_u,
+    elevate_surface_degree_v, evaluate_curve_d2, evaluate_surface_d2, extrapolate_surface,
+    fill_n_sided_patch, fit_cubic_curve, fit_nurbs_surface, insert_curve_knot,
+    insert_surface_knot_u, insert_surface_knot_v, split_curve, split_surface_u, split_surface_v,
 };
 use cadio_model::{NurbsCurve, NurbsSurface, Point3, Vector3};
 
