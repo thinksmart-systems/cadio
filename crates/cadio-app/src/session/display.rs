@@ -342,6 +342,17 @@ pub fn shell_is_closed(body: &Body) -> bool {
             .all(|(forward, reversed)| *forward == 1 && *reversed == 1)
 }
 
+/// Chord tolerance for display tessellation: a share of the body's own size, so a small 4 mm
+/// pipe and a metre-scale plate keep the same visual approximation instead of inheriting the
+/// geometry's coincidence tolerance (often 1e-7 mm) and exploding into tens of thousands of
+/// triangles per face.
+const DISPLAY_CHORD_SHARE: f64 = 1.0e-3;
+
+fn display_tolerance(body: &Body) -> cadio_model::Tolerance {
+    let linear = (body.extent() * DISPLAY_CHORD_SHARE).max(1.0e-4);
+    body.tolerance.with_linear(linear).unwrap_or(body.tolerance)
+}
+
 /// The band between an outer boundary and a hole inside it.
 ///
 /// Each point of the hole is joined to the outer boundary along the ray from the
@@ -720,7 +731,7 @@ fn push_rings_inner(
             let _tessellation =
                 crate::trace::Guard::new(crate::trace::start(), "cap triangulation");
             let meshes = triangulated.get_or_init(|| {
-                cadio_kernel::tessellate_faces(body, body.tolerance)
+                cadio_kernel::tessellate_faces(body, display_tolerance(body))
                     .map(|meshes| meshes.into_iter().collect())
                     .unwrap_or_default()
             });

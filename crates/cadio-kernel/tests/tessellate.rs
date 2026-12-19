@@ -849,3 +849,193 @@ fn a_pointed_cone_revolve_tessellates_to_its_apex_with_outward_watertight_triang
         "cone mesh volume {meshed_volume} vs exact {exact_volume}"
     );
 }
+
+/// A 4-arc circular profile swept along a bent degree-2 NURBS spine is the small pipe shape
+/// that exploded the Studio triangle buffer when display tessellation inherited the geometric
+/// coincidence tolerance. At display chord tolerance it must stay compact, closed, outward,
+/// accurate in volume and bounds, and within that chord tolerance of its surfaces.
+#[test]
+fn a_small_curved_swept_pipe_tessellates_compactly_and_watertight() {
+    use std::collections::BTreeMap;
+
+    use cadio_kernel::loft::{SweepOptions, sweep_along_curve};
+    use cadio_model::{CurveDef, NurbsCurve, SurfaceDef, Turn};
+
+    let radius = 4.0;
+    let corner = |x: f64, y: f64| Point2::new(x, y);
+    let arc = |from: Point2, to: Point2| Segment::Arc {
+        centre: Point2::new(0.0, 0.0),
+        radius,
+        from,
+        to,
+        turn: Turn::Ccw,
+    };
+    let profile = Profile::from_segments(vec![
+        arc(corner(radius, 0.0), corner(0.0, radius)),
+        arc(corner(0.0, radius), corner(-radius, 0.0)),
+        arc(corner(-radius, 0.0), corner(0.0, -radius)),
+        arc(corner(0.0, -radius), corner(radius, 0.0)),
+    ]);
+    let spine = NurbsCurve::new(
+        2,
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(25.0, 8.0, 0.0),
+            Point3::new(50.0, 0.0, 0.0),
+        ],
+        vec![1.0, 1.0, 1.0],
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+    )
+    .expect("a degree-2 spine");
+    let body = sweep_along_curve(
+        &profile,
+        &CurveDef::Nurbs(spine),
+        SweepOptions::default(),
+        Tolerance::default(),
+    )
+    .expect("a swept pipe");
+    let extent = body.extent();
+    assert!(
+        (45.0..70.0).contains(&extent),
+        "the pipe is roughly 50 mm long, extent {extent}"
+    );
+    // The same rule the display layer uses: a share of the body's own size.
+    let chord = extent * 1.0e-3;
+    let display = Tolerance::stated(chord, body.tolerance.angular(), body.tolerance.resolution())
+        .expect("a valid display tolerance");
+
+    let faces = cadio_kernel::tessellate_faces(&body, display).expect("pipe faces");
+    let mesh: Vec<_> = faces
+        .iter()
+        .flat_map(|(_, triangles)| triangles.iter().copied())
+        .collect();
+    assert!(
+        (100..3000).contains(&mesh.len()),
+        "a 4 mm pipe at display tolerance must be compact but smooth, got {} triangles",
+        mesh.len()
+    );
+    assert!(is_closed(&mesh), "the pipe mesh closes");
+
+    // Every directed edge has one opposite, so the closed mesh has one consistent outward
+    // winding rather than two halves flipped independently.
+    type Key = (i64, i64, i64);
+    type Edge = (Key, Key);
+    let key = |p: Point3| -> Key {
+        (
+            (p.x * 1e9).round() as i64,
+            (p.y * 1e9).round() as i64,
+            (p.z * 1e9).round() as i64,
+        )
+    };
+    let mut directed: BTreeMap<Edge, usize> = BTreeMap::new();
+    for triangle in &mesh {
+        let corners = [triangle.a, triangle.b, triangle.c];
+        let normal = (triangle.b - triangle.a).cross(triangle.c - triangle.a);
+        assert!(normal.length() > 1e-12, "no degenerate pipe triangles");
+        for index in 0..3 {
+            let one = key(corners[index]);
+            let two = key(corners[(index + 1) % 3]);
+            *directed.entry((one, two)).or_default() += 1;
+        }
+    }
+    assert!(
+        directed
+            .iter()
+            .all(|(edge, uses)| *uses == 1 && directed.get(&(edge.1, edge.0)) == Some(&1)),
+        "the pipe mesh winding is consistently outward on a closed surface"
+    );
+
+    let exact = mass::volume(&body);
+    let meshed = mesh_volume(&mesh);
+    assert!(meshed > 0.0, "outward winding encloses positive material");
+    let relative = (meshed - exact).abs() / exact;
+    assert!(
+        relative < 1.0e-2,
+        "display pipe volume {meshed} vs exact {exact} (relative {relative:.3e})"
+    );
+
+    // Accurate bounding box against a dense sample of the pipe's own surfaces.
+    let mut low = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut high = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for surface in &body.surfaces {
+        let SurfaceDef::Nurbs(patch) = surface else {
+            continue;
+        };
+        let ([u0, u1], [v0, v1]) = patch.domain();
+        for iu in 0..=64 {
+            for iv in 0..=64 {
+                let u = u0 + (u1 - u0) * iu as f64 / 64.0;
+                let v = v0 + (v1 - v0) * iv as f64 / 64.0;
+                let point = cadio_kernel::nurbs::evaluate(patch, u, v).0;
+                low = Point3::new(low.x.min(point.x), low.y.min(point.y), low.z.min(point.z));
+                high = Point3::new(
+                    high.x.max(point.x),
+                    high.y.max(point.y),
+                    high.z.max(point.z),
+                );
+            }
+        }
+    }
+    let mut mesh_low = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut mesh_high = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for triangle in &mesh {
+        for point in [triangle.a, triangle.b, triangle.c] {
+            mesh_low = Point3::new(
+                mesh_low.x.min(point.x),
+                mesh_low.y.min(point.y),
+                mesh_low.z.min(point.z),
+            );
+            mesh_high = Point3::new(
+                mesh_high.x.max(point.x),
+                mesh_high.y.max(point.y),
+                mesh_high.z.max(point.z),
+            );
+        }
+    }
+    for (measured, reference) in [
+        (mesh_low.x, low.x),
+        (mesh_low.y, low.y),
+        (mesh_low.z, low.z),
+        (mesh_high.x, high.x),
+        (mesh_high.y, high.y),
+        (mesh_high.z, high.z),
+    ] {
+        assert!(
+            (measured - reference).abs() <= 2.0 * chord,
+            "mesh bound {measured} vs dense surface bound {reference} (chord {chord})"
+        );
+    }
+
+    // Chord tolerance: each triangle centroid must sit within the display chord tolerance of
+    // the face's own surface.
+    let mut worst = 0.0_f64;
+    for (face_id, triangles) in &faces {
+        let face = body
+            .shells
+            .iter()
+            .flat_map(|shell| &shell.faces)
+            .find(|face| face.id == *face_id)
+            .expect("face id belongs to a face");
+        let SurfaceDef::Nurbs(patch) = body.surface(face.surface).expect("face surface") else {
+            panic!("pipe faces are NURBS");
+        };
+        for triangle in triangles {
+            let centroid = Point3::new(
+                (triangle.a.x + triangle.b.x + triangle.c.x) / 3.0,
+                (triangle.a.y + triangle.b.y + triangle.c.y) / 3.0,
+                (triangle.a.z + triangle.b.z + triangle.c.z) / 3.0,
+            );
+            let (u, v) = cadio_kernel::nurbs::invert(patch, centroid, chord)
+                .expect("triangle centroid projects onto its face surface within chord tolerance");
+            let error = cadio_kernel::nurbs::evaluate(patch, u, v)
+                .0
+                .distance(centroid);
+            worst = worst.max(error);
+            assert!(
+                error <= chord,
+                "triangle centroid chord error {error} exceeds display chord {chord}"
+            );
+        }
+    }
+    assert!(worst > 0.0, "a curved pipe has real chordal deviation");
+}

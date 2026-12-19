@@ -2,45 +2,227 @@ use super::*;
 
 /// Adaptive chordal and angular isoparametric discretizer for NURBS surfaces.
 ///
-/// Samples representative u/v iso-curves and recursively subdivides intervals whose 3D midpoint
-/// chordal sag exceeds `tolerance.linear()` or whose surface normal turns by more than the angular
-/// bound, so flat or gently curved patches use minimal steps instead of a fixed bounding-box cap.
+/// Representative u/v iso-curves are walked knot span by knot span and recursively subdivided at
+/// the midpoint while the 3D chordal sag exceeds `tolerance.linear()` or the surface normal turns
+/// by more than the angular bound. Flat spans therefore keep one chord, gently curved spans use
+/// only the steps their own curvature asks for, and the total per direction stays bounded.
 pub(super) struct ChordalPatchSampler {
     linear_tol: f64,
     angular_tol: f64,
     max_depth: usize,
 }
 
+/// Hard cap on intervals per parameter direction.
+const MAX_PATCH_STEPS: usize = 64;
+
+/// Deepest per-span midpoint recursion. A curved span that would need more than this falls back
+/// to the bounded uniform sampling below rather than growing without limit.
+const MAX_PATCH_DEPTH: usize = 6;
+
+/// Normal-turn floor for tessellation. `Tolerance::default().angular()` is a geometric
+/// coincidence bound (1e-9), not a display deflection angle.
+const MIN_TESSELLATION_ANGULAR_TOLERANCE: f64 = 0.05;
+
+/// The angular bound tessellation should use for a linear tolerance.
+///
+/// A very tight linear tolerance keeps the old ~2.9 degree bound. A coarse display tolerance
+/// relaxes the angular bound in step with the chord error, so a small circular profile is not
+/// forced to the tight-angle step count when the chordal sag already permits fewer segments.
+pub(super) fn tessellation_angular_tolerance(tolerance: Tolerance, linear_tol: f64) -> f64 {
+    tolerance
+        .angular()
+        .max(MIN_TESSELLATION_ANGULAR_TOLERANCE)
+        .max((linear_tol * 6.0).min(0.8))
+        .min(std::f64::consts::PI)
+}
+
 impl ChordalPatchSampler {
     pub(super) fn new(tolerance: Tolerance) -> Self {
+        let linear_tol = tolerance.linear().max(1e-12);
         Self {
-            linear_tol: tolerance.linear().max(1e-12),
-            // `Tolerance::default().angular()` is 1e-9 (geometric coincidence); floor tessellation
-            // normal-turn tolerance at ~2.86 deg while relaxing proportionally for coarse linear tolerances.
-            angular_tol: tolerance
-                .angular()
-                .max(0.05)
-                .max((tolerance.linear() * 0.8).min(0.8)),
-            max_depth: 5,
+            linear_tol,
+            angular_tol: tessellation_angular_tolerance(tolerance, linear_tol),
+            max_depth: MAX_PATCH_DEPTH,
         }
     }
 
     pub(super) fn iso_steps(&self, surface: &cadio_model::NurbsSurface) -> (usize, usize) {
+        let steps_for = |along_u: bool| {
+            let positions = self.positions(surface, along_u);
+            let closed = crate::nurbs_intersect::closes_along(surface, along_u);
+            if closed {
+                positions.len()
+            } else {
+                positions.len().saturating_sub(1)
+            }
+            .max(2)
+        };
+        (steps_for(true), steps_for(false))
+    }
+
+    /// Parameter positions along one direction: the exact C0 knot breaks plus the midpoints the
+    /// recursive sag/angle test asked for. When the adaptive count would exceed `MAX_PATCH_STEPS`,
+    /// fall back to that many uniform intervals (plus the breaks) so a tight tolerance cannot
+    /// explode a face.
+    pub(super) fn positions(&self, surface: &cadio_model::NurbsSurface, along_u: bool) -> Vec<f64> {
         let ([u0, u1], [v0, v1]) = surface.domain();
-        let u_mid = 0.5 * (u0 + u1);
-        let v_mid = 0.5 * (v0 + v1);
+        let (t0, t1, o0, o1) = if along_u {
+            (u0, u1, v0, v1)
+        } else {
+            (v0, v1, u0, u1)
+        };
+        let (knots, degree) = if along_u {
+            (&surface.knots_u, surface.degree_u)
+        } else {
+            (&surface.knots_v, surface.degree_v)
+        };
+        let closed = crate::nurbs_intersect::closes_along(surface, along_u);
+        let mut breaks = vec![t0];
+        breaks.extend(c0_interior_knots(knots, degree, [t0, t1]));
+        breaks.push(t1);
+        breaks.sort_by(f64::total_cmp);
+        breaks.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
 
-        let mut steps_u = 2usize;
-        for &v in &[v0, v_mid, v1] {
-            steps_u = steps_u.max(self.curve_steps(surface, true, u0, u1, v));
+        let fixed_samples = [o0, 0.5 * (o0 + o1), o1];
+        let mut split_positions = Vec::new();
+        let mut overflow = false;
+        let mut curved = false;
+        for span in breaks.windows(2) {
+            let mut span_splits = Vec::new();
+            for &fixed in &fixed_samples {
+                let mut curve_splits = Vec::new();
+                self.collect_subdivisions(
+                    surface,
+                    along_u,
+                    span[0],
+                    span[1],
+                    fixed,
+                    0,
+                    &mut curve_splits,
+                    &mut overflow,
+                    &mut curved,
+                );
+                if overflow {
+                    break;
+                }
+                span_splits.extend(curve_splits);
+            }
+            if overflow {
+                break;
+            }
+            span_splits.sort_by(f64::total_cmp);
+            span_splits.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
+            split_positions.extend(span_splits);
+            if breaks.len() - 1 + split_positions.len() > MAX_PATCH_STEPS {
+                overflow = true;
+                break;
+            }
         }
 
-        let mut steps_v = 2usize;
-        for &u in &[u0, u_mid, u1] {
-            steps_v = steps_v.max(self.curve_steps(surface, false, v0, v1, u));
-        }
+        let mut positions = if overflow {
+            let count = if closed {
+                MAX_PATCH_STEPS
+            } else {
+                MAX_PATCH_STEPS + 1
+            };
+            let span = t1 - t0;
+            (0..count)
+                .map(|step| t0 + span * step as f64 / MAX_PATCH_STEPS as f64)
+                .collect::<Vec<_>>()
+        } else {
+            let mut positions = breaks.clone();
+            positions.extend(split_positions);
+            positions.sort_by(f64::total_cmp);
+            positions.dedup_by(|a, b| (*a - *b).abs() <= 1e-12 * (t1 - t0).abs().max(1.0));
+            if closed {
+                positions.retain(|t| (t1 - *t).abs() > 1e-12 * (t1 - t0).abs().max(1.0));
+            }
+            positions
+        };
 
-        (steps_u, steps_v)
+        if closed {
+            if positions.len() < 2 {
+                positions = uniform_positions([t0, t1], 4);
+            }
+            return positions;
+        }
+        if positions.len() < 2 {
+            positions = vec![t0, t1];
+        }
+        if curved && positions.len() == 2 {
+            positions.insert(1, 0.5 * (t0 + t1));
+        }
+        positions
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_subdivisions(
+        &self,
+        surface: &cadio_model::NurbsSurface,
+        along_u: bool,
+        ta: f64,
+        tb: f64,
+        fixed: f64,
+        depth: usize,
+        splits: &mut Vec<f64>,
+        overflow: &mut bool,
+        curved: &mut bool,
+    ) {
+        if *overflow || depth >= self.max_depth {
+            return;
+        }
+        let tm = 0.5 * (ta + tb);
+        let eps = (tb - ta) * 1e-6;
+        let eval = |t: f64| {
+            if along_u {
+                crate::nurbs::evaluate(surface, t, fixed)
+            } else {
+                crate::nurbs::evaluate(surface, fixed, t)
+            }
+        };
+        let (pa, _, _) = eval(ta);
+        let (pm, dum, dvm) = eval(tm);
+        let (pb, _, _) = eval(tb);
+        // Sample endpoint normals slightly inside `(ta, tb)` so C0 corner knots do not
+        // pull an adjacent span's normal into a flat span.
+        let (_, dua, dva) = eval(ta + eps);
+        let (_, dub, dvb) = eval(tb - eps);
+
+        let sag = point_to_segment_distance(pm, pa, pb);
+        let angle = max_normal_turn((dua, dva), (dum, dvm), (dub, dvb));
+        if sag > 1e-8 * (1.0 + pa.distance(pb)) || angle > 1e-6 {
+            *curved = true;
+        }
+        if sag <= self.linear_tol && angle <= self.angular_tol {
+            return;
+        }
+        splits.push(tm);
+        if splits.len() > MAX_PATCH_STEPS {
+            *overflow = true;
+            return;
+        }
+        self.collect_subdivisions(
+            surface,
+            along_u,
+            ta,
+            tm,
+            fixed,
+            depth + 1,
+            splits,
+            overflow,
+            curved,
+        );
+        self.collect_subdivisions(
+            surface,
+            along_u,
+            tm,
+            tb,
+            fixed,
+            depth + 1,
+            splits,
+            overflow,
+            curved,
+        );
     }
 
     pub(super) fn curve_steps(
@@ -75,7 +257,7 @@ impl ChordalPatchSampler {
                 total += self.interval_steps(surface, along_u, span[0], span[1], fixed, 0);
             }
         }
-        total.clamp(2, 64)
+        total.clamp(2, MAX_PATCH_STEPS)
     }
 
     fn interval_steps(
@@ -336,65 +518,11 @@ fn grid_positions(
     surface: &cadio_model::NurbsSurface,
     tolerance: Tolerance,
 ) -> (Vec<f64>, Vec<f64>) {
-    let (domain_u, domain_v) = surface.domain();
-    let (steps_u, steps_v) = ChordalPatchSampler::new(tolerance).iso_steps(surface);
-
-    // A `u` sample lies on the patch's two `v` edges — its first and last columns — and a `v`
-    // sample on its two `u` edges, so those curves' own bow is what sets how close the first
-    // layer must sit. A neighbour across an edge holds those same control points and derives
-    // the same layers; the interior decides nothing here.
-    let last_row = surface.control.len() - 1;
-    let last_column = surface.control[0].len() - 1;
-    let column =
-        |column: usize| -> Vec<Point3> { surface.control.iter().map(|row| row[column]).collect() };
-    let bow_u = bow(&column(0)).max(bow(&column(last_column)));
-    let bow_v = bow(&surface.control[0]).max(bow(&surface.control[last_row]));
-
-    // A closed direction is one ring, not two: its last sample is its first, so the seam column is
-    // dropped and the quads that reach it wrap. Without this a hemisphere's mesh keeps a duplicate
-    // seam ring and every edge on it is used once — a closed ball read as an open one.
-    let closed_u = crate::nurbs_intersect::closes_along(surface, true);
-    let closed_v = crate::nurbs_intersect::closes_along(surface, false);
-    // A closed direction has no boundary to grade near: its layers would sit on the seam, and beside a
-    // pole they collapse onto the seam's own points (the u = 2.5e-7 column and u = 0 are 2e-13 apart on a
-    // ring of radius 8e-7), which gives one key two edges and the closure check four uses where two are
-    // right. So a closed direction is sampled uniformly.
-    let mut us = if closed_u {
-        uniform_positions(domain_u, steps_u.max(4))
-    } else {
-        sample_positions(domain_u, steps_u, bow_u, tolerance)
-    };
-    let mut vs = if closed_v {
-        uniform_positions(domain_v, steps_v.max(4))
-    } else {
-        sample_positions(domain_v, steps_v, bow_v, tolerance)
-    };
-    // Merge C0 interior knots (multiplicity >= degree) so sharp polygonal loft/sweep corners land
-    // on exact mesh vertices rather than straddling a cell. `uniform_positions` already omits the
-    // closing endpoint `domain[1]` once when closed, and interior knots lie strictly inside `(low, high)`.
-    us.extend(c0_interior_knots(
-        &surface.knots_u,
-        surface.degree_u,
-        domain_u,
-    ));
-    us.sort_by(f64::total_cmp);
-    us.dedup_by(|one, two| (*one - *two).abs() <= 1e-12);
-    if closed_u {
-        us.retain(|u| (domain_u[1] - *u).abs() > 1e-12);
-    }
-
-    vs.extend(c0_interior_knots(
-        &surface.knots_v,
-        surface.degree_v,
-        domain_v,
-    ));
-    vs.sort_by(f64::total_cmp);
-    vs.dedup_by(|one, two| (*one - *two).abs() <= 1e-12);
-    if closed_v {
-        vs.retain(|v| (domain_v[1] - *v).abs() > 1e-12);
-    }
-
-    (us, vs)
+    let sampler = ChordalPatchSampler::new(tolerance);
+    (
+        sampler.positions(surface, true),
+        sampler.positions(surface, false),
+    )
 }
 
 /// Triangulate an untrimmed NURBS patch using `ChordalPatchSampler` for the interior grid,
@@ -414,16 +542,13 @@ pub(super) fn patch_grid_with_ring(
     // When conforming the boundary strip to an outer ring, ensure any non-3x3 patch has a
     // non-degenerate interior rectangle `[1..columns-2] x [1..rows-2]` (at least 4x4).
     if outer_ring.is_some() && !closed_u && !closed_v {
-        if us.len() == 3 && vs.len() > 3 {
-            us.push(0.5 * (us[0] + us[1]));
-            us.push(0.5 * (us[1] + us[2]));
-            us.sort_by(f64::total_cmp);
-            us.dedup_by(|one, two| (*one - *two).abs() <= 1e-12);
-        } else if vs.len() == 3 && us.len() > 3 {
-            vs.push(0.5 * (vs[0] + vs[1]));
-            vs.push(0.5 * (vs[1] + vs[2]));
-            vs.sort_by(f64::total_cmp);
-            vs.dedup_by(|one, two| (*one - *two).abs() <= 1e-12);
+        for (positions, domain) in [(&mut us, domain_u), (&mut vs, domain_v)] {
+            if positions.len() < 5 {
+                let span = domain[1] - domain[0];
+                positions.extend((1..4).map(|step| domain[0] + span * step as f64 / 4.0));
+                positions.sort_by(f64::total_cmp);
+                positions.dedup_by(|one, two| (*one - *two).abs() <= 1e-12);
+            }
         }
     }
 
@@ -448,7 +573,7 @@ pub(super) fn patch_grid_with_ring(
     // A pole is one point: the last row of the grid collapses onto it. Meshing that degenerate ring
     // as cells gives the fan's own edges to two cells at once — 18 edges the closure check counted
     // four and eight times — so the band next to a pole is a fan from the row before it.
-    let pole = (!closed_v && rows > 2)
+    let pole = (!closed_v && rows >= 2)
         .then(|| at(0, rows - 1))
         .filter(|pole| (1..columns).all(|i| at(i, rows - 1).distance(*pole) <= 1e-9));
     if pole.is_some() {
@@ -848,57 +973,6 @@ fn cell_facing(
         }
     }
     None
-}
-
-/// How far a boundary curve bows away from its own chord, read from its control points: one of
-/// the patch's own iso-rows or iso-columns, never its interior.
-fn bow(points: &[Point3]) -> f64 {
-    let (Some(first), Some(last)) = (points.first(), points.last()) else {
-        return 0.0;
-    };
-    // A boundary whose ends meet has no chord to bow away from, and no layer to derive from it.
-    let Some(direction) = (*last - *first).normalized() else {
-        return 0.0;
-    };
-    let start = Vector3::from(*first);
-    points.iter().fold(0.0, |bow, point| {
-        let offset = Vector3::from(*point) - start;
-        bow.max((offset - direction * offset.dot(direction)).length())
-    })
-}
-
-/// The parameter positions a patch is sampled at in one direction: the uniform grid, plus a few
-/// layers doubling outwards from each end where the boundary curve's bow asks for them.
-///
-/// The boundary's departure from its chord is twice its bow times the parameter fraction, which is
-/// what a quadratic's is exactly, so a fraction `tolerance / 2·bow` of the way in from a corner it
-/// is already the tolerance clear of that chord: a straight chord from the corner to a layer placed
-/// there replaces the arc within the tolerance. Doubling out from that layer reaches the uniform
-/// spacing in a few steps, and four layers a side is the cap, so a tiny tolerance cannot run away.
-fn sample_positions(domain: [f64; 2], steps: usize, bow: f64, tolerance: Tolerance) -> Vec<f64> {
-    let span = domain[1] - domain[0];
-    let spacing = span / steps as f64;
-    let fraction = (tolerance.linear().max(1e-12) / (2.0 * bow.max(1e-12))).min(1.0);
-    let mut layers: Vec<f64> = Vec::new();
-    let mut thickness = span * fraction;
-    while thickness < spacing && layers.len() < 4 {
-        layers.push(thickness);
-        thickness *= 2.0;
-    }
-    // The domain's own two ends are the outer rows, and the graded layers sit **inside** them. Emitting
-    // a layer before the end put the layer outside its own domain: the outermost ring of the mesh was
-    // then a layer row rather than the boundary, so it was used by one cell and not two, and a ball of
-    // two hemisphere patches came out with 816 edges used once — all of them on those layer rows.
-    let mut positions = Vec::with_capacity(2 + steps + 1 + 2 * layers.len());
-    positions.push(domain[0]);
-    positions.extend(layers.iter().map(|thickness| domain[0] + thickness));
-    positions.extend((1..steps).map(|step| domain[0] + spacing * step as f64));
-    positions.extend(layers.iter().rev().map(|thickness| domain[1] - thickness));
-    positions.push(domain[1]);
-    // Two rows closer than the key the closure check rounds at are one row: leaving them in gives the
-    // cells on either side of the pair the same edges, and an edge used four times instead of two.
-    positions.dedup_by(|one, two| (*one - *two).abs() <= 1e-9 * span.abs().max(1.0));
-    positions
 }
 
 /// A triangle wound so its normal agrees with `facing`.
