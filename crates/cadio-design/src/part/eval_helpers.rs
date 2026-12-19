@@ -749,6 +749,7 @@ impl Part {
             end_tangent,
             start_magnitude: params.start_magnitude,
             end_magnitude: params.end_magnitude,
+            guides: Vec::new(),
         };
         cadio_kernel::loft::loft_sections_with_options(&sections, options, Tolerance::default())
             .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))

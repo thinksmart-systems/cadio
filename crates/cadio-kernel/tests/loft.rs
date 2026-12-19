@@ -479,15 +479,14 @@ fn what_this_closure_cannot_carry_is_refused_by_name() {
         "a loft needs two sections"
     );
 
-    // Sections that are not the same profile: a circle is four arcs, a square four lines.
+    // Sections that are not the same profile now know how to meet: a circle is arcs, a square
+    // lines, and the loft harmonizes their piece counts and seam correspondence.
     let mismatched = [
         section(Profile::circle(1.0), 0.0, 0.0),
         section(Profile::rectangle(1.0, 1.0), 1.0, 0.0),
     ];
-    assert!(
-        loft_sections(&mismatched, tolerance).is_err(),
-        "sections of different segment kinds are refused"
-    );
+    let harmonized = loft_sections(&mismatched, tolerance).expect("a circle may loft to a square");
+    validate(&harmonized).expect("the dissimilar loft is a closed solid");
 
     // Sections on one plane.
     let flat = [
@@ -826,6 +825,7 @@ fn loft_sections_with_options_respects_start_and_end_tangents() {
         end_tangent: Some(t_end),
         start_magnitude: 4.0,
         end_magnitude: 4.0,
+        guides: Vec::new(),
     };
     let tolerance = Tolerance::for_scale(5.0);
     let body = loft_sections_with_options(&sections, options, tolerance)
@@ -895,4 +895,177 @@ fn a_creased_loft_has_four_walls_and_two_unsplit_ends() {
     assert!(is_closed(&mesh));
     let measured = cadio_kernel::mesh_volume(&mesh);
     assert!(relative(measured, expected) < 2e-4, "mesh {measured}");
+}
+
+#[test]
+fn a_circle_to_square_loft_is_a_closed_solid_with_the_expected_weighing() {
+    let (radius, side, height) = (1.0, 1.4, 2.0);
+    let sections = [
+        section(Profile::circle(radius), 0.0, 0.0),
+        section(Profile::rectangle(side, side), height, 0.0),
+    ];
+    let tolerance = Tolerance::for_scale(radius + side + height);
+    let body = loft_sections(&sections, tolerance).expect("a circle lofted to a square");
+    validate(&body).expect("circle-to-square loft is a closed solid");
+
+    let mesh = tessellate(&body, body.tolerance).expect("a watertight mesh");
+    assert!(is_closed(&mesh), "circle-to-square tessellation closes");
+    assert!(mass::volume(&body) > 0.0, "the solid encloses material");
+
+    // The ruled wall sits between the two prism bounds and, for equal-area sections, approaches
+    // their area-times-height average to within a fraction of a percent.
+    let circle_area = PI * radius * radius;
+    let square_area = side * side;
+    let expected = 0.5 * (circle_area + square_area) * height;
+    let weighed = mass::volume(&body);
+    assert!(
+        relative(weighed, expected) <= 1e-2,
+        "the loft weighs about the end-section average {expected}: measured {weighed}"
+    );
+    let meshed = cadio_kernel::mesh_volume(&mesh);
+    assert!(
+        relative(meshed, weighed) <= 5e-4,
+        "the mesh weighs the same as the precise model: {meshed} against {weighed}"
+    );
+}
+
+#[test]
+fn multi_section_dissimilar_lofts_are_closed_solids() {
+    let tolerance = Tolerance::for_scale(4.0);
+    let circle_square_circle = [
+        section(Profile::circle(1.0), 0.0, 0.0),
+        section(Profile::rectangle(1.4, 1.4), 2.0, 0.0),
+        section(Profile::circle(1.0), 4.0, 0.0),
+    ];
+    let body =
+        loft_sections(&circle_square_circle, tolerance).expect("circle to square to circle loft");
+    validate(&body).expect("multi-section dissimilar loft is a closed solid");
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(
+        is_closed(&mesh),
+        "multi-section dissimilar tessellation closes"
+    );
+    assert!(mass::volume(&body) > 0.0, "the solid encloses material");
+
+    let triangle = Profile::polyline(&[
+        Point2::new(-1.0, -0.7),
+        Point2::new(1.0, -0.7),
+        Point2::new(0.0, 0.8),
+    ])
+    .expect("a triangle profile");
+    let triangle_circle = [
+        section(triangle, 0.0, 0.0),
+        section(Profile::circle(0.9), 2.0, 0.0),
+    ];
+    let body = loft_sections(&triangle_circle, tolerance).expect("triangle to circle loft");
+    validate(&body).expect("triangle-to-circle loft is a closed solid");
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "triangle-to-circle tessellation closes");
+    assert!(mass::volume(&body) > 0.0);
+}
+
+#[test]
+fn a_guided_loft_follows_its_curved_guide_rails() {
+    let (radius, height) = (1.0, 2.0);
+    let tolerance = Tolerance::for_scale(radius + height);
+    let sections = [
+        section(Profile::circle(radius), 0.0, 0.0),
+        section(Profile::circle(radius), height, 0.0),
+    ];
+    let two_thirds = height * 2.0 / 3.0;
+    let one_third = height / 3.0;
+    let single = cubic([
+        point(radius, 0.0, 0.0),
+        point(1.6, 0.0, one_third),
+        point(1.6, 0.0, two_thirds),
+        point(radius, 0.0, height),
+    ]);
+    let options = LoftOptions {
+        guides: vec![single.clone()],
+        ..LoftOptions::default()
+    };
+    let body = loft_sections_with_options(&sections, options, tolerance)
+        .expect("a single-guide curved loft");
+    validate(&body).expect("guided loft is a closed solid");
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "guided loft tessellation closes");
+    let wall = body
+        .surfaces
+        .iter()
+        .find_map(|surface| match surface {
+            SurfaceDef::Nurbs(patch) if patch.degree_v == 3 => Some(patch.as_ref()),
+            _ => None,
+        })
+        .expect("a wall patch");
+    for step in 0..=32 {
+        let parameter = step as f64 / 32.0;
+        let point = cadio_kernel::nurbs::evaluate(wall, 0.0, parameter).0;
+        let on_guide = single.point_at((point.z / height).clamp(0.0, 1.0));
+        assert!(
+            point.distance(on_guide) <= 1e-4,
+            "the wall at u=0 tracks the guide: {} from {on_guide:?}",
+            point.distance(on_guide)
+        );
+    }
+
+    let right = cubic([
+        point(radius, 0.0, 0.0),
+        point(1.5, 0.0, one_third),
+        point(1.5, 0.0, two_thirds),
+        point(radius, 0.0, height),
+    ]);
+    let left = cubic([
+        point(-radius, 0.0, 0.0),
+        point(-1.4, 0.0, one_third),
+        point(-1.4, 0.0, two_thirds),
+        point(-radius, 0.0, height),
+    ]);
+    let options = LoftOptions {
+        guides: vec![right.clone(), left.clone()],
+        ..LoftOptions::default()
+    };
+    let body =
+        loft_sections_with_options(&sections, options, tolerance).expect("a two-guide curved loft");
+    validate(&body).expect("two-guide loft is a closed solid");
+    let mesh = tessellate(&body, body.tolerance).expect("a mesh");
+    assert!(is_closed(&mesh), "two-guide tessellation closes");
+    let wall = body
+        .surfaces
+        .iter()
+        .find_map(|surface| match surface {
+            SurfaceDef::Nurbs(patch) if patch.degree_v == 3 => Some(patch.as_ref()),
+            _ => None,
+        })
+        .expect("a wall patch");
+    for (guide, u) in [(&right, 0.0), (&left, 4.0)] {
+        for step in 0..=32 {
+            let parameter = step as f64 / 32.0;
+            let point = cadio_kernel::nurbs::evaluate(wall, u, parameter).0;
+            let on_guide = guide.point_at((point.z / height).clamp(0.0, 1.0));
+            assert!(
+                point.distance(on_guide) <= 1e-4,
+                "the wall at u={u} tracks its guide: {} from {on_guide:?}",
+                point.distance(on_guide)
+            );
+        }
+    }
+
+    // A guide that does not start on the profile boundary and one with no length are refused.
+    let offset = cubic([
+        point(radius + 0.3, 0.0, 0.0),
+        point(1.6, 0.0, one_third),
+        point(1.6, 0.0, two_thirds),
+        point(radius, 0.0, height),
+    ]);
+    let options = LoftOptions {
+        guides: vec![offset],
+        ..LoftOptions::default()
+    };
+    assert!(loft_sections_with_options(&sections, options, tolerance).is_err());
+    let degenerate = CurveDef::line(point(radius, 0.0, 0.0), point(radius, 0.0, 0.0));
+    let options = LoftOptions {
+        guides: vec![degenerate],
+        ..LoftOptions::default()
+    };
+    assert!(loft_sections_with_options(&sections, options, tolerance).is_err());
 }

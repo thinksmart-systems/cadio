@@ -209,6 +209,7 @@ pub(crate) fn generate_synthetic_corpus(out_dir: &Path) -> Result<Vec<PathBuf>, 
                 end_tangent: Some(Vector3::new(0.0, 0.0, 1.0)),
                 start_magnitude: 5.0,
                 end_magnitude: 5.0,
+                guides: Vec::new(),
             },
             tol,
         )

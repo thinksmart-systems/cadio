@@ -344,13 +344,15 @@ pub(super) fn add_cap(
 /// outward direction at a piece is its tangent turned a quarter turn away from the material.
 pub(super) fn wall_sense(
     surface: &cadio_model::NurbsSurface,
-    net: &Net,
+    row: &[Point3],
     window: Window,
     station: &Station,
     v: f64,
 ) -> Sense {
-    let tangent = net.outgoing(window.from);
-    let outward = station.x * tangent.y + station.y * -tangent.x;
+    let start = 2 * window.from;
+    let chord = Vector3::from(row[start + 2]) - Vector3::from(row[start]);
+    let tangent = chord.normalized().unwrap_or(station.x);
+    let outward = tangent.cross(station.normal());
     // The probe sits in the middle of the window's first piece, at the parameter the station whose
     // frame `outward` came from actually stands at — not at a hardcoded half, which would compare
     // one station's frame with another station's surface.
