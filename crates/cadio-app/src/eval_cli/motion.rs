@@ -1,0 +1,275 @@
+//! Dynamic motion interference sweeps for `cadio eval --check-motion`.
+
+use std::io::Write as _;
+
+use serde_json::{Value, json};
+
+use super::{Host, call_host, progress};
+
+/// One parameter sweep to check for pairwise interference across motion phases.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct MotionCheckSpec {
+    pub parameter: String,
+    pub start: f64,
+    pub end: f64,
+    pub steps: usize,
+}
+
+impl MotionCheckSpec {
+    /// Evenly-spaced phases: `start` inclusive, `end` exclusive.
+    ///
+    /// Phase `i` in `0..steps` is `start + i * (end - start) / steps`, so a periodic
+    /// sweep such as `0..360` never duplicates its closing phase.
+    pub(super) fn phase_values(&self) -> Vec<f64> {
+        motion_phase_values(self.start, self.end, self.steps)
+    }
+}
+
+pub(super) fn parse_motion_check_spec(raw: &str) -> Result<MotionCheckSpec, String> {
+    let usage = format!("--check-motion expects <param>=<start>..<end>:<steps>, got `{raw}`");
+    let (parameter, rest) = raw.split_once('=').ok_or_else(|| usage.clone())?;
+    let parameter = parameter.trim();
+    if parameter.is_empty() {
+        return Err(usage);
+    }
+    let (range, steps_raw) = rest.split_once(':').ok_or_else(|| usage.clone())?;
+    let (start_raw, end_raw) = range.split_once("..").ok_or_else(|| usage.clone())?;
+    let start = start_raw
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| format!("invalid motion start `{start_raw}` in --check-motion"))?;
+    let end = end_raw
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| format!("invalid motion end `{end_raw}` in --check-motion"))?;
+    if !start.is_finite() || !end.is_finite() {
+        return Err("motion bounds must be finite in --check-motion".to_owned());
+    }
+    let steps = steps_raw
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| format!("invalid phase count `{steps_raw}` in --check-motion"))?;
+    if !(1..=360).contains(&steps) {
+        return Err(format!(
+            "motion phase count {steps} out of range 1..=360 in --check-motion"
+        ));
+    }
+    Ok(MotionCheckSpec {
+        parameter: parameter.to_owned(),
+        start,
+        end,
+        steps,
+    })
+}
+
+fn motion_phase_values(start: f64, end: f64, steps: usize) -> Vec<f64> {
+    (0..steps)
+        .map(|index| start + (end - start) * (index as f64) / (steps as f64))
+        .collect()
+}
+
+/// Sweep every `--check-motion` parameter and evaluate parallel pairwise interference
+/// at each phase. Returns the JSON `motion_checks` entries and the total phase clash count.
+pub(super) fn run_motion_checks(
+    host: &mut Host,
+    checks: &[MotionCheckSpec],
+) -> Result<(Vec<Value>, usize), String> {
+    let mut reports = Vec::new();
+    let mut total_clashes = 0usize;
+    for spec in checks {
+        if let Some(cfg_name) = host.session().active_configuration()
+            && host
+                .session()
+                .configurations()
+                .get(cfg_name)
+                .is_some_and(|cfg| cfg.parameters.contains_key(&spec.parameter))
+        {
+            return Err(format!(
+                "parameter `{}` is overridden by active configuration `{cfg_name}`; cannot sweep with --check-motion",
+                spec.parameter
+            ));
+        }
+        let original = host
+            .session()
+            .parameters()
+            .get(&spec.parameter)
+            .cloned()
+            .ok_or_else(|| format!("unknown parameter `{}` in --check-motion", spec.parameter))?;
+        let phases = spec.phase_values();
+        let mut sweep_error: Option<String> = None;
+        for (phase, value) in phases.into_iter().enumerate() {
+            let set = call_host(
+                host,
+                "doc.set_parameter",
+                json!({ "name": spec.parameter, "expr": value.to_string() }),
+                vec![],
+            );
+            if let Err(err) = set {
+                sweep_error = Some(err);
+                break;
+            }
+            let clash_report =
+                match call_host(host, "observe.clash", json!({ "highlight": false }), vec![]) {
+                    Ok(report) => report,
+                    Err(err) => {
+                        sweep_error = Some(err);
+                        break;
+                    }
+                };
+            let clashes = clash_report
+                .get("clashes")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let clash_count = clashes.len();
+            total_clashes += clash_count;
+            progress(&format!(
+                "motion check `{}` phase {}/{} ({}={value}): {clash_count} clash(es)",
+                spec.parameter,
+                phase + 1,
+                spec.steps,
+                spec.parameter
+            ));
+            if clash_count > 0 {
+                let mut err = std::io::stderr().lock();
+                for pair in &clashes {
+                    let a = pair.get("a").and_then(Value::as_str).unwrap_or("<unknown>");
+                    let b = pair.get("b").and_then(Value::as_str).unwrap_or("<unknown>");
+                    let volume = pair
+                        .get("overlap_volume")
+                        .or_else(|| pair.get("overlap"))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0);
+                    let _ = writeln!(err, "  - {a} <-> {b} (overlap volume: {volume:.4})");
+                }
+            }
+            reports.push(json!({
+                "parameter": spec.parameter,
+                "phase": phase,
+                "value": value,
+                "clash_count": clash_count,
+                "clashes": clashes,
+            }));
+        }
+        let restore = call_host(
+            host,
+            "doc.set_parameter",
+            json!({ "name": spec.parameter, "expr": original }),
+            vec![],
+        );
+        if let Some(err) = sweep_error {
+            return Err(err);
+        }
+        restore?;
+    }
+    Ok((reports, total_clashes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn motion_phases_are_evenly_spaced_start_inclusive_end_exclusive() {
+        let spec = parse_motion_check_spec("crank_deg=0..720:4").expect("valid motion check");
+        assert_eq!(spec.parameter, "crank_deg");
+        assert_eq!(spec.steps, 4);
+        assert_eq!(spec.phase_values(), vec![0.0, 180.0, 360.0, 540.0]);
+        assert_eq!(
+            motion_phase_values(10.0, 20.0, 5),
+            vec![10.0, 12.0, 14.0, 16.0, 18.0]
+        );
+    }
+
+    #[test]
+    fn motion_check_rejects_invalid_specs() {
+        assert!(parse_motion_check_spec("angle=0..90:0").is_err());
+        assert!(parse_motion_check_spec("angle=0..90:361").is_err());
+        assert!(parse_motion_check_spec("angle=0..90").is_err());
+        assert!(parse_motion_check_spec("=0..90:2").is_err());
+        assert!(parse_motion_check_spec("angle=nan..90:2").is_err());
+    }
+
+    #[test]
+    fn motion_sweep_reports_phase_clashes_and_restores_parameter() {
+        let source = r#"
+use cadio_design::{Part, Placement};
+pub fn slider() -> Part {
+    Part::new("slider")
+        .param("travel", "0")
+        .box_("fixed", 10.0, 10.0, 5.0, 5.0)
+        .box_("raw", 10.0, 10.0, 5.0, 5.0)
+        .place_feature("move", "raw", Placement::origin())
+        .bind("move.x", "travel")
+}
+"#;
+        let mut host = Host::new();
+        call_host(
+            &mut host,
+            "doc.apply_rust_dsl",
+            json!({ "source": source }),
+            vec![],
+        )
+        .expect("apply test DSL");
+        let spec = parse_motion_check_spec("travel=0..30:3").expect("valid motion spec");
+        let (reports, total) = run_motion_checks(&mut host, &[spec]).expect("motion sweep");
+        assert_eq!(reports.len(), 3);
+        assert_eq!(reports[0]["phase"], json!(0));
+        assert_eq!(reports[0]["value"], json!(0.0));
+        assert_eq!(reports[0]["clash_count"], json!(1));
+        assert_eq!(reports[1]["value"], json!(10.0));
+        assert_eq!(reports[1]["clash_count"], json!(0));
+        assert_eq!(reports[2]["value"], json!(20.0));
+        assert_eq!(reports[2]["clash_count"], json!(0));
+        assert_eq!(total, 1);
+        assert_eq!(
+            host.session().parameters().get("travel"),
+            Some(&"0".to_owned())
+        );
+    }
+
+    #[test]
+    fn strict_interference_fails_on_motion_phase_clash_even_when_static_is_clear() {
+        let source = r#"
+use cadio_design::{Part, Placement};
+pub fn slider() -> Part {
+    Part::new("slider")
+        .param("travel", "20")
+        .box_("fixed", 10.0, 10.0, 5.0, 5.0)
+        .box_("raw", 10.0, 10.0, 5.0, 5.0)
+        .place_feature("move", "raw", Placement::origin())
+        .bind("move.x", "travel")
+}
+"#;
+        let tmp = std::env::temp_dir().join(format!(
+            "cadio-eval-motion-check-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+        let dsl_path = tmp.join("slider.rs");
+        let report_out = tmp.join("report.json");
+        std::fs::write(&dsl_path, source).expect("write test DSL");
+
+        let exit = crate::eval_cli::run(vec![
+            dsl_path.display().to_string(),
+            "--check-motion".to_owned(),
+            "travel=20..0:3".to_owned(),
+            "--strict-interference".to_owned(),
+            "--report-json".to_owned(),
+            report_out.display().to_string(),
+        ]);
+        assert_eq!(exit, std::process::ExitCode::from(1));
+        let report: Value =
+            serde_json::from_str(&std::fs::read_to_string(&report_out).expect("read report"))
+                .expect("report JSON");
+        assert_eq!(report["interference_count"], json!(0));
+        assert_eq!(report["motion_clash_count"], json!(1));
+        let checks = report["motion_checks"].as_array().expect("motion_checks");
+        assert_eq!(checks.len(), 3);
+        assert_eq!(checks[0]["clash_count"], json!(0));
+        assert_eq!(checks[2]["clash_count"], json!(1));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
