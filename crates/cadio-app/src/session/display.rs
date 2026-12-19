@@ -698,9 +698,10 @@ fn push_rings_inner(
         // outside every other one. A concave ring and a ring with a hole are drawn as the kernel's
         // own triangulation of the face — the same triangles an export writes, so the window and the
         // file cannot disagree about what the face is made of.
-        // A torus's and a revolution's own surface is not the polygon its rim traces — one loop
-        // round a torus is its equator, and filling that would paint a disc — so those faces are
-        // drawn from the kernel's own mesh, the same triangles an export writes.
+        // A torus's, revolution's, or pointed cone's own surface is not the polygon its rim traces
+        // — one loop round a torus is its equator, and a pointed cone's sole rim is its base, so
+        // filling either would paint a disc — so those faces are drawn from the kernel's own mesh,
+        // the same triangles an export writes.
         _ if force_triangulate
             || matches!(
                 body.surface(face.surface),
@@ -710,6 +711,7 @@ fn push_rings_inner(
                         | SurfaceDef::Nurbs(_)
                         | SurfaceDef::Sphere { .. }
                         | SurfaceDef::Extrusion { .. }
+                        | SurfaceDef::Cone { .. }
                 )
             )
             || (matches!(body.surface(face.surface), Some(SurfaceDef::Plane { .. }))
@@ -1198,6 +1200,50 @@ mod tests {
         );
         assert_eq!(scene.face_owners.len(), scene.faces.len());
         assert_eq!(scene.band_owners.len(), scene.bands.len());
+    }
+
+    #[test]
+    fn a_pointed_cone_reaches_its_apex_in_the_display_scene() {
+        let registry = crate::session::Registry::new(crate::session::builtin());
+        let mut session = crate::session::Session::new();
+        let ui = crate::session::UiSnapshot::default();
+        registry
+            .call(
+                "doc.revolve",
+                serde_json::json!({
+                    "inner": 0.0,
+                    "outer": 19.5,
+                    "top": 0.0,
+                    "height": 29.0
+                }),
+                &mut session,
+                &ui,
+            )
+            .expect("a pointed cone");
+        let feature = session.features().first().expect("one feature").clone();
+        let body = feature.body.as_ref().expect("a body");
+        let scene = entity(body, "cone", true, crate::session::Placement::default());
+        let highest = scene
+            .faces
+            .iter()
+            .flatten()
+            .map(|point| point.z)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            (highest - 29.0).abs() < 1e-3,
+            "the conical wall must reach the apex at z=29, not stop at the base disc: {highest}"
+        );
+        assert!(
+            scene
+                .faces
+                .iter()
+                .any(|piece| piece.iter().any(|point| point.z > 1.0)),
+            "lateral triangles above the base must reach the scene"
+        );
+        assert!(
+            scene.bands.is_empty(),
+            "a pointed cone has one rim and apex, not a two-rim band"
+        );
     }
 
     /// The flag the cull depends on is derived from the shell, not asserted.
