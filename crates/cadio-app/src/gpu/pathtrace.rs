@@ -230,7 +230,7 @@ pub struct StudioPathTracer {
     atrous_pipeline: wgpu::ComputePipeline,
     tonemap_pipeline: wgpu::ComputePipeline,
     pt_uniforms: wgpu::Buffer,
-    denoise_uniforms: [wgpu::Buffer; 2],
+    denoise_uniforms: [wgpu::Buffer; 3],
     tonemap_uniforms: wgpu::Buffer,
     targets: RtTargets,
     bvh: Option<GpuBvhBuffers>,
@@ -350,14 +350,14 @@ impl StudioPathTracer {
                     step_size: step,
                     demodulate_input: 0,
                     sigma_color: 0.20,
-                    sigma_normal: 0.08,
-                    sigma_depth: 0.02,
+                    sigma_normal: 0.10,
+                    sigma_depth: 0.025,
                     remodulate_output: 0,
                 }),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             })
         };
-        let denoise_uniforms = [make_dn_buf(1), make_dn_buf(2)];
+        let denoise_uniforms = [make_dn_buf(1), make_dn_buf(2), make_dn_buf(4)];
 
         let tonemap_uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cadio rt tonemap uniforms"),
@@ -913,74 +913,46 @@ impl StudioPathTracer {
         self.queue
             .write_buffer(&self.tonemap_uniforms, 0, bytemuck::bytes_of(&tm));
 
-        // Adaptive edge-preserving A-Trous denoiser schedule:
-        // - spp >= 128: skip spatial blur entirely (converged Monte Carlo is razor-sharp)
-        // - spp >= 32:  1 tight pass (step_size = 1, sigma_color = 0.08, sigma_normal = 0.08, sigma_depth = 0.015)
-        // - spp < 32:   2 passes (step_size = 1, 2) with adaptive sigma_color and strict normal/depth edges
-        let hdr_view: &wgpu::TextureView = if spp >= 128 {
-            &self.targets.accum_views[self.accum_index]
-        } else if spp >= 32 {
+        // Adaptive 3-pass edge-preserving A-Trous denoiser (steps 1, 2, 4), working in
+        // albedo-demodulated radiance space so albedo detail is preserved. sigma_color widens at
+        // low spp to filter Monte Carlo specular variance, while the smooth-normal and depth
+        // edge stoppers keep geometric silhouettes razor sharp even through 128 spp micro-noise.
+        let sigma_color = (0.34 / (1.0 + (spp as f32).sqrt() * 0.10)).clamp(0.14, 0.28);
+        let configs = [
+            (1i32, sigma_color, 0.10f32, 0.025f32, 1u32, 0u32),
+            (2i32, sigma_color * 0.88, 0.10f32, 0.025f32, 0u32, 0u32),
+            (4i32, sigma_color * 0.76, 0.10f32, 0.025f32, 0u32, 1u32),
+        ];
+        for (i, &(step, sig_col, sigma_normal, sigma_depth, demod, remod)) in
+            configs.iter().enumerate()
+        {
             let dn = DenoiseUniforms {
                 width: self.width,
                 height: self.height,
-                step_size: 1,
-                demodulate_input: 1,
-                sigma_color: 0.08,
-                sigma_normal: 0.08,
-                sigma_depth: 0.015,
-                remodulate_output: 1,
+                step_size: step,
+                demodulate_input: demod,
+                sigma_color: sig_col,
+                sigma_normal,
+                sigma_depth,
+                remodulate_output: remod,
             };
             self.queue
-                .write_buffer(&self.denoise_uniforms[0], 0, bytemuck::bytes_of(&dn));
-            self.encode_atrous_pass(
-                encoder,
-                &self.targets.accum_views[self.accum_index],
-                &self.targets.denoise_views[0],
-                0,
-                wg_x,
-                wg_y,
-            );
-            &self.targets.denoise_views[0]
-        } else {
-            let base_sigma = (0.26 / (1.0 + (spp as f32).sqrt() * 0.25)).clamp(0.09, 0.24);
-            let configs = [
-                (1i32, base_sigma, 0.08f32, 0.02f32, 1u32, 0u32),
-                (2i32, base_sigma * 0.70, 0.08f32, 0.02f32, 0u32, 1u32),
-            ];
-            for (i, &(step, sigma_color, sigma_normal, sigma_depth, demod, remod)) in
-                configs.iter().enumerate()
-            {
-                let dn = DenoiseUniforms {
-                    width: self.width,
-                    height: self.height,
-                    step_size: step,
-                    demodulate_input: demod,
-                    sigma_color,
-                    sigma_normal,
-                    sigma_depth,
-                    remodulate_output: remod,
-                };
-                self.queue
-                    .write_buffer(&self.denoise_uniforms[i], 0, bytemuck::bytes_of(&dn));
-            }
-            self.encode_atrous_pass(
-                encoder,
-                &self.targets.accum_views[self.accum_index],
-                &self.targets.denoise_views[0],
-                0,
-                wg_x,
-                wg_y,
-            );
-            self.encode_atrous_pass(
-                encoder,
-                &self.targets.denoise_views[0],
-                &self.targets.denoise_views[1],
-                1,
-                wg_x,
-                wg_y,
-            );
-            &self.targets.denoise_views[1]
-        };
+                .write_buffer(&self.denoise_uniforms[i], 0, bytemuck::bytes_of(&dn));
+        }
+        let src_views = [
+            &self.targets.accum_views[self.accum_index],
+            &self.targets.denoise_views[0],
+            &self.targets.denoise_views[1],
+        ];
+        let dst_views = [
+            &self.targets.denoise_views[0],
+            &self.targets.denoise_views[1],
+            &self.targets.denoise_views[0],
+        ];
+        for i in 0..3 {
+            self.encode_atrous_pass(encoder, src_views[i], dst_views[i], i, wg_x, wg_y);
+        }
+        let hdr_view: &wgpu::TextureView = &self.targets.denoise_views[0];
 
         // ACES Filmic tonemap: hdr_view -> output (rgba8unorm)
         let tm_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {

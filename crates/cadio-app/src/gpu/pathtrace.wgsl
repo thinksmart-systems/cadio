@@ -275,7 +275,14 @@ struct MicroPlaneSample {
     bump_v: f32,
 };
 
-fn sample_micro_plane(uv: vec2<f32>, kind: i32) -> MicroPlaneSample {
+// Band-limit procedural micro detail against the hit pixel footprint: features whose
+// cycles-per-pixel exceed ~0.35 fade out before Nyquist so RT never point-samples them.
+fn footprint_gain(uv_freq: vec2<f32>, footprint_p: f32) -> f32 {
+    let cycles = length(uv_freq) * footprint_p;
+    return 1.0 - smoothstep(0.35, 0.85, cycles);
+}
+
+fn sample_micro_plane(uv: vec2<f32>, kind: i32, footprint_p: f32) -> MicroPlaneSample {
     var out: MicroPlaneSample;
     out.albedo_mul = 1.0;
     out.rough_delta = 0.0;
@@ -284,16 +291,22 @@ fn sample_micro_plane(uv: vec2<f32>, kind: i32) -> MicroPlaneSample {
 
     if kind == 1 {
         // Brushed aluminum / metal: fine anisotropic directional streaks
-        let n1 = value_noise2(uv * vec2<f32>(0.8, 26.0));
-        let n2 = value_noise2(uv * vec2<f32>(2.4, 68.0) + vec2<f32>(13.7, 5.3));
-        let streak = (n1 * 0.65 + n2 * 0.35) - 0.5;
+        let f1 = vec2<f32>(0.8, 26.0);
+        let f2 = vec2<f32>(2.4, 68.0);
+        let gain1 = footprint_gain(f1, footprint_p);
+        let gain2 = footprint_gain(f2, footprint_p);
+        let n1 = value_noise2(uv * f1);
+        let n2 = value_noise2(uv * f2 + vec2<f32>(13.7, 5.3));
+        let streak = (n1 - 0.5) * 0.65 * gain1 + (n2 - 0.5) * 0.35 * gain2;
         let eps = 0.012;
-        let dv = value_noise2((uv + vec2<f32>(0.0, eps)) * vec2<f32>(0.8, 26.0)) - n1;
+        let dv = (value_noise2((uv + vec2<f32>(0.0, eps)) * f1) - n1) * gain1;
         out.albedo_mul = 1.0 + streak * 0.12;
         out.rough_delta = streak * 0.11;
         out.bump_v = clamp(dv * 1.4, -0.07, 0.07);
     } else if kind == 2 {
         // Carbon fiber 2x2 twill weave
+        let weave_gain = footprint_gain(vec2<f32>(2.4, 2.4), footprint_p);
+        let fiber_gain = footprint_gain(vec2<f32>(9.6, 9.6), footprint_p);
         let wuv = uv * 2.4;
         let cell = floor(wuv);
         let f = fract(wuv);
@@ -302,36 +315,53 @@ fn sample_micro_plane(uv: vec2<f32>, kind: i32) -> MicroPlaneSample {
         let strand_u = sin(f.x * PI);
         let strand_v = sin(f.y * PI);
         let profile = select(strand_v, strand_u, is_warp);
-        let micro_fibers = sin(select(f.x, f.y, is_warp) * TWO_PI * 4.0) * 0.06;
+        let micro_fibers = sin(select(f.x, f.y, is_warp) * TWO_PI * 4.0) * 0.06 * fiber_gain;
         let sheen = select(-0.22, 0.24, is_warp);
-        out.albedo_mul = clamp(0.76 + profile * 0.34 + sheen + micro_fibers, 0.55, 1.42);
-        out.rough_delta = select(0.07, -0.05, is_warp) + (1.0 - profile) * 0.06;
-        let slope_u = cos(f.x * PI) * 0.14;
-        let slope_v = cos(f.y * PI) * 0.14;
+        let weave_detail = clamp(0.76 + profile * 0.34 + sheen, 0.55, 1.42) - 1.0;
+        out.albedo_mul = clamp(1.0 + weave_detail * weave_gain + micro_fibers, 0.55, 1.42);
+        let rough = select(0.07, -0.05, is_warp) + (1.0 - profile) * 0.06;
+        out.rough_delta = rough * weave_gain;
+        let slope_u = cos(f.x * PI) * 0.14 * weave_gain;
+        let slope_v = cos(f.y * PI) * 0.14 * weave_gain;
         out.bump_u = select(slope_u * 0.25, slope_u, is_warp);
         out.bump_v = select(slope_v, slope_v * 0.25, is_warp);
     } else if kind == 3 {
         // Cast iron micro-grain: multi-octave isotropic sand-cast pitting
+        let grain_gain1 = footprint_gain(vec2<f32>(9.0, 9.0), footprint_p);
+        let grain_gain2 = footprint_gain(vec2<f32>(24.0, 24.0), footprint_p);
         let g1 = value_noise2(uv * 9.0);
         let g2 = value_noise2(uv * 24.0 + vec2<f32>(7.1, 19.3));
-        let grain = (g1 * 0.55 + g2 * 0.45) - 0.5;
+        let grain = (g1 - 0.5) * 0.55 * grain_gain1 + (g2 - 0.5) * 0.45 * grain_gain2;
         let eps = 0.018;
-        let gx = value_noise2((uv + vec2<f32>(eps, 0.0)) * 24.0 + vec2<f32>(7.1, 19.3)) - g2;
-        let gy = value_noise2((uv + vec2<f32>(0.0, eps)) * 24.0 + vec2<f32>(7.1, 19.3)) - g2;
+        let gx = (value_noise2((uv + vec2<f32>(eps, 0.0)) * 24.0 + vec2<f32>(7.1, 19.3)) - g2) * grain_gain2;
+        let gy = (value_noise2((uv + vec2<f32>(0.0, eps)) * 24.0 + vec2<f32>(7.1, 19.3)) - g2) * grain_gain2;
         out.albedo_mul = 1.0 + grain * 0.22;
         out.rough_delta = grain * 0.18;
         out.bump_u = clamp(gx * 0.32, -0.12, 0.12);
         out.bump_v = clamp(gy * 0.32, -0.12, 0.12);
     } else if kind == 4 {
         // Machined steel: fine CNC lathe / mill toolpath ridges
-        let ridge = sin(uv.y * 44.0) * 0.7 + sin(uv.y * 88.0 + 0.8) * 0.3;
-        let feed = value_noise2(uv * vec2<f32>(3.0, 14.0)) - 0.5;
-        let slope = cos(uv.y * 44.0) * 0.065;
+        let gain44 = footprint_gain(vec2<f32>(44.0, 44.0), footprint_p);
+        let gain88 = footprint_gain(vec2<f32>(88.0, 88.0), footprint_p);
+        let feed_gain = footprint_gain(vec2<f32>(3.0, 14.0), footprint_p);
+        let ridge = sin(uv.y * 44.0) * 0.7 * gain44 + sin(uv.y * 88.0 + 0.8) * 0.3 * gain88;
+        let feed = (value_noise2(uv * vec2<f32>(3.0, 14.0)) - 0.5) * feed_gain;
+        let slope = cos(uv.y * 44.0) * 0.065 * gain44;
         out.albedo_mul = 1.0 + ridge * 0.065 + feed * 0.04;
         out.rough_delta = ridge * 0.045 + feed * 0.03;
         out.bump_v = slope;
     }
     return out;
+}
+
+fn pixel_footprint(path_len: f32) -> f32 {
+    let pixels_y = max(f32(pt.dims.y), 1.0);
+    if pt.cam_eye.w > 0.5 {
+        // Orthographic: cam_forward.w stores half_h, so pixel size is constant.
+        return max(2.0 * pt.cam_forward.w / pixels_y, 1.0e-5);
+    }
+    // Perspective: angular pixel size times path distance from the camera.
+    return max(2.0 * pt.cam_forward.w * max(path_len, T_MIN) / pixels_y, 1.0e-5);
 }
 
 struct MicroSurface {
@@ -345,6 +375,7 @@ fn eval_micro_surface(
     n: vec3<f32>,
     geom_n: vec3<f32>,
     mat: GpuMaterial,
+    pixel_size: f32,
 ) -> MicroSurface {
     let kind = i32(round(mat.surface_kind));
     if kind <= 0 {
@@ -355,10 +386,11 @@ fn eval_micro_surface(
     let tw = aw / max(aw.x + aw.y + aw.z, 1.0e-5);
     let freq = 24.0 / max(pt.ground_info.z, 1.0);
     let p = hit_pos * freq;
+    let footprint_p = pixel_size * freq;
 
-    let sx = sample_micro_plane(p.zy, kind);
-    let sy = sample_micro_plane(p.xz, kind);
-    let sz = sample_micro_plane(p.xy, kind);
+    let sx = sample_micro_plane(p.zy, kind, footprint_p);
+    let sy = sample_micro_plane(p.xz, kind, footprint_p);
+    let sz = sample_micro_plane(p.xy, kind, footprint_p);
 
     let albedo_mul = sx.albedo_mul * tw.x + sy.albedo_mul * tw.y + sz.albedo_mul * tw.z;
     let rough_delta = sx.rough_delta * tw.x + sy.rough_delta * tw.y + sz.rough_delta * tw.z;
@@ -603,8 +635,9 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var radiance = vec3<f32>(0.0);
     var throughput = vec3<f32>(1.0);
-    var guide = vec4<f32>(0.0, 0.0, 0.0, 0.0); // xyz = primary normal, w = depth (>0 geom, -1 ground, 0 sky)
+    var guide = vec4<f32>(0.0, 0.0, 0.0, 0.0); // xyz = primary smooth normal, w = depth (>0 geom, -1 ground, 0 sky)
     var primary_albedo = vec3<f32>(1.0);
+    var path_len: f32 = 0.0;
 
     for (var bounce: u32 = 0u; bounce < MAX_BOUNCES; bounce = bounce + 1u) {
         let hit = intersect_bvh(ray_origin, ray_dir, T_MAX);
@@ -670,12 +703,16 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             n = geom_n;
         }
 
+        // Denoiser guide uses the smooth unperturbed (pre-micro) shading normal and primary
+        // depth; high-frequency micro-normal detail stays shading-only so brushed faces denoise.
         if bounce == 0u {
             guide = vec4<f32>(n, hit.t);
         }
 
+        path_len = path_len + hit.t;
+        let footprint = pixel_footprint(path_len);
         let mat = materials[hit.material_index];
-        let micro = eval_micro_surface(hit_pos, n, geom_n, mat);
+        let micro = eval_micro_surface(hit_pos, n, geom_n, mat, footprint);
         n = micro.normal;
         let base_color = micro.base_color;
         if bounce == 0u {
