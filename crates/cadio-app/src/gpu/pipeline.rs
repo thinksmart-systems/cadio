@@ -546,17 +546,17 @@ impl Renderer {
                     front: wgpu::StencilFaceState {
                         compare: wgpu::CompareFunction::NotEqual,
                         fail_op: wgpu::StencilOperation::Keep,
-                        depth_fail_op: wgpu::StencilOperation::Keep,
-                        pass_op: wgpu::StencilOperation::Keep,
+                        depth_fail_op: wgpu::StencilOperation::Zero,
+                        pass_op: wgpu::StencilOperation::Zero,
                     },
                     back: wgpu::StencilFaceState {
                         compare: wgpu::CompareFunction::NotEqual,
                         fail_op: wgpu::StencilOperation::Keep,
-                        depth_fail_op: wgpu::StencilOperation::Keep,
-                        pass_op: wgpu::StencilOperation::Keep,
+                        depth_fail_op: wgpu::StencilOperation::Zero,
+                        pass_op: wgpu::StencilOperation::Zero,
                     },
                     read_mask: 0xff,
-                    write_mask: 0x00,
+                    write_mask: 0xff,
                 },
                 bias: Default::default(),
             }),
@@ -942,7 +942,7 @@ impl Renderer {
         });
         let section_cap_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cadio section cap"),
-            size: (6 * std::mem::size_of::<Vertex>()) as u64,
+            size: (MAX_SECTION_CAP_PARTS * 6 * std::mem::size_of::<Vertex>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

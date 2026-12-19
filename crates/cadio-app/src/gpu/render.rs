@@ -65,6 +65,7 @@ impl Renderer {
         reference: bool,
     ) -> Mesh {
         let mut vertices: Vec<Vertex> = Vec::new();
+        let mut section_parts: Vec<SectionPartRange> = Vec::new();
         for (visible, entity) in scene.iter().filter(|entity| drawn(entity)).enumerate() {
             let visible = visible as u32;
             let start = vertices.len();
@@ -79,6 +80,16 @@ impl Renderer {
                 // run of facets when a person zooms in.
                 let segments = band.segments(camera, viewport);
                 push_band(&mut vertices, band, pack(visible, owner), segments);
+            }
+            if entity.closed && vertices.len() > start {
+                let (part_min, part_max) = mesh_bounds(&vertices[start..]);
+                section_parts.push(SectionPartRange {
+                    start: start as u32,
+                    count: (vertices.len() - start) as u32,
+                    visible,
+                    bounds_min: part_min,
+                    bounds_max: part_max,
+                });
             }
             // An open surface has no material side, so culling would erase it whenever a person looks
             // from behind: it is carried twice, the second copy wound the other way round with its
@@ -175,6 +186,7 @@ impl Renderer {
             bounds_max,
             shadows,
             ground_catcher,
+            section_parts,
         }
     }
 
@@ -641,10 +653,37 @@ impl Renderer {
         let faces = self.faces.get();
         let edges_on = self.edges_on.get();
         let section_active = self.section_active();
+        let mut active_section_parts: Vec<SectionPartRange> = Vec::new();
         if section_active && mesh.count > 0 && !ghost && faces {
-            let cap = section_cap_quad(self.section_plane.get(), mesh.bounds_min, mesh.bounds_max);
-            self.queue
-                .write_buffer(&self.section_cap_buffer, 0, bytemuck::cast_slice(&cap));
+            let plane = self.section_plane.get();
+            let mut cap_vertices: Vec<Vertex> = Vec::new();
+            for &part in &mesh.section_parts {
+                if active_section_parts.len() >= MAX_SECTION_CAP_PARTS {
+                    break;
+                }
+                if aabb_crosses_plane(plane, part.bounds_min, part.bounds_max) {
+                    active_section_parts.push(part);
+                    cap_vertices.extend_from_slice(&section_cap_quad(
+                        plane,
+                        part.bounds_min,
+                        part.bounds_max,
+                        part.visible + 1,
+                    ));
+                }
+            }
+            if active_section_parts.is_empty() {
+                cap_vertices.extend_from_slice(&section_cap_quad(
+                    plane,
+                    mesh.bounds_min,
+                    mesh.bounds_max,
+                    0,
+                ));
+            }
+            self.queue.write_buffer(
+                &self.section_cap_buffer,
+                0,
+                bytemuck::cast_slice(&cap_vertices),
+            );
         }
 
         let (has_face_highlights, has_any_highlights) = {
@@ -700,16 +739,32 @@ impl Renderer {
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                     pass.draw(0..mesh.count, 0..1);
 
-                    pass.set_pipeline(&self.section_stencil);
-                    pass.set_bind_group(0, &self.bind_group, &[]);
-                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                    pass.draw(0..mesh.count, 0..1);
+                    if active_section_parts.is_empty() {
+                        pass.set_pipeline(&self.section_stencil);
+                        pass.set_bind_group(0, &self.bind_group, &[]);
+                        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                        pass.draw(0..mesh.count, 0..1);
 
-                    pass.set_pipeline(&self.section_cap);
-                    pass.set_stencil_reference(0);
-                    pass.set_bind_group(0, &self.bind_group, &[]);
-                    pass.set_vertex_buffer(0, self.section_cap_buffer.slice(..));
-                    pass.draw(0..6, 0..1);
+                        pass.set_pipeline(&self.section_cap);
+                        pass.set_stencil_reference(0);
+                        pass.set_bind_group(0, &self.bind_group, &[]);
+                        pass.set_vertex_buffer(0, self.section_cap_buffer.slice(..));
+                        pass.draw(0..6, 0..1);
+                    } else {
+                        for (idx, part) in active_section_parts.iter().enumerate() {
+                            pass.set_pipeline(&self.section_stencil);
+                            pass.set_bind_group(0, &self.bind_group, &[]);
+                            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                            pass.draw(part.start..(part.start + part.count), 0..1);
+
+                            let cap_start = (idx as u32) * 6;
+                            pass.set_pipeline(&self.section_cap);
+                            pass.set_stencil_reference(0);
+                            pass.set_bind_group(0, &self.bind_group, &[]);
+                            pass.set_vertex_buffer(0, self.section_cap_buffer.slice(..));
+                            pass.draw(cap_start..(cap_start + 6), 0..1);
+                        }
+                    }
                 } else {
                     pass.set_pipeline(&self.surface);
                     pass.set_bind_group(0, &self.bind_group, &[]);

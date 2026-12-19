@@ -481,6 +481,7 @@ struct CapOut {
     @location(0) normal: vec3<f32>,
     @location(1) world_pos: vec3<f32>,
     @location(2) pitch: f32,
+    @location(3) @interpolate(flat) entity_index: u32,
 };
 
 @vertex
@@ -490,28 +491,60 @@ fn vs_section_cap(in: In) -> CapOut {
     out.normal = in.normal;
     out.world_pos = in.position;
     out.pitch = in.side;
+    out.entity_index = in.id;
     return out;
 }
 
 @fragment
 fn fs_section_cap(in: CapOut) -> @location(0) vec4<f32> {
     let n = normalize(uniforms.clip_plane.xyz);
-    let helper = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.x) < 0.9);
-    let u = normalize(cross(n, helper));
-    let v = cross(n, u);
-    let pitch = max(in.pitch, 0.05);
-    let diag = (dot(in.world_pos, u) + dot(in.world_pos, v)) / pitch;
+    // Screen-space pixel-adaptive hatching (~7.5 px pitch, 1 px anti-aliased hairline)
+    // so small parts (pistons, liners, bolts) and large blocks always read with crisp,
+    // uniform drafting density at any zoom level.
+    let dir_sign = select(-1.0, 1.0, (in.entity_index & 1u) == 0u);
+    let phase = f32((in.entity_index >> 1u) & 7u) * 0.27;
+    let diag = ((in.clip.x + dir_sign * in.clip.y) * 0.70710678) / 7.5 + phase;
     let fw = max(fwidth(diag), 1.0e-4);
     let dist = abs(fract(diag + 0.5) - 0.5);
-    let stripe_half = 0.085;
-    let stripe = 1.0 - smoothstep(stripe_half - fw, stripe_half + fw, dist);
-    let aa_fade = 1.0 - smoothstep(0.25, 0.45, fw);
-    let hatch = stripe * aa_fade;
+    let stripe_half = max(0.068, fw * 0.55);
+    let hatch = 1.0 - smoothstep(stripe_half - fw * 0.55, stripe_half + fw * 0.55, dist);
 
     let l_key = normalize(uniforms.light.xyz);
-    let orient = 0.88 + 0.12 * (dot(n, l_key) * 0.5 + 0.5);
-    let fill_tint = vec3<f32>(0.29, 0.35, 0.43) * orient;
-    let stripe_tint = vec3<f32>(0.10, 0.13, 0.18) * orient;
+    let orient = 0.93 + 0.07 * (dot(n, l_key) * 0.5 + 0.5);
+
+    let slot = entity_material_slot(in.entity_index);
+    var fill_tint: vec3<f32>;
+    var stripe_tint: vec3<f32>;
+    if (slot == 0u) {
+        // Default unassigned Clay solid: calm architectural charcoal-slate with lighter hairlines.
+        fill_tint = vec3<f32>(0.15, 0.18, 0.23) * orient;
+        stripe_tint = vec3<f32>(0.27, 0.31, 0.38) * orient;
+    } else {
+        // Material-matched solid cut cap: read the part's real PBR material albedo.
+        let mat = pbr_table.materials[slot];
+        var base = mat.base_color_roughness.rgb;
+        if ((mat.layer_flags.y & 1u) != 0u) {
+            let tex_rgb = textureSampleLevel(
+                pbr_albedo,
+                pbr_sampler,
+                vec2<f32>(0.5, 0.5),
+                i32(mat.layer_flags.x),
+                0.0,
+            ).rgb;
+            base = base * tex_rgb;
+        }
+        // Subtle per-part tonal separation (+/-6%) so adjacent parts with the same material stay distinct.
+        let part_var = select(0.94, 1.06, (in.entity_index & 2u) == 0u);
+        fill_tint = clamp(base * 0.72 * part_var * orient, vec3<f32>(0.025), vec3<f32>(0.85));
+        let lum = dot(fill_tint, vec3<f32>(0.2126, 0.7152, 0.0722));
+        if (lum < 0.16) {
+            // Dark material (e.g. anodized black, carbon fiber, cast iron): subtle lighter hairline.
+            stripe_tint = fill_tint + vec3<f32>(0.09, 0.095, 0.105);
+        } else {
+            // Light/metallic material (e.g. aluminum, brass, copper, red): subtle darker hairline.
+            stripe_tint = fill_tint * 0.66;
+        }
+    }
     let colour = mix(fill_tint, stripe_tint, hatch);
     return vec4<f32>(colour, 1.0);
 }
