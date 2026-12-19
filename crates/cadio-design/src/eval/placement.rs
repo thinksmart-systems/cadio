@@ -38,10 +38,13 @@ pub(super) fn mount_fields(
     leaf: &crate::assembly::Leaf,
     mate: Option<&String>,
     line: usize,
+    part_local: Option<&Placement>,
 ) -> Option<FeatureMeta> {
     let (&(index, slot), parents) = leaf.path.split_last()?;
     let mut meta = if let Some(id) = mate {
         locked_placement_meta(leaf.local, line, &format!("solved by mate `{id}`"))
+    } else if part_local.is_some_and(|placement| *placement != Placement::origin()) {
+        locked_placement_meta(leaf.local, line, "composed with part placement")
     } else {
         assemblies[index].occurrence_metas.get(slot)?.clone()
     };

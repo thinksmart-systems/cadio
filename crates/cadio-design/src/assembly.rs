@@ -241,6 +241,40 @@ impl Assembly {
         Ok(self)
     }
 
+    /// Flatten every occurrence of `sub_assembly` into this assembly, placed by `placement`.
+    ///
+    /// The sub-assembly's occurrences keep their local definitions, quantities and relative
+    /// transforms; each relative transform is composed with `placement` so the instances land
+    /// at the exact parent-space positions.
+    #[track_caller]
+    pub fn place_assembly(
+        mut self,
+        sub_assembly: &Assembly,
+        placement: Placement,
+    ) -> Result<Self, String> {
+        let at = SourceLocation::new(Location::caller().file(), Location::caller().line());
+        let placed = sub_assembly
+            .occurrences
+            .iter()
+            .map(|occ| {
+                let composed = Placement::compose(placement, occ.placement);
+                let params = composed.occurrence(&occ.definition, occ.quantity);
+                cadio_model::commands::validate_assembly(
+                    OCCURRENCE,
+                    &serde_json::to_value(&params).map_err(|error| error.to_string())?,
+                )?;
+                Ok(Occurrence {
+                    definition: occ.definition.clone(),
+                    placement: composed,
+                    quantity: occ.quantity,
+                    at: at.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        self.occurrences.extend(placed);
+        Ok(self)
+    }
+
     /// Expand a linear pattern of `definition` starting at `origin_placement` along `direction`.
     ///
     /// Instance `i` (for `0..count`) sits at `origin_placement` translated by
@@ -424,6 +458,31 @@ impl Assembly {
         Self::try_solve_leaves(assemblies).map(|(leaves, _)| leaves)
     }
 
+    /// The leaves of an assembly tree with each part's local `.placed(...)` transform composed in.
+    pub(crate) fn try_leaves_with_part_placements(
+        assemblies: &[Assembly],
+        part_placements: &BTreeMap<String, Placement>,
+    ) -> Result<Vec<Leaf>, String> {
+        Self::try_solve_leaves_with_part_placements(assemblies, part_placements)
+            .map(|(leaves, _)| leaves)
+    }
+
+    pub(crate) fn try_solve_leaves_with_part_placements(
+        assemblies: &[Assembly],
+        part_placements: &BTreeMap<String, Placement>,
+    ) -> Result<(Vec<Leaf>, BTreeMap<String, String>), String> {
+        let (mut leaves, driven_by) = Self::try_solve_leaves(assemblies)?;
+        for leaf in &mut leaves {
+            if let Some(&local) = part_placements.get(&leaf.definition)
+                && local != Placement::origin()
+            {
+                leaf.placement = Placement::compose(leaf.placement, local);
+                leaf.local = Placement::compose(leaf.local, local);
+            }
+        }
+        Ok((leaves, driven_by))
+    }
+
     /// Emit one document program for this assembly with solved leaf placements and `doc.mate`
     /// records.
     pub fn program(&self, units: Unit) -> Result<Document, String> {
@@ -431,7 +490,12 @@ impl Assembly {
             .or_else(|_| DocumentId::new("assembly"))
             .map_err(|e| e.to_string())?;
         let mut document = Document::new(id, self.name.clone(), units);
-        crate::emit_assemblies_into(&mut document, std::slice::from_ref(self), &|_| None)?;
+        crate::emit_assemblies_into(
+            &mut document,
+            std::slice::from_ref(self),
+            &|_| None,
+            &BTreeMap::new(),
+        )?;
         Ok(document)
     }
 
