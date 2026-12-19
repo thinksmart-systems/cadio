@@ -809,6 +809,11 @@ const METHOD_DOCS: &[(&str, &str, &str)] = &[
         "Create a solid cylinder centered at the origin along Z.",
     ),
     (
+        "torus",
+        "Part::torus(self, id, major_radius, minor_radius) -> Part",
+        "Create a solid ring torus centered at the origin in the XY plane.",
+    ),
+    (
         "slot",
         "Part::slot(self, id, length, width, height) -> Part",
         "Create an extruded rounded slot solid on the XY plane.",

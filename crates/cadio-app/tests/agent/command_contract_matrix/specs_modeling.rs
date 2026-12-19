@@ -18,6 +18,22 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             needs_allow_paths: false,
         },
         ContractSpec {
+            id: "doc.torus",
+            seed: Empty,
+            undo: DocUndo,
+            valid_params: |_| json!({ "major_radius": 7.0, "minor_radius": 2.5 }),
+            invalid_params: |_| json!({ "major_radius": 2.0, "minor_radius": 5.0 }),
+            expect_result_keys: &["id", "name", "faces", "volume"],
+            result_check: Some(|r| {
+                r["id"] == json!("f1")
+                    && (r["volume"].as_f64().unwrap()
+                        - 2.0 * std::f64::consts::PI * std::f64::consts::PI * 7.0 * 2.5 * 2.5)
+                        .abs()
+                        < 1e-6
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
             id: "doc.create_slot",
             seed: Empty,
             undo: DocUndo,

@@ -267,14 +267,16 @@ impl Session {
                         word("axis", "z")
                     )
                 })?;
+                let inner = value("inner", 1.0);
                 let outer = value("outer", 3.0);
+                let top = match recipe.params.get("top").and_then(serde_json::Value::as_f64) {
+                    Some(top) if top > 0.0 => top,
+                    Some(_) if inner > 0.0 => outer,
+                    Some(top) => top.max(0.0),
+                    None => outer,
+                };
                 cadio_kernel::revolve::revolve_angle(
-                    &cadio_kernel::revolve::ring_profile(
-                        value("inner", 1.0),
-                        outer,
-                        value("top", outer),
-                        value("height", 4.0),
-                    ),
+                    &cadio_kernel::revolve::ring_profile(inner, outer, top, value("height", 4.0)),
                     cadio_kernel::revolve::plane_for(axis),
                     axis,
                     value("angle", 360.0).to_radians(),
@@ -322,6 +324,15 @@ impl Session {
                     &cadio_model::Profile::circle(value("radius", 1.0)),
                     cadio_kernel::Limit::offset(height * 0.5),
                     cadio_kernel::Limit::offset(height * 0.5),
+                    cadio_model::Tolerance::default(),
+                )
+            }
+            "doc.torus" => {
+                let major_radius = value("major_radius", 10.0);
+                let minor_radius = value("minor_radius", 2.0);
+                cadio_kernel::torus(
+                    major_radius,
+                    minor_radius,
                     cadio_model::Tolerance::default(),
                 )
             }

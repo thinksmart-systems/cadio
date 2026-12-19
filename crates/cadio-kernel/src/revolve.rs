@@ -9,10 +9,12 @@
 //!
 //! Exactness is the point again: volume is Pappus's theorem and area is the sum of the
 //! frustum terms (plus the two profile caps for a partial turn), so nothing here is
-//! tessellated. What is *not* in this closure is refused by name rather than approximated:
-//! an arc (which would sweep a torus), a profile with holes, a profile that crosses or
-//! touches the axis, a plane that does not contain the axis, and zero, over-turn, or
-//! self-intersecting angles.
+//! tessellated. A full turn may touch the axis at a profile corner, sweeping a solid cone
+//! apex or disc cap without a hole; a partial turn still refuses that contact, and a profile
+//! that crosses into negative radius is refused. What is *not* in this closure is refused by
+//! name rather than approximated: an arc (which would sweep a torus), a profile with holes,
+//! a profile that crosses the axis, a plane that does not contain the axis, and zero,
+//! over-turn, or self-intersecting angles.
 
 use cadio_model::{
     Axis, Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Domain, Edge, EntityId, Face, Loop,
@@ -25,9 +27,13 @@ use crate::error::KernelError;
 
 /// One profile vertex's orbit: the circle it sweeps, and the edge and seam vertex that
 /// stand for it.
+#[derive(Clone, Copy)]
 struct Orbit {
     edge: EntityId,
 }
+
+/// How close a profile vertex must be to the axis to count as lying on it.
+const AXIS_EPS: f64 = 1e-9;
 
 /// Validate profile, plane, and axis containment invariants shared by full and partial revolves.
 fn validate_revolve_inputs(
@@ -35,6 +41,7 @@ fn validate_revolve_inputs(
     plane: Plane,
     axis: Axis,
     tolerance: Tolerance,
+    allow_axis_contact: bool,
 ) -> Result<(Vec<Segment>, Vector3, Vec<Point3>), KernelError> {
     if !(tolerance.linear().is_finite()
         && tolerance.linear() > 0.0
@@ -89,18 +96,21 @@ fn validate_revolve_inputs(
         ));
     }
 
-    // Every vertex on one side of the axis, strictly: touching would make a vertex no
-    // face can carry, and crossing would fold the solid through itself.
+    // Every vertex on one side of the axis; a full turn may touch the axis at a vertex,
+    // while crossing to the other side always folds the solid through itself.
     let axis_2d = Point2::new(u.dot(plane.x_axis), u.dot(plane.y_axis()));
     let mut side = 0.0f64;
     for segment in &segments {
         for point in [segment.start(), segment.end()] {
             let signed = axis_2d.x * point.y - axis_2d.y * point.x;
-            if signed.abs() <= 1e-9 {
-                return Err(KernelError::unsupported(
-                    Capability::Revolve,
-                    "a profile that touches the axis is outside this closure",
-                ));
+            if signed.abs() <= AXIS_EPS {
+                if !allow_axis_contact {
+                    return Err(KernelError::unsupported(
+                        Capability::Revolve,
+                        "a profile that touches the axis is outside this closure",
+                    ));
+                }
+                continue;
             }
             if side == 0.0 {
                 side = signed.signum();
@@ -182,8 +192,13 @@ fn swept_surface_and_sense(
         let apex_along = ta - ra / slope;
         let apex = Point3::new(u.x * apex_along, u.y * apex_along, u.z * apex_along);
         let (e1, _) = CurveDef::basis(u);
+        let reference = if ra > AXIS_EPS { a } else { b };
         let radial = {
-            let d = Vector3::new(a.x - apex.x, a.y - apex.y, a.z - apex.z);
+            let d = Vector3::new(
+                reference.x - apex.x,
+                reference.y - apex.y,
+                reference.z - apex.z,
+            );
             let along = d.dot(u);
             let r = d - u * along;
             r.normalized().unwrap_or(e1)
@@ -212,7 +227,7 @@ pub fn revolve(
     axis: Axis,
     tolerance: Tolerance,
 ) -> Result<Body, KernelError> {
-    let (segments, u, points) = validate_revolve_inputs(profile, plane, axis, tolerance)?;
+    let (segments, u, points) = validate_revolve_inputs(profile, plane, axis, tolerance, true)?;
 
     let mut builder = Builder::new();
     let mut body = Body {
@@ -230,11 +245,23 @@ pub fn revolve(
     };
     body.id = builder.id();
 
-    let mut orbits: Vec<Orbit> = Vec::with_capacity(points.len());
+    let mut orbits: Vec<Option<Orbit>> = Vec::with_capacity(points.len());
     for point in &points {
         let along = Vector3::from(*point).dot(u);
         let centre = Point3::new(u.x * along, u.y * along, u.z * along);
         let radius = point.distance(centre);
+        let vertex = builder.id();
+        body.vertices.push(Vertex {
+            id: vertex,
+            point: *point,
+            tolerance: body.tolerance,
+        });
+        if radius <= AXIS_EPS {
+            // A corner on the axis is one point, not a zero-radius circle: the apex vertex
+            // carries it and the cone or disc face reaches the axis without a seam or hole.
+            orbits.push(None);
+            continue;
+        }
         let start = CurveDef::angle_of(centre, u, *point);
         let curve = body.curves.len();
         body.curves.push(CurveDef::Circle {
@@ -244,12 +271,6 @@ pub fn revolve(
             start,
             span: std::f64::consts::TAU,
         });
-        let vertex = builder.id();
-        body.vertices.push(Vertex {
-            id: vertex,
-            point: *point,
-            tolerance: body.tolerance,
-        });
         // A closed circle ends where it starts, so its edge names one vertex twice.
         let edge = builder.id();
         body.edges.push(Edge {
@@ -258,16 +279,20 @@ pub fn revolve(
             vertices: [vertex, vertex],
             tolerance: body.tolerance,
         });
-        orbits.push(Orbit { edge });
+        orbits.push(Some(Orbit { edge }));
     }
 
     let mut faces: Vec<Face> = Vec::with_capacity(segments.len());
     for (index, segment) in segments.iter().enumerate() {
         let next = (index + 1) % segments.len();
         let (a, b) = (points[index], points[next]);
-        let (Some(orbit_a), Some(orbit_b)) = (orbits.get(index), orbits.get(next)) else {
+        let orbit_a = orbits.get(index).copied().flatten();
+        let orbit_b = orbits.get(next).copied().flatten();
+        // A segment along the axis sweeps no face; the two discs or cone faces around it
+        // meet on their own rims and close the solid on the axis itself.
+        if orbit_a.is_none() && orbit_b.is_none() {
             continue;
-        };
+        }
         let (_, ra) = axial_radius(a, u);
         let (_, rb) = axial_radius(b, u);
         let (surface, sense) = swept_surface_and_sense(plane, u, segment, a, b);
@@ -285,7 +310,22 @@ pub fn revolve(
                 steps.map(move |angle| turn_point(point, u, angle))
             })
             .collect();
-        let domain = crate::extrude::box_of(&surface, &corners).map(|box_| {
+        // A cone's parameter inverse has no angle at its apex, so bound the box from the
+        // rim corners alone; the full turn is stated below anyway.
+        let bounded: Vec<Point3> = if planar {
+            corners
+        } else {
+            corners
+                .into_iter()
+                .filter(|point| axial_radius(*point, u).1 > AXIS_EPS)
+                .collect()
+        };
+        let domain = if bounded.is_empty() {
+            None
+        } else {
+            crate::extrude::box_of(&surface, &bounded)
+        }
+        .map(|box_| {
             if planar {
                 box_
             } else {
@@ -296,14 +336,17 @@ pub fn revolve(
         body.surfaces.push(surface);
         // Each circle is one edge shared by exactly two faces, so it runs the same way on
         // the profile and the other way on the next one — one forward, one reversed, which
-        // is what the closure check demands.
-        let mut loops = vec![
-            (orbit_a.edge, Sense::Reversed),
-            (orbit_b.edge, Sense::Forward),
-        ];
+        // is what the closure check demands. An axis endpoint contributes no circle.
+        let mut loops = Vec::new();
+        if let Some(orbit_a) = orbit_a {
+            loops.push((orbit_a.edge, Sense::Reversed));
+        }
+        if let Some(orbit_b) = orbit_b {
+            loops.push((orbit_b.edge, Sense::Forward));
+        }
         // A planar annulus has an outer loop and an inner one. The inner one **says so** (a hole in the ring), and
         // the order is kept outer-first as well, so a reader that predates the flag still reads the same areas.
-        let inner_is_first = planar && ra < rb;
+        let inner_is_first = planar && loops.len() == 2 && ra < rb;
         if inner_is_first {
             loops.swap(0, 1);
         }
@@ -374,7 +417,8 @@ pub fn revolve_angle(
         return revolve(profile, plane, axis, tolerance);
     }
 
-    let (segments, u, start_points) = validate_revolve_inputs(profile, plane, axis, tolerance)?;
+    let (segments, u, start_points) =
+        validate_revolve_inputs(profile, plane, axis, tolerance, false)?;
     let n = segments.len();
 
     // Refuse angles so small that an arc's chord is within linear tolerance, or so close to
@@ -738,7 +782,7 @@ pub fn plane_for(axis: Axis) -> Plane {
 /// to `top` at the far end, written counter-clockwise on the plane `plane_for` gives.
 pub fn ring_profile(inner: f64, outer: f64, top: f64, height: f64) -> Profile {
     let point = |x: f64, y: f64| Point2::new(x, y);
-    Profile::from_segments(vec![
+    let mut segments = vec![
         Segment::Line {
             from: point(inner, 0.0),
             to: point(outer, 0.0),
@@ -755,5 +799,12 @@ pub fn ring_profile(inner: f64, outer: f64, top: f64, height: f64) -> Profile {
             from: point(inner, height),
             to: point(inner, 0.0),
         },
-    ])
+    ];
+    // A solid cone (`inner == top == 0`) closes with three edges: the top radial edge
+    // shrinks to a point on the axis and would be a zero-length segment.
+    segments.retain(|segment| {
+        let (from, to) = (segment.start(), segment.end());
+        (from.x - to.x).abs() > AXIS_EPS || (from.y - to.y).abs() > AXIS_EPS
+    });
+    Profile::from_segments(segments)
 }

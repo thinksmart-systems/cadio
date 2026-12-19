@@ -27,7 +27,7 @@ use cadio_model::{Document, MateKind, Record, Sense, TopologyAnchor};
 use crate::part::{
     CREATE_CYLINDER, CREATE_SLOT, CUT_HOLE, CutHoleParams, CylinderParams, PLACE, PlaceParams,
     REVOLVE, RevolveParams, SET_CONSTRAINTS, SET_HIDDEN, SetConstraintsParams, SetHiddenParams,
-    SlotParams,
+    SlotParams, TORUS, TorusParams,
 };
 use crate::sketch::{ArcTarget, ConstraintKind, Plane};
 

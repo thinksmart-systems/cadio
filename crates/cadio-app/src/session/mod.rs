@@ -282,6 +282,7 @@ const RECIPE_PARAMS: &[(&str, &[&str])] = &[
     ),
     ("doc.create_slot", &["length", "width", "height", "plane"]),
     ("doc.create_cylinder", &["radius", "height"]),
+    ("doc.torus", &["major_radius", "minor_radius"]),
     (
         "doc.cut_hole",
         &[
@@ -1256,6 +1257,8 @@ mod tests {
         record(&mut session, "doc.create_slot");
         session.create_cylinder(2.0, 5.0, None).expect("a cylinder");
         record(&mut session, "doc.create_cylinder");
+        session.create_torus(7.0, 2.0, None).expect("a torus");
+        record(&mut session, "doc.torus");
         // A hole and a rod are modifications of a box, so each gets its own box: the
         // recipe they record is the whole cutting operation, shape included.
         session

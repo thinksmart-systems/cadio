@@ -29,6 +29,7 @@ impl<'a> LiftContext<'a> {
                     | CREATE_PROFILE
                     | CREATE_CYLINDER
                     | CREATE_SLOT
+                    | TORUS
                     | REVOLVE
                     | BOOLEAN
                     | CUT

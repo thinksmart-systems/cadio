@@ -14,6 +14,28 @@ pub struct CylinderParams {
     pub name: Option<String>,
 }
 
+/// A solid ring torus centred at the origin about Z.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TorusParams {
+    #[serde(default = "default_major_radius")]
+    #[schemars(title = "Major radius", range(min = 0.05, max = 200.0))]
+    pub major_radius: f64,
+    #[serde(default = "default_minor_radius")]
+    #[schemars(title = "Minor radius", range(min = 0.05, max = 100.0))]
+    pub minor_radius: f64,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+fn default_major_radius() -> f64 {
+    10.0
+}
+
+fn default_minor_radius() -> f64 {
+    2.0
+}
+
 /// A slot: a rounded profile, the first shape with arcs in its boundary.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -340,6 +362,21 @@ pub(super) fn create(commands: &mut Vec<Command>) {
                 let feature = ctx
                     .session
                     .create_cylinder(params.radius, params.height, params.name)
+                    .map_err(CommandError::Refused)?;
+                Ok(reply.then(|| FeatureInfo::of(feature)))
+            },
+        )
+        .recorded(),
+        command_with_reply::<TorusParams, FeatureInfo>(
+            "doc.torus",
+            "Create a torus",
+            "Torus",
+            Group::Document,
+            None,
+            |ctx, params, reply| {
+                let feature = ctx
+                    .session
+                    .create_torus(params.major_radius, params.minor_radius, params.name)
                     .map_err(CommandError::Refused)?;
                 Ok(reply.then(|| FeatureInfo::of(feature)))
             },

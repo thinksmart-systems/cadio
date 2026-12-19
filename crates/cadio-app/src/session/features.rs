@@ -54,7 +54,15 @@ impl Session {
             "height": height,
             "angle": angle,
         });
-        let top = if top > 0.0 { top } else { outer };
+        // Zero at the top means the outer radius for a ring, and the axis apex for a solid
+        // profile whose inner radius is already zero.
+        let top = if top > 0.0 {
+            top
+        } else if inner > 0.0 {
+            outer
+        } else {
+            0.0
+        };
         params["top"] = serde_json::Value::from(top);
         if let Some(axis) = axis {
             params["axis"] = serde_json::Value::from(axis);
@@ -156,6 +164,7 @@ impl Session {
                 match recipe.command.as_str() {
                     "doc.create_slot" => format!("Slot {id}"),
                     "doc.create_cylinder" => format!("Cylinder {id}"),
+                    "doc.torus" => format!("Torus {id}"),
                     _ => format!("Body {id}"),
                 }
             }
@@ -505,6 +514,19 @@ impl Session {
         let recipe = Recipe::new(
             "doc.create_cylinder",
             serde_json::json!({ "radius": radius, "height": height }),
+        );
+        self.create_from(recipe, name)
+    }
+
+    pub fn create_torus(
+        &mut self,
+        major_radius: f64,
+        minor_radius: f64,
+        name: Option<String>,
+    ) -> Result<&Feature, String> {
+        let recipe = Recipe::new(
+            "doc.torus",
+            serde_json::json!({ "major_radius": major_radius, "minor_radius": minor_radius }),
         );
         self.create_from(recipe, name)
     }

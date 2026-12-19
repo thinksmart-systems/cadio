@@ -276,6 +276,39 @@ pub(super) fn emit_part_feature(
             w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
             Ok(Some(feature_id.to_owned()))
         }
+        TORUS => {
+            let p = TorusParams::from_json(&record.params)?;
+            let start_line = w.current_line();
+            match p.name.as_deref() {
+                None => w.push_str(&format!("        .torus({}, ", rust_str(feature_id))),
+                Some(name) => w.push_str(&format!(
+                    "        .torus_named({}, {}, ",
+                    rust_str(feature_id),
+                    rust_str(name)
+                )),
+            }
+            w.push_field(
+                p.major_radius,
+                record,
+                record_index,
+                "major_radius",
+                "major_radius",
+                bindings,
+            );
+            w.push_str(", ");
+            w.push_field(
+                p.minor_radius,
+                record,
+                record_index,
+                "minor_radius",
+                "minor_radius",
+                bindings,
+            );
+            w.push_line(")");
+            let end_line = w.current_line() - 1;
+            w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
+            Ok(Some(feature_id.to_owned()))
+        }
         CREATE_SLOT => {
             let p = SlotParams::from_json(&record.params)?;
             let plane_arg =

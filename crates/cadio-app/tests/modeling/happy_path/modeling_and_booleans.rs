@@ -284,15 +284,55 @@ fn a_body_of_revolution_is_built_and_turned_in_the_document() {
     assert!((span[1] - 3.0).abs() < 1e-9, "turned about x: {span:?}");
     assert!((span[2] - 3.0).abs() < 1e-9, "turned about x: {span:?}");
 
-    // An inner radius of zero touches the axis, which is refused in words.
-    let refused = answer(
+    // An inner radius of zero touches the axis and sweeps a solid cone, not a ring.
+    let cone = answer(
         &mut driver,
         r#"{"id":"doc.revolve","params":{"inner":0.0,"outer":3.0,"height":4.0}}"#,
     );
-    assert_eq!(refused["ok"], json!(false), "{refused}");
+    assert_eq!(cone["ok"], json!(true), "{cone}");
+    let cone_body = driver
+        .session()
+        .features()
+        .last()
+        .and_then(|feature| feature.body.as_ref())
+        .expect("solid cone built");
+    cadio_kernel::validate::validate(cone_body).expect("cone validates");
+    let cone_volume = std::f64::consts::PI * 9.0 * 4.0 / 3.0;
     assert!(
-        refused.to_string().contains("touches the axis"),
-        "{refused}"
+        (cadio_kernel::mass::volume(cone_body) - cone_volume).abs() < 1e-9,
+        "cone volume {}",
+        cadio_kernel::mass::volume(cone_body)
+    );
+
+    // A solid frustum with a top radius on the axis-free side also builds cleanly.
+    let frustum = answer(
+        &mut driver,
+        r#"{"id":"doc.revolve","params":{"inner":0.0,"outer":3.0,"top":1.0,"height":4.0}}"#,
+    );
+    assert_eq!(frustum["ok"], json!(true), "{frustum}");
+    let frustum_body = driver
+        .session()
+        .features()
+        .last()
+        .and_then(|feature| feature.body.as_ref())
+        .expect("solid frustum built");
+    cadio_kernel::validate::validate(frustum_body).expect("frustum validates");
+    let frustum_volume = std::f64::consts::PI * 4.0 * (9.0 + 3.0 + 1.0) / 3.0;
+    assert!(
+        (cadio_kernel::mass::volume(frustum_body) - frustum_volume).abs() < 1e-9,
+        "frustum volume {}",
+        cadio_kernel::mass::volume(frustum_body)
+    );
+
+    // Crossing the axis into negative radius is still refused in words.
+    let crossing = answer(
+        &mut driver,
+        r#"{"id":"doc.revolve","params":{"inner":-1.0,"outer":3.0,"height":4.0}}"#,
+    );
+    assert_eq!(crossing["ok"], json!(false), "{crossing}");
+    assert!(
+        crossing.to_string().contains("crosses the axis"),
+        "{crossing}"
     );
 
     // An axis that is not x, y or z is refused by name, not read as z.
@@ -307,6 +347,38 @@ fn a_body_of_revolution_is_built_and_turned_in_the_document() {
             .contains("is not an axis to revolve about"),
         "{bad_axis}"
     );
+
+    // The torus primitive builds through the document command and refuses a spindle ring.
+    let made_torus = answer(
+        &mut driver,
+        r#"{"id":"doc.torus","params":{"major_radius":7.0,"minor_radius":2.5}}"#,
+    );
+    assert_eq!(made_torus["ok"], json!(true), "{made_torus}");
+    let torus = driver
+        .session()
+        .features()
+        .last()
+        .and_then(|feature| feature.body.as_ref())
+        .expect("torus built");
+    cadio_kernel::validate::validate(torus).expect("torus validates");
+    let torus_volume = 2.0 * std::f64::consts::PI * std::f64::consts::PI * 7.0 * 2.5 * 2.5;
+    assert!(
+        (cadio_kernel::mass::volume(torus) - torus_volume).abs() < 1e-9,
+        "torus volume {}",
+        cadio_kernel::mass::volume(torus)
+    );
+    let torus_area = 4.0 * std::f64::consts::PI * std::f64::consts::PI * 7.0 * 2.5;
+    assert!(
+        (cadio_kernel::mass::area(torus) - torus_area).abs() < 1e-9,
+        "torus area {}",
+        cadio_kernel::mass::area(torus)
+    );
+    let spindle = answer(
+        &mut driver,
+        r#"{"id":"doc.torus","params":{"major_radius":2.0,"minor_radius":5.0}}"#,
+    );
+    assert_eq!(spindle["ok"], json!(false), "{spindle}");
+    assert!(spindle.to_string().contains("major radius"), "{spindle}");
 
     // A parameter the body does not take is refused rather than merged and ignored: an
     // `axis` on a box would sit in the document doing nothing.

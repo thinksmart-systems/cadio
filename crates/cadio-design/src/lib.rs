@@ -63,7 +63,7 @@ pub use outline::{Closed, Open, OpenProfile, Profile};
 pub use part::{
     CREATE_CYLINDER, CREATE_SLOT, CUT_HOLE, Confirmation, Feature, IntoDefeatureMode,
     IntoDirectionRef, IntoPlaneRef, IntoSweepPath, LoftSection, PLACE, Part, REVOLVE,
-    SET_CONSTRAINTS, SET_HIDDEN, SweepOptions, SweepSpineInput, body_command,
+    SET_CONSTRAINTS, SET_HIDDEN, SweepOptions, SweepSpineInput, TORUS, body_command,
 };
 pub use placement::Placement;
 pub use rules::{Context, Exit, Refusal, Rule, Status};

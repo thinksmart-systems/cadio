@@ -18,6 +18,45 @@ pub(crate) struct CylinderParams {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TorusParams {
+    pub major_radius: f64,
+    pub minor_radius: f64,
+    pub name: Option<String>,
+}
+
+impl TorusParams {
+    pub(crate) fn from_json(value: &Value) -> Result<Self, String> {
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "expected object for doc.torus".to_owned())?;
+        Ok(Self {
+            major_radius: obj
+                .get("major_radius")
+                .and_then(Value::as_f64)
+                .unwrap_or(10.0),
+            minor_radius: obj
+                .get("minor_radius")
+                .and_then(Value::as_f64)
+                .unwrap_or(2.0),
+            name: obj
+                .get("name")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+        })
+    }
+
+    pub(crate) fn to_json(&self) -> Value {
+        let mut map = serde_json::Map::new();
+        map.insert("major_radius".to_owned(), json!(self.major_radius));
+        map.insert("minor_radius".to_owned(), json!(self.minor_radius));
+        if let Some(name) = &self.name {
+            map.insert("name".to_owned(), json!(name));
+        }
+        Value::Object(map)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SlotParams {
     pub length: f64,
     pub width: f64,

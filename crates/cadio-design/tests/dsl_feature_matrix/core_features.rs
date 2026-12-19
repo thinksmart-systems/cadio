@@ -86,6 +86,66 @@ fn primitives_box_cylinder_cone_sphere_torus_and_revolve_match_closed_forms() {
         },
     );
 
+    // 3b. Solid torus primitive via `Part::torus` and its Rust DSL evaluation
+    let torus_prim = Part::new("torus_solid")
+        .torus_named("ring", "Ring Torus", 12.0, 2.5)
+        .body()
+        .expect("torus primitive builds");
+    verify_solid_analytical(
+        &torus_prim,
+        "torus_primitive",
+        ExpectedMass {
+            volume: 2.0 * PI * PI * 12.0 * 2.5 * 2.5,
+            area: 4.0 * PI * PI * 12.0 * 2.5,
+            centroid: [0.0, 0.0, 0.0],
+            bbox_min: [-14.5, -14.5, -2.5],
+            bbox_max: [14.5, 14.5, 2.5],
+            vol_tol: 1e-6,
+            area_tol: 1e-6,
+            pos_tol: 1e-6,
+        },
+    );
+    let torus_dsl_src = r#"
+use cadio_design::Part;
+pub fn ring_part() -> Part {
+    Part::new("ring_part")
+        .torus("ring", 7.0, 2.5)
+}
+"#;
+    let torus_dsl = eval_rust_dsl(torus_dsl_src).expect("Part::torus DSL evaluates");
+    assert_eq!(torus_dsl.document.program[0].command, "doc.torus");
+    let lifted_torus = lift_document(&torus_dsl.document);
+    assert!(
+        lifted_torus.is_complete(),
+        "unlifted: {:?}",
+        lifted_torus.unlifted
+    );
+    assert!(
+        lifted_torus.source.contains(".torus("),
+        "{}",
+        lifted_torus.source
+    );
+    let torus_dsl_body = torus_dsl.parts[0].body().expect("DSL torus builds");
+    verify_solid_analytical(
+        &torus_dsl_body,
+        "torus_dsl",
+        ExpectedMass {
+            volume: 2.0 * PI * PI * 7.0 * 2.5 * 2.5,
+            area: 4.0 * PI * PI * 7.0 * 2.5,
+            centroid: [0.0, 0.0, 0.0],
+            bbox_min: [-9.5, -9.5, -2.5],
+            bbox_max: [9.5, 9.5, 2.5],
+            vol_tol: 1e-6,
+            area_tol: 1e-6,
+            pos_tol: 1e-6,
+        },
+    );
+    let spindle = Part::new("spindle").torus("bad", 2.0, 5.0);
+    assert!(
+        spindle.body().is_err(),
+        "a spindle torus is refused, not approximated"
+    );
+
     let rev_x = Part::new("rev_x")
         .revolve_about("rx", "x", 360.0, 3.0, 7.0, 7.0, 6.0, Some("Collar"))
         .body()
@@ -339,6 +399,54 @@ fn extrude_sketch_sweep_and_loft_match_closed_forms() {
         volume(&swept_body),
         expected_sweep_vol
     );
+
+    // 3b. Circular profile swept along a 3D curved NURBS spine: a bent pipe.
+    let pipe_r = 1.5_f64;
+    let pipe_d = pipe_r * FRAC_1_SQRT_2;
+    let pipe_src = format!(
+        r#"
+use cadio_design::{{Part, Plane, Sketch, SweepCurve}};
+pub fn bent_pipe() -> Part {{
+    Part::new("bent_pipe")
+        .sketch(
+            "tube",
+            Sketch::on(Plane::XY)
+                .closed_loop([
+                    [{pipe_r}, 0.0],
+                    [0.0, {pipe_r}],
+                    [-{pipe_r}, 0.0],
+                    [0.0, -{pipe_r}],
+                ])
+                .arc(0, [{pipe_d}, {pipe_d}])
+                .arc(1, [-{pipe_d}, {pipe_d}])
+                .arc(2, [-{pipe_d}, -{pipe_d}])
+                .arc(3, [{pipe_d}, -{pipe_d}])
+                .extrude(0.5, 0.5),
+        )
+        .sweep(
+            "bent",
+            "tube",
+            SweepCurve::Nurbs {{
+                degree: 2,
+                control: vec![
+                    [0.0, 0.0, 0.0],
+                    [10.0, 0.0, 5.0],
+                    [20.0, 4.0, 10.0],
+                ],
+                weights: vec![1.0, 1.0, 1.0],
+                knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            }},
+        )
+}}
+"#
+    );
+    let pipe_eval = eval_rust_dsl(&pipe_src).expect("curved pipe DSL evaluates");
+    let pipe = pipe_eval.parts[0].body().expect("curved pipe builds");
+    validate(&pipe).expect("curved pipe validates");
+    assert_complete_pcurves(&pipe, "curved_pipe");
+    let pipe_mesh = tessellate(&pipe, pipe.tolerance).expect("tessellate curved pipe");
+    assert!(is_closed(&pipe_mesh), "curved pipe mesh is watertight");
+    assert!(volume(&pipe) > 0.0, "curved pipe encloses a solid");
 
     // 4. `Loft` across two square sections (frustum)
     let loft_h = 12.0;

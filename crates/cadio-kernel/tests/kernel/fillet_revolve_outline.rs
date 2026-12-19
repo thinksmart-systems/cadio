@@ -676,12 +676,43 @@ fn a_revolve_refuses_what_is_outside_its_closure() {
         .to_string();
     assert!(message.contains("hole"), "{message}");
 
-    // A profile that touches the axis.
+    // A profile that touches the axis sweeps a solid without a hole: here a solid cylinder,
+    // and the profile with one end on the axis at each end gives a cone or frustum.
     let touching = polygon(&[(0.0, 1.0), (2.0, 1.0), (2.0, 3.0), (0.0, 3.0)]);
-    let message = cadio_kernel::revolve(&touching, xz_profile_plane(), axis, Tolerance::default())
-        .expect_err("touching the axis is refused")
-        .to_string();
-    assert!(message.contains("touches the axis"), "{message}");
+    let solid = cadio_kernel::revolve(&touching, xz_profile_plane(), axis, Tolerance::default())
+        .expect("a profile touching the axis sweeps a solid cylinder");
+    validate::validate(&solid).expect("the axis-touching solid validates");
+    assert_eq!((solid.face_count(), solid.edges.len()), (3, 2));
+    let solid_volume = std::f64::consts::PI * 4.0 * 2.0;
+    assert!(
+        (mass::volume(&solid) - solid_volume).abs() < 1e-9,
+        "{}",
+        mass::volume(&solid)
+    );
+
+    // Solid cone: a pointed apex on the axis and a disc at the foot.
+    let cone = polygon(&[(0.0, 0.0), (2.0, 0.0), (0.0, 3.0)]);
+    let cone = cadio_kernel::revolve(&cone, xz_profile_plane(), axis, Tolerance::default())
+        .expect("a solid cone revolves");
+    validate::validate(&cone).expect("the solid cone validates");
+    let cone_volume = std::f64::consts::PI * 4.0 * 3.0 / 3.0;
+    assert!(
+        (mass::volume(&cone) - cone_volume).abs() < 1e-9,
+        "{}",
+        mass::volume(&cone)
+    );
+
+    // Solid frustum: discs at the foot and the top, joined by one conical wall.
+    let frustum = polygon(&[(0.0, 0.0), (3.0, 0.0), (1.0, 4.0), (0.0, 4.0)]);
+    let frustum = cadio_kernel::revolve(&frustum, xz_profile_plane(), axis, Tolerance::default())
+        .expect("a solid frustum revolves");
+    validate::validate(&frustum).expect("the solid frustum validates");
+    let frustum_volume = std::f64::consts::PI * 4.0 * (9.0 + 3.0 + 1.0) / 3.0;
+    assert!(
+        (mass::volume(&frustum) - frustum_volume).abs() < 1e-9,
+        "{}",
+        mass::volume(&frustum)
+    );
 
     // A profile that crosses it.
     let crossing = polygon(&[(-1.0, 1.0), (1.0, 1.0), (1.0, 3.0), (-1.0, 3.0)]);

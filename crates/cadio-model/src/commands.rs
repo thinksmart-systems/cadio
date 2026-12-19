@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::selector::{EdgeSelector, FaceSelector};
 
+/// A solid ring torus primitive centred at the origin.
+pub const TORUS: &str = "doc.torus";
 /// A body extruded from a rectangle.
 pub const CREATE_BODY: &str = "doc.create_body";
 /// A body extruded from a drawn outline.

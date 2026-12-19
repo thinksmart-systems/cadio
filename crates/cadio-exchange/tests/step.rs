@@ -122,6 +122,53 @@ fn a_revolved_ring_round_trips_through_step() {
 }
 
 #[test]
+fn solid_cones_and_frustums_round_trip_through_step() {
+    let cases = [
+        ("cone", ring_profile(0.0, 3.0, 0.0, 4.0), 1.0),
+        ("frustum", ring_profile(0.0, 3.0, 1.0, 4.0), 1.0),
+    ];
+    for (name, profile, scale) in cases {
+        let body = revolve(&profile, plane_for(Axis::Z), Axis::Z, Tolerance::default())
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        cadio_kernel::validate::validate(&body).expect("axis-touching revolve validates");
+        let (back, unit) = round_trip(&body, Unit::Millimetre, &format!("{name}.step"));
+        assert_eq!(unit, Unit::Millimetre);
+        assert_eq!(back.face_count(), body.face_count());
+        let expected = mass::volume(&body) * scale;
+        assert!(
+            (mass::volume(&back) - expected).abs() < 1e-6,
+            "{name}: volume {} vs {expected}",
+            mass::volume(&back)
+        );
+        assert!(
+            (mass::area(&back) - mass::area(&body)).abs() < 1e-6,
+            "{name}: area {} vs {}",
+            mass::area(&back),
+            mass::area(&body)
+        );
+    }
+}
+
+#[test]
+fn a_ring_torus_round_trips_through_step() {
+    let body = cadio_kernel::torus(7.0, 2.5, Tolerance::default()).expect("a ring torus");
+    let (back, unit) = round_trip(&body, Unit::Millimetre, "torus.step");
+    assert_eq!(unit, Unit::Millimetre);
+    let volume = mass::volume(&body);
+    assert!(
+        (mass::volume(&back) - volume).abs() / volume < 1e-9,
+        "torus volume {} vs {volume}",
+        mass::volume(&back)
+    );
+    assert!(
+        (mass::area(&back) - mass::area(&body)).abs() < 1e-6,
+        "torus area {} vs {}",
+        mass::area(&back),
+        mass::area(&body)
+    );
+}
+
+#[test]
 fn the_file_is_in_millimetres_and_the_document_gets_its_own_unit_back() {
     let body = extrude(
         &Profile::rectangle(20.0, 10.0),

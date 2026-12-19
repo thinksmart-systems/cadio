@@ -267,13 +267,15 @@ impl Capability {
             }
             Capability::Revolve => {
                 "a profile of straight segments, drawn on a plane that contains the axis and \
-                 lying strictly on one side of it, turned a full turn about x, y or z through \
-                 the origin; an arc (it would sweep a torus), a profile with holes, a profile \
-                 that crosses or touches the axis, a plane that does not contain the axis, a \
-                 profile that folds through itself are refused; an axis that is not x, y or z \
-                 is refused by name, and the document that records the revolve refuses an \
-                 angle other than a full turn, since a partial turn needs caps at both ends \
-                 of the sweep"
+                 lying on one side of it without crossing, turned a full turn about x, y or z \
+                 through the origin; a profile corner may lie on the axis itself, sweeping a \
+                 solid cone apex or disc cap with no hole, while a profile that crosses the \
+                 axis into negative radius is refused; an arc (it would sweep a torus), a \
+                 profile with holes, a partial turn whose profile touches the axis, a plane \
+                 that does not contain the axis, a profile that folds through itself are \
+                 refused; an axis that is not x, y or z is refused by name, and the document \
+                 that records the revolve refuses an angle other than a full turn, since a \
+                 partial turn needs caps at both ends of the sweep"
             }
             Capability::ExtrudeProfile => {
                 "a closed simple loop of lines and arcs, or one outer loop with holes \
