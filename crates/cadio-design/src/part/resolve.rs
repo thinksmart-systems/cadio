@@ -616,7 +616,8 @@ pub(super) fn validate_document_records(records: &[Record]) -> Result<(), String
             }
             DATUM_AXIS | CHAMFER | FILLET_VARIABLE | FILLET_TRITANGENT | DRAFT | SWEEP | LOFT
             | EXTRUDE_TO_LIMIT | FILLET | OFFSET_FACES | MOVE_FACES | REPLACE_FACE
-            | DELETE_FACES | DEFEATURE | HEAL | CONCATENATE_SURFACES | FILL_N_SIDED | PARTITION => {
+            | DELETE_FACES | DEFEATURE | HEAL | CONCATENATE_SURFACES | FILL_N_SIDED | PARTITION
+            | TORUS => {
                 cadio_model::commands::validate_record(&record.command, &record.params)
                     .map_err(|err| format!("`{}`: {err}", record.id))?;
             }

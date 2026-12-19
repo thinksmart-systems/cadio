@@ -12,6 +12,7 @@ pub(crate) fn preview_tone(command: &str, params: &Value) -> Option<PreviewTone>
         | cadio_model::commands::EXTRUDE_TO_LIMIT
         | "doc.create_cylinder"
         | "doc.create_slot"
+        | "doc.torus"
         | "doc.revolve"
         | "doc.union_rod"
         | "doc.place"

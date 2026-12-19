@@ -97,11 +97,15 @@ pub(super) fn cone_apex_fan(
             }
         }
     }
-    let apex_pt = apex_point?;
+    let closed = (rim_sweep - std::f64::consts::TAU).abs() <= 1e-6;
+    // A solid cone's face is one whole rim and the surface's own apex; no edge has to
+    // spell the apex out for the fan to reach it.
+    let apex_pt = apex_point.or_else(|| {
+        (closed && face.loops.len() == 1 && face.loops[0].coedges.len() == 1).then_some(apex)
+    })?;
     if rim_points.len() < 3 {
         return None;
     }
-    let closed = (rim_sweep - std::f64::consts::TAU).abs() <= 1e-6;
     let pairs = if closed {
         rim_points.len()
     } else {

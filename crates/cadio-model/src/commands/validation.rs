@@ -351,6 +351,29 @@ pub fn validate_record(name: &str, params: &serde_json::Value) -> Result<(), Str
             }
             return Ok(());
         }
+        TORUS => {
+            let radius = |key: &str| -> Result<f64, String> {
+                let value = params
+                    .get(key)
+                    .and_then(serde_json::Value::as_f64)
+                    .ok_or_else(|| format!("`doc.torus` requires numeric `{key}`"))?;
+                if !value.is_finite() || value <= 0.0 {
+                    return Err(format!(
+                        "`{key}` is {value}; a torus radius must be finite and positive"
+                    ));
+                }
+                Ok(value)
+            };
+            let major_radius = radius("major_radius")?;
+            let minor_radius = radius("minor_radius")?;
+            if major_radius <= minor_radius {
+                return Err(format!(
+                    "`major_radius` is {major_radius} and `minor_radius` is {minor_radius}; a \
+                     ring torus needs a major radius greater than its minor radius"
+                ));
+            }
+            return Ok(());
+        }
         _ => return Ok(()),
     };
     validate(&command)

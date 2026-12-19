@@ -106,6 +106,28 @@ impl Part {
         self.push_infallible(id, CREATE_CYLINDER, params.to_json(), None)
     }
 
+    /// Create a solid ring torus centered at the origin in the XY plane (`doc.torus`).
+    #[track_caller]
+    pub fn torus(self, id: &str, major_radius: f64, minor_radius: f64) -> Self {
+        let params = TorusParams {
+            major_radius,
+            minor_radius,
+            name: None,
+        };
+        self.push_infallible(id, TORUS, params.to_json(), None)
+    }
+
+    /// Create a named solid ring torus centered at the origin in the XY plane (`doc.torus`).
+    #[track_caller]
+    pub fn torus_named(self, id: &str, name: &str, major_radius: f64, minor_radius: f64) -> Self {
+        let params = TorusParams {
+            major_radius,
+            minor_radius,
+            name: Some(name.to_owned()),
+        };
+        self.push_infallible(id, TORUS, params.to_json(), None)
+    }
+
     /// Create an extruded rounded slot on the XY plane (`doc.create_slot`).
     #[track_caller]
     pub fn slot(self, id: &str, length: f64, width: f64, height: f64) -> Self {

@@ -85,6 +85,7 @@ impl Session {
         let name = match command.as_str() {
             cadio_model::commands::CREATE_BODY => format!("Box {id}"),
             "doc.create_cylinder" => format!("Cylinder {id}"),
+            "doc.torus" => format!("Torus {id}"),
             "doc.create_slot" => format!("Slot {id}"),
             other => format!("{other} {id}"),
         };

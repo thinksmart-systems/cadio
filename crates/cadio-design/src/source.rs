@@ -131,6 +131,8 @@ fn is_feature_statement_method(name: &str) -> bool {
             | "box_on_named"
             | "cylinder"
             | "cylinder_named"
+            | "torus"
+            | "torus_named"
             | "slot"
             | "slot_on"
             | "slot_named"

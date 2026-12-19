@@ -206,7 +206,11 @@ impl Record {
     /// face-based sketches already have their own coordinate frame.
     pub fn can_arrange(command: &str, params: &Value) -> bool {
         match command {
-            "doc.create_body" | "doc.create_cylinder" | "doc.create_slot" | "doc.revolve" => true,
+            "doc.create_body"
+            | "doc.create_cylinder"
+            | "doc.create_slot"
+            | "doc.revolve"
+            | crate::commands::TORUS => true,
             "doc.create_profile" => {
                 params["at"].as_f64().unwrap_or_default().abs() <= 1e-9
                     && !params["projections"]

@@ -17,7 +17,7 @@ mod selectors;
 
 pub(crate) use params::{
     CutHoleParams, CylinderParams, PlaceParams, RevolveParams, SetConstraintsParams,
-    SetHiddenParams, SlotParams,
+    SetHiddenParams, SlotParams, TorusParams,
 };
 pub use params::{
     ExtrudeToLimitOptions, IntoDefeatureMode, IntoDirectionRef, IntoExtrudeProfile, IntoPlaneRef,
@@ -58,6 +58,8 @@ use crate::unit::mm;
 pub const SET_CONSTRAINTS: &str = "doc.set_constraints";
 /// Command name for creating a cylindrical solid primitive.
 pub const CREATE_CYLINDER: &str = "doc.create_cylinder";
+/// Command name for creating a solid ring torus primitive.
+pub const TORUS: &str = "doc.torus";
 /// Command name for creating an extruded slot solid.
 pub const CREATE_SLOT: &str = "doc.create_slot";
 /// Command name for creating a body of revolution.

@@ -227,6 +227,23 @@ impl Part {
                     )
                     .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))?
                 }
+                TORUS => {
+                    cadio_model::commands::validate_record(TORUS, &feature.params)
+                        .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+                    let params = TorusParams::from_json(&feature.params).map_err(|error| {
+                        self.refusal(
+                            "params",
+                            feature,
+                            format!("`{}`: {error}", feature.id.qualified()),
+                        )
+                    })?;
+                    cadio_kernel::torus(
+                        params.major_radius,
+                        params.minor_radius,
+                        Tolerance::default(),
+                    )
+                    .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))?
+                }
                 CREATE_SLOT => {
                     let params = SlotParams::from_json(&feature.params).map_err(|error| {
                         self.refusal(
@@ -267,8 +284,10 @@ impl Part {
                     })?;
                     let top = if params.top > 0.0 {
                         params.top
-                    } else {
+                    } else if params.inner > 0.0 {
                         params.outer
+                    } else {
+                        0.0
                     };
                     cadio_kernel::revolve::revolve_angle(
                         &cadio_kernel::revolve::ring_profile(

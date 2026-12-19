@@ -40,6 +40,7 @@ mod literals;
 mod lowering;
 mod methods;
 mod part_methods;
+mod primitive_methods;
 mod selector_methods;
 mod sketch_methods;
 mod tracked;

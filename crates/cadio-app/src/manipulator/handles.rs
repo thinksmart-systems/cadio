@@ -460,6 +460,14 @@ fn fallback_bounds_from_params(command: &str, params: &Value) -> (Vec3, Vec3) {
             let hh = num("height", 3.0) * 0.5;
             (Vec3::new(-r, -r, -hh), Vec3::new(r, r, hh))
         }
+        "doc.torus" => {
+            let major = num("major_radius", 10.0);
+            let minor = num("minor_radius", 2.0);
+            (
+                Vec3::new(-(major + minor), -(major + minor), -minor),
+                Vec3::new(major + minor, major + minor, minor),
+            )
+        }
         "doc.create_slot" => {
             let hl = num("length", 40.0) * 0.5;
             let hw = num("width", 8.0) * 0.5;
