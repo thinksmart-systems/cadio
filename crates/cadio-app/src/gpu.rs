@@ -471,11 +471,16 @@ fn shared_device() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
                 };
             let is_cpu = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
             SOFTWARE_ADAPTER.store(is_cpu, std::sync::atomic::Ordering::Relaxed);
+            let adapter_limits = adapter.limits();
+            let mut required_limits = wgpu::Limits::downlevel_defaults();
+            required_limits.max_storage_buffer_binding_size =
+                adapter_limits.max_storage_buffer_binding_size;
+            required_limits.max_buffer_size = adapter_limits.max_buffer_size;
             let (device, queue) =
                 match pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                     label: Some("cadio"),
                     required_features: wgpu::Features::empty(),
-                    required_limits: wgpu::Limits::downlevel_defaults(),
+                    required_limits,
                     memory_hints: wgpu::MemoryHints::Performance,
                     trace: wgpu::Trace::Off,
                     experimental_features: wgpu::ExperimentalFeatures::disabled(),
