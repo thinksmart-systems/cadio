@@ -264,7 +264,7 @@ fn studio_rt_micro_surfaces_and_adaptive_denoiser_render_sharply() {
         assert!(img.pixels().all(|p| p.0[3] == 255));
     }
 
-    // Exercise 0-pass converged Monte Carlo path (spp >= 128).
+    // Exercise high-spp denoised Monte Carlo path (spp >= 128).
     let raw_style = CaptureStyle {
         material_override: Some("anodized_red".to_owned()),
         render_mode: RenderMode::StudioRt,
