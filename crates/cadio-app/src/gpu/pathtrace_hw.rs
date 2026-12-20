@@ -57,6 +57,9 @@ impl HwTrace {
                 unfilterable_tex_entry(7),
                 storage_tex_entry(8, wgpu::TextureFormat::Rgba32Float),
                 unfilterable_tex_entry(9),
+                unfilterable_tex_entry(15),
+                unfilterable_tex_entry(16),
+                unfilterable_tex_entry(17),
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

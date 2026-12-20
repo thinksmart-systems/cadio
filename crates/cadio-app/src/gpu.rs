@@ -23,7 +23,9 @@ pub mod bvh;
 mod environment;
 mod geometry;
 pub mod pathtrace;
+mod pathtrace_gbuffer;
 mod pathtrace_hw;
+pub mod pathtrace_oidn;
 pub mod pbr;
 mod pbr_table;
 mod pipeline;
@@ -448,6 +450,16 @@ pub fn rt_backend_name() -> &'static str {
     } else {
         "software_bvh"
     }
+}
+
+/// Studio RT denoiser that actually produced the most recent headless RT capture.
+pub fn rt_denoiser_name() -> &'static str {
+    pathtrace_oidn::rt_denoiser_name()
+}
+
+/// Studio RT denoiser requested by the current environment (before runtime fallback).
+pub fn requested_rt_denoiser_name() -> &'static str {
+    pathtrace_oidn::requested_denoiser_name()
 }
 
 /// One device and queue for the process.

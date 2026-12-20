@@ -918,7 +918,10 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         crate::gpu::pathtrace::last_rt_backend_name().unwrap_or_else(crate::gpu::rt_backend_name)
     });
     if let Some(backend) = rt_backend {
-        progress(&format!("rt backend: rt/{backend}"));
+        progress(&format!(
+            "rt backend: rt/{backend}, rt_denoiser: {}",
+            crate::gpu::rt_denoiser_name()
+        ));
     }
 
     let mut report = call_host(&mut host, "observe.report", json!({}), vec![])?;
@@ -946,6 +949,10 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         );
         if let Some(backend) = rt_backend {
             obj.insert("rt_backend".to_owned(), json!(backend));
+            obj.insert(
+                "rt_denoiser".to_owned(),
+                json!(crate::gpu::rt_denoiser_name()),
+            );
         }
     }
     Ok(report)

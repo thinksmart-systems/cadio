@@ -15,7 +15,8 @@
 //!   during active drags), and supports deterministic headless `spp` convergence for `view.capture`.
 
 use super::bvh::BvhScene;
-use super::{pathtrace_hw, shared_device, srgb_byte_to_linear};
+use super::pathtrace_gbuffer::{PrimaryGBuffer, PtUniforms};
+use super::{pathtrace_hw, pathtrace_oidn, shared_device, srgb_byte_to_linear};
 use crate::session::{Capture, CaptureStyle};
 use wgpu::util::DeviceExt as _;
 
@@ -122,21 +123,6 @@ impl CameraSignature {
 
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
-struct PtUniforms {
-    cam_eye: [f32; 4],
-    cam_forward: [f32; 4],
-    cam_right: [f32; 4],
-    cam_up: [f32; 4],
-    background: [f32; 4],
-    ground_info: [f32; 4],
-    scene_center: [f32; 4],
-    clip_plane: [f32; 4],
-    dims: [u32; 4],
-    batch_info: [u32; 4],
-}
-
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-#[repr(C)]
 struct DenoiseUniforms {
     width: u32,
     height: u32,
@@ -190,7 +176,9 @@ impl RtTargets {
             height: height.max(1),
             depth_or_array_layers: 1,
         };
-        let hdr_usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING;
+        let hdr_usage = wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::STORAGE_BINDING
+            | wgpu::TextureUsages::COPY_SRC;
         let make_hdr = |label: &str| {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -260,6 +248,9 @@ pub struct StudioPathTracer {
     denoise_uniforms: [wgpu::Buffer; 3],
     tonemap_uniforms: wgpu::Buffer,
     targets: RtTargets,
+    gbuffer: PrimaryGBuffer,
+    gbuffer_dirty: bool,
+    use_gbuffer: bool,
     bvh: Option<GpuBvhBuffers>,
     hw_scene: Option<pathtrace_hw::HardwareScene>,
     width: u32,
@@ -306,6 +297,9 @@ impl StudioPathTracer {
                 unfilterable_tex_entry(7),
                 storage_tex_entry(8, wgpu::TextureFormat::Rgba32Float),
                 unfilterable_tex_entry(9),
+                unfilterable_tex_entry(15),
+                unfilterable_tex_entry(16),
+                unfilterable_tex_entry(17),
             ],
         });
 
@@ -417,6 +411,7 @@ impl StudioPathTracer {
         });
 
         let targets = RtTargets::new(&device, width, height);
+        let gbuffer = PrimaryGBuffer::new(&device, width, height);
 
         Self {
             device,
@@ -434,6 +429,9 @@ impl StudioPathTracer {
             denoise_uniforms,
             tonemap_uniforms,
             targets,
+            gbuffer,
+            gbuffer_dirty: true,
+            use_gbuffer: true,
             bvh: None,
             hw_scene: None,
             width,
@@ -456,7 +454,22 @@ impl StudioPathTracer {
         self.width = width;
         self.height = height;
         self.targets = RtTargets::new(&self.device, width, height);
+        self.gbuffer = PrimaryGBuffer::new(&self.device, width, height);
+        self.gbuffer_dirty = true;
         self.reset_accumulation();
+    }
+
+    /// Enable or disable the rasterized primary G-buffer hybrid first-bounce path.
+    pub fn set_hybrid_gbuffer(&mut self, enabled: bool) {
+        if self.use_gbuffer != enabled {
+            self.use_gbuffer = enabled;
+            self.gbuffer_dirty = true;
+        }
+    }
+
+    /// Whether the hybrid raster G-buffer path is enabled.
+    pub fn hybrid_gbuffer_enabled(&self) -> bool {
+        self.use_gbuffer
     }
 
     /// Reset progressive accumulation (e.g. when camera moves or scene changes).
@@ -554,6 +567,7 @@ impl StudioPathTracer {
             triangle_count: cpu_bvh.triangle_count,
         });
         self.hw_scene = hw_scene;
+        self.gbuffer_dirty = true;
     }
 
     /// Encode one progressive Studio RT sample into `encoder` when idle, or signal interactive
@@ -575,6 +589,7 @@ impl StudioPathTracer {
         let sig = CameraSignature::from_state(camera, background, style);
         if self.last_camera != Some(sig) {
             self.reset_accumulation();
+            self.gbuffer_dirty = true;
             self.last_camera = Some(sig);
         }
 
@@ -594,6 +609,7 @@ impl StudioPathTracer {
             if use_hw { 2 } else { 1 },
             std::sync::atomic::Ordering::Relaxed,
         );
+        self.encode_gbuffer_if_dirty(encoder);
         self.encode_trace_pass(encoder, use_hw);
         self.sample_count = self.sample_count.saturating_add(1);
         self.encode_denoise_and_tonemap(encoder);
@@ -746,10 +762,32 @@ impl StudioPathTracer {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("cadio rt sample batch"),
                 });
+            self.encode_gbuffer_if_dirty(&mut encoder);
             self.encode_trace_pass(&mut encoder, use_hw);
             self.queue.submit(Some(encoder.finish()));
             rendered += batch;
             self.sample_count = rendered;
+        }
+
+        // Optional external Intel OIDN AI denoiser before falling back to GPU A-Trous.
+        if pathtrace_oidn::oidn_requested()
+            && let Some(binary) = pathtrace_oidn::find_oidn_binary()
+            && let (Some(color), Some(albedo), Some(guide)) = (
+                self.read_rgba32f_texture(&self.targets._accum[self.accum_index]),
+                self.read_rgba32f_texture(&self.targets._albedo[self.accum_index]),
+                self.read_rgba32f_texture(&self.targets._guide[self.accum_index]),
+            )
+            && let Some(rgba) = pathtrace_oidn::denoise_oidn(
+                &binary,
+                self.width,
+                self.height,
+                &pathtrace_oidn::pack_rgb(&color),
+                &pathtrace_oidn::pack_rgb(&albedo),
+                &pathtrace_oidn::pack_rgb(&guide),
+            )
+        {
+            pathtrace_oidn::record_denoiser_used(true);
+            return Some(rgba);
         }
 
         // Run A-Trous denoiser + ACES tonemap + readback in one final submission.
@@ -901,7 +939,7 @@ impl StudioPathTracer {
             scene_center: [center[0], center[1], center[2], 0.0],
             clip_plane: style.section_plane,
             dims: [self.width, self.height, sample_index, tri_count],
-            batch_info: [samples_per_dispatch, 0, 0, 0],
+            batch_info: [samples_per_dispatch, u32::from(self.use_gbuffer), 0, 0],
         })
     }
 
@@ -955,6 +993,18 @@ impl StudioPathTracer {
                 resource: wgpu::BindingResource::TextureView(view),
             });
         }
+        entries.push(wgpu::BindGroupEntry {
+            binding: 15,
+            resource: wgpu::BindingResource::TextureView(self.gbuffer.pos_view()),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 16,
+            resource: wgpu::BindingResource::TextureView(self.gbuffer.norm_mat_view()),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 17,
+            resource: wgpu::BindingResource::TextureView(self.gbuffer.geom_n_view()),
+        });
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(if use_hw {
                 "cadio rt trace hw bg"
@@ -981,7 +1031,81 @@ impl StudioPathTracer {
         self.accum_index = write_idx;
     }
 
+    fn encode_gbuffer_if_dirty(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if !self.gbuffer_dirty || !self.use_gbuffer {
+            return;
+        }
+        let Some(ref bvh) = self.bvh else {
+            return;
+        };
+        self.gbuffer.render(
+            &self.device,
+            encoder,
+            &self.pt_uniforms,
+            &bvh.triangles,
+            bvh.triangle_count,
+        );
+        self.gbuffer_dirty = false;
+    }
+
+    fn read_rgba32f_texture(&self, texture: &wgpu::Texture) -> Option<Vec<f32>> {
+        let width = self.width;
+        let height = self.height;
+        let unpadded = width.checked_mul(16)?;
+        let bytes_per_row = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cadio rt hdr readback"),
+            size: u64::from(bytes_per_row) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("cadio rt hdr readback"),
+            });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let mut rgba = Vec::with_capacity((width as usize * height as usize) * 4);
+        if let Ok(mapped) = slice.get_mapped_range() {
+            for row in 0..height as usize {
+                let start = row * bytes_per_row as usize;
+                let row_bytes = &mapped[start..start + unpadded as usize];
+                for chunk in row_bytes.as_chunks::<4>().0 {
+                    rgba.push(f32::from_le_bytes(*chunk));
+                }
+            }
+        }
+        readback.unmap();
+        (rgba.len() == (width as usize * height as usize) * 4).then_some(rgba)
+    }
+
     fn encode_denoise_and_tonemap(&self, encoder: &mut wgpu::CommandEncoder) {
+        pathtrace_oidn::record_denoiser_used(false);
         let wg_x = self.width.div_ceil(WORKGROUP_SIZE);
         let wg_y = self.height.div_ceil(WORKGROUP_SIZE);
         let spp = self.sample_count.max(1);
