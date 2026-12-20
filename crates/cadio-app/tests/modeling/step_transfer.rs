@@ -18,6 +18,7 @@ mod patterns;
 mod projected_dsl;
 mod selection;
 mod swept;
+mod torus;
 mod winding;
 
 struct TempDir(PathBuf);
