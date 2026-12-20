@@ -16,6 +16,7 @@ mod cut_dsl;
 mod design_mounts;
 mod import_labels;
 mod patterns;
+mod pcb_enclosure;
 mod projected_dsl;
 mod radial;
 mod selection;

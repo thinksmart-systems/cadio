@@ -1,0 +1,89 @@
+# cadio-document 2
+! id document
+! name Untitled document
+! units mm
+! param H = 30
+! param seat_gap = 0
+! bind h1.above = H - 15
+! bind h51.kind.offset = H - 13.5 + seat_gap
+! config Floating H=38 seat_gap=2
+! config OldCover H=38 seat_gap=-8
+! config Seated H=38 seat_gap=0
+! config Standard H=30 seat_gap=0
++ h1 doc.create_body {"above":15.0,"below":15.0,"height":65.0,"name":"Blank","width":100.0} -> {"created":["f1"],"target":["f1"]}
++ h2 doc.shell {"id":"f1","open":"top","wall":2.5} -> {"created":["f2"],"target":["f1"]}
++ h3 doc.place {"id":"f2","x":0.0,"y":0.0,"z":0.0} -> {"target":["f2"]}
++ h4 doc.create_body {"above":3.0,"below":3.0,"height":6.0,"name":"Port tool","width":13.0} -> {"beside":["f2"],"created":["f3"],"target":["f3"]}
++ h5 doc.place {"id":"f3","x":0.0,"y":-31.0,"z":-2.4} -> {"target":["f3"]}
++ h6 doc.cut {"target":"f2","tool":"f3"} -> {"created":["f4"],"target":["f4"]}
++ h7 doc.place {"id":"f4","x":0.0,"y":0.0,"z":0.0} -> {"target":["f4"]}
++ h8 doc.create_body {"above":0.8,"below":0.8,"height":55.0,"name":"Board","width":90.0} -> {"beside":["f4"],"created":["f5"],"target":["f5"]}
++ h9 doc.place {"id":"f5","x":0.0,"y":0.0,"z":0.0} -> {"target":["f5"]}
++ h10 doc.create_cylinder {"height":4.0,"name":"Drill","radius":1.6} -> {"beside":["f5"],"created":["f6"],"target":["f6"]}
++ h11 doc.place {"id":"f6","x":40.0,"y":22.5,"z":0.0} -> {"target":["f6"]}
++ h12 doc.create_cylinder {"height":4.0,"name":"Drill","radius":1.6} -> {"beside":["f6"],"created":["f7"],"target":["f7"]}
++ h13 doc.place {"id":"f7","x":-40.0,"y":22.5,"z":0.0} -> {"target":["f7"]}
++ h14 doc.create_cylinder {"height":4.0,"name":"Drill","radius":1.6} -> {"beside":["f7"],"created":["f8"],"target":["f8"]}
++ h15 doc.place {"id":"f8","x":-40.0,"y":-22.5,"z":0.0} -> {"target":["f8"]}
++ h16 doc.create_cylinder {"height":4.0,"name":"Drill","radius":1.6} -> {"beside":["f8"],"created":["f9"],"target":["f9"]}
++ h17 doc.place {"id":"f9","x":40.0,"y":-22.5,"z":0.0} -> {"target":["f9"]}
++ h18 doc.boolean {"a":"f5","b":"f6","operation":"difference","tools":["f7","f8","f9"]} -> {"created":["f10"],"target":["f10"]}
++ h19 doc.place {"id":"f10","x":0.0,"y":0.0,"z":-5.7} -> {"target":["f10"]}
++ h20 doc.create_body {"above":3.0,"below":3.0,"height":8.0,"name":"PCB standoff","width":8.0} -> {"beside":["f10"],"created":["f11"],"target":["f11"]}
++ h21 doc.cut_hole {"id":"f11","radius":1.6} -> {"target":["f11"]}
++ h22 doc.set_hidden {"hidden":true,"id":"f11"} -> {"target":["f11"]}
++ h23 doc.occurrence {"definition":"f11","quantity":1,"x":40.0,"y":22.5,"z":-9.5} -> {"created":["f12"],"target":["f12"]}
++ h24 doc.occurrence {"definition":"f11","quantity":1,"x":-40.0,"y":22.5,"z":-9.5} -> {"created":["f13"],"target":["f13"]}
++ h25 doc.occurrence {"definition":"f11","quantity":1,"x":-40.0,"y":-22.5,"z":-9.5} -> {"created":["f14"],"target":["f14"]}
++ h26 doc.occurrence {"definition":"f11","quantity":1,"x":40.0,"y":-22.5,"z":-9.5} -> {"created":["f15"],"target":["f15"]}
++ h27 doc.create_cylinder {"height":7.0,"name":"M3 shank","radius":1.5} -> {"beside":["f15"],"created":["f16"],"target":["f16"]}
++ h28 doc.place {"id":"f16","x":0.0,"y":0.0,"z":-3.5} -> {"target":["f16"]}
++ h29 doc.create_cylinder {"height":2.0,"name":"M3 head","radius":2.75} -> {"beside":["f16"],"created":["f17"],"target":["f17"]}
++ h30 doc.place {"id":"f17","x":0.0,"y":0.0,"z":1.0} -> {"target":["f17"]}
++ h31 doc.boolean {"a":"f16","b":"f17","operation":"union"} -> {"created":["f18"],"target":["f18"]}
++ h32 doc.rename_feature {"id":"f18","name":"M3x7 fastener envelope"} -> {"target":["f18"]}
++ h33 doc.set_hidden {"hidden":true,"id":"f18"} -> {"target":["f18"]}
++ h34 doc.occurrence {"definition":"f18","quantity":1,"x":40.0,"y":22.5,"z":-4.9} -> {"created":["f19"],"target":["f19"]}
++ h35 doc.occurrence {"definition":"f18","quantity":1,"x":-40.0,"y":22.5,"z":-4.9} -> {"created":["f20"],"target":["f20"]}
++ h36 doc.occurrence {"definition":"f18","quantity":1,"x":-40.0,"y":-22.5,"z":-4.9} -> {"created":["f21"],"target":["f21"]}
++ h37 doc.occurrence {"definition":"f18","quantity":1,"x":40.0,"y":-22.5,"z":-4.9} -> {"created":["f22"],"target":["f22"]}
++ h38 doc.create_body {"above":1.5,"below":1.5,"height":65.0,"name":"Cover","width":100.0} -> {"beside":["f22"],"created":["f23"],"target":["f23"]}
++ h39 doc.fillet {"id":"f23","radius":4.0} -> {"target":["f23"]}
++ h40 doc.set_hidden {"hidden":true,"id":"f23"} -> {"target":["f23"]}
++ h41 doc.occurrence {"definition":"f23","quantity":1,"x":0.0,"y":0.0,"z":16.5} -> {"created":["f24"],"target":["f24"]}
++ h42 doc.create_body {"above":2.5,"below":2.5,"height":9.0,"name":"USB envelope","width":12.0} -> {"beside":["f24"],"created":["f25"],"target":["f25"]}
++ h43 doc.set_hidden {"hidden":true,"id":"f25"} -> {"target":["f25"]}
++ h44 doc.rename_feature {"id":"f4","name":"Vented housing"} -> {"target":["f4"]}
++ h45 doc.set_hidden {"hidden":true,"id":"f4"} -> {"target":["f4"]}
++ h46 doc.occurrence {"definition":"f4","quantity":1,"x":0.0,"y":0.0,"z":0.0} -> {"created":["f26"],"target":["f26"]}
++ h47 doc.rename_feature {"id":"f10","name":"PCB 90x55x1.6"} -> {"target":["f10"]}
++ h48 doc.set_hidden {"hidden":true,"id":"f10"} -> {"target":["f10"]}
++ h49 doc.occurrence {"definition":"f10","quantity":1,"x":0.0,"y":0.0,"z":-5.7} -> {"created":["f27"],"target":["f27"]}
++ h50 doc.occurrence {"definition":"f25","quantity":1,"x":0.0,"y":-29.0,"z":-2.4} -> {"created":["f28"],"target":["f28"]}
++ h51 doc.mate {"child":{"entity":"f24","label":"center","normal":[0.0,0.0,1.0],"origin":[0.0,0.0,0.0],"ref_axis":[1.0,0.0,0.0]},"id":"cover_slide","kind":{"kind":"slider","offset":16.5},"parent":{"entity":"f26","label":"center","normal":[0.0,0.0,1.0],"origin":[0.0,0.0,0.0],"ref_axis":[1.0,0.0,0.0]}} -> {"target":["cover_slide"]}
++ h52 doc.fit {"a":"f26","b":"f24","declared":0.0,"tolerance":0.001} -> {"created":["f29"],"target":["f29"]}
++ h53 doc.fit {"a":"f26","b":"f28","declared":0.5,"tolerance":0.001} -> {"created":["f30"],"target":["f30"]}
++ h54 doc.fit {"a":"f27","b":"f28","declared":0.0,"tolerance":0.001} -> {"created":["f31"],"target":["f31"]}
++ h55 doc.fit {"a":"f26","b":"f12","declared":0.0,"tolerance":0.001} -> {"created":["f32"],"target":["f32"]}
++ h56 doc.fit {"a":"f12","b":"f27","declared":0.0,"tolerance":0.001} -> {"created":["f33"],"target":["f33"]}
++ h57 doc.fit {"a":"f12","b":"f19","declared":0.1,"tolerance":0.001} -> {"created":["f34"],"target":["f34"]}
++ h58 doc.fit {"a":"f27","b":"f19","declared":0.0,"tolerance":0.001} -> {"created":["f35"],"target":["f35"]}
++ h59 doc.fit {"a":"f26","b":"f13","declared":0.0,"tolerance":0.001} -> {"created":["f36"],"target":["f36"]}
++ h60 doc.fit {"a":"f13","b":"f27","declared":0.0,"tolerance":0.001} -> {"created":["f37"],"target":["f37"]}
++ h61 doc.fit {"a":"f13","b":"f20","declared":0.1,"tolerance":0.001} -> {"created":["f38"],"target":["f38"]}
++ h62 doc.fit {"a":"f27","b":"f20","declared":0.0,"tolerance":0.001} -> {"created":["f39"],"target":["f39"]}
++ h63 doc.fit {"a":"f26","b":"f14","declared":0.0,"tolerance":0.001} -> {"created":["f40"],"target":["f40"]}
++ h64 doc.fit {"a":"f14","b":"f27","declared":0.0,"tolerance":0.001} -> {"created":["f41"],"target":["f41"]}
++ h65 doc.fit {"a":"f14","b":"f21","declared":0.1,"tolerance":0.001} -> {"created":["f42"],"target":["f42"]}
++ h66 doc.fit {"a":"f27","b":"f21","declared":0.0,"tolerance":0.001} -> {"created":["f43"],"target":["f43"]}
++ h67 doc.fit {"a":"f26","b":"f15","declared":0.0,"tolerance":0.001} -> {"created":["f44"],"target":["f44"]}
++ h68 doc.fit {"a":"f15","b":"f27","declared":0.0,"tolerance":0.001} -> {"created":["f45"],"target":["f45"]}
++ h69 doc.fit {"a":"f15","b":"f22","declared":0.1,"tolerance":0.001} -> {"created":["f46"],"target":["f46"]}
++ h70 doc.fit {"a":"f27","b":"f22","declared":0.0,"tolerance":0.001} -> {"created":["f47"],"target":["f47"]}
++ h71 doc.create_drawing_sheet {"name":"PCB","scale":1.0,"size":"a3"}
++ h72 doc.add_drawing_view {"direction":"front","kind":"orthographic","origin_mm":[100,85],"sheet":"PCB","view":"front"}
++ h73 doc.add_drawing_view {"direction":"top","kind":"orthographic","origin_mm":[100,190],"sheet":"PCB","view":"top"}
++ h74 doc.add_drawing_annotation {"body":"f26","end_mm":[50,15],"entity_id":105,"kind":"linear","offset_mm":[65,0],"sheet":"PCB","start_mm":[50,-15],"view":"front"}
++ h75 doc.add_drawing_annotation {"body":"f26","end_mm":[6.5,0.6],"entity_id":108,"kind":"linear","offset_mm":[10,0],"sheet":"PCB","start_mm":[6.5,-5.4],"view":"front"}
++ h76 doc.add_drawing_annotation {"body":"f26","end_mm":[6.5,-5.4],"entity_id":109,"kind":"linear","offset_mm":[0,-20],"sheet":"PCB","start_mm":[-6.5,-5.4],"view":"front"}
++ h77 doc.add_drawing_annotation {"body":"f27","center_mm":[40,22.5],"entity_id":255,"kind":"diameter","sheet":"PCB","view":"top"}
