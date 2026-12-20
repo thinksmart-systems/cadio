@@ -59,7 +59,54 @@ fn recipe_edit(record: &Record) -> Option<&serde_json::Value> {
     }
 }
 
+pub(super) fn input_origin<'a>(program: &'a [Record], id: &str) -> Option<(usize, &'a Record)> {
+    program.iter().enumerate().rev().find(|(_, record)| {
+        record.id == id
+            || record
+                .resolved
+                .get("created")
+                .is_some_and(|ids| ids.iter().any(|v| v == id))
+    })
+}
+
 impl Session {
+    /// Reconstruct only the authored fields used for input tracing. A section
+    /// or a stop can outlive its source and later edits to the source recipe.
+    pub(super) fn input_recipe_at<'a>(
+        &'a self,
+        program: &[Record],
+        id: &str,
+    ) -> Option<std::borrow::Cow<'a, Recipe>> {
+        use cadio_model::commands::{OCCURRENCE, PATTERN_CIRCULAR, PATTERN_LINEAR};
+        use std::borrow::Cow;
+        if program.len() == self.program().len() {
+            return self
+                .document_feature(id)?
+                .recipe
+                .as_ref()
+                .map(Cow::Borrowed);
+        }
+        let (start, created) = input_origin(program, id)?;
+        let command = match created.command.as_str() {
+            PATTERN_CIRCULAR | PATTERN_LINEAR => OCCURRENCE,
+            other => other,
+        };
+        let mut recipe = Recipe::new(command, created.params.clone());
+        for record in &program[start + 1..] {
+            if let Some(fields) = recipe_edit(record)
+                && self.parameter_owners(record).any(|owner| owner == id)
+            {
+                cadio_model::commands::recipe::apply_recipe_edit(
+                    &record.command,
+                    &mut recipe.params,
+                    fields,
+                )
+                .ok()?;
+            }
+        }
+        Some(Cow::Owned(recipe))
+    }
+
     /// Each projected vertex reads its source until it is released. A link-only
     /// edit keeps the previous coordinates at that edit's revision. Writing a
     /// new point list replaces all free coordinates, including released ones.
@@ -109,7 +156,7 @@ impl Session {
         &self,
         program: &[Record],
         shapes: &BTreeSet<String>,
-        profiles: &BTreeMap<&str, bool>,
+        profiles: &BTreeMap<String, bool>,
         placements: BTreeSet<String>,
     ) -> Option<BTreeSet<String>> {
         use cadio_model::commands::{
@@ -145,24 +192,28 @@ impl Session {
                 // On crossing a rename, references made under the newer name
                 // already identify this datum. Earlier consumers still see the old name.
                 "doc.rename_feature" => {
-                    if let Some(f) = self
-                        .parameter_owners(record)
-                        .filter_map(|id| self.document_feature(id))
-                        .find(|f| f.datum.is_some())
-                        && datums.remove(record.params["name"].as_str()?.trim())
+                    let name = record.params["name"].as_str()?.trim();
+                    if datums.contains(name)
+                        && let Some(id) = target
+                            .or_else(|| record.resolved.get("target")?.first().map(String::as_str))
+                        && let Some((_, created)) = input_origin(program, id)
+                        && matches!(created.command.as_str(), DATUM_PLANE | DATUM_AXIS)
                     {
-                        datums.insert(f.id.as_str());
+                        datums.remove(name);
+                        datums.insert(id);
                     }
                     continue;
                 }
-                DATUM_PLANE | DATUM_AXIS => self.parameter_owners(record).any(|id| {
-                    let Some(f) = self.document_feature(id) else {
-                        return false;
-                    };
+                DATUM_PLANE | DATUM_AXIS => {
+                    let id = record
+                        .resolved
+                        .get("created")
+                        .and_then(|ids| ids.first())
+                        .unwrap_or(&record.id);
                     let name = m4::datum_name(command, id, record.params["name"].as_str());
                     let by_name = datums.remove(name.as_str());
-                    datums.remove(f.id.as_str()) || by_name
-                }),
+                    datums.remove(id.as_str()) || by_name
+                }
                 FILLET | "doc.fillet_four" => {
                     // A general blend consumes the current body. Editing a
                     // stored round replaces that finish, including at R0.
@@ -247,11 +298,7 @@ impl Session {
                     // placement here. Nested instances already carry their pose.
                     let seed =
                         self.resolve_feature_alias(record.params.get("definition")?.as_str()?);
-                    if self
-                        .document_feature(seed)?
-                        .occurrence_definition()
-                        .is_none()
-                    {
+                    if self.input_recipe_at(program, seed)?.command != OCCURRENCE {
                         self.placement_inputs(
                             BTreeSet::from([(seed.to_owned(), position)]),
                             &mut bases,
@@ -284,7 +331,7 @@ impl Session {
                         if edited.contains("arcs") {
                             continue;
                         }
-                        let outline = &self.document_feature(id)?.recipe.as_ref()?.params;
+                        let outline = &self.input_recipe_at(program, id)?.params;
                         let point = |key: &str| serde_json::from_value(fields[key].clone()).ok();
                         if let Some(after) = cadio_model::sketch::outline_segment(
                             &Self::pairs_of(outline.get("points")),
@@ -299,8 +346,10 @@ impl Session {
                     if profile && profiles.get(id) == Some(&false) {
                         edited.extend(["plane", "at"]);
                     }
+                    let source;
                     let recipe = if command == SET_PARAMS && profile {
-                        self.document_feature(id)?.recipe.as_ref()?.command.as_str()
+                        source = self.input_recipe_at(program, id)?;
+                        source.command.as_str()
                     } else {
                         command
                     };

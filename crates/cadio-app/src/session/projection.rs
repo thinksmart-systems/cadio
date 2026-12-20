@@ -418,9 +418,9 @@ impl Session {
         // Section and limit commands read the program prefix at creation.
         // Live operands (e.g. booleans) share their consumer's revision.
         #[derive(Default)]
-        struct Reads<'a> {
+        struct Reads {
             bodies: Vec<(String, bool)>,
-            profiles: BTreeMap<&'a str, bool>,
+            profiles: BTreeMap<String, bool>,
         }
         let mut reads = BTreeMap::<usize, Reads>::new();
         reads
@@ -451,31 +451,54 @@ impl Session {
             let mut sources = BTreeSet::new();
             let mut placements = BTreeSet::new();
             while let Some((id, use_pose)) = pending.pop() {
-                // Resolve each operand exactly as for export. An instance uses
-                // the leaf's shape but only the placements along its instance path.
-                let body = placed_body(self, features.get(id.as_str())?, |f| {
-                    if use_pose {
-                        placements.insert(f.id.clone());
+                let mut definition = id;
+                if end == self.program().len() {
+                    let body = placed_body(self, features.get(definition.as_str())?, |f| {
+                        if use_pose {
+                            placements.insert(f.id.clone());
+                        }
+                        f.placement
+                    })?;
+                    definition = body.definition.to_owned();
+                } else {
+                    // A historical instance may have been rebound, deleted or
+                    // suppressed. Only instances contribute a pose on this path.
+                    let mut seen = BTreeSet::new();
+                    while let Some(recipe) = self.input_recipe_at(program, &definition)
+                        && recipe.command == cadio_model::commands::OCCURRENCE
+                    {
+                        if !seen.insert(definition.clone()) {
+                            return None;
+                        }
+                        definition = self
+                            .resolve_feature_alias(recipe.params["definition"].as_str()?)
+                            .to_owned();
                     }
-                    f.placement
-                })?;
-                let feature = features.get(body.definition)?;
-                if !sources.insert(body.definition.to_owned()) {
+                    if use_pose {
+                        if seen.is_empty() {
+                            placements.insert(definition.clone());
+                        } else {
+                            placements.extend(seen);
+                        }
+                    }
+                }
+                if !sources.insert(definition.clone()) {
                     continue;
                 }
-                let Some(recipe) = &feature.recipe else {
+                let Some(recipe) = self.input_recipe_at(program, &definition) else {
                     continue;
                 };
+                let recipe = recipe.as_ref();
                 if solid_operation(recipe).is_some() {
                     pending.extend(solid_inputs(recipe).ok()?.into_iter().map(placed));
                     continue;
                 }
-                if let Some(source) = source_definition(feature, recipe) {
+                if let Some(source) = mirror_source(recipe) {
                     pending.push(placed(source));
                     continue;
                 }
                 if recipe.command == cadio_model::commands::CREATE_PROFILE {
-                    enqueue_projections(body.definition, pending, &mut reads)?;
+                    enqueue_projections(&definition, pending, &mut reads)?;
                 }
                 let stop = recipe.params["target"].as_str().filter(|_| {
                     recipe.command == cadio_model::commands::EXTRUDE_TO_LIMIT
@@ -487,13 +510,7 @@ impl Session {
                 if stop.is_none() && sections.peek().is_none() {
                     continue;
                 }
-                let at = program.iter().rposition(|r| {
-                    r.command == recipe.command
-                        && (r.id == feature.id
-                            || r.resolved
-                                .get("created")
-                                .is_some_and(|ids| ids.contains(&feature.id)))
-                })?;
+                let (at, _) = super::parameters::input_origin(program, &definition)?;
                 let earlier = reads.entry(at).or_default();
                 if let Some(target) = stop {
                     earlier
@@ -501,7 +518,7 @@ impl Session {
                         .push((self.resolve_feature_alias(target).to_owned(), false));
                 }
                 for (source, inherit) in sections {
-                    *earlier.profiles.entry(source).or_default() |= inherit;
+                    *earlier.profiles.entry(source.to_owned()).or_default() |= inherit;
                 }
             }
             inputs.extend(self.named_body_inputs(
@@ -835,7 +852,13 @@ impl DependencyEvaluation {
 fn source_definition(feature: &Feature, recipe: &Recipe) -> Option<String> {
     if let Some(occurrence) = feature.occurrence() {
         Some(occurrence.definition)
-    } else if recipe.command == cadio_model::commands::MIRROR {
+    } else {
+        mirror_source(recipe)
+    }
+}
+
+fn mirror_source(recipe: &Recipe) -> Option<String> {
+    if recipe.command == cadio_model::commands::MIRROR {
         recipe
             .params
             .get("id")
