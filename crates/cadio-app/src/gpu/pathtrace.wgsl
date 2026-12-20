@@ -898,9 +898,19 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     radiance = radiance + throughput * shadow_tint;
                     break;
                 } else {
-                    // Secondary bounce hitting studio floor: soft neutral bounce
+                    // Secondary bounce hitting studio floor: soft neutral bounce plus MIS-weighted
+                    // far-horizon environment where the floor fades out (matching NEE visibility).
+                    let pdf_nee = softbox_nee_pdf(ray_dir);
+                    let p2 = prev_bsdf_pdf * prev_bsdf_pdf;
+                    let q2 = pdf_nee * pdf_nee;
+                    let w_bsdf = select(
+                        p2 / max(p2 + q2, 1.0e-12),
+                        1.0,
+                        prev_is_delta || prev_bsdf_pdf <= 0.0,
+                    );
+                    let env_col = studio_dome(ray_dir) + studio_softboxes(ray_dir) * w_bsdf;
                     let floor_bounce = mix(backdrop_col, vec3<f32>(0.24, 0.25, 0.27), 0.35) * fade
-                        + studio_env(ray_dir) * (1.0 - fade);
+                        + env_col * (1.0 - fade);
                     let contribution = throughput * floor_bounce;
                     radiance = radiance + clamp(contribution, vec3<f32>(0.0), vec3<f32>(INDIRECT_CLAMP));
                     break;
@@ -980,8 +990,22 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let ndotl_nee = dot(n, wi_nee);
                 if ndotl_nee > 1.0e-4 && dot(geom_n, wi_nee) > 0.0 {
                     let shadow_origin = hit_pos + geom_n * ray_eps;
-                    if !intersect_shadow(shadow_origin, wi_nee, T_MAX) {
-                        let l_soft = studio_softboxes(wi_nee);
+                    var ground_transmittance = 1.0;
+                    let t_ground_nee = intersect_ground(shadow_origin, wi_nee, world_up);
+                    if t_ground_nee > T_MIN {
+                        let gp_nee = shadow_origin + wi_nee * t_ground_nee;
+                        let delta_nee = gp_nee - pt.scene_center.xyz;
+                        let horiz_nee = delta_nee - world_up * dot(delta_nee, world_up);
+                        let max_r_nee = max(pt.ground_info.z * 4.5, 1.0);
+                        let fade_nee = clamp(
+                            1.0 - smoothstep(max_r_nee * 0.35, max_r_nee, length(horiz_nee)),
+                            0.0,
+                            1.0,
+                        );
+                        ground_transmittance = 1.0 - fade_nee;
+                    }
+                    if ground_transmittance > 1.0e-4 && !intersect_shadow(shadow_origin, wi_nee, T_MAX) {
+                        let l_soft = studio_softboxes(wi_nee) * ground_transmittance;
                         let h = normalize(wo + wi_nee);
                         let ndoth = max(dot(n, h), 0.0);
                         let vdoth = max(dot(wo, h), 1.0e-4);
