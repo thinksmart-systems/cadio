@@ -1,16 +1,8 @@
 use super::*;
+use cadio_model::Record;
 use cadio_model::commands::recipe::{CUT_HOLE, SET_PARAMS, UNION_ROD, recipe_writes};
-use std::collections::BTreeSet;
 
-/// Creation records own their outputs. Only edits in place own their target.
-/// A mirror's target, for example, is the input part.
-fn parameter_owners(record: &cadio_model::Record) -> impl Iterator<Item = &str> {
-    let outputs = record
-        .resolved
-        .get("created")
-        .or_else(|| record.resolved.get("target"));
-    std::iter::once(record.id.as_str()).chain(outputs.into_iter().flatten().map(String::as_str))
-}
+use std::collections::BTreeSet;
 
 /// References read by the plane and direction resolvers. An explicit
 /// coordinate frame carries numbers directly and contributes no datum ID.
@@ -59,6 +51,14 @@ fn outline_input(command: &str, field: &str) -> bool {
     }
 }
 
+fn recipe_edit(record: &Record) -> Option<&serde_json::Value> {
+    match record.command.as_str() {
+        SET_PARAMS => record.params.get("params"),
+        CUT_HOLE | UNION_ROD => Some(&record.params),
+        _ => None,
+    }
+}
+
 impl Session {
     /// Actual placed operands and the leaf shapes they use have distinct inputs.
     pub(super) fn named_body_inputs(
@@ -97,7 +97,7 @@ impl Session {
             let target = record.params.get("id").and_then(serde_json::Value::as_str);
             let command = record.command.as_str();
             let relevant = match command {
-                DATUM_PLANE | DATUM_AXIS => parameter_owners(record).any(|id| {
+                DATUM_PLANE | DATUM_AXIS => self.parameter_owners(record).any(|id| {
                     self.document_feature(id).is_some_and(|f| {
                         let by_id = datums.remove(f.id.as_str());
                         let by_name = datums.remove(f.name.as_str());
@@ -148,8 +148,8 @@ impl Session {
                     true
                 }
                 "doc.place" | OCCURRENCE => {
-                    let Some(position) = parameter_owners(record).find_map(|id| bases.remove(id))
-                    else {
+                    let mut owners = self.parameter_owners(record);
+                    let Some(position) = owners.find_map(|id| bases.remove(id)) else {
                         continue;
                     };
                     if !position {
@@ -202,16 +202,14 @@ impl Session {
                     true
                 }
                 _ => {
-                    let Some(id) = parameter_owners(record)
+                    let Some(id) = self
+                        .parameter_owners(record)
                         .find(|id| shapes.contains(*id) || profiles.contains_key(*id))
                     else {
                         continue;
                     };
-                    let fields = if command == SET_PARAMS {
-                        record.params.get("params")?
-                    } else {
-                        &record.params
-                    };
+                    let edit = recipe_edit(record);
+                    let fields = edit.unwrap_or(&record.params);
                     let edited = replaced.entry(id).or_default();
                     // A dimension rewrites the outline and its free size.
                     if command == cadio_model::commands::DIMENSION
@@ -258,7 +256,7 @@ impl Session {
                         !edited.contains(key) && (!profile || outline_input(recipe, key))
                     });
                     datums.extend(datum_references(fields, Some(edited)));
-                    if matches!(command, SET_PARAMS | CUT_HOLE | UNION_ROD) {
+                    if edit.is_some() {
                         edited.extend(
                             recipe_writes(command, fields.as_object()?)
                                 .into_iter()
@@ -379,6 +377,23 @@ impl Session {
         self.document.ast_bindings = ast_bindings;
     }
 
+    /// Creation records own their outputs. Only edits in place own their target.
+    /// A mirror's target, for example, is the input part.
+    fn parameter_owners<'a>(&'a self, record: &'a Record) -> impl Iterator<Item = &'a str> {
+        let outputs = record
+            .resolved
+            .get("created")
+            .or_else(|| record.resolved.get("target"));
+        // A hand-authored recipe edit can name its target without a resolution.
+        let named = record.params["id"]
+            .as_str()
+            .filter(|_| outputs.is_none() && recipe_edit(record).is_some());
+        std::iter::once(record.id.as_str())
+            .chain(outputs.into_iter().flatten().map(String::as_str))
+            .chain(named)
+            .map(|id| self.resolve_feature_alias(id))
+    }
+
     /// Look up the `(record_index, AstOwnership)` for `(feature_id, key)` when AST ownership is active.
     pub fn ast_ownership_for_feature_param(
         &self,
@@ -387,11 +402,7 @@ impl Session {
     ) -> Option<(usize, &cadio_design::AstOwnership)> {
         let bindings = self.document.ast_bindings.as_ref()?;
         for (record_index, record) in self.program.iter().enumerate().rev() {
-            let matches_record = parameter_owners(record).any(|id| id == feature_id)
-                || (!record.resolved.contains_key("created")
-                    && record.params.get("id").and_then(serde_json::Value::as_str)
-                        == Some(feature_id));
-            if !matches_record {
+            if !self.parameter_owners(record).any(|id| id == feature_id) {
                 continue;
             }
             if let Some(ownership) = bindings.get(record_index, key) {
@@ -405,17 +416,25 @@ impl Session {
     /// driven by an active document parameter binding.
     pub fn binding_for_feature_param(&self, feature_id: &str, key: &str) -> Option<(&str, &str)> {
         for record in self.program.iter().rev() {
-            let matches_record = parameter_owners(record).any(|id| id == feature_id);
-            if !matches_record {
+            if !self.parameter_owners(record).any(|id| id == feature_id) {
                 continue;
             }
-            let direct = format!("{}.{key}", record.id);
-            if let Some((target, expr)) = self.document.bindings.get_key_value(&direct) {
+            let target = if record.command == SET_PARAMS {
+                format!("{}.params.{key}", record.id)
+            } else {
+                format!("{}.{key}", record.id)
+            };
+            if let Some((target, expr)) = self.document.bindings.get_key_value(&target) {
                 return Some((target.as_str(), expr.as_str()));
             }
-            let nested = format!("{}.params.{key}", record.id);
-            if let Some((target, expr)) = self.document.bindings.get_key_value(&nested) {
-                return Some((target.as_str(), expr.as_str()));
+            // A literal or a machining default replaces an older binding even
+            // when both evaluate to the same number.
+            if let Some(fields) = recipe_edit(record)
+                && recipe_writes(&record.command, fields.as_object()?)
+                    .iter()
+                    .any(|(field, _)| *field == key)
+            {
+                return None;
             }
         }
         let direct_feature = format!("{feature_id}.{key}");

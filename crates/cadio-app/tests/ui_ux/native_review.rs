@@ -407,6 +407,13 @@ impl Mounted {
         self.call(command, params)
             .unwrap_or_else(|err| panic!("{command}: {err}"));
     }
+    fn datum(&mut self, name: &str, offset: i32) {
+        self.run(
+            "doc.create_datum_plane",
+            json!({"name":name,"offset":offset,"plane":"xy"}),
+        );
+    }
+
     fn loft(&mut self, feature: &str) {
         self.run(
             "doc.loft",
@@ -618,10 +625,7 @@ fn a_reused_section_contributes_its_outline_without_its_solid_depth_or_placement
 #[test]
 fn a_geometric_stop_uses_its_datum_and_shape_without_its_assembly_pose() {
     let mut app = Mounted::sized(Workbench::new(), 1440., 900.);
-    app.run(
-        "doc.create_datum_plane",
-        json!({"name":"deck","plane":"xy","offset":5}),
-    );
+    app.datum("deck", 5);
     app.run("doc.extrude_to_limit",json!({"plane":"deck","points":[[-15,-15],[15,-15],[15,15],[-15,15]],"at":5,"limit":"offset","offset":10}));
     app.run("doc.place", json!({"id":"f2","x":45}));
     let points = [[-4, -4], [4, -4], [4, 4], [-4, 4]];
@@ -648,12 +652,8 @@ fn a_geometric_stop_uses_its_datum_and_shape_without_its_assembly_pose() {
 #[test]
 fn a_profile_edit_replaces_the_original_width_and_plane_for_its_consumers() {
     let mut app = Mounted::sized(Workbench::new(), 1440., 900.);
-    for (name, offset) in [("floor", 2), ("deck", 15)] {
-        app.run(
-            "doc.create_datum_plane",
-            json!({"name":name,"offset":offset,"plane":"xy"}),
-        );
-    }
+    app.datum("floor", 2);
+    app.datum("deck", 15);
     app.run(
         "doc.create_body",
         json!({"width":10,"height":6,"above":1,"below":1,"plane":"floor"}),
@@ -675,10 +675,7 @@ fn a_profile_edit_replaces_the_original_width_and_plane_for_its_consumers() {
 #[test]
 fn a_section_can_reuse_the_outline_without_its_plane_or_replaced_arcs() {
     let mut app = Mounted::sized(Workbench::new(), 1440., 900.);
-    app.run(
-        "doc.create_datum_plane",
-        json!({"name":"deck","plane":"xy","offset":15}),
-    );
+    app.datum("deck", 15);
     app.run(
         "doc.create_profile",
         json!({"plane":"deck","points":[[0,0],[10,0],[10,6],[0,6]],"above":1,"below":1}),
@@ -786,15 +783,26 @@ fn redrawing_the_whole_outline_replaces_the_dimension() {
 }
 
 #[test]
-fn replacing_and_removing_a_round_keeps_the_stock_inputs() {
+fn editing_a_rounded_plate_uses_one_body_for_the_stock_and_finish_inputs() {
     let mut app = Mounted::sized(Workbench::new(), 1440., 900.);
-    app.block(20, 10, 3);
-    app.bind_input("stock", "20", "h1.width", "stock");
-    for (name, radius, target) in [("first", 1, "h2.radius"), ("second", 2, "h3.radius")] {
-        app.run("doc.fillet", json!({"id":"f1","radius":radius}));
-        app.bind_input(name, &radius.to_string(), target, name);
-        app.expect_inputs("f1", &["stock", name]);
-    }
-    app.run("doc.fillet", json!({"id":"f1","radius":0}));
-    app.expect_inputs("f1", &["stock"]);
+    let source = r#"use cadio_design::Part;
+        pub fn plate() -> Part {
+            Part::new("plate").box_("base",20.0,10.0,3.0,3.0).fillet("round","base",1.0)
+        }"#;
+    app.run("doc.apply_rust_dsl", json!({"source":source}));
+    let id = "plate/base";
+    app.bind_input("old", "20", "plate/base.width", "old");
+    app.bind_input("first", "1", "plate/round.radius", "first");
+    app.expect_inputs(id, &["old", "first"]);
+    let width = |target: &str, value| json!({"id":target,"params":{"width":value}});
+    app.run("doc.set_params", width("plate/round", 22));
+    app.bind_input("stock", "22", "h3.params.width", "stock");
+    app.expect_inputs(id, &["stock", "first"]);
+    app.run("doc.fillet", json!({"id":id,"radius":2}));
+    app.bind_input("second", "2", "h4.radius", "second");
+    app.expect_inputs(id, &["stock", "second"]);
+    app.run("doc.fillet", json!({"id":id,"radius":0}));
+    app.expect_inputs(id, &["stock"]);
+    app.run("doc.set_params", width(id, 20));
+    app.expect_inputs(id, &[]);
 }

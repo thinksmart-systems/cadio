@@ -773,6 +773,8 @@ struct Document {
     units: Unit,
     source: Source,
     features: Vec<Feature>,
+    /// Design statements that edit a feature name the same entity in this document.
+    feature_aliases: std::collections::BTreeMap<String, String>,
     next_feature: u32,
     parameters: std::collections::BTreeMap<String, String>,
     bindings: std::collections::BTreeMap<String, String>,
@@ -806,6 +808,7 @@ impl Default for Document {
             units: Unit::Millimetre,
             source: Source::Fixture,
             features: Vec::new(),
+            feature_aliases: std::collections::BTreeMap::new(),
             next_feature: 1,
             parameters: std::collections::BTreeMap::new(),
             bindings: std::collections::BTreeMap::new(),
@@ -888,8 +891,6 @@ pub struct Session {
     /// record a design writes names the bodies its own statements built.
     statement_record: bool,
     beside: Option<String>,
-    /// Maps design-source edit feature aliases (e.g. `part/off` -> `part/b`) during replay.
-    feature_aliases: std::collections::BTreeMap<String, String>,
     /// Persistent per-feature B-Rep topological lineage scope backed by `CellTracker`.
     brep_scope: brep_scope::BRepScope,
     location: program::ReplayLocation,

@@ -29,7 +29,6 @@ impl Session {
             expected_id: None,
             statement_record: false,
             beside: None,
-            feature_aliases: std::collections::BTreeMap::new(),
             brep_scope: brep_scope::BRepScope::default(),
             location: Default::default(),
             editing: false,
@@ -166,7 +165,6 @@ impl Session {
         copy.revision = self.revision;
         copy.path = self.path.clone();
         copy.location = self.location.clone();
-        copy.feature_aliases = self.feature_aliases.clone();
         copy.brep_scope = self.brep_scope.clone();
         copy.recording = false;
         copy
@@ -183,7 +181,6 @@ impl Session {
         self.program = program;
         self.pending = None;
         self.rollback = self.document.features.len();
-        self.feature_aliases.clear();
         self.brep_scope = brep_scope;
         self.prune_stale_view_refs();
         *self.scene_cache.borrow_mut() = None;
@@ -211,6 +208,7 @@ impl Session {
             units: evaluated.units,
             source: evaluated.source,
             features: evaluated.features,
+            feature_aliases: evaluated.feature_aliases,
             next_feature: evaluated.next_feature,
             parameters: evaluated.parameters,
             bindings: evaluated.bindings,
