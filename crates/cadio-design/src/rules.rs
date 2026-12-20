@@ -235,8 +235,8 @@ pub fn check_with_assembly(
 ) -> Report {
     // The leaves of the assembly tree, each with every parent's placement composed: a nested
     // assembly is measured through the parts it actually holds, under the path that names them.
-    let leaves = match crate::assembly::Assembly::try_leaves(assemblies) {
-        Ok(leaves) => leaves,
+    let solved = match crate::assembly::Assembly::try_solve_leaves(assemblies) {
+        Ok(solved) => solved,
         Err(error) => {
             return Report {
                 context: context.clone(),
@@ -250,7 +250,8 @@ pub fn check_with_assembly(
             };
         }
     };
-    let instances: Vec<(String, String, crate::placement::Placement)> = leaves
+    let instances: Vec<(String, String, crate::placement::Placement)> = solved
+        .leaves
         .iter()
         .map(|leaf| (leaf.id.clone(), leaf.definition.clone(), leaf.placement))
         .collect();
@@ -266,8 +267,8 @@ pub fn check_with_assembly(
             })
             .collect()
     };
-    for assembly in assemblies {
-        for fit in assembly.fits() {
+    for rules in &solved.rules {
+        for (_, fit) in &rules.fits {
             let subject = format!("gap({:.2} ±{:.2})", fit.declared, fit.tolerance);
             let (one, other) = (placed(&fit.a), placed(&fit.b));
             if one.is_empty() || other.is_empty() {

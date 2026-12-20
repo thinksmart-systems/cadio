@@ -189,11 +189,12 @@ pub(crate) fn emit_assemblies_into(
     // A nested assembly is expanded here: the program states where each leaf instance sits, with
     // every parent's placement and declared mate composed, so a replay and a check read one level
     // of instances.
-    for leaf in Assembly::try_leaves_with_part_placements(assemblies, part_placements)? {
+    let solved = Assembly::try_solve_leaves_with_part_placements(assemblies, part_placements)?;
+    for leaf in solved.leaves {
         document.push(leaf.record(assemblies, definition_of(&leaf.definition))?);
     }
-    for assembly in assemblies {
-        for (index, fit) in assembly.fits().iter().enumerate() {
+    for (assembly, rules) in assemblies.iter().zip(&solved.rules) {
+        for (index, (_, fit)) in rules.fits.iter().enumerate() {
             let params = fit.params(definition_of);
             document.push(
                 Record::new(
@@ -205,8 +206,8 @@ pub(crate) fn emit_assemblies_into(
             );
         }
     }
-    for assembly in assemblies {
-        for (index, mate) in assembly.mates().iter().enumerate() {
+    for (assembly, rules) in assemblies.iter().zip(&solved.rules) {
+        for (index, (_, mate)) in rules.mates.iter().enumerate() {
             let params = cadio_model::commands::MateParams {
                 id: mate.id.clone(),
                 parent: mate.parent.clone(),

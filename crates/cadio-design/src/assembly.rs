@@ -300,37 +300,13 @@ impl Assembly {
                 targets.insert(child, vec![id]);
             }
         }
-        let resolve = |name: &str| {
-            targets
-                .get(name)
-                .or_else(|| targets.get(&format!("{}/{name}", unit.name)))
-                .ok_or_else(|| format!("{} has no placement for `{name}`", unit.name))
-        };
-        for (index, fit) in unit.fits.iter().enumerate() {
-            let right = resolve(&fit.b)?;
-            for a in resolve(&fit.a)? {
-                for b in right {
-                    self = self.fit(a, b, mm(fit.declared), mm(fit.tolerance))?;
-                    sources.push(index);
-                }
-            }
+        let mounted = MountedRules::resolve(unit, &targets)?;
+        for (index, fit) in mounted.fits {
+            self = self.fit(&fit.a, &fit.b, mm(fit.declared), mm(fit.tolerance))?;
+            sources.push(index);
         }
-        let anchor = |input: &TopologyAnchor| -> Result<TopologyAnchor, String> {
-            let [entity] = resolve(&input.entity)?.as_slice() else {
-                return Err(format!(
-                    "ambiguous mate target `{}` in {}",
-                    input.entity, unit.name
-                ));
-            };
-            Ok(TopologyAnchor {
-                entity: entity.clone(),
-                ..input.clone()
-            })
-        };
-        for mate in &unit.mates {
-            let child = anchor(&mate.child)?;
-            let id = format!("{}/{}", child.entity, mate.id);
-            self = self.mate(&id, anchor(&mate.parent)?, child, mate.kind.clone())?;
+        for (_, mate) in mounted.mates {
+            self = self.mate(&mate.id, mate.parent, mate.child, mate.kind)?;
         }
         Ok((self, sources))
     }
@@ -515,7 +491,7 @@ impl Assembly {
     /// is placed. The leaf's placement is its own inside each parent, and the id reads
     /// `product/sub/lid#1` so a finding, a bill and an edit can tell two instances apart.
     pub fn try_leaves(assemblies: &[Assembly]) -> Result<Vec<Leaf>, String> {
-        Self::try_solve_leaves(assemblies).map(|(leaves, _)| leaves)
+        Self::try_solve_leaves(assemblies).map(|solved| solved.leaves)
     }
 
     /// The leaves of an assembly tree with each part's local `.placed(...)` transform composed in.
@@ -524,15 +500,15 @@ impl Assembly {
         part_placements: &BTreeMap<String, Placement>,
     ) -> Result<Vec<Leaf>, String> {
         Self::try_solve_leaves_with_part_placements(assemblies, part_placements)
-            .map(|(leaves, _)| leaves)
+            .map(|solved| solved.leaves)
     }
 
     pub(crate) fn try_solve_leaves_with_part_placements(
         assemblies: &[Assembly],
         part_placements: &BTreeMap<String, Placement>,
-    ) -> Result<(Vec<Leaf>, BTreeMap<String, String>), String> {
-        let (mut leaves, driven_by) = Self::try_solve_leaves(assemblies)?;
-        for leaf in &mut leaves {
+    ) -> Result<SolvedAssembly, String> {
+        let mut solved = Self::try_solve_leaves(assemblies)?;
+        for leaf in &mut solved.leaves {
             if let Some(&local) = part_placements.get(&leaf.definition)
                 && local != Placement::origin()
             {
@@ -540,7 +516,7 @@ impl Assembly {
                 leaf.local = Placement::compose(leaf.local, local);
             }
         }
-        Ok((leaves, driven_by))
+        Ok(solved)
     }
 
     /// Emit one document program for this assembly with solved leaf placements and `doc.mate`
@@ -559,9 +535,7 @@ impl Assembly {
         Ok(document)
     }
 
-    pub(crate) fn try_solve_leaves(
-        assemblies: &[Assembly],
-    ) -> Result<(Vec<Leaf>, BTreeMap<String, String>), String> {
+    pub(crate) fn try_solve_leaves(assemblies: &[Assembly]) -> Result<SolvedAssembly, String> {
         let mut by_name = BTreeMap::new();
         let mut referenced = BTreeSet::new();
         for (index, assembly) in assemblies.iter().enumerate() {
@@ -652,10 +626,44 @@ impl Assembly {
                 assemblies[index].name()
             ));
         }
-        if assemblies.iter().all(|a| a.mates.is_empty()) {
-            return Ok((leaves, BTreeMap::new()));
+        // A rule bound to concrete instance paths belongs to the product.
+        // Keep the declaring assembly and field index for source edits.
+        let mut rules = Vec::with_capacity(assemblies.len());
+        for (index, unit) in assemblies.iter().enumerate() {
+            let mut product = ProductRules::default();
+            if !referenced.contains(unit.name()) {
+                product.fits.extend(
+                    unit.fits
+                        .iter()
+                        .cloned()
+                        .enumerate()
+                        .map(|(i, fit)| ((index, i), fit)),
+                );
+                product.mates.extend(
+                    unit.mates
+                        .iter()
+                        .cloned()
+                        .enumerate()
+                        .map(|(i, mate)| ((index, i), mate)),
+                );
+            }
+            rules.push(product);
         }
-        solve_leaves_with_mates(leaves, assemblies)
+        for (index, unit) in assemblies.iter().enumerate() {
+            if referenced.contains(unit.name()) {
+                MountedRules::add_uses(index, unit, assemblies, &leaves, &mut rules)?;
+            }
+        }
+        let driven_by = if rules.iter().all(|r| r.mates.is_empty()) {
+            BTreeMap::new()
+        } else {
+            solve_leaves_with_mates(&mut leaves, assemblies, &rules)?
+        };
+        Ok(SolvedAssembly {
+            leaves,
+            driven_by,
+            rules,
+        })
     }
 
     /// The same solved records and identities as the standalone assembly program.
@@ -664,10 +672,139 @@ impl Assembly {
     }
 }
 
+pub(crate) struct SolvedAssembly {
+    pub leaves: Vec<Leaf>,
+    pub driven_by: BTreeMap<String, String>,
+    pub rules: Vec<ProductRules>,
+}
+
+/// Indices point to the original declarations for source and parameter ownership.
+#[derive(Default)]
+pub(crate) struct Rules<I> {
+    pub fits: Vec<(I, Fit)>,
+    pub mates: Vec<(I, Mate)>,
+}
+
+type MountedRules = Rules<usize>;
+type ProductRules = Rules<(usize, usize)>;
+
+impl MountedRules {
+    fn resolve(unit: &Assembly, targets: &BTreeMap<String, Vec<String>>) -> Result<Self, String> {
+        let mut rules = Self::default();
+        let resolve = |name: &str| {
+            targets
+                .get(name)
+                .or_else(|| targets.get(&format!("{}/{name}", unit.name)))
+                .ok_or_else(|| format!("{} has no placement for `{name}`", unit.name))
+        };
+        for (index, fit) in unit.fits.iter().enumerate() {
+            let right = resolve(&fit.b)?;
+            for a in resolve(&fit.a)? {
+                for b in right {
+                    if a == b {
+                        return Err(format!("`{a}` cannot be asked to fit to itself"));
+                    }
+                    rules.fits.push((
+                        index,
+                        Fit {
+                            a: a.clone(),
+                            b: b.clone(),
+                            ..fit.clone()
+                        },
+                    ));
+                }
+            }
+        }
+        let anchor = |input: &TopologyAnchor| -> Result<TopologyAnchor, String> {
+            let [entity] = resolve(&input.entity)?.as_slice() else {
+                return Err(format!(
+                    "ambiguous mate target `{}` in {}",
+                    input.entity, unit.name
+                ));
+            };
+            Ok(TopologyAnchor {
+                entity: entity.clone(),
+                ..input.clone()
+            })
+        };
+        for (index, mate) in unit.mates.iter().enumerate() {
+            let child = anchor(&mate.child)?;
+            let id = format!("{}/{}", child.entity, mate.id);
+            rules.mates.push((
+                index,
+                Mate {
+                    id,
+                    parent: anchor(&mate.parent)?,
+                    child,
+                    ..mate.clone()
+                },
+            ));
+        }
+        Ok(rules)
+    }
+
+    // A parent slot identifies one use even when its name and transform repeat.
+    fn add_uses(
+        index: usize,
+        unit: &Assembly,
+        assemblies: &[Assembly],
+        leaves: &[Leaf],
+        products: &mut [ProductRules],
+    ) -> Result<(), String> {
+        if unit.fits.is_empty() && unit.mates.is_empty() {
+            return Ok(());
+        }
+        let mut uses = BTreeMap::new();
+        for leaf in leaves {
+            if let Some(depth) = leaf.path.iter().position(|&(owner, _)| owner == index) {
+                uses.entry(&leaf.path[..depth])
+                    .or_insert_with(Vec::new)
+                    .push((leaf, depth));
+            }
+        }
+        if uses.is_empty() {
+            return Err(format!(
+                "{} declares rules without any placed parts",
+                unit.name
+            ));
+        }
+        for (path, group) in uses {
+            let rules = &mut products[path[0].0];
+            let mut local = LeafNames::default();
+            let mut targets = BTreeMap::<String, Vec<String>>::new();
+            for (leaf, depth) in group {
+                let parent = leaf.path[depth..]
+                    .iter()
+                    .map(|&(owner, _)| assemblies[owner].name())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let child = local.next_id(&parent, &leaf.definition);
+                targets
+                    .entry(leaf.definition.clone())
+                    .or_default()
+                    .push(leaf.id.clone());
+                targets.insert(child, vec![leaf.id.clone()]);
+            }
+            let mounted = Self::resolve(unit, &targets)?;
+            rules
+                .fits
+                .extend(mounted.fits.into_iter().map(|(i, fit)| ((index, i), fit)));
+            rules.mates.extend(
+                mounted
+                    .mates
+                    .into_iter()
+                    .map(|(i, mate)| ((index, i), mate)),
+            );
+        }
+        Ok(())
+    }
+}
+
 fn solve_leaves_with_mates(
-    mut leaves: Vec<Leaf>,
+    leaves: &mut [Leaf],
     assemblies: &[Assembly],
-) -> Result<(Vec<Leaf>, BTreeMap<String, String>), String> {
+    rules: &[ProductRules],
+) -> Result<BTreeMap<String, String>, String> {
     let base_placements: BTreeMap<String, OccurrencePlacement> = leaves
         .iter()
         .map(|leaf| (leaf.id.clone(), leaf.placement.to_occurrence_placement()))
@@ -675,16 +812,16 @@ fn solve_leaves_with_mates(
 
     let mut resolvable: Vec<AssemblyMate> = Vec::new();
     let mut seen_ids = BTreeSet::new();
-    for assembly in assemblies {
-        for mate in &assembly.mates {
+    for group in rules {
+        for (_, mate) in &group.mates {
             if !seen_ids.insert(mate.id.clone()) {
                 return Err(cadio_model::MateError::DuplicateMateId {
                     id: mate.id.clone(),
                 }
                 .to_string());
             }
-            let parent_id = resolve_leaf_entity(&leaves, &mate.parent.entity);
-            let child_id = resolve_leaf_entity(&leaves, &mate.child.entity);
+            let parent_id = resolve_leaf_entity(leaves, &mate.parent.entity);
+            let child_id = resolve_leaf_entity(leaves, &mate.child.entity);
             if base_placements.contains_key(&parent_id) && base_placements.contains_key(&child_id) {
                 let mut resolved = mate.to_assembly_mate();
                 resolved.parent.entity = parent_id;
@@ -695,7 +832,7 @@ fn solve_leaves_with_mates(
     }
 
     if resolvable.is_empty() {
-        return Ok((leaves, BTreeMap::new()));
+        return Ok(BTreeMap::new());
     }
 
     let solved = solve_mate_tree(&base_placements, &resolvable).map_err(|err| err.to_string())?;
@@ -712,7 +849,7 @@ fn solve_leaves_with_mates(
         .into_iter()
         .map(|info| (info.child_entity, info.id))
         .collect();
-    Ok((leaves, driven_by))
+    Ok(driven_by)
 }
 
 pub(crate) fn resolve_leaf_entity(leaves: &[Leaf], entity: &str) -> String {

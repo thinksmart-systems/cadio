@@ -169,10 +169,9 @@ pub(super) fn build_evaluated_design(
         .collect();
 
     let part_placements = crate::part_placements(&raw_parts);
-    let (leaves, driven_by) =
-        Assembly::try_solve_leaves_with_part_placements(&raw_assemblies, &part_placements)
-            .map_err(|err| DslEvalError::new(1, 1, err))?;
-    for leaf in leaves {
+    let solved = Assembly::try_solve_leaves_with_part_placements(&raw_assemblies, &part_placements)
+        .map_err(|err| DslEvalError::new(1, 1, err))?;
+    for leaf in solved.leaves {
         let Some(&(assembly, index)) = leaf.path.last() else {
             continue;
         };
@@ -182,7 +181,7 @@ pub(super) fn build_evaluated_design(
         let meta_opt = placement::mount_fields(
             &ctx.assemblies,
             &leaf,
-            driven_by.get(&leaf.id),
+            solved.driven_by.get(&leaf.id),
             at_line,
             part_local,
         );
@@ -233,10 +232,10 @@ pub(super) fn build_evaluated_design(
         }
     }
 
-    for ta in &ctx.assemblies {
-        for (index, fit) in ta.assembly.fits().iter().enumerate() {
+    for (ta, rules) in ctx.assemblies.iter().zip(&solved.rules) {
+        for (index, ((owner, source), fit)) in rules.fits.iter().enumerate() {
             let params = fit.params(&|name| crate::definition_of(&raw_parts, name));
-            let meta = ta.fit_metas.get(index);
+            let meta = ctx.assemblies[*owner].fit_metas.get(*source);
             let at_line = meta.map(|m| m.line).unwrap_or(1);
             let record_index = document.program.len();
             let record_id = format!("{}/fit#{index}", ta.assembly.name());
@@ -266,15 +265,15 @@ pub(super) fn build_evaluated_design(
         }
     }
 
-    for ta in &ctx.assemblies {
-        for (index, mate) in ta.assembly.mates().iter().enumerate() {
+    for (ta, rules) in ctx.assemblies.iter().zip(&solved.rules) {
+        for (index, ((owner, source), mate)) in rules.mates.iter().enumerate() {
             let params = MateParams {
                 id: mate.id.clone(),
                 parent: mate.parent.clone(),
                 child: mate.child.clone(),
                 kind: mate.kind.clone(),
             };
-            let meta = ta.mate_metas.get(index);
+            let meta = ctx.assemblies[*owner].mate_metas.get(*source);
             let at_line = meta.map(|m| m.line).unwrap_or(1);
             let record_index = document.program.len();
             let record_id = format!("{}/mate#{index}", ta.assembly.name());

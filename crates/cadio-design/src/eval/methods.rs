@@ -427,21 +427,44 @@ impl EvalCtx<'_> {
         span: Span,
     ) -> Result<Value, DslEvalError> {
         let active_loop = self.active_loop();
+        // Named units already have a definition. Keep a mount in the tree
+        // so the definition cannot also be emitted as a separate root.
+        let named_mount = method == "place_assembly" && matches!(args.first(), Some(Value::Str(_)));
         match method {
             "expect" | "unwrap" => {
                 let expected = if method == "expect" { 1 } else { 0 };
                 check_arity(method, args, expected, span, self.source)?;
                 Ok(Value::Assembly(ta))
             }
-            "place" => {
-                check_arity(method, args, 3, span, self.source)?;
+            "place" | "place_assembly" if method == "place" || named_mount => {
+                check_arity(
+                    method,
+                    args,
+                    if named_mount { 2 } else { 3 },
+                    span,
+                    self.source,
+                )?;
                 let def = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let Value::Placement(p) = &args[1] else {
                     return Err(self
                         .source
                         .err(arg_exprs[1].span(), "`.place(...)` expects a `Placement`"));
                 };
-                let quantity = expect_u32(&args[2], arg_exprs[2].span(), self.source)?;
+                let quantity = if named_mount {
+                    if !self
+                        .assemblies
+                        .iter()
+                        .any(|unit| unit.assembly.name() == def)
+                    {
+                        return Err(self.source.err(
+                            arg_exprs[0].span(),
+                            format!("unknown assembly `{def}` in `.place_assembly(...)`"),
+                        ));
+                    }
+                    1
+                } else {
+                    expect_u32(&args[2], arg_exprs[2].span(), self.source)?
+                };
                 ta.assembly = ta
                     .assembly
                     .place(&def, p.placement, quantity)
@@ -456,16 +479,6 @@ impl EvalCtx<'_> {
                 check_arity(method, args, 2, span, self.source)?;
                 let sub_assembly = match &args[0] {
                     Value::Assembly(sub) => sub,
-                    Value::Str(name) => self
-                        .assemblies
-                        .iter()
-                        .find(|assembly| assembly.assembly.name() == name)
-                        .ok_or_else(|| {
-                            self.source.err(
-                                arg_exprs[0].span(),
-                                format!("unknown assembly `{name}` in `.place_assembly(...)`"),
-                            )
-                        })?,
                     other => {
                         return Err(self.source.err(
                             arg_exprs[0].span(),
