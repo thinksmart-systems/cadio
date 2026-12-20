@@ -623,6 +623,10 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         || !args.sections.is_empty()
         || !args.explodes.is_empty()
         || !args.animations.is_empty();
+    let rt_backend = (args.render_mode == "rt" && needs_render).then(crate::gpu::rt_backend_name);
+    if let Some(backend) = rt_backend {
+        progress(&format!("rt backend: rt/{backend}"));
+    }
     if needs_render {
         host.session_mut()
             .view_mut()
@@ -934,6 +938,9 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
                 "total": total_ms,
             }),
         );
+        if let Some(backend) = rt_backend {
+            obj.insert("rt_backend".to_owned(), json!(backend));
+        }
     }
     Ok(report)
 }

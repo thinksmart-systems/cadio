@@ -349,3 +349,73 @@ fn studio_rt_batched_render_spp_is_deterministic_and_energy_sane() {
         "expected shading dynamic range, got {min_luma:.1}..{max_luma:.1}"
     );
 }
+
+#[test]
+fn studio_rt_reports_valid_backend_and_falls_back_cleanly() {
+    let global_backend = cadio_app::gpu::rt_backend_name();
+    assert!(
+        matches!(global_backend, "hardware_ray_query" | "software_bvh"),
+        "unexpected rt backend `{global_backend}`"
+    );
+
+    let host = host_with_plate();
+    let scene = host.session().scene();
+    let mut camera = CameraState::new(cadio_viewer::Vec3::ZERO, 30.0);
+    camera.set_named_view(NamedView::Iso);
+    let viewport = Viewport::new(96.0, 72.0);
+    if let Some(bounds) = host.session().scene_bounds() {
+        camera.fit(bounds, viewport);
+    }
+    let bg = [24, 26, 30];
+
+    let mut tracer = StudioPathTracer::new(96, 72).expect("GPU device available");
+    let backend = tracer.backend_name();
+    assert!(
+        matches!(backend, "hardware_ray_query" | "software_bvh"),
+        "unexpected tracer backend `{backend}`"
+    );
+
+    let style = CaptureStyle {
+        material: MaterialPreset::Aluminum,
+        render_mode: RenderMode::StudioRt,
+        spp: 4,
+        ground_shadow: true,
+        ..CaptureStyle::default()
+    };
+    tracer.update_scene(&scene, &camera, viewport, &style, 1);
+    assert_eq!(
+        tracer.step_progressive(&camera, bg, &style, false),
+        ProgressiveStep::Accumulated { sample_count: 1 }
+    );
+
+    // A live section plane is routed to the software BVH path on hardware-capable devices too.
+    let clipped_style = CaptureStyle {
+        section_plane: [1.0, 0.0, 0.0, 0.0],
+        ..style
+    };
+    let clipped = render_studio_rt(&scene, &camera, 64, 48, bg, &clipped_style, 4)
+        .expect("section-clipped studio RT capture should render");
+    let clipped_img = image::load_from_memory(&clipped.png)
+        .expect("decode clipped png")
+        .to_rgba8();
+    assert_eq!(clipped_img.dimensions(), (64, 48));
+    assert!(clipped_img.pixels().all(|pixel| pixel.0[3] == 255));
+}
+
+#[test]
+fn studio_rt_empty_scene_renders_backdrop_without_hardware_blas() {
+    let camera = CameraState::new(cadio_viewer::Vec3::ZERO, 30.0);
+    let style = CaptureStyle {
+        render_mode: RenderMode::StudioRt,
+        spp: 1,
+        ground_shadow: false,
+        ..CaptureStyle::default()
+    };
+    let cap = render_studio_rt(&[], &camera, 48, 36, [24, 26, 30], &style, 1)
+        .expect("empty studio RT scene should render its sky backdrop");
+    let img = image::load_from_memory(&cap.png)
+        .expect("decode empty scene png")
+        .to_rgba8();
+    assert_eq!(img.dimensions(), (48, 36));
+    assert!(img.pixels().all(|pixel| pixel.0[3] == 255));
+}

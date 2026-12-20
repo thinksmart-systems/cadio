@@ -23,6 +23,7 @@ pub mod bvh;
 mod environment;
 mod geometry;
 pub mod pathtrace;
+mod pathtrace_hw;
 pub mod pbr;
 mod pbr_table;
 mod pipeline;
@@ -435,11 +436,26 @@ pub fn is_software_adapter() -> bool {
     SOFTWARE_ADAPTER.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Active Studio RT tracing backend: hardware ray queries when the shared device supports them,
+/// otherwise the software Compute BVH path.
+pub fn rt_backend_name() -> &'static str {
+    if shared_device().is_some_and(|(device, _)| {
+        device
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+    }) {
+        "hardware_ray_query"
+    } else {
+        "software_bvh"
+    }
+}
+
 /// One device and queue for the process.
 ///
 /// A device costs tens of milliseconds to open, and a window, a test and a screenshot all want
 /// one. Opening it once means the second renderer is cheap; a machine without an adapter
 /// answers `None` once, and every caller keeps its fallback.
+#[allow(unsafe_code)]
 fn shared_device() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
     static DEVICE: std::sync::OnceLock<Option<(wgpu::Device, wgpu::Queue)>> =
         std::sync::OnceLock::new();
@@ -472,28 +488,71 @@ fn shared_device() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
             let is_cpu = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
             SOFTWARE_ADAPTER.store(is_cpu, std::sync::atomic::Ordering::Relaxed);
             let adapter_limits = adapter.limits();
-            let mut required_limits = wgpu::Limits::downlevel_defaults();
-            required_limits.max_storage_buffer_binding_size =
+            let mut base_limits = wgpu::Limits::downlevel_defaults();
+            base_limits.max_storage_buffer_binding_size =
                 adapter_limits.max_storage_buffer_binding_size;
-            required_limits.max_buffer_size = adapter_limits.max_buffer_size;
-            let (device, queue) =
-                match pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            base_limits.max_buffer_size = adapter_limits.max_buffer_size;
+
+            let request_device = |features: wgpu::Features,
+                                  required_limits: wgpu::Limits,
+                                  experimental_features: wgpu::ExperimentalFeatures| {
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                     label: Some("cadio"),
-                    required_features: wgpu::Features::empty(),
+                    required_features: features,
                     required_limits,
                     memory_hints: wgpu::MemoryHints::Performance,
                     trace: wgpu::Trace::Off,
-                    experimental_features: wgpu::ExperimentalFeatures::disabled(),
-                })) {
-                    Ok(pair) => pair,
+                    experimental_features,
+                }))
+            };
+
+            let supports_ray_query = adapter
+                .features()
+                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+            let device_result = if supports_ray_query {
+                let mut rt_limits = base_limits.clone();
+                rt_limits.max_blas_primitive_count = adapter_limits.max_blas_primitive_count;
+                rt_limits.max_blas_geometry_count = adapter_limits.max_blas_geometry_count;
+                rt_limits.max_tlas_instance_count = adapter_limits.max_tlas_instance_count;
+                rt_limits.max_acceleration_structures_per_shader_stage =
+                    adapter_limits.max_acceleration_structures_per_shader_stage;
+                // SAFETY: hardware ray-query support was verified on the adapter above.
+                let request = request_device(
+                    wgpu::Features::EXPERIMENTAL_RAY_QUERY,
+                    rt_limits,
+                    unsafe { wgpu::ExperimentalFeatures::enabled() },
+                );
+                match request {
+                    Ok(pair) => Ok(pair),
                     Err(error) => {
                         eprintln!(
-                            "cadio-gpu: device request failed on {:?}: {error}",
+                            "cadio-gpu: hardware ray query device request failed on {:?}, falling back to software BVH: {error}",
                             adapter.get_info()
                         );
-                        return None;
+                        request_device(
+                            wgpu::Features::empty(),
+                            base_limits.clone(),
+                            wgpu::ExperimentalFeatures::disabled(),
+                        )
                     }
-                };
+                }
+            } else {
+                request_device(
+                    wgpu::Features::empty(),
+                    base_limits.clone(),
+                    wgpu::ExperimentalFeatures::disabled(),
+                )
+            };
+            let (device, queue) = match device_result {
+                Ok(pair) => pair,
+                Err(error) => {
+                    eprintln!(
+                        "cadio-gpu: device request failed on {:?}: {error}",
+                        adapter.get_info()
+                    );
+                    return None;
+                }
+            };
             // A validation error is a bug, not a warning: say so rather than drawing nothing.
             device.on_uncaptured_error(std::sync::Arc::new(|error| {
                 eprintln!("cadio-gpu: {error}");

@@ -15,7 +15,7 @@
 //!   during active drags), and supports deterministic headless `spp` convergence for `view.capture`.
 
 use super::bvh::BvhScene;
-use super::{shared_device, srgb_byte_to_linear};
+use super::{pathtrace_hw, shared_device, srgb_byte_to_linear};
 use crate::session::{Capture, CaptureStyle};
 use wgpu::util::DeviceExt as _;
 
@@ -237,6 +237,7 @@ pub struct StudioPathTracer {
     blit_bgl: wgpu::BindGroupLayout,
     blit_pipelines: std::cell::RefCell<Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>>,
     trace_pipeline: wgpu::ComputePipeline,
+    trace_hw: Option<pathtrace_hw::HwTrace>,
     atrous_pipeline: wgpu::ComputePipeline,
     tonemap_pipeline: wgpu::ComputePipeline,
     pt_uniforms: wgpu::Buffer,
@@ -244,10 +245,12 @@ pub struct StudioPathTracer {
     tonemap_uniforms: wgpu::Buffer,
     targets: RtTargets,
     bvh: Option<GpuBvhBuffers>,
+    hw_scene: Option<pathtrace_hw::HardwareScene>,
     width: u32,
     height: u32,
     accum_index: usize,
     sample_count: u32,
+    active_backend: &'static str,
     last_camera: Option<CameraSignature>,
     last_scene_generation: Option<u64>,
 }
@@ -341,6 +344,19 @@ impl StudioPathTracer {
         };
 
         let trace_pipeline = make_pipeline("cadio rt trace", &trace_bgl, "trace_main");
+        let trace_hw = if device
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+        {
+            pathtrace_hw::HwTrace::new(&device)
+        } else {
+            None
+        };
+        let active_backend = if trace_hw.is_some() {
+            "hardware_ray_query"
+        } else {
+            "software_bvh"
+        };
         let atrous_pipeline = make_pipeline("cadio rt atrous", &atrous_bgl, "atrous_main");
         let tonemap_pipeline = make_pipeline("cadio rt tonemap", &tonemap_bgl, "tonemap_main");
 
@@ -395,6 +411,7 @@ impl StudioPathTracer {
             blit_bgl,
             blit_pipelines: std::cell::RefCell::new(Vec::new()),
             trace_pipeline,
+            trace_hw,
             atrous_pipeline,
             tonemap_pipeline,
             pt_uniforms,
@@ -402,10 +419,12 @@ impl StudioPathTracer {
             tonemap_uniforms,
             targets,
             bvh: None,
+            hw_scene: None,
             width,
             height,
             accum_index: 0,
             sample_count: 0,
+            active_backend,
             last_camera: None,
             last_scene_generation: None,
         }
@@ -435,6 +454,30 @@ impl StudioPathTracer {
         self.sample_count
     }
 
+    /// Active Studio RT tracing backend selected for the last scene/style.
+    pub fn backend_name(&self) -> &'static str {
+        self.active_backend
+    }
+
+    fn use_hardware(&self, style: &CaptureStyle) -> bool {
+        let plane = style.section_plane;
+        let clip_active = plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2] > 1.0e-8;
+        self.trace_hw.is_some()
+            && self.hw_scene.is_some()
+            && self.bvh.as_ref().is_some_and(|bvh| bvh.triangle_count > 0)
+            && !clip_active
+    }
+
+    fn select_backend(&mut self, style: &CaptureStyle) -> bool {
+        let use_hw = self.use_hardware(style);
+        self.active_backend = if use_hw {
+            "hardware_ray_query"
+        } else {
+            "software_bvh"
+        };
+        use_hw
+    }
+
     /// Output `rgba8unorm` tonemapped texture view for viewport presentation.
     pub fn output_view(&self) -> &wgpu::TextureView {
         &self.targets.output_view
@@ -454,6 +497,7 @@ impl StudioPathTracer {
         }
         let cpu_bvh = BvhScene::from_scene(scene, camera, viewport, style);
         self.upload_bvh(&cpu_bvh);
+        let _ = self.select_backend(style);
         self.last_scene_generation = Some(scene_generation);
         self.reset_accumulation();
     }
@@ -480,6 +524,11 @@ impl StudioPathTracer {
                 contents: bytemuck::cast_slice(&cpu_bvh.materials),
                 usage: wgpu::BufferUsages::STORAGE,
             });
+        let hw_scene = if self.trace_hw.is_some() {
+            pathtrace_hw::build_hardware_scene(&self.device, &self.queue, cpu_bvh)
+        } else {
+            None
+        };
         self.bvh = Some(GpuBvhBuffers {
             nodes,
             triangles,
@@ -488,6 +537,7 @@ impl StudioPathTracer {
             bounds_max: cpu_bvh.bounds_max,
             triangle_count: cpu_bvh.triangle_count,
         });
+        self.hw_scene = hw_scene;
     }
 
     /// Encode one progressive Studio RT sample into `encoder` when idle, or signal interactive
@@ -523,7 +573,8 @@ impl StudioPathTracer {
         self.queue
             .write_buffer(&self.pt_uniforms, 0, bytemuck::bytes_of(&uniforms));
 
-        self.encode_trace_pass(encoder);
+        let use_hw = self.select_backend(style);
+        self.encode_trace_pass(encoder, use_hw);
         self.sample_count = self.sample_count.saturating_add(1);
         self.encode_denoise_and_tonemap(encoder);
 
@@ -656,6 +707,7 @@ impl StudioPathTracer {
         let cpu_bvh = BvhScene::from_scene(scene, camera, viewport, style);
         self.upload_bvh(&cpu_bvh);
         self.reset_accumulation();
+        let use_hw = self.select_backend(style);
 
         // Dispatch progressive samples deterministically in TDR-safe batches.
         let max_batch = offline_batch_spp(self.width, self.height);
@@ -670,7 +722,7 @@ impl StudioPathTracer {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("cadio rt sample batch"),
                 });
-            self.encode_trace_pass(&mut encoder);
+            self.encode_trace_pass(&mut encoder, use_hw);
             self.queue.submit(Some(encoder.finish()));
             rendered += batch;
             self.sample_count = rendered;
@@ -829,77 +881,71 @@ impl StudioPathTracer {
         })
     }
 
-    fn encode_trace_pass(&mut self, encoder: &mut wgpu::CommandEncoder) {
+    fn encode_trace_pass(&mut self, encoder: &mut wgpu::CommandEncoder, use_hw: bool) {
         let Some(ref bvh) = self.bvh else {
             return;
         };
         let read_idx = self.accum_index;
         let write_idx = 1 - self.accum_index;
 
+        let mut entries = Vec::with_capacity(10);
+        entries.push(wgpu::BindGroupEntry {
+            binding: 0,
+            resource: self.pt_uniforms.as_entire_binding(),
+        });
+        let (layout, pipeline) = if use_hw {
+            let (Some(hw_trace), Some(hw_scene)) = (&self.trace_hw, &self.hw_scene) else {
+                return;
+            };
+            entries.push(wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::AccelerationStructure(hw_scene.tlas()),
+            });
+            (&hw_trace.bgl, &hw_trace.pipeline)
+        } else {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 1,
+                resource: bvh.nodes.as_entire_binding(),
+            });
+            (&self.trace_bgl, &self.trace_pipeline)
+        };
+        entries.push(wgpu::BindGroupEntry {
+            binding: 2,
+            resource: bvh.triangles.as_entire_binding(),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 3,
+            resource: bvh.materials.as_entire_binding(),
+        });
+        let texture_entries = [
+            (4u32, &self.targets.accum_views[read_idx]),
+            (5, &self.targets.accum_views[write_idx]),
+            (6, &self.targets.guide_views[write_idx]),
+            (7, &self.targets.guide_views[read_idx]),
+            (8, &self.targets.albedo_views[write_idx]),
+            (9, &self.targets.albedo_views[read_idx]),
+        ];
+        for (binding, view) in texture_entries {
+            entries.push(wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(view),
+            });
+        }
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cadio rt trace bg"),
-            layout: &self.trace_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.pt_uniforms.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: bvh.nodes.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: bvh.triangles.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: bvh.materials.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(
-                        &self.targets.accum_views[read_idx],
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(
-                        &self.targets.accum_views[write_idx],
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::TextureView(
-                        &self.targets.guide_views[write_idx],
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::TextureView(
-                        &self.targets.guide_views[read_idx],
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 8,
-                    resource: wgpu::BindingResource::TextureView(
-                        &self.targets.albedo_views[write_idx],
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 9,
-                    resource: wgpu::BindingResource::TextureView(
-                        &self.targets.albedo_views[read_idx],
-                    ),
-                },
-            ],
+            label: Some(if use_hw {
+                "cadio rt trace hw bg"
+            } else {
+                "cadio rt trace bg"
+            }),
+            layout,
+            entries: &entries,
         });
 
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("cadio rt trace pass"),
             timestamp_writes: None,
         });
-        pass.set_pipeline(&self.trace_pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bg, &[]);
         pass.dispatch_workgroups(
             self.width.div_ceil(WORKGROUP_SIZE),
