@@ -8,3 +8,4 @@
 - [x] Check linear and circular members, an individually moved member and a mirrored part against their sources.
 - [x] Check referenced profiles and a pattern generated from the last body of a mate chain.
 - [x] Check all four target-based extrusion limits, a fixed offset and both forms of datum reference.
+- [x] Verify constrained outlines and later edits that replace both a binding and the construction plane.

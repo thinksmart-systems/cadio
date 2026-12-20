@@ -1,4 +1,5 @@
 use super::*;
+use cadio_model::commands::recipe::{CUT_HOLE, SET_PARAMS, UNION_ROD, recipe_writes};
 use std::collections::BTreeSet;
 
 /// Creation records own their outputs. Only edits in place own their target.
@@ -13,7 +14,10 @@ fn parameter_owners(record: &cadio_model::Record) -> impl Iterator<Item = &str> 
 
 /// References read by the plane and direction resolvers. An explicit
 /// coordinate frame carries numbers directly and contributes no datum ID.
-fn datum_references(params: &serde_json::Value) -> impl Iterator<Item = &str> {
+fn datum_references<'a>(
+    params: &'a serde_json::Value,
+    replaced: Option<&BTreeSet<&str>>,
+) -> impl Iterator<Item = &'a str> {
     [
         "plane",
         "axis",
@@ -23,6 +27,7 @@ fn datum_references(params: &serde_json::Value) -> impl Iterator<Item = &str> {
         "end_tangent",
     ]
     .into_iter()
+    .filter(move |key| !replaced.is_some_and(|keys| keys.contains(key)))
     .filter_map(|key| params.get(key)?.as_str())
     .chain(
         params
@@ -37,6 +42,20 @@ fn datum_references(params: &serde_json::Value) -> impl Iterator<Item = &str> {
             .pointer("/source/params/plane")
             .and_then(serde_json::Value::as_str),
     )
+}
+
+/// A section consumes the sketch, including edits to the outline, but never
+/// its extrusion depths or subsequent solid finishing operations.
+fn outline_input(command: &str, field: &str) -> bool {
+    use cadio_model::commands::{CREATE_BODY, CREATE_PROFILE, DIMENSION};
+    match command {
+        CREATE_BODY => matches!(field, "width" | "height"),
+        CREATE_PROFILE => !matches!(field, "above" | "below"),
+        "doc.create_cylinder" => field == "radius",
+        "doc.create_slot" => matches!(field, "length" | "width"),
+        DIMENSION | "doc.set_constraints" | "doc.set_arc" => true,
+        _ => false,
+    }
 }
 
 impl Session {
@@ -60,6 +79,7 @@ impl Session {
                 .or_default()
                 .push((field, expr.as_str()));
         }
+        let mut replaced = BTreeMap::<_, BTreeSet<_>>::new();
         let mut datums = BTreeSet::new();
         let mut updated = BTreeSet::new();
         let mut expressions = Vec::new();
@@ -67,7 +87,8 @@ impl Session {
         for record in self.program().iter().rev() {
             let mut bindings = by_record.remove(record.id.as_str()).unwrap_or_default();
             let target = record.params.get("id").and_then(serde_json::Value::as_str);
-            let relevant = match record.command.as_str() {
+            let command = record.command.as_str();
+            let relevant = match command {
                 DATUM_PLANE | DATUM_AXIS => parameter_owners(record).any(|id| {
                     self.document_feature(id).is_some_and(|f| {
                         let by_id = datums.remove(f.id.as_str());
@@ -119,22 +140,46 @@ impl Session {
                     }
                     true
                 }
-                _ if parameter_owners(record).any(|id| shapes.contains(id)) => true,
-                _ if parameter_owners(record).any(|id| profiles.contains(id)) => {
-                    use cadio_model::commands::{CREATE_BODY, CREATE_PROFILE};
-                    bindings.retain(|(field, _)| match record.command.as_str() {
-                        CREATE_BODY => matches!(*field, "width" | "height"),
-                        CREATE_PROFILE => !matches!(*field, "above" | "below"),
-                        "doc.create_cylinder" => *field == "radius",
-                        "doc.create_slot" => matches!(*field, "length" | "width"),
-                        _ => false,
+                _ => {
+                    let Some(id) = parameter_owners(record)
+                        .find(|id| shapes.contains(*id) || profiles.contains(*id))
+                    else {
+                        continue;
+                    };
+                    let fields = if command == SET_PARAMS {
+                        record.params.get("params")?
+                    } else {
+                        &record.params
+                    };
+                    let edited = replaced.entry(id).or_default();
+                    let profile = !shapes.contains(id);
+                    let recipe = if command == SET_PARAMS && profile {
+                        self.document_feature(id)?.recipe.as_ref()?.command.as_str()
+                    } else {
+                        command
+                    };
+                    bindings.retain(|(path, _)| {
+                        let path = path.strip_prefix("params.").unwrap_or(path);
+                        let key = path.split(['.', '[']).next().unwrap_or(path);
+                        !edited.contains(key) && (!profile || outline_input(recipe, key))
                     });
+                    datums.extend(datum_references(fields, Some(edited)));
+                    if matches!(command, SET_PARAMS | CUT_HOLE | UNION_ROD) {
+                        edited.extend(
+                            recipe_writes(command, fields.as_object()?)
+                                .into_iter()
+                                .map(|(key, _)| key),
+                        );
+                    } else if command == "doc.set_constraints" {
+                        edited.insert("constraints");
+                    }
                     true
                 }
-                _ => false,
             };
             if relevant {
-                datums.extend(datum_references(&record.params));
+                if matches!(command, DATUM_PLANE | DATUM_AXIS) {
+                    datums.extend(datum_references(&record.params, None));
+                }
                 expressions.extend(bindings.into_iter().map(|(_, expr)| expr));
             }
         }

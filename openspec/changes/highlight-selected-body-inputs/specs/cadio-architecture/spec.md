@@ -60,3 +60,8 @@ The inspector SHALL identify the selected feature and current configuration when
 - **WHEN** the selected extrusion ends against another part
 - **THEN** its inputs include the local shape of the stop and any referenced construction datum by name or ID
 - **AND** moving the stop in the assembly leaves that independent placement unmarked
+
+#### Scenario: A downstream part uses an edited section
+
+- **WHEN** the section is constrained or its dimensions and sketch plane are edited
+- **THEN** the inspector traces the effective outline and datum inputs, excluding values replaced by subsequent writes

@@ -671,6 +671,17 @@ fn a_reused_section_contributes_its_outline_without_its_solid_depth_or_placement
         json!({"plane":"xy","points":[[0,0],[10,0],[10,6],[0,6]],"above":1,"below":1}),
     )
     .unwrap();
+    app.call(
+        "doc.set_constraints",
+        json!({"id":"f1","constraints":[
+            {"kind":"fixed","vertex":0,"x":0,"y":0},
+            {"kind":"horizontal","segment":0},{"kind":"vertical","segment":1},
+            {"kind":"horizontal","segment":2},{"kind":"vertical","segment":3},
+            {"kind":"distance","a":0,"b":1,"value":10},
+            {"kind":"distance","a":1,"b":2,"value":6}
+        ]}),
+    )
+    .unwrap();
     app.call("doc.place", json!({"id":"f1","x":40})).unwrap();
     app.call(
         "doc.loft",
@@ -687,9 +698,9 @@ fn a_reused_section_contributes_its_outline_without_its_solid_depth_or_placement
         json!({"on":"f1","spine":{"kind":"line","start":[0,0,0],"end":[0,0,15]}}),
     )
     .unwrap();
-    bind_input(&mut app, "span", "10", "h1.points[1][0]", "span");
+    bind_input(&mut app, "span", "10", "h2.constraints[5].value", "span");
     bind_input(&mut app, "depth", "1", "h1.above", "depth");
-    bind_input(&mut app, "shift", "40", "h2.x", "shift");
+    bind_input(&mut app, "shift", "40", "h3.x", "shift");
     for id in ["f2", "f3", "f4"] {
         app.call("select.face", json!({"entity":id,"index":0}))
             .unwrap();
@@ -731,5 +742,48 @@ fn a_geometric_stop_uses_its_datum_and_shape_without_its_assembly_pose() {
         assert_eq!(app.text_count("• base_z"), 1, "{id}");
         assert_eq!(app.text_count("• stop_z"), usize::from(id != "f7"), "{id}");
         assert_eq!(app.text_count("• shift"), usize::from(id == "f2"), "{id}");
+    }
+}
+
+#[test]
+fn a_profile_edit_replaces_the_original_width_and_plane_for_its_consumers() {
+    let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
+    for (name, offset) in [("floor", 2), ("deck", 15)] {
+        app.call(
+            "doc.create_datum_plane",
+            json!({"name":name,"offset":offset,"plane":"xy"}),
+        )
+        .unwrap();
+    }
+    app.call(
+        "doc.create_body",
+        json!({"width":10,"height":6,"above":1,"below":1,"plane":"floor"}),
+    )
+    .unwrap();
+    app.call(
+        "doc.set_params",
+        json!({"id":"f3","params":{"plane":"deck","width":12}}),
+    )
+    .unwrap();
+    app.call(
+        "doc.loft",
+        json!({"sections":[{"feature":"f3"},{"feature":"f3","at":8}]}),
+    )
+    .unwrap();
+    for (name, expr, target) in [
+        ("floor_z", "2", "h1.offset"),
+        ("deck_z", "15", "h2.offset"),
+        ("old", "10", "h3.width"),
+        ("span", "12", "h4.params.width"),
+    ] {
+        bind_input(&mut app, name, expr, target, name);
+    }
+    for id in ["f3", "f4"] {
+        app.call("select.face", json!({"entity":id,"index":0}))
+            .unwrap();
+        assert_eq!(app.text_count("• deck_z"), 1, "{id}");
+        assert_eq!(app.text_count("• span"), 1, "{id}");
+        assert_eq!(app.text_count("• floor_z"), 0, "{id}");
+        assert_eq!(app.text_count("• old"), 0, "{id}");
     }
 }
