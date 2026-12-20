@@ -5,3 +5,4 @@
 - [x] Verify a bound mate offset highlights its inputs on the child and leaves the parent and unrelated parts unchanged.
 - [x] Check the nested instance path and the upstream inputs of a configured expression.
 - [x] Check root placement, chained offsets and replacement of a bound offset in the mounted inspector.
+- [x] Check linear and circular members, an individually moved member and a mirrored part against their sources.

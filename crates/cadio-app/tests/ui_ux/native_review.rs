@@ -399,6 +399,22 @@ fn an_unverified_mating_pair_does_not_display_a_clean_check() {
     assert_eq!(app.text_count("cannot verify interference"), 1);
 }
 
+fn bind_input(
+    app: &mut crate::native_gestures::Mounted,
+    name: &str,
+    expr: &str,
+    target: &str,
+    binding: &str,
+) {
+    app.call("doc.set_parameter", json!({"name":name,"expr":expr}))
+        .unwrap();
+    app.call(
+        "doc.bind_parameter",
+        json!({"target":target,"expr":binding}),
+    )
+    .unwrap();
+}
+
 #[test]
 fn the_inspector_follows_the_selected_occurrence_back_to_its_stock() {
     let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
@@ -429,13 +445,7 @@ fn the_inspector_follows_the_selected_occurrence_back_to_its_stock() {
         ("dx", "1", "h5.x", "dx"),
         ("other", "8", "f6.width", "other"),
     ] {
-        app.call("doc.set_parameter", json!({"name":name,"expr":expr}))
-            .unwrap();
-        app.call(
-            "doc.bind_parameter",
-            json!({"target":target,"expr":binding}),
-        )
-        .unwrap();
+        bind_input(&mut app, name, expr, target, binding);
     }
     app.call(
         "doc.set_configuration",
@@ -493,13 +503,7 @@ fn a_mate_chain_carries_placement_inputs_without_inheriting_parent_dimensions() 
         ("height", "8", "h6.kind.offset", "height + gap"),
         ("rise", "5", "h7.kind.offset", "rise"),
     ] {
-        app.call("doc.set_parameter", json!({"name":name,"expr":expr}))
-            .unwrap();
-        app.call(
-            "doc.bind_parameter",
-            json!({"target":target,"expr":binding}),
-        )
-        .unwrap();
+        bind_input(&mut app, name, expr, target, binding);
     }
     let depth = app.state.borrow().session().undo_depth();
     for id in ["f1", "f2", "f3", "f4"] {
@@ -574,5 +578,76 @@ fn a_mounted_part_uses_its_definition_dimensions_and_its_own_placement() {
         assert_eq!(app.text_count("• mount_x"), 1);
         assert_eq!(app.text_count("• pitch"), usize::from(!configured));
         assert_eq!(app.text_count("• stock_x"), 0);
+    }
+}
+
+#[test]
+fn patterned_instances_follow_the_seed_and_their_own_effective_placement() {
+    let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
+    app.call(
+        "doc.create_body",
+        json!({"width":4,"height":4,"above":1,"below":1}),
+    )
+    .unwrap();
+    app.call("doc.place", json!({"id":"f1","x":20})).unwrap();
+    app.call(
+        "doc.pattern_linear",
+        json!({"definition":"f1","direction":[1,0,0],"spacing":8,"count":3,"offset":[0,4,0]}),
+    )
+    .unwrap();
+    app.call(
+        "doc.pattern_circular",
+        json!({"definition":"f1","origin":[0,0,0],"axis":[0,0,1],"angle_degrees":180,"count":3}),
+    )
+    .unwrap();
+    app.call("doc.place", json!({"id":"f4","x":50,"y":-12}))
+        .unwrap();
+    let bindings = [
+        ("seed_x", "20", "h2.x"),
+        ("pitch", "8", "h3.spacing"),
+        ("turn", "180", "h4.angle_degrees"),
+        ("moved", "50", "h5.x"),
+    ];
+    for (name, expr, target) in bindings {
+        bind_input(&mut app, name, expr, target, name);
+    }
+    for (id, expected) in [
+        ("f3", &["pitch", "seed_x"][..]),
+        ("f6", &["turn", "seed_x"]),
+        ("f4", &["moved"]),
+        ("f2", &["seed_x"]),
+        ("f5", &["seed_x"]),
+    ] {
+        app.call("select.face", json!({"entity":id,"index":0}))
+            .unwrap();
+        for (name, _, _) in bindings {
+            assert_eq!(
+                app.text_count(&format!("• {name}")),
+                usize::from(expected.contains(&name)),
+                "{id}: {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_mirror_plane_drives_only_the_created_body() {
+    let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
+    app.call(
+        "doc.create_body",
+        json!({"width":4,"height":4,"above":1,"below":1}),
+    )
+    .unwrap();
+    app.call("doc.place", json!({"id":"f1","x":20})).unwrap();
+    app.call(
+        "doc.mirror",
+        json!({"id":"f1","origin":[2,0,0],"normal":[1,0,0]}),
+    )
+    .unwrap();
+    bind_input(&mut app, "axis_x", "2", "h3.origin[0]", "axis_x");
+    for (id, count) in [("f1", 0), ("f2", 1)] {
+        app.call("select.face", json!({"entity":id,"index":0}))
+            .unwrap();
+        assert_eq!(app.text_count("• axis_x"), count, "{id}");
     }
 }

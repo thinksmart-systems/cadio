@@ -1,16 +1,14 @@
 use super::*;
 use std::collections::BTreeSet;
 
-/// Match a binding by its command, the features it created, or the
-/// existing features it edited in place (for example, a tool placement).
-pub(super) fn parameter_owners(record: &cadio_model::Record) -> impl Iterator<Item = &str> {
-    std::iter::once(record.id.as_str()).chain(
-        ["created", "target"]
-            .into_iter()
-            .filter_map(|key| record.resolved.get(key))
-            .flatten()
-            .map(String::as_str),
-    )
+/// Creation records own their outputs. Only edits in place own their target.
+/// A mirror's target, for example, is the input part.
+fn parameter_owners(record: &cadio_model::Record) -> impl Iterator<Item = &str> {
+    let outputs = record
+        .resolved
+        .get("created")
+        .or_else(|| record.resolved.get("target"));
+    std::iter::once(record.id.as_str()).chain(outputs.into_iter().flatten().map(String::as_str))
 }
 
 impl Session {
@@ -20,37 +18,79 @@ impl Session {
         shapes: &BTreeSet<String>,
         placements: BTreeSet<String>,
     ) -> Option<BTreeSet<String>> {
-        use cadio_model::commands::{MATE, OCCURRENCE, SET_MATE_VALUE};
+        use cadio_model::commands::{
+            MATE, OCCURRENCE, PATTERN_CIRCULAR, PATTERN_LINEAR, SET_MATE_VALUE,
+        };
         let (mut roots, mut mates) = self.placement_inputs(placements);
-        let mut records = BTreeSet::new();
+        let mut by_record = BTreeMap::<_, Vec<_>>::new();
+        for (target, expr) in self.bindings() {
+            let (id, field) = cadio_model::parse_binding_target(target)?;
+            by_record
+                .entry(id)
+                .or_default()
+                .push((field, expr.as_str()));
+        }
         let mut updated = BTreeSet::new();
-        let mut anchors_only = BTreeSet::new();
+        let mut expressions = Vec::new();
         // Walk backwards so a later edit wins even if it is a literal.
         for record in self.program().iter().rev() {
+            let mut bindings = by_record.remove(record.id.as_str()).unwrap_or_default();
             let target = record.params.get("id").and_then(serde_json::Value::as_str);
             let relevant = match record.command.as_str() {
                 SET_MATE_VALUE => target.is_some_and(|id| mates.contains(id) && updated.insert(id)),
                 MATE => target.is_some_and(|id| {
                     if updated.contains(id) {
-                        // A scalar change replaces the kind's value, leaving both anchors intact.
-                        anchors_only.insert(record.id.as_str());
+                        // A scalar change leaves both anchors intact.
+                        bindings.retain(|(field, _)| !field.starts_with("kind."));
                     }
                     mates.remove(id)
                 }),
                 "doc.place" | OCCURRENCE => parameter_owners(record).any(|id| roots.remove(id)),
+                PATTERN_LINEAR | PATTERN_CIRCULAR => {
+                    // A pattern places several members. Only ones still driven by
+                    // this record contribute. At index zero the step is zero.
+                    let mut last = None;
+                    for (index, id) in record
+                        .resolved
+                        .get("created")
+                        .into_iter()
+                        .flatten()
+                        .enumerate()
+                    {
+                        if roots.remove(id) {
+                            last = Some(index);
+                        }
+                    }
+                    let Some(index) = last else { continue };
+                    if index == 0 {
+                        bindings.retain(|(field, _)| field.starts_with("offset["));
+                    }
+                    // As in occurrence_source, only a bare part donates its
+                    // placement here. Nested instances already carry their pose.
+                    let seed =
+                        self.resolve_feature_alias(record.params.get("definition")?.as_str()?);
+                    if self
+                        .document_feature(seed)?
+                        .occurrence_definition()
+                        .is_none()
+                    {
+                        roots.insert(seed.to_owned());
+                    }
+                    true
+                }
                 _ => parameter_owners(record).any(|id| shapes.contains(id)),
             };
             if relevant {
-                records.insert(record.id.as_str());
+                expressions.extend(bindings.into_iter().map(|(_, expr)| expr));
             }
         }
-        let mut expressions = Vec::new();
-        for (target, expr) in self.bindings() {
-            let (id, field) = cadio_model::parse_binding_target(target)?;
-            if records.contains(id) && !(anchors_only.contains(id) && field.starts_with("kind.")) {
-                expressions.push(expr);
-            }
-        }
+        self.active_named_inputs(expressions)
+    }
+
+    fn active_named_inputs<'a>(
+        &'a self,
+        mut expressions: Vec<&'a str>,
+    ) -> Option<BTreeSet<String>> {
         let overrides = self
             .active_configuration()
             .and_then(|n| self.configurations().get(n));
@@ -152,7 +192,9 @@ impl Session {
         let bindings = self.document.ast_bindings.as_ref()?;
         for (record_index, record) in self.program.iter().enumerate().rev() {
             let matches_record = parameter_owners(record).any(|id| id == feature_id)
-                || record.params.get("id").and_then(serde_json::Value::as_str) == Some(feature_id);
+                || (!record.resolved.contains_key("created")
+                    && record.params.get("id").and_then(serde_json::Value::as_str)
+                        == Some(feature_id));
             if !matches_record {
                 continue;
             }

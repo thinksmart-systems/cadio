@@ -38,3 +38,9 @@ The inspector SHALL identify the selected feature and current configuration when
 - **WHEN** the user selects the last child
 - **THEN** its inputs include the placement of the root and the active offsets along the chain
 - **AND** dimensions used only for the parent shape and offsets superseded by later edits stay unmarked
+
+#### Scenario: A command creates new parts
+
+- **WHEN** the user selects a generated member
+- **THEN** its inputs reflect the generating operation and any later placement override
+- **AND** selecting the original part does not highlight parameters used only for the generated members
