@@ -1,7 +1,7 @@
 //! Pairwise assembly contact graph classification over exact B-Rep bodies.
 //!
 //! Classifies every unique pair of placed bodies into:
-//! - [`ContactState::Intersecting`]: shared volume exceeds `overlap_tol`, with overlap volume and depth.
+//! - [`ContactState::Intersecting`]: shared volume exceeds `overlap_tol`, with volume and optional bounding depth.
 //! - [`ContactState::Contact`]: non-overlapping with exact minimum gap `<= contact_tol`.
 //! - [`ContactState::NearGap`]: `contact_tol < gap <= near_tol` (likely unintentional misalignment).
 //! - [`ContactState::Disjoint`]: `gap > near_tol`.
@@ -63,10 +63,10 @@ pub struct ContactEdge {
     /// Shared volume when `state == ContactState::Intersecting`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overlap_volume: Option<f64>,
-    /// Minimum bounding penetration depth when `state == ContactState::Intersecting`.
+    /// Smallest axis-aligned extent of the shared solid, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overlap_depth: Option<f64>,
-    /// `true` when overlap volume/depth came from the ray-grid fallback rather than an exact boolean solid.
+    /// `true` when overlap volume came from the ray-grid fallback rather than an exact boolean solid.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub overlap_approximate: bool,
     /// Grid resolution used when `overlap_approximate` is `true`.
@@ -184,7 +184,7 @@ fn classify_pair(
             Ok(Some(hit)) if hit.overlap_volume > contact_tols.overlap_tol => {
                 edge.gap = 0.;
                 edge.overlap_volume = Some(hit.overlap_volume);
-                edge.overlap_depth = estimate_overlap_depth(&hit, box_a, box_b, tolerance);
+                edge.overlap_depth = estimate_overlap_depth(&hit, tolerance);
                 edge.overlap_approximate = hit.fallback_used || hit.shared_body.is_none();
                 edge.overlap_resolution = hit.resolution;
                 ContactState::Intersecting
@@ -199,28 +199,13 @@ fn classify_pair(
     edge
 }
 
-fn estimate_overlap_depth(
-    hit: &ExactHit,
-    box_a: Option<Aabb3>,
-    box_b: Option<Aabb3>,
-    tolerance: Tolerance,
-) -> Option<f64> {
-    if let Some(shared) = hit.shared_body.as_ref() {
-        let faces: Vec<&Face> = shared.shells.iter().flat_map(|s| &s.faces).collect();
-        if let Some(sb) = compute_body_aabb(shared, &faces, tolerance) {
-            let dx = (sb.max.x - sb.min.x).max(0.0);
-            let dy = (sb.max.y - sb.min.y).max(0.0);
-            let dz = (sb.max.z - sb.min.z).max(0.0);
-            return Some(dx.min(dy).min(dz));
-        }
-    }
-    let (Some(ba), Some(bb)) = (box_a, box_b) else {
-        return None;
-    };
-    let dx = (ba.max.x.min(bb.max.x) - ba.min.x.max(bb.min.x)).max(0.0);
-    let dy = (ba.max.y.min(bb.max.y) - ba.min.y.max(bb.min.y)).max(0.0);
-    let dz = (ba.max.z.min(bb.max.z) - ba.min.z.max(bb.min.z)).max(0.0);
-    Some(dx.min(dy).min(dz))
+fn estimate_overlap_depth(hit: &ExactHit, tolerance: Tolerance) -> Option<f64> {
+    // The boxes of two input bodies can overlap far beyond their common material.
+    let shared = hit.shared_body.as_ref()?;
+    let faces: Vec<&Face> = shared.shells.iter().flat_map(|s| &s.faces).collect();
+    let bounds = compute_body_aabb(shared, &faces, tolerance)?;
+    let extent = bounds.max - bounds.min;
+    Some(extent.x.min(extent.y).min(extent.z).max(0.0))
 }
 
 fn aabb_distance(a: Aabb3, b: Aabb3) -> f64 {
