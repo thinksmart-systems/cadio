@@ -36,14 +36,22 @@ Three larger mechanical assembly benchmarks live under [`examples/benchmarks/`](
 
 ## Parametric Rust DSL Showcases (`examples/showcase/`)
 
-Full-scale parametric multi-body mechanical assemblies authored in Cadio's pure-Rust DSL (`cadio-design`), verified for strict zero geometric interference and driven by analytical kinematic bindings:
+These assemblies use Cadio’s Rust DSL (`cadio-design`) to drive multiple parts from a crank angle. A motion check samples the stated angles. Interference between those angles requires a separate check.
 
 | Showcase | File | Highlights |
 | --- | --- | --- |
 | **60° 4-Stroke V-Twin Engine** | [`showcase/v_twin_engine_4stroke.rs`](showcase/v_twin_engine_4stroke.rs) | **236** functional B-Rep parts, **193** analytical kinematic bindings driven by `crank_deg` (`0..720°`), **0 clashes** across 27,730 body pairs: split billet crankcase, main roller bearings, counterweighted crank webs, offset crankpin, side-by-side articulating connecting rods with bronze bushings, 3-ring hollow pistons, 1:2 meshed brass timing gears, camshaft + lobes, pushrods, anodized-red rocker arms, 4 poppet valves + springs, copper headers, and carbon-fiber mufflers |
-| **5-Cylinder Radial Aircraft Engine** | [`showcase/radial_5_aircraft_engine.rs`](showcase/radial_5_aircraft_engine.rs) | **531** functional B-Rep parts, **223** analytical radial planetary kinematic bindings driven by `crank_deg` (`0..720°`, firing order `1-3-5-2-4`), **0 clashes** across 140,715 body pairs: split billet crankcase + 10-bolt circumferential flange, tapered revolved conical nose case, propeller hub & conical spinner, rear supercharger diffuser & brass-venturi carburetor, counterweighted crankshaft, **master connecting rod + 4 articulated link rods** with bronze knuckle bushings, 5 graduated circular-fin air-cooled cylinders, dual overhead rocker boxes, 10 angled chrome pushrods, 5 angled ceramic spark plugs + ignition ring, 5 aluminum intake runners, and a rear brass-sleeved copper toroidal exhaust collector ring |
+| **5-Cylinder Radial Aircraft Engine** | [`showcase/radial_5_aircraft_engine.rs`](showcase/radial_5_aircraft_engine.rs) | **477** instances of **75** part definitions, with **223** bindings driven by `crank_deg`. The static check reports zero clashes across 113,526 pairs. The assembly includes a split billet crankcase + 10-bolt circumferential flange, tapered revolved conical nose case, propeller hub & conical spinner, rear supercharger diffuser & brass-venturi carburetor, counterweighted crankshaft, **master connecting rod + 4 articulated link rods** with bronze knuckle bushings, 5 graduated circular-fin air-cooled cylinders, dual overhead rocker boxes, 10 angled chrome pushrods, 5 angled ceramic spark plugs + ignition ring, 5 aluminum intake runners, and a rear brass-sleeved copper toroidal exhaust collector ring |
 
-Evaluate, render with Studio RT, export STEP, or generate a 720° 4-stroke animation in one command:
+Run the radial engine at 0°, 90°, 180° and 270°, then check the saved and reopened assembly against an independent STEP reader (requires OCCT development headers).
+
+```sh
+cargo run --release --offline --locked --bin cadio -- eval examples/showcase/radial_5_aircraft_engine.rs \
+  --check-motion crank_deg=0..360:4 --strict-interference
+bash scripts/check-step-transfer.sh step_transfer::radial
+```
+
+Render and export the V-twin with Studio RT.
 
 ```sh
 cargo run --release --offline --locked --bin cadio -- eval examples/showcase/v_twin_engine_4stroke.rs \
