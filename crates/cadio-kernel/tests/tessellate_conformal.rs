@@ -1391,3 +1391,40 @@ fn reversing_edge_storage_keeps_the_same_trim_walk() {
     let v = mass::try_volume(&body).expect("volume");
     assert!((v - 20.).abs() < 1e-8, "volume {v}");
 }
+
+#[test]
+fn a_shared_corner_closes_analytic_trim_walks_on_a_wide_support() {
+    use cadio_model::PCurve;
+    let mut body = extended_panel();
+    let face = body.shells[0]
+        .faces
+        .iter_mut()
+        .find(|face| matches!(&body.surfaces[face.surface.0], SurfaceDef::Nurbs(_)))
+        .unwrap();
+    let SurfaceDef::Nurbs(panel) = &mut body.surfaces[face.surface.0] else {
+        unreachable!()
+    };
+    // Extend the support along y, leaving the part between -1 and +1.
+    for p in &mut panel.control[0] {
+        p.y = -1023.;
+    }
+    for c in &mut face.loops[0].coedges {
+        let Some(PCurve::Line2 { from, to }) = &mut c.pcurve else {
+            unreachable!()
+        };
+        for p in [&mut *from, &mut *to] {
+            p.x = 1. - (1. - p.x) / 512.;
+        }
+        if from.x == 1. && to.x == 1. {
+            // Move one end within tolerance. Leaving this gap would
+            // integrate a strip across the entire 1024 mm support.
+            to.y += body.tolerance.linear() / 32.;
+        }
+    }
+    cadio_kernel::validate::validate(&body).expect("admissible trim");
+    let expected = 40. + 2. * (10_f64.sqrt() + 3_f64.asinh() / 3.);
+    let a = mass::try_area(&body).expect("area");
+    let v = mass::try_volume(&body).expect("volume");
+    assert!((a - expected).abs() < 1e-7, "area {a}, volume {v}");
+    assert!((v - 20.).abs() < 1e-8, "volume {v}");
+}

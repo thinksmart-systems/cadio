@@ -61,63 +61,87 @@ fn integrate(
 ) -> Option<(f64, f64)> {
     let mut area = 0.;
     let mut term = 0.;
+    let mut corners = std::collections::BTreeMap::new();
     for c in &face.loops.first()?.coedges {
         let edge = body.edge(c.edge)?;
         let curve = body.curve(edge.curve)?;
         let sense = body.edge_curve_sense(edge);
         let sign = if c.sense == sense { 1. } else { -1. };
-        let (a, t) = if let Some(projection) = &projection {
-            // Integrate a closed wire. A small endpoint mismatch would
-            // otherwise multiply the full width of the supporting patch.
-            // The walk below follows the stored curve, before coedge sense.
-            let mut ends = edge.vertices;
-            if sense == cadio_model::Sense::Reversed {
-                ends.reverse();
-            }
-            let corner = |i: usize| {
-                let vertex = body.vertex(ends[i])?;
-                let limit = vertex.tolerance.linear();
-                let end = curve.point_at(i as f64);
-                // A closed curve can start anywhere along its seam.
-                let shared = if ends[0] == ends[1] {
-                    curve.point_at(0.)
-                } else {
-                    vertex.point
-                };
-                if end.distance(shared) > limit {
-                    return None;
-                }
-                projection.parameters(shared, limit)
-            };
-            let endpoints = [corner(0)?, corner(1)?];
-            boundary_terms(surface, tolerance, |count| {
-                let (gap, mut points) = projection.sample_curve(curve, count)?;
-                if gap > tolerance {
-                    return None;
-                }
-                *points.first_mut()? = endpoints[0];
-                *points.last_mut()? = endpoints[1];
-                Some(points)
-            })?
-        } else {
-            // A valid parameter trim already selects the branch on the
-            // support. Reprojecting it can lose that choice near a pole.
+        let trim = if projection.is_none() {
             let trim = c.pcurve.as_ref()?;
             let support = body.surface(face.surface)?;
             if !crate::pcurve::agrees(support, curve, trim, edge.tolerance.linear()) {
                 return None;
             }
-            boundary_terms(surface, tolerance, |count| {
-                Some(
-                    (0..=count)
-                        .map(|i| {
-                            let p = trim.point_at(f64::from(i) / f64::from(count));
-                            (p.x, p.y)
-                        })
-                        .collect(),
-                )
-            })?
+            Some(trim)
+        } else {
+            None
         };
+
+        // Close the walk at the shared vertices in stored curve order.
+        // Even a tolerance-sized gap would multiply the full strip width.
+        let mut ends = edge.vertices;
+        if sense == cadio_model::Sense::Reversed {
+            ends.reverse();
+        }
+        let mut corner = |i: usize| {
+            let vertex = body.vertex(ends[i])?;
+            let limit = vertex.tolerance.linear();
+            // A closed curve can start anywhere along its seam.
+            let closed = ends[0] == ends[1];
+            let shared = if closed {
+                curve.point_at(0.)
+            } else {
+                vertex.point
+            };
+            if curve.point_at(i as f64).distance(shared) > limit {
+                return None;
+            }
+            if !closed && let Some(&uv) = corners.get(&vertex.id) {
+                return Some(uv);
+            }
+            let uv = if let Some(projection) = &projection {
+                projection.parameters(shared, limit)?
+            } else {
+                // Refine from the stated branch. A global projection can
+                // jump to another branch near a pole.
+                let seed = trim?.point_at(if closed { 0. } else { i as f64 });
+                let ([u0, u1], [v0, v1]) = surface.domain();
+                let (gap, u, v) = crate::surface_eval::refine_spline(
+                    surface,
+                    shared.into(),
+                    (seed.x, seed.y),
+                    (u0, u1),
+                    (v0, v1),
+                )?;
+                (gap <= limit).then_some((u, v))?
+            };
+            if !closed {
+                corners.insert(vertex.id, uv);
+            }
+            Some(uv)
+        };
+        let endpoints = [corner(0)?, corner(1)?];
+        let (a, t) = boundary_terms(surface, tolerance, |count| {
+            let mut points = if let Some(projection) = &projection {
+                let (gap, points) = projection.sample_curve(curve, count)?;
+                if gap > tolerance {
+                    return None;
+                }
+                points
+            } else {
+                let trim = trim?;
+                (0..=count)
+                    .map(|i| {
+                        let p = trim.point_at(f64::from(i) / f64::from(count));
+                        (p.x, p.y)
+                    })
+                    .collect()
+            };
+            *points.first_mut()? = endpoints[0];
+            *points.last_mut()? = endpoints[1];
+            Some(points)
+        })?;
         area += sign * a;
         term += sign * t;
     }
