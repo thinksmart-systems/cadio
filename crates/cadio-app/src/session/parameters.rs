@@ -11,6 +11,34 @@ fn parameter_owners(record: &cadio_model::Record) -> impl Iterator<Item = &str> 
     std::iter::once(record.id.as_str()).chain(outputs.into_iter().flatten().map(String::as_str))
 }
 
+/// References read by the plane and direction resolvers. An explicit
+/// coordinate frame carries numbers directly and contributes no datum ID.
+fn datum_references(params: &serde_json::Value) -> impl Iterator<Item = &str> {
+    [
+        "plane",
+        "axis",
+        "neutral_plane",
+        "pull_direction",
+        "start_tangent",
+        "end_tangent",
+    ]
+    .into_iter()
+    .filter_map(|key| params.get(key)?.as_str())
+    .chain(
+        params
+            .get("sections")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|section| section.get("plane")?.as_str()),
+    )
+    .chain(
+        params
+            .pointer("/source/params/plane")
+            .and_then(serde_json::Value::as_str),
+    )
+}
+
 impl Session {
     /// Actual placed operands and the leaf shapes they use have distinct inputs.
     pub(super) fn named_body_inputs(
@@ -20,7 +48,8 @@ impl Session {
         placements: BTreeSet<String>,
     ) -> Option<BTreeSet<String>> {
         use cadio_model::commands::{
-            MATE, OCCURRENCE, PATTERN_CIRCULAR, PATTERN_LINEAR, SET_MATE_VALUE,
+            DATUM_AXIS, DATUM_PLANE, MATE, OCCURRENCE, PATTERN_CIRCULAR, PATTERN_LINEAR,
+            SET_MATE_VALUE,
         };
         let (mut roots, mut mates) = self.placement_inputs(placements);
         let mut by_record = BTreeMap::<_, Vec<_>>::new();
@@ -31,6 +60,7 @@ impl Session {
                 .or_default()
                 .push((field, expr.as_str()));
         }
+        let mut datums = BTreeSet::new();
         let mut updated = BTreeSet::new();
         let mut expressions = Vec::new();
         // Walk backwards so a later edit wins even if it is a literal.
@@ -38,6 +68,13 @@ impl Session {
             let mut bindings = by_record.remove(record.id.as_str()).unwrap_or_default();
             let target = record.params.get("id").and_then(serde_json::Value::as_str);
             let relevant = match record.command.as_str() {
+                DATUM_PLANE | DATUM_AXIS => parameter_owners(record).any(|id| {
+                    self.document_feature(id).is_some_and(|f| {
+                        let by_id = datums.remove(f.id.as_str());
+                        let by_name = datums.remove(f.name.as_str());
+                        by_id || by_name
+                    })
+                }),
                 SET_MATE_VALUE => target.is_some_and(|id| mates.contains(id) && updated.insert(id)),
                 MATE => target.is_some_and(|id| {
                     if updated.contains(id) {
@@ -97,6 +134,7 @@ impl Session {
                 _ => false,
             };
             if relevant {
+                datums.extend(datum_references(&record.params));
                 expressions.extend(bindings.into_iter().map(|(_, expr)| expr));
             }
         }

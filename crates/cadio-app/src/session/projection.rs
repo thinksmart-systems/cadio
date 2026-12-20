@@ -414,15 +414,18 @@ impl Session {
             .iter()
             .map(|feature| (feature.id.as_str(), feature))
             .collect();
-        let mut pending = vec![selected.to_owned()];
+        let placed = |id| (id, true);
+        let mut pending = vec![placed(selected.to_owned())];
         let mut sources = BTreeSet::new();
         let mut profiles = BTreeSet::new();
         let mut placements = BTreeSet::new();
-        while let Some(id) = pending.pop() {
+        while let Some((id, use_pose)) = pending.pop() {
             // Resolve each operand exactly as for export. An instance uses
             // the leaf's shape but only the placements along its instance path.
             let body = placed_body(self, features.get(id.as_str())?, |f| {
-                placements.insert(f.id.clone());
+                if use_pose {
+                    placements.insert(f.id.clone());
+                }
                 f.placement
             })?;
             let feature = features.get(body.definition)?;
@@ -433,15 +436,28 @@ impl Session {
                 continue;
             };
             if solid_operation(recipe).is_some() {
-                pending.extend(solid_inputs(recipe).ok()?);
+                pending.extend(solid_inputs(recipe).ok()?.into_iter().map(placed));
             } else if let Some(source) = source_definition(feature, recipe) {
-                pending.push(source);
+                pending.push(placed(source));
             } else {
-                pending.extend(projected_sources(recipe).ok()?);
+                // A geometric limit is evaluated against the local target body.
+                if recipe.command == cadio_model::commands::EXTRUDE_TO_LIMIT
+                    && recipe.params["limit"]
+                        .as_str()
+                        .is_some_and(|mode| mode != "offset")
+                    && let Some(target) = recipe.params["target"].as_str()
+                {
+                    pending.push((self.resolve_feature_alias(target).to_owned(), false));
+                }
+                pending.extend(projected_sources(recipe).ok()?.map(placed));
                 for source in section_profiles(recipe) {
                     let profile = features.get(source)?;
                     if profiles.insert(source) {
-                        pending.extend(projected_sources(profile.recipe.as_ref()?).ok()?);
+                        pending.extend(
+                            projected_sources(profile.recipe.as_ref()?)
+                                .ok()?
+                                .map(placed),
+                        );
                     }
                 }
             }

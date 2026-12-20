@@ -698,3 +698,38 @@ fn a_reused_section_contributes_its_outline_without_its_solid_depth_or_placement
         assert_eq!(app.text_count("• shift"), 0, "{id}");
     }
 }
+
+#[test]
+fn a_geometric_stop_uses_its_datum_and_shape_without_its_assembly_pose() {
+    let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
+    app.call(
+        "doc.create_datum_plane",
+        json!({"name":"deck","plane":"xy","offset":5}),
+    )
+    .unwrap();
+    app.call("doc.extrude_to_limit",json!({"plane":"deck","points":[[-15,-15],[15,-15],[15,15],[-15,15]],"at":5,"limit":"offset","offset":10})).unwrap();
+    app.call("doc.place", json!({"id":"f2","x":45})).unwrap();
+    let points = [[-4, -4], [4, -4], [4, 4], [-4, 4]];
+    for limit in ["next", "last", "through_all", "until_geometry"] {
+        app.call(
+            "doc.extrude_to_limit",
+            json!({"points":points,"limit":limit,"target":"f2"}),
+        )
+        .unwrap();
+    }
+    app.call(
+        "doc.extrude_to_limit",
+        json!({"plane":"f1","points":points,"limit":"offset","offset":3}),
+    )
+    .unwrap();
+    bind_input(&mut app, "base_z", "5", "h1.offset", "base_z");
+    bind_input(&mut app, "stop_z", "5", "h2.at", "stop_z");
+    bind_input(&mut app, "shift", "45", "h3.x", "shift");
+    for id in ["f2", "f3", "f4", "f5", "f6", "f7"] {
+        app.call("select.face", json!({"entity":id,"index":0}))
+            .unwrap();
+        assert_eq!(app.text_count("• base_z"), 1, "{id}");
+        assert_eq!(app.text_count("• stop_z"), usize::from(id != "f7"), "{id}");
+        assert_eq!(app.text_count("• shift"), usize::from(id == "f2"), "{id}");
+    }
+}

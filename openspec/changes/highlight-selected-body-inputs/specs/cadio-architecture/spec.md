@@ -54,3 +54,9 @@ The inspector SHALL identify the selected feature and current configuration when
 
 - **WHEN** the user selects a generated member whose seed inherits a pose from a mate
 - **THEN** the inspector traces that pose through the same mate chain as the seed
+
+#### Scenario: A construction plane locates a geometric stop
+
+- **WHEN** the selected extrusion ends against another part
+- **THEN** its inputs include the local shape of the stop and any referenced construction datum by name or ID
+- **AND** moving the stop in the assembly leaves that independent placement unmarked

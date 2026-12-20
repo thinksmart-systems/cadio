@@ -7,3 +7,4 @@
 - [x] Check root placement, chained offsets and replacement of a bound offset in the mounted inspector.
 - [x] Check linear and circular members, an individually moved member and a mirrored part against their sources.
 - [x] Check referenced profiles and a pattern generated from the last body of a mate chain.
+- [x] Check all four target-based extrusion limits, a fixed offset and both forms of datum reference.
