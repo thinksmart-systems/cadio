@@ -1018,8 +1018,12 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         let f_cos = (f_spec + f_diff) * ndotl_nee;
                         let pdf_nee = softbox_nee_pdf(wi_nee);
                         let pdf_bsdf = bsdf_mix_pdf(wo, wi_nee, n, alpha, p_spec, p_diff);
-                        let w_nee = (pdf_nee * pdf_nee)
-                            / max(pdf_nee * pdf_nee + pdf_bsdf * pdf_bsdf, 1.0e-12);
+                        let w_nee = select(
+                            (pdf_nee * pdf_nee)
+                                / max(pdf_nee * pdf_nee + pdf_bsdf * pdf_bsdf, 1.0e-12),
+                            1.0,
+                            bounce + 1u == MAX_BOUNCES,
+                        );
                         let contribution = throughput * l_soft * f_cos * w_nee / max(pdf_nee, 1.0e-6);
                         radiance = radiance + clamp(
                             contribution,
