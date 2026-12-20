@@ -51,8 +51,9 @@ fn camera_clip(world_pos: vec3<f32>) -> vec4<f32> {
         let z = dot(rel, pt.cam_forward.xyz);
         let x = dot(rel, pt.cam_right.xyz) / (pt.cam_forward.w * pt.cam_right.w);
         let y = dot(rel, pt.cam_up.xyz) / pt.cam_forward.w;
-        let z_ndc = (z - near) / (far - near);
-        return vec4<f32>(x, y, z_ndc * z, z);
+        // Standard affine perspective depth mapping z in [near, far] -> z_ndc in [0, 1].
+        let z_clip = (far / (far - near)) * (z - near);
+        return vec4<f32>(x, y, z_clip, z);
     }
     let z = dot(rel, pt.cam_forward.xyz);
     let x = dot(rel, pt.cam_right.xyz) / pt.cam_right.w;

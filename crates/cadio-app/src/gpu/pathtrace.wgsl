@@ -606,11 +606,6 @@ fn query_gbuffer(center: vec2<i32>) -> GbufQuery {
     let pr = textureLoad(gbuf_pos_t, pr_xy, 0);
     let pu = textureLoad(gbuf_pos_t, pu_xy, 0);
     let pd = textureLoad(gbuf_pos_t, pd_xy, 0);
-    let all_miss = c.w == 0.0 && pl.w == 0.0 && pr.w == 0.0 && pu.w == 0.0 && pd.w == 0.0;
-    if all_miss {
-        q.kind = 1u;
-        return q;
-    }
     let all_hit = c.w > 0.0 && pl.w > 0.0 && pr.w > 0.0 && pu.w > 0.0 && pd.w > 0.0;
     if all_hit {
         let nl = textureLoad(gbuf_norm_mat_t, pl_xy, 0);
