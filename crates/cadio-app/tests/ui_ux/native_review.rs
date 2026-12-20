@@ -407,6 +407,13 @@ impl Mounted {
         self.call(command, params)
             .unwrap_or_else(|err| panic!("{command}: {err}"));
     }
+    fn loft(&mut self, feature: &str) {
+        self.run(
+            "doc.loft",
+            json!({"sections":[{"feature":feature},{"feature":feature,"at":8}]}),
+        );
+    }
+
     fn block(&mut self, width: i32, height: i32, half: i32) {
         self.run(
             "doc.create_body",
@@ -449,13 +456,9 @@ fn the_inspector_follows_the_selected_occurrence_back_to_its_stock() {
     app.run("doc.cut", json!({"target":"f2","tool":"f3"}));
     app.run("doc.occurrence", json!({"definition":"f4","quantity":1}));
     app.run("doc.create_body", json!({"width":8.,"height":8.}));
-    for (name, expr, target, binding) in [
-        ("H", "30", "h1.above", "H - 15"),
-        ("dx", "1", "h5.x", "dx"),
-        ("other", "8", "f6.width", "other"),
-    ] {
-        app.bind_input(name, expr, target, binding);
-    }
+    app.bind_input("H", "30", "h1.above", "H - 15");
+    app.bind_input("dx", "1", "h5.x", "dx");
+    app.bind_input("other", "8", "f6.width", "other");
     app.run(
         "doc.set_configuration",
         json!({"name":"Tall","parameters":{"H":38.}}),
@@ -489,14 +492,10 @@ fn a_mate_chain_carries_placement_inputs_without_inheriting_parent_dimensions() 
         app.run("doc.mate", json!({"id":id,"parent":anchor(parent),"child":anchor(child),"kind":{"kind":"slider","offset":offset}}));
     }
     app.run("doc.set_parameter", json!({"name":"gap","expr":"0"}));
-    for (name, expr, target, binding) in [
-        ("width", "10", "h1.width", "width"),
-        ("origin_x", "25", "h5.x", "origin_x"),
-        ("height", "8", "h6.kind.offset", "height + gap"),
-        ("rise", "5", "h7.kind.offset", "rise"),
-    ] {
-        app.bind_input(name, expr, target, binding);
-    }
+    app.bind_input("width", "10", "h1.width", "width");
+    app.bind_input("origin_x", "25", "h5.x", "origin_x");
+    app.bind_input("height", "8", "h6.kind.offset", "height + gap");
+    app.bind_input("rise", "5", "h7.kind.offset", "rise");
     let depth = app.state.borrow().session().undo_depth();
     app.expect_inputs("f1", &["width", "origin_x"]);
     app.expect_inputs("f2", &["origin_x", "height", "gap"]);
@@ -546,15 +545,10 @@ fn patterned_instances_follow_the_seed_and_their_own_effective_placement() {
         json!({"definition":"f1","origin":[0,0,0],"axis":[0,0,1],"angle_degrees":180,"count":3}),
     );
     app.run("doc.place", json!({"id":"f4","x":50,"y":-12}));
-    let bindings = [
-        ("seed_x", "20", "h2.x"),
-        ("pitch", "8", "h3.spacing"),
-        ("turn", "180", "h4.angle_degrees"),
-        ("moved", "50", "h5.x"),
-    ];
-    for (name, expr, target) in bindings {
-        app.bind_input(name, expr, target, name);
-    }
+    app.bind_input("seed_x", "20", "h2.x", "seed_x");
+    app.bind_input("pitch", "8", "h3.spacing", "pitch");
+    app.bind_input("turn", "180", "h4.angle_degrees", "turn");
+    app.bind_input("moved", "50", "h5.x", "moved");
     app.expect_inputs("f3", &["pitch", "seed_x"]);
     app.expect_inputs("f6", &["turn", "seed_x"]);
     app.expect_inputs("f4", &["moved"]);
@@ -605,10 +599,7 @@ fn a_reused_section_contributes_its_outline_without_its_solid_depth_or_placement
     app.bind_input("span", "14", "h3.constraints[5].value", "span");
     app.expect_inputs("f1", &["span"]);
     app.run("doc.place", json!({"id":"f1","x":40}));
-    app.run(
-        "doc.loft",
-        json!({"sections":[{"feature":"f1"},{"feature":"f1","at":8}]}),
-    );
+    app.loft("f1");
     app.run(
         "doc.extrude_to_limit",
         json!({"profile":"f1","at":15,"offset":6}),
@@ -671,18 +662,11 @@ fn a_profile_edit_replaces_the_original_width_and_plane_for_its_consumers() {
         "doc.set_params",
         json!({"id":"f3","params":{"plane":"deck","width":12}}),
     );
-    app.run(
-        "doc.loft",
-        json!({"sections":[{"feature":"f3"},{"feature":"f3","at":8}]}),
-    );
-    for (name, expr, target) in [
-        ("floor_z", "2", "h1.offset"),
-        ("deck_z", "15", "h2.offset"),
-        ("old", "10", "h3.width"),
-        ("span", "12", "h4.params.width"),
-    ] {
-        app.bind_input(name, expr, target, name);
-    }
+    app.loft("f3");
+    app.bind_input("floor_z", "2", "h1.offset", "floor_z");
+    app.bind_input("deck_z", "15", "h2.offset", "deck_z");
+    app.bind_input("old", "10", "h3.width", "old");
+    app.bind_input("span", "12", "h4.params.width", "span");
     for id in ["f3", "f4"] {
         app.expect_inputs(id, &["deck_z", "span"]);
     }
@@ -796,10 +780,21 @@ fn redrawing_the_whole_outline_replaces_the_dimension() {
     app.expect_inputs("f1", &["span"]);
     app.run("doc.set_params",json!({"id":"f1","params":{"points":points,"arcs":[],"dimensions":[],"width":14,"height":6}}));
     app.bind_input("breadth", "14", "h3.params.width", "breadth");
-    app.run(
-        "doc.loft",
-        json!({"sections":[{"feature":"f1"},{"feature":"f1","at":8}]}),
-    );
+    app.loft("f1");
     app.expect_inputs("f1", &["breadth"]);
     app.expect_inputs("f2", &["breadth"]);
+}
+
+#[test]
+fn replacing_and_removing_a_round_keeps_the_stock_inputs() {
+    let mut app = Mounted::sized(Workbench::new(), 1440., 900.);
+    app.block(20, 10, 3);
+    app.bind_input("stock", "20", "h1.width", "stock");
+    for (name, radius, target) in [("first", 1, "h2.radius"), ("second", 2, "h3.radius")] {
+        app.run("doc.fillet", json!({"id":"f1","radius":radius}));
+        app.bind_input(name, &radius.to_string(), target, name);
+        app.expect_inputs("f1", &["stock", name]);
+    }
+    app.run("doc.fillet", json!({"id":"f1","radius":0}));
+    app.expect_inputs("f1", &["stock"]);
 }

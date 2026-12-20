@@ -30,18 +30,13 @@ fn datum_references<'a>(
     .filter(move |key| !replaced.is_some_and(|keys| keys.contains(key)))
     .filter_map(|key| params.get(key)?.as_str())
     .chain(
-        params
-            .get("sections")
-            .and_then(serde_json::Value::as_array)
+        params["sections"]
+            .as_array()
             .into_iter()
             .flatten()
             .filter_map(|section| section.get("plane")?.as_str()),
     )
-    .chain(
-        params
-            .pointer("/source/params/plane")
-            .and_then(serde_json::Value::as_str),
-    )
+    .chain(params["source"]["params"]["plane"].as_str())
 }
 
 fn arc_segment(fields: &serde_json::Value, path: &str) -> Option<usize> {
@@ -73,8 +68,8 @@ impl Session {
         placements: BTreeSet<String>,
     ) -> Option<BTreeSet<String>> {
         use cadio_model::commands::{
-            DATUM_AXIS, DATUM_PLANE, MATE, OCCURRENCE, PATTERN_CIRCULAR, PATTERN_LINEAR,
-            SET_MATE_VALUE,
+            DATUM_AXIS, DATUM_PLANE, FILLET, FilletParams, MATE, OCCURRENCE, PATTERN_CIRCULAR,
+            PATTERN_LINEAR, SET_MATE_VALUE,
         };
         let (mut bases, mut mates) = (BTreeMap::new(), BTreeMap::new());
         self.placement_inputs(
@@ -91,6 +86,7 @@ impl Session {
                 .push((field, expr.as_str()));
         }
         let mut replaced = BTreeMap::<_, BTreeSet<_>>::new();
+        let mut rounds = BTreeSet::new();
         let mut edited_arcs = BTreeSet::new();
         let mut datums = BTreeSet::new();
         let mut updated = BTreeMap::new();
@@ -108,6 +104,18 @@ impl Session {
                         by_id || by_name
                     })
                 }),
+                FILLET | "doc.fillet_four" => {
+                    // A general blend consumes the current body. Editing a
+                    // stored round replaces that finish, including at R0.
+                    let Some(id) = target.filter(|id| shapes.contains(*id)) else {
+                        continue;
+                    };
+                    let additive = command == FILLET
+                        && serde_json::from_value::<FilletParams>(record.params.clone())
+                            .ok()?
+                            .requires_general_blend();
+                    additive || rounds.insert((id, command))
+                }
                 SET_MATE_VALUE => {
                     updated.entry(target?).or_insert(bindings);
                     continue;
