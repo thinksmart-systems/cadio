@@ -433,11 +433,25 @@ impl Session {
                 pending.extend(projected_sources(recipe).ok()?);
             }
         }
+        // A mate changes its child's pose without creating another feature.
+        let mates: BTreeSet<_> = self
+            .mates()
+            .iter()
+            .filter(|m| sources.contains(&m.child.entity))
+            .map(|m| &m.id)
+            .collect();
         let records: BTreeSet<_> = self
             .program()
             .iter()
-            .filter(|r| {
-                r.resolved
+            .filter(|record| {
+                if record.command == cadio_model::commands::MATE {
+                    return record
+                        .resolved
+                        .get("target")
+                        .is_some_and(|ids| ids.iter().any(|id| mates.contains(id)));
+                }
+                record
+                    .resolved
                     .get("created")
                     .is_some_and(|ids| ids.iter().any(|id| sources.contains(id)))
             })
@@ -445,7 +459,7 @@ impl Session {
             .collect();
         let mut inputs = BTreeSet::new();
         for (target, expr) in self.bindings() {
-            let (id, _) = target.split_once('.')?;
+            let (id, _) = cadio_model::parse_binding_target(target)?;
             if records.contains(id) || sources.contains(id) {
                 inputs.extend(
                     cadio_model::referenced_identifiers(expr)

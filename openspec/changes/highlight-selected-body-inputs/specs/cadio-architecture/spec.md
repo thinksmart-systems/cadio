@@ -15,3 +15,9 @@ The inspector SHALL identify the selected feature and current configuration when
 - **WHEN** the user selects an unrelated part or clears the selection
 - **THEN** the highlight for the previous body disappears
 - **AND** the selection change leaves the design and undo history intact
+
+#### Scenario: A lid is positioned by a parameterized mate
+
+- **WHEN** the user selects the child of the mate
+- **THEN** the inspector includes the named parameters bound to its placement constraint
+- **AND** selecting the parent or an unrelated body does not attribute that constraint to it

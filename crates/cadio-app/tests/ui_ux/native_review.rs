@@ -465,3 +465,34 @@ fn the_inspector_follows_the_selected_occurrence_back_to_its_stock() {
     assert_eq!(app.text_count("Inputs · f6 · Tall"), 0);
     assert_eq!(app.state.borrow().session().undo_depth(), depth);
 }
+
+#[test]
+fn a_mate_offset_drives_the_child_without_becoming_an_input_of_the_parent() {
+    let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
+    for _ in 0..3 {
+        app.call(
+            "doc.create_body",
+            json!({"width":10.,"height":10.,"below":1.,"above":1.}),
+        )
+        .unwrap();
+    }
+    let anchor = |entity: &str| json!({"entity":entity,"origin":[0.,0.,0.],"normal":[0.,0.,1.],"ref_axis":[1.,0.,0.]});
+    app.call("doc.mate",json!({"id":"slide","parent":anchor("f1"),"child":anchor("f2"),"kind":{"kind":"slider","offset":2.}})).unwrap();
+    for (name, expr) in [("height", "2"), ("gap", "0")] {
+        app.call("doc.set_parameter", json!({"name":name,"expr":expr}))
+            .unwrap();
+    }
+    app.call(
+        "doc.bind_parameter",
+        json!({"target":"h4.kind.offset","expr":"height + gap"}),
+    )
+    .unwrap();
+    let depth = app.state.borrow().session().undo_depth();
+    for (id, count) in [("f1", 0), ("f2", 1), ("f3", 0)] {
+        app.call("select.face", json!({"entity":id,"index":0}))
+            .unwrap();
+        assert_eq!(app.text_count("• height"), count, "{id}");
+        assert_eq!(app.text_count("• gap"), count, "{id}");
+    }
+    assert_eq!(app.state.borrow().session().undo_depth(), depth);
+}
