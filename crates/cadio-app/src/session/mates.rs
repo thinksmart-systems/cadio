@@ -1,4 +1,12 @@
 use super::*;
+use std::collections::BTreeSet;
+
+fn endpoints_available(
+    mate: &cadio_model::mate::AssemblyMate,
+    available: impl Fn(&str) -> bool,
+) -> bool {
+    available(&mate.parent.entity) && available(&mate.child.entity)
+}
 
 impl Session {
     /// Active parametric assembly mates declared in this document.
@@ -9,6 +17,81 @@ impl Session {
     /// Latest solved mate tree when at least one mate is active.
     pub fn solved_mates(&self) -> Option<&cadio_model::mate::SolvedMateTree> {
         self.document.solved_mates.as_ref()
+    }
+
+    /// Live operands read the solved tree. Historical operands need only
+    /// the mate graph at that command, not a fresh geometric solve.
+    pub(super) fn placement_inputs<'a>(
+        &'a self,
+        program: &'a [cadio_model::Record],
+        mut pending: BTreeSet<(String, bool)>,
+        bases: &mut BTreeMap<String, bool>,
+        mates: &mut BTreeMap<&'a str, bool>,
+    ) -> Option<()> {
+        use cadio_model::commands::{MATE, REMOVE_MATE};
+        use cadio_model::mate::MateKind::*;
+        let mut parents = BTreeMap::<_, Vec<_>>::new();
+        let mut declared = BTreeMap::new();
+        if program.len() == self.program().len() {
+            for m in self.solved_mates().into_iter().flat_map(|s| &s.mates) {
+                parents.entry(m.child_entity.as_str()).or_default().push((
+                    m.id.as_str(),
+                    m.parent_entity.as_str(),
+                    &m.kind,
+                ));
+            }
+        } else {
+            let mut suppressed = BTreeMap::new();
+            for record in program {
+                let p = &record.params;
+                match record.command.as_str() {
+                    MATE => {
+                        let mate =
+                            serde_json::from_value::<cadio_model::mate::AssemblyMate>(p.clone())
+                                .ok()?;
+                        declared.insert(p["id"].as_str()?, mate);
+                    }
+                    REMOVE_MATE => {
+                        declared.remove(p["id"].as_str()?);
+                    }
+                    "doc.set_suppressed" => {
+                        suppressed.insert(p["id"].as_str()?, p["suppressed"].as_bool()?);
+                    }
+                    _ => {}
+                }
+            }
+            for (&id, m) in &declared {
+                if endpoints_available(m, |id| suppressed.get(id) != Some(&true)) {
+                    parents.entry(m.child.entity.as_str()).or_default().push((
+                        id,
+                        m.parent.entity.as_str(),
+                        &m.kind,
+                    ));
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        while let Some((id, position)) = pending.pop_first() {
+            if !seen.insert((id.clone(), position)) {
+                continue;
+            }
+            let Some(incoming) = parents.get(id.as_str()) else {
+                *bases.entry(id).or_default() |= position;
+                continue;
+            };
+            for (mate, parent, kind) in incoming {
+                *mates.entry(*mate).or_default() |= position;
+                let orientation = matches!(kind, Parallel | Perpendicular | Angle { .. });
+                let planar = matches!(kind, Coincident | Distance { .. });
+                pending.insert(((*parent).to_owned(), position && !orientation));
+                // Planar mates keep rotation, concentric mates also keep
+                // axial distance and orientation mates keep translation.
+                if orientation || planar || matches!(kind, Concentric) {
+                    *bases.entry(id.clone()).or_default() |= position && !planar;
+                }
+            }
+        }
+        Some(())
     }
 
     /// Base (pre-mate) occurrence placements keyed by active non-suppressed computed feature ID.
@@ -52,9 +135,7 @@ impl Session {
         self.document
             .mates
             .iter()
-            .filter(|mate| {
-                base.contains_key(&mate.parent.entity) && base.contains_key(&mate.child.entity)
-            })
+            .filter(|mate| endpoints_available(mate, |id| base.contains_key(id)))
             .cloned()
             .collect()
     }

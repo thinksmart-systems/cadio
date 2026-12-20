@@ -190,6 +190,194 @@ fn create_projected_triangle(
     (edge_index, outline)
 }
 
+fn expect_drivers(registry: &Registry, session: &mut Session, id: &str, names: &[&str]) {
+    call_session(
+        registry,
+        session,
+        "select.face",
+        json!({"entity":id,"index":0}),
+    )
+    .unwrap();
+    let expected =
+        (!names.is_empty()).then(|| (id.to_owned(), names.iter().map(|n| n.to_string()).collect()));
+    assert_eq!(session.selected_body_inputs(), expected, "{id}");
+}
+
+#[test]
+fn sections_and_patterns_use_the_mates_active_when_they_read_a_placement() {
+    let registry = strict_registry();
+    let mut session = suppressed_parent_with_projected_child(&registry, 2.);
+    let mut run =
+        |command: &str, params| call_session(&registry, &mut session, command, params).unwrap();
+    // The first loft predates the profile move. The circular pattern and extrusion see the active mate.
+    run("doc.place", json!({"id":"f3","y":1}));
+    run(
+        "doc.loft",
+        json!({"sections":[{"feature":"f3"},{"feature":"f3","at":8}]}),
+    );
+    run(
+        "doc.pattern_linear",
+        json!({"definition":"f1","direction":[1,0,0],"spacing":30,"count":2}),
+    );
+    run("doc.set_suppressed", json!({"id":"f2","suppressed":false}));
+    run(
+        "doc.extrude_to_limit",
+        json!({"profile":"f3","offset":6,"at":15}),
+    );
+    run(
+        "doc.pattern_circular",
+        json!({"definition":"f1","origin":[0,0,0],"axis":[0,0,1],"angle_degrees":180,"count":2}),
+    );
+    for (name, target, value) in [
+        ("initial_y", "h2.y", "1"),
+        ("profile_y", "h9.y", "1"),
+        ("parent_y", "h4.y", "2"),
+    ] {
+        run("doc.set_parameter", json!({"name":name,"expr":value}));
+        run("doc.bind_parameter", json!({"target":target,"expr":name}));
+    }
+    expect_drivers(&registry, &mut session, "f4", &["initial_y"]);
+    expect_drivers(&registry, &mut session, "f5", &["initial_y", "profile_y"]);
+    expect_drivers(&registry, &mut session, "f3", &["parent_y", "profile_y"]);
+    expect_drivers(&registry, &mut session, "f7", &["initial_y"]);
+    call_session(
+        &registry,
+        &mut session,
+        "doc.remove_mate",
+        json!({"id":"seat"}),
+    )
+    .unwrap();
+    expect_drivers(&registry, &mut session, "f10", &["parent_y"]);
+    expect_drivers(&registry, &mut session, "f8", &["parent_y", "profile_y"]);
+    expect_drivers(&registry, &mut session, "f3", &["initial_y", "profile_y"]);
+}
+
+#[test]
+fn only_a_sweep_using_its_source_frame_reads_that_datum() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    let mut run =
+        |command: &str, params| call_session(&registry, &mut session, command, params).unwrap();
+    run("doc.create_datum_plane", json!({"name":"deck","offset":5}));
+    let source = json!({"command":"doc.create_profile","params":{"plane":"deck","at":0,
+        "points":[[-1,-1],[1,-1],[1,1],[-1,1]],"below":1,"above":1}});
+    run("doc.sweep", json!({"source":source,"path":"0,0 10,0"}));
+    run(
+        "doc.sweep",
+        json!({"source":source,"plane":"xy","path":"0,0 10,0"}),
+    );
+    run(
+        "doc.sweep",
+        json!({"source":source,"spine":{"kind":"line","start":[0,0,0],"end":[0,0,15]}}),
+    );
+    run("doc.set_parameter", json!({"name":"rise","expr":"9"}));
+    run(
+        "doc.bind_parameter",
+        json!({"target":"h1.offset","expr":"rise"}),
+    );
+    for target in ["h3.source.params.at", "h4.source.params.above"] {
+        run("doc.bind_parameter", json!({"target":target,"expr":"rise"}));
+    }
+    expect_drivers(&registry, &mut session, "f2", &["rise"]);
+    expect_drivers(&registry, &mut session, "f3", &[]);
+    expect_drivers(&registry, &mut session, "f4", &[]);
+}
+
+#[test]
+fn deleting_a_stop_preserves_both_local_and_historical_extrusion_inputs() {
+    let registry = strict_registry();
+    let tmp = TempDirGuard::new("consumed-stop");
+    let path = tmp.path("stop.cadio");
+    let mut session = Session::new();
+    let mut run =
+        |command: &str, params| call_session(&registry, &mut session, command, params).unwrap();
+    run("doc.create_datum_plane", json!({"name":"deck","offset":5}));
+    run(
+        "doc.extrude_to_limit",
+        json!({"plane":"deck","points":[[-15,-15],[15,-15],[15,15],[-15,15]],"at":5,"offset":10}),
+    );
+    run(
+        "doc.extrude_to_limit",
+        json!({"points":[[-4,-4],[4,-4],[4,4],[-4,4]],"target":"f2","limit":"next","at":0}),
+    );
+    run("doc.delete_feature", json!({"id":"f2"}));
+    for (name, field, value) in [
+        ("base_z", "h1.offset", "8"),
+        ("stop_z", "h2.at", "7"),
+        ("start_z", "h3.at", "1"),
+    ] {
+        run("doc.set_parameter", json!({"name":name,"expr":value}));
+        run("doc.bind_parameter", json!({"target":field,"expr":name}));
+    }
+    run("doc.save", json!({"path":path}));
+    run("doc.open", json!({"path":path}));
+    assert!(session.document_feature("f2").is_none());
+    let extrusion = session.document_feature("f3").unwrap();
+    assert!((extrusion.volume().unwrap() - 896.).abs() < 1e-7);
+    expect_drivers(
+        &registry,
+        &mut session,
+        "f3",
+        &["start_z", "base_z", "stop_z"],
+    );
+}
+
+#[test]
+fn projected_vertices_belong_to_the_section_that_read_them() {
+    for redraw in [true, false] {
+        let registry = strict_registry();
+        let mut session = Session::new();
+        call_session(
+            &registry,
+            &mut session,
+            "doc.create_body",
+            json!({"width":20,"height":10,"above":1,"below":1}),
+        )
+        .unwrap();
+        create_projected_triangle(&registry, &mut session, "f1", None);
+        let mut run =
+            |command: &str, params| call_session(&registry, &mut session, command, params).unwrap();
+        run(
+            "doc.loft",
+            json!({"sections":[{"feature":"f2"},{"feature":"f2","at":8}]}),
+        );
+        // Clearing links alone keeps evaluated points. A redraw also supplies new vertices.
+        let edit = if redraw {
+            json!({"projections":[],"points":[[-10,-5],[10,-5],[-10,0]]})
+        } else {
+            json!({"projections":[]})
+        };
+        run("doc.set_params", json!({"id":"f2","params":edit}));
+        run("doc.set_params", json!({"id":"f1","params":{"width":26}}));
+        run(
+            "doc.extrude_to_limit",
+            json!({"profile":"f2","offset":6,"at":15}),
+        );
+        run("doc.set_parameter", json!({"name":"span","expr":"20"}));
+        run(
+            "doc.bind_parameter",
+            json!({"target":"h1.width","expr":"span"}),
+        );
+        run("doc.set_parameter", json!({"name":"span","expr":"24"}));
+
+        for (id, volume, driven) in [
+            ("f3", 480., true),
+            ("f1", 520., false),
+            ("f2", if redraw { 100. } else { 120. }, !redraw),
+            ("f4", if redraw { 300. } else { 360. }, !redraw),
+        ] {
+            let actual = session.document_feature(id).unwrap().volume().unwrap();
+            assert!((actual - volume).abs() < 1e-7, "{id} {redraw} {actual}");
+            expect_drivers(
+                &registry,
+                &mut session,
+                id,
+                driven.then_some("span").as_slice(),
+            );
+        }
+    }
+}
+
 #[test]
 fn a_projected_outline_follows_a_reloaded_link_and_undo() {
     let registry = strict_registry();
@@ -473,6 +661,46 @@ fn a_projected_outline_follows_a_mated_child_when_its_parent_moves() {
     call_session(&registry, &mut session, "doc.undo", json!({})).unwrap();
     assert!((session.features()[1].placement.x - before).abs() < 1e-8);
     expect_link(&session);
+}
+
+#[test]
+fn deleting_a_section_preserves_each_consumers_occurrence_definition() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    let mut run =
+        |command: &str, params| call_session(&registry, &mut session, command, params).unwrap();
+    for width in [20, 24] {
+        run(
+            "doc.create_body",
+            json!({"width":width,"height":10,"above":1,"below":1}),
+        );
+    }
+    run("doc.occurrence", json!({"definition":"f1"}));
+    create_projected_triangle(&registry, &mut session, "f3", None);
+    let mut run =
+        |command: &str, params| call_session(&registry, &mut session, command, params).unwrap();
+    run(
+        "doc.loft",
+        json!({"sections":[{"feature":"f4"},{"feature":"f4","at":8}]}),
+    );
+    run(
+        "doc.set_params",
+        json!({"id":"f3","params":{"definition":"f2"}}),
+    );
+    run(
+        "doc.extrude_to_limit",
+        json!({"profile":"f4","offset":6,"at":15}),
+    );
+    run("doc.delete_feature", json!({"id":"f4"}));
+    for (name, target, value) in [("span", "h1.width", "22"), ("next_span", "h2.width", "26")] {
+        run("doc.set_parameter", json!({"name":name,"expr":value}));
+        run("doc.bind_parameter", json!({"target":target,"expr":name}));
+    }
+    for (id, name, volume) in [("f5", "span", 440.), ("f6", "next_span", 390.)] {
+        expect_drivers(&registry, &mut session, id, &[name]);
+        let actual = session.document_feature(id).unwrap().volume().unwrap();
+        assert!((actual - volume).abs() < 1e-7, "{id} {actual}");
+    }
 }
 
 #[test]
