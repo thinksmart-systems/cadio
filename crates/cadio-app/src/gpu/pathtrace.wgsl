@@ -1261,12 +1261,38 @@ fn atrous_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // First pass converts running luminance second moment to variance; later passes carry the
     // filtered per-pixel variance in `.a`.
     let lum0 = luminance(c0_raw);
-    let var0 = select(
+    var var0 = select(
         max(c0_sample.a, 0.0),
         max(c0_sample.a - lum0 * lum0, 0.0),
         demodulate,
     );
-    let sigma_color_eff = max(dn.sigma_color * (sqrt(var0) + 0.05), 1.0e-4);
+    if demodulate && g0.w != 0.0 && var0 < 1.0e-5 {
+        // Bootstrap variance spatially on 1-spp captures / first progressive frame where m2 == lum^2.
+        var m1_sum: f32 = 0.0;
+        var m2_sum: f32 = 0.0;
+        var count: f32 = 0.0;
+        let is_g0 = g0.w < 0.0;
+        for (var sy_off: i32 = -1; sy_off <= 1; sy_off = sy_off + 1) {
+            for (var sx_off: i32 = -1; sx_off <= 1; sx_off = sx_off + 1) {
+                let sc = vec2<i32>(
+                    clamp(center.x + sx_off, 0, i32(dn.width) - 1),
+                    clamp(center.y + sy_off, 0, i32(dn.height) - 1),
+                );
+                let sg = textureLoad(guide_in, sc, 0);
+                if sg.w != 0.0 && ((sg.w < 0.0) == is_g0) {
+                    let sl = luminance(textureLoad(denoise_in, sc, 0).rgb);
+                    m1_sum = m1_sum + sl;
+                    m2_sum = m2_sum + sl * sl;
+                    count = count + 1.0;
+                }
+            }
+        }
+        if count > 1.0 {
+            let mean_l = m1_sum / count;
+            var0 = max(m2_sum / count - mean_l * mean_l, 0.0);
+        }
+    }
+    let sigma_color_eff = max(dn.sigma_color * clamp(0.35 + sqrt(var0) * 1.5, 0.35, 3.0), 1.0e-4);
 
     // Pure background sky pixels need no spatial filtering.
     if g0.w == 0.0 {
@@ -1326,7 +1352,8 @@ fn atrous_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let out_col = select(c0, sum_col / sum_w, sum_w > 1.0e-5);
-    let out_var = select(var0, sum_var / sum_w, sum_w > 1.0e-5);
+    let filtered_var = select(var0, sum_var / sum_w, sum_w > 1.0e-5);
+    let out_var = select(filtered_var, max(var0, filtered_var), demodulate);
     let final_col = select(out_col, out_col * albedo0, remodulate);
     textureStore(denoise_out, center, vec4<f32>(final_col, out_var));
 }
