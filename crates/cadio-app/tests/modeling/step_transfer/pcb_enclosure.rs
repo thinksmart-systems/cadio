@@ -48,6 +48,15 @@ fn raising_the_pcb_enclosure_preserves_its_board_and_requires_the_cover_to_seat(
         &source,
     )
     .unwrap();
+    let raised = tmp.path("raised.step");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":source}},
+            {"id":"doc.set_parameter","params":{"name":"H","expr":"38"}},
+            {"id":"doc.export_step","params":{"path":raised}}
+        ]),
+    );
     for (variant, height, z, issue) in [
         ("Standard", 30., 16.5, None),
         ("OldCover", 38., 16.5, Some("intersecting")),
@@ -81,6 +90,12 @@ fn raising_the_pcb_enclosure_preserves_its_board_and_requires_the_cover_to_seat(
             fs::read(first).unwrap() == fs::read(&reopened).unwrap(),
             "{variant} changed after reopen"
         );
+        if variant == "Seated" {
+            assert!(
+                fs::read(&raised).unwrap() == fs::read(&reopened).unwrap(),
+                "changing H directly must move the cover with its seat"
+            );
+        }
         let total = check_product(&reopened, height, z);
         let svg = fs::read_to_string(drawing).unwrap();
         for label in [&format!("{height:.2}"), "13.00", "6.00", "Ø3.20"] {
@@ -114,9 +129,13 @@ fn raising_the_pcb_enclosure_preserves_its_board_and_requires_the_cover_to_seat(
             assert_eq!(findings.len(), 1);
             assert_eq!(findings[0]["code"], code);
             assert_eq!(findings[0]["bodies"], json!(["f24", "f26"]));
-            if code == "fit_mismatch" {
-                assert_eq!(findings[0]["value"], 2.);
-            }
+            // The old lid intersects the full wall perimeter over its 3 mm thickness.
+            let expected = match code {
+                "fit_mismatch" => 2.,
+                "intersecting" => (100. * 65. - (4. - PI) * 4_f64.powi(2) - 95. * 60.) * 3.,
+                _ => unreachable!(),
+            };
+            assert!((findings[0]["value"].as_f64().unwrap() - expected).abs() < 1e-6);
         }
     }
 }
