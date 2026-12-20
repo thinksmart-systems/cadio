@@ -406,6 +406,74 @@ fn a_projected_outline_follows_an_occurrence_rebind() {
     assert_eq!(session.features()[2].occurrence().unwrap().definition, "f2");
 }
 
+fn assert_plate_at(session: &Session, index: usize, z: f64) {
+    let body = session.features()[index].body.as_ref().unwrap();
+    for vertex in &body.vertices {
+        assert!(
+            ((vertex.point.z - z).abs() - 1.0).abs() < 1e-8,
+            "{:?}",
+            vertex.point
+        );
+    }
+}
+
+#[test]
+fn a_width_edit_keeps_the_original_datum_until_an_explicit_plane_change() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    let mut edit = |id: &str, params| call_session(&registry, &mut session, id, params).unwrap();
+    edit(
+        "doc.create_datum_plane",
+        json!({"name":"deck","offset":3.0}),
+    );
+    edit(
+        "doc.create_body",
+        json!({"plane":"deck","width":10.0,"height":6.0,"below":1.0,"above":1.0}),
+    );
+    edit("doc.rename_feature", json!({"id":"f1","name":"platform"}));
+    edit("doc.set_params", json!({"id":"f2","params":{"width":12.0}}));
+    edit(
+        "doc.create_datum_plane",
+        json!({"name":"deck","offset":17.0}),
+    );
+    edit("doc.create_datum_plane", json!({"name":"f1","offset":30.0}));
+    edit("doc.set_params", json!({"id":"f2","params":{"width":16.0}}));
+    assert_plate_at(&session, 1, 3.0);
+    assert!((session.features()[1].volume().unwrap() - 192.0).abs() < 1e-8);
+
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_params",
+        json!({"id":"f2","params":{"plane":"deck"}}),
+    )
+    .unwrap();
+    assert_plate_at(&session, 1, 17.0);
+    call_session(&registry, &mut session, "doc.undo", json!({})).unwrap();
+    assert_plate_at(&session, 1, 3.0);
+    call_session(&registry, &mut session, "doc.redo", json!({})).unwrap();
+    assert_plate_at(&session, 1, 17.0);
+
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_suppressed",
+        json!({"id":"f3","suppressed":true}),
+    )
+    .unwrap();
+    assert!(
+        call_session(
+            &registry,
+            &mut session,
+            "doc.set_params",
+            json!({"id":"f2","params":{"width":18.0}})
+        )
+        .is_err()
+    );
+    assert_plate_at(&session, 1, 17.0);
+    assert!((session.features()[1].volume().unwrap() - 192.0).abs() < 1e-8);
+}
+
 #[test]
 fn a_projected_outline_uses_a_named_datum_plane() {
     let registry = strict_registry();
@@ -427,6 +495,20 @@ fn a_projected_outline_uses_a_named_datum_plane() {
     )
     .unwrap();
     projected_triangle_on(&registry, &mut session, "f1", Some("Workplane"));
+    call_session(
+        &registry,
+        &mut session,
+        "doc.rename_feature",
+        json!({"id":"f2","name":"Base"}),
+    )
+    .unwrap();
+    call_session(
+        &registry,
+        &mut session,
+        "doc.create_datum_plane",
+        json!({"name":"Workplane","offset":17.0}),
+    )
+    .unwrap();
     call_session(&registry, &mut session, "doc.save", json!({"path":saved})).unwrap();
 
     let mut reopened = Session::new();
@@ -440,17 +522,7 @@ fn a_projected_outline_uses_a_named_datum_plane() {
     .unwrap();
     let feature = &reopened.features()[2];
     assert!((feature.volume().unwrap() - 120.0).abs() < 1e-8);
-    assert!(
-        feature
-            .body
-            .as_ref()
-            .unwrap()
-            .vertices
-            .iter()
-            .all(|vertex| {
-                (vertex.point.z - 2.0).abs() < 1e-8 || (vertex.point.z - 4.0).abs() < 1e-8
-            })
-    );
+    assert_plate_at(&reopened, 2, 3.0);
 }
 
 #[test]

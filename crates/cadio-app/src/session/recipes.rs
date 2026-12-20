@@ -39,6 +39,13 @@ impl Session {
             return self.evaluate_shell(&source, &params).map(|(body, _)| body);
         }
         let datum_planes = self.datum_planes_map();
+        // The program retains the authored name. The working recipe must use
+        // the same datum on later edits, even after rename and name reuse.
+        if let Some(word) = recipe.params.get_mut("plane")
+            && let Some((id, _)) = word.as_str().and_then(|name| datum_planes.get(name))
+        {
+            *word = serde_json::Value::from(*id);
+        }
         let datum_axes = self.datum_axes_map();
         let unavailable = self.unavailable_datums_map();
         Self::build_with_datums(
@@ -60,7 +67,7 @@ impl Session {
     fn build_with_datums(
         recipe: &mut Recipe,
         machining_round: Option<&Fillet>,
-        datum_planes: &std::collections::BTreeMap<String, cadio_model::Plane>,
+        datum_planes: &m4::DatumPlanes<'_>,
         datum_axes: &std::collections::BTreeMap<String, ([f64; 3], [f64; 3])>,
         unavailable_datums: &std::collections::BTreeMap<String, bool>,
     ) -> Result<cadio_model::Body, String> {

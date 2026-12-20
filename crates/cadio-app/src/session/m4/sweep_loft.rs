@@ -148,7 +148,7 @@ fn build_loft_spine(origins: &[Point3]) -> Result<cadio_model::CurveDef, String>
 fn execute_loft(
     params: &LoftParams,
     sections: &[cadio_kernel::loft::LoftSection],
-    datum_planes: &BTreeMap<String, Plane>,
+    datum_planes: &super::DatumPlanes<'_>,
     datum_axes: &BTreeMap<String, ([f64; 3], [f64; 3])>,
     unavailable_datums: &BTreeMap<String, bool>,
 ) -> Result<Body, String> {
@@ -233,7 +233,7 @@ fn execute_extrude_to_limit(
 
 pub(in crate::session) fn build_extrude_to_limit_standalone(
     params: &ExtrudeToLimitParams,
-    datum_planes: &BTreeMap<String, Plane>,
+    datum_planes: &super::DatumPlanes<'_>,
     datum_axes: &BTreeMap<String, ([f64; 3], [f64; 3])>,
     unavailable_datums: &BTreeMap<String, bool>,
 ) -> Result<Body, String> {
@@ -264,7 +264,7 @@ pub(in crate::session) fn build_extrude_to_limit_standalone(
 
 pub(in crate::session) fn build_loft_standalone(
     params: &LoftParams,
-    datum_planes: &BTreeMap<String, Plane>,
+    datum_planes: &super::DatumPlanes<'_>,
     datum_axes: &BTreeMap<String, ([f64; 3], [f64; 3])>,
     unavailable_datums: &BTreeMap<String, bool>,
 ) -> Result<Body, String> {
@@ -302,7 +302,7 @@ pub(in crate::session) fn build_loft_standalone(
 
 pub(in crate::session) fn build_sweep_standalone(
     params: &SweepParams,
-    datum_planes: &BTreeMap<String, Plane>,
+    datum_planes: &super::DatumPlanes<'_>,
     datum_axes: &BTreeMap<String, ([f64; 3], [f64; 3])>,
     unavailable_datums: &BTreeMap<String, bool>,
 ) -> Result<Body, String> {
