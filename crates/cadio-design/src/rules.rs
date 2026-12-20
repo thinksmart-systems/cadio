@@ -413,55 +413,41 @@ fn findings(
     // What the pass measures: the parts where they sit. An assembly states its instances, so a
     // pair is measured between instances; a project with no assembly measures its parts where
     // their own placement says.
-    let members: Vec<(String, Body)> = if instances.is_empty() {
-        parts
-            .iter()
-            .filter_map(|part| {
-                bodies
-                    .get(part.name())
-                    .map(|body| (part.name().to_owned(), body.clone()))
-            })
-            .collect()
-    } else {
-        instances
-            .iter()
-            .filter_map(|(id, definition, placement)| {
-                bodies
-                    .get(definition)
-                    .map(|body| (id.clone(), placement.apply(body)))
-            })
-            .collect()
-    };
+    let mut members = Vec::new();
     let mut pairs = 0usize;
     let mut hits = 0usize;
     let mut refused = 0usize;
-    // A part that built no body cannot be measured, and an unmeasured part is not a clear one:
-    // it is reported by name so a run cannot pass on it silently.
-    if instances.is_empty() {
-        for part in parts {
-            if !bodies.contains_key(part.name()) {
+    let mut include =
+        |id: &str, definition: &str, placement: Option<crate::placement::Placement>| {
+            if let Some(body) = bodies.get(definition) {
+                let placed = placement.map_or_else(|| body.clone(), |pose| pose.apply(body));
+                members.push((id.to_owned(), placed));
+            } else {
                 refused += 1;
                 findings.push(Finding::new(
                     "hit",
                     "interference",
-                    part.name().to_owned(),
-                    format!("`{}` built no body", part.name()),
+                    id.to_owned(),
+                    format!("`{definition}` built no body"),
                     Outcome::Refused,
                 ));
             }
+        };
+    if instances.is_empty() {
+        for part in parts {
+            include(part.name(), part.name(), None);
+        }
+    } else {
+        for (id, definition, placement) in instances {
+            include(id, definition, Some(*placement));
         }
     }
-    let mut prepared_cache: BTreeMap<String, Result<cadio_kernel::interference::Prepared, String>> =
-        BTreeMap::new();
-    let mut refused_members: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
     for (i, j, measurement) in cadio_kernel::interference::exact_interferences(
         members.iter().map(|(_, body)| body),
         context.tolerance,
     ) {
-        let (name_a, body_a) = &members[i];
-        let (name_b, body_b) = &members[j];
-        let pair = format!("{name_a} ↔ {name_b}");
+        let pair = format!("{} ↔ {}", members[i].0, members[j].0);
         pairs += 1;
         match measurement {
             Ok(Some(hit)) => {
@@ -484,67 +470,16 @@ fn findings(
                 ));
             }
             Ok(None) => {}
-            Err(_) => {
-                let prep_a = prepared_cache
-                    .entry(name_a.clone())
-                    .or_insert_with(|| {
-                        cadio_kernel::interference::Prepared::of(body_a, context.tolerance)
-                            .map_err(|e| e.to_string())
-                    })
-                    .clone();
-                let prep_b = prepared_cache
-                    .entry(name_b.clone())
-                    .or_insert_with(|| {
-                        cadio_kernel::interference::Prepared::of(body_b, context.tolerance)
-                            .map_err(|e| e.to_string())
-                    })
-                    .clone();
-                match (prep_a, prep_b) {
-                    (Ok(one), Ok(other)) => {
-                        if let Some(hit) = cadio_kernel::interference::interference_between(
-                            &one,
-                            &other,
-                            context.tolerance,
-                        ) {
-                            hits += 1;
-                            findings.push(Finding::new(
-                                "hit",
-                                "interference",
-                                pair,
-                                format!(
-                                    "{:.1} mm³ at resolution {:.2} (fallback_used)",
-                                    hit.overlap, hit.resolution
-                                ),
-                                Outcome::Failed,
-                            ));
-                        }
-                    }
-                    (res_a, res_b) => {
-                        if let Err(err) = res_a
-                            && refused_members.insert(name_a.clone())
-                        {
-                            findings.push(Finding::new(
-                                "hit",
-                                "interference",
-                                name_a.clone(),
-                                err,
-                                Outcome::Refused,
-                            ));
-                        }
-                        if let Err(err) = res_b
-                            && refused_members.insert(name_b.clone())
-                        {
-                            findings.push(Finding::new(
-                                "hit",
-                                "interference",
-                                name_b.clone(),
-                                err,
-                                Outcome::Refused,
-                            ));
-                        }
-                        refused += 1;
-                    }
-                }
+            Err(error) => {
+                // The kernel already owns the fallback. Re-sampling can lose a refusal.
+                refused += 1;
+                findings.push(Finding::new(
+                    "hit",
+                    "interference",
+                    pair,
+                    error.to_string(),
+                    Outcome::Refused,
+                ));
             }
         }
     }

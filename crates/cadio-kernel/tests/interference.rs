@@ -395,3 +395,26 @@ fn a_batch_preserves_pair_order_containment_and_local_refusals() {
     }
     assert!(batch.next().is_none());
 }
+
+#[test]
+fn thin_overlap_is_never_cleared() {
+    let tolerance = Tolerance::default();
+    let inner = cadio_kernel::torus(20., 2., tolerance).expect("inner ring");
+    // The meridian disks intersect for centre distance < 4. Revolving the
+    // 0.005 mm lens gives 0.092126 mm³, even when no grid ray samples it.
+    for depth in [0.01, 0.005, 0.001, 0., -0.1] {
+        let outer = cadio_kernel::torus(24. - depth, 2., tolerance).expect("outer ring");
+        for (a, b) in [(&inner, &outer), (&outer, &inner)] {
+            let result = exact_interference(a, b, tolerance);
+            if depth <= 0. {
+                assert!(result.expect("tangent or clear").is_none());
+            } else {
+                match result {
+                    Ok(Some(hit)) => assert!(hit.overlap_volume > 0.),
+                    Err(err) => assert!(err.to_string().contains("interior overlap")),
+                    Ok(None) => panic!("cleared {depth} mm of penetration"),
+                }
+            }
+        }
+    }
+}

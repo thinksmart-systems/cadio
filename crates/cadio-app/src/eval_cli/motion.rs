@@ -112,7 +112,12 @@ pub(super) fn run_motion_checks(
                 match call_host(host, "observe.clash", json!({ "highlight": false }), vec![]) {
                     Ok(report) => report,
                     Err(err) => {
-                        sweep_error = Some(err);
+                        sweep_error = Some(format!(
+                            "motion check phase {}/{} ({}={value}): {err}",
+                            phase + 1,
+                            spec.steps,
+                            spec.parameter
+                        ));
                         break;
                     }
                 };
@@ -226,6 +231,35 @@ pub fn slider() -> Part {
             host.session().parameters().get("travel"),
             Some(&"0".to_owned())
         );
+    }
+
+    #[test]
+    fn an_unverified_phase_stops_the_sweep_and_restores_the_parameter() {
+        let source = r#"
+pub fn rings() -> Part {
+    Part::new("rings")
+        .param("travel", "4")
+        .torus("inner", 20.0, 2.0)
+        .torus("outer", 23.995, 2.0)
+        .place_feature("move", "outer", Placement::origin())
+        .bind("move.z", "travel")
+}
+"#;
+        let mut host = Host::new();
+        call_host(
+            &mut host,
+            "doc.apply_rust_dsl",
+            json!({ "source": source }),
+            vec![],
+        )
+        .expect("apply rings");
+        let spec = parse_motion_check_spec("travel=4..-4:2").expect("valid motion spec");
+        let error = run_motion_checks(&mut host, &[spec]).expect_err("second phase is unverified");
+        assert!(
+            error.contains("phase 2/2 (travel=0)") && error.contains("interior overlap"),
+            "{error}"
+        );
+        assert_eq!(host.session().parameters()["travel"], "4");
     }
 
     #[test]
