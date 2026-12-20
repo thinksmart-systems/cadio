@@ -125,13 +125,13 @@ impl Session {
     pub(crate) fn resolve_feature_alias<'a>(&'a self, id: &'a str) -> &'a str {
         let mut current = id;
         for _ in 0..16 {
-            if self.document.features.iter().any(|f| f.id == current) {
+            let Some(next) = self.document.feature_aliases.get(current) else {
+                return current;
+            };
+            if next == current || self.document.features.iter().any(|f| f.id == current) {
                 return current;
             }
-            match self.document.feature_aliases.get(current) {
-                Some(next) if next.as_str() != current => current = next.as_str(),
-                _ => return current,
-            }
+            current = next;
         }
         current
     }

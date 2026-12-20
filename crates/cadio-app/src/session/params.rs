@@ -73,49 +73,25 @@ impl ParamRow {
     /// The parameters this row sends when the value is `value`: whatever the
     /// command needs to find its target, plus the number being set.
     pub fn parameters(&self, value: f32) -> Value {
-        let mut parameters = match self.base.clone() {
-            Value::Object(object) => object,
-            _ => serde_json::Map::new(),
-        };
-        match self.group {
-            Some(group) => {
-                // One key inside the group changes; the rest of the feature's
-                // parameters travel with it so the command rebuilds with the same
-                // shape it had.
-                let mut grouped = parameters
-                    .get(group)
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                grouped.insert(self.key.clone(), serde_json::json!(value));
-                parameters.insert(group.to_owned(), Value::Object(grouped));
-            }
-            None => {
-                parameters.insert(self.value_key.clone(), serde_json::json!(value));
-            }
-        }
-        Value::Object(parameters)
+        self.with_value(serde_json::json!(value))
     }
 
     /// The parameters a choice row sends when its word is `word`.
     pub fn parameters_for_word(&self, word: &str) -> Value {
-        let mut parameters = match self.base.clone() {
-            Value::Object(object) => object,
-            _ => serde_json::Map::new(),
-        };
-        match self.group {
-            Some(group) => {
-                let mut grouped = parameters
-                    .get(group)
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                grouped.insert(self.key.clone(), serde_json::json!(word));
-                parameters.insert(group.to_owned(), Value::Object(grouped));
-            }
-            None => {
-                parameters.insert(self.value_key.clone(), serde_json::json!(word));
-            }
+        self.with_value(serde_json::json!(word))
+    }
+
+    fn with_value(&self, value: Value) -> Value {
+        let mut parameters = self.base.as_object().cloned().unwrap_or_default();
+        if let Some(group) = self.group {
+            // A recipe edit is a patch. Sending the displayed values of other
+            // fields would replace their expressions with literals.
+            parameters.insert(
+                group.into(),
+                serde_json::json!({ (self.key.as_str()): value }),
+            );
+        } else {
+            parameters.insert(self.value_key.clone(), value);
         }
         Value::Object(parameters)
     }
