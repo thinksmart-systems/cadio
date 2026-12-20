@@ -941,3 +941,102 @@ fn inspector_appearance_panel_assigns_and_resets_per_body_pbr_materials() {
             .contains_key("f1")
     );
 }
+
+fn plates_sharing_width() -> super::native_gestures::Mounted {
+    use super::native_gestures::Mounted;
+    let mut ui = Mounted::sized(Workbench::new(), 1440., 900.);
+    ui.call("doc.set_parameter", json!({"name":"pitch","expr":"12"}))
+        .unwrap();
+    for target in ["h1.width", "h2.width"] {
+        ui.call("doc.create_body", json!({"width":12,"height":6}))
+            .unwrap();
+        ui.call(
+            "doc.bind_parameter",
+            json!({"target":target,"expr":"pitch"}),
+        )
+        .unwrap();
+    }
+    ui
+}
+
+#[test]
+fn changing_one_inspector_field_preserves_its_siblings_binding() {
+    let mut ui = plates_sharing_width();
+    ui.call("select.face", json!({"entity":"f1","index":0}))
+        .unwrap();
+    ui.submit("param:height:input", "10");
+    ui.call("doc.set_parameter", json!({"name":"pitch","expr":"18"}))
+        .unwrap();
+    let state = ui.state.borrow();
+    let doc = state.session();
+    let params = &doc.features()[0].recipe.as_ref().unwrap().params;
+    assert_eq!(params["height"].as_f64(), Some(10.));
+    assert_eq!(params["width"].as_f64(), Some(18.));
+    assert_eq!(
+        doc.binding_for_feature_param("f1", "width"),
+        Some(("h1.width", "pitch"))
+    );
+}
+
+#[test]
+fn a_literal_width_releases_the_inspector_from_a_shared_parameter_even_at_the_same_value() {
+    let mut ui = plates_sharing_width();
+    ui.call("doc.set_params", json!({"id":"f1","params":{"width":12}}))
+        .unwrap();
+    ui.call("select.face", json!({"entity":"f1","index":0}))
+        .unwrap();
+    ui.submit("param:width:input", "20");
+    let state = ui.state.borrow();
+    let doc = state.session();
+    let width = |id: &str| {
+        doc.document_feature(id)
+            .unwrap()
+            .recipe
+            .as_ref()
+            .unwrap()
+            .params["width"]
+            .as_f64()
+    };
+    assert_eq!(width("f1"), Some(20.));
+    assert_eq!(width("f2"), Some(12.));
+    assert_eq!(doc.parameters()["pitch"], "12");
+    assert_eq!(doc.binding_for_feature_param("f1", "width"), None);
+    assert_eq!(
+        doc.binding_for_feature_param("f2", "width"),
+        Some(("h2.width", "pitch"))
+    );
+}
+
+#[test]
+fn the_inspector_edits_the_active_width_through_a_design_alias() {
+    use super::native_gestures::Mounted;
+    let mut ui = Mounted::sized(Workbench::new(), 1440., 900.);
+    let source = r#"use cadio_design::Part;
+        pub fn plate() -> Part {
+            Part::new("plate").box_("base",10.0,6.0,2.0,2.0).fillet("round","base",1.0)
+        }"#;
+    ui.call("doc.apply_rust_dsl", json!({"source":source}))
+        .unwrap();
+    ui.call(
+        "doc.set_params",
+        json!({"id":"plate/round","params":{"width":12}}),
+    )
+    .unwrap();
+    for (name, target) in [("stock", "plate/base.width"), ("span", "h3.params.width")] {
+        ui.call("doc.set_parameter", json!({"name":name,"expr":"12"}))
+            .unwrap();
+        ui.call("doc.bind_parameter", json!({"target":target,"expr":name}))
+            .unwrap();
+    }
+    ui.call("select.face", json!({"entity":"plate/base","index":0}))
+        .unwrap();
+    ui.submit("param:width:input", "16");
+    let state = ui.state.borrow();
+    let doc = state.session();
+    assert_eq!(doc.parameters()["stock"], "12");
+    assert_eq!(doc.evaluated_parameters()["span"], 16.);
+    assert_eq!(
+        doc.features()[0].recipe.as_ref().unwrap().params["width"].as_f64(),
+        Some(16.)
+    );
+}

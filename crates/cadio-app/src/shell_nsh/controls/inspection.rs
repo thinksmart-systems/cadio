@@ -273,19 +273,7 @@ fn half_driver<'a>(doc: &'a Session, id: &str, key: &str) -> Option<(&'a str, &'
     let (param, expr) = doc.binding_for_feature_param(id, key)?;
     let owner = param.split('.').next()?;
     let value = doc.document_feature(id)?.recipe.as_ref()?.params[key].as_f64()?;
-    // A later override can shadow a binding even when their current values coincide.
-    if doc.evaluated_bindings().get(param) != Some(&value)
-        || doc
-            .program()
-            .iter()
-            .rev()
-            .take_while(|r| r.id != owner)
-            .any(|r| {
-                r.command == "doc.set_params"
-                    && r.params["id"] == id
-                    && r.params["params"].get(key).is_some()
-            })
-    {
+    if doc.evaluated_bindings().get(param) != Some(&value) {
         return None;
     }
     let (key, divisor) = expr.split_once('/')?;
