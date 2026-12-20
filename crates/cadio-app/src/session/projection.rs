@@ -510,7 +510,7 @@ impl Session {
                 .document
                 .base_placements
                 .insert(feature.id.clone(), placement.to_occurrence_placement());
-            staged.resolve_mates();
+            staged.solve_placements()?;
         }
         self.evaluate_dependencies(&mut staged)
     }
