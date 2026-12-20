@@ -281,3 +281,71 @@ fn studio_rt_micro_surfaces_and_adaptive_denoiser_render_sharply() {
     assert_eq!(img_raw.dimensions(), (48, 36));
     assert!(img_raw.pixels().all(|p| p.0[3] == 255));
 }
+
+#[test]
+fn studio_rt_batched_render_spp_is_deterministic_and_energy_sane() {
+    let host = host_with_plate();
+    let scene = host.session().scene();
+    let mut camera = CameraState::new(cadio_viewer::Vec3::ZERO, 30.0);
+    camera.set_named_view(NamedView::Iso);
+    let viewport = Viewport::new(96.0, 72.0);
+    if let Some(bounds) = host.session().scene_bounds() {
+        camera.fit(bounds, viewport);
+    }
+    let bg = [24, 26, 30];
+    let style = CaptureStyle {
+        material: MaterialPreset::Aluminum,
+        render_mode: RenderMode::StudioRt,
+        spp: 13,
+        ground_shadow: true,
+        ..CaptureStyle::default()
+    };
+
+    // 13 spp exercises a full 8-spp batch plus a 5-spp remainder batch.
+    let cap_a = render_studio_rt(&scene, &camera, 96, 72, bg, &style, 13)
+        .expect("GPU path tracer should render batched spp");
+    let cap_b = render_studio_rt(&scene, &camera, 96, 72, bg, &style, 13)
+        .expect("GPU path tracer should render batched spp deterministically");
+    assert_eq!(
+        cap_a.png, cap_b.png,
+        "batched render_spp must remain deterministic"
+    );
+
+    let img = image::load_from_memory(&cap_a.png)
+        .expect("decode png")
+        .to_rgba8();
+    assert_eq!(img.dimensions(), (96, 72));
+
+    let corner = img.get_pixel(1, 1).0;
+    let mut sum_luma = 0.0f64;
+    let mut non_bg = 0usize;
+    let mut min_luma = 255.0f32;
+    let mut max_luma = 0.0f32;
+    for pixel in img.pixels() {
+        let [r, g, b, a] = pixel.0;
+        assert_eq!(a, 255, "batched studio_rt output must be opaque");
+        let diff = (i32::from(r) - i32::from(corner[0])).abs()
+            + (i32::from(g) - i32::from(corner[1])).abs()
+            + (i32::from(b) - i32::from(corner[2])).abs();
+        let luma = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
+        sum_luma += f64::from(luma);
+        if diff > 10 {
+            non_bg += 1;
+            min_luma = min_luma.min(luma);
+            max_luma = max_luma.max(luma);
+        }
+    }
+    let mean_luma = sum_luma / f64::from(96 * 72);
+    assert!(
+        non_bg > 500,
+        "expected shaded geometry coverage, got {non_bg}"
+    );
+    assert!(
+        mean_luma > 5.0 && mean_luma < 245.0,
+        "expected finite non-degenerate image energy, got mean luma {mean_luma:.1}"
+    );
+    assert!(
+        max_luma - min_luma > 20.0,
+        "expected shading dynamic range, got {min_luma:.1}..{max_luma:.1}"
+    );
+}

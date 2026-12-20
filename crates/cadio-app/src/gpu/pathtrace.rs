@@ -21,6 +21,15 @@ use wgpu::util::DeviceExt as _;
 
 const WORKGROUP_SIZE: u32 = 8;
 const DEFAULT_EXPOSURE: f32 = 1.05;
+const OFFLINE_MAX_BATCH_SPP: u32 = 8;
+/// Target primary rays per GPU submission so older GPUs / WDDM 2s TDR never time out.
+const OFFLINE_RAY_BUDGET_PER_SUBMIT: u64 = 2_500_000;
+
+fn offline_batch_spp(width: u32, height: u32) -> u32 {
+    let pixels = u64::from(width.max(1)) * u64::from(height.max(1));
+    let budget = (OFFLINE_RAY_BUDGET_PER_SUBMIT / pixels) as u32;
+    budget.clamp(1, OFFLINE_MAX_BATCH_SPP)
+}
 
 const RT_BLIT_WGSL: &str = r#"
 @group(0) @binding(0) var rt_tex: texture_2d<f32>;
@@ -107,6 +116,7 @@ struct PtUniforms {
     scene_center: [f32; 4],
     clip_plane: [f32; 4],
     dims: [u32; 4],
+    batch_info: [u32; 4],
 }
 
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -506,7 +516,7 @@ impl StudioPathTracer {
             return ProgressiveStep::InteractiveFallback;
         }
 
-        let Some(uniforms) = self.build_uniforms(camera, background, style, self.sample_count)
+        let Some(uniforms) = self.build_uniforms(camera, background, style, self.sample_count, 1)
         else {
             return ProgressiveStep::InteractiveFallback;
         };
@@ -647,19 +657,23 @@ impl StudioPathTracer {
         self.upload_bvh(&cpu_bvh);
         self.reset_accumulation();
 
-        // Dispatch progressive samples deterministically (sample_index = 0..spp).
-        for sample_idx in 0..spp {
-            let uniforms = self.build_uniforms(camera, background, style, sample_idx)?;
+        // Dispatch progressive samples deterministically in TDR-safe batches.
+        let max_batch = offline_batch_spp(self.width, self.height);
+        let mut rendered: u32 = 0;
+        while rendered < spp {
+            let batch = (spp - rendered).min(max_batch);
+            let uniforms = self.build_uniforms(camera, background, style, rendered, batch)?;
             self.queue
                 .write_buffer(&self.pt_uniforms, 0, bytemuck::bytes_of(&uniforms));
             let mut encoder = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("cadio rt sample"),
+                    label: Some("cadio rt sample batch"),
                 });
             self.encode_trace_pass(&mut encoder);
             self.queue.submit(Some(encoder.finish()));
-            self.sample_count = sample_idx + 1;
+            rendered += batch;
+            self.sample_count = rendered;
         }
 
         // Run A-Trous denoiser + ACES tonemap + readback in one final submission.
@@ -727,6 +741,7 @@ impl StudioPathTracer {
         background: [u8; 3],
         style: &CaptureStyle,
         sample_index: u32,
+        samples_per_dispatch: u32,
     ) -> Option<PtUniforms> {
         let viewport = cadio_viewer::Viewport::new(self.width as f32, self.height as f32);
         let center_ray = camera.ray(
@@ -810,6 +825,7 @@ impl StudioPathTracer {
             scene_center: [center[0], center[1], center[2], 0.0],
             clip_plane: style.section_plane,
             dims: [self.width, self.height, sample_index, tri_count],
+            batch_info: [samples_per_dispatch, 0, 0, 0],
         })
     }
 
