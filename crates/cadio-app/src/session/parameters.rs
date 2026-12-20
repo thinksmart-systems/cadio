@@ -7,9 +7,11 @@ use std::collections::BTreeSet;
 /// References read by the plane and direction resolvers. An explicit
 /// coordinate frame carries numbers directly and contributes no datum ID.
 fn datum_references<'a>(
+    command: &str,
     params: &'a serde_json::Value,
     replaced: Option<&BTreeSet<&str>>,
 ) -> impl Iterator<Item = &'a str> {
+    let frame = command != cadio_model::commands::SWEEP || projection::sweep_uses_frame(params);
     [
         "plane",
         "axis",
@@ -19,7 +21,9 @@ fn datum_references<'a>(
         "end_tangent",
     ]
     .into_iter()
-    .filter(move |key| !replaced.is_some_and(|keys| keys.contains(key)))
+    .filter(move |key| {
+        (frame || *key != "plane") && !replaced.is_some_and(|keys| keys.contains(key))
+    })
     .filter_map(|key| params.get(key)?.as_str())
     .chain(
         params["sections"]
@@ -28,7 +32,11 @@ fn datum_references<'a>(
             .flatten()
             .filter_map(|section| section.get("plane")?.as_str()),
     )
-    .chain(params["source"]["params"]["plane"].as_str())
+    .chain(
+        params["source"]["params"]["plane"]
+            .as_str()
+            .filter(move |_| frame && params["plane"].is_null()),
+    )
 }
 
 fn arc_segment(fields: &serde_json::Value, path: &str) -> Option<usize> {
@@ -165,10 +173,11 @@ impl Session {
         };
         let (mut bases, mut mates) = (BTreeMap::new(), BTreeMap::new());
         self.placement_inputs(
+            program,
             placements.into_iter().map(|id| (id, true)).collect(),
             &mut bases,
             &mut mates,
-        );
+        )?;
         let mut by_record = BTreeMap::<_, Vec<_>>::new();
         for (target, expr) in self.bindings() {
             let (id, field) = cadio_model::parse_binding_target(target)?;
@@ -300,10 +309,11 @@ impl Session {
                         self.resolve_feature_alias(record.params.get("definition")?.as_str()?);
                     if self.input_recipe_at(program, seed)?.command != OCCURRENCE {
                         self.placement_inputs(
+                            program,
                             BTreeSet::from([(seed.to_owned(), position)]),
                             &mut bases,
                             &mut mates,
-                        );
+                        )?;
                     }
                     true
                 }
@@ -355,6 +365,19 @@ impl Session {
                     };
                     bindings.retain(|(path, _)| {
                         let path = path.strip_prefix("params.").unwrap_or(path);
+                        if command == cadio_model::commands::SWEEP
+                            && let Some(field) = path.strip_prefix("source.params.")
+                        {
+                            if field == "at" {
+                                return fields["plane"].is_null()
+                                    && projection::sweep_uses_frame(fields);
+                            }
+                            let key = field.split(['.', '[']).next().unwrap_or(field);
+                            return outline_input(
+                                fields["source"]["command"].as_str().unwrap_or_default(),
+                                key,
+                            );
+                        }
                         let key = path.split(['.', '[']).next().unwrap_or(path);
                         if let Some(after) = arc_segment(fields, path)
                             && edited_arcs.contains(&(id, after))
@@ -363,7 +386,7 @@ impl Session {
                         }
                         !edited.contains(key) && (!profile || outline_input(recipe, key))
                     });
-                    datums.extend(datum_references(fields, Some(edited)));
+                    datums.extend(datum_references(command, fields, Some(edited)));
                     if edit.is_some() {
                         edited.extend(
                             recipe_writes(command, fields.as_object()?)
@@ -381,7 +404,7 @@ impl Session {
             };
             if relevant {
                 if matches!(command, DATUM_PLANE | DATUM_AXIS) {
-                    datums.extend(datum_references(&record.params, None));
+                    datums.extend(datum_references(command, &record.params, None));
                 }
                 expressions.extend(bindings.into_iter().map(|(_, expr)| expr));
             }

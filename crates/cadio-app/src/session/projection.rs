@@ -510,7 +510,14 @@ impl Session {
                 if stop.is_none() && sections.peek().is_none() {
                     continue;
                 }
-                let (at, _) = super::parameters::input_origin(program, &definition)?;
+                let (at, created) = super::parameters::input_origin(program, &definition)?;
+                // A sweep can also embed its outline directly. A recipe may
+                // cache a copy, so check what the command actually supplied.
+                if created.command == cadio_model::commands::SWEEP
+                    && created.params["source"].is_object()
+                {
+                    continue;
+                }
                 let earlier = reads.entry(at).or_default();
                 if let Some(target) = stop {
                     earlier
@@ -904,6 +911,14 @@ pub(super) fn has_projections(recipe: &Recipe) -> bool {
         .is_some_and(|projections| !projections.is_empty())
 }
 
+/// In execute_sweep a 2D path uses the workplane, and a 3D polyline
+/// takes its normal. A curve or a single 3D segment has its own frame.
+pub(super) fn sweep_uses_frame(params: &serde_json::Value) -> bool {
+    let path = &params["path"];
+    params["spine"].is_null()
+        && (path.is_string() || path.as_array().is_some_and(|points| points.len() > 2))
+}
+
 /// These operations read an outline in its sketch plane. Its solid
 /// extrusion and independent assembly placement are not section inputs.
 fn section_profiles(recipe: &Recipe) -> impl Iterator<Item = (&str, bool)> {
@@ -914,12 +929,13 @@ fn section_profiles(recipe: &Recipe) -> impl Iterator<Item = (&str, bool)> {
         EXTRUDE_TO_LIMIT | SWEEP => std::slice::from_ref(p),
         _ => &[],
     };
-    sections.iter().filter_map(|s| {
+    let frame = recipe.command != SWEEP || sweep_uses_frame(p);
+    sections.iter().filter_map(move |s| {
         let source = s["feature"]
             .as_str()
             .or_else(|| s["profile"].as_str())
             .or_else(|| s["on"].as_str())?;
-        Some((source, s["plane"].is_null()))
+        Some((source, frame && s["plane"].is_null()))
     })
 }
 

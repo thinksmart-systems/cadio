@@ -12,21 +12,54 @@ impl Session {
         self.document.solved_mates.as_ref()
     }
 
-    /// Trace solved frames. Each visited base supplies rotation. The flag
-    /// records whether its translation is also consumed by the solution.
+    /// Live operands read the solved tree. Historical operands need only
+    /// the mate graph at that command, not a fresh geometric solve.
     pub(super) fn placement_inputs<'a>(
         &'a self,
+        program: &'a [cadio_model::Record],
         mut pending: BTreeSet<(String, bool)>,
         bases: &mut BTreeMap<String, bool>,
         mates: &mut BTreeMap<&'a str, bool>,
-    ) {
-        use cadio_model::mate::MateDofKind::{Cylindrical, ParallelOrient, Planar};
+    ) -> Option<()> {
+        use cadio_model::commands::{MATE, REMOVE_MATE};
+        use cadio_model::mate::MateKind::*;
+        let mut active = BTreeMap::new();
+        if program.len() == self.program().len() {
+            for m in self.solved_mates().into_iter().flat_map(|s| &s.mates) {
+                active.insert(
+                    m.id.as_str(),
+                    (
+                        m.parent_entity.as_str(),
+                        m.child_entity.as_str(),
+                        m.kind.clone(),
+                    ),
+                );
+            }
+        } else {
+            for record in program {
+                let p = &record.params;
+                match record.command.as_str() {
+                    MATE => {
+                        let kind = serde_json::from_value(p["kind"].clone()).ok()?;
+                        active.insert(
+                            p["id"].as_str()?,
+                            (
+                                p["parent"]["entity"].as_str()?,
+                                p["child"]["entity"].as_str()?,
+                                kind,
+                            ),
+                        );
+                    }
+                    REMOVE_MATE => {
+                        active.remove(p["id"].as_str()?);
+                    }
+                    _ => {}
+                }
+            }
+        }
         let mut parents = BTreeMap::<_, Vec<_>>::new();
-        for mate in self.solved_mates().into_iter().flat_map(|s| &s.mates) {
-            parents
-                .entry(mate.child_entity.as_str())
-                .or_default()
-                .push(mate);
+        for (mate, (parent, child, kind)) in active {
+            parents.entry(child).or_default().push((mate, parent, kind));
         }
         let mut seen = BTreeSet::new();
         while let Some((id, position)) = pending.pop_first() {
@@ -37,20 +70,19 @@ impl Session {
                 *bases.entry(id).or_default() |= position;
                 continue;
             };
-            for mate in incoming {
-                *mates.entry(mate.id.as_str()).or_default() |= position;
-                pending.insert((
-                    mate.parent_entity.clone(),
-                    position && !matches!(mate.dof, ParallelOrient),
-                ));
-                // A planar mate takes the origin from the parent. A cylindrical
-                // mate preserves axial distance. Orientation mates keep both.
-                if matches!(mate.dof, Planar | Cylindrical | ParallelOrient) {
-                    *bases.entry(id.clone()).or_default() |=
-                        position && !matches!(mate.dof, Planar);
+            for (mate, parent, kind) in incoming {
+                *mates.entry(*mate).or_default() |= position;
+                let orientation = matches!(kind, Parallel | Perpendicular | Angle { .. });
+                let planar = matches!(kind, Coincident | Distance { .. });
+                pending.insert(((*parent).to_owned(), position && !orientation));
+                // Planar mates keep rotation, concentric mates also keep
+                // axial distance and orientation mates keep translation.
+                if orientation || planar || matches!(kind, Concentric) {
+                    *bases.entry(id.clone()).or_default() |= position && !planar;
                 }
             }
         }
+        Some(())
     }
 
     /// Base (pre-mate) occurrence placements keyed by active non-suppressed computed feature ID.
