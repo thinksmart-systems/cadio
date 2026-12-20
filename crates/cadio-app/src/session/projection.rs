@@ -421,6 +421,7 @@ impl Session {
         struct Reads {
             bodies: Vec<(String, bool)>,
             profiles: BTreeMap<String, bool>,
+            placements: BTreeSet<String>,
         }
         let mut reads = BTreeMap::<usize, Reads>::new();
         reads
@@ -430,32 +431,34 @@ impl Session {
             .push(placed(selected.to_owned()));
         let mut inputs = BTreeSet::new();
         while let Some((end, mut batch)) = reads.pop_last() {
-            let pending = &mut batch.bodies;
             let program = &self.program()[..end];
             let enqueue_projections =
-                |id: &str, pending: &mut Vec<_>, earlier: &mut BTreeMap<usize, Reads>| {
+                |id: &str, batch: &mut Reads, earlier: &mut BTreeMap<usize, Reads>| {
                     let links = self.projected_inputs_at(program, id)?;
                     let projected = !links.is_empty();
                     for (at, source) in links {
-                        if at == end {
-                            pending.push(placed(source));
+                        // Projection reads the source in the profile's local frame.
+                        let target = if at == end {
+                            &mut *batch
                         } else {
-                            earlier.entry(at).or_default().bodies.push(placed(source));
-                        }
+                            earlier.entry(at).or_default()
+                        };
+                        target.placements.insert(id.to_owned());
+                        target.bodies.push(placed(source));
                     }
                     Some(projected)
                 };
-            for (id, frame) in &mut batch.profiles {
-                *frame |= enqueue_projections(id, pending, &mut reads)?;
+            let mut profiles = std::mem::take(&mut batch.profiles);
+            for (id, frame) in &mut profiles {
+                *frame |= enqueue_projections(id, &mut batch, &mut reads)?;
             }
             let mut sources = BTreeSet::new();
-            let mut placements = BTreeSet::new();
-            while let Some((id, use_pose)) = pending.pop() {
+            while let Some((id, use_pose)) = batch.bodies.pop() {
                 let mut definition = id;
                 if end == self.program().len() {
                     let body = placed_body(self, features.get(definition.as_str())?, |f| {
                         if use_pose {
-                            placements.insert(f.id.clone());
+                            batch.placements.insert(f.id.clone());
                         }
                         f.placement
                     })?;
@@ -476,9 +479,9 @@ impl Session {
                     }
                     if use_pose {
                         if seen.is_empty() {
-                            placements.insert(definition.clone());
+                            batch.placements.insert(definition.clone());
                         } else {
-                            placements.extend(seen);
+                            batch.placements.extend(seen);
                         }
                     }
                 }
@@ -490,15 +493,17 @@ impl Session {
                 };
                 let recipe = recipe.as_ref();
                 if solid_operation(recipe).is_some() {
-                    pending.extend(solid_inputs(recipe).ok()?.into_iter().map(placed));
+                    batch
+                        .bodies
+                        .extend(solid_inputs(recipe).ok()?.into_iter().map(placed));
                     continue;
                 }
                 if let Some(source) = mirror_source(recipe) {
-                    pending.push(placed(source));
+                    batch.bodies.push(placed(source));
                     continue;
                 }
                 if recipe.command == cadio_model::commands::CREATE_PROFILE {
-                    enqueue_projections(&definition, pending, &mut reads)?;
+                    enqueue_projections(&definition, &mut batch, &mut reads)?;
                 }
                 let stop = recipe.params["target"].as_str().filter(|_| {
                     recipe.command == cadio_model::commands::EXTRUDE_TO_LIMIT
@@ -531,8 +536,8 @@ impl Session {
             inputs.extend(self.named_body_inputs(
                 program,
                 &sources,
-                &batch.profiles,
-                placements,
+                &profiles,
+                batch.placements,
             )?);
         }
         (!inputs.is_empty()).then(|| (selected.to_owned(), inputs))
