@@ -14,7 +14,30 @@ fn a_ring_torus_validates_and_matches_its_closed_form() {
     let body = cadio_kernel::torus(major, minor, Tolerance::default()).expect("a ring torus");
     validate(&body).expect("the torus is a valid closed manifold");
     assert_eq!(body.face_count(), 1, "one analytic torus face");
-    assert_eq!(body.edges.len(), 1, "one seam circle edge");
+    assert_eq!(body.edges.len(), 2, "equator and meridian");
+    let face = &body.shells[0].faces[0];
+    let surface = body.surface(face.surface).expect("torus surface");
+    for edge in &body.edges {
+        let sides: Vec<_> = face.loops[0]
+            .coedges
+            .iter()
+            .filter(|coedge| coedge.edge == edge.id)
+            .map(|coedge| coedge.pcurve.as_ref().expect("seam pcurve"))
+            .collect();
+        assert_eq!(sides.len(), 2);
+        assert_ne!(
+            sides[0], sides[1],
+            "each seam spans opposite sides of the chart"
+        );
+        for side in sides {
+            assert!(cadio_kernel::pcurve::agrees(
+                surface,
+                body.curve(edge.curve).expect("seam circle"),
+                side,
+                body.tolerance.linear()
+            ));
+        }
+    }
     assert!(
         body.surfaces
             .iter()
