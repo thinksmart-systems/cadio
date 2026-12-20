@@ -594,3 +594,68 @@ fn a_merged_plate_replays_the_machining_and_inspector_intent_together() {
         }
     }
 }
+
+#[test]
+fn edit_aliases_follow_the_replayed_document_through_rebuild_and_history() {
+    use cadio_app::session::EvaluatedDocument;
+    let registry = registry();
+    let ui = UiSnapshot::default();
+    let source = r#"# cadio-document 2
+! id document
+! name plate
+! units mm
++ plate/base doc.create_body {"width":10,"height":6,"above":2,"below":2} @ src/lib.rs:3
++ plate/round doc.fillet {"id":"plate/base","radius":1} -> {"target":["plate/base"]} @ src/lib.rs:4
+"#;
+    let load = |text: &str| {
+        let mut s = Session::new();
+        registry
+            .call("doc.load_text", json!({"text":text}), &mut s, &ui)
+            .unwrap();
+        s
+    };
+    let edit = |s: &mut Session, id: &str, width: u32| {
+        registry.call(
+            "doc.set_params",
+            json!({"id":id,"params":{"width":width}}),
+            s,
+            &ui,
+        )
+    };
+    let mut s = load(source);
+    registry
+        .call(
+            "doc.set_parameter",
+            json!({"name":"span","expr":"12"}),
+            &mut s,
+            &ui,
+        )
+        .unwrap();
+    registry
+        .call(
+            "doc.bind_parameter",
+            json!({"target":"plate/base.width","expr":"span"}),
+            &mut s,
+            &ui,
+        )
+        .unwrap();
+    edit(&mut s, "plate/round", 14).expect("after parameter replay");
+    let saved = save(&s).to_text();
+    let reopened = load(&saved);
+    assert_eq!(s.features(), reopened.features());
+    let next = load(&source.replace("plate/round", "plate/finish"));
+    s.apply_evaluated(EvaluatedDocument::from_session(next));
+    assert!(edit(&mut s, "plate/round", 15).is_err());
+    edit(&mut s.clone_document(), "plate/finish", 16).expect("after background rebuild");
+    assert!(s.undo());
+    assert_eq!(s.features(), reopened.features());
+    assert!(edit(&mut s, "plate/finish", 20).is_err());
+    assert!(s.redo());
+    edit(&mut s.clone_document(), "plate/finish", 18).expect("after redo");
+    assert!(s.undo());
+    edit(&mut s, "plate/round", 20).expect("after undo");
+    assert_eq!(
+        s.features()[0].recipe.as_ref().unwrap().params["width"],
+        json!(20)
+    );
+}
