@@ -116,7 +116,9 @@ impl Session {
     pub(crate) fn register_feature_alias(&mut self, alias: &str, target: &str) {
         let resolved = self.resolve_feature_alias(target).to_owned();
         if alias != resolved {
-            self.feature_aliases.insert(alias.to_owned(), resolved);
+            self.document
+                .feature_aliases
+                .insert(alias.to_owned(), resolved);
         }
     }
 
@@ -126,7 +128,7 @@ impl Session {
             if self.document.features.iter().any(|f| f.id == current) {
                 return current;
             }
-            match self.feature_aliases.get(current) {
+            match self.document.feature_aliases.get(current) {
                 Some(next) if next.as_str() != current => current = next.as_str(),
                 _ => return current,
             }

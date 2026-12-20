@@ -95,7 +95,6 @@ impl Session {
             swap(&mut self.path, &mut location.path);
             swap(&mut self.location, &mut location.links);
         }
-        self.feature_aliases.clear();
         self.rollback = if at_end {
             self.document.features.len()
         } else {

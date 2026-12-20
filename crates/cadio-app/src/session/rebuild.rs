@@ -78,6 +78,7 @@ pub struct EvaluatedDocument {
     pub layout: Option<cadio_model::document::Layout>,
     pub source: Source,
     pub features: Vec<Feature>,
+    pub(super) feature_aliases: std::collections::BTreeMap<String, String>,
     pub next_feature: u32,
     pub program: Vec<cadio_model::Record>,
     pub parameters: std::collections::BTreeMap<String, String>,
@@ -112,6 +113,7 @@ impl EvaluatedDocument {
             && self.drawing_sheets == live.drawing_sheets
             && self.custom_features == live.custom_features
             && self.entity_materials == live.entity_materials
+            && self.feature_aliases == live.feature_aliases
             && self.features == live.features
     }
 
@@ -124,6 +126,7 @@ impl EvaluatedDocument {
             layout: session.document.layout,
             source: session.document.source,
             features: session.document.features,
+            feature_aliases: session.document.feature_aliases,
             next_feature: session.document.next_feature,
             program: session.program,
             parameters: session.document.parameters,
