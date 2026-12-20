@@ -1,15 +1,7 @@
 ## Steps
-- [x] Trace the selected body through the existing recipe inputs.
-- [x] Show the current selection, configuration and named inputs together.
-- [x] Check a placed shell, a configuration change and an unrelated part in the mounted inspector.
-- [x] Verify a bound mate offset highlights its inputs on the child and leaves the parent and unrelated parts unchanged.
-- [x] Check the nested instance path and the upstream inputs of a configured expression.
-- [x] Check root placement, chained offsets and replacement of a bound offset in the mounted inspector.
-- [x] Check linear and circular members, an individually moved member and a mirrored part against their sources.
-- [x] Check referenced profiles and a pattern generated from the last body of a mate chain.
-- [x] Check all four target-based extrusion limits, a fixed offset and both forms of datum reference.
-- [x] Verify constrained outlines and later edits that replace both a binding and the construction plane.
-- [x] Check that replacing constraints alongside recipe edits removes the old bindings on both the profile and downstream parts.
-- [x] Check arc removal and explicit section frames, including a loft that also inherits a frame.
-- [x] Verify that replacing an arc retires only its segment across initial, bound and literal writes.
-- [x] Check base rotation and translation against the degrees of freedom left by each mate.
+- [x] Trace source recipes and display the current selection, configuration, base expressions and effective values.
+- [x] Exercise nested instances, configuration overrides, clearing selection and undo history in the mounted inspector.
+- [x] Trace active offsets and residual motion through mate chains, including orientation-only paths and updated values.
+- [x] Verify both patterns, a constrained seed, a moved member and a mirror against the original.
+- [x] Check geometric limits, local targets, fixed offsets and construction datums by name and ID.
+- [x] Verify inherited and overridden section frames and replacement of dimensions, constraints and individual arcs.

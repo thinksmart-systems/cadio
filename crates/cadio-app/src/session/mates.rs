@@ -18,7 +18,7 @@ impl Session {
         &'a self,
         mut pending: BTreeSet<(String, bool)>,
         bases: &mut BTreeMap<String, bool>,
-        mates: &mut BTreeSet<&'a str>,
+        mates: &mut BTreeMap<&'a str, bool>,
     ) {
         use cadio_model::mate::MateDofKind::{Cylindrical, ParallelOrient, Planar};
         let mut parents = BTreeMap::<_, Vec<_>>::new();
@@ -38,7 +38,7 @@ impl Session {
                 continue;
             };
             for mate in incoming {
-                mates.insert(mate.id.as_str());
+                *mates.entry(mate.id.as_str()).or_default() |= position;
                 pending.insert((
                     mate.parent_entity.clone(),
                     position && !matches!(mate.dof, ParallelOrient),

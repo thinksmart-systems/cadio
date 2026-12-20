@@ -76,7 +76,7 @@ impl Session {
             DATUM_AXIS, DATUM_PLANE, MATE, OCCURRENCE, PATTERN_CIRCULAR, PATTERN_LINEAR,
             SET_MATE_VALUE,
         };
-        let (mut bases, mut mates) = (BTreeMap::new(), BTreeSet::new());
+        let (mut bases, mut mates) = (BTreeMap::new(), BTreeMap::new());
         self.placement_inputs(
             placements.into_iter().map(|id| (id, true)).collect(),
             &mut bases,
@@ -93,7 +93,7 @@ impl Session {
         let mut replaced = BTreeMap::<_, BTreeSet<_>>::new();
         let mut edited_arcs = BTreeSet::new();
         let mut datums = BTreeSet::new();
-        let mut updated = BTreeSet::new();
+        let mut updated = BTreeMap::new();
         let mut expressions = Vec::new();
         // Walk backwards so a later edit wins even if it is a literal.
         for record in self.program().iter().rev() {
@@ -108,14 +108,37 @@ impl Session {
                         by_id || by_name
                     })
                 }),
-                SET_MATE_VALUE => target.is_some_and(|id| mates.contains(id) && updated.insert(id)),
-                MATE => target.is_some_and(|id| {
-                    if updated.contains(id) {
-                        // A scalar change leaves both anchors intact.
-                        bindings.retain(|(field, _)| !field.starts_with("kind."));
+                SET_MATE_VALUE => {
+                    updated.entry(target?).or_insert(bindings);
+                    continue;
+                }
+                MATE => {
+                    let id = target?;
+                    let Some(position) = mates.remove(id) else {
+                        continue;
+                    };
+                    // Scalar edits keep both anchors. An orientation-only path
+                    // reads rotations but neither origins nor linear offsets.
+                    if !position {
+                        bindings.retain(|(field, _)| {
+                            !field.contains(".origin[")
+                                && !field.starts_with("kind.offset")
+                                && *field != "kind.value"
+                        });
                     }
-                    mates.remove(id)
-                }),
+                    if let Some(latest) = updated.remove(id) {
+                        bindings.retain(|(field, _)| !field.starts_with("kind."));
+                        if position
+                            || matches!(
+                                record.params["kind"]["kind"].as_str(),
+                                Some("angle" | "revolute")
+                            )
+                        {
+                            bindings.extend(latest);
+                        }
+                    }
+                    true
+                }
                 "doc.place" | OCCURRENCE => {
                     let Some(position) = parameter_owners(record).find_map(|id| bases.remove(id))
                     else {
@@ -182,6 +205,14 @@ impl Session {
                         &record.params
                     };
                     let edited = replaced.entry(id).or_default();
+                    // A dimension rewrites the outline and its free size.
+                    if command == cadio_model::commands::DIMENSION
+                        && ["points", "arcs", "dimensions", "width", "height"]
+                            .iter()
+                            .all(|key| edited.contains(key))
+                    {
+                        continue;
+                    }
                     // set_arc replaces one segment, even when the replacement
                     // has no binding. The array order changes on each edit.
                     if command == "doc.set_arc" {
