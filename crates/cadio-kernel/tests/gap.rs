@@ -372,4 +372,12 @@ fn a_rod_inside_a_bore_keeps_its_clearance() {
         20.0,
     );
     assert_gap(&bored, &rod, 3.0, "a rod in a bore");
+    // The facing trim moves to the other side while the bodies retain their
+    // local face IDs. A new placement must use a fresh projection domain.
+    for x in [-2.875, 3.0, 2.875] {
+        let moved = rod.translated([x, 0.0, 0.0]);
+        let expected = 3.0 - x.abs();
+        assert_gap(&bored, &moved, expected, "eccentric rod");
+        assert_gap(&moved, &bored, expected, "eccentric rod in reverse");
+    }
 }
