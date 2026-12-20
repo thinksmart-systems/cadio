@@ -187,9 +187,10 @@ fn g1_smith_ggx(ndotx: f32, alpha: f32) -> f32 {
 
 fn ggx_d(ndoth: f32, alpha: f32) -> f32 {
     let a2 = alpha * alpha;
-    let denom = max(ndoth, 0.0);
-    let denom2 = denom * denom * (a2 - 1.0) + 1.0;
-    return a2 / max(PI * denom2 * denom2, 1.0e-7);
+    let c = max(ndoth, 0.0);
+    let denom = c * c * (a2 - 1.0) + 1.0;
+    let ratio = alpha / max(denom, 1.0e-10);
+    return (ratio * ratio) * INV_PI;
 }
 
 fn bsdf_mix_pdf(
@@ -198,13 +199,14 @@ fn bsdf_mix_pdf(
     n: vec3<f32>,
     alpha: f32,
     p_spec: f32,
+    p_diff: f32,
 ) -> f32 {
     let ndotv = max(dot(n, wo), 1.0e-4);
     let ndotl = max(dot(n, wi), 0.0);
     let h = normalize(wo + wi);
     let ndoth = max(dot(n, h), 0.0);
     let pdf_vndf = (g1_smith_ggx(ndotv, alpha) * ggx_d(ndoth, alpha)) / (4.0 * ndotv);
-    return p_spec * pdf_vndf + (1.0 - p_spec) * (ndotl / PI);
+    return p_spec * pdf_vndf + p_diff * (ndotl / PI);
 }
 
 // --- Procedural KeyShot-Style High-Contrast Studio Softbox Rig ---
@@ -963,14 +965,17 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let f_max = max(fresnel.x, max(fresnel.y, fresnel.z));
             let p_spec = clamp(f_max * (0.55 + 0.45 * mat.metallic) + 0.20 * mat.metallic, 0.08, 0.96);
 
-            let xi = rand01(&rng);
-            var transmission_chosen = false;
-            if mat.transmission > 0.01 && xi >= p_spec {
-                transmission_chosen = rand01(&rng) < mat.transmission * (1.0 - mat.metallic);
-            }
+            let p_trans_cond = select(
+                0.0,
+                clamp(mat.transmission * (1.0 - mat.metallic), 0.0, 1.0),
+                mat.transmission > 0.01,
+            );
+            let p_diff = (1.0 - p_spec) * (1.0 - p_trans_cond);
 
-            // Next Event Estimation: explicit softbox sampling with combined-BSDF MIS weighting.
-            if !transmission_chosen {
+            // Next Event Estimation: explicit softbox sampling evaluated independently of the
+            // continuation branch so reflective NEE and BSDF continuation integrate the exact
+            // same reflective BSDF (including transmission-attenuated diffuse for acrylics).
+            {
                 let wi_nee = sample_softbox_dir(&rng);
                 let ndotl_nee = dot(n, wi_nee);
                 if ndotl_nee > 1.0e-4 && dot(geom_n, wi_nee) > 0.0 {
@@ -984,11 +989,11 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         let d_term = ggx_d(ndoth, alpha);
                         let g2 = g1_smith_ggx(ndotv, alpha) * g1_smith_ggx(ndotl_nee, alpha);
                         let f_spec = (d_term * g2 * f_h) / max(4.0 * ndotv * ndotl_nee, 1.0e-6);
-                        let kd = (vec3<f32>(1.0) - fresnel) * (1.0 - mat.metallic);
+                        let kd = (vec3<f32>(1.0) - fresnel) * (1.0 - mat.metallic) * (1.0 - p_trans_cond);
                         let f_diff = kd * base_color / PI;
                         let f_cos = (f_spec + f_diff) * ndotl_nee;
                         let pdf_nee = softbox_nee_pdf(wi_nee);
-                        let pdf_bsdf = bsdf_mix_pdf(wo, wi_nee, n, alpha, p_spec);
+                        let pdf_bsdf = bsdf_mix_pdf(wo, wi_nee, n, alpha, p_spec, p_diff);
                         let w_nee = (pdf_nee * pdf_nee)
                             / max(pdf_nee * pdf_nee + pdf_bsdf * pdf_bsdf, 1.0e-12);
                         let contribution = throughput * l_soft * f_cos * w_nee / max(pdf_nee, 1.0e-6);
@@ -1000,6 +1005,10 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     }
                 }
             }
+
+            let xi = rand01(&rng);
+            let transmission_chosen =
+                p_trans_cond > 0.0 && xi >= p_spec && rand01(&rng) < p_trans_cond;
 
             if xi < p_spec {
                 // GGX VNDF specular reflection (supports metal-on-metal & glossy CAD reflections)
@@ -1018,7 +1027,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let wi_dir = normalize(wi);
                 ray_dir = wi_dir;
                 prev_is_delta = false;
-                prev_bsdf_pdf = bsdf_mix_pdf(wo, wi_dir, n, alpha, p_spec);
+                prev_bsdf_pdf = bsdf_mix_pdf(wo, wi_dir, n, alpha, p_spec, p_diff);
             } else if transmission_chosen {
                 // Dielectric transmission / refraction (e.g. Acrylic)
                 let eta = select(mat.ior, 1.0 / mat.ior, front_face);
@@ -1038,14 +1047,14 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     ray_dir = wi;
                 }
             } else {
-                // Lambertian diffuse GI bounce
+                // Lambertian diffuse GI bounce (attenuated by 1 - p_trans_cond and divided by p_diff)
                 let wi = sample_cosine_hemisphere(n, rand01(&rng), rand01(&rng));
                 let kd = (vec3<f32>(1.0) - fresnel) * (1.0 - mat.metallic);
                 throughput = throughput * (base_color * kd / max(1.0 - p_spec, 0.05));
                 ray_origin = hit_pos + geom_n * ray_eps;
                 ray_dir = wi;
                 prev_is_delta = false;
-                prev_bsdf_pdf = bsdf_mix_pdf(wo, wi, n, alpha, p_spec);
+                prev_bsdf_pdf = bsdf_mix_pdf(wo, wi, n, alpha, p_spec, p_diff);
             }
 
             // Russian roulette termination for deeper bounces
