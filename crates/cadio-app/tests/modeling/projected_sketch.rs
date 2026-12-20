@@ -260,6 +260,117 @@ fn a_projected_outline_follows_a_reloaded_link_and_undo() {
     assert!(session.features() == unchanged);
 }
 
+fn suppressed_parent_with_projected_child(registry: &Registry, parent_y: f64) -> Session {
+    let mut session = Session::new();
+    let mut run =
+        |command: &str, params| call_session(registry, &mut session, command, params).unwrap();
+    run(
+        "doc.create_body",
+        json!({"width":20,"height":10,"above":1,"below":1}),
+    );
+    run("doc.place", json!({"id":"f1","y":1}));
+    run(
+        "doc.create_body",
+        json!({"width":4,"height":4,"above":1,"below":1}),
+    );
+    run("doc.place", json!({"id":"f2","y":parent_y}));
+    let anchor = |entity: &str| json!({"entity":entity,"origin":[0,0,0],"normal":[0,0,1],"ref_axis":[1,0,0]});
+    run(
+        "doc.mate",
+        json!({"id":"seat","parent":anchor("f2"),"child":anchor("f1"),"kind":{"kind":"slider","offset":0}}),
+    );
+    run("doc.set_suppressed", json!({"id":"f2","suppressed":true}));
+    let edge = run("sketch.project_edge", json!({"entity":"f1","edge":0}))["link"]["edge"].clone();
+    run(
+        "doc.create_profile",
+        json!({"points":[[-10,-5],[10,-5],[-10,0]],"above":1,"below":1,
+        "projections":[{"entity":"f1","edge":edge,"vertices":[0,1]}]}),
+    );
+    run(
+        "doc.loft",
+        json!({"sections":[{"feature":"f3","at":0},{"feature":"f3","at":8}]}),
+    );
+    session
+}
+
+fn check_projected_height(session: &Session, y: f64) {
+    assert!((session.features()[0].placement.y - y).abs() < 1e-7);
+    // The loft consumed the outline while the mate was inactive.
+    assert!((session.features()[3].volume().unwrap() - 320.).abs() < 1e-7);
+    let expected = 20. * (5. - y);
+    let volume = session.features()[2].volume().unwrap();
+    assert!((volume - expected).abs() < 1e-7, "{volume} != {expected}");
+}
+
+#[test]
+fn parent_suppression_rebuilds_a_projected_outline_before_the_next_section() {
+    let registry = strict_registry();
+    let mut session = suppressed_parent_with_projected_child(&registry, 2.);
+    let tmp = TempDirGuard::new("mate-suppression");
+    let path = tmp.path("projection.cadio");
+    check_projected_height(&session, 1.);
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_suppressed",
+        json!({"id":"f2","suppressed":false}),
+    )
+    .unwrap();
+    check_projected_height(&session, 2.);
+    call_session(&registry, &mut session, "doc.undo", json!({})).unwrap();
+    check_projected_height(&session, 1.);
+    call_session(&registry, &mut session, "doc.redo", json!({})).unwrap();
+    check_projected_height(&session, 2.);
+    call_session(
+        &registry,
+        &mut session,
+        "doc.extrude_to_limit",
+        json!({"profile":"f3","offset":6,"at":15}),
+    )
+    .unwrap();
+    call_session(&registry, &mut session, "doc.save", json!({"path":path})).unwrap();
+    call_session(&registry, &mut session, "doc.open", json!({"path":path})).unwrap();
+    check_projected_height(&session, 2.);
+    assert!((session.features()[4].volume().unwrap() - 180.).abs() < 1e-7);
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_suppressed",
+        json!({"id":"f2","suppressed":true}),
+    )
+    .unwrap();
+    check_projected_height(&session, 1.);
+}
+
+#[test]
+fn reactivating_a_mate_cannot_collapse_a_projected_triangle() {
+    let registry = strict_registry();
+    // At Y=5 the projected edge passes through the third vertex.
+    let mut session = suppressed_parent_with_projected_child(&registry, 5.);
+    let before = (
+        session.revision(),
+        session.undo_depth(),
+        session.program().len(),
+    );
+    call_session(
+        &registry,
+        &mut session,
+        "doc.set_suppressed",
+        json!({"id":"f2","suppressed":false}),
+    )
+    .expect_err("collapsed section");
+    assert!(session.features()[1].suppressed);
+    check_projected_height(&session, 1.);
+    assert_eq!(
+        before,
+        (
+            session.revision(),
+            session.undo_depth(),
+            session.program().len()
+        )
+    );
+}
+
 #[test]
 fn a_projected_outline_follows_a_mated_child_when_its_parent_moves() {
     let registry = strict_registry();

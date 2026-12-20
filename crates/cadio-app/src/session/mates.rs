@@ -45,13 +45,49 @@ impl Session {
         }
     }
 
+    fn active_mates(
+        &self,
+        base: &BTreeMap<String, cadio_model::OccurrencePlacement>,
+    ) -> Vec<cadio_model::mate::AssemblyMate> {
+        self.document
+            .mates
+            .iter()
+            .filter(|mate| {
+                base.contains_key(&mate.parent.entity) && base.contains_key(&mate.child.entity)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// A change in active mates can move an otherwise untouched projection source.
+    /// Validate its downstream geometry before recording the undo step.
+    pub(super) fn commit_assembly_edit(&mut self, mut staged: Session) -> Result<(), String> {
+        staged.solve_placements()?;
+        self.evaluate_dependencies(&mut staged)?;
+        staged.refresh_occurrence_bodies();
+        self.checkpoint();
+        staged.document.authored_rust_source = None;
+        staged.document.ast_bindings = None;
+        self.document = staged.document;
+        self.brep_scope = staged.brep_scope;
+        self.rollback = staged.rollback;
+        self.invalidate_caches();
+        Ok(())
+    }
+
     /// Re-solve active mates whose parent and child are currently active and apply solved
     /// transforms to child features.
     pub(super) fn resolve_mates(&mut self) {
+        if self.solve_placements().is_err() {
+            self.document.solved_mates = None;
+        }
+        self.invalidate_scene_cache();
+    }
+
+    pub(super) fn solve_placements(&mut self) -> Result<(), String> {
         if self.document.mates.is_empty() {
             self.document.solved_mates = None;
-            self.invalidate_scene_cache();
-            return;
+            return Ok(());
         }
         let base = self.build_base_placements();
         for (id, placement) in &base {
@@ -60,21 +96,13 @@ impl Session {
                 .entry(id.clone())
                 .or_insert(*placement);
         }
-        let active_mates: Vec<cadio_model::mate::AssemblyMate> = self
-            .document
-            .mates
-            .iter()
-            .filter(|mate| {
-                base.contains_key(&mate.parent.entity) && base.contains_key(&mate.child.entity)
-            })
-            .cloned()
-            .collect();
-        if let Ok(outcome) = mate_solver::solve_assembly_mates(&base, &active_mates) {
-            let solved = outcome.to_solved_mate_tree();
-            self.apply_solved_placements(&solved);
-            self.document.solved_mates = Some(solved);
-        }
-        self.invalidate_scene_cache();
+        let active_mates = self.active_mates(&base);
+        let solved = mate_solver::solve_assembly_mates(&base, &active_mates)
+            .map_err(|error| error.to_string())?
+            .to_solved_mate_tree();
+        self.apply_solved_placements(&solved);
+        self.document.solved_mates = Some(solved);
+        Ok(())
     }
 
     /// Validate, add, and solve a parametric assembly mate atomically in one undo step.
@@ -187,15 +215,7 @@ impl Session {
     /// without mutating `Session`.
     pub fn observe_assembly_dof(&self) -> Result<mate_solver::AssemblySolveOutcome, String> {
         let base = self.build_base_placements();
-        let active_mates: Vec<cadio_model::mate::AssemblyMate> = self
-            .document
-            .mates
-            .iter()
-            .filter(|mate| {
-                base.contains_key(&mate.parent.entity) && base.contains_key(&mate.child.entity)
-            })
-            .cloned()
-            .collect();
+        let active_mates = self.active_mates(&base);
         mate_solver::solve_assembly_mates(&base, &active_mates).map_err(|error| error.to_string())
     }
 
@@ -216,15 +236,7 @@ impl Session {
                 );
             }
         }
-        let active_mates: Vec<cadio_model::mate::AssemblyMate> = self
-            .document
-            .mates
-            .iter()
-            .filter(|mate| {
-                base.contains_key(&mate.parent.entity) && base.contains_key(&mate.child.entity)
-            })
-            .cloned()
-            .collect();
+        let active_mates = self.active_mates(&base);
 
         let target_is_mate = active_mates.iter().any(|m| m.id == params.target);
         let target_has_scalar_mate = !target_is_mate

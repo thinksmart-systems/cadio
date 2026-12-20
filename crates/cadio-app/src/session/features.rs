@@ -593,10 +593,13 @@ impl Session {
         if self.document.features[index].suppressed == suppressed {
             return Ok(self.document.features[index].clone());
         }
-        self.checkpoint();
-        self.document.features[index].suppressed = suppressed;
-        if !self.document.mates.is_empty() {
-            self.resolve_mates();
+        if self.document.mates.is_empty() {
+            self.checkpoint();
+            self.document.features[index].suppressed = suppressed;
+        } else {
+            let mut staged = self.clone_document();
+            staged.document.features[index].suppressed = suppressed;
+            self.commit_assembly_edit(staged)?;
         }
         Ok(self.document.features[index].clone())
     }

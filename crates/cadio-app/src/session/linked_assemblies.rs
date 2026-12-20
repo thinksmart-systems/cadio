@@ -166,17 +166,8 @@ impl Session {
         }
         if !failures.is_empty() {
             reloaded.clear();
-        } else if let Some(mut staged) = pending {
-            staged.resolve_mates();
-            self.evaluate_dependencies(&mut staged)?;
-            staged.refresh_occurrence_bodies();
-            self.checkpoint();
-            staged.document.authored_rust_source = None;
-            staged.document.ast_bindings = None;
-            self.document = staged.document;
-            self.brep_scope = staged.brep_scope;
-            self.rollback = staged.rollback;
-            self.invalidate_caches();
+        } else if let Some(staged) = pending {
+            self.commit_assembly_edit(staged)?;
         }
         Ok(LinkReloadReport {
             reloaded,
