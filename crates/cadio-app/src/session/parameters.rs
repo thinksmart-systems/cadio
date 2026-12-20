@@ -170,7 +170,10 @@ impl Session {
                                 .into_iter()
                                 .map(|(key, _)| key),
                         );
-                    } else if command == "doc.set_constraints" {
+                    }
+                    // Both edit commands can replace the complete constraint list.
+                    // For set_params it sits alongside the nested recipe fields.
+                    if record.params["constraints"].is_array() {
                         edited.insert("constraints");
                     }
                     true

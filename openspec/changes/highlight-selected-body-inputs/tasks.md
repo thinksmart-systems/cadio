@@ -9,3 +9,4 @@
 - [x] Check referenced profiles and a pattern generated from the last body of a mate chain.
 - [x] Check all four target-based extrusion limits, a fixed offset and both forms of datum reference.
 - [x] Verify constrained outlines and later edits that replace both a binding and the construction plane.
+- [x] Check that replacing constraints alongside recipe edits removes the old bindings on both the profile and downstream parts.

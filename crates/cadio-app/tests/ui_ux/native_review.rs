@@ -671,17 +671,40 @@ fn a_reused_section_contributes_its_outline_without_its_solid_depth_or_placement
         json!({"plane":"xy","points":[[0,0],[10,0],[10,6],[0,6]],"above":1,"below":1}),
     )
     .unwrap();
-    app.call(
-        "doc.set_constraints",
-        json!({"id":"f1","constraints":[
+    let rectangle = |width| {
+        json!([
             {"kind":"fixed","vertex":0,"x":0,"y":0},
             {"kind":"horizontal","segment":0},{"kind":"vertical","segment":1},
             {"kind":"horizontal","segment":2},{"kind":"vertical","segment":3},
-            {"kind":"distance","a":0,"b":1,"value":10},
+            {"kind":"distance","a":0,"b":1,"value":width},
             {"kind":"distance","a":1,"b":2,"value":6}
-        ]}),
+        ])
+    };
+    app.call(
+        "doc.set_constraints",
+        json!({"id":"f1","constraints":rectangle(10)}),
     )
     .unwrap();
+    bind_input(
+        &mut app,
+        "original",
+        "10",
+        "h2.constraints[5].value",
+        "original",
+    );
+    app.call("select.face", json!({"entity":"f1","index":0}))
+        .unwrap();
+    assert_eq!(app.text_count("• original"), 1);
+    app.call(
+        "doc.set_params",
+        json!({"id":"f1","params":{"above":2},"constraints":rectangle(14)}),
+    )
+    .unwrap();
+    bind_input(&mut app, "span", "14", "h3.constraints[5].value", "span");
+    app.call("select.face", json!({"entity":"f1","index":0}))
+        .unwrap();
+    assert_eq!(app.text_count("• original"), 0);
+    assert_eq!(app.text_count("• span"), 1);
     app.call("doc.place", json!({"id":"f1","x":40})).unwrap();
     app.call(
         "doc.loft",
@@ -698,12 +721,12 @@ fn a_reused_section_contributes_its_outline_without_its_solid_depth_or_placement
         json!({"on":"f1","spine":{"kind":"line","start":[0,0,0],"end":[0,0,15]}}),
     )
     .unwrap();
-    bind_input(&mut app, "span", "10", "h2.constraints[5].value", "span");
-    bind_input(&mut app, "depth", "1", "h1.above", "depth");
-    bind_input(&mut app, "shift", "40", "h3.x", "shift");
+    bind_input(&mut app, "depth", "1", "h3.params.above", "depth");
+    bind_input(&mut app, "shift", "40", "h4.x", "shift");
     for id in ["f2", "f3", "f4"] {
         app.call("select.face", json!({"entity":id,"index":0}))
             .unwrap();
+        assert_eq!(app.text_count("• original"), 0, "{id}");
         assert_eq!(app.text_count("• span"), 1, "{id}");
         assert_eq!(app.text_count("• depth"), 0, "{id}");
         assert_eq!(app.text_count("• shift"), 0, "{id}");
