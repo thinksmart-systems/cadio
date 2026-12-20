@@ -1,6 +1,13 @@
 use super::*;
 use std::collections::BTreeSet;
 
+fn endpoints_available(
+    mate: &cadio_model::mate::AssemblyMate,
+    available: impl Fn(&str) -> bool,
+) -> bool {
+    available(&mate.parent.entity) && available(&mate.child.entity)
+}
+
 impl Session {
     /// Active parametric assembly mates declared in this document.
     pub fn mates(&self) -> &[cadio_model::mate::AssemblyMate] {
@@ -12,21 +19,56 @@ impl Session {
         self.document.solved_mates.as_ref()
     }
 
-    /// Trace solved frames. Each visited base supplies rotation. The flag
-    /// records whether its translation is also consumed by the solution.
+    /// Live operands read the solved tree. Historical operands need only
+    /// the mate graph at that command, not a fresh geometric solve.
     pub(super) fn placement_inputs<'a>(
         &'a self,
+        program: &'a [cadio_model::Record],
         mut pending: BTreeSet<(String, bool)>,
         bases: &mut BTreeMap<String, bool>,
         mates: &mut BTreeMap<&'a str, bool>,
-    ) {
-        use cadio_model::mate::MateDofKind::{Cylindrical, ParallelOrient, Planar};
+    ) -> Option<()> {
+        use cadio_model::commands::{MATE, REMOVE_MATE};
+        use cadio_model::mate::MateKind::*;
         let mut parents = BTreeMap::<_, Vec<_>>::new();
-        for mate in self.solved_mates().into_iter().flat_map(|s| &s.mates) {
-            parents
-                .entry(mate.child_entity.as_str())
-                .or_default()
-                .push(mate);
+        let mut declared = BTreeMap::new();
+        if program.len() == self.program().len() {
+            for m in self.solved_mates().into_iter().flat_map(|s| &s.mates) {
+                parents.entry(m.child_entity.as_str()).or_default().push((
+                    m.id.as_str(),
+                    m.parent_entity.as_str(),
+                    &m.kind,
+                ));
+            }
+        } else {
+            let mut suppressed = BTreeMap::new();
+            for record in program {
+                let p = &record.params;
+                match record.command.as_str() {
+                    MATE => {
+                        let mate =
+                            serde_json::from_value::<cadio_model::mate::AssemblyMate>(p.clone())
+                                .ok()?;
+                        declared.insert(p["id"].as_str()?, mate);
+                    }
+                    REMOVE_MATE => {
+                        declared.remove(p["id"].as_str()?);
+                    }
+                    "doc.set_suppressed" => {
+                        suppressed.insert(p["id"].as_str()?, p["suppressed"].as_bool()?);
+                    }
+                    _ => {}
+                }
+            }
+            for (&id, m) in &declared {
+                if endpoints_available(m, |id| suppressed.get(id) != Some(&true)) {
+                    parents.entry(m.child.entity.as_str()).or_default().push((
+                        id,
+                        m.parent.entity.as_str(),
+                        &m.kind,
+                    ));
+                }
+            }
         }
         let mut seen = BTreeSet::new();
         while let Some((id, position)) = pending.pop_first() {
@@ -37,20 +79,19 @@ impl Session {
                 *bases.entry(id).or_default() |= position;
                 continue;
             };
-            for mate in incoming {
-                *mates.entry(mate.id.as_str()).or_default() |= position;
-                pending.insert((
-                    mate.parent_entity.clone(),
-                    position && !matches!(mate.dof, ParallelOrient),
-                ));
-                // A planar mate takes the origin from the parent. A cylindrical
-                // mate preserves axial distance. Orientation mates keep both.
-                if matches!(mate.dof, Planar | Cylindrical | ParallelOrient) {
-                    *bases.entry(id.clone()).or_default() |=
-                        position && !matches!(mate.dof, Planar);
+            for (mate, parent, kind) in incoming {
+                *mates.entry(*mate).or_default() |= position;
+                let orientation = matches!(kind, Parallel | Perpendicular | Angle { .. });
+                let planar = matches!(kind, Coincident | Distance { .. });
+                pending.insert(((*parent).to_owned(), position && !orientation));
+                // Planar mates keep rotation, concentric mates also keep
+                // axial distance and orientation mates keep translation.
+                if orientation || planar || matches!(kind, Concentric) {
+                    *bases.entry(id.clone()).or_default() |= position && !planar;
                 }
             }
         }
+        Some(())
     }
 
     /// Base (pre-mate) occurrence placements keyed by active non-suppressed computed feature ID.
@@ -87,13 +128,47 @@ impl Session {
         }
     }
 
+    fn active_mates(
+        &self,
+        base: &BTreeMap<String, cadio_model::OccurrencePlacement>,
+    ) -> Vec<cadio_model::mate::AssemblyMate> {
+        self.document
+            .mates
+            .iter()
+            .filter(|mate| endpoints_available(mate, |id| base.contains_key(id)))
+            .cloned()
+            .collect()
+    }
+
+    /// A change in active mates can move an otherwise untouched projection source.
+    /// Validate its downstream geometry before recording the undo step.
+    pub(super) fn commit_assembly_edit(&mut self, mut staged: Session) -> Result<(), String> {
+        staged.solve_placements()?;
+        self.evaluate_dependencies(&mut staged)?;
+        staged.refresh_occurrence_bodies();
+        self.checkpoint();
+        staged.document.authored_rust_source = None;
+        staged.document.ast_bindings = None;
+        self.document = staged.document;
+        self.brep_scope = staged.brep_scope;
+        self.rollback = staged.rollback;
+        self.invalidate_caches();
+        Ok(())
+    }
+
     /// Re-solve active mates whose parent and child are currently active and apply solved
     /// transforms to child features.
     pub(super) fn resolve_mates(&mut self) {
+        if self.solve_placements().is_err() {
+            self.document.solved_mates = None;
+        }
+        self.invalidate_scene_cache();
+    }
+
+    pub(super) fn solve_placements(&mut self) -> Result<(), String> {
         if self.document.mates.is_empty() {
             self.document.solved_mates = None;
-            self.invalidate_scene_cache();
-            return;
+            return Ok(());
         }
         let base = self.build_base_placements();
         for (id, placement) in &base {
@@ -102,21 +177,13 @@ impl Session {
                 .entry(id.clone())
                 .or_insert(*placement);
         }
-        let active_mates: Vec<cadio_model::mate::AssemblyMate> = self
-            .document
-            .mates
-            .iter()
-            .filter(|mate| {
-                base.contains_key(&mate.parent.entity) && base.contains_key(&mate.child.entity)
-            })
-            .cloned()
-            .collect();
-        if let Ok(outcome) = mate_solver::solve_assembly_mates(&base, &active_mates) {
-            let solved = outcome.to_solved_mate_tree();
-            self.apply_solved_placements(&solved);
-            self.document.solved_mates = Some(solved);
-        }
-        self.invalidate_scene_cache();
+        let active_mates = self.active_mates(&base);
+        let solved = mate_solver::solve_assembly_mates(&base, &active_mates)
+            .map_err(|error| error.to_string())?
+            .to_solved_mate_tree();
+        self.apply_solved_placements(&solved);
+        self.document.solved_mates = Some(solved);
+        Ok(())
     }
 
     /// Validate, add, and solve a parametric assembly mate atomically in one undo step.
@@ -229,15 +296,7 @@ impl Session {
     /// without mutating `Session`.
     pub fn observe_assembly_dof(&self) -> Result<mate_solver::AssemblySolveOutcome, String> {
         let base = self.build_base_placements();
-        let active_mates: Vec<cadio_model::mate::AssemblyMate> = self
-            .document
-            .mates
-            .iter()
-            .filter(|mate| {
-                base.contains_key(&mate.parent.entity) && base.contains_key(&mate.child.entity)
-            })
-            .cloned()
-            .collect();
+        let active_mates = self.active_mates(&base);
         mate_solver::solve_assembly_mates(&base, &active_mates).map_err(|error| error.to_string())
     }
 
@@ -258,15 +317,7 @@ impl Session {
                 );
             }
         }
-        let active_mates: Vec<cadio_model::mate::AssemblyMate> = self
-            .document
-            .mates
-            .iter()
-            .filter(|mate| {
-                base.contains_key(&mate.parent.entity) && base.contains_key(&mate.child.entity)
-            })
-            .cloned()
-            .collect();
+        let active_mates = self.active_mates(&base);
 
         let target_is_mate = active_mates.iter().any(|m| m.id == params.target);
         let target_has_scalar_mate = !target_is_mate

@@ -404,7 +404,7 @@ impl Session {
 
     /// Named inputs of the selected body, including its source geometry.
     /// This describes the body as a whole, even when the pick is a face.
-    pub(crate) fn selected_body_inputs(&self) -> Option<(String, BTreeSet<String>)> {
+    pub fn selected_body_inputs(&self) -> Option<(String, BTreeSet<String>)> {
         if self.bindings().is_empty() {
             return None;
         }
@@ -418,9 +418,10 @@ impl Session {
         // Section and limit commands read the program prefix at creation.
         // Live operands (e.g. booleans) share their consumer's revision.
         #[derive(Default)]
-        struct Reads<'a> {
+        struct Reads {
             bodies: Vec<(String, bool)>,
-            profiles: BTreeMap<&'a str, bool>,
+            profiles: BTreeMap<String, bool>,
+            placements: BTreeSet<(String, bool)>,
         }
         let mut reads = BTreeMap::<usize, Reads>::new();
         reads
@@ -430,35 +431,80 @@ impl Session {
             .push(placed(selected.to_owned()));
         let mut inputs = BTreeSet::new();
         while let Some((end, mut batch)) = reads.pop_last() {
-            let pending = &mut batch.bodies;
             let program = &self.program()[..end];
-            let mut sources = BTreeSet::new();
-            let mut placements = BTreeSet::new();
-            while let Some((id, use_pose)) = pending.pop() {
-                // Resolve each operand exactly as for export. An instance uses
-                // the leaf's shape but only the placements along its instance path.
-                let body = placed_body(self, features.get(id.as_str())?, |f| {
-                    if use_pose {
-                        placements.insert(f.id.clone());
+            let enqueue_projections =
+                |id: &str, batch: &mut Reads, earlier: &mut BTreeMap<usize, Reads>| {
+                    let links = self.projected_inputs_at(program, id)?;
+                    let projected = !links.is_empty();
+                    for (at, source) in links {
+                        // Projection reads the source in the profile's local frame.
+                        let target = if at == end {
+                            &mut *batch
+                        } else {
+                            earlier.entry(at).or_default()
+                        };
+                        target.placements.insert(placed(id.to_owned()));
+                        target.bodies.push(placed(source));
                     }
-                    f.placement
-                })?;
-                let feature = features.get(body.definition)?;
-                if !sources.insert(body.definition.to_owned()) {
+                    Some(projected)
+                };
+            let mut profiles = std::mem::take(&mut batch.profiles);
+            for (id, frame) in &mut profiles {
+                *frame |= enqueue_projections(id, &mut batch, &mut reads)?;
+            }
+            let mut sources = BTreeSet::new();
+            while let Some((id, use_pose)) = batch.bodies.pop() {
+                let mut definition = id;
+                if end == self.program().len() {
+                    let body = placed_body(self, features.get(definition.as_str())?, |f| {
+                        if use_pose {
+                            batch.placements.insert(placed(f.id.clone()));
+                        }
+                        f.placement
+                    })?;
+                    definition = body.definition.to_owned();
+                } else {
+                    // A historical instance may have been rebound, deleted or
+                    // suppressed. Only instances contribute a pose on this path.
+                    let mut seen = BTreeSet::new();
+                    while let Some(recipe) = self.input_recipe_at(program, &definition)
+                        && recipe.command == cadio_model::commands::OCCURRENCE
+                    {
+                        if !seen.insert(definition.clone()) {
+                            return None;
+                        }
+                        definition = self
+                            .resolve_feature_alias(recipe.params["definition"].as_str()?)
+                            .to_owned();
+                    }
+                    if use_pose {
+                        if seen.is_empty() {
+                            batch.placements.insert(placed(definition.clone()));
+                        } else {
+                            batch.placements.extend(seen.into_iter().map(placed));
+                        }
+                    }
+                }
+                if !sources.insert(definition.clone()) {
                     continue;
                 }
-                let Some(recipe) = &feature.recipe else {
+                let Some(recipe) = self.input_recipe_at(program, &definition) else {
                     continue;
                 };
+                let recipe = recipe.as_ref();
                 if solid_operation(recipe).is_some() {
-                    pending.extend(solid_inputs(recipe).ok()?.into_iter().map(placed));
+                    batch
+                        .bodies
+                        .extend(solid_inputs(recipe).ok()?.into_iter().map(placed));
                     continue;
                 }
-                if let Some(source) = source_definition(feature, recipe) {
-                    pending.push(placed(source));
+                if let Some(source) = mirror_source(recipe) {
+                    batch.bodies.push(placed(source));
                     continue;
                 }
-                pending.extend(projected_sources(recipe).ok()?.map(placed));
+                if recipe.command == cadio_model::commands::CREATE_PROFILE {
+                    enqueue_projections(&definition, &mut batch, &mut reads)?;
+                }
                 let stop = recipe.params["target"].as_str().filter(|_| {
                     recipe.command == cadio_model::commands::EXTRUDE_TO_LIMIT
                         && recipe.params["limit"]
@@ -469,13 +515,14 @@ impl Session {
                 if stop.is_none() && sections.peek().is_none() {
                     continue;
                 }
-                let at = program.iter().rposition(|r| {
-                    r.command == recipe.command
-                        && (r.id == feature.id
-                            || r.resolved
-                                .get("created")
-                                .is_some_and(|ids| ids.contains(&feature.id)))
-                })?;
+                let (at, created) = super::parameters::input_origin(program, &definition)?;
+                // A sweep can also embed its outline directly. A recipe may
+                // cache a copy, so check what the command actually supplied.
+                if created.command == cadio_model::commands::SWEEP
+                    && created.params["source"].is_object()
+                {
+                    continue;
+                }
                 let earlier = reads.entry(at).or_default();
                 if let Some(target) = stop {
                     earlier
@@ -483,19 +530,17 @@ impl Session {
                         .push((self.resolve_feature_alias(target).to_owned(), false));
                 }
                 for (source, inherit) in sections {
-                    let profile = features.get(source)?.recipe.as_ref()?;
-                    *earlier.profiles.entry(source).or_default() |=
-                        inherit || has_projections(profile);
-                    earlier
-                        .bodies
-                        .extend(projected_sources(profile).ok()?.map(placed));
+                    *earlier.profiles.entry(source.to_owned()).or_default() |= inherit;
                 }
             }
             inputs.extend(self.named_body_inputs(
                 program,
                 &sources,
-                &batch.profiles,
-                placements,
+                &profiles,
+                batch.placements,
+                |at, pose| {
+                    reads.entry(at).or_default().placements.insert(pose);
+                },
             )?);
         }
         (!inputs.is_empty()).then(|| (selected.to_owned(), inputs))
@@ -609,7 +654,7 @@ impl Session {
                 .document
                 .base_placements
                 .insert(feature.id.clone(), placement.to_occurrence_placement());
-            staged.resolve_mates();
+            staged.solve_placements()?;
         }
         self.evaluate_dependencies(&mut staged)
     }
@@ -822,7 +867,13 @@ impl DependencyEvaluation {
 fn source_definition(feature: &Feature, recipe: &Recipe) -> Option<String> {
     if let Some(occurrence) = feature.occurrence() {
         Some(occurrence.definition)
-    } else if recipe.command == cadio_model::commands::MIRROR {
+    } else {
+        mirror_source(recipe)
+    }
+}
+
+fn mirror_source(recipe: &Recipe) -> Option<String> {
+    if recipe.command == cadio_model::commands::MIRROR {
         recipe
             .params
             .get("id")
@@ -868,6 +919,14 @@ pub(super) fn has_projections(recipe: &Recipe) -> bool {
         .is_some_and(|projections| !projections.is_empty())
 }
 
+/// In execute_sweep a 2D path uses the workplane, and a 3D polyline
+/// takes its normal. A curve or a single 3D segment has its own frame.
+pub(super) fn sweep_uses_frame(params: &serde_json::Value) -> bool {
+    let path = &params["path"];
+    params["spine"].is_null()
+        && (path.is_string() || path.as_array().is_some_and(|points| points.len() > 2))
+}
+
 /// These operations read an outline in its sketch plane. Its solid
 /// extrusion and independent assembly placement are not section inputs.
 fn section_profiles(recipe: &Recipe) -> impl Iterator<Item = (&str, bool)> {
@@ -878,12 +937,13 @@ fn section_profiles(recipe: &Recipe) -> impl Iterator<Item = (&str, bool)> {
         EXTRUDE_TO_LIMIT | SWEEP => std::slice::from_ref(p),
         _ => &[],
     };
-    sections.iter().filter_map(|s| {
+    let frame = recipe.command != SWEEP || sweep_uses_frame(p);
+    sections.iter().filter_map(move |s| {
         let source = s["feature"]
             .as_str()
             .or_else(|| s["profile"].as_str())
             .or_else(|| s["on"].as_str())?;
-        Some((source, s["plane"].is_null()))
+        Some((source, frame && s["plane"].is_null()))
     })
 }
 

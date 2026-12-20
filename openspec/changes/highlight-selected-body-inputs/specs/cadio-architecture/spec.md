@@ -29,3 +29,8 @@ The inspector SHALL identify the selected feature and active configuration, high
 - **WHEN** the selected extrusion ends against another part
 - **THEN** its inputs include the local stop geometry and construction datums referenced by name or ID
 - **AND** moving the stop independently in the assembly leaves its placement unmarked
+
+#### Scenario: A section reads projected vertices before the profile changes
+- **WHEN** a loft consumes a projected profile and a later edit clears those projections
+- **THEN** the selected loft retains the projected source inputs as of the loft command
+- **AND** a later section retains the inputs of coordinates kept by a link-only edit but excludes those replaced by new points

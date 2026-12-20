@@ -7,9 +7,11 @@ use std::collections::BTreeSet;
 /// References read by the plane and direction resolvers. An explicit
 /// coordinate frame carries numbers directly and contributes no datum ID.
 fn datum_references<'a>(
+    command: &str,
     params: &'a serde_json::Value,
     replaced: Option<&BTreeSet<&str>>,
 ) -> impl Iterator<Item = &'a str> {
+    let frame = command != cadio_model::commands::SWEEP || projection::sweep_uses_frame(params);
     [
         "plane",
         "axis",
@@ -19,7 +21,9 @@ fn datum_references<'a>(
         "end_tangent",
     ]
     .into_iter()
-    .filter(move |key| !replaced.is_some_and(|keys| keys.contains(key)))
+    .filter(move |key| {
+        (frame || *key != "plane") && !replaced.is_some_and(|keys| keys.contains(key))
+    })
     .filter_map(|key| params.get(key)?.as_str())
     .chain(
         params["sections"]
@@ -28,7 +32,11 @@ fn datum_references<'a>(
             .flatten()
             .filter_map(|section| section.get("plane")?.as_str()),
     )
-    .chain(params["source"]["params"]["plane"].as_str())
+    .chain(
+        params["source"]["params"]["plane"]
+            .as_str()
+            .filter(move |_| frame && params["plane"].is_null()),
+    )
 }
 
 fn arc_segment(fields: &serde_json::Value, path: &str) -> Option<usize> {
@@ -59,25 +67,113 @@ fn recipe_edit(record: &Record) -> Option<&serde_json::Value> {
     }
 }
 
+pub(super) fn input_origin<'a>(program: &'a [Record], id: &str) -> Option<(usize, &'a Record)> {
+    program.iter().enumerate().rev().find(|(_, record)| {
+        record.id == id
+            || record
+                .resolved
+                .get("created")
+                .is_some_and(|ids| ids.iter().any(|v| v == id))
+    })
+}
+
 impl Session {
+    /// Reconstruct only the authored fields used for input tracing. A section
+    /// or a stop can outlive its source and later edits to the source recipe.
+    pub(super) fn input_recipe_at<'a>(
+        &'a self,
+        program: &[Record],
+        id: &str,
+    ) -> Option<std::borrow::Cow<'a, Recipe>> {
+        use cadio_model::commands::{OCCURRENCE, PATTERN_CIRCULAR, PATTERN_LINEAR};
+        use std::borrow::Cow;
+        if program.len() == self.program().len() {
+            return self
+                .document_feature(id)?
+                .recipe
+                .as_ref()
+                .map(Cow::Borrowed);
+        }
+        let (start, created) = input_origin(program, id)?;
+        let command = match created.command.as_str() {
+            PATTERN_CIRCULAR | PATTERN_LINEAR => OCCURRENCE,
+            other => other,
+        };
+        let mut recipe = Recipe::new(command, created.params.clone());
+        for record in &program[start + 1..] {
+            if let Some(fields) = recipe_edit(record)
+                && self.parameter_owners(record).any(|owner| owner == id)
+            {
+                cadio_model::commands::recipe::apply_recipe_edit(
+                    &record.command,
+                    &mut recipe.params,
+                    fields,
+                )
+                .ok()?;
+            }
+        }
+        Some(Cow::Owned(recipe))
+    }
+
+    /// Each projected vertex reads its source until it is released. A link-only
+    /// edit keeps the previous coordinates at that edit's revision. Writing a
+    /// new point list replaces all free coordinates, including released ones.
+    pub(super) fn projected_inputs_at(
+        &self,
+        program: &[Record],
+        id: &str,
+    ) -> Option<Vec<(usize, String)>> {
+        use cadio_model::commands::CREATE_PROFILE;
+        use cadio_model::sketch::ProfileProjection;
+        let mut reads = Vec::new();
+        let mut claimed = BTreeSet::new();
+        let mut revision = program.len();
+        let mut points_written = false;
+        for (index, record) in program.iter().enumerate().rev() {
+            let fields = match record.command.as_str() {
+                CREATE_PROFILE => &record.params,
+                SET_PARAMS => recipe_edit(record)?,
+                _ => continue,
+            };
+            if !self.parameter_owners(record).any(|owner| owner == id) {
+                continue;
+            }
+            points_written |= fields.get("points").is_some();
+            if let Some(links) = fields.get("projections") {
+                for link in serde_json::from_value::<Vec<ProfileProjection>>(links.clone()).ok()? {
+                    for vertex in link.vertices.into_iter().flatten() {
+                        if claimed.insert(vertex) {
+                            reads.push((revision, link.entity.clone()));
+                        }
+                    }
+                }
+                if points_written {
+                    break;
+                }
+                revision = index;
+            }
+            if record.command == CREATE_PROFILE {
+                break;
+            }
+        }
+        Some(reads)
+    }
+
     /// Actual placed operands and the leaf shapes they use have distinct inputs.
     pub(super) fn named_body_inputs(
         &self,
         program: &[Record],
         shapes: &BTreeSet<String>,
-        profiles: &BTreeMap<&str, bool>,
-        placements: BTreeSet<String>,
+        profiles: &BTreeMap<String, bool>,
+        placements: BTreeSet<(String, bool)>,
+        mut read_pose: impl FnMut(usize, (String, bool)),
     ) -> Option<BTreeSet<String>> {
         use cadio_model::commands::{
             DATUM_AXIS, DATUM_PLANE, FILLET, FilletParams, MATE, OCCURRENCE, PATTERN_CIRCULAR,
             PATTERN_LINEAR, SET_MATE_VALUE,
         };
         let (mut bases, mut mates) = (BTreeMap::new(), BTreeMap::new());
-        self.placement_inputs(
-            placements.into_iter().map(|id| (id, true)).collect(),
-            &mut bases,
-            &mut mates,
-        );
+        self.placement_inputs(program, placements, &mut bases, &mut mates)?;
         let mut by_record = BTreeMap::<_, Vec<_>>::new();
         for (target, expr) in self.bindings() {
             let (id, field) = cadio_model::parse_binding_target(target)?;
@@ -93,7 +189,7 @@ impl Session {
         let mut updated = BTreeMap::new();
         let mut expressions = Vec::new();
         // Walk backwards so a later edit wins even if it is a literal.
-        for record in program.iter().rev() {
+        for (at, record) in program.iter().enumerate().rev() {
             let mut bindings = by_record.remove(record.id.as_str()).unwrap_or_default();
             let target = record.params.get("id").and_then(serde_json::Value::as_str);
             let command = record.command.as_str();
@@ -101,24 +197,28 @@ impl Session {
                 // On crossing a rename, references made under the newer name
                 // already identify this datum. Earlier consumers still see the old name.
                 "doc.rename_feature" => {
-                    if let Some(f) = self
-                        .parameter_owners(record)
-                        .filter_map(|id| self.document_feature(id))
-                        .find(|f| f.datum.is_some())
-                        && datums.remove(record.params["name"].as_str()?.trim())
+                    let name = record.params["name"].as_str()?.trim();
+                    if datums.contains(name)
+                        && let Some(id) = target
+                            .or_else(|| record.resolved.get("target")?.first().map(String::as_str))
+                        && let Some((_, created)) = input_origin(program, id)
+                        && matches!(created.command.as_str(), DATUM_PLANE | DATUM_AXIS)
                     {
-                        datums.insert(f.id.as_str());
+                        datums.remove(name);
+                        datums.insert(id);
                     }
                     continue;
                 }
-                DATUM_PLANE | DATUM_AXIS => self.parameter_owners(record).any(|id| {
-                    let Some(f) = self.document_feature(id) else {
-                        return false;
-                    };
+                DATUM_PLANE | DATUM_AXIS => {
+                    let id = record
+                        .resolved
+                        .get("created")
+                        .and_then(|ids| ids.first())
+                        .unwrap_or(&record.id);
                     let name = m4::datum_name(command, id, record.params["name"].as_str());
                     let by_name = datums.remove(name.as_str());
-                    datums.remove(f.id.as_str()) || by_name
-                }),
+                    datums.remove(id.as_str()) || by_name
+                }
                 FILLET | "doc.fillet_four" => {
                     // A general blend consumes the current body. Editing a
                     // stored round replaces that finish, including at R0.
@@ -203,16 +303,8 @@ impl Session {
                     // placement here. Nested instances already carry their pose.
                     let seed =
                         self.resolve_feature_alias(record.params.get("definition")?.as_str()?);
-                    if self
-                        .document_feature(seed)?
-                        .occurrence_definition()
-                        .is_none()
-                    {
-                        self.placement_inputs(
-                            BTreeSet::from([(seed.to_owned(), position)]),
-                            &mut bases,
-                            &mut mates,
-                        );
+                    if self.input_recipe_at(&program[..at], seed)?.command != OCCURRENCE {
+                        read_pose(at, (seed.to_owned(), position));
                     }
                     true
                 }
@@ -240,7 +332,7 @@ impl Session {
                         if edited.contains("arcs") {
                             continue;
                         }
-                        let outline = &self.document_feature(id)?.recipe.as_ref()?.params;
+                        let outline = &self.input_recipe_at(program, id)?.params;
                         let point = |key: &str| serde_json::from_value(fields[key].clone()).ok();
                         if let Some(after) = cadio_model::sketch::outline_segment(
                             &Self::pairs_of(outline.get("points")),
@@ -255,13 +347,28 @@ impl Session {
                     if profile && profiles.get(id) == Some(&false) {
                         edited.extend(["plane", "at"]);
                     }
+                    let source;
                     let recipe = if command == SET_PARAMS && profile {
-                        self.document_feature(id)?.recipe.as_ref()?.command.as_str()
+                        source = self.input_recipe_at(program, id)?;
+                        source.command.as_str()
                     } else {
                         command
                     };
                     bindings.retain(|(path, _)| {
                         let path = path.strip_prefix("params.").unwrap_or(path);
+                        if command == cadio_model::commands::SWEEP
+                            && let Some(field) = path.strip_prefix("source.params.")
+                        {
+                            if field == "at" {
+                                return fields["plane"].is_null()
+                                    && projection::sweep_uses_frame(fields);
+                            }
+                            let key = field.split(['.', '[']).next().unwrap_or(field);
+                            return outline_input(
+                                fields["source"]["command"].as_str().unwrap_or_default(),
+                                key,
+                            );
+                        }
                         let key = path.split(['.', '[']).next().unwrap_or(path);
                         if let Some(after) = arc_segment(fields, path)
                             && edited_arcs.contains(&(id, after))
@@ -270,7 +377,7 @@ impl Session {
                         }
                         !edited.contains(key) && (!profile || outline_input(recipe, key))
                     });
-                    datums.extend(datum_references(fields, Some(edited)));
+                    datums.extend(datum_references(command, fields, Some(edited)));
                     if edit.is_some() {
                         edited.extend(
                             recipe_writes(command, fields.as_object()?)
@@ -288,7 +395,7 @@ impl Session {
             };
             if relevant {
                 if matches!(command, DATUM_PLANE | DATUM_AXIS) {
-                    datums.extend(datum_references(&record.params, None));
+                    datums.extend(datum_references(command, &record.params, None));
                 }
                 expressions.extend(bindings.into_iter().map(|(_, expr)| expr));
             }

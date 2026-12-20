@@ -9,3 +9,7 @@ Highlight the parameters referenced by the selected body's source recipes in the
 ## Impact
 
 Reuse the session selection and the source relationships used during regeneration. This is body-level provenance. It does not infer the unique cause of an individual face or change any document data.
+
+## Delivery
+
+First verify the selection query in the document session, including the program revision a section consumed. Then render that result in the mounted inspector and verify editing and selection in the native desktop.

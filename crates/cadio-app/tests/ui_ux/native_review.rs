@@ -516,6 +516,10 @@ fn a_mate_chain_carries_placement_inputs_without_inheriting_parent_dimensions() 
         json!({"definition":"f3","direction":[1,0,0],"spacing":20,"count":2}),
     );
     app.expect_inputs("f6", &["origin_x", "rise"]);
+    app.run("doc.set_mate_value", json!({"id":"second","value":12}));
+    app.expect_inputs("f6", &["origin_x", "rise"]);
+    app.run("doc.remove_mate", json!({"id":"second"}));
+    app.expect_inputs("f6", &["origin_x", "rise"]);
 }
 
 #[test]
@@ -816,4 +820,33 @@ fn editing_a_rounded_plate_uses_one_body_for_the_stock_and_finish_inputs() {
     app.expect_inputs(id, &["stock"]);
     app.run("doc.set_params", width(id, 20));
     app.expect_inputs(id, &[]);
+}
+
+#[test]
+fn the_loft_keeps_the_projected_input_after_redrawing_its_section() {
+    let mut app = Mounted::sized(Workbench::new(), 1440., 900.);
+    app.block(20, 10, 1);
+    let points = [[-10, -5], [10, -5], [-10, 0]];
+    let edge = app.state.borrow().session().features()[0]
+        .body
+        .as_ref()
+        .unwrap()
+        .edges[0]
+        .id
+        .value();
+    app.run(
+        "doc.create_profile",
+        json!({"points":points,"below":1,"above":1,
+        "projections":[{"entity":"f1","edge":edge,"vertices":[0,1]}]}),
+    );
+    app.loft("f2");
+    app.run(
+        "doc.set_params",
+        json!({"id":"f2","params":{"points":points,"projections":[]}}),
+    );
+    app.loft("f2");
+    app.bind_input("span", "24", "h1.width", "span");
+    app.expect_inputs("f3", &["span"]);
+    app.expect_inputs("f2", &[]);
+    app.expect_inputs("f4", &[]);
 }
