@@ -1180,8 +1180,7 @@ pub(super) fn loop_circle(
 /// A cell's side is a datum, but the direction its loop happens to be built in is not: two cells
 /// that meet along one rim must walk it opposite ways. Turning a single coedge would open the
 /// chain, so the unit of choice is the loop, and the constraints between loops are parity
-/// equations — a two-colouring of the loop graph, solved per component with the smaller number of
-/// turns.
+/// equations. Geometry selects the material side of each two-coloured component.
 pub(super) fn orient_loops(body: &mut Body, probes: &BTreeMap<EntityId, Point3>) {
     let mut keys: Vec<(usize, usize, usize)> = Vec::new();
     for (shell, shell_) in body.shells.iter().enumerate() {
@@ -1240,7 +1239,7 @@ pub(super) fn orient_loops(body: &mut Body, probes: &BTreeMap<EntityId, Point3>)
         let (_, above) = find(&mut parent, &mut parity, index);
         *slot = above;
     }
-    // Choose the component's root side that turns the fewer loops round.
+    // Choose the material side for each connected component.
     let mut roots: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for index in 0..keys.len() {
         let (root, _) = find(&mut parent, &mut parity, index);
@@ -1278,6 +1277,15 @@ pub(super) fn orient_loops(body: &mut Body, probes: &BTreeMap<EntityId, Point3>)
         }
         let flip_all = if oriented_area.abs() > body.tolerance.linear().powi(2) {
             oriented_area < 0.
+        } else if let Some(inverted) = members.iter().find_map(|&index| {
+            // Without a cap, a closed chart wire can select the patch
+            // instead of its complement, even when both walks sew.
+            let (shell, face, ring) = keys[index];
+            let face = &body.shells[shell].faces[face];
+            let sense = crate::classify::periodic_trim_sense(body, face, ring)?;
+            Some((sense != face.sense) ^ face.loops[ring].internal ^ turn[index])
+        }) {
+            inverted
         } else {
             let flipped = members.iter().filter(|index| turn[**index]).count();
             flipped * 2 > members.len()
