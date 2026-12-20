@@ -262,7 +262,7 @@ fn placement_to_info(p: OccurrencePlacement) -> MatePlacementInfo {
 fn evaluate_waypoint_interference(
     active_bodies: &[(String, &Body, Placement)],
     placements: &BTreeMap<String, MatePlacementInfo>,
-) -> (Option<f64>, Vec<KinematicClashPair>) {
+) -> Result<(Option<f64>, Vec<KinematicClashPair>), String> {
     let tolerance = Tolerance::default();
     let transformed: Vec<(&str, std::borrow::Cow<'_, Body>)> = active_bodies
         .iter()
@@ -278,11 +278,14 @@ fn evaluate_waypoint_interference(
     let mut colliding_pairs = Vec::new();
     for (i, (id_a, body_a)) in transformed.iter().enumerate() {
         for (id_b, body_b) in transformed.iter().skip(i + 1) {
-            if let Ok(Some(hit)) = cadio_kernel::interference::exact_interference(
+            if let Some(hit) = cadio_kernel::interference::exact_interference(
                 body_a.as_ref(),
                 body_b.as_ref(),
                 tolerance,
-            ) && hit.overlap_volume > 0.0
+            )
+            .map_err(|error| {
+                format!("cannot verify interference between `{id_a}` and `{id_b}`: {error}")
+            })? && hit.overlap_volume > 0.0
             {
                 min_clearance = Some(min_clearance.map_or(0.0, |m| m.min(0.0)));
                 colliding_pairs.push(KinematicClashPair {
@@ -291,15 +294,20 @@ fn evaluate_waypoint_interference(
                     overlap_volume: hit.overlap_volume,
                     fallback_used: hit.fallback_used,
                 });
-            } else if let Ok(gap) =
-                cadio_kernel::gap::bodies_gap(body_a.as_ref(), body_b.as_ref(), tolerance)
-            {
+            } else {
+                let gap =
+                    cadio_kernel::gap::bodies_gap(body_a.as_ref(), body_b.as_ref(), tolerance)
+                        .map_err(|error| {
+                            format!(
+                                "cannot verify clearance between `{id_a}` and `{id_b}`: {error}"
+                            )
+                        })?;
                 min_clearance = Some(min_clearance.map_or(gap.distance, |m| m.min(gap.distance)));
             }
         }
     }
 
-    (min_clearance, colliding_pairs)
+    Ok((min_clearance, colliding_pairs))
 }
 
 /// Sweep an assembly occurrence or mate target along `waypoints` while preserving all active
@@ -405,6 +413,7 @@ pub fn sweep_assembly_kinematics(
 
         let (wp_min_clearance, colliding_pairs) = if params.check_interference {
             evaluate_waypoint_interference(&active_bodies, &placements)
+                .map_err(|error| format!("waypoint {}: {error}", waypoints.len() + 1))?
         } else {
             (None, Vec::new())
         };

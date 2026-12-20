@@ -161,7 +161,13 @@ impl Session {
             pair_indices,
             tolerance,
         ) {
-            if let Ok(Some(hit)) = result
+            let result = result.map_err(|error| {
+                format!(
+                    "cannot verify interference between `{}` and `{}`: {error}",
+                    unique_ids[i], unique_ids[j]
+                )
+            })?;
+            if let Some(hit) = result
                 && hit.overlap_volume > 0.0
             {
                 let id_a = unique_ids[i].to_owned();

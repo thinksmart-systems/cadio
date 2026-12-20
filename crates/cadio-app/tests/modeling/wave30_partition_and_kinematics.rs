@@ -467,3 +467,62 @@ fn mounted_sweep_scrubs_and_plays_without_editing_the_assembly() {
         assert_eq!(before[k], after[k], "{k}");
     }
 }
+
+#[test]
+fn an_unmeasured_overlap_refuses_both_static_and_motion_clearance() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    for major_radius in [20., 23.995] {
+        dispatch(
+            &registry,
+            &mut session,
+            "doc.torus",
+            json!({"major_radius":major_radius, "minor_radius":2.}),
+        );
+    }
+    dispatch(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({"id":"f2","x":0.,"y":0.,"z":0.}),
+    );
+    let frame = |entity: &str| json!({"entity":entity,"origin":[0.,0.,0.],"normal":[0.,0.,1.],"ref_axis":[1.,0.,0.]});
+    dispatch(
+        &registry,
+        &mut session,
+        "doc.mate",
+        json!({
+            "id":"slide","parent":frame("f1"),"child":frame("f2"),"kind":{"kind":"concentric"}
+        }),
+    );
+    let before = session.revision();
+    let lint = dispatch(
+        &registry,
+        &mut session,
+        "observe.lint",
+        json!({"include_contacts":true}),
+    );
+    assert_eq!(lint["clean"], false);
+    assert_eq!(lint["contacts"][0]["state"], "UNVERIFIED");
+    assert_eq!(lint["findings"][0]["code"], "contact_unverified");
+    for (command, params) in [
+        ("observe.clash", json!({})),
+        (
+            "observe.kinematic_sweep",
+            json!({"target":"f2","waypoints":[[0.,0.,6.],[0.,0.,0.]],"check_interference":true}),
+        ),
+    ] {
+        let error = registry
+            .call(command, params, &mut session, &UiSnapshot::default())
+            .expect_err("cannot certify clearance")
+            .to_string();
+        assert!(
+            error.contains("f1") && error.contains("f2") && error.contains("interior overlap"),
+            "{error}"
+        );
+        if command == "observe.kinematic_sweep" {
+            assert!(error.contains("waypoint 2"), "{error}");
+        }
+        assert_eq!(session.revision(), before);
+    }
+}

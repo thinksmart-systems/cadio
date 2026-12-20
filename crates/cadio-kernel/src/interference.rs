@@ -4,10 +4,10 @@
 //! 1. Broad-phase: per-face [`Aabb3`] + [`Bvh`] and [`crate::gap::bodies_gap`] (`distance > tol.linear()`
 //!    means no interference).
 //! 2. Exact boolean: [`crate::fuse::general_fuse`] with [`BooleanOperation::Intersection`] and
-//!    analytic [`crate::mass::volume`] (touching-only `vol <= tol.linear()^3` returns `None`).
+//!    analytic [`crate::mass::try_volume`] (touching-only `vol <= tol.linear()^3` returns `None`).
 //! 3. Fallback: if `general_fuse` refuses a degenerate/singular pair and interior point sampling
 //!    via [`crate::classify::classify_point`] detects genuine overlap, fall back to high-resolution
-//!    ray-grid estimation (`fallback_used: true`).
+//!    ray-grid estimation (`fallback_used: true`). Refuse if the grid misses a witnessed overlap.
 
 use cadio_model::{Body, BodyKind, Point3, SurfaceDef, Tolerance, Vector3};
 
@@ -16,7 +16,7 @@ use crate::classify::{PointClassifier, PointLocation, sample_interior_point};
 use crate::error::KernelError;
 use crate::fuse::general_fuse;
 use crate::gap::{BodyFaces, bodies_within_tolerance_indexed};
-use crate::mass::volume;
+use crate::mass::try_volume;
 use crate::spatial::{Aabb3, Bvh};
 use crate::tessellate::Triangle;
 use crate::wall::face_box;
@@ -519,7 +519,7 @@ fn meshes_cross(one: &[Triangle], other: &[Triangle]) -> bool {
 /// Exact B-Rep interference between two bodies.
 ///
 /// Runs AABB/BVH + [`crate::gap::bodies_gap`] broad-phase, exact [`general_fuse`] intersection +
-/// [`mass::volume`](volume), and falls back to 64³ ray-grid estimation only when `general_fuse`
+/// [`try_volume`], and falls back to 64³ ray-grid estimation only when `general_fuse`
 /// refuses a singular pair that [`crate::classify::classify_point`] confirms has genuine interior overlap.
 pub fn exact_interference(
     a: &Body,
@@ -947,8 +947,14 @@ fn exact_interference_inner(
             if res.body.shells.is_empty() || res.body.shells.iter().all(|s| s.faces.is_empty()) {
                 return Ok(None);
             }
-            let vol = volume(&res.body);
-            if vol.is_finite() && vol > vol_threshold {
+            let vol = try_volume(&res.body)?;
+            if !vol.is_finite() || vol < 0.0 {
+                return Err(KernelError::unsupported(
+                    Capability::Boolean(BooleanOperation::Intersection),
+                    "the intersection has no valid volume",
+                ));
+            }
+            if vol > vol_threshold {
                 Ok(Some((
                     ExactHit {
                         overlap_volume: vol,
@@ -967,22 +973,24 @@ fn exact_interference_inner(
             if !has_interior_overlap(a, b, *box_a, *box_b, tolerance) {
                 return Ok(None);
             }
-            let Some(hit) = interference_with(a, b, tolerance, FALLBACK_STEPS)? else {
-                return Ok(None);
-            };
-            if hit.overlap > vol_threshold {
-                Ok(Some((
-                    ExactHit {
-                        overlap_volume: hit.overlap,
-                        shared_body: None,
-                        fallback_used: true,
-                        resolution: Some(hit.resolution),
-                    },
-                    Some(hit),
-                )))
-            } else {
-                Ok(None)
-            }
+            // A grid can miss a thin region. Its estimate cannot undo an interior witness.
+            let hit = interference_with(a, b, tolerance, FALLBACK_STEPS)?
+                .filter(|hit| hit.overlap.is_finite() && hit.overlap > vol_threshold)
+                .ok_or_else(|| {
+                    KernelError::unsupported(
+                        Capability::Boolean(BooleanOperation::Intersection),
+                        "interior overlap detected but its volume could not be measured",
+                    )
+                })?;
+            Ok(Some((
+                ExactHit {
+                    overlap_volume: hit.overlap,
+                    shared_body: None,
+                    fallback_used: true,
+                    resolution: Some(hit.resolution),
+                },
+                Some(hit),
+            )))
         }
     }
 }

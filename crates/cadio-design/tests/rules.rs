@@ -810,3 +810,52 @@ fn every_rule_subject_fits_the_report_column() {
         );
     }
 }
+
+#[test]
+fn an_unmeasured_intersection_or_a_missing_occurrence_cannot_clear_an_assembly() {
+    let parts = [Part::new("inner"), Part::new("outer"), Part::new("spare")];
+    let assembly = cadio_design::Assembly::new("rings")
+        .place("inner", Placement::origin(), 1)
+        .expect("inner")
+        .place("outer", Placement::origin(), 1)
+        .expect("outer")
+        .place("spare", Placement::origin(), 1)
+        .expect("spare");
+    let mut bodies = BTreeMap::from([
+        (
+            "inner".to_owned(),
+            cadio_kernel::torus(20., 2., Tolerance::default()).expect("ring"),
+        ),
+        (
+            "outer".to_owned(),
+            cadio_kernel::torus(23.995, 2., Tolerance::default()).expect("ring"),
+        ),
+        ("spare".to_owned(), body(1., 1., 1.)),
+    ]);
+    for missing in [false, true] {
+        if missing {
+            bodies.remove("outer");
+        }
+        let report = cadio_design::rules::check_with_assembly(
+            &parts,
+            &bodies,
+            &[],
+            &context(),
+            std::slice::from_ref(&assembly),
+        );
+        assert_eq!(report.status_with(&[FailOn::Interference]), Status::Failed);
+        assert!(!report.findings.iter().any(|f| f.kind == "clear"));
+        let issue = report
+            .findings
+            .iter()
+            .find(|f| f.kind == "hit")
+            .expect("named refusal");
+        assert!(issue.entity.contains("outer"));
+        assert_eq!(issue.outcome.words(), "refused");
+        assert!(issue.value.contains(if missing {
+            "built no body"
+        } else {
+            "interior overlap"
+        }));
+    }
+}
