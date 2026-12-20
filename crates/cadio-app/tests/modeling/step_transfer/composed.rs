@@ -52,10 +52,6 @@ fn a_floating_cap_is_reported_once_per_mount_after_reopen() {
 
 #[test]
 fn repeated_mates_follow_only_their_own_base_through_edit_and_undo() {
-    let tmp = TempDirGuard::new("composed-mate");
-    let doc = tmp.path("product.cadio");
-    let moved = tmp.path("moved.step");
-    let restored = tmp.path("restored.step");
     let source = product(
         r#"unit=unit.mate(
         "seat",
@@ -64,6 +60,22 @@ fn repeated_mates_follow_only_their_own_base_through_edit_and_undo() {
         MateKind::Fastened {offset:[10.0,0.0,0.0],angles:[0.0,0.0,0.0]},
     )?;"#,
     );
+    check_edit(&source, "product/base#2");
+    let named = source
+        .replace("fn product()", "fn unit()")
+        .replace(
+            "    let mut assembly=",
+            "    Ok(unit)\n}\npub fn product()->Result<Assembly,String>{\n    let mut assembly=",
+        )
+        .replace("&unit,", "\"unit\",");
+    check_edit(&named, "product/unit/base#1");
+}
+
+fn check_edit(source: &str, target: &str) {
+    let tmp = TempDirGuard::new("composed-mate");
+    let doc = tmp.path("product.cadio");
+    let moved = tmp.path("moved.step");
+    let restored = tmp.path("restored.step");
     let out = run_plan(
         &tmp.path(""),
         json!([
@@ -71,7 +83,7 @@ fn repeated_mates_follow_only_their_own_base_through_edit_and_undo() {
             {"id":"doc.save","params":{"path":doc}},
             {"id":"doc.open","params":{"path":doc}},
             {"id":"observe.lint","params":{}},
-            {"id":"doc.place","params":{"id":"product/base#2","x":45.0,"spin":90.0}},
+            {"id":"doc.place","params":{"id":target,"x":45.0,"spin":90.0}},
             {"id":"observe.lint","params":{}},
             {"id":"doc.export_step","params":{"path":moved}},
             {"id":"doc.undo","params":{}},
@@ -82,7 +94,26 @@ fn repeated_mates_follow_only_their_own_base_through_edit_and_undo() {
     for i in [3, 5, 8] {
         assert_eq!(out["steps"][i]["result"]["clean"], true);
     }
-    for (step, x) in [(moved, "45"), (restored, "40")] {
+    let lifted = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":doc}},
+            {"id":"observe.rust_dsl","params":{}}
+        ]),
+    );
+    let design = &lifted["steps"][1]["result"];
+    assert_eq!(design["complete"], true);
+    let again = tmp.path("lifted.step");
+    let replay = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.apply_rust_dsl","params":{"source":design["source"]}},
+            {"id":"observe.lint","params":{}},
+            {"id":"doc.export_step","params":{"path":again}}
+        ]),
+    );
+    assert_eq!(replay["steps"][1]["result"]["clean"], true);
+    for (step, x) in [(moved, "45"), (restored, "40"), (again, "40")] {
         check_transfer(
             &step,
             &[
