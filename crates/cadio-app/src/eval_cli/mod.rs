@@ -623,9 +623,8 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         || !args.sections.is_empty()
         || !args.explodes.is_empty()
         || !args.animations.is_empty();
-    let rt_backend = (args.render_mode == "rt" && needs_render).then(crate::gpu::rt_backend_name);
-    if let Some(backend) = rt_backend {
-        progress(&format!("rt backend: rt/{backend}"));
+    if args.render_mode == "rt" && needs_render {
+        crate::gpu::pathtrace::clear_last_rt_backend();
     }
     if needs_render {
         host.session_mut()
@@ -913,6 +912,13 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
                 "  - {a} <-> {b} (overlap volume: {volume:.4})"
             );
         }
+    }
+
+    let rt_backend = (args.render_mode == "rt" && needs_render).then(|| {
+        crate::gpu::pathtrace::last_rt_backend_name().unwrap_or_else(crate::gpu::rt_backend_name)
+    });
+    if let Some(backend) = rt_backend {
+        progress(&format!("rt backend: rt/{backend}"));
     }
 
     let mut report = call_host(&mut host, "observe.report", json!({}), vec![])?;

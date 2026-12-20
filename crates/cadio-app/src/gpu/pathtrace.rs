@@ -25,6 +25,22 @@ const OFFLINE_MAX_BATCH_SPP: u32 = 8;
 /// Target primary rays per GPU submission so older GPUs / WDDM 2s TDR never time out.
 const OFFLINE_RAY_BUDGET_PER_SUBMIT: u64 = 2_500_000;
 
+static LAST_RT_BACKEND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Clear the last recorded Studio RT execution backend before starting a new render sequence.
+pub fn clear_last_rt_backend() {
+    LAST_RT_BACKEND.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Return the Studio RT backend actually executed by the most recent `render_spp` call.
+pub fn last_rt_backend_name() -> Option<&'static str> {
+    match LAST_RT_BACKEND.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Some("software_bvh"),
+        2 => Some("hardware_ray_query"),
+        _ => None,
+    }
+}
+
 fn offline_batch_spp(width: u32, height: u32) -> u32 {
     let pixels = u64::from(width.max(1)) * u64::from(height.max(1));
     let budget = (OFFLINE_RAY_BUDGET_PER_SUBMIT / pixels) as u32;
@@ -574,6 +590,10 @@ impl StudioPathTracer {
             .write_buffer(&self.pt_uniforms, 0, bytemuck::bytes_of(&uniforms));
 
         let use_hw = self.select_backend(style);
+        LAST_RT_BACKEND.store(
+            if use_hw { 2 } else { 1 },
+            std::sync::atomic::Ordering::Relaxed,
+        );
         self.encode_trace_pass(encoder, use_hw);
         self.sample_count = self.sample_count.saturating_add(1);
         self.encode_denoise_and_tonemap(encoder);
@@ -708,6 +728,10 @@ impl StudioPathTracer {
         self.upload_bvh(&cpu_bvh);
         self.reset_accumulation();
         let use_hw = self.select_backend(style);
+        LAST_RT_BACKEND.store(
+            if use_hw { 2 } else { 1 },
+            std::sync::atomic::Ordering::Relaxed,
+        );
 
         // Dispatch progressive samples deterministically in TDR-safe batches.
         let max_batch = offline_batch_spp(self.width, self.height);
