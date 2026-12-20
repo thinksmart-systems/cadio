@@ -450,10 +450,7 @@ impl Session {
                         .get("target")
                         .is_some_and(|ids| ids.iter().any(|id| mates.contains(id)));
                 }
-                record
-                    .resolved
-                    .get("created")
-                    .is_some_and(|ids| ids.iter().any(|id| sources.contains(id)))
+                super::parameters::parameter_owners(record).any(|id| sources.contains(id))
             })
             .map(|record| record.id.as_str())
             .collect();

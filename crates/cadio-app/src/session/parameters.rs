@@ -1,5 +1,17 @@
 use super::*;
 
+/// Match a binding by its command, the features it created, or the
+/// existing features it edited in place (for example, a tool placement).
+pub(super) fn parameter_owners(record: &cadio_model::Record) -> impl Iterator<Item = &str> {
+    std::iter::once(record.id.as_str()).chain(
+        ["created", "target"]
+            .into_iter()
+            .filter_map(|key| record.resolved.get(key))
+            .flatten()
+            .map(String::as_str),
+    )
+}
+
 impl Session {
     /// Named parameter expressions declared on this document.
     pub fn parameters(&self) -> &std::collections::BTreeMap<String, String> {
@@ -83,15 +95,7 @@ impl Session {
     ) -> Option<(usize, &cadio_design::AstOwnership)> {
         let bindings = self.document.ast_bindings.as_ref()?;
         for (record_index, record) in self.program.iter().enumerate().rev() {
-            let matches_record = record.id == feature_id
-                || record
-                    .resolved
-                    .get("created")
-                    .is_some_and(|ids| ids.iter().any(|id| id == feature_id))
-                || record
-                    .resolved
-                    .get("target")
-                    .is_some_and(|ids| ids.iter().any(|id| id == feature_id))
+            let matches_record = parameter_owners(record).any(|id| id == feature_id)
                 || record.params.get("id").and_then(serde_json::Value::as_str) == Some(feature_id);
             if !matches_record {
                 continue;
@@ -107,15 +111,7 @@ impl Session {
     /// driven by an active document parameter binding.
     pub fn binding_for_feature_param(&self, feature_id: &str, key: &str) -> Option<(&str, &str)> {
         for record in self.program.iter().rev() {
-            let matches_record = record.id == feature_id
-                || record
-                    .resolved
-                    .get("created")
-                    .is_some_and(|ids| ids.iter().any(|id| id == feature_id))
-                || record
-                    .resolved
-                    .get("target")
-                    .is_some_and(|ids| ids.iter().any(|id| id == feature_id));
+            let matches_record = parameter_owners(record).any(|id| id == feature_id);
             if !matches_record {
                 continue;
             }

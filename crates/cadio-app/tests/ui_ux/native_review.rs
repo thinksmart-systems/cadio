@@ -426,6 +426,7 @@ fn the_inspector_follows_the_selected_occurrence_back_to_its_stock() {
         .unwrap();
     for (name, expr, target, binding) in [
         ("H", "30", "h1.above", "H - 15"),
+        ("dx", "1", "h5.x", "dx"),
         ("other", "8", "f6.width", "other"),
     ] {
         app.call("doc.set_parameter", json!({"name":name,"expr":expr}))
@@ -444,6 +445,7 @@ fn the_inspector_follows_the_selected_occurrence_back_to_its_stock() {
     app.call("select.face", json!({"entity":"f5","index":0}))
         .unwrap();
     assert_eq!(app.text_count("Inputs · f5 · base"), 1);
+    assert_eq!(app.text_count("• dx"), 1);
     assert_eq!(app.text_count("• H"), 1);
     assert_eq!(app.text_count("• other"), 0);
     app.call("doc.activate_configuration", json!({"name":"Tall"}))
@@ -451,6 +453,7 @@ fn the_inspector_follows_the_selected_occurrence_back_to_its_stock() {
     app.call("select.face", json!({"entity":"f5","index":0}))
         .unwrap();
     assert_eq!(app.text_count("Inputs · f5 · Tall"), 1);
+    assert_eq!(app.text_count("• dx"), 1);
     assert_eq!(app.input_value("inspector:param:H:input"), "30");
     assert!(app.text_count("38.000") > 0);
     assert!(app.text_count("Base") > 0 && app.text_count("Active") > 0);
@@ -458,6 +461,7 @@ fn the_inspector_follows_the_selected_occurrence_back_to_its_stock() {
     app.call("select.face", json!({"entity":"f6","index":0}))
         .unwrap();
     assert_eq!(app.text_count("• H"), 0);
+    assert_eq!(app.text_count("• dx"), 0);
     assert_eq!(app.text_count("• other"), 1);
     assert!(app.has("inspector:param:H:input"));
     app.call("select.clear", json!({})).unwrap();
