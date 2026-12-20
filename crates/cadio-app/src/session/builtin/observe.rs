@@ -919,13 +919,18 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
                     code: "intersecting".to_owned(),
                     severity: "error".to_owned(),
                     message: format!(
-                        "bodies `{}` and `{}` intersect (overlap volume {:.4} {unit}³)",
+                        "bodies `{}` and `{}` intersect ({}overlap volume {:.4} {unit}³)",
                         edge.a,
                         edge.b,
+                        if edge.overlap_approximate {
+                            "estimated "
+                        } else {
+                            ""
+                        },
                         edge.overlap_volume.unwrap_or(0.0)
                     ),
                     bodies: vec![edge.a.clone(), edge.b.clone()],
-                    value: edge.overlap_depth.or(edge.overlap_volume),
+                    value: edge.overlap_volume,
                 });
                 "INTERSECTING"
             }

@@ -704,3 +704,52 @@ pub fn product()->Result<Assembly,String> {
         }
     }
 }
+
+#[test]
+fn lint_reports_the_measured_quantity_and_keeps_estimates_explicit() {
+    let registry = Registry::new(builtin());
+    for approximate in [false, true] {
+        let mut doc = Session::new();
+        for radius in [20., 23.99] {
+            if approximate {
+                call_headless(
+                    &registry,
+                    &mut doc,
+                    "doc.torus",
+                    json!({"major_radius":radius,"minor_radius":2.}),
+                );
+            } else {
+                call_headless(
+                    &registry,
+                    &mut doc,
+                    "doc.create_body",
+                    json!({"width":10.,"height":10.,"above":5.,"below":5.}),
+                );
+            }
+        }
+        let x = if approximate { 0. } else { 9. };
+        call_headless(&registry, &mut doc, "doc.place", json!({"id":"f2","x":x}));
+        let result = call_headless(
+            &registry,
+            &mut doc,
+            "observe.lint",
+            json!({"include_contacts":true}),
+        );
+        let finding = &result["findings"][0];
+        let edge = &result["contacts"][0];
+        assert_eq!(finding["code"], "intersecting");
+        assert_eq!(finding["value"], edge["overlap_volume"]);
+        assert_eq!(
+            finding["message"].as_str().unwrap().contains("estimated"),
+            approximate
+        );
+        if approximate {
+            assert_eq!(edge["overlap_approximate"], true);
+            assert!(edge["overlap_depth"].is_null());
+            assert!(edge["overlap_resolution"].as_f64().unwrap() > 0.);
+        } else {
+            assert!((edge["overlap_depth"].as_f64().unwrap() - 1.).abs() < 1e-6);
+            assert!((finding["value"].as_f64().unwrap() - 100.).abs() < 1e-6);
+        }
+    }
+}
