@@ -332,3 +332,51 @@ fn a_clean_fit_before_the_rollback_bar_cannot_clear_a_later_clash() {
     app.call("doc.rollback", json!({"index":3})).unwrap();
     assert_eq!(app.text_count("overlap volume"), 0);
 }
+
+#[test]
+fn recovery_replaces_the_checked_document_even_at_the_same_history_position() {
+    let tmp = super::tab_contract::TempDirGuard::new("recover-fit");
+    cadio_app::session::program::with_data_dir(&tmp.0, || {
+        let save_pair = |name: &str, x: f64| {
+            let mut doc = Workbench::new();
+            for _ in 0..2 {
+                doc.call(
+                    "doc.create_body",
+                    json!({"width":10.,"height":10.,"below":1.,"above":1.}),
+                )
+                .unwrap();
+            }
+            doc.call("doc.place", json!({"id":"f2","x":x})).unwrap();
+            doc.call(
+                "doc.fit",
+                json!({"a":"f1","b":"f2","declared":0.,"tolerance":0.001}),
+            )
+            .unwrap();
+            let path = tmp.0.join(name);
+            doc.call("doc.save", json!({"path":path})).unwrap();
+            path
+        };
+        let seated = save_pair("seated.cadio", 10.);
+        let floating = save_pair("floating.cadio", 12.);
+        let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
+        let position = |app: &crate::native_gestures::Mounted| {
+            let state = app.state.borrow();
+            (state.session().revision(), state.session().rollback())
+        };
+        app.call("doc.recover", json!({"path":seated})).unwrap();
+        let checked = position(&app);
+        app.press("inspector:check_assembly").unwrap();
+        assert_eq!(app.text_count("No assembly issues found"), 1);
+        assert!(
+            app.call("doc.recover", json!({"path":tmp.0.join("missing.cadio")}))
+                .is_err()
+        );
+        assert_eq!(position(&app), checked);
+        assert_eq!(app.text_count("No assembly issues found"), 1);
+        app.call("doc.recover", json!({"path":floating})).unwrap();
+        assert_eq!(position(&app), checked);
+        assert_eq!(app.text_count("No assembly issues found"), 0);
+        app.press("inspector:check_assembly").unwrap();
+        assert_eq!(app.text_count("but measures 2"), 1);
+    });
+}

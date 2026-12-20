@@ -26,3 +26,9 @@ The native inspector SHALL offer an explicit assembly check when a fit declarati
 - **WHEN** the user checks a seated pair and rolls forward to include an interfering body
 - **THEN** the clean result disappears and checking again reports interference
 - **AND** rolling back past the interfering body hides the previous interference result
+
+#### Scenario: A recovered document has the same history position
+
+- **WHEN** the user recovers a different assembly with the same revision and rollback position
+- **THEN** the previous report disappears and checking again evaluates the recovered geometry
+- **AND** a failed recovery keeps the current document and its report

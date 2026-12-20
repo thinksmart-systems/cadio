@@ -3,3 +3,4 @@
 - [x] Operate the native window with a floating, seated and intersecting lid.
 - [x] Verify configuration invalidation and missing partners through the mounted inspector.
 - [x] Verify clean and interfering reports follow the evaluated history prefix in both directions.
+- [x] Check successful and refused recovery at the same revision and rollback position with independent STEP measurements.
