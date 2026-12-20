@@ -6,3 +6,4 @@
 - [x] Check the nested instance path and the upstream inputs of a configured expression.
 - [x] Check root placement, chained offsets and replacement of a bound offset in the mounted inspector.
 - [x] Check linear and circular members, an individually moved member and a mirrored part against their sources.
+- [x] Check referenced profiles and a pattern generated from the last body of a mate chain.

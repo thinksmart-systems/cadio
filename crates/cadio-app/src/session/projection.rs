@@ -416,6 +416,7 @@ impl Session {
             .collect();
         let mut pending = vec![selected.to_owned()];
         let mut sources = BTreeSet::new();
+        let mut profiles = BTreeSet::new();
         let mut placements = BTreeSet::new();
         while let Some(id) = pending.pop() {
             // Resolve each operand exactly as for export. An instance uses
@@ -437,9 +438,15 @@ impl Session {
                 pending.push(source);
             } else {
                 pending.extend(projected_sources(recipe).ok()?);
+                for source in section_profiles(recipe) {
+                    let profile = features.get(source)?;
+                    if profiles.insert(source) {
+                        pending.extend(projected_sources(profile.recipe.as_ref()?).ok()?);
+                    }
+                }
             }
         }
-        let inputs = self.named_body_inputs(&sources, placements)?;
+        let inputs = self.named_body_inputs(&sources, &profiles, placements)?;
         (!inputs.is_empty()).then(|| (selected.to_owned(), inputs))
     }
 
@@ -808,6 +815,30 @@ pub(super) fn has_projections(recipe: &Recipe) -> bool {
         .get("projections")
         .and_then(serde_json::Value::as_array)
         .is_some_and(|projections| !projections.is_empty())
+}
+
+/// These operations read an outline in its sketch plane. Its solid
+/// extrusion and independent assembly placement are not section inputs.
+fn section_profiles(recipe: &Recipe) -> impl Iterator<Item = &str> {
+    use cadio_model::commands::{EXTRUDE_TO_LIMIT, LOFT, SWEEP};
+    let p = &recipe.params;
+    let single = match recipe.command.as_str() {
+        EXTRUDE_TO_LIMIT => p.get("profile"),
+        SWEEP => p.get("profile").or_else(|| p.get("on")),
+        _ => None,
+    };
+    let sections = (recipe.command == LOFT)
+        .then(|| p["sections"].as_array())
+        .flatten();
+    single
+        .and_then(serde_json::Value::as_str)
+        .into_iter()
+        .chain(
+            sections
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s.get("feature")?.as_str()),
+        )
 }
 
 fn projected_sources(recipe: &Recipe) -> Result<impl Iterator<Item = String>, String> {

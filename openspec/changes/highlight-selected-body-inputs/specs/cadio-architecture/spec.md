@@ -44,3 +44,13 @@ The inspector SHALL identify the selected feature and current configuration when
 - **WHEN** the user selects a generated member
 - **THEN** its inputs reflect the generating operation and any later placement override
 - **AND** selecting the original part does not highlight parameters used only for the generated members
+
+#### Scenario: A solid reuses another feature's profile
+
+- **WHEN** the user selects a loft, a sweep or an extrusion using a referenced section
+- **THEN** the inspector includes the outline inputs and excludes the original solid's thickness and independent placement
+
+#### Scenario: An array starts from a constrained part
+
+- **WHEN** the user selects a generated member whose seed inherits a pose from a mate
+- **THEN** the inspector traces that pose through the same mate chain as the seed

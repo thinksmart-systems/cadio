@@ -16,6 +16,7 @@ impl Session {
     pub(super) fn named_body_inputs(
         &self,
         shapes: &BTreeSet<String>,
+        profiles: &BTreeSet<&str>,
         placements: BTreeSet<String>,
     ) -> Option<BTreeSet<String>> {
         use cadio_model::commands::{
@@ -74,11 +75,26 @@ impl Session {
                         .occurrence_definition()
                         .is_none()
                     {
-                        roots.insert(seed.to_owned());
+                        let (seed_roots, seed_mates) =
+                            self.placement_inputs(BTreeSet::from([seed.to_owned()]));
+                        roots.extend(seed_roots);
+                        mates.extend(seed_mates);
                     }
                     true
                 }
-                _ => parameter_owners(record).any(|id| shapes.contains(id)),
+                _ if parameter_owners(record).any(|id| shapes.contains(id)) => true,
+                _ if parameter_owners(record).any(|id| profiles.contains(id)) => {
+                    use cadio_model::commands::{CREATE_BODY, CREATE_PROFILE};
+                    bindings.retain(|(field, _)| match record.command.as_str() {
+                        CREATE_BODY => matches!(*field, "width" | "height"),
+                        CREATE_PROFILE => !matches!(*field, "above" | "below"),
+                        "doc.create_cylinder" => *field == "radius",
+                        "doc.create_slot" => matches!(*field, "length" | "width"),
+                        _ => false,
+                    });
+                    true
+                }
+                _ => false,
             };
             if relevant {
                 expressions.extend(bindings.into_iter().map(|(_, expr)| expr));

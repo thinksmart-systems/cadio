@@ -529,6 +529,17 @@ fn a_mate_chain_carries_placement_inputs_without_inheriting_parent_dimensions() 
     assert_eq!(app.text_count("• gap"), 0);
     assert_eq!(app.text_count("• origin_x"), 1);
     assert_eq!(app.text_count("• rise"), 1);
+    app.call(
+        "doc.pattern_linear",
+        json!({"definition":"f3","direction":[1,0,0],"spacing":20,"count":2}),
+    )
+    .unwrap();
+    app.call("select.face", json!({"entity":"f6","index":0}))
+        .unwrap();
+    assert_eq!(app.text_count("• origin_x"), 1);
+    assert_eq!(app.text_count("• rise"), 1);
+    assert_eq!(app.text_count("• height"), 0);
+    assert_eq!(app.text_count("• width"), 0);
 }
 
 #[test]
@@ -649,5 +660,41 @@ fn the_mirror_plane_drives_only_the_created_body() {
         app.call("select.face", json!({"entity":id,"index":0}))
             .unwrap();
         assert_eq!(app.text_count("• axis_x"), count, "{id}");
+    }
+}
+
+#[test]
+fn a_reused_section_contributes_its_outline_without_its_solid_depth_or_placement() {
+    let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
+    app.call(
+        "doc.create_profile",
+        json!({"plane":"xy","points":[[0,0],[10,0],[10,6],[0,6]],"above":1,"below":1}),
+    )
+    .unwrap();
+    app.call("doc.place", json!({"id":"f1","x":40})).unwrap();
+    app.call(
+        "doc.loft",
+        json!({"sections":[{"feature":"f1"},{"feature":"f1","at":8}]}),
+    )
+    .unwrap();
+    app.call(
+        "doc.extrude_to_limit",
+        json!({"profile":"f1","at":15,"offset":6}),
+    )
+    .unwrap();
+    app.call(
+        "doc.sweep",
+        json!({"on":"f1","spine":{"kind":"line","start":[0,0,0],"end":[0,0,15]}}),
+    )
+    .unwrap();
+    bind_input(&mut app, "span", "10", "h1.points[1][0]", "span");
+    bind_input(&mut app, "depth", "1", "h1.above", "depth");
+    bind_input(&mut app, "shift", "40", "h2.x", "shift");
+    for id in ["f2", "f3", "f4"] {
+        app.call("select.face", json!({"entity":id,"index":0}))
+            .unwrap();
+        assert_eq!(app.text_count("• span"), 1, "{id}");
+        assert_eq!(app.text_count("• depth"), 0, "{id}");
+        assert_eq!(app.text_count("• shift"), 0, "{id}");
     }
 }
