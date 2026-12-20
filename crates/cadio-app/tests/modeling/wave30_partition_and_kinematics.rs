@@ -526,3 +526,114 @@ fn an_unmeasured_overlap_refuses_both_static_and_motion_clearance() {
         assert_eq!(session.revision(), before);
     }
 }
+
+fn mounted_box(registry: &Registry, quantity: u32) -> Session {
+    let mut session = Session::new();
+    let block = json!({"width":10,"height":10,"above":5,"below":5});
+    for (id, params) in [
+        ("doc.create_body", block.clone()),
+        (
+            "doc.occurrence",
+            json!({"definition":"f1","x":40,"quantity":quantity}),
+        ),
+        (
+            "doc.occurrence",
+            json!({"definition":"f2","x":20,"spin":90,"quantity":quantity}),
+        ),
+        ("doc.create_body", block),
+    ] {
+        dispatch(registry, &mut session, id, params);
+    }
+    session
+}
+
+#[test]
+fn nested_clash_and_lint_use_the_same_rotated_mount_and_occurrence_identity() {
+    let registry = strict_registry();
+    let mut session = mounted_box(&registry, 1);
+    // Rotating the local 40 mm offset about Z puts the instance at (20, 40).
+    for (y, overlap) in [(40, true), (0, false)] {
+        dispatch(
+            &registry,
+            &mut session,
+            "doc.place",
+            json!({"id":"f4","x":20,"y":y,"z":0}),
+        );
+        let lint = dispatch(
+            &registry,
+            &mut session,
+            "observe.lint",
+            json!({"include_contacts":true}),
+        );
+        assert_eq!(lint["clean"], !overlap);
+        for scope in [
+            json!({}),
+            json!({"a":"f3"}),
+            json!({"a":"f2","b":"f4"}),
+            json!({"a":"f1","b":"f4"}),
+        ] {
+            let report = dispatch(&registry, &mut session, "observe.clash", scope);
+            let pairs = report["clashes"].as_array().unwrap();
+            assert_eq!(pairs.len(), usize::from(overlap), "{report}");
+            if overlap {
+                assert_eq!(report["entities"], json!(["f3", "f4"]));
+                assert!((pairs[0]["overlap_volume"].as_f64().unwrap() - 1000.).abs() < 1e-6);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_unresolvable_mount_cannot_disappear_from_a_successful_check() {
+    let registry = strict_registry();
+    let mut session = mounted_box(&registry, 65536);
+    let before = session.revision();
+    for id in ["observe.lint", "observe.clash", "observe.facts"] {
+        let error = registry
+            .call(id, json!({}), &mut session, &UiSnapshot::default())
+            .expect_err("quantity product exceeds the occurrence limit")
+            .to_string();
+        assert!(
+            error.contains("f3") && error.contains("occurrence count"),
+            "{error}"
+        );
+        assert_eq!(session.revision(), before);
+    }
+}
+
+#[test]
+fn sweep_checks_the_moving_part_against_the_mounted_box() {
+    let registry = strict_registry();
+    let mut session = mounted_box(&registry, 1);
+    let frame = |id: &str| json!({"entity":id,"origin":[0.,0.,0.],"normal":[0.,0.,1.],"ref_axis":[1.,0.,0.]});
+    for (id, params) in [
+        ("doc.place", json!({"id":"f4","x":20,"y":40,"z":0})),
+        (
+            "doc.create_body",
+            json!({"width":10,"height":10,"above":5,"below":5}),
+        ),
+        ("doc.place", json!({"id":"f5","x":20,"y":40,"z":-50})),
+        (
+            "doc.mate",
+            json!({"id":"slide","parent":frame("f5"),"child":frame("f4"),"kind":{"kind":"concentric"}}),
+        ),
+    ] {
+        dispatch(&registry, &mut session, id, params);
+    }
+    let result = dispatch(
+        &registry,
+        &mut session,
+        "observe.kinematic_sweep",
+        json!({"target":"f4","waypoints":[[20,40,12],[20,40,0]]}),
+    );
+    assert_eq!(result["has_clash"], true, "{result}");
+    assert!(
+        result["waypoints"][0]["colliding_pairs"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let hit = &result["waypoints"][1]["colliding_pairs"][0];
+    assert_eq!((&hit["a"], &hit["b"]), (&json!("f3"), &json!("f4")));
+    assert!((hit["overlap_volume"].as_f64().unwrap() - 1000.).abs() < 1e-6);
+}

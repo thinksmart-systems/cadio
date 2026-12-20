@@ -684,12 +684,9 @@ pub struct LintResult {
 
 fn compile_session_facts(session: &Session, id: Option<&str>) -> Result<FactsResult, CommandError> {
     let tolerance = cadio_model::Tolerance::default();
-    let active: Vec<crate::session::links::PlacedBody<'_>> = session
-        .computed_features()
-        .iter()
-        .filter(|f| !f.suppressed && !f.hidden)
-        .filter_map(|f| crate::session::links::placed_body(session, f, |feat| feat.placement))
-        .collect();
+    let active = session
+        .visible_placements()
+        .map_err(CommandError::Refused)?;
     let selected: Vec<crate::session::links::PlacedBody<'_>> = if let Some(target) = id {
         let matched: Vec<_> = active
             .into_iter()
@@ -790,7 +787,9 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
     }
 
     let tolerance = cadio_model::Tolerance::default();
-    let placed = session.visible_placements();
+    let placed = session
+        .visible_placements()
+        .map_err(CommandError::Refused)?;
     let placed_bodies: Vec<(String, Cow<'_, cadio_model::Body>)> = placed
         .iter()
         .map(|pb| (pb.feature.id.clone(), pb.placement.apply_body(pb.body)))

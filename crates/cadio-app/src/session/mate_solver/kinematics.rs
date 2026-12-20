@@ -260,18 +260,19 @@ fn placement_to_info(p: OccurrencePlacement) -> MatePlacementInfo {
 }
 
 fn evaluate_waypoint_interference(
-    active_bodies: &[(String, &Body, Placement)],
+    session: &Session,
     placements: &BTreeMap<String, MatePlacementInfo>,
 ) -> Result<(Option<f64>, Vec<KinematicClashPair>), String> {
     let tolerance = Tolerance::default();
-    let transformed: Vec<(&str, std::borrow::Cow<'_, Body>)> = active_bodies
-        .iter()
-        .map(|(id, body, fallback)| {
-            let placement = placements.get(id).map_or(*fallback, |p| {
-                Placement::from_degrees(p.x, p.y, p.z, p.spin, p.tilt, p.roll)
-            });
-            (id.as_str(), placement.apply_body(body))
+    let mut active = session.visible_placements_at(|feature| {
+        placements.get(&feature.id).map_or(feature.placement, |p| {
+            Placement::from_degrees(p.x, p.y, p.z, p.spin, p.tilt, p.roll)
         })
+    })?;
+    active.sort_by_key(|p| &p.feature.id);
+    let transformed: Vec<(&str, std::borrow::Cow<'_, Body>)> = active
+        .iter()
+        .map(|p| (p.feature.id.as_str(), p.placement.apply_body(p.body)))
         .collect();
 
     let mut min_clearance: Option<f64> = None;
@@ -322,7 +323,6 @@ pub fn sweep_assembly_kinematics(
 
     let base = session.build_base_placements();
     let mut current = BTreeMap::new();
-    let mut active_bodies: Vec<(String, &Body, Placement)> = Vec::new();
     for feature in session.computed_features() {
         if feature.suppressed {
             continue;
@@ -333,11 +333,7 @@ pub fn sweep_assembly_kinematics(
                 feature.placement.to_occurrence_placement(),
             );
         }
-        if let Some(body) = feature.body.as_ref() {
-            active_bodies.push((feature.id.clone(), body, feature.placement));
-        }
     }
-    active_bodies.sort_by(|(a, _, _), (b, _, _)| a.cmp(b));
 
     let active_mates: Vec<AssemblyMate> = session
         .document
@@ -412,7 +408,7 @@ pub fn sweep_assembly_kinematics(
         }
 
         let (wp_min_clearance, colliding_pairs) = if params.check_interference {
-            evaluate_waypoint_interference(&active_bodies, &placements)
+            evaluate_waypoint_interference(session, &placements)
                 .map_err(|error| format!("waypoint {}: {error}", waypoints.len() + 1))?
         } else {
             (None, Vec::new())

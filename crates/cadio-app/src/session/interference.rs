@@ -1,39 +1,19 @@
 use super::*;
 
 impl Session {
-    /// Resolve a feature ID or definition name to active, visible body features for clash checks.
-    fn resolve_clash_targets(&self, name: &str) -> Result<Vec<&Feature>, String> {
-        let computed = self.computed_features();
-        let direct: Vec<&Feature> = computed
-            .iter()
-            .filter(|feature| {
-                feature.id == name
-                    && !feature.suppressed
-                    && !feature.hidden
-                    && feature.body.is_some()
-            })
-            .collect();
-        if !direct.is_empty() {
-            return Ok(direct);
+    fn resolve_clash_targets(
+        &self,
+        placed: &[links::PlacedBody<'_>],
+        name: &str,
+    ) -> Result<Vec<usize>, String> {
+        let targets = self.placement_indices(placed, name);
+        if !targets.is_empty() {
+            return Ok(targets);
         }
-        let occurrences: Vec<&Feature> = computed
-            .iter()
-            .filter(|feature| {
-                !feature.suppressed
-                    && !feature.hidden
-                    && feature.body.is_some()
-                    && feature
-                        .occurrence()
-                        .is_some_and(|occ| occ.definition == name)
-            })
-            .collect();
-        if !occurrences.is_empty() {
-            return Ok(occurrences);
-        }
-        let Some(feature) = self.document.features.iter().find(|f| f.id == name) else {
+        let Some(feature) = self.document_feature(name) else {
             return Err(format!("no feature `{name}`"));
         };
-        if !computed.iter().any(|f| f.id == name) {
+        if !self.computed_features().iter().any(|f| f.id == name) {
             return Err(format!("`{name}` is rolled back"));
         }
         if feature.suppressed {
@@ -45,11 +25,41 @@ impl Session {
         Err(format!("`{name}` has no body to check for interference"))
     }
 
-    pub(super) fn visible_placements(&self) -> Vec<links::PlacedBody<'_>> {
+    pub(super) fn visible_placements(&self) -> Result<Vec<links::PlacedBody<'_>>, String> {
+        self.visible_placements_at(|f| f.placement)
+    }
+
+    pub(super) fn visible_placements_at(
+        &self,
+        placement: impl Fn(&Feature) -> Placement,
+    ) -> Result<Vec<links::PlacedBody<'_>>, String> {
         self.computed_features()
             .iter()
             .filter(|f| !f.suppressed && !f.hidden)
-            .filter_map(|f| links::placed_body(self, f, |feature| feature.placement))
+            .filter_map(|f| {
+                links::try_placed_body(self, f, &placement)
+                    .map_err(|e| format!("cannot resolve placement of `{}`: {e}", f.id))
+                    .transpose()
+            })
+            .collect()
+    }
+
+    fn placement_indices(&self, placed: &[links::PlacedBody<'_>], name: &str) -> Vec<usize> {
+        let name = self.resolve_feature_alias(name);
+        placed
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                // A named definition can itself be a mounted subassembly.
+                if p.definition == name {
+                    return Some(i);
+                }
+                let mut f = p.feature;
+                while f.id != name && f.id != p.definition {
+                    f = self.document_feature(f.occurrence_definition()?)?;
+                }
+                (f.id == name).then_some(i)
+            })
             .collect()
     }
 
@@ -60,10 +70,9 @@ impl Session {
         placed: &'a [links::PlacedBody<'a>],
         name: &str,
     ) -> Vec<&'a links::PlacedBody<'a>> {
-        let name = self.resolve_feature_alias(name);
-        placed
-            .iter()
-            .filter(|p| p.feature.id == name || p.definition == name)
+        self.placement_indices(placed, name)
+            .into_iter()
+            .map(|i| &placed[i])
             .collect()
     }
 
@@ -73,85 +82,49 @@ impl Session {
         a: Option<&str>,
         b: Option<&str>,
     ) -> Result<ClashReport, String> {
-        let active: Vec<&Feature> = self
-            .computed_features()
-            .iter()
-            .filter(|feature| !feature.suppressed && !feature.hidden && feature.body.is_some())
-            .collect();
-        let mut pairs: Vec<(&Feature, &Feature)> = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
-        fn push_unique<'a>(
-            pairs: &mut Vec<(&'a Feature, &'a Feature)>,
-            seen: &mut std::collections::BTreeSet<(String, String)>,
-            fa: &'a Feature,
-            fb: &'a Feature,
-        ) {
-            if fa.id == fb.id {
-                return;
-            }
-            let key = if fa.id <= fb.id {
-                (fa.id.clone(), fb.id.clone())
-            } else {
-                (fb.id.clone(), fa.id.clone())
-            };
-            if seen.insert(key) {
-                pairs.push((fa, fb));
-            }
-        }
-        match (a, b) {
-            (Some(a_name), Some(b_name)) => {
-                let left = self.resolve_clash_targets(a_name)?;
-                let right = self.resolve_clash_targets(b_name)?;
-                if left.len() == 1 && right.len() == 1 && left[0].id == right[0].id {
+        let active = self.visible_placements()?;
+        let mut pair_indices = Vec::new();
+        if let Some(name) = a.or(b) {
+            let left = self.resolve_clash_targets(&active, name)?;
+            let right = if let Some(target) = a.and(b) {
+                let targets = self.resolve_clash_targets(&active, target)?;
+                if left.len() == 1 && left == targets {
                     return Err("cannot check interference of a body against itself".to_owned());
                 }
-                for fa in &left {
-                    for fb in &right {
-                        push_unique(&mut pairs, &mut seen, fa, fb);
+                targets
+            } else {
+                (0..active.len()).collect()
+            };
+            let mut seen = std::collections::BTreeSet::new();
+            for i in left {
+                for &j in &right {
+                    if i != j && seen.insert((i.min(j), i.max(j))) {
+                        pair_indices.push((i, j));
                     }
                 }
             }
-            (Some(name), None) | (None, Some(name)) => {
-                let left = self.resolve_clash_targets(name)?;
-                for fa in &left {
-                    for fb in &active {
-                        push_unique(&mut pairs, &mut seen, fa, fb);
-                    }
-                }
-            }
-            (None, None) => {
-                for (i, fa) in active.iter().enumerate() {
-                    for fb in active.iter().skip(i + 1) {
-                        push_unique(&mut pairs, &mut seen, fa, fb);
-                    }
-                }
+        } else {
+            for i in 0..active.len() {
+                pair_indices.extend((i + 1..active.len()).map(|j| (i, j)));
             }
         }
 
         let tolerance = cadio_model::Tolerance::default();
-        // Pre-place each unique body once and share its BVH + separating hull across all pairs.
-        let mut id_to_idx: std::collections::BTreeMap<&str, usize> =
-            std::collections::BTreeMap::new();
-        let mut unique_ids: Vec<&str> = Vec::new();
-        let mut placed_bodies: Vec<std::borrow::Cow<'_, cadio_model::Body>> = Vec::new();
-        let mut pair_indices: Vec<(usize, usize)> = Vec::with_capacity(pairs.len());
-        for (fa, fb) in pairs {
-            let (Some(body_a), Some(body_b)) = (fa.body.as_ref(), fb.body.as_ref()) else {
-                continue;
-            };
-            let idx_a = *id_to_idx.entry(fa.id.as_str()).or_insert_with(|| {
-                let idx = placed_bodies.len();
-                unique_ids.push(fa.id.as_str());
-                placed_bodies.push(fa.placement.apply_body(body_a));
-                idx
-            });
-            let idx_b = *id_to_idx.entry(fb.id.as_str()).or_insert_with(|| {
-                let idx = placed_bodies.len();
-                unique_ids.push(fb.id.as_str());
-                placed_bodies.push(fb.placement.apply_body(body_b));
-                idx
-            });
-            pair_indices.push((idx_a, idx_b));
+        // Transform only the occurrences requested by this query.
+        let mut slots = vec![None; active.len()];
+        let mut unique_ids = Vec::new();
+        let mut placed_bodies = Vec::new();
+        let mut slot = |i: usize| {
+            *slots[i].get_or_insert_with(|| {
+                let p = &active[i];
+                unique_ids.push(p.feature.id.as_str());
+                placed_bodies.push(p.placement.apply_body(p.body));
+                placed_bodies.len() - 1
+            })
+        };
+        for (i, j) in &mut pair_indices {
+            *i = slot(*i);
+            *j = slot(*j);
         }
 
         let mut clashes = Vec::new();
@@ -220,7 +193,7 @@ impl Session {
             return cached.clone();
         }
 
-        let placed = self.visible_placements();
+        let placed = self.visible_placements().unwrap_or_default();
         let mut interfering = std::collections::BTreeSet::new();
         let tolerance = cadio_model::Tolerance::default();
         for feature in self.computed_features() {
