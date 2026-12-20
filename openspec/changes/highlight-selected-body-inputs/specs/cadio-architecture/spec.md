@@ -21,3 +21,14 @@ The inspector SHALL identify the selected feature and current configuration when
 - **WHEN** the user selects the child of the mate
 - **THEN** the inspector includes the named parameters bound to its placement constraint
 - **AND** selecting the parent or an unrelated body does not attribute that constraint to it
+
+#### Scenario: A nested instance has a different placement from its stock
+
+- **WHEN** the user selects the outer instance
+- **THEN** its inputs include the stock dimensions and the placements used by the instance path
+- **AND** the stock's independent placement stays unmarked
+
+#### Scenario: A configuration replaces a derived dimension
+
+- **WHEN** a configuration supplies a value for a dimension normally driven by an expression
+- **THEN** that dimension remains highlighted and inputs used only by its replaced expression lose their highlights

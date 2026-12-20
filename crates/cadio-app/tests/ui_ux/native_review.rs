@@ -500,3 +500,53 @@ fn a_mate_offset_drives_the_child_without_becoming_an_input_of_the_parent() {
     }
     assert_eq!(app.state.borrow().session().undo_depth(), depth);
 }
+
+#[test]
+fn a_mounted_part_uses_its_definition_dimensions_and_its_own_placement() {
+    let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
+    for (cmd, params) in [
+        (
+            "doc.create_body",
+            json!({"width":20,"height":10,"above":1,"below":1}),
+        ),
+        ("doc.place", json!({"id":"f1","x":4})),
+        ("doc.occurrence", json!({"definition":"f1","x":30})),
+        ("doc.occurrence", json!({"definition":"f2","x":40})),
+    ] {
+        app.call(cmd, params).unwrap();
+    }
+    for (name, expr) in [
+        ("pitch", "10"),
+        ("span", "pitch * 2"),
+        ("stock_x", "4"),
+        ("mount_x", "30"),
+    ] {
+        app.call("doc.set_parameter", json!({"name":name,"expr":expr}))
+            .unwrap();
+    }
+    for (target, expr) in [
+        ("h1.width", "span"),
+        ("h2.x", "stock_x"),
+        ("h3.x", "mount_x"),
+    ] {
+        app.call("doc.bind_parameter", json!({"target":target,"expr":expr}))
+            .unwrap();
+    }
+    app.call(
+        "doc.set_configuration",
+        json!({"name":"Short","parameters":{"span":12}}),
+    )
+    .unwrap();
+    for configured in [false, true] {
+        if configured {
+            app.call("doc.activate_configuration", json!({"name":"Short"}))
+                .unwrap();
+        }
+        app.call("select.face", json!({"entity":"f3","index":0}))
+            .unwrap();
+        assert_eq!(app.text_count("• span"), 1);
+        assert_eq!(app.text_count("• mount_x"), 1);
+        assert_eq!(app.text_count("• pitch"), usize::from(!configured));
+        assert_eq!(app.text_count("• stock_x"), 0);
+    }
+}

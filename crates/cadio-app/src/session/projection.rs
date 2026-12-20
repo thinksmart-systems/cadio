@@ -414,12 +414,18 @@ impl Session {
             .iter()
             .map(|feature| (feature.id.as_str(), feature))
             .collect();
-        features.get(selected)?.body.as_ref()?;
         let mut pending = vec![selected.to_owned()];
         let mut sources = BTreeSet::new();
+        let mut placements = BTreeSet::new();
         while let Some(id) = pending.pop() {
-            let feature = features.get(id.as_str())?;
-            if !sources.insert(id) {
+            // Resolve each operand exactly as for export. An instance uses
+            // the leaf's shape but only the placements along its instance path.
+            let body = placed_body(self, features.get(id.as_str())?, |f| {
+                placements.insert(f.id.clone());
+                f.placement
+            })?;
+            let feature = features.get(body.definition)?;
+            if !sources.insert(body.definition.to_owned()) {
                 continue;
             }
             let Some(recipe) = &feature.recipe else {
@@ -433,11 +439,12 @@ impl Session {
                 pending.extend(projected_sources(recipe).ok()?);
             }
         }
+        sources.extend(placements.iter().cloned());
         // A mate changes its child's pose without creating another feature.
         let mates: BTreeSet<_> = self
             .mates()
             .iter()
-            .filter(|m| sources.contains(&m.child.entity))
+            .filter(|m| placements.contains(&m.child.entity))
             .map(|m| &m.id)
             .collect();
         let records: BTreeSet<_> = self
@@ -450,20 +457,35 @@ impl Session {
                         .get("target")
                         .is_some_and(|ids| ids.iter().any(|id| mates.contains(id)));
                 }
-                super::parameters::parameter_owners(record).any(|id| sources.contains(id))
+                let owners = if record.command == "doc.place" {
+                    &placements
+                } else {
+                    &sources
+                };
+                super::parameters::parameter_owners(record).any(|id| owners.contains(id))
             })
             .map(|record| record.id.as_str())
             .collect();
-        let mut inputs = BTreeSet::new();
+        let mut expressions = Vec::new();
         for (target, expr) in self.bindings() {
             let (id, _) = cadio_model::parse_binding_target(target)?;
             if records.contains(id) || sources.contains(id) {
-                inputs.extend(
-                    cadio_model::referenced_identifiers(expr)
-                        .ok()?
-                        .into_iter()
-                        .filter(|name| self.parameters().contains_key(name)),
-                );
+                expressions.push(expr);
+            }
+        }
+        let overrides = self
+            .active_configuration()
+            .and_then(|n| self.configurations().get(n));
+        let mut inputs = BTreeSet::new();
+        while let Some(expr) = expressions.pop() {
+            for name in cadio_model::referenced_identifiers(expr).ok()? {
+                let Some(base) = self.parameters().get(&name) else {
+                    continue;
+                };
+                let overridden = overrides.is_some_and(|cfg| cfg.parameters.contains_key(&name));
+                if inputs.insert(name) && !overridden {
+                    expressions.push(base);
+                }
             }
         }
         (!inputs.is_empty()).then(|| (selected.to_owned(), inputs))
