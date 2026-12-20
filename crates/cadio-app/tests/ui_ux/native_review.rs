@@ -380,3 +380,21 @@ fn recovery_replaces_the_checked_document_even_at_the_same_history_position() {
         assert_eq!(app.text_count("but measures 2"), 1);
     });
 }
+
+#[test]
+fn an_unverified_mating_pair_does_not_display_a_clean_check() {
+    let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
+    for major in [20., 23.995] {
+        app.call("doc.torus", json!({"major_radius":major,"minor_radius":2.}))
+            .unwrap();
+    }
+    app.call("doc.place", json!({"id":"f2","x":0.})).unwrap();
+    app.call(
+        "doc.fit",
+        json!({"a":"f1","b":"f2","declared":0.,"tolerance":0.001}),
+    )
+    .unwrap();
+    app.press("inspector:check_assembly").unwrap();
+    assert_eq!(app.text_count("No assembly issues found"), 0);
+    assert_eq!(app.text_count("cannot verify interference"), 1);
+}
