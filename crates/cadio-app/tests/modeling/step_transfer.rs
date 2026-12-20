@@ -11,6 +11,7 @@ mod bore;
 use bore::{bore_at, cut_stock};
 
 mod chamfer;
+mod composed;
 mod cut_dsl;
 mod design_mounts;
 mod import_labels;
