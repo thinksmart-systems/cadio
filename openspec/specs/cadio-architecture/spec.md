@@ -952,3 +952,71 @@ A STEP part import SHALL use the filename for its default label and retain the s
 - **WHEN** identical parts with the same filename are imported from different directories, placed identically, saved and reopened
 - **THEN** their bills and STEP assembly exports match
 - **AND** the product label contains the filename without any source directory
+
+### Requirement: Current assembly findings in the native inspector
+
+The native inspector SHALL offer an explicit assembly check when a fit declaration is active. It SHALL display the result of the shared diagnostic command only for the checked document, revision and rollback position. A failed or unverified check SHALL NOT be shown as a clean result.
+
+#### Scenario: A lid sits above its declared seat
+
+- **WHEN** the user checks a lid 2 mm above a required zero clearance seat
+- **THEN** the inspector reports the measured excess clearance even without a collision
+- **AND** the user can continue editing the draft
+
+#### Scenario: The active configuration changes
+
+- **WHEN** a checked assembly changes configuration or another tab becomes active
+- **THEN** the previous result is absent from the new view
+- **AND** a new check on an interfering configuration reports overlap
+
+#### Scenario: No measurement is available
+
+- **WHEN** the partner of a declared fit is hidden
+- **THEN** the inspector reports the missing pair without claiming success
+
+#### Scenario: The rollback bar changes which bodies participate
+
+- **WHEN** the user checks a seated pair and rolls forward to include an interfering body
+- **THEN** the clean result disappears and checking again reports interference
+- **AND** rolling back past the interfering body hides the previous interference result
+
+#### Scenario: A recovered document has the same history position
+
+- **WHEN** the user recovers a different assembly with the same revision and rollback position
+- **THEN** the previous report disappears and checking again evaluates the recovered geometry
+- **AND** a failed recovery keeps the current document and its report
+
+### Requirement: Selection context for named body inputs
+
+The inspector SHALL identify the selected feature and active configuration, highlight named inputs consumed by its source recipes, and keep other parameters editable. Selection SHALL leave the design and undo history unchanged.
+
+#### Scenario: Select a configured instance of a cut shell
+- **WHEN** a user selects a face of a nested instance
+- **THEN** the inspector highlights the stock height and placements used by that instance path, excluding independent stock placement
+- **AND** it distinguishes the base expression from the active value and stops tracing expressions replaced by a configuration
+- **AND** selecting another body or clearing selection removes the previous highlights
+
+#### Scenario: Mates constrain some components of a pose
+- **WHEN** a selected child inherits motion through one or more mates
+- **THEN** its inputs include the root placement, active offsets and child placement components consumed by the solution
+- **AND** orientation-only paths exclude translation inputs, and selecting a parent excludes mates used only by its children
+
+#### Scenario: A command generates several parts
+- **WHEN** a user selects a generated member
+- **THEN** its inputs follow the generating operation, any constrained seed and subsequent placement overrides
+- **AND** selecting the original part excludes parameters used only by generated members
+
+#### Scenario: A loft, sweep or extrusion reuses an edited section
+- **WHEN** the selected body consumes another feature's outline
+- **THEN** it includes effective dimensions, segment arcs, constraints and inherited datum inputs
+- **AND** it excludes replaced fields, explicitly overridden frames, independent placement and depth of the source solid
+
+#### Scenario: A construction plane locates a geometric stop
+- **WHEN** the selected extrusion ends against another part
+- **THEN** its inputs include the local stop geometry and construction datums referenced by name or ID
+- **AND** moving the stop independently in the assembly leaves its placement unmarked
+
+#### Scenario: A section reads projected vertices before the profile changes
+- **WHEN** a loft consumes a projected profile and a later edit clears those projections
+- **THEN** the selected loft retains the projected source inputs as of the loft command
+- **AND** a later section retains the inputs of coordinates kept by a link-only edit but excludes those replaced by new points
