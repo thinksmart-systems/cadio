@@ -419,3 +419,160 @@ fn studio_rt_empty_scene_renders_backdrop_without_hardware_blas() {
     assert_eq!(img.dimensions(), (48, 36));
     assert!(img.pixels().all(|pixel| pixel.0[3] == 255));
 }
+
+#[test]
+fn studio_rt_hybrid_gbuffer_matches_pure_rt_primary_shading() {
+    let host = host_with_plate();
+    let scene = host.session().scene();
+    let mut camera = CameraState::new(cadio_viewer::Vec3::ZERO, 30.0);
+    camera.set_named_view(NamedView::Iso);
+    let viewport = Viewport::new(96.0, 72.0);
+    if let Some(bounds) = host.session().scene_bounds() {
+        camera.fit(bounds, viewport);
+    }
+    let bg = [24, 26, 30];
+    let style = CaptureStyle {
+        material: MaterialPreset::Aluminum,
+        render_mode: RenderMode::StudioRt,
+        spp: 8,
+        ground_shadow: true,
+        ..CaptureStyle::default()
+    };
+    let width = 96u32;
+    let height = 72u32;
+    let mut tracer = StudioPathTracer::new(width, height).expect("GPU device available");
+    assert!(tracer.hybrid_gbuffer_enabled());
+
+    tracer.set_hybrid_gbuffer(false);
+    let pure = tracer
+        .render_spp(&scene, &camera, bg, &style, 8)
+        .expect("pure primary-ray RT render");
+    tracer.set_hybrid_gbuffer(true);
+    let hybrid = tracer
+        .render_spp(&scene, &camera, bg, &style, 8)
+        .expect("hybrid G-buffer RT render");
+    assert_eq!(pure.len(), (width * height * 4) as usize);
+    assert_eq!(hybrid.len(), pure.len());
+
+    let pixel_count = (width * height) as usize;
+    let mut sum_abs_diff = 0.0f64;
+    let mut hybrid_non_bg = 0usize;
+    let mut pure_non_bg = 0usize;
+    let mut hybrid_min = 255.0f32;
+    let mut hybrid_max = 0.0f32;
+    let mut hybrid_cx = 0.0f64;
+    let mut hybrid_cy = 0.0f64;
+    let mut pure_cx = 0.0f64;
+    let mut pure_cy = 0.0f64;
+    let mut hybrid_edges = 0usize;
+    let corner = [f32::from(pure[0]), f32::from(pure[1]), f32::from(pure[2])];
+    for y in 0..height {
+        for x in 0..width {
+            let idx = ((y * width + x) * 4) as usize;
+            let p = &pure[idx..idx + 4];
+            let h = &hybrid[idx..idx + 4];
+            assert_eq!(h[3], 255, "hybrid RT output must be opaque");
+            for c in 0..3 {
+                sum_abs_diff += f64::from((i32::from(p[c]) - i32::from(h[c])).abs());
+            }
+            let diffs = [
+                (f32::from(h[0]) - corner[0]).abs(),
+                (f32::from(h[1]) - corner[1]).abs(),
+                (f32::from(h[2]) - corner[2]).abs(),
+            ];
+            let hybrid_luma =
+                0.2126 * f32::from(h[0]) + 0.7152 * f32::from(h[1]) + 0.0722 * f32::from(h[2]);
+            if diffs.iter().sum::<f32>() > 10.0 {
+                hybrid_non_bg += 1;
+                hybrid_min = hybrid_min.min(hybrid_luma);
+                hybrid_max = hybrid_max.max(hybrid_luma);
+                hybrid_cx += f64::from(x);
+                hybrid_cy += f64::from(y);
+            }
+            let p_diffs = [
+                (f32::from(p[0]) - corner[0]).abs(),
+                (f32::from(p[1]) - corner[1]).abs(),
+                (f32::from(p[2]) - corner[2]).abs(),
+            ];
+            if p_diffs.iter().sum::<f32>() > 10.0 {
+                pure_non_bg += 1;
+                pure_cx += f64::from(x);
+                pure_cy += f64::from(y);
+            }
+            if x + 1 < width {
+                let right = idx + 4;
+                let right_luma = 0.2126 * f32::from(hybrid[right])
+                    + 0.7152 * f32::from(hybrid[right + 1])
+                    + 0.0722 * f32::from(hybrid[right + 2]);
+                if (hybrid_luma - right_luma).abs() > 20.0 {
+                    hybrid_edges += 1;
+                }
+            }
+        }
+    }
+    let mean_abs_diff = sum_abs_diff / (pixel_count * 3) as f64;
+    assert!(
+        hybrid_non_bg > 1_000,
+        "hybrid G-buffer path must shade the model, got {hybrid_non_bg} foreground pixels"
+    );
+    assert!(
+        hybrid_max - hybrid_min > 30.0,
+        "hybrid path must preserve shading dynamic range, got {hybrid_min:.1}..{hybrid_max:.1}"
+    );
+    assert!(
+        mean_abs_diff < 10.0,
+        "hybrid G-buffer shading must match pure RT, mean abs channel diff {mean_abs_diff:.2}"
+    );
+    let coverage_delta = hybrid_non_bg.abs_diff(pure_non_bg) as f64 / pixel_count as f64;
+    assert!(
+        coverage_delta < 0.03,
+        "hybrid G-buffer coverage must match pure RT, delta {coverage_delta:.3}"
+    );
+    let hybrid_centroid = (
+        hybrid_cx / hybrid_non_bg as f64,
+        hybrid_cy / hybrid_non_bg as f64,
+    );
+    let pure_centroid = (pure_cx / pure_non_bg as f64, pure_cy / pure_non_bg as f64);
+    let centroid_shift = ((hybrid_centroid.0 - pure_centroid.0).powi(2)
+        + (hybrid_centroid.1 - pure_centroid.1).powi(2))
+    .sqrt();
+    assert!(
+        centroid_shift < 1.0,
+        "hybrid G-buffer must not shift projection, centroid shift {centroid_shift:.2}px"
+    );
+    assert!(
+        hybrid_edges > 80,
+        "hybrid G-buffer must preserve crisp shading edges, got {hybrid_edges} edge pixels"
+    );
+}
+
+#[test]
+fn studio_rt_oidn_pfm_roundtrip_and_aces_tonemap() {
+    use cadio_app::gpu::pathtrace_oidn::{read_pfm, tonemap_hdr_rgb_to_rgba8, write_pfm};
+    let width = 3u32;
+    let height = 2u32;
+    let data = vec![
+        0.0f32, 0.25, 1.0, 2.5, 4.0, 0.125, 20.0, 0.5, 0.75, 0.01, 0.02, 0.03, 1.5, 2.0, 3.0, 0.6,
+        0.7, 0.8,
+    ];
+    let path = std::env::temp_dir().join(format!("cadio-oidn-pfm-{}.pfm", std::process::id()));
+    write_pfm(&path, width, height, &data).expect("write PFM");
+    let (out_w, out_h, roundtrip) = read_pfm(&path).expect("read PFM");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!((out_w, out_h), (width, height));
+    assert_eq!(roundtrip.len(), data.len());
+    for (a, b) in data.iter().zip(roundtrip.iter()) {
+        assert!((a - b).abs() <= 1.0e-6, "PFM roundtrip {a} vs {b}");
+    }
+
+    let rgba = tonemap_hdr_rgb_to_rgba8(width, height, &data, 1.05);
+    assert_eq!(rgba.len(), (width * height * 4) as usize);
+    assert!(rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
+    // Black stays black; values above 1 tonemap into a finite sRGB range.
+    let black = tonemap_hdr_rgb_to_rgba8(1, 1, &[0.0, 0.0, 0.0], 1.05);
+    assert_eq!(black, vec![0, 0, 0, 255]);
+    let bright = tonemap_hdr_rgb_to_rgba8(1, 1, &[8.0, 8.0, 8.0], 1.05);
+    assert!(bright[0] > 180);
+    let finite = tonemap_hdr_rgb_to_rgba8(1, 1, &[f32::NAN, -2.0, f32::INFINITY], 1.05);
+    assert_eq!(finite, vec![0, 0, 0, 255]);
+}

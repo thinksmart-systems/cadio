@@ -98,6 +98,10 @@ struct TonemapUniforms {
 @group(0) @binding(7) var prev_guide_in: texture_2d<f32>;
 @group(0) @binding(8) var albedo_out: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(9) var prev_albedo_in: texture_2d<f32>;
+// Rasterized primary G-buffer (hybrid first-bounce path, bindings 15..17).
+@group(0) @binding(15) var gbuf_pos_t: texture_2d<f32>;
+@group(0) @binding(16) var gbuf_norm_mat_t: texture_2d<f32>;
+@group(0) @binding(17) var gbuf_geom_n_t: texture_2d<f32>;
 
 // --- A-Trous denoiser pass bindings (10..14) ---
 @group(0) @binding(10) var<uniform> dn: DenoiseUniforms;
@@ -573,6 +577,66 @@ struct HitInfo {
     material_index: u32,
 };
 
+fn miss_hit() -> HitInfo {
+    return HitInfo(false, T_MAX, vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), 0u);
+}
+
+struct GbufQuery {
+    // 0 = fall back to exact jittered primary ray, 1 = all-miss sky/ground, 2 = interior hit.
+    kind: u32,
+    hit: HitInfo,
+    pos: vec3<f32>,
+};
+
+fn query_gbuffer(center: vec2<i32>) -> GbufQuery {
+    var q: GbufQuery;
+    q.kind = 0u;
+    q.hit = miss_hit();
+    q.pos = vec3<f32>(0.0);
+    let min_c = vec2<i32>(0, 0);
+    let max_c = vec2<i32>(i32(pt.dims.x) - 1, i32(pt.dims.y) - 1);
+    let c = textureLoad(gbuf_pos_t, center, 0);
+    let cn = textureLoad(gbuf_norm_mat_t, center, 0);
+    let cg = textureLoad(gbuf_geom_n_t, center, 0);
+    let pl_xy = clamp(center + vec2<i32>(-1, 0), min_c, max_c);
+    let pr_xy = clamp(center + vec2<i32>(1, 0), min_c, max_c);
+    let pu_xy = clamp(center + vec2<i32>(0, -1), min_c, max_c);
+    let pd_xy = clamp(center + vec2<i32>(0, 1), min_c, max_c);
+    let pl = textureLoad(gbuf_pos_t, pl_xy, 0);
+    let pr = textureLoad(gbuf_pos_t, pr_xy, 0);
+    let pu = textureLoad(gbuf_pos_t, pu_xy, 0);
+    let pd = textureLoad(gbuf_pos_t, pd_xy, 0);
+    let all_hit = c.w > 0.0 && pl.w > 0.0 && pr.w > 0.0 && pu.w > 0.0 && pd.w > 0.0;
+    if all_hit {
+        let nl = textureLoad(gbuf_norm_mat_t, pl_xy, 0);
+        let nr = textureLoad(gbuf_norm_mat_t, pr_xy, 0);
+        let nu = textureLoad(gbuf_norm_mat_t, pu_xy, 0);
+        let nd = textureLoad(gbuf_norm_mat_t, pd_xy, 0);
+        let depth_ok = abs(pl.w - c.w) < 0.05 * c.w
+            && abs(pr.w - c.w) < 0.05 * c.w
+            && abs(pu.w - c.w) < 0.05 * c.w
+            && abs(pd.w - c.w) < 0.05 * c.w;
+        let normal_ok = dot(nl.xyz, cn.xyz) > 0.92
+            && dot(nr.xyz, cn.xyz) > 0.92
+            && dot(nu.xyz, cn.xyz) > 0.92
+            && dot(nd.xyz, cn.xyz) > 0.92;
+        let mat_ok = abs(nl.w - cn.w) < 0.5
+            && abs(nr.w - cn.w) < 0.5
+            && abs(nu.w - cn.w) < 0.5
+            && abs(nd.w - cn.w) < 0.5;
+        if depth_ok && normal_ok && mat_ok {
+            q.kind = 2u;
+            q.pos = c.xyz;
+            q.hit.hit = true;
+            q.hit.t = c.w;
+            q.hit.normal = normalize(cn.xyz);
+            q.hit.geom_normal = normalize(cg.xyz);
+            q.hit.material_index = u32(round(cn.w));
+        }
+    }
+    return q;
+}
+
 fn is_clipped(p: vec3<f32>) -> bool {
     let cp = pt.clip_plane;
     let clip_active = dot(cp.xyz, cp.xyz) > 1.0e-8;
@@ -827,6 +891,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ray_eps = max(pt.ground_info.z * 2.0e-4, 2.0e-4);
 
     var radiance_sum = vec3<f32>(0.0);
+    var lum_sq_sum: f32 = 0.0;
     var batch_guide = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     var batch_albedo = vec3<f32>(1.0);
 
@@ -865,7 +930,21 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         var prev_is_delta: bool = false;
 
         for (var bounce: u32 = 0u; bounce < MAX_BOUNCES; bounce = bounce + 1u) {
-            let hit = intersect_bvh(ray_origin, ray_dir, T_MAX);
+            var hit = miss_hit();
+            var gbuf_hit_pos = vec3<f32>(0.0);
+            var use_gbuf_hit_pos = false;
+            if bounce == 0u && pt.batch_info.y != 0u {
+                let q = query_gbuffer(vec2<i32>(i32(gid.x), i32(gid.y)));
+                if q.kind == 2u {
+                    hit = q.hit;
+                    gbuf_hit_pos = q.pos;
+                    use_gbuf_hit_pos = true;
+                } else if q.kind == 0u {
+                    hit = intersect_bvh(ray_origin, ray_dir, T_MAX);
+                }
+            } else {
+                hit = intersect_bvh(ray_origin, ray_dir, T_MAX);
+            }
             let t_ground = intersect_ground(ray_origin, ray_dir, world_up);
             let hit_ground = t_ground > T_MIN && (!hit.hit || t_ground < hit.t);
 
@@ -942,7 +1021,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 break;
             }
 
-            let hit_pos = ray_origin + ray_dir * hit.t;
+            let hit_pos = select(ray_origin + ray_dir * hit.t, gbuf_hit_pos, use_gbuf_hit_pos);
             let front_face = dot(hit.geom_normal, -ray_dir) >= 0.0;
             var n = select(-hit.normal, hit.normal, dot(hit.normal, -ray_dir) >= 0.0);
             let geom_n = select(-hit.geom_normal, hit.geom_normal, front_face);
@@ -1097,6 +1176,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
         // Clamp extreme fireflies on primary radiance
         radiance = clamp(radiance, vec3<f32>(0.0), vec3<f32>(20.0));
+        let sample_lum = dot(radiance, vec3<f32>(0.2126, 0.7152, 0.0722));
+        lum_sq_sum = lum_sq_sum + sample_lum * sample_lum;
         radiance_sum = radiance_sum + radiance;
 
         if s == 0u {
@@ -1112,11 +1193,18 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let coord = vec2<i32>(i32(gid.x), i32(gid.y));
     var accumulated: vec4<f32>;
     if sample_idx == 0u {
-        accumulated = vec4<f32>(radiance_sum / f32(batch_spp), 1.0);
+        accumulated = vec4<f32>(
+            radiance_sum / f32(batch_spp),
+            lum_sq_sum / f32(batch_spp),
+        );
     } else {
         let prev = textureLoad(accum_in, coord, 0);
         let total = f32(sample_idx + batch_spp);
-        accumulated = vec4<f32>((prev.rgb * f32(sample_idx) + radiance_sum) / total, 1.0);
+        let prev_n = f32(sample_idx);
+        accumulated = vec4<f32>(
+            (prev.rgb * prev_n + radiance_sum) / total,
+            (prev.a * prev_n + lum_sq_sum) / total,
+        );
     }
 
     var out_guide = batch_guide;
@@ -1141,6 +1229,10 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // --- Pass 2: Edge-Preserving A-Trous Spatial Denoiser ---
+fn luminance(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
 fn b3_weight(d: i32) -> f32 {
     let ad = abs(d);
     if ad == 0 {
@@ -1159,17 +1251,53 @@ fn atrous_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let center = vec2<i32>(i32(gid.x), i32(gid.y));
-    let c0_raw = textureLoad(denoise_in, center, 0).rgb;
+    let c0_sample = textureLoad(denoise_in, center, 0);
+    let c0_raw = c0_sample.rgb;
     let g0 = textureLoad(guide_in, center, 0);
     let albedo0 = max(textureLoad(denoise_albedo, center, 0).rgb, vec3<f32>(0.05));
     let demodulate = dn.demodulate_input != 0u;
     let remodulate = dn.remodulate_output != 0u;
     let c0 = select(c0_raw, c0_raw / albedo0, demodulate);
+    // First pass converts running luminance second moment to variance; later passes carry the
+    // filtered per-pixel variance in `.a`.
+    let lum0 = luminance(c0_raw);
+    var var0 = select(
+        max(c0_sample.a, 0.0),
+        max(c0_sample.a - lum0 * lum0, 0.0),
+        demodulate,
+    );
+    if demodulate && g0.w != 0.0 && var0 < 1.0e-5 {
+        // Bootstrap variance spatially on 1-spp captures / first progressive frame where m2 == lum^2.
+        var m1_sum: f32 = 0.0;
+        var m2_sum: f32 = 0.0;
+        var count: f32 = 0.0;
+        let is_g0 = g0.w < 0.0;
+        for (var sy_off: i32 = -1; sy_off <= 1; sy_off = sy_off + 1) {
+            for (var sx_off: i32 = -1; sx_off <= 1; sx_off = sx_off + 1) {
+                let sc = vec2<i32>(
+                    clamp(center.x + sx_off, 0, i32(dn.width) - 1),
+                    clamp(center.y + sy_off, 0, i32(dn.height) - 1),
+                );
+                let sg = textureLoad(guide_in, sc, 0);
+                if sg.w != 0.0 && ((sg.w < 0.0) == is_g0) {
+                    let sl = luminance(textureLoad(denoise_in, sc, 0).rgb);
+                    m1_sum = m1_sum + sl;
+                    m2_sum = m2_sum + sl * sl;
+                    count = count + 1.0;
+                }
+            }
+        }
+        if count > 1.0 {
+            let mean_l = m1_sum / count;
+            var0 = max(m2_sum / count - mean_l * mean_l, 0.0);
+        }
+    }
+    let sigma_color_eff = max(dn.sigma_color * clamp(0.35 + sqrt(var0) * 1.5, 0.35, 3.0), 1.0e-4);
 
     // Pure background sky pixels need no spatial filtering.
     if g0.w == 0.0 {
         let out_sky = select(c0, c0 * albedo0, remodulate);
-        textureStore(denoise_out, center, vec4<f32>(out_sky, 1.0));
+        textureStore(denoise_out, center, vec4<f32>(out_sky, var0));
         return;
     }
 
@@ -1178,6 +1306,7 @@ fn atrous_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let is_ground0 = z0 < 0.0;
 
     var sum_col = vec3<f32>(0.0);
+    var sum_var: f32 = 0.0;
     var sum_w: f32 = 0.0;
 
     for (var dy: i32 = -2; dy <= 2; dy = dy + 1) {
@@ -1186,7 +1315,8 @@ fn atrous_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let sy = clamp(center.y + dy * dn.step_size, 0, i32(dn.height) - 1);
             let sample_coord = vec2<i32>(sx, sy);
 
-            let c1_raw = textureLoad(denoise_in, sample_coord, 0).rgb;
+            let c1_sample = textureLoad(denoise_in, sample_coord, 0);
+            let c1_raw = c1_sample.rgb;
             let g1 = textureLoad(guide_in, sample_coord, 0);
 
             // Preserve crisp silhouette boundaries between geometry, ground, and sky.
@@ -1196,10 +1326,16 @@ fn atrous_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
             let albedo1 = max(textureLoad(denoise_albedo, sample_coord, 0).rgb, vec3<f32>(0.05));
             let c1 = select(c1_raw, c1_raw / albedo1, demodulate);
+            let lum1 = luminance(c1_raw);
+            let var1 = select(
+                max(c1_sample.a, 0.0),
+                max(c1_sample.a - lum1 * lum1, 0.0),
+                demodulate,
+            );
             let kw = b3_weight(dx) * b3_weight(dy);
             // Color distance on demodulated radiance filters Monte Carlo variance, not albedo.
             let col_dist = length(c0 - c1);
-            let w_col = exp(-col_dist / max(dn.sigma_color, 1.0e-4));
+            let w_col = exp(-col_dist / sigma_color_eff);
 
             var w_geom = 1.0;
             if !is_ground0 {
@@ -1210,13 +1346,16 @@ fn atrous_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
             let w = kw * w_col * w_geom;
             sum_col = sum_col + c1 * w;
+            sum_var = sum_var + var1 * w;
             sum_w = sum_w + w;
         }
     }
 
     let out_col = select(c0, sum_col / sum_w, sum_w > 1.0e-5);
+    let filtered_var = select(var0, sum_var / sum_w, sum_w > 1.0e-5);
+    let out_var = select(filtered_var, max(var0, filtered_var), demodulate);
     let final_col = select(out_col, out_col * albedo0, remodulate);
-    textureStore(denoise_out, center, vec4<f32>(final_col, 1.0));
+    textureStore(denoise_out, center, vec4<f32>(final_col, out_var));
 }
 
 // --- Pass 3: ACES Filmic Tonemapping + Linear-to-sRGB ---
