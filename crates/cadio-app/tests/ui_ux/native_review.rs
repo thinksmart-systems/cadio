@@ -670,6 +670,14 @@ fn each_section_reads_the_outline_and_datum_at_its_own_command() {
     app.bind_input("span", "12", "h5.params.width", "span");
     app.expect_inputs("f3", &["deck_z", "span"]);
     app.run("doc.set_params", json!({"id":"f3","params":{"width":20}}));
+    app.run("doc.rename_feature", json!({"id":"f1","name":"platform"}));
+    app.run("doc.rename_feature", json!({"id":"f2","name":"floor"}));
+    app.run(
+        "doc.create_body",
+        json!({"width":12,"height":6,"plane":"platform"}),
+    );
+    app.run("doc.rename_feature", json!({"id":"f1","name":"lower"}));
+    app.expect_inputs("f6", &["floor_z"]);
     app.expect_inputs("f3", &["deck_z"]);
     app.expect_inputs("f4", &["floor_z", "old"]);
     app.expect_inputs("f5", &["deck_z", "span"]);

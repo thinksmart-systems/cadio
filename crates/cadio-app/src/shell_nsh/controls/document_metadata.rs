@@ -78,18 +78,20 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
             }
             panel = panel.child(pane(w, "inspector:configurations", list));
         }
-        let mut heading = row().h(px(t.row_height)).child(title("PARAMETERS"));
-        if show_columns {
-            heading = heading
-                .child(caption("Base".into()).flex_1())
-                .child(caption("Active".into()));
+        let count = parameters.len();
+        let count_caption = if count == 0 {
+            "none".into()
         } else {
-            heading = heading.child(caption(if parameters.is_empty() {
-                "none".into()
-            } else {
-                parameters.len().to_string()
-            }));
-        }
+            count.to_string()
+        };
+        let heading = row().h(px(t.row_height)).child(title("PARAMETERS"));
+        let heading = if show_columns {
+            heading
+                .child(caption("Base".into()).flex_1())
+                .child(caption("Active".into()))
+        } else {
+            heading.child(caption(count_caption))
+        };
         let mut list = col()
             .gap(px(2.))
             .pt(px(5.))
@@ -127,13 +129,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
     })
 }
 
-fn parameter(
-    w: Window,
-    n: String,
-    expr: String,
-    value: Option<String>,
-    input_for_selection: bool,
-) -> View {
+fn parameter(w: Window, n: String, expr: String, value: Option<String>, selected: bool) -> View {
     let t = w.colors();
     let name = format!("inspector:param:{n}");
 
@@ -169,26 +165,23 @@ fn parameter(
         .on_submit(move |v: &str| {
             let _ = submit_parts.set_value(v);
         });
+    let label = if selected { format!("• {n}") } else { n };
     let mut line = row()
         .gap(px(3.))
         .h(px(t.control_height))
         .px(px(4.))
         .rounded(px(t.radius_control))
-        .bg(if input_for_selection {
+        .bg(if selected {
             crate::theme::nsh::accent_soft()
         } else {
             crate::theme::nsh::card()
         })
         .child(
-            text(if input_for_selection {
-                format!("• {n}")
-            } else {
-                n
-            })
-            .w(px(90.))
-            .truncate()
-            .text_size(px(t.text_caption))
-            .text_color(crate::theme::nsh::foreground),
+            text(label)
+                .w(px(90.))
+                .truncate()
+                .text_size(px(t.text_caption))
+                .text_color(crate::theme::nsh::foreground),
         )
         .child(edit);
     if let Some(value) = value {

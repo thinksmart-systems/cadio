@@ -98,12 +98,26 @@ impl Session {
             let target = record.params.get("id").and_then(serde_json::Value::as_str);
             let command = record.command.as_str();
             let relevant = match command {
+                // On crossing a rename, references made under the newer name
+                // already identify this datum. Earlier consumers still see the old name.
+                "doc.rename_feature" => {
+                    if let Some(f) = self
+                        .parameter_owners(record)
+                        .filter_map(|id| self.document_feature(id))
+                        .find(|f| f.datum.is_some())
+                        && datums.remove(record.params["name"].as_str()?.trim())
+                    {
+                        datums.insert(f.id.as_str());
+                    }
+                    continue;
+                }
                 DATUM_PLANE | DATUM_AXIS => self.parameter_owners(record).any(|id| {
-                    self.document_feature(id).is_some_and(|f| {
-                        let by_id = datums.remove(f.id.as_str());
-                        let by_name = datums.remove(f.name.as_str());
-                        by_id || by_name
-                    })
+                    let Some(f) = self.document_feature(id) else {
+                        return false;
+                    };
+                    let name = m4::datum_name(command, id, record.params["name"].as_str());
+                    let by_name = datums.remove(name.as_str());
+                    datums.remove(f.id.as_str()) || by_name
                 }),
                 FILLET | "doc.fillet_four" => {
                     // A general blend consumes the current body. Editing a
