@@ -1,0 +1,955 @@
+// Studio RT Hardware Ray-Query Path Tracer (trace_main only).
+//
+// Semantically identical to pathtrace.wgsl except intersect_bvh/intersect_shadow query the
+// hardware acceleration structure bound at @group(0) @binding(1) instead of walking the
+// software Compute BVH. StudioPathTracer dispatches this shader only on devices with
+// Features::EXPERIMENTAL_RAY_QUERY and only for unclipped (section_plane == [0; 4]) scenes;
+// section-plane (clipped) renders stay on pathtrace.wgsl.
+enable wgpu_ray_query;
+
+const PI: f32 = 3.14159265359;
+const TWO_PI: f32 = 6.28318530718;
+const INV_PI: f32 = 0.31830988618;
+const MAX_BOUNCES: u32 = 4u;
+const T_MIN: f32 = 1.0e-4;
+const T_MAX: f32 = 1.0e9;
+const INDIRECT_CLAMP: f32 = 12.0;
+
+struct PtUniforms {
+    // xyz = camera eye, w = 1.0 if orthographic else 0.0
+    cam_eye: vec4<f32>,
+    // xyz = camera forward, w = tan(fov_y/2) (persp) or half_h (ortho)
+    cam_forward: vec4<f32>,
+    // xyz = camera right, w = aspect (persp) or half_w (ortho)
+    cam_right: vec4<f32>,
+    // xyz = camera up, w = 1.0 if z_up else 0.0
+    cam_up: vec4<f32>,
+    // rgb = linear background colour, w = 1.0 if dark theme else 0.0
+    background: vec4<f32>,
+    // x = ground height along world_up, y = ground_shadow_on (1/0), z = scene_radius, w = exposure
+    ground_info: vec4<f32>,
+    // xyz = scene bounds center, w = 0.0
+    scene_center: vec4<f32>,
+    // Live section clipping plane [nx, ny, nz, w] ([0; 4] when disabled)
+    clip_plane: vec4<f32>,
+    // x = width, y = height, z = sample_index, w = tri_count
+    dims: vec4<u32>,
+    // x = samples_per_dispatch, yzw = 0
+    batch_info: vec4<u32>,
+};
+
+struct GpuTri {
+    v0: vec3<f32>,
+    material_index: u32,
+    e1: vec3<f32>,
+    _pad1: u32,
+    e2: vec3<f32>,
+    _pad2: u32,
+    n0: vec3<f32>,
+    _pad3: u32,
+    n1: vec3<f32>,
+    _pad4: u32,
+    n2: vec3<f32>,
+    _pad5: u32,
+};
+
+struct GpuMaterial {
+    base_color: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    ior: f32,
+    transmission: f32,
+    surface_kind: f32,
+};
+
+// --- Path trace pass bindings (0..9) ---
+@group(0) @binding(0) var<uniform> pt: PtUniforms;
+@group(0) @binding(1) var acc_struct: acceleration_structure;
+@group(0) @binding(2) var<storage, read> triangles: array<GpuTri>;
+@group(0) @binding(3) var<storage, read> materials: array<GpuMaterial>;
+@group(0) @binding(4) var accum_in: texture_2d<f32>;
+@group(0) @binding(5) var accum_out: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(6) var guide_out: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(7) var prev_guide_in: texture_2d<f32>;
+@group(0) @binding(8) var albedo_out: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(9) var prev_albedo_in: texture_2d<f32>;
+
+// --- PCG / Wang hash RNG ---
+fn wang_hash(seed_in: u32) -> u32 {
+    var s = (seed_in ^ 61u) ^ (seed_in >> 16u);
+    s = s * 9u;
+    s = s ^ (s >> 4u);
+    s = s * 0x27d4eb2du;
+    s = s ^ (s >> 15u);
+    return s;
+}
+
+fn pcg_next(state: ptr<function, u32>) -> u32 {
+    let old = *state;
+    *state = old * 747796405u + 2891336453u;
+    let word = ((old >> ((old >> 28u) + 4u)) ^ old) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+fn rand01(state: ptr<function, u32>) -> f32 {
+    return f32(pcg_next(state)) * (1.0 / 4294967296.0);
+}
+
+// --- Orthonormal basis (Duff et al. 2017) ---
+fn build_onb(n: vec3<f32>) -> mat3x3<f32> {
+    let s = select(-1.0, 1.0, n.z >= 0.0);
+    let a = -1.0 / (s + n.z);
+    let b = n.x * n.y * a;
+    let t = vec3<f32>(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
+    let bt = vec3<f32>(b, s + n.y * n.y * a, -n.y);
+    return mat3x3<f32>(t, bt, n);
+}
+
+fn sample_cosine_hemisphere(n: vec3<f32>, u1: f32, u2: f32) -> vec3<f32> {
+    let r = sqrt(max(u1, 0.0));
+    let phi = TWO_PI * u2;
+    let local_dir = vec3<f32>(r * cos(phi), r * sin(phi), sqrt(max(1.0 - u1, 0.0)));
+    let basis = build_onb(n);
+    return normalize(basis * local_dir);
+}
+
+// Heitz 2018 GGX visible-normal (VNDF) sampling eliminates grazing-angle weight spikes.
+fn sample_ggx_vndf(n: vec3<f32>, v: vec3<f32>, alpha: f32, u1: f32, u2: f32) -> vec3<f32> {
+    let basis = build_onb(n);
+    let ve = vec3<f32>(dot(basis[0], v), dot(basis[1], v), dot(basis[2], v));
+    let vh = normalize(vec3<f32>(alpha * ve.x, alpha * ve.y, max(ve.z, 1.0e-4)));
+    let lensq = vh.x * vh.x + vh.y * vh.y;
+    let t1 = select(
+        vec3<f32>(1.0, 0.0, 0.0),
+        vec3<f32>(-vh.y, vh.x, 0.0) * inverseSqrt(max(lensq, 1.0e-12)),
+        lensq > 1.0e-12,
+    );
+    let t2 = cross(vh, t1);
+    let r = sqrt(clamp(u1, 0.0, 1.0));
+    let phi = TWO_PI * u2;
+    let p1 = r * cos(phi);
+    let p2 = r * sin(phi);
+    let s = 0.5 * (1.0 + vh.z);
+    let q2 = (1.0 - s) * sqrt(max(1.0 - p1 * p1, 0.0)) + s * p2;
+    let nh = p1 * t1 + q2 * t2 + sqrt(max(1.0 - p1 * p1 - q2 * q2, 0.0)) * vh;
+    let h_local = normalize(vec3<f32>(alpha * nh.x, alpha * nh.y, max(nh.z, 0.0)));
+    return normalize(basis * h_local);
+}
+
+fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
+    let m = clamp(1.0 - cos_theta, 0.0, 1.0);
+    let m2 = m * m;
+    return f0 + (vec3<f32>(1.0) - f0) * (m2 * m2 * m);
+}
+
+fn g1_smith_ggx(ndotx: f32, alpha: f32) -> f32 {
+    let a2 = alpha * alpha;
+    let denom = ndotx + sqrt(a2 + (1.0 - a2) * ndotx * ndotx);
+    return (2.0 * ndotx) / max(denom, 1.0e-6);
+}
+
+fn ggx_d(ndoth: f32, alpha: f32) -> f32 {
+    let a2 = alpha * alpha;
+    let c = max(ndoth, 0.0);
+    let denom = c * c * (a2 - 1.0) + 1.0;
+    let ratio = alpha / max(denom, 1.0e-10);
+    return (ratio * ratio) * INV_PI;
+}
+
+fn bsdf_mix_pdf(
+    wo: vec3<f32>,
+    wi: vec3<f32>,
+    n: vec3<f32>,
+    alpha: f32,
+    p_spec: f32,
+    p_diff: f32,
+) -> f32 {
+    let ndotv = max(dot(n, wo), 1.0e-4);
+    let ndotl = max(dot(n, wi), 0.0);
+    let h = normalize(wo + wi);
+    let ndoth = max(dot(n, h), 0.0);
+    let pdf_vndf = (g1_smith_ggx(ndotv, alpha) * ggx_d(ndoth, alpha)) / (4.0 * ndotv);
+    return p_spec * pdf_vndf + p_diff * (ndotl / PI);
+}
+
+// --- Procedural KeyShot-Style High-Contrast Studio Softbox Rig ---
+// Crisp rectangular overhead key softbox + sharp cool rim strip + warm rear accent strip
+// separated by dark negative-fill studio void so metallic surfaces show razor-sharp reflections.
+struct Softbox {
+    center_dir: vec3<f32>,
+    up_hint: vec3<f32>,
+    half_w: f32,
+    half_h: f32,
+    feather: f32,
+    radiance: vec3<f32>,
+};
+
+fn softbox_def(i: u32) -> Softbox {
+    // 1. Primary crisp rectangular overhead key softbox (warm-neutral)
+    if i == 0u {
+        return Softbox(
+            normalize(vec3<f32>(0.26, 0.90, 0.34)),
+            vec3<f32>(0.0, 0.0, 1.0),
+            0.44,
+            0.24,
+            0.035,
+            vec3<f32>(6.6, 6.45, 6.15),
+        );
+    }
+    // 2. Sharp cool rear-left rim light strip (crisp specular silhouette edge)
+    if i == 1u {
+        return Softbox(
+            normalize(vec3<f32>(-0.34, 0.46, -0.82)),
+            vec3<f32>(0.0, 1.0, 0.0),
+            0.14,
+            0.52,
+            0.028,
+            vec3<f32>(4.1, 4.75, 5.7),
+        );
+    }
+    // 3. Sharp warm right-rear accent strip
+    if i == 2u {
+        return Softbox(
+            normalize(vec3<f32>(0.82, 0.32, -0.48)),
+            vec3<f32>(0.0, 1.0, 0.0),
+            0.12,
+            0.44,
+            0.028,
+            vec3<f32>(3.5, 2.85, 2.25),
+        );
+    }
+    // 4. Controlled soft front-left fill card (keeps dark faces readable without washing out)
+    return Softbox(
+        normalize(vec3<f32>(-0.78, 0.36, 0.51)),
+        vec3<f32>(0.0, 1.0, 0.0),
+        0.38,
+        0.26,
+        0.085,
+        vec3<f32>(1.25, 1.42, 1.68),
+    );
+}
+
+fn world_to_studio_dir(dir: vec3<f32>) -> vec3<f32> {
+    let z_up = pt.cam_up.w > 0.5;
+    return select(dir, vec3<f32>(dir.x, dir.z, -dir.y), z_up);
+}
+
+fn studio_to_world_dir(d: vec3<f32>) -> vec3<f32> {
+    let z_up = pt.cam_up.w > 0.5;
+    return select(d, vec3<f32>(d.x, -d.z, d.y), z_up);
+}
+
+fn rect_softbox_mask(d: vec3<f32>, sb: Softbox) -> f32 {
+    let ndot = dot(d, sb.center_dir);
+    if ndot <= 0.05 {
+        return 0.0;
+    }
+    let right = normalize(cross(sb.up_hint, sb.center_dir));
+    let up = cross(sb.center_dir, right);
+    let inv_z = 1.0 / ndot;
+    let u = abs(dot(d, right) * inv_z);
+    let v = abs(dot(d, up) * inv_z);
+    let mx = 1.0 - smoothstep(sb.half_w - sb.feather, sb.half_w + sb.feather, u);
+    let my = 1.0 - smoothstep(sb.half_h - sb.feather, sb.half_h + sb.feather, v);
+    return mx * my;
+}
+
+fn studio_dome(dir: vec3<f32>) -> vec3<f32> {
+    let d = world_to_studio_dir(dir);
+    let up = clamp(d.y, -1.0, 1.0);
+
+    // Dark negative-fill studio dome between softboxes for crisp dark/bright metallic contrast.
+    let is_dark = pt.background.w > 0.5;
+    let floor_col = select(vec3<f32>(0.13, 0.14, 0.16), vec3<f32>(0.015, 0.017, 0.022), is_dark);
+    let horizon_col = select(vec3<f32>(0.25, 0.27, 0.31), vec3<f32>(0.048, 0.053, 0.066), is_dark);
+    let zenith_col = select(vec3<f32>(0.15, 0.17, 0.21), vec3<f32>(0.022, 0.026, 0.036), is_dark);
+
+    return select(
+        mix(horizon_col, floor_col, clamp(-up * 1.6, 0.0, 1.0)),
+        mix(horizon_col, zenith_col, clamp(up * 1.25, 0.0, 1.0)),
+        up >= 0.0,
+    );
+}
+
+fn studio_softboxes(dir: vec3<f32>) -> vec3<f32> {
+    let d = world_to_studio_dir(dir);
+    var rad = vec3<f32>(0.0);
+    for (var i: u32 = 0u; i < 4u; i = i + 1u) {
+        let sb = softbox_def(i);
+        rad = rad + sb.radiance * rect_softbox_mask(d, sb);
+    }
+    return rad;
+}
+
+fn studio_env(dir: vec3<f32>) -> vec3<f32> {
+    return studio_dome(dir) + studio_softboxes(dir);
+}
+
+fn softbox_power(sb: Softbox) -> f32 {
+    let luma = dot(sb.radiance, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return luma * 4.0 * sb.half_w * sb.half_h;
+}
+
+fn softbox_select_prob(i: u32) -> f32 {
+    let p = softbox_power(softbox_def(i));
+    var total = 0.0;
+    for (var j: u32 = 0u; j < 4u; j = j + 1u) {
+        total = total + softbox_power(softbox_def(j));
+    }
+    return p / max(total, 1.0e-6);
+}
+
+fn softbox_pdf_one(d: vec3<f32>, sb: Softbox) -> f32 {
+    let ndot = dot(d, sb.center_dir);
+    if ndot <= 0.05 {
+        return 0.0;
+    }
+    let right = normalize(cross(sb.up_hint, sb.center_dir));
+    let up = cross(sb.center_dir, right);
+    let inv_z = 1.0 / ndot;
+    let u = abs(dot(d, right) * inv_z);
+    let v = abs(dot(d, up) * inv_z);
+    if u > sb.half_w || v > sb.half_h {
+        return 0.0;
+    }
+    return 1.0 / (4.0 * sb.half_w * sb.half_h * ndot * ndot * ndot);
+}
+
+fn softbox_nee_pdf(dir: vec3<f32>) -> f32 {
+    let d = world_to_studio_dir(dir);
+    var pdf = 0.0;
+    for (var i: u32 = 0u; i < 4u; i = i + 1u) {
+        pdf = pdf + softbox_select_prob(i) * softbox_pdf_one(d, softbox_def(i));
+    }
+    return pdf;
+}
+
+fn sample_softbox_dir(rng: ptr<function, u32>) -> vec3<f32> {
+    let r = rand01(rng);
+    var chosen: u32 = 3u;
+    var cumulative = 0.0;
+    for (var i: u32 = 0u; i < 4u; i = i + 1u) {
+        cumulative = cumulative + softbox_select_prob(i);
+        if r <= cumulative {
+            chosen = i;
+            break;
+        }
+    }
+    let sb = softbox_def(chosen);
+    let right = normalize(cross(sb.up_hint, sb.center_dir));
+    let up = cross(sb.center_dir, right);
+    let u = (rand01(rng) * 2.0 - 1.0) * sb.half_w;
+    let v = (rand01(rng) * 2.0 - 1.0) * sb.half_h;
+    let d = normalize(sb.center_dir + right * u + up * v);
+    return studio_to_world_dir(d);
+}
+
+// --- Procedural Triplanar Micro-Surface Textures ---
+// surface_kind: 0=smooth/anodized, 1=brushed metal, 2=carbon fiber 2x2 twill,
+//               3=cast iron micro-grain, 4=machined steel lathe/mill lines.
+fn hash21(p: vec2<f32>) -> f32 {
+    let q = fract(p * vec2<f32>(123.34, 456.21));
+    let r = q + dot(q, q + 45.32);
+    return fract(r.x * r.y);
+}
+
+fn value_noise2(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash21(i);
+    let b = hash21(i + vec2<f32>(1.0, 0.0));
+    let c = hash21(i + vec2<f32>(0.0, 1.0));
+    let d = hash21(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+struct MicroPlaneSample {
+    albedo_mul: f32,
+    rough_delta: f32,
+    bump_u: f32,
+    bump_v: f32,
+};
+
+// Band-limit procedural micro detail against the hit pixel footprint: features whose
+// cycles-per-pixel exceed ~0.35 fade out before Nyquist so RT never point-samples them.
+fn footprint_gain(uv_freq: vec2<f32>, footprint_p: f32) -> f32 {
+    let cycles = length(uv_freq) * footprint_p;
+    return 1.0 - smoothstep(0.35, 0.85, cycles);
+}
+
+fn sample_micro_plane(uv: vec2<f32>, kind: i32, footprint_p: f32) -> MicroPlaneSample {
+    var out: MicroPlaneSample;
+    out.albedo_mul = 1.0;
+    out.rough_delta = 0.0;
+    out.bump_u = 0.0;
+    out.bump_v = 0.0;
+
+    if kind == 1 {
+        // Brushed aluminum / metal: fine anisotropic directional streaks
+        let f1 = vec2<f32>(0.8, 26.0);
+        let f2 = vec2<f32>(2.4, 68.0);
+        let gain1 = footprint_gain(f1, footprint_p);
+        let gain2 = footprint_gain(f2, footprint_p);
+        let n1 = value_noise2(uv * f1);
+        let n2 = value_noise2(uv * f2 + vec2<f32>(13.7, 5.3));
+        let streak = (n1 - 0.5) * 0.65 * gain1 + (n2 - 0.5) * 0.35 * gain2;
+        let eps = 0.012;
+        let dv = (value_noise2((uv + vec2<f32>(0.0, eps)) * f1) - n1) * gain1;
+        out.albedo_mul = 1.0 + streak * 0.12;
+        out.rough_delta = streak * 0.11;
+        out.bump_v = clamp(dv * 1.4, -0.07, 0.07);
+    } else if kind == 2 {
+        // Carbon fiber 2x2 twill weave
+        let weave_gain = footprint_gain(vec2<f32>(2.4, 2.4), footprint_p);
+        let fiber_gain = footprint_gain(vec2<f32>(9.6, 9.6), footprint_p);
+        let wuv = uv * 2.4;
+        let cell = floor(wuv);
+        let f = fract(wuv);
+        let phase = ((i32(cell.x) + i32(cell.y)) % 4 + 4) % 4;
+        let is_warp = phase < 2;
+        let strand_u = sin(f.x * PI);
+        let strand_v = sin(f.y * PI);
+        let profile = select(strand_v, strand_u, is_warp);
+        let micro_fibers = sin(select(f.x, f.y, is_warp) * TWO_PI * 4.0) * 0.06 * fiber_gain;
+        let sheen = select(-0.22, 0.24, is_warp);
+        let weave_detail = clamp(0.76 + profile * 0.34 + sheen, 0.55, 1.42) - 1.0;
+        out.albedo_mul = clamp(1.0 + weave_detail * weave_gain + micro_fibers, 0.55, 1.42);
+        let rough = select(0.07, -0.05, is_warp) + (1.0 - profile) * 0.06;
+        out.rough_delta = rough * weave_gain;
+        let slope_u = cos(f.x * PI) * 0.14 * weave_gain;
+        let slope_v = cos(f.y * PI) * 0.14 * weave_gain;
+        out.bump_u = select(slope_u * 0.25, slope_u, is_warp);
+        out.bump_v = select(slope_v, slope_v * 0.25, is_warp);
+    } else if kind == 3 {
+        // Cast iron micro-grain: multi-octave isotropic sand-cast pitting
+        let grain_gain1 = footprint_gain(vec2<f32>(9.0, 9.0), footprint_p);
+        let grain_gain2 = footprint_gain(vec2<f32>(24.0, 24.0), footprint_p);
+        let g1 = value_noise2(uv * 9.0);
+        let g2 = value_noise2(uv * 24.0 + vec2<f32>(7.1, 19.3));
+        let grain = (g1 - 0.5) * 0.55 * grain_gain1 + (g2 - 0.5) * 0.45 * grain_gain2;
+        let eps = 0.018;
+        let gx = (value_noise2((uv + vec2<f32>(eps, 0.0)) * 24.0 + vec2<f32>(7.1, 19.3)) - g2) * grain_gain2;
+        let gy = (value_noise2((uv + vec2<f32>(0.0, eps)) * 24.0 + vec2<f32>(7.1, 19.3)) - g2) * grain_gain2;
+        out.albedo_mul = 1.0 + grain * 0.22;
+        out.rough_delta = grain * 0.18;
+        out.bump_u = clamp(gx * 0.32, -0.12, 0.12);
+        out.bump_v = clamp(gy * 0.32, -0.12, 0.12);
+    } else if kind == 4 {
+        // Machined steel: fine CNC lathe / mill toolpath ridges
+        let gain44 = footprint_gain(vec2<f32>(44.0, 44.0), footprint_p);
+        let gain88 = footprint_gain(vec2<f32>(88.0, 88.0), footprint_p);
+        let feed_gain = footprint_gain(vec2<f32>(3.0, 14.0), footprint_p);
+        let ridge = sin(uv.y * 44.0) * 0.7 * gain44 + sin(uv.y * 88.0 + 0.8) * 0.3 * gain88;
+        let feed = (value_noise2(uv * vec2<f32>(3.0, 14.0)) - 0.5) * feed_gain;
+        let slope = cos(uv.y * 44.0) * 0.065 * gain44;
+        out.albedo_mul = 1.0 + ridge * 0.065 + feed * 0.04;
+        out.rough_delta = ridge * 0.045 + feed * 0.03;
+        out.bump_v = slope;
+    }
+    return out;
+}
+
+fn pixel_footprint(path_len: f32) -> f32 {
+    let pixels_y = max(f32(pt.dims.y), 1.0);
+    if pt.cam_eye.w > 0.5 {
+        // Orthographic: cam_forward.w stores half_h, so pixel size is constant.
+        return max(2.0 * pt.cam_forward.w / pixels_y, 1.0e-5);
+    }
+    // Perspective: angular pixel size times path distance from the camera.
+    return max(2.0 * pt.cam_forward.w * max(path_len, T_MIN) / pixels_y, 1.0e-5);
+}
+
+struct MicroSurface {
+    base_color: vec3<f32>,
+    roughness: f32,
+    normal: vec3<f32>,
+};
+
+fn eval_micro_surface(
+    hit_pos: vec3<f32>,
+    n: vec3<f32>,
+    geom_n: vec3<f32>,
+    mat: GpuMaterial,
+    pixel_size: f32,
+) -> MicroSurface {
+    let kind = i32(round(mat.surface_kind));
+    if kind <= 0 {
+        return MicroSurface(mat.base_color, clamp(mat.roughness, 0.04, 1.0), n);
+    }
+
+    let aw = pow(abs(n), vec3<f32>(4.0));
+    let tw = aw / max(aw.x + aw.y + aw.z, 1.0e-5);
+    let freq = 24.0 / max(pt.ground_info.z, 1.0);
+    let p = hit_pos * freq;
+    let footprint_p = pixel_size * freq;
+
+    let sx = sample_micro_plane(p.zy, kind, footprint_p);
+    let sy = sample_micro_plane(p.xz, kind, footprint_p);
+    let sz = sample_micro_plane(p.xy, kind, footprint_p);
+
+    let albedo_mul = sx.albedo_mul * tw.x + sy.albedo_mul * tw.y + sz.albedo_mul * tw.z;
+    let rough_delta = sx.rough_delta * tw.x + sy.rough_delta * tw.y + sz.rough_delta * tw.z;
+
+    // World-space normal perturbation blended from each triplanar projection axis.
+    let perturb_x = vec3<f32>(0.0, sx.bump_v, sx.bump_u);
+    let perturb_y = vec3<f32>(sy.bump_u, 0.0, sy.bump_v);
+    let perturb_z = vec3<f32>(sz.bump_u, sz.bump_v, 0.0);
+    let perturb = perturb_x * tw.x + perturb_y * tw.y + perturb_z * tw.z;
+
+    var perturbed_n = normalize(n + perturb);
+    if dot(perturbed_n, geom_n) < 0.05 {
+        perturbed_n = normalize(mix(perturbed_n, geom_n, 0.35));
+    }
+
+    return MicroSurface(
+        clamp(mat.base_color * albedo_mul, vec3<f32>(0.005), vec3<f32>(0.99)),
+        clamp(mat.roughness + rough_delta, 0.04, 1.0),
+        perturbed_n,
+    );
+}
+
+
+// --- Hardware Ray-Query Traversal ---
+struct HitInfo {
+    hit: bool,
+    t: f32,
+    normal: vec3<f32>,
+    geom_normal: vec3<f32>,
+    material_index: u32,
+};
+
+fn intersect_bvh(origin: vec3<f32>, dir: vec3<f32>, max_dist: f32) -> HitInfo {
+    var result: HitInfo;
+    result.hit = false;
+    result.t = max_dist;
+    result.normal = vec3<f32>(0.0, 1.0, 0.0);
+    result.geom_normal = vec3<f32>(0.0, 1.0, 0.0);
+    result.material_index = 0u;
+
+    if pt.dims.w == 0u {
+        return result;
+    }
+
+    var rq: ray_query;
+    rayQueryInitialize(
+        &rq,
+        acc_struct,
+        RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xffu, T_MIN, max_dist, origin, dir),
+    );
+    while rayQueryProceed(&rq) {}
+    let intersection = rayQueryGetCommittedIntersection(&rq);
+    if intersection.kind != RAY_QUERY_INTERSECTION_TRIANGLE {
+        return result;
+    }
+    let tri_index = intersection.primitive_index;
+    if tri_index >= pt.dims.w {
+        return result;
+    }
+    let tri = triangles[tri_index];
+    let bary = intersection.barycentrics;
+    let u = bary.x;
+    let v = bary.y;
+    let w = 1.0 - u - v;
+    result.hit = true;
+    result.t = intersection.t;
+    result.normal = normalize(tri.n0 * w + tri.n1 * u + tri.n2 * v);
+    result.geom_normal = normalize(cross(tri.e1, tri.e2));
+    result.material_index = tri.material_index;
+    return result;
+}
+
+fn intersect_shadow(origin: vec3<f32>, dir: vec3<f32>, max_dist: f32) -> bool {
+    if pt.dims.w == 0u {
+        return false;
+    }
+    var rq: ray_query;
+    rayQueryInitialize(
+        &rq,
+        acc_struct,
+        RayDesc(
+            RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE,
+            0xffu,
+            T_MIN,
+            max_dist,
+            origin,
+            dir,
+        ),
+    );
+    while rayQueryProceed(&rq) {}
+    return rayQueryGetCommittedIntersection(&rq).kind
+        == RAY_QUERY_INTERSECTION_TRIANGLE;
+}
+
+fn studio_backdrop(uv: vec2<f32>, is_dark: bool) -> vec3<f32> {
+    let u = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    let center_d = length((u - vec2<f32>(0.50, 0.44)) * vec2<f32>(1.25, 1.0));
+    let spot = exp(-center_d * center_d * 2.6);
+    let vignette = clamp(1.0 - 0.30 * dot(u - vec2<f32>(0.5), u - vec2<f32>(0.5)) * 2.4, 0.68, 1.0);
+    if !is_dark {
+        let top = vec3<f32>(0.78, 0.81, 0.86);
+        let horizon = vec3<f32>(0.90, 0.92, 0.95);
+        let floor_col = vec3<f32>(0.74, 0.77, 0.82);
+        let vertical = select(
+            mix(top, horizon, smoothstep(0.0, 0.62, u.y)),
+            mix(horizon, floor_col, smoothstep(0.62, 1.0, u.y)),
+            u.y > 0.62,
+        );
+        return (vertical + vec3<f32>(0.04, 0.04, 0.045) * spot) * mix(0.92, 1.0, vignette);
+    }
+    let top = vec3<f32>(0.018, 0.022, 0.030);
+    let horizon = vec3<f32>(0.052, 0.059, 0.074);
+    let floor_col = vec3<f32>(0.020, 0.024, 0.032);
+    let vertical = select(
+        mix(top, horizon, smoothstep(0.0, 0.64, u.y)),
+        mix(horizon, floor_col, smoothstep(0.64, 1.0, u.y)),
+        u.y > 0.64,
+    );
+    return (vertical + vec3<f32>(0.018, 0.020, 0.026) * spot) * vignette;
+}
+
+fn intersect_ground(origin: vec3<f32>, dir: vec3<f32>, world_up: vec3<f32>) -> f32 {
+    if pt.ground_info.y < 0.5 || pt.dims.w == 0u {
+        return -1.0;
+    }
+    let denom = dot(dir, world_up);
+    if abs(denom) < 1.0e-6 {
+        return -1.0;
+    }
+    let t = (pt.ground_info.x - dot(origin, world_up)) / denom;
+    return select(-1.0, t, t > T_MIN);
+}
+
+// --- Primary Pass: Progressive Monte Carlo Path Tracer ---
+@compute @workgroup_size(8, 8, 1)
+fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let width = pt.dims.x;
+    let height = pt.dims.y;
+    if gid.x >= width || gid.y >= height {
+        return;
+    }
+
+    let sample_idx = pt.dims.z;
+    let batch_spp = max(pt.batch_info.x, 1u);
+    let z_up = pt.cam_up.w > 0.5;
+    let world_up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), z_up);
+    let screen_uv = vec2<f32>(
+        (f32(gid.x) + 0.5) / f32(pt.dims.x),
+        (f32(gid.y) + 0.5) / f32(pt.dims.y),
+    );
+    let backdrop_col = studio_backdrop(screen_uv, pt.background.w > 0.5);
+    let ray_eps = max(pt.ground_info.z * 2.0e-4, 2.0e-4);
+
+    var radiance_sum = vec3<f32>(0.0);
+    var batch_guide = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    var batch_albedo = vec3<f32>(1.0);
+
+    for (var s: u32 = 0u; s < batch_spp; s = s + 1u) {
+        let cur_sample = sample_idx + s;
+        var rng = wang_hash(gid.x + gid.y * width + cur_sample * 1664525u + 1013904223u);
+
+        // Subpixel jitter for anti-aliasing
+        let jx = rand01(&rng);
+        let jy = rand01(&rng);
+        let ndc_x = ((f32(gid.x) + jx) / f32(width)) * 2.0 - 1.0;
+        let ndc_y = 1.0 - ((f32(gid.y) + jy) / f32(height)) * 2.0;
+
+        var ray_origin: vec3<f32>;
+        var ray_dir: vec3<f32>;
+        if pt.cam_eye.w < 0.5 {
+            ray_origin = pt.cam_eye.xyz;
+            ray_dir = normalize(
+                pt.cam_forward.xyz
+                    + pt.cam_right.xyz * (ndc_x * pt.cam_forward.w * pt.cam_right.w)
+                    + pt.cam_up.xyz * (ndc_y * pt.cam_forward.w),
+            );
+        } else {
+            ray_origin = pt.cam_eye.xyz
+                + pt.cam_right.xyz * (ndc_x * pt.cam_right.w)
+                + pt.cam_up.xyz * (ndc_y * pt.cam_forward.w);
+            ray_dir = normalize(pt.cam_forward.xyz);
+        }
+
+        var radiance = vec3<f32>(0.0);
+        var throughput = vec3<f32>(1.0);
+        var guide = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        var primary_albedo = vec3<f32>(1.0);
+        var path_len: f32 = 0.0;
+        var prev_bsdf_pdf: f32 = 0.0;
+        var prev_is_delta: bool = false;
+
+        for (var bounce: u32 = 0u; bounce < MAX_BOUNCES; bounce = bounce + 1u) {
+            let hit = intersect_bvh(ray_origin, ray_dir, T_MAX);
+            let t_ground = intersect_ground(ray_origin, ray_dir, world_up);
+            let hit_ground = t_ground > T_MIN && (!hit.hit || t_ground < hit.t);
+
+            if hit_ground {
+                let gp = ray_origin + ray_dir * t_ground;
+                let delta = gp - pt.scene_center.xyz;
+                let horiz = delta - world_up * dot(delta, world_up);
+                let dist = length(horiz);
+                let max_r = max(pt.ground_info.z * 4.5, 1.0);
+                let fade = clamp(1.0 - smoothstep(max_r * 0.35, max_r, dist), 0.0, 1.0);
+
+                if bounce == 0u {
+                    guide = vec4<f32>(world_up, -1.0);
+                    // Soft shadow-catcher: cast an area-light-biased shadow ray into the scene.
+                    let shadow_origin = gp + world_up * max(pt.ground_info.z * 1.0e-4, 1.0e-4);
+                    let key_world = select(
+                        normalize(vec3<f32>(0.34, 0.86, 0.38)),
+                        normalize(vec3<f32>(0.34, -0.38, 0.86)),
+                        z_up,
+                    );
+                    let jitter_dir = sample_cosine_hemisphere(world_up, rand01(&rng), rand01(&rng));
+                    let shadow_dir = select(
+                        jitter_dir,
+                        normalize(mix(key_world, jitter_dir, 0.42)),
+                        rand01(&rng) < 0.65,
+                    );
+                    let occluded = intersect_shadow(shadow_origin, shadow_dir, T_MAX);
+                    let shadow_alpha = select(0.0, 0.62 * fade, occluded);
+                    let shadow_tint = backdrop_col * (1.0 - shadow_alpha);
+                    radiance = radiance + throughput * shadow_tint;
+                    break;
+                } else {
+                    // Secondary bounce hitting studio floor: soft neutral bounce plus MIS-weighted
+                    // far-horizon environment where the floor fades out (matching NEE visibility).
+                    let pdf_nee = softbox_nee_pdf(ray_dir);
+                    let p2 = prev_bsdf_pdf * prev_bsdf_pdf;
+                    let q2 = pdf_nee * pdf_nee;
+                    let w_bsdf = select(
+                        p2 / max(p2 + q2, 1.0e-12),
+                        1.0,
+                        prev_is_delta || prev_bsdf_pdf <= 0.0,
+                    );
+                    let env_col = studio_dome(ray_dir) + studio_softboxes(ray_dir) * w_bsdf;
+                    let floor_bounce = mix(backdrop_col, vec3<f32>(0.24, 0.25, 0.27), 0.35) * fade
+                        + env_col * (1.0 - fade);
+                    let contribution = throughput * floor_bounce;
+                    radiance = radiance + clamp(contribution, vec3<f32>(0.0), vec3<f32>(INDIRECT_CLAMP));
+                    break;
+                }
+            }
+
+            if !hit.hit {
+                if bounce == 0u {
+                    // Studio cyclorama gradient matching the 120fps Interactive Studio backdrop.
+                    radiance = backdrop_col;
+                    guide = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+                } else {
+                    let pdf_nee = softbox_nee_pdf(ray_dir);
+                    let p2 = prev_bsdf_pdf * prev_bsdf_pdf;
+                    let q2 = pdf_nee * pdf_nee;
+                    let w_bsdf = select(
+                        p2 / max(p2 + q2, 1.0e-12),
+                        1.0,
+                        prev_is_delta || prev_bsdf_pdf <= 0.0,
+                    );
+                    let env_col = clamp(
+                        studio_dome(ray_dir) + studio_softboxes(ray_dir) * w_bsdf,
+                        vec3<f32>(0.0),
+                        vec3<f32>(INDIRECT_CLAMP),
+                    );
+                    let contribution = throughput * env_col;
+                    radiance = radiance + clamp(contribution, vec3<f32>(0.0), vec3<f32>(INDIRECT_CLAMP));
+                }
+                break;
+            }
+
+            let hit_pos = ray_origin + ray_dir * hit.t;
+            let front_face = dot(hit.geom_normal, -ray_dir) >= 0.0;
+            var n = select(-hit.normal, hit.normal, dot(hit.normal, -ray_dir) >= 0.0);
+            let geom_n = select(-hit.geom_normal, hit.geom_normal, front_face);
+            if dot(n, geom_n) < 0.0 {
+                n = geom_n;
+            }
+
+            // Denoiser guide uses the smooth unperturbed (pre-micro) shading normal and primary
+            // depth; high-frequency micro-normal detail stays shading-only so brushed faces denoise.
+            if bounce == 0u {
+                guide = vec4<f32>(n, hit.t);
+            }
+
+            path_len = path_len + hit.t;
+            let footprint = pixel_footprint(path_len);
+            let mat = materials[hit.material_index];
+            let micro = eval_micro_surface(hit_pos, n, geom_n, mat, footprint);
+            n = micro.normal;
+            let base_color = micro.base_color;
+            if bounce == 0u {
+                primary_albedo = base_color;
+            }
+            let wo = -ray_dir;
+            let ndotv = max(dot(n, wo), 1.0e-4);
+            let roughness = micro.roughness;
+            let alpha = roughness * roughness;
+
+            let f0 = mix(vec3<f32>(0.04), base_color, mat.metallic);
+            let fresnel = fresnel_schlick(ndotv, f0);
+            let f_max = max(fresnel.x, max(fresnel.y, fresnel.z));
+            let p_spec = clamp(f_max * (0.55 + 0.45 * mat.metallic) + 0.20 * mat.metallic, 0.08, 0.96);
+
+            let p_trans_cond = select(
+                0.0,
+                clamp(mat.transmission * (1.0 - mat.metallic), 0.0, 1.0),
+                mat.transmission > 0.01,
+            );
+            let p_diff = (1.0 - p_spec) * (1.0 - p_trans_cond);
+
+            // Next Event Estimation: explicit softbox sampling evaluated independently of the
+            // continuation branch so reflective NEE and BSDF continuation integrate the exact
+            // same reflective BSDF (including transmission-attenuated diffuse for acrylics).
+            {
+                let wi_nee = sample_softbox_dir(&rng);
+                let ndotl_nee = dot(n, wi_nee);
+                if ndotl_nee > 1.0e-4 && dot(geom_n, wi_nee) > 0.0 {
+                    let shadow_origin = hit_pos + geom_n * ray_eps;
+                    var ground_transmittance = 1.0;
+                    let t_ground_nee = intersect_ground(shadow_origin, wi_nee, world_up);
+                    if t_ground_nee > T_MIN {
+                        let gp_nee = shadow_origin + wi_nee * t_ground_nee;
+                        let delta_nee = gp_nee - pt.scene_center.xyz;
+                        let horiz_nee = delta_nee - world_up * dot(delta_nee, world_up);
+                        let max_r_nee = max(pt.ground_info.z * 4.5, 1.0);
+                        let fade_nee = clamp(
+                            1.0 - smoothstep(max_r_nee * 0.35, max_r_nee, length(horiz_nee)),
+                            0.0,
+                            1.0,
+                        );
+                        ground_transmittance = 1.0 - fade_nee;
+                    }
+                    if ground_transmittance > 1.0e-4 && !intersect_shadow(shadow_origin, wi_nee, T_MAX) {
+                        let l_soft = studio_softboxes(wi_nee) * ground_transmittance;
+                        let h = normalize(wo + wi_nee);
+                        let ndoth = max(dot(n, h), 0.0);
+                        let vdoth = max(dot(wo, h), 1.0e-4);
+                        let f_h = fresnel_schlick(vdoth, f0);
+                        let d_term = ggx_d(ndoth, alpha);
+                        let g2 = g1_smith_ggx(ndotv, alpha) * g1_smith_ggx(ndotl_nee, alpha);
+                        let f_spec = (d_term * g2 * f_h) / max(4.0 * ndotv * ndotl_nee, 1.0e-6);
+                        let kd = (vec3<f32>(1.0) - fresnel) * (1.0 - mat.metallic) * (1.0 - p_trans_cond);
+                        let f_diff = kd * base_color / PI;
+                        let f_cos = (f_spec + f_diff) * ndotl_nee;
+                        let pdf_nee = softbox_nee_pdf(wi_nee);
+                        let pdf_bsdf = bsdf_mix_pdf(wo, wi_nee, n, alpha, p_spec, p_diff);
+                        let w_nee = select(
+                            (pdf_nee * pdf_nee)
+                                / max(pdf_nee * pdf_nee + pdf_bsdf * pdf_bsdf, 1.0e-12),
+                            1.0,
+                            bounce + 1u == MAX_BOUNCES,
+                        );
+                        let contribution = throughput * l_soft * f_cos * w_nee / max(pdf_nee, 1.0e-6);
+                        radiance = radiance + clamp(
+                            contribution,
+                            vec3<f32>(0.0),
+                            vec3<f32>(INDIRECT_CLAMP),
+                        );
+                    }
+                }
+            }
+
+            let xi = rand01(&rng);
+            let transmission_chosen =
+                p_trans_cond > 0.0 && xi >= p_spec && rand01(&rng) < p_trans_cond;
+
+            if xi < p_spec {
+                // GGX VNDF specular reflection (supports metal-on-metal & glossy CAD reflections)
+                let h = sample_ggx_vndf(n, wo, alpha, rand01(&rng), rand01(&rng));
+                let wi = reflect(-wo, h);
+                let ndotl = dot(n, wi);
+                if ndotl <= 1.0e-4 {
+                    break;
+                }
+                let vdoth = max(dot(wo, h), 1.0e-4);
+                let f_h = fresnel_schlick(vdoth, f0);
+                // VNDF pdf cancels D and G1(view); only Fresnel and Smith G1(light) remain.
+                let weight = (f_h * g1_smith_ggx(ndotl, alpha)) / max(p_spec, 1.0e-4);
+                throughput = throughput * clamp(weight, vec3<f32>(0.0), vec3<f32>(8.0));
+                ray_origin = hit_pos + geom_n * ray_eps;
+                let wi_dir = normalize(wi);
+                ray_dir = wi_dir;
+                prev_is_delta = false;
+                prev_bsdf_pdf = bsdf_mix_pdf(wo, wi_dir, n, alpha, p_spec, p_diff);
+            } else if transmission_chosen {
+                // Dielectric transmission / refraction (e.g. Acrylic)
+                let eta = select(mat.ior, 1.0 / mat.ior, front_face);
+                let cos_i = clamp(dot(wo, n), 0.0, 1.0);
+                let sin2_t = eta * eta * max(1.0 - cos_i * cos_i, 0.0);
+                prev_is_delta = true;
+                prev_bsdf_pdf = 0.0;
+                if sin2_t > 1.0 {
+                    let wi = reflect(-wo, n);
+                    ray_origin = hit_pos + geom_n * ray_eps;
+                    ray_dir = normalize(wi);
+                } else {
+                    let cos_t = sqrt(max(1.0 - sin2_t, 0.0));
+                    let wi = normalize(-eta * wo + (eta * cos_i - cos_t) * n);
+                    throughput = throughput * mix(vec3<f32>(1.0), base_color, 0.45);
+                    ray_origin = hit_pos - geom_n * ray_eps;
+                    ray_dir = wi;
+                }
+            } else {
+                // Lambertian diffuse GI bounce (attenuated by 1 - p_trans_cond and divided by p_diff)
+                let wi = sample_cosine_hemisphere(n, rand01(&rng), rand01(&rng));
+                let kd = (vec3<f32>(1.0) - fresnel) * (1.0 - mat.metallic);
+                throughput = throughput * (base_color * kd / max(1.0 - p_spec, 0.05));
+                ray_origin = hit_pos + geom_n * ray_eps;
+                ray_dir = wi;
+                prev_is_delta = false;
+                prev_bsdf_pdf = bsdf_mix_pdf(wo, wi, n, alpha, p_spec, p_diff);
+            }
+
+            // Russian roulette termination for deeper bounces
+            if bounce >= 2u {
+                let survive = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.1, 0.95);
+                if rand01(&rng) > survive {
+                    break;
+                }
+                throughput = throughput / survive;
+            }
+        }
+
+        // Clamp extreme fireflies on primary radiance
+        radiance = clamp(radiance, vec3<f32>(0.0), vec3<f32>(20.0));
+        radiance_sum = radiance_sum + radiance;
+
+        if s == 0u {
+            batch_guide = guide;
+            batch_albedo = primary_albedo;
+        }
+        if guide.w > 0.0 && batch_guide.w <= 0.0 {
+            batch_guide = guide;
+            batch_albedo = primary_albedo;
+        }
+    }
+
+    let coord = vec2<i32>(i32(gid.x), i32(gid.y));
+    var accumulated: vec4<f32>;
+    if sample_idx == 0u {
+        accumulated = vec4<f32>(radiance_sum / f32(batch_spp), 1.0);
+    } else {
+        let prev = textureLoad(accum_in, coord, 0);
+        let total = f32(sample_idx + batch_spp);
+        accumulated = vec4<f32>((prev.rgb * f32(sample_idx) + radiance_sum) / total, 1.0);
+    }
+
+    var out_guide = batch_guide;
+    var out_albedo = batch_albedo;
+    if sample_idx > 0u {
+        // Keep valid geometry guides stable across jittered silhouette subpixels so sky misses
+        // never erase geometry boundaries in the denoiser guide buffer.
+        let prev_guide = textureLoad(prev_guide_in, coord, 0);
+        let prev_albedo = textureLoad(prev_albedo_in, coord, 0).rgb;
+        if prev_guide.w > 0.0 {
+            out_guide = prev_guide;
+            out_albedo = prev_albedo;
+        } else if prev_guide.w < 0.0 && batch_guide.w == 0.0 {
+            out_guide = prev_guide;
+            out_albedo = prev_albedo;
+        }
+    }
+
+    textureStore(accum_out, coord, accumulated);
+    textureStore(guide_out, coord, out_guide);
+    textureStore(albedo_out, coord, vec4<f32>(out_albedo, 1.0));
+}
