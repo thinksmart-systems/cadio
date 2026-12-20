@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 mod bore;
 use bore::{bore_at, cut_stock};
 
+mod blend;
 mod chamfer;
 mod composed;
 mod cut_dsl;

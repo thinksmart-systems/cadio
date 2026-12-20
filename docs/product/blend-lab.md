@@ -97,9 +97,17 @@ left floor contact's x from the right one's. Two independent tangent quarters
 need a land of `6 − 2r`. While this is nonnegative the expected volume in mm³
 is `10 × (24 × 4 + 2 × 4 × 8 + 2r² × (1 − π/4))` within 0.00001 mm³.
 Beyond contact this formula no longer applies. A refusal can be correct.
-Reversing the contacts does not resolve the collision. Of the 21 attempts,
-12 satisfy the volume and contact checks, three reverse the contacts and six
-refuse. Of the ten rollovers, six miss the nominal radius. Keep these two
+Reversing the contacts does not resolve the collision.
+
+On the original build, 12 of the 21 attempts satisfy the volume and contact
+checks, three reverse the contacts and six refuse. Those checks cannot detect
+a zero-width face at contact. With the shared-boundary fix, all three orders
+meet the 12 feasible requests and refuse all nine over-limit requests.
+At R3 the strips share one edge and the floor between them disappears.
+The exported solid has 15 faces and volume 1638.62833059 mm³. Reproduce the
+save, reopen and STEP check with
+`cargo test -p cadio-app --test modeling opposing_rib_fillets`.
+Of the ten rollovers, six still miss the nominal radius. Keep these two
 denominators separate.
 
 ## Build the gearbox in stages
