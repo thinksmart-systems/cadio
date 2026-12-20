@@ -259,6 +259,9 @@ fn null_space_project(jacobian: &DenseMatrix, delta: &[f64], tolerance: f64) -> 
         .collect()
 }
 
+const MAX_DRAG_STEPS: usize = 64;
+const DRAG_STEP: f64 = 0.2;
+
 pub(super) fn drag_solve_tracked<S, F, G>(
     state: &mut S,
     drag_indices: &[usize],
@@ -277,7 +280,7 @@ where
         target_coords.len(),
         "drag indices and target coordinates dimensions differ"
     );
-    let trust_radius = 0.2_f64;
+    let mut trust_radius = DRAG_STEP;
     let tolerance = rank_threshold(options.tolerance);
     let step_options = SolveOptions {
         tolerance: options.tolerance,
@@ -285,13 +288,18 @@ where
     };
 
     let mut prev_dist = f64::INFINITY;
-    for _ in 0..64 {
+    for step in 0..MAX_DRAG_STEPS {
         let rem: Vec<f64> = drag_indices
             .iter()
             .zip(target_coords)
             .map(|(&idx, &tgt)| tgt - read_coords(state, idx))
             .collect();
         let dist = norm(&rem);
+        if step == 0 {
+            // Budget the entire translation, as in drag_solve. The fixed
+            // continuation count must not impose a maximum travel distance.
+            trust_radius = trust_radius.max(dist / MAX_DRAG_STEPS as f64);
+        }
         if dist <= tolerance
             || (prev_dist - dist).abs() <= 1e-12
                 && dist > trust_radius * 0.1
@@ -343,12 +351,9 @@ where
         "drag indices and delta dimensions differ"
     );
     let total_dist = norm(target_delta);
-    let trust_radius = 0.2_f64;
-    let steps = if total_dist <= trust_radius {
-        1
-    } else {
-        (total_dist / trust_radius).ceil().clamp(1.0, 64.0) as usize
-    };
+    let steps = (total_dist / DRAG_STEP)
+        .ceil()
+        .clamp(1.0, MAX_DRAG_STEPS as f64) as usize;
     let tolerance = rank_threshold(options.tolerance);
     let step_options = SolveOptions {
         tolerance: options.tolerance,

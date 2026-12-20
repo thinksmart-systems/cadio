@@ -314,3 +314,18 @@ fn decomposed_solve_is_bit_identical_across_runs() {
         assert_eq!(p1.y.to_bits(), p2.y.to_bits());
     }
 }
+
+#[test]
+fn a_long_drag_reaches_the_free_coordinate_of_a_horizontal_line() {
+    let mut system = SketchSystem2::new();
+    let start = system.add_point(0., 0.).unwrap();
+    let end = system.add_point(1., 0.).unwrap();
+    let line = system.add_line(start, end).unwrap();
+    system.fixed_point(start, Point2::new(0., 0.)).unwrap();
+    system.horizontal(line).unwrap();
+    let target = Point2::new(101., 0.);
+    system
+        .drag_solve(end, target, &SolveOptions::default())
+        .unwrap();
+    assert!(a_dist(system.point(end).unwrap(), target) < 1e-9);
+}
