@@ -5,11 +5,29 @@ impl EvalCtx<'_> {
         &mut self,
         m: &syn::ExprMethodCall,
     ) -> Result<Value, DslEvalError> {
+        // Builder chains can have hundreds of calls. Walk the receiver spine
+        // once, then apply the methods in source order without recursive frames.
+        let mut calls = Vec::new();
+        let mut base = &*m.receiver;
+        while let syn::Expr::MethodCall(call) = base {
+            calls.push(call);
+            base = &call.receiver;
+        }
+        let mut receiver = self.eval_expr(base)?;
+        for call in calls.into_iter().rev() {
+            receiver = self.apply_method(receiver, call)?;
+        }
+        self.apply_method(receiver, m)
+    }
+
+    fn apply_method(
+        &mut self,
+        receiver: Value,
+        m: &syn::ExprMethodCall,
+    ) -> Result<Value, DslEvalError> {
         let method = m.method.to_string();
-        let full_span = m.span();
         let span = m.method.span();
         let line = self.source.line_col(m.dot_token.span).0;
-        let receiver = self.eval_expr(&m.receiver)?;
 
         // Special handling for closure-taking methods (`constrain` and `set_constraints`).
         if method == "constrain" {
@@ -56,9 +74,7 @@ impl EvalCtx<'_> {
         }
 
         match receiver {
-            Value::Scalar(s) => {
-                self.eval_scalar_method(s, &method, &args, &m.args, full_span, span)
-            }
+            Value::Scalar(s) => self.eval_scalar_method(s, &method, &args, &m.args, m.span(), span),
             Value::LengthMm(s) => self.eval_length_method(s, &method, &args, m, span),
             Value::Str(s) => match method.as_str() {
                 "to_owned" | "to_string" | "into" | "as_str" => {
