@@ -421,7 +421,7 @@ impl Session {
         struct Reads {
             bodies: Vec<(String, bool)>,
             profiles: BTreeMap<String, bool>,
-            placements: BTreeSet<String>,
+            placements: BTreeSet<(String, bool)>,
         }
         let mut reads = BTreeMap::<usize, Reads>::new();
         reads
@@ -443,7 +443,7 @@ impl Session {
                         } else {
                             earlier.entry(at).or_default()
                         };
-                        target.placements.insert(id.to_owned());
+                        target.placements.insert(placed(id.to_owned()));
                         target.bodies.push(placed(source));
                     }
                     Some(projected)
@@ -458,7 +458,7 @@ impl Session {
                 if end == self.program().len() {
                     let body = placed_body(self, features.get(definition.as_str())?, |f| {
                         if use_pose {
-                            batch.placements.insert(f.id.clone());
+                            batch.placements.insert(placed(f.id.clone()));
                         }
                         f.placement
                     })?;
@@ -479,9 +479,9 @@ impl Session {
                     }
                     if use_pose {
                         if seen.is_empty() {
-                            batch.placements.insert(definition.clone());
+                            batch.placements.insert(placed(definition.clone()));
                         } else {
-                            batch.placements.extend(seen);
+                            batch.placements.extend(seen.into_iter().map(placed));
                         }
                     }
                 }
@@ -538,6 +538,9 @@ impl Session {
                 &sources,
                 &profiles,
                 batch.placements,
+                |at, pose| {
+                    reads.entry(at).or_default().placements.insert(pose);
+                },
             )?);
         }
         (!inputs.is_empty()).then(|| (selected.to_owned(), inputs))

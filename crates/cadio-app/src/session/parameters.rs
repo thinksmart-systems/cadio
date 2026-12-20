@@ -165,19 +165,15 @@ impl Session {
         program: &[Record],
         shapes: &BTreeSet<String>,
         profiles: &BTreeMap<String, bool>,
-        placements: BTreeSet<String>,
+        placements: BTreeSet<(String, bool)>,
+        mut read_pose: impl FnMut(usize, (String, bool)),
     ) -> Option<BTreeSet<String>> {
         use cadio_model::commands::{
             DATUM_AXIS, DATUM_PLANE, FILLET, FilletParams, MATE, OCCURRENCE, PATTERN_CIRCULAR,
             PATTERN_LINEAR, SET_MATE_VALUE,
         };
         let (mut bases, mut mates) = (BTreeMap::new(), BTreeMap::new());
-        self.placement_inputs(
-            program,
-            placements.into_iter().map(|id| (id, true)).collect(),
-            &mut bases,
-            &mut mates,
-        )?;
+        self.placement_inputs(program, placements, &mut bases, &mut mates)?;
         let mut by_record = BTreeMap::<_, Vec<_>>::new();
         for (target, expr) in self.bindings() {
             let (id, field) = cadio_model::parse_binding_target(target)?;
@@ -193,7 +189,7 @@ impl Session {
         let mut updated = BTreeMap::new();
         let mut expressions = Vec::new();
         // Walk backwards so a later edit wins even if it is a literal.
-        for record in program.iter().rev() {
+        for (at, record) in program.iter().enumerate().rev() {
             let mut bindings = by_record.remove(record.id.as_str()).unwrap_or_default();
             let target = record.params.get("id").and_then(serde_json::Value::as_str);
             let command = record.command.as_str();
@@ -307,13 +303,8 @@ impl Session {
                     // placement here. Nested instances already carry their pose.
                     let seed =
                         self.resolve_feature_alias(record.params.get("definition")?.as_str()?);
-                    if self.input_recipe_at(program, seed)?.command != OCCURRENCE {
-                        self.placement_inputs(
-                            program,
-                            BTreeSet::from([(seed.to_owned(), position)]),
-                            &mut bases,
-                            &mut mates,
-                        )?;
+                    if self.input_recipe_at(&program[..at], seed)?.command != OCCURRENCE {
+                        read_pose(at, (seed.to_owned(), position));
                     }
                     true
                 }

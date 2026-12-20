@@ -204,21 +204,29 @@ fn expect_drivers(registry: &Registry, session: &mut Session, id: &str, names: &
 }
 
 #[test]
-fn a_projected_section_uses_the_mates_active_when_it_was_read() {
+fn sections_and_patterns_use_the_mates_active_when_they_read_a_placement() {
     let registry = strict_registry();
     let mut session = suppressed_parent_with_projected_child(&registry, 2.);
     let mut run =
         |command: &str, params| call_session(&registry, &mut session, command, params).unwrap();
-    // The first loft predates the profile move. Only the extrusion sees the active mate.
+    // The first loft predates the profile move. The circular pattern and extrusion see the active mate.
     run("doc.place", json!({"id":"f3","y":1}));
     run(
         "doc.loft",
         json!({"sections":[{"feature":"f3"},{"feature":"f3","at":8}]}),
     );
+    run(
+        "doc.pattern_linear",
+        json!({"definition":"f1","direction":[1,0,0],"spacing":30,"count":2}),
+    );
     run("doc.set_suppressed", json!({"id":"f2","suppressed":false}));
     run(
         "doc.extrude_to_limit",
         json!({"profile":"f3","offset":6,"at":15}),
+    );
+    run(
+        "doc.pattern_circular",
+        json!({"definition":"f1","origin":[0,0,0],"axis":[0,0,1],"angle_degrees":180,"count":2}),
     );
     for (name, target, value) in [
         ("initial_y", "h2.y", "1"),
@@ -231,6 +239,7 @@ fn a_projected_section_uses_the_mates_active_when_it_was_read() {
     expect_drivers(&registry, &mut session, "f4", &["initial_y"]);
     expect_drivers(&registry, &mut session, "f5", &["initial_y", "profile_y"]);
     expect_drivers(&registry, &mut session, "f3", &["parent_y", "profile_y"]);
+    expect_drivers(&registry, &mut session, "f7", &["initial_y"]);
     call_session(
         &registry,
         &mut session,
@@ -238,7 +247,8 @@ fn a_projected_section_uses_the_mates_active_when_it_was_read() {
         json!({"id":"seat"}),
     )
     .unwrap();
-    expect_drivers(&registry, &mut session, "f6", &["parent_y", "profile_y"]);
+    expect_drivers(&registry, &mut session, "f10", &["parent_y"]);
+    expect_drivers(&registry, &mut session, "f8", &["parent_y", "profile_y"]);
     expect_drivers(&registry, &mut session, "f3", &["initial_y", "profile_y"]);
 }
 
