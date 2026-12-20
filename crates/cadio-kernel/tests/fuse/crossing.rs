@@ -317,3 +317,27 @@ fn dense_concave_trims_keep_the_ring_interior() {
         );
     }
 }
+
+/// STEP can describe a trimmed periodic surface entirely through its
+/// 3D edges. The two halves of the tube share the same latitude circles,
+/// so their vertices alone cannot tell which half was intended.
+#[test]
+fn a_closed_wire_bounds_the_same_patch_without_a_stored_parameter_box() {
+    let tol = Tolerance::for_scale(20.);
+    let origin = Point3::new(0., 0., 0.);
+    let mut ring = torus(origin, 6., 2.);
+    for face in &mut ring.shells[0].faces {
+        face.domain = None;
+    }
+    validate(&ring).expect("closed input");
+    let shaft = cylinder(origin, vector(0., 0., 1.), 6., 8.);
+    let expected = 24. * PI * PI - 32. * PI / 3.;
+    for (a, b) in [(&ring, &shaft), (&shaft, &ring)] {
+        let common = general_fuse(a, b, BooleanOperation::Intersection, tol)
+            .expect("intersection")
+            .body;
+        validate(&common).expect("closed intersection");
+        let v = mass::try_volume(&common).unwrap();
+        assert!((v - expected).abs() < 2e-5, "{v} vs {expected}");
+    }
+}
