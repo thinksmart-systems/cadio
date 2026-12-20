@@ -12,36 +12,45 @@ impl Session {
         self.document.solved_mates.as_ref()
     }
 
-    /// Trace solved poses back to their driving mates and unmated roots.
-    /// A parent contributes its frame, independently of its shape.
-    pub(super) fn placement_inputs(
-        &self,
-        mut pending: BTreeSet<String>,
-    ) -> (BTreeSet<String>, BTreeSet<&str>) {
-        let mut mates = BTreeSet::new();
-        let Some(solved) = self.solved_mates() else {
-            return (pending, mates);
-        };
+    /// Trace solved frames. Each visited base supplies rotation. The flag
+    /// records whether its translation is also consumed by the solution.
+    pub(super) fn placement_inputs<'a>(
+        &'a self,
+        mut pending: BTreeSet<(String, bool)>,
+        bases: &mut BTreeMap<String, bool>,
+        mates: &mut BTreeSet<&'a str>,
+    ) {
+        use cadio_model::mate::MateDofKind::{Cylindrical, ParallelOrient, Planar};
         let mut parents = BTreeMap::<_, Vec<_>>::new();
-        for mate in &solved.mates {
+        for mate in self.solved_mates().into_iter().flat_map(|s| &s.mates) {
             parents
                 .entry(mate.child_entity.as_str())
                 .or_default()
                 .push(mate);
         }
-        let mut roots = BTreeSet::new();
-        while let Some(id) = pending.pop_first() {
-            if let Some(incoming) = parents.get(id.as_str()) {
-                for mate in incoming {
-                    if mates.insert(mate.id.as_str()) {
-                        pending.insert(mate.parent_entity.clone());
-                    }
+        let mut seen = BTreeSet::new();
+        while let Some((id, position)) = pending.pop_first() {
+            if !seen.insert((id.clone(), position)) {
+                continue;
+            }
+            let Some(incoming) = parents.get(id.as_str()) else {
+                *bases.entry(id).or_default() |= position;
+                continue;
+            };
+            for mate in incoming {
+                mates.insert(mate.id.as_str());
+                pending.insert((
+                    mate.parent_entity.clone(),
+                    position && !matches!(mate.dof, ParallelOrient),
+                ));
+                // A planar mate takes the origin from the parent. A cylindrical
+                // mate preserves axial distance. Orientation mates keep both.
+                if matches!(mate.dof, Planar | Cylindrical | ParallelOrient) {
+                    *bases.entry(id.clone()).or_default() |=
+                        position && !matches!(mate.dof, Planar);
                 }
-            } else {
-                roots.insert(id);
             }
         }
-        (roots, mates)
     }
 
     /// Base (pre-mate) occurrence placements keyed by active non-suppressed computed feature ID.

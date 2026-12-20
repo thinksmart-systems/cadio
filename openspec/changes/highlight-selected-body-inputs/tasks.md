@@ -12,3 +12,4 @@
 - [x] Check that replacing constraints alongside recipe edits removes the old bindings on both the profile and downstream parts.
 - [x] Check arc removal and explicit section frames, including a loft that also inherits a frame.
 - [x] Verify that replacing an arc retires only its segment across initial, bound and literal writes.
+- [x] Check base rotation and translation against the degrees of freedom left by each mate.

@@ -76,7 +76,12 @@ impl Session {
             DATUM_AXIS, DATUM_PLANE, MATE, OCCURRENCE, PATTERN_CIRCULAR, PATTERN_LINEAR,
             SET_MATE_VALUE,
         };
-        let (mut roots, mut mates) = self.placement_inputs(placements);
+        let (mut bases, mut mates) = (BTreeMap::new(), BTreeSet::new());
+        self.placement_inputs(
+            placements.into_iter().map(|id| (id, true)).collect(),
+            &mut bases,
+            &mut mates,
+        );
         let mut by_record = BTreeMap::<_, Vec<_>>::new();
         for (target, expr) in self.bindings() {
             let (id, field) = cadio_model::parse_binding_target(target)?;
@@ -111,11 +116,21 @@ impl Session {
                     }
                     mates.remove(id)
                 }),
-                "doc.place" | OCCURRENCE => parameter_owners(record).any(|id| roots.remove(id)),
+                "doc.place" | OCCURRENCE => {
+                    let Some(position) = parameter_owners(record).find_map(|id| bases.remove(id))
+                    else {
+                        continue;
+                    };
+                    if !position {
+                        bindings.retain(|(field, _)| matches!(*field, "spin" | "tilt" | "roll"));
+                    }
+                    true
+                }
                 PATTERN_LINEAR | PATTERN_CIRCULAR => {
                     // A pattern places several members. Only ones still driven by
                     // this record contribute. At index zero the step is zero.
                     let mut last = None;
+                    let mut position = false;
                     for (index, id) in record
                         .resolved
                         .get("created")
@@ -123,12 +138,19 @@ impl Session {
                         .flatten()
                         .enumerate()
                     {
-                        if roots.remove(id) {
+                        if let Some(placed) = bases.remove(id) {
+                            position |= placed;
                             last = Some(index);
                         }
                     }
                     let Some(index) = last else { continue };
-                    if index == 0 {
+                    if !position {
+                        bindings.retain(|(field, _)| {
+                            command == PATTERN_CIRCULAR
+                                && index != 0
+                                && !field.starts_with("origin[")
+                        });
+                    } else if index == 0 {
                         bindings.retain(|(field, _)| field.starts_with("offset["));
                     }
                     // As in occurrence_source, only a bare part donates its
@@ -140,10 +162,11 @@ impl Session {
                         .occurrence_definition()
                         .is_none()
                     {
-                        let (seed_roots, seed_mates) =
-                            self.placement_inputs(BTreeSet::from([seed.to_owned()]));
-                        roots.extend(seed_roots);
-                        mates.extend(seed_mates);
+                        self.placement_inputs(
+                            BTreeSet::from([(seed.to_owned(), position)]),
+                            &mut bases,
+                            &mut mates,
+                        );
                     }
                     true
                 }
