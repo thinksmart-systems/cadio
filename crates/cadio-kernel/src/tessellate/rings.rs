@@ -429,28 +429,15 @@ pub(super) fn push_new(points: &mut Vec<Point3>, point: Point3, tolerance: Toler
     }
 }
 
-/// Whether a multi-loop cylinder face has a circle/ellipse outer rim loop plus a pure-NURBS
-/// side-bore hole loop (which STEP may emit with `internal == false`).
-pub(super) fn has_cylinder_nurbs_hole(body: &Body, face: &cadio_model::Face) -> bool {
-    if face.loops.len() <= 1 {
-        return false;
-    }
-    let has_circle_loop = face.loops.iter().any(|l| {
-        l.coedges.iter().any(|c| {
-            body.edge(c.edge)
-                .and_then(|e| body.curve(e.curve))
-                .is_some_and(|cv| matches!(cv, CurveDef::Circle { .. } | CurveDef::Ellipse { .. }))
-        })
-    });
-    let has_pure_nurbs_loop = face.loops.iter().any(|l| {
-        !l.coedges.is_empty()
-            && l.coedges.iter().all(|c| {
-                body.edge(c.edge)
-                    .and_then(|e| body.curve(e.curve))
-                    .is_some_and(|cv| matches!(cv, CurveDef::Nurbs(_)))
-            })
-    });
-    has_circle_loop && has_pure_nurbs_loop
+/// A straight connection between two circular rims cannot represent a
+/// curved side trim, whether it belongs to the outer wire or a hole.
+pub(super) fn has_spline_trim(body: &Body, face: &cadio_model::Face) -> bool {
+    face.loops.iter().flat_map(|l| &l.coedges).any(|c| {
+        matches!(
+            body.edge(c.edge).and_then(|e| body.curve(e.curve)),
+            Some(CurveDef::Nurbs(_))
+        )
+    })
 }
 
 /// The two rings a cylinder or cone face runs between.
@@ -461,9 +448,6 @@ pub(super) fn band_rings(
     edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
     tolerance: Tolerance,
 ) -> Option<(Vec<Point3>, Vec<Point3>, bool)> {
-    if has_cylinder_nurbs_hole(body, face) {
-        return None;
-    }
     // Each entry carries the rim, and how much of a full turn its arcs have added up to.
     let mut rings: Vec<(f64, Vec<Point3>, f64)> = Vec::new();
     for loop_ in &face.loops {

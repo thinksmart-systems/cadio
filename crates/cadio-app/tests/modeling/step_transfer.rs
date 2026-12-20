@@ -15,6 +15,7 @@ mod chamfer;
 mod composed;
 mod cut_dsl;
 mod design_mounts;
+mod drafted;
 mod import_labels;
 mod patterns;
 mod pcb_enclosure;
@@ -953,6 +954,35 @@ fn check_band(input: &Path, output: &Path, faces: usize, expected: f64) {
     check_transfer(output, &[&faces.to_string(), &expected.to_string()]);
     let restored = cadio_exchange::read_step(output).unwrap().0;
     assert!((cadio_kernel::mass::volume(&restored) - expected).abs() < 1e-6);
+}
+
+// The independent reader reports the transform, volume, area, centre and inertia per solid.
+fn measure_solids(step: &Path) -> Option<Vec<[f64; 26]>> {
+    let reader = std::env::var_os("CADIO_STEP_READER")?;
+    let output = Command::new(reader)
+        .arg(step)
+        .arg("--measure-solids")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let solids: Vec<[f64; 26]> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.strip_prefix("SOLID "))
+        .map(|line| {
+            line.split_whitespace()
+                .map(|v| v.parse().unwrap())
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap()
+        })
+        .collect();
+    assert!(solids.iter().flatten().all(|x| x.is_finite()));
+    Some(solids)
 }
 
 fn check_transfer(file: &Path, args: &[&str]) {

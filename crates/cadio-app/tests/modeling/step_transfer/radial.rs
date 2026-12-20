@@ -1,6 +1,4 @@
 //! Independent qualification of a complete product with repeated subassemblies.
-use std::process::Command;
-
 use serde_json::{Value, json};
 
 use super::super::support::TempDirGuard;
@@ -68,33 +66,10 @@ fn the_radial_engine_transfers_every_occurrence_after_reopen() {
     assert!(remaining.is_empty());
 
     // The STEP qualification job also verifies each transferred solid.
-    let Some(reader) = std::env::var_os("CADIO_STEP_READER") else {
+    let Some(mut solids) = super::measure_solids(&step) else {
         return;
     };
-    let output = Command::new(reader)
-        .arg(step)
-        .arg("--measure-solids")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let mut solids: Vec<[f64; 26]> = std::str::from_utf8(&output.stdout)
-        .unwrap()
-        .lines()
-        .filter_map(|line| line.strip_prefix("SOLID "))
-        .map(|line| {
-            line.split_whitespace()
-                .map(|v| v.parse().unwrap())
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap()
-        })
-        .collect();
     assert_eq!(solids.len(), parts.len());
-    assert!(solids.iter().flatten().all(|x| x.is_finite()));
     for part in parts {
         let index = solids
             .iter()

@@ -218,8 +218,11 @@ pub(super) fn trimmed_parameter_surface(
                 &parameter[0],
                 // Dense trims constrain the boundary, not the sag between
                 // that rim and the interior. Size the rows by the angle.
-                if matches!(surface, SurfaceDef::Cylinder { .. }) {
-                    RingRows::Chordal(u_steps.div_ceil(2))
+                if matches!(
+                    surface,
+                    SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. }
+                ) {
+                    RingRows::Chordal(u_steps)
                 } else {
                     RingRows::AreaTarget {
                         target,
