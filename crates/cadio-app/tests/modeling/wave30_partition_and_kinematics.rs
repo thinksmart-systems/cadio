@@ -637,3 +637,62 @@ fn sweep_checks_the_moving_part_against_the_mounted_box() {
     assert_eq!((&hit["a"], &hit["b"]), (&json!("f3"), &json!("f4")));
     assert!((hit["overlap_volume"].as_f64().unwrap() - 1000.).abs() < 1e-6);
 }
+
+#[test]
+fn a_checked_sweep_must_reach_each_requested_position() {
+    let registry = strict_registry();
+    let mut session = Session::new();
+    for _ in 0..3 {
+        dispatch(
+            &registry,
+            &mut session,
+            "doc.create_body",
+            json!({"width":10,"height":10,"above":2,"below":2}),
+        );
+    }
+    dispatch(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({"id":"f3","x":0,"y":0,"z":30}),
+    );
+    let frame = |id: &str| json!({"entity":id,"origin":[0.,0.,0.],"normal":[0.,0.,1.],"ref_axis":[1.,0.,0.]});
+    dispatch(
+        &registry,
+        &mut session,
+        "doc.mate",
+        json!({"id":"slide","parent":frame("f1"),"child":frame("f2"),"kind":{"kind":"concentric"}}),
+    );
+    let revision = session.revision();
+    let sweep = dispatch(
+        &registry,
+        &mut session,
+        "observe.kinematic_sweep",
+        json!({"target":"f2","waypoints":[[0,0,30],[0,0,12.8]]}),
+    );
+    assert_eq!(sweep["has_clash"], true, "{sweep}");
+    let far = &sweep["waypoints"][0];
+    assert!((far["achieved"][2].as_f64().unwrap() - 30.).abs() < 1e-7);
+    let pair = &far["colliding_pairs"][0];
+    assert_eq!(pair["a"], "f2");
+    assert_eq!(pair["b"], "f3");
+    assert!((pair["overlap_volume"].as_f64().unwrap() - 400.).abs() < 1e-6);
+    let near = &sweep["waypoints"][1];
+    assert!((near["achieved"][2].as_f64().unwrap() - 12.8).abs() < 1e-7);
+    assert!((near["min_clearance"].as_f64().unwrap() - 8.8).abs() < 1e-6);
+    // X cannot change along the slider's Z axis, even if the mates still solve.
+    let error = registry
+        .call(
+            "observe.kinematic_sweep",
+            json!({"target":"f2","waypoints":[[0,0,6],[1,0,6]]}),
+            &mut session,
+            &UiSnapshot::default(),
+        )
+        .expect_err("off-axis waypoint cannot be certified")
+        .to_string();
+    assert!(
+        error.contains("waypoint 2") && error.contains("f2"),
+        "{error}"
+    );
+    assert_eq!(session.revision(), revision);
+}

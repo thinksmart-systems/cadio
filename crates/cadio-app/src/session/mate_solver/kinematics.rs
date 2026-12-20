@@ -408,6 +408,20 @@ pub fn sweep_assembly_kinematics(
         }
 
         let (wp_min_clearance, colliding_pairs) = if params.check_interference {
+            // Satisfying the mate equations need not reach a requested pose.
+            let miss = point.target.distance(point.achieved);
+            if !miss.is_finite()
+                || miss > options.tolerance
+                || !point.residual.is_finite()
+                || point.residual > options.tolerance
+            {
+                return Err(format!(
+                    "waypoint {}: cannot verify interference for `{target_occ_id}`: target miss {miss}, constraint residual {}, tolerance {}",
+                    waypoints.len() + 1,
+                    point.residual,
+                    options.tolerance
+                ));
+            }
             evaluate_waypoint_interference(session, &placements)
                 .map_err(|error| format!("waypoint {}: {error}", waypoints.len() + 1))?
         } else {
