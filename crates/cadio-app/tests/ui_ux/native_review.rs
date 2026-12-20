@@ -650,7 +650,7 @@ fn a_geometric_stop_uses_its_datum_and_shape_without_its_assembly_pose() {
 }
 
 #[test]
-fn a_profile_edit_replaces_the_original_width_and_plane_for_its_consumers() {
+fn each_section_reads_the_outline_and_datum_at_its_own_command() {
     let mut app = Mounted::sized(Workbench::new(), 1440., 900.);
     app.datum("floor", 2);
     app.datum("deck", 15);
@@ -658,6 +658,7 @@ fn a_profile_edit_replaces_the_original_width_and_plane_for_its_consumers() {
         "doc.create_body",
         json!({"width":10,"height":6,"above":1,"below":1,"plane":"floor"}),
     );
+    app.loft("f3");
     app.run(
         "doc.set_params",
         json!({"id":"f3","params":{"plane":"deck","width":12}}),
@@ -666,10 +667,12 @@ fn a_profile_edit_replaces_the_original_width_and_plane_for_its_consumers() {
     app.bind_input("floor_z", "2", "h1.offset", "floor_z");
     app.bind_input("deck_z", "15", "h2.offset", "deck_z");
     app.bind_input("old", "10", "h3.width", "old");
-    app.bind_input("span", "12", "h4.params.width", "span");
-    for id in ["f3", "f4"] {
-        app.expect_inputs(id, &["deck_z", "span"]);
-    }
+    app.bind_input("span", "12", "h5.params.width", "span");
+    app.expect_inputs("f3", &["deck_z", "span"]);
+    app.run("doc.set_params", json!({"id":"f3","params":{"width":20}}));
+    app.expect_inputs("f3", &["deck_z"]);
+    app.expect_inputs("f4", &["floor_z", "old"]);
+    app.expect_inputs("f5", &["deck_z", "span"]);
 }
 
 #[test]

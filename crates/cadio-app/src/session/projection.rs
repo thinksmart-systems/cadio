@@ -415,51 +415,89 @@ impl Session {
             .map(|feature| (feature.id.as_str(), feature))
             .collect();
         let placed = |id| (id, true);
-        let mut pending = vec![placed(selected.to_owned())];
-        let mut sources = BTreeSet::new();
-        let mut profiles = BTreeMap::new();
-        let mut placements = BTreeSet::new();
-        while let Some((id, use_pose)) = pending.pop() {
-            // Resolve each operand exactly as for export. An instance uses
-            // the leaf's shape but only the placements along its instance path.
-            let body = placed_body(self, features.get(id.as_str())?, |f| {
-                if use_pose {
-                    placements.insert(f.id.clone());
+        // Section and limit commands read the program prefix at creation.
+        // Live operands (e.g. booleans) share their consumer's revision.
+        #[derive(Default)]
+        struct Reads<'a> {
+            bodies: Vec<(String, bool)>,
+            profiles: BTreeMap<&'a str, bool>,
+        }
+        let mut reads = BTreeMap::<usize, Reads>::new();
+        reads
+            .entry(self.program().len())
+            .or_default()
+            .bodies
+            .push(placed(selected.to_owned()));
+        let mut inputs = BTreeSet::new();
+        while let Some((end, mut batch)) = reads.pop_last() {
+            let pending = &mut batch.bodies;
+            let program = &self.program()[..end];
+            let mut sources = BTreeSet::new();
+            let mut placements = BTreeSet::new();
+            while let Some((id, use_pose)) = pending.pop() {
+                // Resolve each operand exactly as for export. An instance uses
+                // the leaf's shape but only the placements along its instance path.
+                let body = placed_body(self, features.get(id.as_str())?, |f| {
+                    if use_pose {
+                        placements.insert(f.id.clone());
+                    }
+                    f.placement
+                })?;
+                let feature = features.get(body.definition)?;
+                if !sources.insert(body.definition.to_owned()) {
+                    continue;
                 }
-                f.placement
-            })?;
-            let feature = features.get(body.definition)?;
-            if !sources.insert(body.definition.to_owned()) {
-                continue;
-            }
-            let Some(recipe) = &feature.recipe else {
-                continue;
-            };
-            if solid_operation(recipe).is_some() {
-                pending.extend(solid_inputs(recipe).ok()?.into_iter().map(placed));
-            } else if let Some(source) = source_definition(feature, recipe) {
-                pending.push(placed(source));
-            } else {
-                // A geometric limit is evaluated against the local target body.
-                if recipe.command == cadio_model::commands::EXTRUDE_TO_LIMIT
-                    && recipe.params["limit"]
-                        .as_str()
-                        .is_some_and(|mode| mode != "offset")
-                    && let Some(target) = recipe.params["target"].as_str()
-                {
-                    pending.push((self.resolve_feature_alias(target).to_owned(), false));
+                let Some(recipe) = &feature.recipe else {
+                    continue;
+                };
+                if solid_operation(recipe).is_some() {
+                    pending.extend(solid_inputs(recipe).ok()?.into_iter().map(placed));
+                    continue;
+                }
+                if let Some(source) = source_definition(feature, recipe) {
+                    pending.push(placed(source));
+                    continue;
                 }
                 pending.extend(projected_sources(recipe).ok()?.map(placed));
-                for (source, inherit) in section_profiles(recipe) {
+                let stop = recipe.params["target"].as_str().filter(|_| {
+                    recipe.command == cadio_model::commands::EXTRUDE_TO_LIMIT
+                        && recipe.params["limit"]
+                            .as_str()
+                            .is_some_and(|mode| mode != "offset")
+                });
+                let mut sections = section_profiles(recipe).peekable();
+                if stop.is_none() && sections.peek().is_none() {
+                    continue;
+                }
+                let at = program.iter().rposition(|r| {
+                    r.command == recipe.command
+                        && (r.id == feature.id
+                            || r.resolved
+                                .get("created")
+                                .is_some_and(|ids| ids.contains(&feature.id)))
+                })?;
+                let earlier = reads.entry(at).or_default();
+                if let Some(target) = stop {
+                    earlier
+                        .bodies
+                        .push((self.resolve_feature_alias(target).to_owned(), false));
+                }
+                for (source, inherit) in sections {
                     let profile = features.get(source)?.recipe.as_ref()?;
-                    // Any one section can need the frame. Projected outlines
-                    // also use the plane to project the contributing edges.
-                    *profiles.entry(source).or_default() |= inherit || has_projections(profile);
-                    pending.extend(projected_sources(profile).ok()?.map(placed));
+                    *earlier.profiles.entry(source).or_default() |=
+                        inherit || has_projections(profile);
+                    earlier
+                        .bodies
+                        .extend(projected_sources(profile).ok()?.map(placed));
                 }
             }
+            inputs.extend(self.named_body_inputs(
+                program,
+                &sources,
+                &batch.profiles,
+                placements,
+            )?);
         }
-        let inputs = self.named_body_inputs(&sources, &profiles, placements)?;
         (!inputs.is_empty()).then(|| (selected.to_owned(), inputs))
     }
 

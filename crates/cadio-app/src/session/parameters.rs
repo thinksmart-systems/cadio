@@ -63,6 +63,7 @@ impl Session {
     /// Actual placed operands and the leaf shapes they use have distinct inputs.
     pub(super) fn named_body_inputs(
         &self,
+        program: &[Record],
         shapes: &BTreeSet<String>,
         profiles: &BTreeMap<&str, bool>,
         placements: BTreeSet<String>,
@@ -92,7 +93,7 @@ impl Session {
         let mut updated = BTreeMap::new();
         let mut expressions = Vec::new();
         // Walk backwards so a later edit wins even if it is a literal.
-        for record in self.program().iter().rev() {
+        for record in program.iter().rev() {
             let mut bindings = by_record.remove(record.id.as_str()).unwrap_or_default();
             let target = record.params.get("id").and_then(serde_json::Value::as_str);
             let command = record.command.as_str();
