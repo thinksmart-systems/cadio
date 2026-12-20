@@ -198,8 +198,25 @@ pub(super) fn resolve_face_list(
     Ok(resolved)
 }
 
+/// A plane lookup returns the identity to keep for rebuilds as well as the frame.
+pub(super) type DatumPlanes<'a> = BTreeMap<&'a str, (&'a str, Plane)>;
+
+pub(super) fn datum_name(command: &str, id: &str, name: Option<&str>) -> String {
+    name.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let kind = if command == DATUM_PLANE {
+                "plane"
+            } else {
+                "axis"
+            };
+            format!("Datum {kind} {id}")
+        })
+}
+
 pub(super) fn resolve_plane_in_maps(
-    datum_planes: &BTreeMap<String, Plane>,
+    datum_planes: &DatumPlanes<'_>,
     datum_axes: &BTreeMap<String, ([f64; 3], [f64; 3])>,
     word: Option<&str>,
     unavailable_datums: &BTreeMap<String, bool>,
@@ -207,7 +224,7 @@ pub(super) fn resolve_plane_in_maps(
     let Some(name) = word else {
         return Ok(Plane::xy());
     };
-    if let Some(plane) = datum_planes.get(name) {
+    if let Some((_, plane)) = datum_planes.get(name) {
         return Ok(*plane);
     }
     if let Some(is_plane) = unavailable_datums.get(name) {
@@ -223,7 +240,7 @@ pub(super) fn resolve_plane_in_maps(
 }
 
 pub(super) fn resolve_plane_ref_in_maps(
-    datum_planes: &BTreeMap<String, Plane>,
+    datum_planes: &DatumPlanes<'_>,
     datum_axes: &BTreeMap<String, ([f64; 3], [f64; 3])>,
     unavailable_datums: &BTreeMap<String, bool>,
     plane_ref: &PlaneRef,
@@ -262,7 +279,7 @@ pub(super) fn resolve_plane_ref_in_maps(
 }
 
 pub(super) fn resolve_direction_ref_in_maps(
-    datum_planes: &BTreeMap<String, Plane>,
+    datum_planes: &DatumPlanes<'_>,
     datum_axes: &BTreeMap<String, ([f64; 3], [f64; 3])>,
     unavailable_datums: &BTreeMap<String, bool>,
     dir_ref: &DirectionRef,
@@ -277,7 +294,7 @@ pub(super) fn resolve_direction_ref_in_maps(
                     .normalized()
                     .ok_or_else(|| format!("datum axis `{name}` has zero direction"));
             }
-            if let Some(plane) = datum_planes.get(name.as_str()) {
+            if let Some((_, plane)) = datum_planes.get(name.as_str()) {
                 return plane
                     .normal
                     .normalized()
@@ -300,8 +317,16 @@ pub(super) fn resolve_direction_ref_in_maps(
 
 impl Session {
     /// Collect active (computed, non-suppressed) construction datum planes keyed by ID and name.
-    pub(super) fn datum_planes_map(&self) -> BTreeMap<String, Plane> {
+    pub(super) fn datum_planes_map(&self) -> DatumPlanes<'_> {
         let mut map = BTreeMap::new();
+        // A display name cannot replace a stable ID, even during suppression.
+        let ids: std::collections::BTreeSet<_> = self
+            .document
+            .features
+            .iter()
+            .filter(|f| matches!(f.datum, Some(DatumGeometry::Plane { .. })))
+            .map(|f| f.id.as_str())
+            .collect();
         for feature in self.computed_features() {
             if feature.suppressed {
                 continue;
@@ -317,8 +342,11 @@ impl Session {
                     Vector3::new(normal[0], normal[1], normal[2]),
                     Vector3::new(x_axis[0], x_axis[1], x_axis[2]),
                 );
-                map.insert(feature.id.clone(), plane);
-                map.insert(feature.name.clone(), plane);
+                let entry = (feature.id.as_str(), plane);
+                map.insert(feature.id.as_str(), entry);
+                if !ids.contains(feature.name.as_str()) {
+                    map.insert(feature.name.as_str(), entry);
+                }
             }
         }
         map
@@ -473,13 +501,7 @@ impl Session {
         let recipe = Recipe::new(DATUM_PLANE, params_value);
         self.checkpoint();
         let id = self.take_id();
-        let name = params
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("Datum plane {id}"));
+        let name = datum_name(DATUM_PLANE, &id, params.name.as_deref());
         self.document.features.push(Feature {
             id,
             name,
@@ -516,7 +538,7 @@ impl Session {
         let (default_origin, default_dir) = if let Some(axis_name) = params.axis.as_deref() {
             if let Some((orig, dir)) = axes.get(axis_name) {
                 (*orig, *dir)
-            } else if let Some(plane) = planes.get(axis_name) {
+            } else if let Some((_, plane)) = planes.get(axis_name) {
                 (
                     [plane.origin.x, plane.origin.y, plane.origin.z],
                     [plane.normal.x, plane.normal.y, plane.normal.z],
@@ -553,13 +575,7 @@ impl Session {
         let recipe = Recipe::new(DATUM_AXIS, params_value);
         self.checkpoint();
         let id = self.take_id();
-        let name = params
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("Datum axis {id}"));
+        let name = datum_name(DATUM_AXIS, &id, params.name.as_deref());
         self.document.features.push(Feature {
             id,
             name,
