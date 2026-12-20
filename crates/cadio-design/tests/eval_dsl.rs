@@ -753,3 +753,22 @@ pub fn bad() -> Result<Assembly, String> {
     let err = eval_rust_dsl(cyclic).expect_err("cyclic mate DSL must refuse");
     assert!(err.message.contains("cycle"), "got {err}");
 }
+
+#[test]
+fn a_long_builder_chain_preserves_every_argument_and_its_source_order() {
+    use std::fmt::Write;
+    let mut source =
+        String::from("use cadio_design::Part; pub fn shaft() -> Part { Part::new(\"shaft\")");
+    for i in 0..256 {
+        writeln!(source, ".param(\"dim_{i}\", \"{}\")", i + 1).expect("write method");
+    }
+    source.push_str(".cylinder(\"outer\",3.0,5.0).cylinder(\"bore\",1.0,6.0).subtract(\"tube\",\"outer\",\"bore\") }");
+    let doc = eval_rust_dsl(&source)
+        .expect("evaluate the full chain")
+        .document;
+    assert_eq!(doc.parameters.len(), 256);
+    for i in 0..256 {
+        assert_eq!(doc.parameters[&format!("dim_{i}")], (i + 1).to_string());
+    }
+    assert_eq!(doc.program.last().expect("tube").command, BOOLEAN);
+}
