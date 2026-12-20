@@ -255,10 +255,10 @@ pub fn check_with_assembly(
         .map(|leaf| (leaf.id.clone(), leaf.definition.clone(), leaf.placement))
         .collect();
     let mut report = findings(parts, bodies, refusals, context, &instances);
-    let placed = |definition: &str| -> Vec<(String, Body)> {
+    let placed = |target: &str| -> Vec<(String, Body)> {
         instances
             .iter()
-            .filter(|(_, named, _)| named == definition)
+            .filter(|(id, named, _)| id == target || named == target)
             .filter_map(|(id, definition, placement)| {
                 bodies
                     .get(definition)

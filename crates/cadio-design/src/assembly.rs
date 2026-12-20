@@ -27,20 +27,29 @@ use crate::unit::{Length, Millimetre, mm};
 pub(crate) struct LeafNames(BTreeMap<(String, String), usize>);
 
 impl LeafNames {
+    fn allocate(&mut self, parent: &str, definition: &str, count: usize) -> (String, usize) {
+        let n = self
+            .0
+            .entry((parent.to_owned(), definition.to_owned()))
+            .or_default();
+        let first = *n + 1;
+        *n += count;
+        (format!("{parent}/{definition}#"), first)
+    }
+
+    fn next_id(&mut self, parent: &str, definition: &str) -> String {
+        let (prefix, n) = self.allocate(parent, definition, 1);
+        format!("{prefix}{n}")
+    }
+
     pub(crate) fn reserve(
         &mut self,
         parent: &str,
         definition: &str,
         count: usize,
     ) -> impl Iterator<Item = String> + use<> {
-        let n = self
-            .0
-            .entry((parent.to_owned(), definition.to_owned()))
-            .or_default();
-        let start = *n;
-        *n += count;
-        let prefix = format!("{parent}/{definition}#");
-        (start..*n).map(move |i| format!("{prefix}{}", i + 1))
+        let (prefix, first) = self.allocate(parent, definition, count);
+        (0..count).map(move |i| format!("{prefix}{}", first + i))
     }
 }
 
@@ -245,34 +254,85 @@ impl Assembly {
     ///
     /// The sub-assembly's occurrences keep their local definitions, quantities and relative
     /// transforms; each relative transform is composed with `placement` so the instances land
-    /// at the exact parent-space positions.
+    /// at the exact parent-space positions. Child fits expand within this mount.
+    /// Each mate anchor must resolve to a single child occurrence.
     #[track_caller]
     pub fn place_assembly(
-        mut self,
+        self,
         sub_assembly: &Assembly,
         placement: Placement,
     ) -> Result<Self, String> {
-        let at = SourceLocation::new(Location::caller().file(), Location::caller().line());
-        let placed = sub_assembly
-            .occurrences
-            .iter()
-            .map(|occ| {
-                let composed = Placement::compose(placement, occ.placement);
-                let params = composed.occurrence(&occ.definition, occ.quantity);
-                cadio_model::commands::validate_assembly(
-                    OCCURRENCE,
-                    &serde_json::to_value(&params).map_err(|error| error.to_string())?,
-                )?;
-                Ok(Occurrence {
-                    definition: occ.definition.clone(),
-                    placement: composed,
-                    quantity: occ.quantity,
-                    at: at.clone(),
-                })
+        self.mount(sub_assembly, placement)
+            .map(|(product, _)| product)
+    }
+
+    /// Each emitted fit remembers the child declaration that supplies its source fields.
+    #[track_caller]
+    pub(crate) fn mount(
+        mut self,
+        unit: &Assembly,
+        placement: Placement,
+    ) -> Result<(Self, Vec<usize>), String> {
+        let start = self.occurrences.len();
+        for occ in &unit.occurrences {
+            self = self.place(
+                &occ.definition,
+                Placement::compose(placement, occ.placement),
+                occ.quantity,
+            )?;
+        }
+        let mut sources = Vec::new();
+        if unit.fits.is_empty() && unit.mates.is_empty() {
+            return Ok((self, sources));
+        }
+
+        // Number addresses exactly like leaf emission. A quantity lives at one
+        // address. Only occurrences from this mount can satisfy a child rule.
+        let mut local = LeafNames::default();
+        let mut parent = LeafNames::default();
+        let mut targets = BTreeMap::<String, Vec<String>>::new();
+        for (i, occ) in self.occurrences.iter().enumerate() {
+            let def = &occ.definition;
+            let id = parent.next_id(&self.name, def);
+            if i >= start {
+                let child = local.next_id(&unit.name, def);
+                targets.entry(def.clone()).or_default().push(id.clone());
+                targets.insert(child, vec![id]);
+            }
+        }
+        let resolve = |name: &str| {
+            targets
+                .get(name)
+                .or_else(|| targets.get(&format!("{}/{name}", unit.name)))
+                .ok_or_else(|| format!("{} has no placement for `{name}`", unit.name))
+        };
+        for (index, fit) in unit.fits.iter().enumerate() {
+            let right = resolve(&fit.b)?;
+            for a in resolve(&fit.a)? {
+                for b in right {
+                    self = self.fit(a, b, mm(fit.declared), mm(fit.tolerance))?;
+                    sources.push(index);
+                }
+            }
+        }
+        let anchor = |input: &TopologyAnchor| -> Result<TopologyAnchor, String> {
+            let [entity] = resolve(&input.entity)?.as_slice() else {
+                return Err(format!(
+                    "ambiguous mate target `{}` in {}",
+                    input.entity, unit.name
+                ));
+            };
+            Ok(TopologyAnchor {
+                entity: entity.clone(),
+                ..input.clone()
             })
-            .collect::<Result<Vec<_>, String>>()?;
-        self.occurrences.extend(placed);
-        Ok(self)
+        };
+        for mate in &unit.mates {
+            let child = anchor(&mate.child)?;
+            let id = format!("{}/{}", child.entity, mate.id);
+            self = self.mate(&id, anchor(&mate.parent)?, child, mate.kind.clone())?;
+        }
+        Ok((self, sources))
     }
 
     /// Expand a linear pattern of `definition` starting at `origin_placement` along `direction`.
@@ -571,17 +631,15 @@ impl Assembly {
                 }
                 let mut source = path.clone();
                 source.push((index, i));
-                if let Some(id) = names.reserve(&here, &occ.definition, 1).next() {
-                    leaves.push(Leaf {
-                        id,
-                        definition: occ.definition.clone(),
-                        placement: placed,
-                        local: occ.placement,
-                        quantity,
-                        at: occ.at.clone(),
-                        path: source,
-                    });
-                }
+                leaves.push(Leaf {
+                    id: names.next_id(&here, &occ.definition),
+                    definition: occ.definition.clone(),
+                    placement: placed,
+                    local: occ.placement,
+                    quantity,
+                    at: occ.at.clone(),
+                    path: source,
+                });
             }
         }
         if let Some((index, _)) = assemblies

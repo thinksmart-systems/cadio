@@ -455,12 +455,11 @@ impl EvalCtx<'_> {
             "place_assembly" => {
                 check_arity(method, args, 2, span, self.source)?;
                 let sub_assembly = match &args[0] {
-                    Value::Assembly(sub) => sub.assembly.clone(),
+                    Value::Assembly(sub) => sub,
                     Value::Str(name) => self
                         .assemblies
                         .iter()
                         .find(|assembly| assembly.assembly.name() == name)
-                        .map(|assembly| assembly.assembly.clone())
                         .ok_or_else(|| {
                             self.source.err(
                                 arg_exprs[0].span(),
@@ -484,10 +483,17 @@ impl EvalCtx<'_> {
                     ));
                 };
                 let before = ta.assembly.occurrences().len();
-                ta.assembly = ta
+                let (product, sources) = ta
                     .assembly
-                    .place_assembly(&sub_assembly, p.placement)
+                    .mount(&sub_assembly.assembly, p.placement)
                     .map_err(|err| self.source.err(span, err))?;
+                ta.assembly = product;
+                ta.fit_metas.extend(
+                    sources
+                        .into_iter()
+                        .map(|index| sub_assembly.fit_metas[index].clone()),
+                );
+                ta.mate_metas.extend_from_slice(&sub_assembly.mate_metas);
                 for occ in &ta.assembly.occurrences()[before..] {
                     ta.occurrence_metas.push(locked_placement_meta(
                         occ.placement,
