@@ -103,15 +103,7 @@ impl Session {
         let params_value = serde_json::to_value(params).map_err(|e| e.to_string())?;
         validate_record(FILLET, &params_value)?;
 
-        let force_general = params.seed_edge.is_some()
-            || params.tangent_chain
-            || params.edge_ids.is_some()
-            || params.selector.is_some()
-            || params.chordal_width.is_some()
-            || params.overflow_mode.is_some()
-            || params.keep_edges.is_some()
-            || params.keep_edge_ids.is_some()
-            || params.continuity == Some(BlendContinuityMode::G2);
+        let force_general = params.requires_general_blend();
         if !force_general && (params.edges.is_none() || params.radius == 0.0) {
             return self.fillet_feature(&params.id, params.edges.clone(), params.radius);
         }

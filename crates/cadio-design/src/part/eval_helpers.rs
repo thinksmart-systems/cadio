@@ -372,16 +372,7 @@ impl Part {
         journal: Option<&cadio_model::TopologyJournal>,
         params: &FilletParams,
     ) -> Result<Body, crate::rules::Refusal> {
-        let force_general = params.seed_edge.is_some()
-            || params.tangent_chain
-            || params.edge_ids.is_some()
-            || params.selector.is_some()
-            || params.chordal_width.is_some()
-            || params.overflow_mode.is_some()
-            || params.keep_edges.is_some()
-            || params.keep_edge_ids.is_some()
-            || params.continuity == Some(BlendContinuityMode::G2);
-        if force_general {
+        if params.requires_general_blend() {
             let edges = if let Some(sel) = &params.selector {
                 selectors::resolve_native_edge_selector(target, journal, sel)
                     .map_err(|reason| self.refusal(&feature.command, feature, reason))?

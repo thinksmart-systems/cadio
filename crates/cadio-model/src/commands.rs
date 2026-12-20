@@ -369,6 +369,21 @@ pub struct FilletParams {
 }
 
 impl FilletParams {
+    /// Whether the requested options require the general edge blend.
+    /// Otherwise the caller can try vertical edges first. Indexed edges
+    /// still need to be checked against the body.
+    pub fn requires_general_blend(&self) -> bool {
+        self.seed_edge.is_some()
+            || self.tangent_chain
+            || self.edge_ids.is_some()
+            || self.selector.is_some()
+            || self.chordal_width.is_some()
+            || self.overflow_mode.is_some()
+            || self.keep_edges.is_some()
+            || self.keep_edge_ids.is_some()
+            || self.continuity == Some(BlendContinuityMode::G2)
+    }
+
     /// Construct a legacy vertical-edge fillet parameter block with M4 fields defaulted.
     pub fn new(id: impl Into<String>, edges: Option<Vec<usize>>, radius: f64) -> Self {
         Self {
@@ -754,3 +769,24 @@ pub fn open_face(word: Option<&str>) -> Result<&'static str, String> {
 
 mod occurrence;
 pub use occurrence::OccurrenceParams;
+
+#[cfg(test)]
+mod tests {
+    use super::{BlendContinuityMode, FilletParams};
+
+    #[test]
+    fn fillet_options_determine_when_vertical_rounds_cannot_be_used() {
+        let mut round = FilletParams::new("f1", None, 0.);
+        assert!(!round.requires_general_blend());
+        round.radius = 1.;
+        round.edges = Some(vec![0]);
+        round.continuity = Some(BlendContinuityMode::G1);
+        assert!(!round.requires_general_blend());
+        round.continuity = Some(BlendContinuityMode::G2);
+        assert!(round.requires_general_blend());
+
+        let mut chord = FilletParams::new("f1", None, 0.);
+        chord.chordal_width = Some(1.);
+        assert!(chord.requires_general_blend());
+    }
+}
