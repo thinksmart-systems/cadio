@@ -462,10 +462,20 @@ pub(crate) fn placed_body<'a>(
     feature: &'a Feature,
     placement: impl Fn(&Feature) -> Placement,
 ) -> Option<PlacedBody<'a>> {
+    try_placed_body(session, feature, placement).ok().flatten()
+}
+
+/// A missing body on a non-geometric feature is normal. A failed instance
+/// composition must reach callers that certify the assembly.
+pub(super) fn try_placed_body<'a>(
+    session: &'a Session,
+    feature: &'a Feature,
+    placement: impl Fn(&Feature) -> Placement,
+) -> Result<Option<PlacedBody<'a>>, String> {
     let (definition, placement) = if feature.occurrence_definition().is_some() {
-        let (leaf, joined) = resolve_occurrence(session, feature, |f, _| Ok(placement(f))).ok()?;
+        let (leaf, joined) = resolve_occurrence(session, feature, |f, _| Ok(placement(f)))?;
         if leaf.suppressed {
-            return None;
+            return Ok(None);
         }
         let p = joined.at;
         (
@@ -475,12 +485,12 @@ pub(crate) fn placed_body<'a>(
     } else {
         (feature, placement(feature))
     };
-    Some(PlacedBody {
+    Ok(definition.body.as_ref().map(|body| PlacedBody {
         feature,
         definition: &definition.id,
-        body: definition.body.as_ref()?,
+        body,
         placement,
-    })
+    }))
 }
 
 /// Resolve the evaluated occurrence graph once, for both linked documents and STEP export.
