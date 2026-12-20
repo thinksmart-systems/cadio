@@ -186,12 +186,22 @@ pub(super) fn trimmed_parameter_surface(
             minor_radius,
             ..
         } => {
-            let su = ((steps_for(major_radius.abs() + minor_radius.abs(), tolerance) as f64)
-                * span_u
-                / tau)
-                .ceil() as usize;
-            let sv = ((steps_for(*minor_radius, tolerance) as f64) * span_v / tau).ceil() as usize;
-            (su.clamp(4, 64), sv.clamp(4, 32))
+            // Each interior point contributes two triangles. Leave room for every
+            // rim edge, including the two bridges per hole, before sizing the grid.
+            let boundary =
+                parameter.iter().map(Vec::len).sum::<usize>() + 2 * (parameter.len() - 1);
+            let free = super::refine::MAX_FACE_TRIANGLES.saturating_sub(boundary) / 2;
+            let per_turn = free.isqrt();
+            let steps = |radius, span: f64| {
+                let count = steps_for(radius, tolerance).min(per_turn);
+                (count as f64 * span / tau)
+                    .ceil()
+                    .clamp(4., per_turn.max(4) as f64) as usize
+            };
+            (
+                steps(major_radius.abs() + minor_radius.abs(), span_u),
+                steps(*minor_radius, span_v),
+            )
         }
         SurfaceDef::Cylinder { radius, .. } => {
             let su = ((steps_for(*radius, tolerance) as f64) * span_u / tau).ceil() as usize;
@@ -208,30 +218,22 @@ pub(super) fn trimmed_parameter_surface(
     };
     let target = (span_u * span_v / (2 * u_steps * v_steps) as f64).max(1e-300);
     let area_floor = 1e-18 * extent * extent;
-    let max_ring_rows = (matches!(surface, SurfaceDef::Torus { .. })
-        && span_u <= std::f64::consts::PI + 1e-6
-        && span_v <= std::f64::consts::PI + 1e-6)
-        .then_some(2);
-    let filled = (parameter.len() == 1)
-        .then(|| {
-            ring_fill(
-                &parameter[0],
-                // Dense trims constrain the boundary, not the sag between
-                // that rim and the interior. Size the rows by the angle.
-                if matches!(
-                    surface,
-                    SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. }
-                ) {
-                    RingRows::Chordal(u_steps)
-                } else {
-                    RingRows::AreaTarget {
-                        target,
-                        small_dense_cap: max_ring_rows,
-                    }
-                },
-            )
-        })
-        .flatten();
+    let filled = match (surface, parameter.as_slice()) {
+        (SurfaceDef::Torus { .. }, _) => {
+            let mesh = angular_grid(&parameter, u_steps, v_steps).ok_or_else(|| {
+                KernelError::unsupported(
+                    Capability::MassProperties,
+                    "the parameter grid could not preserve all trim edges",
+                )
+            })?;
+            Some(mesh)
+        }
+        (SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. }, [ring]) => {
+            ring_fill(ring, RingRows::Chordal(u_steps))
+        }
+        (_, [ring]) => ring_fill(ring, RingRows::AreaTarget(target)),
+        _ => None,
+    };
     let corners = match filled {
         Some(corners) => corners,
         None => {
@@ -727,4 +729,107 @@ fn open_perforated_band(rings: &mut Vec<Vec<Point3>>, uv: &mut Vec<Vec<Point3>>,
     }
     *rings = spatial;
     *uv = parameters;
+}
+
+/// The boundary can have thousands of points while two adjacent triangles
+/// still span a complete turn. Build the angular interior independently
+/// of rim density. A constrained edge is an exact copy of a neighbour's
+/// chord, including at a hole, so no new point may split one.
+fn angular_grid(rings: &[Vec<Point3>], u: usize, v: usize) -> Option<Vec<[Point3; 3]>> {
+    use spade::{
+        ConstrainedDelaunayTriangulation as Cdt, Point2, RefinementParameters, Triangulation,
+    };
+    let mut pts = Vec::new();
+    let mut edges = Vec::new();
+    for ring in rings {
+        let start = pts.len();
+        for (i, p) in ring.iter().enumerate() {
+            pts.push(Point2::new(p.x, p.y));
+            edges.push([start + i, start + (i + 1) % ring.len()]);
+        }
+    }
+    let n = pts.len();
+    let mut conflict = false;
+    let mut mesh = Cdt::<_>::try_bulk_load_cdt(pts, edges, |_| conflict = true).ok()?;
+    if conflict || mesh.num_constraints() != n || mesh.num_vertices() != n {
+        return None;
+    }
+    let min_u = rings
+        .iter()
+        .flatten()
+        .map(|p| p.x)
+        .fold(f64::INFINITY, f64::min);
+    let min_v = rings
+        .iter()
+        .flatten()
+        .map(|p| p.y)
+        .fold(f64::INFINITY, f64::min);
+    let du = parameter_span(rings, true) / u as f64;
+    let dv = parameter_span(rings, false) / v as f64;
+    for i in 1..u {
+        for j in 1..v {
+            let p = Point2::new(min_u + i as f64 * du, min_v + j as f64 * dv);
+            if let spade::PositionInTriangulation::OnEdge(e) = mesh.locate(p)
+                && mesh.directed_edge(e).is_constraint_edge()
+            {
+                continue;
+            }
+            mesh.insert(p).ok()?;
+        }
+    }
+    // Ask the triangulator to mark the outside and holes by crossing
+    // constraints. The lattice already supplied all interior samples.
+    let skip = mesh
+        .refine(
+            RefinementParameters::new()
+                .exclude_outer_faces(true)
+                .keep_constraint_edges()
+                .with_max_additional_vertices(0),
+        )
+        .excluded_faces
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    Some(
+        mesh.inner_faces()
+            .filter(|f| !skip.contains(&f.fix()))
+            .map(|f| f.positions().map(|p| Point3::new(p.x, p.y, 0.)))
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn square(low: f64, high: f64) -> Vec<Point3> {
+        [(low, low), (high, low), (high, high), (low, high)]
+            .map(|(x, y)| Point3::new(x, y, 0.))
+            .to_vec()
+    }
+
+    #[test]
+    fn angular_samples_leave_each_hole_chord_whole() {
+        let rim = square(0., 4.);
+        let hole = square(1., 3.);
+        // The grid lands on both ends and the midpoint of every hole edge.
+        let cells = angular_grid(&[rim, hole.clone()], 4, 4).expect("valid trims");
+        let area = cells.iter().map(|t| signed_parameter_area(t)).sum::<f64>();
+        assert!((area - 12.).abs() < 1e-12);
+        for i in 0..4 {
+            let a = hole[i];
+            let b = hole[(i + 1) % 4];
+            assert_eq!(
+                cells
+                    .iter()
+                    .filter(|t| t.contains(&a) && t.contains(&b))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn a_crossing_trim_cannot_be_dropped_from_the_angular_grid() {
+        assert!(angular_grid(&[square(0., 4.), square(2., 6.)], 4, 4).is_none());
+    }
 }

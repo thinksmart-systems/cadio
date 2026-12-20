@@ -1,7 +1,7 @@
 use super::*;
 
 /// Maximum triangles allowed for a single trimmed NURBS face fill/refinement pass.
-const MAX_FACE_TRIANGLES: usize = 65_536;
+pub(super) const MAX_FACE_TRIANGLES: usize = 65_536;
 
 /// Outer rim sample count above which `ring_fill` bridges onto a compact interior ring.
 const DENSE_RIM_THRESHOLD: usize = 600;
@@ -11,12 +11,8 @@ const INNER_RING_CAP: usize = 192;
 
 /// How `ring_fill` chooses its concentric radial row count.
 pub(super) enum RingRows {
-    /// Legacy analytic surface area-target sizing with an optional dense small-domain cap.
-    AreaTarget {
-        target: f64,
-        small_dense_cap: Option<usize>,
-    },
-    /// Explicit chordal/angular row count derived from NURBS curvature sampling.
+    AreaTarget(f64),
+    /// Row count from curvature or angular span, independent of trim density.
     Chordal(usize),
 }
 
@@ -202,20 +198,8 @@ pub(super) fn ring_fill(ring: &[Point3], mode: RingRows) -> Option<Vec<[Point3; 
         RingRows::Chordal(chord_rows) => {
             chord_rows.clamp(if chord_rows <= 1 { 1 } else { 2 }, budget_cap)
         }
-        RingRows::AreaTarget {
-            target,
-            small_dense_cap,
-        } => {
-            let mut r = ((area / (target * count)).ceil() as usize)
-                .clamp(2, 512)
-                .min(budget_cap);
-            if let Some(cap) = small_dense_cap
-                && outer_len > 160
-                && area < 3.0
-            {
-                r = r.min(cap.max(1));
-            }
-            r
+        RingRows::AreaTarget(target) => {
+            ((area / (target * count)).ceil() as usize).clamp(2, budget_cap)
         }
     };
 

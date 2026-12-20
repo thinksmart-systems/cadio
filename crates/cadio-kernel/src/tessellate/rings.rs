@@ -532,7 +532,6 @@ pub(super) fn band_rings(
         // index without lining the starts up twists the band: it closes, and it encloses the
         // wrong volume.
         if let Some(start) = low.first().copied()
-            && high.len() == low.len()
             && let Some((offset, _)) = high.iter().enumerate().min_by(|(_, one), (_, other)| {
                 one.distance(start).total_cmp(&other.distance(start))
             })
@@ -574,7 +573,7 @@ pub(super) fn band(
     sense: Sense,
     closed: bool,
 ) -> Vec<Triangle> {
-    if low.len() < 3 || high.len() < 3 || (closed && low.len() != high.len()) {
+    if low.len() < 3 || high.len() < 3 {
         return Vec::new();
     }
     let axis = axis.normalized().unwrap_or(Vector3::new(0., 0., 1.));
