@@ -439,55 +439,7 @@ impl Session {
                 pending.extend(projected_sources(recipe).ok()?);
             }
         }
-        sources.extend(placements.iter().cloned());
-        // A mate changes its child's pose without creating another feature.
-        let mates: BTreeSet<_> = self
-            .mates()
-            .iter()
-            .filter(|m| placements.contains(&m.child.entity))
-            .map(|m| &m.id)
-            .collect();
-        let records: BTreeSet<_> = self
-            .program()
-            .iter()
-            .filter(|record| {
-                if record.command == cadio_model::commands::MATE {
-                    return record
-                        .resolved
-                        .get("target")
-                        .is_some_and(|ids| ids.iter().any(|id| mates.contains(id)));
-                }
-                let owners = if record.command == "doc.place" {
-                    &placements
-                } else {
-                    &sources
-                };
-                super::parameters::parameter_owners(record).any(|id| owners.contains(id))
-            })
-            .map(|record| record.id.as_str())
-            .collect();
-        let mut expressions = Vec::new();
-        for (target, expr) in self.bindings() {
-            let (id, _) = cadio_model::parse_binding_target(target)?;
-            if records.contains(id) || sources.contains(id) {
-                expressions.push(expr);
-            }
-        }
-        let overrides = self
-            .active_configuration()
-            .and_then(|n| self.configurations().get(n));
-        let mut inputs = BTreeSet::new();
-        while let Some(expr) = expressions.pop() {
-            for name in cadio_model::referenced_identifiers(expr).ok()? {
-                let Some(base) = self.parameters().get(&name) else {
-                    continue;
-                };
-                let overridden = overrides.is_some_and(|cfg| cfg.parameters.contains_key(&name));
-                if inputs.insert(name) && !overridden {
-                    expressions.push(base);
-                }
-            }
-        }
+        let inputs = self.named_body_inputs(&sources, placements)?;
         (!inputs.is_empty()).then(|| (selected.to_owned(), inputs))
     }
 

@@ -471,9 +471,9 @@ fn the_inspector_follows_the_selected_occurrence_back_to_its_stock() {
 }
 
 #[test]
-fn a_mate_offset_drives_the_child_without_becoming_an_input_of_the_parent() {
+fn a_mate_chain_carries_placement_inputs_without_inheriting_parent_dimensions() {
     let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
-    for _ in 0..3 {
+    for _ in 0..4 {
         app.call(
             "doc.create_body",
             json!({"width":10.,"height":10.,"below":1.,"above":1.}),
@@ -481,24 +481,50 @@ fn a_mate_offset_drives_the_child_without_becoming_an_input_of_the_parent() {
         .unwrap();
     }
     let anchor = |entity: &str| json!({"entity":entity,"origin":[0.,0.,0.],"normal":[0.,0.,1.],"ref_axis":[1.,0.,0.]});
-    app.call("doc.mate",json!({"id":"slide","parent":anchor("f1"),"child":anchor("f2"),"kind":{"kind":"slider","offset":2.}})).unwrap();
-    for (name, expr) in [("height", "2"), ("gap", "0")] {
+    app.call("doc.place", json!({"id":"f1","x":25})).unwrap();
+    for (id, parent, child, offset) in [("first", "f1", "f2", 8), ("second", "f2", "f3", 5)] {
+        app.call("doc.mate", json!({"id":id,"parent":anchor(parent),"child":anchor(child),"kind":{"kind":"slider","offset":offset}})).unwrap();
+    }
+    app.call("doc.set_parameter", json!({"name":"gap","expr":"0"}))
+        .unwrap();
+    for (name, expr, target, binding) in [
+        ("width", "10", "h1.width", "width"),
+        ("origin_x", "25", "h5.x", "origin_x"),
+        ("height", "8", "h6.kind.offset", "height + gap"),
+        ("rise", "5", "h7.kind.offset", "rise"),
+    ] {
         app.call("doc.set_parameter", json!({"name":name,"expr":expr}))
             .unwrap();
+        app.call(
+            "doc.bind_parameter",
+            json!({"target":target,"expr":binding}),
+        )
+        .unwrap();
     }
-    app.call(
-        "doc.bind_parameter",
-        json!({"target":"h4.kind.offset","expr":"height + gap"}),
-    )
-    .unwrap();
     let depth = app.state.borrow().session().undo_depth();
-    for (id, count) in [("f1", 0), ("f2", 1), ("f3", 0)] {
+    for id in ["f1", "f2", "f3", "f4"] {
         app.call("select.face", json!({"entity":id,"index":0}))
             .unwrap();
-        assert_eq!(app.text_count("• height"), count, "{id}");
-        assert_eq!(app.text_count("• gap"), count, "{id}");
+        assert_eq!(app.text_count("• width"), usize::from(id == "f1"), "{id}");
+        assert_eq!(
+            app.text_count("• origin_x"),
+            usize::from(id != "f4"),
+            "{id}"
+        );
+        let downstream = usize::from(matches!(id, "f2" | "f3"));
+        assert_eq!(app.text_count("• height"), downstream, "{id}");
+        assert_eq!(app.text_count("• gap"), downstream, "{id}");
+        assert_eq!(app.text_count("• rise"), usize::from(id == "f3"), "{id}");
     }
     assert_eq!(app.state.borrow().session().undo_depth(), depth);
+    app.call("doc.set_mate_value", json!({"id":"first","value":20}))
+        .unwrap();
+    app.call("select.face", json!({"entity":"f3","index":0}))
+        .unwrap();
+    assert_eq!(app.text_count("• height"), 0);
+    assert_eq!(app.text_count("• gap"), 0);
+    assert_eq!(app.text_count("• origin_x"), 1);
+    assert_eq!(app.text_count("• rise"), 1);
 }
 
 #[test]

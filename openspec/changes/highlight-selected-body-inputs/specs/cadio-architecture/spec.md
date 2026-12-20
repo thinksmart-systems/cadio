@@ -32,3 +32,9 @@ The inspector SHALL identify the selected feature and current configuration when
 
 - **WHEN** a configuration supplies a value for a dimension normally driven by an expression
 - **THEN** that dimension remains highlighted and inputs used only by its replaced expression lose their highlights
+
+#### Scenario: An offset moves several parts through a chain of mates
+
+- **WHEN** the user selects the last child
+- **THEN** its inputs include the placement of the root and the active offsets along the chain
+- **AND** dimensions used only for the parent shape and offsets superseded by later edits stay unmarked

@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 
 impl Session {
     /// Active parametric assembly mates declared in this document.
@@ -9,6 +10,38 @@ impl Session {
     /// Latest solved mate tree when at least one mate is active.
     pub fn solved_mates(&self) -> Option<&cadio_model::mate::SolvedMateTree> {
         self.document.solved_mates.as_ref()
+    }
+
+    /// Trace solved poses back to their driving mates and unmated roots.
+    /// A parent contributes its frame, independently of its shape.
+    pub(super) fn placement_inputs(
+        &self,
+        mut pending: BTreeSet<String>,
+    ) -> (BTreeSet<String>, BTreeSet<&str>) {
+        let mut mates = BTreeSet::new();
+        let Some(solved) = self.solved_mates() else {
+            return (pending, mates);
+        };
+        let mut parents = BTreeMap::<_, Vec<_>>::new();
+        for mate in &solved.mates {
+            parents
+                .entry(mate.child_entity.as_str())
+                .or_default()
+                .push(mate);
+        }
+        let mut roots = BTreeSet::new();
+        while let Some(id) = pending.pop_first() {
+            if let Some(incoming) = parents.get(id.as_str()) {
+                for mate in incoming {
+                    if mates.insert(mate.id.as_str()) {
+                        pending.insert(mate.parent_entity.clone());
+                    }
+                }
+            } else {
+                roots.insert(id);
+            }
+        }
+        (roots, mates)
     }
 
     /// Base (pre-mate) occurrence placements keyed by active non-suppressed computed feature ID.

@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 
 /// Match a binding by its command, the features it created, or the
 /// existing features it edited in place (for example, a tool placement).
@@ -13,6 +14,61 @@ pub(super) fn parameter_owners(record: &cadio_model::Record) -> impl Iterator<It
 }
 
 impl Session {
+    /// Actual placed operands and the leaf shapes they use have distinct inputs.
+    pub(super) fn named_body_inputs(
+        &self,
+        shapes: &BTreeSet<String>,
+        placements: BTreeSet<String>,
+    ) -> Option<BTreeSet<String>> {
+        use cadio_model::commands::{MATE, OCCURRENCE, SET_MATE_VALUE};
+        let (mut roots, mut mates) = self.placement_inputs(placements);
+        let mut records = BTreeSet::new();
+        let mut updated = BTreeSet::new();
+        let mut anchors_only = BTreeSet::new();
+        // Walk backwards so a later edit wins even if it is a literal.
+        for record in self.program().iter().rev() {
+            let target = record.params.get("id").and_then(serde_json::Value::as_str);
+            let relevant = match record.command.as_str() {
+                SET_MATE_VALUE => target.is_some_and(|id| mates.contains(id) && updated.insert(id)),
+                MATE => target.is_some_and(|id| {
+                    if updated.contains(id) {
+                        // A scalar change replaces the kind's value, leaving both anchors intact.
+                        anchors_only.insert(record.id.as_str());
+                    }
+                    mates.remove(id)
+                }),
+                "doc.place" | OCCURRENCE => parameter_owners(record).any(|id| roots.remove(id)),
+                _ => parameter_owners(record).any(|id| shapes.contains(id)),
+            };
+            if relevant {
+                records.insert(record.id.as_str());
+            }
+        }
+        let mut expressions = Vec::new();
+        for (target, expr) in self.bindings() {
+            let (id, field) = cadio_model::parse_binding_target(target)?;
+            if records.contains(id) && !(anchors_only.contains(id) && field.starts_with("kind.")) {
+                expressions.push(expr);
+            }
+        }
+        let overrides = self
+            .active_configuration()
+            .and_then(|n| self.configurations().get(n));
+        let mut inputs = BTreeSet::new();
+        while let Some(expr) = expressions.pop() {
+            for name in cadio_model::referenced_identifiers(expr).ok()? {
+                let Some(base) = self.parameters().get(&name) else {
+                    continue;
+                };
+                let overridden = overrides.is_some_and(|cfg| cfg.parameters.contains_key(&name));
+                if inputs.insert(name) && !overridden {
+                    expressions.push(base);
+                }
+            }
+        }
+        Some(inputs)
+    }
+
     /// Named parameter expressions declared on this document.
     pub fn parameters(&self) -> &std::collections::BTreeMap<String, String> {
         &self.document.parameters
