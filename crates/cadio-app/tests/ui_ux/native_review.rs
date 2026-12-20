@@ -418,18 +418,12 @@ fn bind_input(
 fn expect_inputs(app: &mut crate::native_gestures::Mounted, id: &str, expected: &[&str]) {
     app.call("select.face", json!({"entity":id,"index":0}))
         .unwrap();
-    let names = app
-        .state
-        .borrow()
-        .session()
-        .parameters()
-        .keys()
-        .cloned()
-        .collect::<Vec<_>>();
+    let state = app.state.borrow();
+    let names = state.session().parameters();
     for name in expected {
-        assert!(names.iter().any(|n| n == name));
+        assert!(names.contains_key(*name));
     }
-    for name in names {
+    for name in names.keys() {
         assert_eq!(
             app.text_count(&format!("• {name}")),
             usize::from(expected.contains(&name.as_str())),
@@ -537,8 +531,6 @@ fn a_mate_chain_carries_placement_inputs_without_inheriting_parent_dimensions() 
     app.call("doc.set_mate_value", json!({"id":"first","value":20}))
         .unwrap();
     expect_inputs(&mut app, "f3", &["origin_x", "rise"]);
-    assert_eq!(app.text_count("• origin_x"), 1);
-    assert_eq!(app.text_count("• rise"), 1);
     app.call(
         "doc.pattern_linear",
         json!({"definition":"f3","direction":[1,0,0],"spacing":20,"count":2}),
@@ -561,23 +553,11 @@ fn a_mounted_part_uses_its_definition_dimensions_and_its_own_placement() {
     ] {
         app.call(cmd, params).unwrap();
     }
-    for (name, expr) in [
-        ("pitch", "10"),
-        ("span", "pitch * 2"),
-        ("stock_x", "4"),
-        ("mount_x", "30"),
-    ] {
-        app.call("doc.set_parameter", json!({"name":name,"expr":expr}))
-            .unwrap();
-    }
-    for (target, expr) in [
-        ("h1.width", "span"),
-        ("h2.x", "stock_x"),
-        ("h3.x", "mount_x"),
-    ] {
-        app.call("doc.bind_parameter", json!({"target":target,"expr":expr}))
-            .unwrap();
-    }
+    app.call("doc.set_parameter", json!({"name":"pitch","expr":"10"}))
+        .unwrap();
+    bind_input(&mut app, "span", "pitch * 2", "h1.width", "span");
+    bind_input(&mut app, "stock_x", "4", "h2.x", "stock_x");
+    bind_input(&mut app, "mount_x", "30", "h3.x", "mount_x");
     app.call(
         "doc.set_configuration",
         json!({"name":"Short","parameters":{"span":12}}),
@@ -619,23 +599,11 @@ fn patterned_instances_follow_the_seed_and_their_own_effective_placement() {
     for (name, expr, target) in bindings {
         bind_input(&mut app, name, expr, target, name);
     }
-    for (id, expected) in [
-        ("f3", &["pitch", "seed_x"][..]),
-        ("f6", &["turn", "seed_x"]),
-        ("f4", &["moved"]),
-        ("f2", &["seed_x"]),
-        ("f5", &["seed_x"]),
-    ] {
-        app.call("select.face", json!({"entity":id,"index":0}))
-            .unwrap();
-        for (name, _, _) in bindings {
-            assert_eq!(
-                app.text_count(&format!("• {name}")),
-                usize::from(expected.contains(&name)),
-                "{id}: {name}"
-            );
-        }
-    }
+    expect_inputs(&mut app, "f3", &["pitch", "seed_x"]);
+    expect_inputs(&mut app, "f6", &["turn", "seed_x"]);
+    expect_inputs(&mut app, "f4", &["moved"]);
+    expect_inputs(&mut app, "f2", &["seed_x"]);
+    expect_inputs(&mut app, "f5", &["seed_x"]);
 }
 
 #[test]
@@ -836,4 +804,29 @@ fn a_section_can_reuse_the_outline_without_its_plane_or_replaced_arcs() {
     .unwrap();
     expect_inputs(&mut app, "f5", &[]);
     expect_inputs(&mut app, "f6", &[]);
+}
+
+#[test]
+fn replacing_one_arc_keeps_only_the_other_segments_inputs() {
+    let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
+    app.call("doc.create_profile",json!({"points":[[0,0],[10,0],[10,6],[0,6]],"arcs":[{"after":0,"through":[5,-1]}],"above":1,"below":1})).unwrap();
+    let lower = |y| json!({"id":"f1","from":[0,0],"through":[5,y],"to":[10,0]});
+    app.call("doc.set_arc", lower(-2)).unwrap();
+    app.call(
+        "doc.set_arc",
+        json!({"id":"f1","from":[10,6],"through":[5,8],"to":[0,6]}),
+    )
+    .unwrap();
+    bind_input(&mut app, "seed", "-1", "h1.arcs[0].through[1]", "seed");
+    bind_input(&mut app, "bow", "-2", "h2.through[1]", "bow");
+    bind_input(&mut app, "crown", "8", "h3.through[1]", "crown");
+    expect_inputs(&mut app, "f1", &["bow", "crown"]);
+    app.call("doc.set_arc", lower(-3)).unwrap();
+    app.call(
+        "doc.extrude_to_limit",
+        json!({"profile":"f1","at":10,"offset":8}),
+    )
+    .unwrap();
+    expect_inputs(&mut app, "f1", &["crown"]);
+    expect_inputs(&mut app, "f2", &["crown"]);
 }

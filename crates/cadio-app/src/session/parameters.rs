@@ -44,6 +44,12 @@ fn datum_references<'a>(
     )
 }
 
+fn arc_segment(fields: &serde_json::Value, path: &str) -> Option<usize> {
+    let (index, _) = path.strip_prefix("arcs[")?.split_once(']')?;
+    let arc = &fields["arcs"][index.parse::<usize>().ok()?];
+    usize::try_from(arc["after"].as_u64()?).ok()
+}
+
 /// A section consumes the sketch, including edits to the outline, but never
 /// its extrusion depths or subsequent solid finishing operations.
 fn outline_input(command: &str, field: &str) -> bool {
@@ -80,6 +86,7 @@ impl Session {
                 .push((field, expr.as_str()));
         }
         let mut replaced = BTreeMap::<_, BTreeSet<_>>::new();
+        let mut edited_arcs = BTreeSet::new();
         let mut datums = BTreeSet::new();
         let mut updated = BTreeSet::new();
         let mut expressions = Vec::new();
@@ -152,6 +159,23 @@ impl Session {
                         &record.params
                     };
                     let edited = replaced.entry(id).or_default();
+                    // set_arc replaces one segment, even when the replacement
+                    // has no binding. The array order changes on each edit.
+                    if command == "doc.set_arc" {
+                        if edited.contains("arcs") {
+                            continue;
+                        }
+                        let outline = &self.document_feature(id)?.recipe.as_ref()?.params;
+                        let point = |key: &str| serde_json::from_value(fields[key].clone()).ok();
+                        if let Some(after) = cadio_model::sketch::outline_segment(
+                            &Self::pairs_of(outline.get("points")),
+                            point("from")?,
+                            point("to")?,
+                        ) && !edited_arcs.insert((id, after))
+                        {
+                            continue;
+                        }
+                    }
                     let profile = !shapes.contains(id);
                     if profile && profiles.get(id) == Some(&false) {
                         edited.extend(["plane", "at"]);
@@ -164,13 +188,12 @@ impl Session {
                     bindings.retain(|(path, _)| {
                         let path = path.strip_prefix("params.").unwrap_or(path);
                         let key = path.split(['.', '[']).next().unwrap_or(path);
-                        // set_arc writes a segment of the recipe's arcs list.
-                        let field = if command == "doc.set_arc" {
-                            "arcs"
-                        } else {
-                            key
-                        };
-                        !edited.contains(field) && (!profile || outline_input(recipe, field))
+                        if let Some(after) = arc_segment(fields, path)
+                            && edited_arcs.contains(&(id, after))
+                        {
+                            return false;
+                        }
+                        !edited.contains(key) && (!profile || outline_input(recipe, key))
                     });
                     datums.extend(datum_references(fields, Some(edited)));
                     if matches!(command, SET_PARAMS | CUT_HOLE | UNION_ROD) {
