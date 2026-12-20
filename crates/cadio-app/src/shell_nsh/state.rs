@@ -633,6 +633,11 @@ impl Workbench {
             self.cancel_source_scrub();
         }
 
+        if id == "observe.lint" {
+            let tab = &mut self.tabs[self.active];
+            tab.reports
+                .record_lint(&tab.session, result.as_ref().ok().map(|out| &out.result));
+        }
         if let Ok(out) = &result
             && matches!(
                 id,
@@ -1398,13 +1403,16 @@ impl Workbench {
         {
             self.tabs[self.active].source.refusal = Some(error.to_string());
         }
+        // A replacement can have exactly the old revision and history position.
+        let replaced = matches!(id, "doc.new" | "doc.open" | "doc.recover");
         if result.is_ok()
-            && matches!(
-                id,
-                "doc.new" | "doc.open" | "doc.load_text" | "doc.apply_patch" | "doc.apply_rust_dsl"
-            )
+            && (replaced
+                || matches!(
+                    id,
+                    "doc.load_text" | "doc.apply_patch" | "doc.apply_rust_dsl"
+                ))
         {
-            if matches!(id, "doc.new" | "doc.open") {
+            if replaced {
                 // The saved wizard selection belongs to the document just replaced.
                 self.typed = Default::default();
                 self.dismiss();

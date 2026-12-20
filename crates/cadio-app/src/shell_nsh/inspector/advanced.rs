@@ -1,21 +1,54 @@
-//! Diagnostics follow one body and revision in the active document.
+//! Diagnostics follow the evaluated model in the active document.
 use super::{Window, button, pane};
 use crate::session::{HealResult, RecognizedFeaturesInfo, Session};
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 
+// Moving the rollback bar changes the evaluated bodies and solved placements
+// without editing the document. Both coordinates identify a checked model.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CheckedModel {
+    revision: u64,
+    rollback: usize,
+}
+
+fn checked_model(session: &Session) -> CheckedModel {
+    CheckedModel {
+        revision: session.revision(),
+        rollback: session.rollback(),
+    }
+}
+
 #[derive(Default)]
 pub(in crate::shell_nsh) struct Reports {
-    recognized: Option<(u64, RecognizedFeaturesInfo)>,
-    healed: Option<(u64, HealResult)>,
-    clash: Option<(u64, String, String, bool)>,
+    recognized: Option<(CheckedModel, RecognizedFeaturesInfo)>,
+    healed: Option<(CheckedModel, HealResult)>,
+    clash: Option<(CheckedModel, String, String, bool)>,
+    lint: Option<(CheckedModel, Vec<String>)>,
     generation: u64,
 }
 
 impl Reports {
+    pub(in crate::shell_nsh) fn record_lint(&mut self, session: &Session, result: Option<&Value>) {
+        self.lint = result.and_then(|value| {
+            let checked: crate::session::builtin::LintResult =
+                serde_json::from_value(value.clone()).ok()?;
+            let lines = if checked.clean {
+                vec!["No assembly issues found".to_owned()]
+            } else {
+                checked
+                    .findings
+                    .into_iter()
+                    .map(|finding| finding.message)
+                    .collect()
+            };
+            Some((checked_model(session), lines))
+        });
+    }
+
     pub(in crate::shell_nsh) fn clash(&self, d: &Session) -> Option<bool> {
-        let (revision, a, b, hit) = self.clash.as_ref()?;
-        if *revision != d.revision() || !d.view().clash_highlight() {
+        let (model, a, b, hit) = self.clash.as_ref()?;
+        if *model != checked_model(d) || !d.view().clash_highlight() {
             return None;
         }
         let ids = d.selected_feature_ids();
@@ -29,7 +62,7 @@ impl Reports {
         params: &Value,
         result: &Value,
     ) {
-        let rev = session.revision();
+        let model = checked_model(session);
         match id {
             "observe.clash" => {
                 self.clash = match (
@@ -38,7 +71,7 @@ impl Reports {
                     result["clashes"].as_array(),
                 ) {
                     (Some(a), Some(b), Some(pairs)) if params["highlight"] != false => {
-                        Some((rev, a.into(), b.into(), !pairs.is_empty()))
+                        Some((model, a.into(), b.into(), !pairs.is_empty()))
                     }
                     _ => None,
                 };
@@ -46,12 +79,12 @@ impl Reports {
             "observe.recognize_features" => {
                 self.recognized = serde_json::from_value(result.clone())
                     .ok()
-                    .map(|r| (rev, r));
+                    .map(|r| (model, r));
             }
             "doc.heal" => {
                 self.healed = serde_json::from_value(result.clone())
                     .ok()
-                    .map(|r| (rev, r));
+                    .map(|r| (model, r));
             }
             "doc.defeature" => {
                 let Some(target) = params["id"].as_str() else {
@@ -67,12 +100,66 @@ impl Reports {
                 self.recognized = session
                     .recognize_features_report(Some(target), None, None)
                     .ok()
-                    .map(|r| (rev, r));
+                    .map(|r| (model, r));
             }
             _ => return,
         }
         self.generation = self.generation.wrapping_add(1);
     }
+}
+
+/// Checking is explicit. A redraw must never run a geometric query or
+/// present a previous configuration's findings as the current result.
+pub(in crate::shell_nsh) fn assembly_check(w: Window) -> impl IntoElement {
+    let model = computed(move || {
+        w.changed.get();
+        w.read(|state| {
+            let s = state.session();
+            if !s.computed_features().iter().any(|f| {
+                !f.suppressed
+                    && f.recipe
+                        .as_ref()
+                        .is_some_and(|r| r.command == cadio_model::commands::FIT)
+            }) {
+                return None;
+            }
+            Some(
+                state
+                    .reports()
+                    .lint
+                    .as_ref()
+                    .filter(|(model, _)| *model == checked_model(s))
+                    .map(|(_, messages)| messages.clone())
+                    .unwrap_or_default(),
+            )
+        })
+    });
+    dynamic(move || {
+        let Some(messages) = model.get() else {
+            return view();
+        };
+        let t = w.colors();
+        let mut section = view()
+            .flex()
+            .flex_col()
+            .min_w(px(0.))
+            .gap(px(4.))
+            .child(button(
+                w,
+                "inspector:check_assembly",
+                "Check assembly",
+                "observe.lint",
+                json!({}),
+            ));
+        for message in messages {
+            section = section.child(
+                text(message)
+                    .text_size(px(t.text_caption))
+                    .text_color(color!(t, ink)),
+            );
+        }
+        section
+    })
 }
 
 pub(in crate::shell_nsh) fn panel(w: Window) -> impl IntoElement {
@@ -107,12 +194,12 @@ pub(in crate::shell_nsh) fn panel(w: Window) -> impl IntoElement {
                 reports
                     .recognized
                     .as_ref()
-                    .filter(|(rev, r)| *rev == s.revision() && r.id == f.id)
+                    .filter(|(model, r)| *model == checked_model(s) && r.id == f.id)
                     .map(|(_, r)| r.clone()),
                 reports
                     .healed
                     .as_ref()
-                    .filter(|(rev, r)| *rev == s.revision() && r.id == f.id)
+                    .filter(|(model, r)| *model == checked_model(s) && r.id == f.id)
                     .map(|(_, r)| r.clone()),
             ))
         });

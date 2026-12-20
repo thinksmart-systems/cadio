@@ -254,3 +254,147 @@ fn patch_review_and_agent_journal_dock_on_the_right_without_bottom_stacking() {
         );
     });
 }
+
+#[test]
+fn assembly_checks_follow_the_active_revision_and_show_a_missing_seat() {
+    let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
+    for _ in 0..2 {
+        app.call(
+            "doc.create_body",
+            json!({"width":10.,"height":10.,"below":1.,"above":1.}),
+        )
+        .unwrap();
+    }
+    app.call("doc.place", json!({"id":"f2","x":12.})).unwrap();
+    app.call("doc.set_parameter", json!({"name":"span","expr":"10"}))
+        .unwrap();
+    app.call(
+        "doc.bind_parameter",
+        json!({"target":"h1.width","expr":"span"}),
+    )
+    .unwrap();
+    for (name, width) in [("seated", 14.), ("overlap", 16.)] {
+        app.call(
+            "doc.set_configuration",
+            json!({"name":name,"parameters":{"span":width}}),
+        )
+        .unwrap();
+    }
+    app.call(
+        "doc.fit",
+        json!({"a":"f1","b":"f2","declared":0.,"tolerance":0.001}),
+    )
+    .unwrap();
+    assert!(app.has("inspector:check_assembly"));
+    app.click("inspector:check_assembly");
+    assert_eq!(app.text_count("but measures 2"), 1);
+    app.call("doc.activate_configuration", json!({"name":"seated"}))
+        .unwrap();
+    assert_eq!(app.text_count("but measures 2"), 0);
+    assert_eq!(app.text_count("No assembly issues found"), 0);
+    app.press("inspector:check_assembly").unwrap();
+    assert_eq!(app.text_count("No assembly issues found"), 1);
+    app.call("doc.activate_configuration", json!({"name":"overlap"}))
+        .unwrap();
+    assert_eq!(app.text_count("No assembly issues found"), 0);
+    app.call("observe.lint", json!({})).unwrap();
+    assert_eq!(app.text_count("overlap volume"), 1);
+    app.call("doc.set_hidden", json!({"id":"f2","hidden":true}))
+        .unwrap();
+    app.press("inspector:check_assembly").unwrap();
+    assert_eq!(app.text_count("no pair of visible placed bodies"), 1);
+    app.call("ui.new_tab", json!({})).unwrap();
+    assert!(!app.has("inspector:check_assembly"));
+    assert_eq!(app.text_count("no pair of visible placed bodies"), 0);
+}
+
+#[test]
+fn a_clean_fit_before_the_rollback_bar_cannot_clear_a_later_clash() {
+    let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
+    let block = json!({"width":10.,"height":10.,"below":1.,"above":1.});
+    app.call("doc.create_body", block.clone()).unwrap();
+    app.call("doc.create_body", block.clone()).unwrap();
+    app.call("doc.place", json!({"id":"f2","x":10.})).unwrap();
+    app.call(
+        "doc.fit",
+        json!({"a":"f1","b":"f2","declared":0.,"tolerance":0.001}),
+    )
+    .unwrap();
+    app.call("doc.create_body", block).unwrap();
+    app.call("doc.place", json!({"id":"f4","x":-4.})).unwrap();
+    app.call("doc.rollback", json!({"index":3})).unwrap();
+    app.press("inspector:check_assembly").unwrap();
+    assert_eq!(app.text_count("No assembly issues found"), 1);
+    app.call("doc.rollback", json!({"index":4})).unwrap();
+    assert_eq!(app.text_count("No assembly issues found"), 0);
+    app.press("inspector:check_assembly").unwrap();
+    assert_eq!(app.text_count("overlap volume"), 1);
+    app.call("doc.rollback", json!({"index":3})).unwrap();
+    assert_eq!(app.text_count("overlap volume"), 0);
+}
+
+#[test]
+fn recovery_replaces_the_checked_document_even_at_the_same_history_position() {
+    let tmp = super::tab_contract::TempDirGuard::new("recover-fit");
+    cadio_app::session::program::with_data_dir(&tmp.0, || {
+        let save_pair = |name: &str, x: f64| {
+            let mut doc = Workbench::new();
+            for _ in 0..2 {
+                doc.call(
+                    "doc.create_body",
+                    json!({"width":10.,"height":10.,"below":1.,"above":1.}),
+                )
+                .unwrap();
+            }
+            doc.call("doc.place", json!({"id":"f2","x":x})).unwrap();
+            doc.call(
+                "doc.fit",
+                json!({"a":"f1","b":"f2","declared":0.,"tolerance":0.001}),
+            )
+            .unwrap();
+            let path = tmp.0.join(name);
+            doc.call("doc.save", json!({"path":path})).unwrap();
+            path
+        };
+        let seated = save_pair("seated.cadio", 10.);
+        let floating = save_pair("floating.cadio", 12.);
+        let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
+        let position = |app: &crate::native_gestures::Mounted| {
+            let state = app.state.borrow();
+            (state.session().revision(), state.session().rollback())
+        };
+        app.call("doc.recover", json!({"path":seated})).unwrap();
+        let checked = position(&app);
+        app.press("inspector:check_assembly").unwrap();
+        assert_eq!(app.text_count("No assembly issues found"), 1);
+        assert!(
+            app.call("doc.recover", json!({"path":tmp.0.join("missing.cadio")}))
+                .is_err()
+        );
+        assert_eq!(position(&app), checked);
+        assert_eq!(app.text_count("No assembly issues found"), 1);
+        app.call("doc.recover", json!({"path":floating})).unwrap();
+        assert_eq!(position(&app), checked);
+        assert_eq!(app.text_count("No assembly issues found"), 0);
+        app.press("inspector:check_assembly").unwrap();
+        assert_eq!(app.text_count("but measures 2"), 1);
+    });
+}
+
+#[test]
+fn an_unverified_mating_pair_does_not_display_a_clean_check() {
+    let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
+    for major in [20., 23.995] {
+        app.call("doc.torus", json!({"major_radius":major,"minor_radius":2.}))
+            .unwrap();
+    }
+    app.call("doc.place", json!({"id":"f2","x":0.})).unwrap();
+    app.call(
+        "doc.fit",
+        json!({"a":"f1","b":"f2","declared":0.,"tolerance":0.001}),
+    )
+    .unwrap();
+    app.press("inspector:check_assembly").unwrap();
+    assert_eq!(app.text_count("No assembly issues found"), 0);
+    assert_eq!(app.text_count("cannot verify interference"), 1);
+}
