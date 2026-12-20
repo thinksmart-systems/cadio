@@ -415,6 +415,29 @@ fn bind_input(
     .unwrap();
 }
 
+fn expect_inputs(app: &mut crate::native_gestures::Mounted, id: &str, expected: &[&str]) {
+    app.call("select.face", json!({"entity":id,"index":0}))
+        .unwrap();
+    let names = app
+        .state
+        .borrow()
+        .session()
+        .parameters()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    for name in expected {
+        assert!(names.iter().any(|n| n == name));
+    }
+    for name in names {
+        assert_eq!(
+            app.text_count(&format!("• {name}")),
+            usize::from(expected.contains(&name.as_str())),
+            "{id} {name}"
+        );
+    }
+}
+
 #[test]
 fn the_inspector_follows_the_selected_occurrence_back_to_its_stock() {
     let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
@@ -506,27 +529,14 @@ fn a_mate_chain_carries_placement_inputs_without_inheriting_parent_dimensions() 
         bind_input(&mut app, name, expr, target, binding);
     }
     let depth = app.state.borrow().session().undo_depth();
-    for id in ["f1", "f2", "f3", "f4"] {
-        app.call("select.face", json!({"entity":id,"index":0}))
-            .unwrap();
-        assert_eq!(app.text_count("• width"), usize::from(id == "f1"), "{id}");
-        assert_eq!(
-            app.text_count("• origin_x"),
-            usize::from(id != "f4"),
-            "{id}"
-        );
-        let downstream = usize::from(matches!(id, "f2" | "f3"));
-        assert_eq!(app.text_count("• height"), downstream, "{id}");
-        assert_eq!(app.text_count("• gap"), downstream, "{id}");
-        assert_eq!(app.text_count("• rise"), usize::from(id == "f3"), "{id}");
-    }
+    expect_inputs(&mut app, "f1", &["width", "origin_x"]);
+    expect_inputs(&mut app, "f2", &["origin_x", "height", "gap"]);
+    expect_inputs(&mut app, "f3", &["origin_x", "height", "gap", "rise"]);
+    expect_inputs(&mut app, "f4", &[]);
     assert_eq!(app.state.borrow().session().undo_depth(), depth);
     app.call("doc.set_mate_value", json!({"id":"first","value":20}))
         .unwrap();
-    app.call("select.face", json!({"entity":"f3","index":0}))
-        .unwrap();
-    assert_eq!(app.text_count("• height"), 0);
-    assert_eq!(app.text_count("• gap"), 0);
+    expect_inputs(&mut app, "f3", &["origin_x", "rise"]);
     assert_eq!(app.text_count("• origin_x"), 1);
     assert_eq!(app.text_count("• rise"), 1);
     app.call(
@@ -534,12 +544,7 @@ fn a_mate_chain_carries_placement_inputs_without_inheriting_parent_dimensions() 
         json!({"definition":"f3","direction":[1,0,0],"spacing":20,"count":2}),
     )
     .unwrap();
-    app.call("select.face", json!({"entity":"f6","index":0}))
-        .unwrap();
-    assert_eq!(app.text_count("• origin_x"), 1);
-    assert_eq!(app.text_count("• rise"), 1);
-    assert_eq!(app.text_count("• height"), 0);
-    assert_eq!(app.text_count("• width"), 0);
+    expect_inputs(&mut app, "f6", &["origin_x", "rise"]);
 }
 
 #[test]
@@ -578,18 +583,10 @@ fn a_mounted_part_uses_its_definition_dimensions_and_its_own_placement() {
         json!({"name":"Short","parameters":{"span":12}}),
     )
     .unwrap();
-    for configured in [false, true] {
-        if configured {
-            app.call("doc.activate_configuration", json!({"name":"Short"}))
-                .unwrap();
-        }
-        app.call("select.face", json!({"entity":"f3","index":0}))
-            .unwrap();
-        assert_eq!(app.text_count("• span"), 1);
-        assert_eq!(app.text_count("• mount_x"), 1);
-        assert_eq!(app.text_count("• pitch"), usize::from(!configured));
-        assert_eq!(app.text_count("• stock_x"), 0);
-    }
+    expect_inputs(&mut app, "f3", &["span", "mount_x", "pitch"]);
+    app.call("doc.activate_configuration", json!({"name":"Short"}))
+        .unwrap();
+    expect_inputs(&mut app, "f3", &["span", "mount_x"]);
 }
 
 #[test]
@@ -656,11 +653,8 @@ fn the_mirror_plane_drives_only_the_created_body() {
     )
     .unwrap();
     bind_input(&mut app, "axis_x", "2", "h3.origin[0]", "axis_x");
-    for (id, count) in [("f1", 0), ("f2", 1)] {
-        app.call("select.face", json!({"entity":id,"index":0}))
-            .unwrap();
-        assert_eq!(app.text_count("• axis_x"), count, "{id}");
-    }
+    expect_inputs(&mut app, "f1", &[]);
+    expect_inputs(&mut app, "f2", &["axis_x"]);
 }
 
 #[test]
@@ -692,19 +686,14 @@ fn a_reused_section_contributes_its_outline_without_its_solid_depth_or_placement
         "h2.constraints[5].value",
         "original",
     );
-    app.call("select.face", json!({"entity":"f1","index":0}))
-        .unwrap();
-    assert_eq!(app.text_count("• original"), 1);
+    expect_inputs(&mut app, "f1", &["original"]);
     app.call(
         "doc.set_params",
         json!({"id":"f1","params":{"above":2},"constraints":rectangle(14)}),
     )
     .unwrap();
     bind_input(&mut app, "span", "14", "h3.constraints[5].value", "span");
-    app.call("select.face", json!({"entity":"f1","index":0}))
-        .unwrap();
-    assert_eq!(app.text_count("• original"), 0);
-    assert_eq!(app.text_count("• span"), 1);
+    expect_inputs(&mut app, "f1", &["span"]);
     app.call("doc.place", json!({"id":"f1","x":40})).unwrap();
     app.call(
         "doc.loft",
@@ -724,12 +713,7 @@ fn a_reused_section_contributes_its_outline_without_its_solid_depth_or_placement
     bind_input(&mut app, "depth", "1", "h3.params.above", "depth");
     bind_input(&mut app, "shift", "40", "h4.x", "shift");
     for id in ["f2", "f3", "f4"] {
-        app.call("select.face", json!({"entity":id,"index":0}))
-            .unwrap();
-        assert_eq!(app.text_count("• original"), 0, "{id}");
-        assert_eq!(app.text_count("• span"), 1, "{id}");
-        assert_eq!(app.text_count("• depth"), 0, "{id}");
-        assert_eq!(app.text_count("• shift"), 0, "{id}");
+        expect_inputs(&mut app, id, &["span"]);
     }
 }
 
@@ -759,13 +743,11 @@ fn a_geometric_stop_uses_its_datum_and_shape_without_its_assembly_pose() {
     bind_input(&mut app, "base_z", "5", "h1.offset", "base_z");
     bind_input(&mut app, "stop_z", "5", "h2.at", "stop_z");
     bind_input(&mut app, "shift", "45", "h3.x", "shift");
-    for id in ["f2", "f3", "f4", "f5", "f6", "f7"] {
-        app.call("select.face", json!({"entity":id,"index":0}))
-            .unwrap();
-        assert_eq!(app.text_count("• base_z"), 1, "{id}");
-        assert_eq!(app.text_count("• stop_z"), usize::from(id != "f7"), "{id}");
-        assert_eq!(app.text_count("• shift"), usize::from(id == "f2"), "{id}");
+    expect_inputs(&mut app, "f2", &["base_z", "stop_z", "shift"]);
+    for id in ["f3", "f4", "f5", "f6"] {
+        expect_inputs(&mut app, id, &["base_z", "stop_z"]);
     }
+    expect_inputs(&mut app, "f7", &["base_z"]);
 }
 
 #[test]
@@ -802,11 +784,56 @@ fn a_profile_edit_replaces_the_original_width_and_plane_for_its_consumers() {
         bind_input(&mut app, name, expr, target, name);
     }
     for id in ["f3", "f4"] {
-        app.call("select.face", json!({"entity":id,"index":0}))
-            .unwrap();
-        assert_eq!(app.text_count("• deck_z"), 1, "{id}");
-        assert_eq!(app.text_count("• span"), 1, "{id}");
-        assert_eq!(app.text_count("• floor_z"), 0, "{id}");
-        assert_eq!(app.text_count("• old"), 0, "{id}");
+        expect_inputs(&mut app, id, &["deck_z", "span"]);
     }
+}
+
+#[test]
+fn a_section_can_reuse_the_outline_without_its_plane_or_replaced_arcs() {
+    let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
+    app.call(
+        "doc.create_datum_plane",
+        json!({"name":"deck","plane":"xy","offset":15}),
+    )
+    .unwrap();
+    app.call(
+        "doc.create_profile",
+        json!({"plane":"deck","points":[[0,0],[10,0],[10,6],[0,6]],"above":1,"below":1}),
+    )
+    .unwrap();
+    app.call(
+        "doc.set_arc",
+        json!({"id":"f2","from":[0,0],"through":[5,-2],"to":[10,0]}),
+    )
+    .unwrap();
+    bind_input(&mut app, "deck_z", "15", "h1.offset", "deck_z");
+    bind_input(&mut app, "bow", "-2", "h3.through[1]", "bow");
+    expect_inputs(&mut app, "f2", &["deck_z", "bow"]);
+    app.call("doc.set_params", json!({"id":"f2","params":{"arcs":[]}}))
+        .unwrap();
+    app.call(
+        "doc.loft",
+        json!({"sections":[{"feature":"f2","plane":"xy"},{"feature":"f2","plane":"xy","at":8}]}),
+    )
+    .unwrap();
+    app.call(
+        "doc.loft",
+        json!({"sections":[{"feature":"f2","plane":"xy"},{"feature":"f2"}]}),
+    )
+    .unwrap();
+    expect_inputs(&mut app, "f2", &["deck_z"]);
+    expect_inputs(&mut app, "f3", &[]);
+    expect_inputs(&mut app, "f4", &["deck_z"]);
+    app.call(
+        "doc.extrude_to_limit",
+        json!({"profile":"f2","plane":"xy","offset":4}),
+    )
+    .unwrap();
+    app.call(
+        "doc.sweep",
+        json!({"on":"f2","plane":"xy","spine":{"kind":"line","start":[0,0,0],"end":[0,0,15]}}),
+    )
+    .unwrap();
+    expect_inputs(&mut app, "f5", &[]);
+    expect_inputs(&mut app, "f6", &[]);
 }

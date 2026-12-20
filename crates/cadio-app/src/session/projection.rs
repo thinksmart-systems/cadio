@@ -417,7 +417,7 @@ impl Session {
         let placed = |id| (id, true);
         let mut pending = vec![placed(selected.to_owned())];
         let mut sources = BTreeSet::new();
-        let mut profiles = BTreeSet::new();
+        let mut profiles = BTreeMap::new();
         let mut placements = BTreeSet::new();
         while let Some((id, use_pose)) = pending.pop() {
             // Resolve each operand exactly as for export. An instance uses
@@ -450,15 +450,12 @@ impl Session {
                     pending.push((self.resolve_feature_alias(target).to_owned(), false));
                 }
                 pending.extend(projected_sources(recipe).ok()?.map(placed));
-                for source in section_profiles(recipe) {
-                    let profile = features.get(source)?;
-                    if profiles.insert(source) {
-                        pending.extend(
-                            projected_sources(profile.recipe.as_ref()?)
-                                .ok()?
-                                .map(placed),
-                        );
-                    }
+                for (source, inherit) in section_profiles(recipe) {
+                    let profile = features.get(source)?.recipe.as_ref()?;
+                    // Any one section can need the frame. Projected outlines
+                    // also use the plane to project the contributing edges.
+                    *profiles.entry(source).or_default() |= inherit || has_projections(profile);
+                    pending.extend(projected_sources(profile).ok()?.map(placed));
                 }
             }
         }
@@ -835,26 +832,21 @@ pub(super) fn has_projections(recipe: &Recipe) -> bool {
 
 /// These operations read an outline in its sketch plane. Its solid
 /// extrusion and independent assembly placement are not section inputs.
-fn section_profiles(recipe: &Recipe) -> impl Iterator<Item = &str> {
+fn section_profiles(recipe: &Recipe) -> impl Iterator<Item = (&str, bool)> {
     use cadio_model::commands::{EXTRUDE_TO_LIMIT, LOFT, SWEEP};
     let p = &recipe.params;
-    let single = match recipe.command.as_str() {
-        EXTRUDE_TO_LIMIT => p.get("profile"),
-        SWEEP => p.get("profile").or_else(|| p.get("on")),
-        _ => None,
+    let sections = match recipe.command.as_str() {
+        LOFT => p["sections"].as_array().map_or(&[][..], Vec::as_slice),
+        EXTRUDE_TO_LIMIT | SWEEP => std::slice::from_ref(p),
+        _ => &[],
     };
-    let sections = (recipe.command == LOFT)
-        .then(|| p["sections"].as_array())
-        .flatten();
-    single
-        .and_then(serde_json::Value::as_str)
-        .into_iter()
-        .chain(
-            sections
-                .into_iter()
-                .flatten()
-                .filter_map(|s| s.get("feature")?.as_str()),
-        )
+    sections.iter().filter_map(|s| {
+        let source = s["feature"]
+            .as_str()
+            .or_else(|| s["profile"].as_str())
+            .or_else(|| s["on"].as_str())?;
+        Some((source, s["plane"].is_null()))
+    })
 }
 
 fn projected_sources(recipe: &Recipe) -> Result<impl Iterator<Item = String>, String> {

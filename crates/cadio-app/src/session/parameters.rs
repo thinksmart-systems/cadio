@@ -63,7 +63,7 @@ impl Session {
     pub(super) fn named_body_inputs(
         &self,
         shapes: &BTreeSet<String>,
-        profiles: &BTreeSet<&str>,
+        profiles: &BTreeMap<&str, bool>,
         placements: BTreeSet<String>,
     ) -> Option<BTreeSet<String>> {
         use cadio_model::commands::{
@@ -142,7 +142,7 @@ impl Session {
                 }
                 _ => {
                     let Some(id) = parameter_owners(record)
-                        .find(|id| shapes.contains(*id) || profiles.contains(*id))
+                        .find(|id| shapes.contains(*id) || profiles.contains_key(*id))
                     else {
                         continue;
                     };
@@ -153,6 +153,9 @@ impl Session {
                     };
                     let edited = replaced.entry(id).or_default();
                     let profile = !shapes.contains(id);
+                    if profile && profiles.get(id) == Some(&false) {
+                        edited.extend(["plane", "at"]);
+                    }
                     let recipe = if command == SET_PARAMS && profile {
                         self.document_feature(id)?.recipe.as_ref()?.command.as_str()
                     } else {
@@ -161,7 +164,13 @@ impl Session {
                     bindings.retain(|(path, _)| {
                         let path = path.strip_prefix("params.").unwrap_or(path);
                         let key = path.split(['.', '[']).next().unwrap_or(path);
-                        !edited.contains(key) && (!profile || outline_input(recipe, key))
+                        // set_arc writes a segment of the recipe's arcs list.
+                        let field = if command == "doc.set_arc" {
+                            "arcs"
+                        } else {
+                            key
+                        };
+                        !edited.contains(field) && (!profile || outline_input(recipe, field))
                     });
                     datums.extend(datum_references(fields, Some(edited)));
                     if matches!(command, SET_PARAMS | CUT_HOLE | UNION_ROD) {
