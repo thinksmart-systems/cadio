@@ -2,6 +2,55 @@ use super::*;
 use cadio_model::Record;
 use cadio_model::commands::recipe::{CUT_HOLE, SET_PARAMS, UNION_ROD, recipe_writes};
 
+use std::collections::BTreeSet;
+
+/// References read by the plane and direction resolvers. An explicit
+/// coordinate frame carries numbers directly and contributes no datum ID.
+fn datum_references<'a>(
+    params: &'a serde_json::Value,
+    replaced: Option<&BTreeSet<&str>>,
+) -> impl Iterator<Item = &'a str> {
+    [
+        "plane",
+        "axis",
+        "neutral_plane",
+        "pull_direction",
+        "start_tangent",
+        "end_tangent",
+    ]
+    .into_iter()
+    .filter(move |key| !replaced.is_some_and(|keys| keys.contains(key)))
+    .filter_map(|key| params.get(key)?.as_str())
+    .chain(
+        params["sections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|section| section.get("plane")?.as_str()),
+    )
+    .chain(params["source"]["params"]["plane"].as_str())
+}
+
+fn arc_segment(fields: &serde_json::Value, path: &str) -> Option<usize> {
+    let (index, _) = path.strip_prefix("arcs[")?.split_once(']')?;
+    let arc = &fields["arcs"][index.parse::<usize>().ok()?];
+    usize::try_from(arc["after"].as_u64()?).ok()
+}
+
+/// A section consumes the sketch, including edits to the outline, but never
+/// its extrusion depths or subsequent solid finishing operations.
+fn outline_input(command: &str, field: &str) -> bool {
+    use cadio_model::commands::{CREATE_BODY, CREATE_PROFILE, DIMENSION};
+    match command {
+        CREATE_BODY => matches!(field, "width" | "height"),
+        CREATE_PROFILE => !matches!(field, "above" | "below"),
+        "doc.create_cylinder" => field == "radius",
+        "doc.create_slot" => matches!(field, "length" | "width"),
+        DIMENSION | "doc.set_constraints" | "doc.set_arc" => true,
+        _ => false,
+    }
+}
+
 fn recipe_edit(record: &Record) -> Option<&serde_json::Value> {
     match record.command.as_str() {
         SET_PARAMS => record.params.get("params"),
@@ -11,6 +60,308 @@ fn recipe_edit(record: &Record) -> Option<&serde_json::Value> {
 }
 
 impl Session {
+    /// Each projected vertex reads its source until it is released. A link-only
+    /// edit keeps the previous coordinates at that edit's revision. Writing a
+    /// new point list replaces all free coordinates, including released ones.
+    pub(super) fn projected_inputs_at(
+        &self,
+        program: &[Record],
+        id: &str,
+    ) -> Option<Vec<(usize, String)>> {
+        use cadio_model::commands::CREATE_PROFILE;
+        use cadio_model::sketch::ProfileProjection;
+        let mut reads = Vec::new();
+        let mut claimed = BTreeSet::new();
+        let mut revision = program.len();
+        let mut points_written = false;
+        for (index, record) in program.iter().enumerate().rev() {
+            let fields = match record.command.as_str() {
+                CREATE_PROFILE => &record.params,
+                SET_PARAMS => recipe_edit(record)?,
+                _ => continue,
+            };
+            if !self.parameter_owners(record).any(|owner| owner == id) {
+                continue;
+            }
+            points_written |= fields.get("points").is_some();
+            if let Some(links) = fields.get("projections") {
+                for link in serde_json::from_value::<Vec<ProfileProjection>>(links.clone()).ok()? {
+                    for vertex in link.vertices.into_iter().flatten() {
+                        if claimed.insert(vertex) {
+                            reads.push((revision, link.entity.clone()));
+                        }
+                    }
+                }
+                if points_written {
+                    break;
+                }
+                revision = index;
+            }
+            if record.command == CREATE_PROFILE {
+                break;
+            }
+        }
+        Some(reads)
+    }
+
+    /// Actual placed operands and the leaf shapes they use have distinct inputs.
+    pub(super) fn named_body_inputs(
+        &self,
+        program: &[Record],
+        shapes: &BTreeSet<String>,
+        profiles: &BTreeMap<&str, bool>,
+        placements: BTreeSet<String>,
+    ) -> Option<BTreeSet<String>> {
+        use cadio_model::commands::{
+            DATUM_AXIS, DATUM_PLANE, FILLET, FilletParams, MATE, OCCURRENCE, PATTERN_CIRCULAR,
+            PATTERN_LINEAR, SET_MATE_VALUE,
+        };
+        let (mut bases, mut mates) = (BTreeMap::new(), BTreeMap::new());
+        self.placement_inputs(
+            placements.into_iter().map(|id| (id, true)).collect(),
+            &mut bases,
+            &mut mates,
+        );
+        let mut by_record = BTreeMap::<_, Vec<_>>::new();
+        for (target, expr) in self.bindings() {
+            let (id, field) = cadio_model::parse_binding_target(target)?;
+            by_record
+                .entry(id)
+                .or_default()
+                .push((field, expr.as_str()));
+        }
+        let mut replaced = BTreeMap::<_, BTreeSet<_>>::new();
+        let mut rounds = BTreeSet::new();
+        let mut edited_arcs = BTreeSet::new();
+        let mut datums = BTreeSet::new();
+        let mut updated = BTreeMap::new();
+        let mut expressions = Vec::new();
+        // Walk backwards so a later edit wins even if it is a literal.
+        for record in program.iter().rev() {
+            let mut bindings = by_record.remove(record.id.as_str()).unwrap_or_default();
+            let target = record.params.get("id").and_then(serde_json::Value::as_str);
+            let command = record.command.as_str();
+            let relevant = match command {
+                // On crossing a rename, references made under the newer name
+                // already identify this datum. Earlier consumers still see the old name.
+                "doc.rename_feature" => {
+                    if let Some(f) = self
+                        .parameter_owners(record)
+                        .filter_map(|id| self.document_feature(id))
+                        .find(|f| f.datum.is_some())
+                        && datums.remove(record.params["name"].as_str()?.trim())
+                    {
+                        datums.insert(f.id.as_str());
+                    }
+                    continue;
+                }
+                DATUM_PLANE | DATUM_AXIS => self.parameter_owners(record).any(|id| {
+                    let Some(f) = self.document_feature(id) else {
+                        return false;
+                    };
+                    let name = m4::datum_name(command, id, record.params["name"].as_str());
+                    let by_name = datums.remove(name.as_str());
+                    datums.remove(f.id.as_str()) || by_name
+                }),
+                FILLET | "doc.fillet_four" => {
+                    // A general blend consumes the current body. Editing a
+                    // stored round replaces that finish, including at R0.
+                    let Some(id) = target.filter(|id| shapes.contains(*id)) else {
+                        continue;
+                    };
+                    let additive = command == FILLET
+                        && serde_json::from_value::<FilletParams>(record.params.clone())
+                            .ok()?
+                            .requires_general_blend();
+                    additive || rounds.insert((id, command))
+                }
+                SET_MATE_VALUE => {
+                    updated.entry(target?).or_insert(bindings);
+                    continue;
+                }
+                MATE => {
+                    let id = target?;
+                    let Some(position) = mates.remove(id) else {
+                        continue;
+                    };
+                    // Scalar edits keep both anchors. An orientation-only path
+                    // reads rotations but neither origins nor linear offsets.
+                    if !position {
+                        bindings.retain(|(field, _)| {
+                            !field.contains(".origin[")
+                                && !field.starts_with("kind.offset")
+                                && *field != "kind.value"
+                        });
+                    }
+                    if let Some(latest) = updated.remove(id) {
+                        bindings.retain(|(field, _)| !field.starts_with("kind."));
+                        if position
+                            || matches!(
+                                record.params["kind"]["kind"].as_str(),
+                                Some("angle" | "revolute")
+                            )
+                        {
+                            bindings.extend(latest);
+                        }
+                    }
+                    true
+                }
+                "doc.place" | OCCURRENCE => {
+                    let mut owners = self.parameter_owners(record);
+                    let Some(position) = owners.find_map(|id| bases.remove(id)) else {
+                        continue;
+                    };
+                    if !position {
+                        bindings.retain(|(field, _)| matches!(*field, "spin" | "tilt" | "roll"));
+                    }
+                    true
+                }
+                PATTERN_LINEAR | PATTERN_CIRCULAR => {
+                    // A pattern places several members. Only ones still driven by
+                    // this record contribute. At index zero the step is zero.
+                    let mut last = None;
+                    let mut position = false;
+                    for (index, id) in record
+                        .resolved
+                        .get("created")
+                        .into_iter()
+                        .flatten()
+                        .enumerate()
+                    {
+                        if let Some(placed) = bases.remove(id) {
+                            position |= placed;
+                            last = Some(index);
+                        }
+                    }
+                    let Some(index) = last else { continue };
+                    if !position {
+                        bindings.retain(|(field, _)| {
+                            command == PATTERN_CIRCULAR
+                                && index != 0
+                                && !field.starts_with("origin[")
+                        });
+                    } else if index == 0 {
+                        bindings.retain(|(field, _)| field.starts_with("offset["));
+                    }
+                    // As in occurrence_source, only a bare part donates its
+                    // placement here. Nested instances already carry their pose.
+                    let seed =
+                        self.resolve_feature_alias(record.params.get("definition")?.as_str()?);
+                    if self
+                        .document_feature(seed)?
+                        .occurrence_definition()
+                        .is_none()
+                    {
+                        self.placement_inputs(
+                            BTreeSet::from([(seed.to_owned(), position)]),
+                            &mut bases,
+                            &mut mates,
+                        );
+                    }
+                    true
+                }
+                _ => {
+                    let Some(id) = self
+                        .parameter_owners(record)
+                        .find(|id| shapes.contains(*id) || profiles.contains_key(*id))
+                    else {
+                        continue;
+                    };
+                    let edit = recipe_edit(record);
+                    let fields = edit.unwrap_or(&record.params);
+                    let edited = replaced.entry(id).or_default();
+                    // A dimension rewrites the outline and its free size.
+                    if command == cadio_model::commands::DIMENSION
+                        && ["points", "arcs", "dimensions", "width", "height"]
+                            .iter()
+                            .all(|key| edited.contains(key))
+                    {
+                        continue;
+                    }
+                    // set_arc replaces one segment, even when the replacement
+                    // has no binding. The array order changes on each edit.
+                    if command == "doc.set_arc" {
+                        if edited.contains("arcs") {
+                            continue;
+                        }
+                        let outline = &self.document_feature(id)?.recipe.as_ref()?.params;
+                        let point = |key: &str| serde_json::from_value(fields[key].clone()).ok();
+                        if let Some(after) = cadio_model::sketch::outline_segment(
+                            &Self::pairs_of(outline.get("points")),
+                            point("from")?,
+                            point("to")?,
+                        ) && !edited_arcs.insert((id, after))
+                        {
+                            continue;
+                        }
+                    }
+                    let profile = !shapes.contains(id);
+                    if profile && profiles.get(id) == Some(&false) {
+                        edited.extend(["plane", "at"]);
+                    }
+                    let recipe = if command == SET_PARAMS && profile {
+                        self.document_feature(id)?.recipe.as_ref()?.command.as_str()
+                    } else {
+                        command
+                    };
+                    bindings.retain(|(path, _)| {
+                        let path = path.strip_prefix("params.").unwrap_or(path);
+                        let key = path.split(['.', '[']).next().unwrap_or(path);
+                        if let Some(after) = arc_segment(fields, path)
+                            && edited_arcs.contains(&(id, after))
+                        {
+                            return false;
+                        }
+                        !edited.contains(key) && (!profile || outline_input(recipe, key))
+                    });
+                    datums.extend(datum_references(fields, Some(edited)));
+                    if edit.is_some() {
+                        edited.extend(
+                            recipe_writes(command, fields.as_object()?)
+                                .into_iter()
+                                .map(|(key, _)| key),
+                        );
+                    }
+                    // Both edit commands can replace the complete constraint list.
+                    // For set_params it sits alongside the nested recipe fields.
+                    if record.params["constraints"].is_array() {
+                        edited.insert("constraints");
+                    }
+                    true
+                }
+            };
+            if relevant {
+                if matches!(command, DATUM_PLANE | DATUM_AXIS) {
+                    datums.extend(datum_references(&record.params, None));
+                }
+                expressions.extend(bindings.into_iter().map(|(_, expr)| expr));
+            }
+        }
+        self.active_named_inputs(expressions)
+    }
+
+    fn active_named_inputs<'a>(
+        &'a self,
+        mut expressions: Vec<&'a str>,
+    ) -> Option<BTreeSet<String>> {
+        let overrides = self
+            .active_configuration()
+            .and_then(|n| self.configurations().get(n));
+        let mut inputs = BTreeSet::new();
+        while let Some(expr) = expressions.pop() {
+            for name in cadio_model::referenced_identifiers(expr).ok()? {
+                let Some(base) = self.parameters().get(&name) else {
+                    continue;
+                };
+                let overridden = overrides.is_some_and(|cfg| cfg.parameters.contains_key(&name));
+                if inputs.insert(name) && !overridden {
+                    expressions.push(base);
+                }
+            }
+        }
+        Some(inputs)
+    }
+
     /// Named parameter expressions declared on this document.
     pub fn parameters(&self) -> &std::collections::BTreeMap<String, String> {
         &self.document.parameters

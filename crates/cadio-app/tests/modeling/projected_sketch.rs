@@ -191,6 +191,69 @@ fn create_projected_triangle(
 }
 
 #[test]
+fn projected_vertices_belong_to_the_section_that_read_them() {
+    for redraw in [true, false] {
+        let registry = strict_registry();
+        let mut session = Session::new();
+        call_session(
+            &registry,
+            &mut session,
+            "doc.create_body",
+            json!({"width":20,"height":10,"above":1,"below":1}),
+        )
+        .unwrap();
+        create_projected_triangle(&registry, &mut session, "f1", None);
+        let mut run =
+            |command: &str, params| call_session(&registry, &mut session, command, params).unwrap();
+        run(
+            "doc.loft",
+            json!({"sections":[{"feature":"f2"},{"feature":"f2","at":8}]}),
+        );
+        // Clearing links alone keeps evaluated points. A redraw also supplies new vertices.
+        let edit = if redraw {
+            json!({"projections":[],"points":[[-10,-5],[10,-5],[-10,0]]})
+        } else {
+            json!({"projections":[]})
+        };
+        run("doc.set_params", json!({"id":"f2","params":edit}));
+        run("doc.set_params", json!({"id":"f1","params":{"width":26}}));
+        run(
+            "doc.extrude_to_limit",
+            json!({"profile":"f2","offset":6,"at":15}),
+        );
+        run("doc.set_parameter", json!({"name":"span","expr":"20"}));
+        run(
+            "doc.bind_parameter",
+            json!({"target":"h1.width","expr":"span"}),
+        );
+        run("doc.set_parameter", json!({"name":"span","expr":"24"}));
+
+        for (id, volume, driven) in [
+            ("f3", 480., true),
+            ("f1", 520., false),
+            ("f2", if redraw { 100. } else { 120. }, !redraw),
+            ("f4", if redraw { 300. } else { 360. }, !redraw),
+        ] {
+            let actual = session.document_feature(id).unwrap().volume().unwrap();
+            assert!((actual - volume).abs() < 1e-7, "{id} {redraw} {actual}");
+            call_session(
+                &registry,
+                &mut session,
+                "select.face",
+                json!({"entity":id,"index":0}),
+            )
+            .unwrap();
+            let expected = driven.then(|| (id.to_owned(), ["span".to_owned()].into()));
+            assert_eq!(
+                session.selected_body_inputs(),
+                expected,
+                "{id} redraw={redraw}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_projected_outline_follows_a_reloaded_link_and_undo() {
     let registry = strict_registry();
     let tmp = TempDirGuard::new("projected-link");

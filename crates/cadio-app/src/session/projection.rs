@@ -402,6 +402,118 @@ impl Session {
         Ok(Recipe::new(recipe.command, next_params))
     }
 
+    /// Named inputs of the selected body, including its source geometry.
+    /// This describes the body as a whole, even when the pick is a face.
+    pub fn selected_body_inputs(&self) -> Option<(String, BTreeSet<String>)> {
+        if self.bindings().is_empty() {
+            return None;
+        }
+        let selected = self.selected_feature_id()?;
+        let features: BTreeMap<_, _> = self
+            .computed_features()
+            .iter()
+            .map(|feature| (feature.id.as_str(), feature))
+            .collect();
+        let placed = |id| (id, true);
+        // Section and limit commands read the program prefix at creation.
+        // Live operands (e.g. booleans) share their consumer's revision.
+        #[derive(Default)]
+        struct Reads<'a> {
+            bodies: Vec<(String, bool)>,
+            profiles: BTreeMap<&'a str, bool>,
+        }
+        let mut reads = BTreeMap::<usize, Reads>::new();
+        reads
+            .entry(self.program().len())
+            .or_default()
+            .bodies
+            .push(placed(selected.to_owned()));
+        let mut inputs = BTreeSet::new();
+        while let Some((end, mut batch)) = reads.pop_last() {
+            let pending = &mut batch.bodies;
+            let program = &self.program()[..end];
+            let enqueue_projections =
+                |id: &str, pending: &mut Vec<_>, earlier: &mut BTreeMap<usize, Reads>| {
+                    let links = self.projected_inputs_at(program, id)?;
+                    let projected = !links.is_empty();
+                    for (at, source) in links {
+                        if at == end {
+                            pending.push(placed(source));
+                        } else {
+                            earlier.entry(at).or_default().bodies.push(placed(source));
+                        }
+                    }
+                    Some(projected)
+                };
+            for (id, frame) in &mut batch.profiles {
+                *frame |= enqueue_projections(id, pending, &mut reads)?;
+            }
+            let mut sources = BTreeSet::new();
+            let mut placements = BTreeSet::new();
+            while let Some((id, use_pose)) = pending.pop() {
+                // Resolve each operand exactly as for export. An instance uses
+                // the leaf's shape but only the placements along its instance path.
+                let body = placed_body(self, features.get(id.as_str())?, |f| {
+                    if use_pose {
+                        placements.insert(f.id.clone());
+                    }
+                    f.placement
+                })?;
+                let feature = features.get(body.definition)?;
+                if !sources.insert(body.definition.to_owned()) {
+                    continue;
+                }
+                let Some(recipe) = &feature.recipe else {
+                    continue;
+                };
+                if solid_operation(recipe).is_some() {
+                    pending.extend(solid_inputs(recipe).ok()?.into_iter().map(placed));
+                    continue;
+                }
+                if let Some(source) = source_definition(feature, recipe) {
+                    pending.push(placed(source));
+                    continue;
+                }
+                if recipe.command == cadio_model::commands::CREATE_PROFILE {
+                    enqueue_projections(body.definition, pending, &mut reads)?;
+                }
+                let stop = recipe.params["target"].as_str().filter(|_| {
+                    recipe.command == cadio_model::commands::EXTRUDE_TO_LIMIT
+                        && recipe.params["limit"]
+                            .as_str()
+                            .is_some_and(|mode| mode != "offset")
+                });
+                let mut sections = section_profiles(recipe).peekable();
+                if stop.is_none() && sections.peek().is_none() {
+                    continue;
+                }
+                let at = program.iter().rposition(|r| {
+                    r.command == recipe.command
+                        && (r.id == feature.id
+                            || r.resolved
+                                .get("created")
+                                .is_some_and(|ids| ids.contains(&feature.id)))
+                })?;
+                let earlier = reads.entry(at).or_default();
+                if let Some(target) = stop {
+                    earlier
+                        .bodies
+                        .push((self.resolve_feature_alias(target).to_owned(), false));
+                }
+                for (source, inherit) in sections {
+                    *earlier.profiles.entry(source).or_default() |= inherit;
+                }
+            }
+            inputs.extend(self.named_body_inputs(
+                program,
+                &sources,
+                &batch.profiles,
+                placements,
+            )?);
+        }
+        (!inputs.is_empty()).then(|| (selected.to_owned(), inputs))
+    }
+
     pub(super) fn check_dependency_deletion(&self, ids: &[String]) -> Result<(), String> {
         for feature in self
             .features()
@@ -696,12 +808,9 @@ impl DependencyEvaluation {
             }
         } else {
             let mut driven = false;
-            for projection in profile_projections(&recipe)?
-                .into_iter()
-                .filter(|projection| projection.vertices.iter().any(Option::is_some))
-            {
+            for source in projected_sources(&recipe)? {
                 driven = true;
-                changed |= self.evaluate(staged, self.source_index(&projection.entity)?)?;
+                changed |= self.evaluate(staged, self.source_index(&source)?)?;
             }
             if changed && !edited && driven {
                 let (recipe, body) =
@@ -770,6 +879,32 @@ pub(super) fn has_projections(recipe: &Recipe) -> bool {
         .get("projections")
         .and_then(serde_json::Value::as_array)
         .is_some_and(|projections| !projections.is_empty())
+}
+
+/// These operations read an outline in its sketch plane. Its solid
+/// extrusion and independent assembly placement are not section inputs.
+fn section_profiles(recipe: &Recipe) -> impl Iterator<Item = (&str, bool)> {
+    use cadio_model::commands::{EXTRUDE_TO_LIMIT, LOFT, SWEEP};
+    let p = &recipe.params;
+    let sections = match recipe.command.as_str() {
+        LOFT => p["sections"].as_array().map_or(&[][..], Vec::as_slice),
+        EXTRUDE_TO_LIMIT | SWEEP => std::slice::from_ref(p),
+        _ => &[],
+    };
+    sections.iter().filter_map(|s| {
+        let source = s["feature"]
+            .as_str()
+            .or_else(|| s["profile"].as_str())
+            .or_else(|| s["on"].as_str())?;
+        Some((source, s["plane"].is_null()))
+    })
+}
+
+fn projected_sources(recipe: &Recipe) -> Result<impl Iterator<Item = String>, String> {
+    Ok(profile_projections(recipe)?
+        .into_iter()
+        .filter(|projection| projection.vertices.iter().any(Option::is_some))
+        .map(|projection| projection.entity))
 }
 
 fn profile_projections(recipe: &Recipe) -> Result<Vec<ProfileProjection>, String> {

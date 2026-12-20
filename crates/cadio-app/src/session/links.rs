@@ -460,7 +460,7 @@ pub(crate) struct PlacedBody<'a> {
 pub(crate) fn placed_body<'a>(
     session: &'a Session,
     feature: &'a Feature,
-    placement: impl Fn(&Feature) -> Placement,
+    placement: impl FnMut(&Feature) -> Placement,
 ) -> Option<PlacedBody<'a>> {
     try_placed_body(session, feature, placement).ok().flatten()
 }
@@ -470,7 +470,7 @@ pub(crate) fn placed_body<'a>(
 pub(super) fn try_placed_body<'a>(
     session: &'a Session,
     feature: &'a Feature,
-    placement: impl Fn(&Feature) -> Placement,
+    mut placement: impl FnMut(&Feature) -> Placement,
 ) -> Result<Option<PlacedBody<'a>>, String> {
     let (definition, placement) = if feature.occurrence_definition().is_some() {
         let (leaf, joined) = resolve_occurrence(session, feature, |f, _| Ok(placement(f)))?;
