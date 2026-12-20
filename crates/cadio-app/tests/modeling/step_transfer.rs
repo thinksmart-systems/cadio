@@ -16,6 +16,7 @@ mod design_mounts;
 mod import_labels;
 mod patterns;
 mod projected_dsl;
+mod radial;
 mod selection;
 mod swept;
 mod torus;

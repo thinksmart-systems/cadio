@@ -14,10 +14,11 @@
 #include <vector>
 
 int main(int argc, char** argv) {
+    const bool measure = argc == 3 && std::string(argv[2]) == "--measure-solids";
     const bool checkVoid = argc > 4 && std::string(argv[argc - 1]) == "--center-void";
     if (checkVoid) --argc;
-    if (argc < 4 || (argc - 4) % 3 != 0) {
-        std::cerr << "usage: check-step-transfer file.step expected_faces expected_volume_mm3 [center_x center_y center_z ...] [--center-void]\n";
+    if (!measure && (argc < 4 || (argc - 4) % 3 != 0)) {
+        std::cerr << "usage: check-step-transfer file.step expected_faces expected_volume_mm3 [center_x center_y center_z ...] [--center-void]\n       check-step-transfer file.step --measure-solids\n";
         return 2;
     }
     STEPControl_Reader reader;
@@ -46,6 +47,30 @@ int main(int argc, char** argv) {
         GProp_GProps solid;
         BRepGProp::VolumeProperties(it.Current(), solid, integrationPrecision);
         const auto p = solid.CentreOfMass();
+        if (measure) {
+            const auto& body = it.Current();
+            if (!BRepCheck_Analyzer(body).IsValid()) {
+                std::cerr << "Invalid solid " << solids << '\n';
+                return 1;
+            }
+            GProp_GProps surface;
+            BRepGProp::SurfaceProperties(body, surface, integrationPrecision);
+            const auto frame = body.Location().Transformation();
+            std::cout << std::setprecision(17) << "SOLID";
+            for (int row = 1; row <= 3; ++row)
+                for (int col = 1; col <= 4; ++col)
+                    std::cout << ' ' << frame.Value(row, col);
+            std::cout << ' ' << solid.Mass() << ' ' << surface.Mass()
+                      << ' ' << p.X() << ' ' << p.Y() << ' ' << p.Z();
+            // Express the centroidal tensor in the part's frame, as in the BOM source.
+            const auto rotation = frame.VectorialPart();
+            const auto inertia = rotation.Transposed() * solid.MatrixOfInertia() * rotation;
+            for (int row = 1; row <= 3; ++row)
+                for (int col = 1; col <= 3; ++col)
+                    std::cout << ' ' << inertia.Value(row, col);
+            std::cout << '\n';
+            continue;
+        }
         const auto match = std::find_if(centers.begin(), centers.end(),
             [&](const gp_Pnt& expected) { return expected.Distance(p) < 1e-6; });
         if (match == centers.end()) {
@@ -63,6 +88,7 @@ int main(int argc, char** argv) {
         }
         centers.erase(match);
     }
+    if (measure) return solids > 0 && BRepCheck_Analyzer(shape).IsValid() ? 0 : 1;
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) ++faces;
     const bool valid = BRepCheck_Analyzer(shape).IsValid();
     GProp_GProps mass;

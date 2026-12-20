@@ -1,11 +1,11 @@
-//! Cadio Hero Showcase v4 (v3): 480+ Part Zero-Clash 5-Cylinder Radial Aircraft Engine
+//! Five-cylinder radial aircraft engine with 477 instances of 75 part definitions
 //!
 //! Inspired by the Forest Edwards 5-Cylinder Radial Aircraft Engine (~252 mm diameter):
 //! - Reusable `cylinder_unit` sub-assembly instanced 5x via `Assembly::place_assembly`
 //! - True pointed solid cone propeller spinner (`revolve(0.0, 19.5, 0.0, 29.0)`)
 //! - True continuous B-Rep `Part::torus` copper exhaust collector ring & ignition ring
 //! - True 3D curved NURBS `Part::sweep` aluminum intake runners & copper exhaust headers
-//! - Verified 0 clashes across all 4 quadrants (`--check-motion crank_deg=0..360:4 --strict-interference`)
+//! - Sample four crank angles with `--check-motion crank_deg=0..360:4 --strict-interference`.
 
 use cadio_design::{Assembly, Part, Placement, Plane, Sketch, SweepCurve, mm};
 
