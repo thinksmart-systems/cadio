@@ -29,9 +29,8 @@ pub enum TopologyKind {
 #[serde(deny_unknown_fields)]
 pub struct TopologyParams {
     /// Target body/feature ID (e.g. `"f1"`).
-    pub body_id: Option<String>,
-    /// Alias for `body_id`.
-    pub id: Option<String>,
+    #[serde(alias = "id")]
+    pub body_id: String,
     /// Which sub-topology kinds to return (`"all"`, `"faces"`, `"edges"`, `"vertices"`).
     #[serde(default)]
     pub kind: TopologyKind,
@@ -98,16 +97,12 @@ pub(crate) fn observe_topology(
     session: &Session,
     params: &TopologyParams,
 ) -> Result<TopologyResult, CommandError> {
-    let target = params
-        .body_id
-        .as_deref()
-        .or(params.id.as_deref())
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| {
-            CommandError::InvalidParams(
-                "provide `body_id` (or `id`) to observe topology".to_owned(),
-            )
-        })?;
+    let target = params.body_id.trim();
+    if target.is_empty() {
+        return Err(CommandError::InvalidParams(
+            "`body_id` must not be empty".to_owned(),
+        ));
+    }
     let limit = match params.limit {
         Some(0) => {
             return Err(CommandError::InvalidParams(
