@@ -398,3 +398,58 @@ fn paired_spherical_moments_match_independent_disk_sections() {
         );
     }
 }
+
+#[test]
+fn editing_either_support_preserves_the_material_side_of_a_closed_section() {
+    use cadio_kernel::direct::{move_faces, offset_faces};
+
+    let a = sphere_ball(Point3::new(0., 0., 0.), 1.);
+    let b = sphere_ball(Point3::new(0., 0., 1.), 1.);
+    let cap = |r: f64, h: f64| PI * h * h * (r - h / 3.);
+    for (left, right) in [(&a, &b), (&b, &a)] {
+        let solid = general_fuse(left, right, BooleanOperation::Union, Tolerance::default())
+            .expect("joined caps")
+            .body;
+        let upper = solid.shells[0].faces.iter().find(|face|
+            matches!(solid.surface(face.surface), Some(SurfaceDef::Sphere { centre, .. }) if centre.z > 0.5)
+        ).expect("upper support").id;
+        let grown = offset_faces(&solid, &[upper], 0.2).expect("unequal radii");
+        assert_solid(&grown, "offset cap");
+        // The section lies at z = (1² + 1² - 1.2²) / 2 = 0.28.
+        assert!((weigh(&grown) - cap(1., 1.28) - cap(1.2, 1.92)).abs() < 1e-7);
+
+        // Rotate the centre line past 90 degrees. Choosing the nearest
+        // normal would turn a union into its intersection.
+        let moved = move_faces(&solid, &[upper], vector(0.3, 0., -1.4)).expect("moved support");
+        assert_solid(&moved, "moved cap");
+        assert!((weigh(&moved) - 2. * cap(1., 1.25)).abs() < 1e-7);
+        assert!(move_faces(&solid, &[upper], vector(0., 0., -1.)).is_err());
+        assert!(offset_faces(&solid, &[upper], 1.1).is_err());
+    }
+}
+
+#[test]
+fn tilting_a_cap_plane_reorients_its_circle_and_seam() {
+    let sphere = sphere_ball(Point3::new(0., 0., 0.), 1.);
+    let block = boxed(Point3::new(0., 0., 2.25), vector(4., 4., 4.));
+    let cap = general_fuse(
+        &sphere,
+        &block,
+        BooleanOperation::Intersection,
+        Tolerance::default(),
+    )
+    .expect("capped sphere")
+    .body;
+    let flat = cap.shells[0]
+        .faces
+        .iter()
+        .find(|face| matches!(cap.surface(face.surface), Some(SurfaceDef::Plane { .. })))
+        .expect("planar cut");
+    let axis = vector(0.6, 0., 0.8);
+    let origin = Point3::new(0.15, 0., 0.2);
+    let plane = SurfaceDef::plane(origin, axis * -flat.sense.sign());
+    let tilted =
+        cadio_kernel::direct::replace_face(&cap, flat.id, plane, flat.sense).expect("tilted cut");
+    assert_solid(&tilted, "tilted cap");
+    assert!((weigh(&tilted) - PI * 0.75 * 0.75 * 0.75).abs() < 1e-7);
+}

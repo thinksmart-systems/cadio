@@ -40,8 +40,8 @@ pub(super) fn recompute_seam_curve(
 }
 
 pub(super) fn recompute_edge_curve(
-    s_a: &SurfaceDef,
-    s_b: &SurfaceDef,
+    [s_a, s_b]: [&SurfaceDef; 2],
+    before: Option<(&Body, [EntityId; 2])>,
     old_curve: &CurveDef,
     p0: Point3,
     p1: Point3,
@@ -109,30 +109,6 @@ pub(super) fn recompute_edge_curve(
             tol,
         ),
         (
-            SurfaceDef::Plane {
-                origin: p_orig,
-                normal: p_norm,
-            },
-            SurfaceDef::Sphere { centre, radius },
-        )
-        | (
-            SurfaceDef::Sphere { centre, radius },
-            SurfaceDef::Plane {
-                origin: p_orig,
-                normal: p_norm,
-            },
-        ) => intersect_plane_sphere(
-            *p_orig,
-            *p_norm,
-            *centre,
-            *radius,
-            old_curve,
-            p0,
-            p1,
-            is_closed_edge,
-            tol,
-        ),
-        (
             SurfaceDef::Cylinder {
                 origin: o1,
                 axis: a1,
@@ -160,38 +136,10 @@ pub(super) fn recompute_edge_curve(
                 ))
             }
         }
-        (
-            SurfaceDef::Sphere {
-                centre: c1,
-                radius: r1,
-            },
-            SurfaceDef::Sphere {
-                centre: c2,
-                radius: r2,
-            },
-        ) => {
-            if c1.distance(*c2) <= tol && (r1 - r2).abs() <= tol && is_closed_edge {
-                let (normal, start, span) = match old_curve {
-                    CurveDef::Circle {
-                        normal,
-                        start,
-                        span,
-                        ..
-                    } => (*normal, *start, *span),
-                    _ => (Vector3::new(0.0, 0.0, 1.0), 0.0, std::f64::consts::TAU),
-                };
-                Ok(CurveDef::Circle {
-                    centre: *c1,
-                    normal,
-                    radius: *r1,
-                    start,
-                    span,
-                })
-            } else {
-                Err(unsupported(
-                    "distinct sphere-sphere edge recomputation is outside this closure",
-                ))
-            }
+        (SurfaceDef::Sphere { .. }, SurfaceDef::Sphere { .. })
+        | (SurfaceDef::Plane { .. }, SurfaceDef::Sphere { .. })
+        | (SurfaceDef::Sphere { .. }, SurfaceDef::Plane { .. }) => {
+            super::sphere::rebuild([s_a, s_b], before, old_curve, [p0, p1], is_closed_edge, tol)
         }
         (
             SurfaceDef::Plane {
@@ -740,61 +688,6 @@ fn intersect_plane_cone(
     };
     Ok(CurveDef::arc_between(
         centre, old_normal, radius, p0, p1, ccw,
-    ))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn intersect_plane_sphere(
-    p_orig: Point3,
-    p_norm: Vector3,
-    centre: Point3,
-    radius: f64,
-    old_curve: &CurveDef,
-    p0: Point3,
-    p1: Point3,
-    is_closed_edge: bool,
-    tol: f64,
-) -> Result<CurveDef, KernelError> {
-    let pn = p_norm.normalized().ok_or(KernelError::Degenerate {
-        what: "zero plane normal",
-    })?;
-    let d = (p_orig - centre).dot(pn);
-    let r2 = radius * radius - d * d;
-    if r2 <= tol * tol {
-        return Err(KernelError::Degenerate {
-            what: "plane misses or is tangent to sphere",
-        });
-    }
-    let circle_r = r2.sqrt();
-    let circle_centre = centre + pn * d;
-    let old_normal = match old_curve {
-        CurveDef::Circle { normal, .. } => *normal,
-        _ => pn,
-    };
-    if is_closed_edge {
-        let (start, span) = match old_curve {
-            CurveDef::Circle { start, span, .. } => (*start, *span),
-            _ => (0.0, std::f64::consts::TAU),
-        };
-        return Ok(CurveDef::Circle {
-            centre: circle_centre,
-            normal: old_normal,
-            radius: circle_r,
-            start,
-            span,
-        });
-    }
-    let ccw = match old_curve {
-        CurveDef::Circle { span, .. } => *span >= 0.0,
-        _ => true,
-    };
-    Ok(CurveDef::arc_between(
-        circle_centre,
-        old_normal,
-        circle_r,
-        p0,
-        p1,
-        ccw,
     ))
 }
 
