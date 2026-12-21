@@ -852,3 +852,34 @@ fn a_small_hole_in_a_long_plate_keeps_its_witness() {
         "the pieces weigh {area} against {before}"
     );
 }
+
+#[test]
+fn a_cut_ending_inside_a_cell_is_not_an_out_and_back_boundary() {
+    let (body, face, surface) = plate();
+    let segment = |x0, y0, x1, y1| {
+        cut(
+            &surface,
+            CurveDef::line(Point3::new(x0, y0, 0.), Point3::new(x1, y1, 0.)),
+            false,
+        )
+    };
+    let split = split_face(
+        &body,
+        face,
+        &[
+            segment(10., 0., 10., 20.),
+            segment(10., 10., 12., 10.),
+            segment(12., 10., 13., 12.),
+        ],
+        Tolerance::default(),
+    )
+    .expect("a through cut with an open branch");
+    assert_eq!(split.face_ids.len(), 2);
+    assert!((mass::area(&body) - mass::area(&split.sheet)).abs() < 1e-8);
+    for face in split.sheet.shells.iter().flat_map(|s| &s.faces) {
+        for rim in &face.loops {
+            let mut seen = std::collections::BTreeSet::new();
+            assert!(rim.coedges.iter().all(|c| seen.insert(c.edge)));
+        }
+    }
+}

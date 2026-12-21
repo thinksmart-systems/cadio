@@ -381,7 +381,12 @@ fn transverse_or_tangent(
             };
         for initial in initial_directions {
             let trace = trace_branch(a, domain_a, b, domain_b, *seed, initial, tolerance, scale)?;
-            if trace.samples.len() < 3 {
+            if trace.samples.len() < 2
+                || (trace.samples.len() == 2
+                    && (trace.closed
+                        || trace.samples[0].point.distance(trace.samples[1].point)
+                            <= tolerance.linear()))
+            {
                 continue;
             }
             if trace.closed
@@ -683,6 +688,15 @@ fn find_seeds(
     }
     seeds.sort_by(|left, right| compare_params(*left, *right));
     seeds.dedup_by(|left, right| near_params(*left, *right, a, b, domain_a, domain_b));
+    // At a tangent trim a tiny surface residual can still mean a large
+    // displacement along the boundary. Trace from interior seeds first,
+    // retaining boundary seeds for sections with no interior start.
+    seeds.sort_by_key(|seed| {
+        (0..4).any(|i| {
+            let bound = limits(i, a, domain_a, b, domain_b);
+            !wraps(bound) && (seed.get(i) == bound.low || seed.get(i) == bound.high)
+        })
+    });
     seeds
 }
 
@@ -965,8 +979,9 @@ fn refine_seed(
     let mut damping = 1e-6;
     let mut best = params;
     let mut best_residual = f64::INFINITY;
+    let mut pinned = [false; 4];
     for _ in 0..SEED_ATTEMPTS {
-        let (residual, columns, _, _) = agreement(a, b, params);
+        let (residual, mut columns, _, _) = agreement(a, b, params);
         let length = residual.length();
         if length < best_residual {
             best_residual = length;
@@ -974,6 +989,13 @@ fn refine_seed(
         }
         if length <= target {
             return Some(params);
+        }
+        // When a coupled step tried to leave a trim, let the free
+        // parameters take its remaining correction on the next solve.
+        for (col, blocked) in columns.iter_mut().zip(pinned) {
+            if blocked {
+                *col = Vector3::ZERO;
+            }
         }
         let mut matrix = vec![vec![0.0; 4]; 4];
         let mut gradient = [0.0; 4];
@@ -1001,7 +1023,12 @@ fn refine_seed(
         for (index, value) in step.iter().enumerate() {
             next.set(index, params.get(index) + value);
         }
-        let next = clamp_into(next, a, domain_a, b, domain_b);
+        let trial = next;
+        let next = clamp_into(trial, a, domain_a, b, domain_b);
+        pinned = std::array::from_fn(|i| {
+            let bound = limits(i, a, domain_a, b, domain_b);
+            !wraps(bound) && next.get(i) == params.get(i) && trial.get(i) != next.get(i)
+        });
         let next_residual = agreement(a, b, next).0.length();
         if next_residual < length {
             params = next;

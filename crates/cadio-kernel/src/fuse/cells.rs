@@ -242,17 +242,19 @@ pub(super) fn split_band_levels(
                 .point_at(0.0)
                 .distance(cut.curve_3d.point_at(1.0))
                 <= (tolerance.linear() * 100.0).max(1e-6);
-        let mut stated: Option<f64> = None;
-        for step in 0..=4 {
-            let point = cut.pcurve.point_at(step as f64 / 4.0);
-            match stated {
-                Some(v) if (v - point.y).abs() > (tolerance.linear() * 100.0).max(1e-6) => {
-                    return Ok(None);
-                }
-                _ => stated = Some(point.y),
-            }
+        // A small change between adjacent samples can still accumulate
+        // into a transverse section. Only build bands when the entire
+        // positive-weight parameter curve stays at the same height.
+        let v = p_start.y;
+        let level = |p: &Point2| (p.y - v).abs() <= tolerance.linear();
+        let horizontal = match &cut.pcurve {
+            PCurve::Line2 { to, .. } => level(to),
+            PCurve::Nurbs2(curve) => curve.control.iter().all(level),
+            PCurve::Circle2 { .. } | PCurve::Ellipse2 { .. } => false,
+        };
+        if !horizontal {
+            return Ok(None);
         }
-        let Some(v) = stated else { return Ok(None) };
         if v <= domain.v0 + tolerance.linear() || v >= domain.v1 - tolerance.linear() {
             continue;
         }

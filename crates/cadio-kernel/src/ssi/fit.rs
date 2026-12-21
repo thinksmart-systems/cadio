@@ -422,14 +422,20 @@ pub(super) fn fit_branch(
             }
         }
     }
-    if points.len() < 3 {
-        return Err(SsiError::Fitting("a branch of fewer than three samples"));
+    if points.len() < 2 {
+        return Err(SsiError::Fitting("a branch of fewer than two samples"));
     }
     let ts = chord_params(&points);
     let target = tolerance.linear();
     let mut fallback: Option<SsiBranch> = None;
     let mut previous = 0;
-    for budget in ANCHOR_BUDGET {
+    // Try one span on open traces before interpolating noisy interior
+    // samples. It must agree with the trace and both lifts like any fit.
+    for budget in (!trace.closed)
+        .then_some(2)
+        .into_iter()
+        .chain(ANCHOR_BUDGET)
+    {
         let selected = budget.clamp(2, points.len());
         if selected == previous {
             break;
@@ -461,6 +467,11 @@ pub(super) fn fit_branch(
         };
         if measured <= target {
             return Ok(branch);
+        }
+        if points.len() == 2 {
+            return Err(SsiError::Fitting(
+                "short section exceeds the agreement tolerance",
+            ));
         }
         fallback = Some(branch);
     }

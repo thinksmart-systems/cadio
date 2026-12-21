@@ -162,7 +162,7 @@ fn intersections(one: &PCurve, other: &PCurve, chart: &Chart) -> Vec<(f64, f64)>
             start + (end - start) * along_other,
         );
         if let Some(meeting) = refine(one, other, seed, chart)
-            && crossing(one, other, meeting, chart)
+            && (crossing(one, other, meeting.0, chart) || crossing(other, one, meeting.1, chart))
         {
             found.push(meeting);
         }
@@ -174,7 +174,8 @@ fn intersections(one: &PCurve, other: &PCurve, chart: &Chart) -> Vec<(f64, f64)>
     found
 }
 
-/// Whether two curves cross at `meeting` rather than running along each other.
+/// Whether moving along `one` from `at` separates it from `other`. Probe in both orders since
+/// a step on a short trim can still lie within the merging distance of a much longer one.
 ///
 /// Two curves that share a locus meet at every point of the stretch they share, and the sampler
 /// hands that pair to the exact predicates at each of its own steps: one cylinder standing on a
@@ -184,9 +185,8 @@ fn intersections(one: &PCurve, other: &PCurve, chart: &Chart) -> Vec<(f64, f64)>
 /// The curves are compared by *distance*, not by their parameters: a stretch can be walked the
 /// opposite way or at a different speed and still be one locus, and stepping both curves by the
 /// same amount would then call it a crossing.
-fn crossing(one: &PCurve, other: &PCurve, meeting: (f64, f64), chart: &Chart) -> bool {
+fn crossing(one: &PCurve, other: &PCurve, at: f64, chart: &Chart) -> bool {
     const STEP: f64 = 1e-3;
-    let (at, _) = meeting;
     let mut off_stretch = 0usize;
     for toward in [-STEP, STEP] {
         let here = one.point_at((at + toward).clamp(0.0, 1.0));

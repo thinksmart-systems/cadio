@@ -58,9 +58,17 @@ pub(super) fn trace_branch(
         samples.extend(forward);
         return Ok(Trace { samples, closed });
     }
-    let (mut backward, _) = march(-1.)?;
+    let (mut backward, closed) = march(-1.)?;
     backward.reverse();
     backward.push(start);
+    // At a chart seam only the reverse walk may complete the loop.
+    // Appending the partial forward trail would duplicate its first arc.
+    if closed {
+        return Ok(Trace {
+            samples: backward,
+            closed,
+        });
+    }
     backward.extend(forward);
     let min_sep = (scale * 1e-6).max(tolerance.linear() * 1e-2);
     let mut deduped: Vec<Sample> = Vec::with_capacity(backward.len());
