@@ -384,7 +384,7 @@ fn recovery_replaces_the_checked_document_even_at_the_same_history_position() {
 #[test]
 fn an_unverified_mating_pair_does_not_display_a_clean_check() {
     let mut app = crate::native_gestures::Mounted::sized(Workbench::new(), 1440., 900.);
-    for major in [20., 23.995] {
+    for major in [20., 23.99999] {
         app.call("doc.torus", json!({"major_radius":major,"minor_radius":2.}))
             .unwrap();
     }

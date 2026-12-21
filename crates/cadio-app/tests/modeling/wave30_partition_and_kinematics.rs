@@ -472,7 +472,7 @@ fn mounted_sweep_scrubs_and_plays_without_editing_the_assembly() {
 fn an_unmeasured_overlap_refuses_both_static_and_motion_clearance() {
     let registry = strict_registry();
     let mut session = Session::new();
-    for major_radius in [20., 23.995] {
+    for major_radius in [20., 23.99999] {
         dispatch(
             &registry,
             &mut session,

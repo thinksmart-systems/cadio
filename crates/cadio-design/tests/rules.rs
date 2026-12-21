@@ -828,7 +828,7 @@ fn an_unmeasured_intersection_or_a_missing_occurrence_cannot_clear_an_assembly()
         ),
         (
             "outer".to_owned(),
-            cadio_kernel::torus(23.995, 2., Tolerance::default()).expect("ring"),
+            cadio_kernel::torus(23.99999, 2., Tolerance::default()).expect("ring"),
         ),
         ("spare".to_owned(), body(1., 1., 1.)),
     ]);

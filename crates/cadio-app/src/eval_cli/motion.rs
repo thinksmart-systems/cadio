@@ -233,14 +233,13 @@ pub fn slider() -> Part {
         );
     }
 
-    #[test]
-    fn an_unverified_phase_stops_the_sweep_and_restores_the_parameter() {
+    fn moving_rings(outer_radius: f64) -> Host {
         let source = r#"
 pub fn rings() -> Part {
     Part::new("rings")
         .param("travel", "4")
         .torus("inner", 20.0, 2.0)
-        .torus("outer", 23.995, 2.0)
+        .torus("outer", OUTER_RADIUS, 2.0)
         .place_feature("move", "outer", Placement::origin())
         .bind("move.z", "travel")
 }
@@ -249,10 +248,34 @@ pub fn rings() -> Part {
         call_host(
             &mut host,
             "doc.apply_rust_dsl",
-            json!({ "source": source }),
+            json!({ "source": source.replace("OUTER_RADIUS", &outer_radius.to_string()) }),
             vec![],
         )
         .expect("apply rings");
+        host
+    }
+
+    #[test]
+    fn a_thin_ring_intersection_reports_the_revolved_lens_volume() {
+        let mut host = moving_rings(23.995);
+        let spec = parse_motion_check_spec("travel=4..-4:2").expect("valid motion spec");
+        let (reports, total) = run_motion_checks(&mut host, &[spec]).expect("motion sweep");
+        assert_eq!(total, 1);
+        assert_eq!(reports[0]["clash_count"], 0);
+        let pair = &reports[1]["clashes"][0];
+        assert_eq!(pair["fallback_used"], false);
+        // Rotate the common lens of two radius-2 disks about the ring axis.
+        let d = 3.995_f64;
+        let lens = 8. * (d / 4.).acos() - 0.5 * d * (16. - d * d).sqrt();
+        let expected = std::f64::consts::TAU * (20. + d / 2.) * lens;
+        let volume = pair["overlap_volume"].as_f64().expect("measured volume");
+        assert!((volume - expected).abs() < 2e-5, "{volume} vs {expected}");
+        assert_eq!(host.session().parameters()["travel"], "4");
+    }
+
+    #[test]
+    fn an_unverified_phase_stops_the_sweep_and_restores_the_parameter() {
+        let mut host = moving_rings(23.99999);
         let spec = parse_motion_check_spec("travel=4..-4:2").expect("valid motion spec");
         let error = run_motion_checks(&mut host, &[spec]).expect_err("second phase is unverified");
         assert!(
