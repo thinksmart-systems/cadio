@@ -1,7 +1,6 @@
 //! An immutable patch preview shared by both desktop hosts.
 use crate::session::{Registry, Session};
 use cadio_viewer::{Emphasis, SceneEntity, Vec3};
-use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub(crate) const PATCH_ADDED_PREFIX: &str = "patch_add:";
