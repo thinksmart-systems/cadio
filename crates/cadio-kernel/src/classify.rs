@@ -1117,9 +1117,14 @@ fn collapsed(uv: &[(f64, f64)], reference: (f64, f64)) -> bool {
         || (high.1 - low.1).abs() <= reference.1.abs().max(1.0) * slack
 }
 
-/// Which way a contractible wire runs in a doubly periodic chart.
+pub(crate) struct PeriodicTrim {
+    pub(crate) sense: Sense,
+    pub(crate) rectangle: Option<Domain>,
+}
+
+/// Read a contractible wire in a continuous doubly periodic chart.
 /// A winding rim alone cannot distinguish the sides of a band.
-pub(crate) fn periodic_trim_sense(body: &Body, face: &Face, index: usize) -> Option<Sense> {
+pub(crate) fn periodic_trim(body: &Body, face: &Face, index: usize) -> Option<PeriodicTrim> {
     let (Some(_), Some(_)) = body.surface(face.surface)?.period() else {
         return None;
     };
@@ -1134,19 +1139,34 @@ pub(crate) fn periodic_trim_sense(body: &Body, face: &Face, index: usize) -> Opt
     // Sum about a local origin so changing the chart's seam does not
     // bury the patch area in large, nearly cancelling terms.
     let &(u, v) = uv.first()?;
+    let mut bounds = Domain::new(u, u, v, v);
     let mut area = 0.;
     let mut magnitude = 0.;
     for pair in uv.windows(2) {
         let (a, b) = pair[0];
         let (c, d) = pair[1];
+        bounds.u0 = bounds.u0.min(c);
+        bounds.u1 = bounds.u1.max(c);
+        bounds.v0 = bounds.v0.min(d);
+        bounds.v1 = bounds.v1.max(d);
         let cross = (a - u) * (d - v) - (b - v) * (c - u);
         area += cross;
         magnitude += cross.abs();
     }
-    (area.abs() > f64::EPSILON * uv.len() as f64 * magnitude).then_some(if area > 0. {
-        Sense::Forward
-    } else {
-        Sense::Reversed
+    let precision = f64::EPSILON * uv.len() as f64;
+    if !area.is_finite() || area.abs() <= precision * magnitude {
+        return None;
+    }
+    // A simple wire covers its bounding rectangle exactly only when it
+    // follows the four sides. Area is twice the signed area in the chart.
+    let full = 2. * (bounds.u1 - bounds.u0) * (bounds.v1 - bounds.v0);
+    Some(PeriodicTrim {
+        sense: if area > 0. {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        },
+        rectangle: ((area.abs() - full).abs() <= precision * full).then_some(bounds),
     })
 }
 

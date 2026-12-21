@@ -442,6 +442,17 @@ pub(super) fn face_domain(body: &Body, face: &Face, tolerance: Tolerance) -> Opt
     if let Some(domain) = face.domain {
         return Some(domain);
     }
+    // A closed rectangular trim states its own window even if neither
+    // direction spans a complete turn. A reversed wire can describe
+    // its complement, so only take the box on the face's material side.
+    if let [outer] = face.loops.as_slice()
+        && !outer.internal
+        && let Some(trim) = crate::classify::periodic_trim(body, face, 0)
+        && trim.sense == face.sense
+        && let Some(bounds) = trim.rectangle
+    {
+        return Some(bounds);
+    }
     let surface = body.surface(face.surface)?;
     let mut low = Point2::new(f64::INFINITY, f64::INFINITY);
     let mut high = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
