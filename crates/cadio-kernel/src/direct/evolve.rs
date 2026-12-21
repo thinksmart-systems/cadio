@@ -392,8 +392,8 @@ pub(crate) fn evolve_topology_after_surface_edits(
             let s_a = &out.surfaces[face_surface_map[&faces[0]].0];
             let s_b = &out.surfaces[face_surface_map[&faces[1]].0];
             recompute_edge_curve(
-                s_a,
-                s_b,
+                [s_a, s_b],
+                Some((orig_body, [faces[0], faces[1]])),
                 &old_curve,
                 p0,
                 p1,

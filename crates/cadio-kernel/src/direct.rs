@@ -20,6 +20,7 @@ mod edge_curves;
 mod evolve;
 pub mod lineage;
 mod rounds;
+mod sphere;
 mod surface;
 mod validation;
 

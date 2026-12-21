@@ -361,6 +361,19 @@ pub(super) fn solve_vertex_intersection(
         return Ok(seed);
     }
 
+    // A vertex with just two incident supports can slide along their
+    // section. Project the previous seam onto it, including after a tilt.
+    if let [a, b] = surfaces
+        && let Some(section) = super::sphere::section(a, b, tol)?
+    {
+        let delta = seed - section.centre;
+        let radial = delta - section.normal * delta.dot(section.normal);
+        let axis = radial.normalized().ok_or(KernelError::Degenerate {
+            what: "no unique projection of the vertex onto the new section",
+        })?;
+        return Ok(section.centre + axis * section.radius);
+    }
+
     // Collect planes and curved surfaces separately.
     let mut planes: Vec<(Point3, Vector3)> = Vec::new();
     let mut has_curved = false;
