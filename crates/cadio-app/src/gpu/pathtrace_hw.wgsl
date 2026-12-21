@@ -694,7 +694,10 @@ fn trace_shadow_transmittance(
         // evaluating with `1.0 / mat.ior` on both faces gives the physical exit Fresnel without
         // spurious TIR above the critical angle.
         let f_s = fresnel_dielectric(cos_i, 1.0 / mat.ior);
-        transmittance = transmittance * ((1.0 - f_s) * t_frac);
+        // Match BSDF boundary transport: apply `t_frac` only at entry or thin-walled sheets,
+        // not squared on solid internal exit faces where `p_dielectric == 1.0`.
+        let boundary_t = select(1.0, t_frac, front_face || mat.thin_walled >= 0.5);
+        transmittance = transmittance * ((1.0 - f_s) * boundary_t);
 
         if mat.thin_walled >= 0.5 {
             transmittance = transmittance
