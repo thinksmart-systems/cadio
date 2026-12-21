@@ -54,10 +54,15 @@ pub(crate) fn sphere_cap(
                 .unwrap_or(axis)
         })
         .collect();
-    // The rings are spaced to match the trim's own samples: a ring's turn per point is about
-    // `2 pi / count` radians of the sphere, so the cap is equally fine along both.
+    // The relative volume lost to meridian chords of a shallow cap
+    // approaches 1 / (3 n²) even as its height tends to zero. Keep a
+    // floor there, and keep the angular step bounded on major caps.
+    // Each ray has one pole triangle and two per subsequent strip.
     let count = trim.len();
-    let steps = ((phi_max / (std::f64::consts::TAU / count as f64)).ceil() as usize).clamp(2, 32);
+    let budget = (super::refine::MAX_FACE_TRIANGLES / count).div_ceil(2);
+    let steps = ((phi_max / std::f64::consts::TAU * count as f64).ceil() as usize)
+        .clamp(16, 64)
+        .min(budget.max(1));
     let mut grid: Vec<Vec<Point3>> = Vec::with_capacity(steps);
     for step in 1..=steps {
         if step == steps {

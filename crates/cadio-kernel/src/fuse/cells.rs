@@ -657,6 +657,7 @@ pub(super) fn circular_arc(
     let samples: Vec<Point3> = (0..=STEPS)
         .map(|step| cut.curve_3d.point_at(step as f64 / STEPS as f64))
         .collect();
+    let analytic = section.is_some();
     let (centre, normal, radius) = match section {
         Some(s) => (s.centre, s.normal, s.radius),
         None => circumcircle(samples[0], samples[STEPS / 3], samples[2 * STEPS / 3])?,
@@ -673,10 +674,17 @@ pub(super) fn circular_arc(
         return None;
     }
     let admitted = (tolerance.linear() * 100.0).max(extent * 1e-6);
-    if !samples
-        .iter()
-        .all(|point| on_circle(*point, centre, normal, radius, admitted))
-    {
+    // When both supports determine the circle, the march only delimits
+    // an oriented arc. Its interpolant can stray radially near tangency,
+    // where distance to either surface poorly constrains distance to the
+    // section. Only a fitted circle must also explain every interior point.
+    let on_section = |p| on_circle(p, centre, normal, radius, admitted);
+    let valid = if analytic {
+        on_section(samples[0]) && on_section(samples[STEPS])
+    } else {
+        samples.iter().copied().all(on_section)
+    };
+    if !valid {
         return None;
     }
     let start = CurveDef::angle_of(centre, normal, samples[0]);

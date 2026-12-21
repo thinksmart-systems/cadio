@@ -225,3 +225,43 @@ fn a_large_cap_keeps_one_trim_and_both_source_faces_through_the_next_cut() {
         assert!(cut.body.shells[0].faces.iter().any(|f| f.id == lower[0]));
     }
 }
+
+#[test]
+fn nearly_tangent_spheres_preserve_both_sides_of_the_section() {
+    use BooleanOperation::{Intersection, Removal, Union};
+    let r = 10.;
+    let separation = 19.999;
+    let h = r - separation / 2.;
+    let lens = 2. * PI * h * h * (r - h / 3.);
+    let ball = 4. * PI * r * r * r / 3.;
+    let a = sphere_ball(Point3::default(), r);
+    // Through the equator and across it. Changing the chart seam must not
+    // exchange the selected region with its complement.
+    for centre in [
+        Point3::new(separation, 0., 0.),
+        Point3::new(0., 0., separation),
+    ] {
+        let b = sphere_ball(centre, r);
+        for (op, expected) in [
+            (Union, 2. * ball - lens),
+            (Intersection, lens),
+            (Removal, ball - lens),
+        ] {
+            let body = general_fuse(&a, &b, op, Tolerance::default())
+                .expect("two caps")
+                .body;
+            let measured = mass::try_volume(&body).expect("bounded sphere volume");
+            assert!(
+                (measured - expected).abs() < expected * 1e-6,
+                "{op:?}: {measured} vs {expected}"
+            );
+            let mesh = tessellate(&body, body.tolerance).expect("both cap rims");
+            assert!(is_closed(&mesh));
+            let v = cadio_kernel::tessellate::mesh_volume(&mesh);
+            assert!(
+                (v - expected).abs() < expected * 0.002,
+                "{op:?}: {v} vs {expected}"
+            );
+        }
+    }
+}
