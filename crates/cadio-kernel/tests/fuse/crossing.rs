@@ -614,3 +614,24 @@ fn oblique_bore_rims_are_paired_along_the_axis() {
     let actual = cadio_kernel::tessellate::mesh_volume(&mesh);
     assert!((actual - expected).abs() < 0.2, "{actual} vs {expected}");
 }
+
+#[test]
+fn a_blind_drill_cannot_leave_a_short_tangent_web() {
+    let stock = boxed(Point3::new(0., 0., 0.), vector(20., 16., 6.));
+    let tool = |x, z| cylinder(Point3::new(x, 0., z), vector(0., 0., 1.), 2., 10.);
+    let drilled = cadio_kernel::cut(&stock, &tool(-1., 0.)).unwrap();
+    for depth in [0.01, 0.001] {
+        for sign in [-1., 1.] {
+            let z = sign * (8. - depth);
+            let result = cadio_kernel::cut(&drilled, &tool(3., z));
+            let Err(err) = result else {
+                panic!("a {depth} mm tangent on side {sign} was accepted");
+            };
+            assert!(err.to_string().contains("tangent"), "{err}");
+            let nearby = cadio_kernel::cut(&drilled, &tool(3.001, z)).expect("finite web");
+            assert_solid(&nearby, "two holes with material between them");
+            let v = mass::try_volume(&nearby).expect("blind hole volume");
+            assert!((v - (1920. - 4. * PI * (6. + depth))).abs() < 1e-7, "{v}");
+        }
+    }
+}

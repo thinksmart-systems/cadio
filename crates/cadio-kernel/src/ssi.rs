@@ -26,6 +26,7 @@ use cadio_model::{
 
 mod fit;
 mod line;
+pub(crate) use line::line_interval;
 mod march;
 mod tangency;
 #[cfg(test)]

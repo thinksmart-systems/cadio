@@ -31,27 +31,10 @@ pub(super) fn plane_section(
     // Work relative to the first plane to avoid differencing large world offsets.
     let distance = (right.point - left.point).dot(right.normal);
     let origin = left.point + direction.cross(left.normal) * (distance / cross.length());
-    let mut low = f64::NEG_INFINITY;
-    let mut high = f64::INFINITY;
-    for (frame, domain) in [(left, domain_a), (right, domain_b)] {
-        for (axis, min, max) in [
-            (frame.du, domain.u0, domain.u1),
-            (frame.dv, domain.v0, domain.v1),
-        ] {
-            let start = (origin - frame.point).dot(axis);
-            let rate = direction.dot(axis);
-            if rate.abs() <= f64::EPSILON {
-                if start < min - tolerance.linear() || start > max + tolerance.linear() {
-                    return Ok(SsiOutcome::Disjoint);
-                }
-                continue;
-            }
-            let u = (min - start) / rate;
-            let v = (max - start) / rate;
-            low = low.max(u.min(v));
-            high = high.min(u.max(v));
-        }
-    }
+    let Some((low, high)) = line_interval(a, domain_a, b, domain_b, origin, direction, tolerance)
+    else {
+        return Ok(SsiOutcome::Disjoint);
+    };
     if high - low <= tolerance.linear() {
         return Ok(SsiOutcome::Disjoint);
     }
@@ -129,12 +112,59 @@ fn shared_clip(
     (low <= high).then_some((low, high))
 }
 
-/// Whether the tangency line carries a point of both patches.
-///
-/// The line is clipped to each patch's own box first and the two intervals are intersected: a line
-/// that runs through the box holding *both* patches may still pass each patch by, and a touch
-/// outside a patch is not an intersection. The shared stretch is then sampled on both surfaces,
-/// because a box is coarser than a trim.
+/// Clip the same spatial line for intersection and imprint. Plane coordinates
+/// and the axial coordinate of a generator are affine in its distance. A
+/// short overlap can fall between every sample of an expanded box.
+pub(crate) fn line_interval(
+    a: &SurfaceDef,
+    domain_a: Domain,
+    b: &SurfaceDef,
+    domain_b: Domain,
+    origin: Point3,
+    direction: Vector3,
+    tolerance: Tolerance,
+) -> Option<(f64, f64)> {
+    let mut low = f64::NEG_INFINITY;
+    let mut high = f64::INFINITY;
+    for (surface, domain) in [(a, domain_a), (b, domain_b)] {
+        let first = match surface {
+            SurfaceDef::Plane { .. } => 0,
+            SurfaceDef::Cylinder { .. } => 1,
+            _ => {
+                return shared_clip(
+                    origin,
+                    direction,
+                    patch_bounds(a, domain_a)?,
+                    patch_bounds(b, domain_b)?,
+                    tolerance.linear(),
+                );
+            }
+        };
+        let frame = surface.eval(0., 0.);
+        let coordinates = [
+            (frame.du, domain.u0, domain.u1),
+            (frame.dv, domain.v0, domain.v1),
+        ];
+        for &(axis, min, max) in &coordinates[first..] {
+            let start = (origin - frame.point).dot(axis);
+            let rate = direction.dot(axis);
+            if rate.abs() <= f64::EPSILON {
+                if start < min - tolerance.linear() || start > max + tolerance.linear() {
+                    return None;
+                }
+                continue;
+            }
+            let u = (min - start) / rate;
+            let v = (max - start) / rate;
+            low = low.max(u.min(v));
+            high = high.min(u.max(v));
+        }
+    }
+    (low <= high && low.is_finite() && high.is_finite()).then_some((low, high))
+}
+
+/// Analytic tangency lines have constant angle on each cylinder. The
+/// shared interval fixes the other coordinates, so one witness suffices.
 pub(super) fn line_reaches_both(
     a: &SurfaceDef,
     domain_a: Domain,
@@ -144,28 +174,13 @@ pub(super) fn line_reaches_both(
     direction: Vector3,
     tolerance: Tolerance,
 ) -> bool {
-    let (Some(normalised), Some(bounds_a), Some(bounds_b)) = (
-        direction.normalized(),
-        patch_bounds(a, domain_a),
-        patch_bounds(b, domain_b),
-    ) else {
-        return false;
-    };
-    let Some((low, high)) = shared_clip(origin, normalised, bounds_a, bounds_b, tolerance.linear())
+    let Some((low, high)) = line_interval(a, domain_a, b, domain_b, origin, direction, tolerance)
     else {
         return false;
     };
-    // A box is coarser than a trim, so the shared stretch is walked and the patches asked directly.
-    for step in 0..=16 {
-        let t = low + (high - low) * (step as f64 / 16.0);
-        let point = origin + normalised * t;
-        if on_patch(a, domain_a, point, tolerance.linear())
-            && on_patch(b, domain_b, point, tolerance.linear())
-        {
-            return true;
-        }
-    }
-    false
+    let point = origin + direction * (0.5 * (low + high));
+    on_patch(a, domain_a, point, tolerance.linear())
+        && on_patch(b, domain_b, point, tolerance.linear())
 }
 
 #[test]
