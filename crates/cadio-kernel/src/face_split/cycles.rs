@@ -282,14 +282,15 @@ impl Bounds2 {
     }
 }
 
+/// Pick a point in this cell before asking whether it belongs to the
+/// original face. Requiring material here pushes a sample inside an
+/// existing opening back onto its boundary as the search step shrinks.
 pub(super) fn cycle_representative(
     cycle_index: usize,
     cycle: &[usize],
     outlines: &[Outline],
     area: f64,
     arcs: &[Arc],
-    region: &[Vec<Point2>],
-    chart: &Chart,
 ) -> Point2 {
     let polygon = &outlines[cycle_index].points;
     let extent = outlines[cycle_index]
@@ -332,10 +333,7 @@ pub(super) fn cycle_representative(
                             segments_cross(point, probe, points[k], points[(k + 1) % points.len()])
                         })
                 });
-                if !crosses_other
-                    && crosses(polygon, probe) == inside
-                    && point_in_region(probe, region, chart)
-                {
+                if !crosses_other && crosses(polygon, probe) == inside {
                     return probe;
                 }
                 reach *= 0.5;

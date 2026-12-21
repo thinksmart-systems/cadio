@@ -489,3 +489,89 @@ fn a_through_bore_is_outside_the_remaining_periodic_wall() {
         }
     }
 }
+
+#[test]
+fn the_second_drill_splits_the_existing_opening_in_both_orders() {
+    let stock = boxed(Point3::default(), vector(20., 16., 6.));
+    let tool = |x, y| cylinder(Point3::new(x, y, 0.), vector(0., 0., 1.), 2., 10.);
+    let first = tool(0., 0.);
+    for (x, y) in [(2., 0.), (1.2, 1.6), (3.999, 0.)] {
+        let second = tool(x, y);
+        let d = x.hypot(y);
+        let overlap = 8. * (d / 4.).acos() - d * (4. - d * d / 4.).sqrt();
+        let wanted = 20. * 16. * 6. - 6. * (8. * PI - overlap);
+        for (a, b) in [(&first, &second), (&second, &first)] {
+            let drilled = cadio_kernel::boolean::cut(&stock, a).expect("first drill");
+            let result = cadio_kernel::boolean::cut(&drilled, b).expect("overlapping drill");
+            assert_solid(&result, "overlapping holes");
+            let volume = mass::try_volume(&result).expect("drilled volume");
+            assert!(
+                (volume - wanted).abs() < 1e-7,
+                "{x}, {y}: {volume} vs {wanted}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_section_along_the_seam_splits_the_wall_once() {
+    let stock = boxed(Point3::default(), vector(20., 16., 6.));
+    let tol = Tolerance::for_scale(20.);
+    let half = 12. * PI;
+    for (x, y) in [(10., 0.), (-10., 0.), (0., 8.), (0., -8.)] {
+        let cutter = cylinder(Point3::new(x, y, 0.), vector(0., 0., 1.), 2., 10.);
+        for (op, wanted) in [
+            (BooleanOperation::Removal, 1920. - half),
+            (BooleanOperation::Intersection, half),
+        ] {
+            let result = general_fuse(&stock, &cutter, op, tol).expect("half-round section");
+            assert_solid(&result.body, &format!("half-round section {x} {y} {op:?}"));
+            let volume = mass::try_volume(&result.body).expect("half-round volume");
+            assert!((volume - wanted).abs() < 1e-7, "{x}, {y} {op:?}: {volume}");
+        }
+    }
+}
+
+#[test]
+fn a_small_overlap_across_the_seam_opens_both_bore_walls() {
+    let plate = boxed(Point3::default(), vector(20., 16., 6.));
+    let drill = cadio_kernel::extrude(
+        &Profile::circle(2.),
+        Limit::offset(5.),
+        Limit::offset(5.),
+        Tolerance::default(),
+    )
+    .unwrap();
+    let first = cadio_kernel::cut(&plate, &drill.translated([0., -1., 0.])).unwrap();
+    let distance: f64 = 3.999;
+    let next = drill.translated([0., distance - 1., 0.]);
+    let body = cadio_kernel::cut(&first, &next).expect("overlapping through holes");
+    assert_solid(&body, "one opening");
+    let lens = 8. * (distance / 4.).acos() - 0.5 * distance * (16. - distance * distance).sqrt();
+    let expected = 1920. - 6. * (8. * PI - lens);
+    let actual = mass::try_volume(&body).expect("drilled volume");
+    assert!((expected - actual).abs() < 1e-7, "{actual} vs {expected}");
+}
+
+#[test]
+fn a_drill_cannot_leave_a_tangent_web() {
+    for z in [0., 37.] {
+        let stock = boxed(Point3::new(0., 0., z), vector(20., 16., 6.));
+        let tool = |x, y| cylinder(Point3::new(x, y, z), vector(0., 0., 1.), 2., 10.);
+        for (u, v) in [(1., 0.), (0., 1.), (0., -1.), (-1., 0.), (0.6, 0.8)] {
+            let drilled = cadio_kernel::cut(&stock, &tool(-u, -v)).unwrap();
+            for distance in [4.001, 4., 3.999] {
+                let next = tool(u * (distance - 1.), v * (distance - 1.));
+                let result = cadio_kernel::cut(&drilled, &next);
+                if distance == 4. {
+                    let err = result.expect_err("a shared line would pinch the stock");
+                    assert!(err.to_string().contains("tangent"), "{err}");
+                } else {
+                    let body =
+                        result.unwrap_or_else(|err| panic!("{u},{v} at {distance} mm: {err}"));
+                    assert_solid(&body, "finite web or overlap");
+                }
+            }
+        }
+    }
+}

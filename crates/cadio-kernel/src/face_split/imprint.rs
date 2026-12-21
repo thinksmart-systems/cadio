@@ -236,6 +236,36 @@ fn segments_touch(p: Point2, q: Point2, r: Point2, s: Point2, chart: &Chart) -> 
     near(p, r, s) || near(q, r, s) || near(r, p, q) || near(s, p, q)
 }
 
+/// Compare straight runs in one lift of the chart. On a periodic
+/// surface two complementary arcs can be straight in UV and share
+/// both nodes, yet travel different distances or in opposite directions.
+pub(super) fn same_chord(a: &PCurve, b: &PCurve, same: bool, chart: &Chart) -> bool {
+    let (start, end) = (a.point_at(0.), a.point_at(1.));
+    let (other, last) = if same {
+        (b.point_at(0.), b.point_at(1.))
+    } else {
+        (b.point_at(1.), b.point_at(0.))
+    };
+    let du = (end.x - start.x) - (last.x - other.x);
+    let dv = (end.y - start.y) - (last.y - other.y);
+    if (du / chart.u_tol).hypot(dv / chart.v_tol) > 2. {
+        return false;
+    }
+    let straight = |curve: &PCurve| match curve {
+        PCurve::Line2 { .. } => true,
+        PCurve::Nurbs2(spline) => {
+            let from = curve.point_at(0.);
+            let to = curve.point_at(1.);
+            spline.control.iter().all(|&p| {
+                let q = nearest_on_segment(p, from, to);
+                ((p.x - q.x) / chart.u_tol).hypot((p.y - q.y) / chart.v_tol) <= 1.
+            })
+        }
+        _ => false,
+    };
+    straight(a) && straight(b)
+}
+
 /// The point of a segment nearest `point`.
 fn nearest_on_segment(point: Point2, from: Point2, to: Point2) -> Point2 {
     let (dx, dy) = (to.x - from.x, to.y - from.y);

@@ -188,7 +188,7 @@ pub fn split_face(
     };
     let mut chart = Chart::new(surface, tolerance, face.domain);
 
-    let (mut boundary, loops) = boundary_sources(body, &face, surface, &chart, tolerance)?;
+    let (mut boundary, mut loops) = boundary_sources(body, &face, surface, &chart, tolerance)?;
     // A face that states the box it is the whole of — a torus, a surface of revolution, a whole
     // patch — has a chart whose window is that box: its loops are the seam it closes through, not
     // a rim that bounds it. The box bounds the region then, and the rim's own extent bounds it
@@ -203,7 +203,13 @@ pub fn split_face(
         .or_else(|| chart_extent(&boundary, &chart).filter(bounded))
         .ok_or(FaceSplitError::MissingDomain { face: face_id })?;
     chart.window = (u_lo, u_hi, v_lo, v_hi);
-    let (seam_u, seam_v) = window::place_boundary(&face, &mut boundary, &chart);
+    let (seam_u, seam_v) = if !face.loops.iter().any(|rim| rim.internal)
+        && window::open_band(surface, &mut boundary, &mut loops, &mut chart, tolerance).is_some()
+    {
+        (true, false)
+    } else {
+        window::place_boundary(&face, &mut boundary, &chart)
+    };
     let mut region = region_polygons(&boundary, &loops, &chart);
     let mut chart_area = region_area(&region);
     if chart_area.abs() <= chart.area_epsilon()
@@ -256,8 +262,7 @@ pub fn split_face(
         .map(|(cycle_index, cycle)| {
             let polygon = polygons[cycle_index].clone();
             let area = signed_area(&polygon);
-            let representative =
-                cycle_representative(cycle_index, cycle, &outlines, area, &arcs, &region, &chart);
+            let representative = cycle_representative(cycle_index, cycle, &outlines, area, &arcs);
             CycleGeometry {
                 area,
                 representative,
@@ -601,8 +606,6 @@ fn append_arcs(
         if to - from <= 1e-12 {
             continue;
         }
-        let pcurve = sub_pcurve(&source.pcurve, from, to)?;
-        let curve = sub_curve(&source.curve, from, to)?;
         let one = nodes.node(
             source.pcurve.point_at(from),
             source.curve.point_at(from),
@@ -612,6 +615,17 @@ fn append_arcs(
         if one == other {
             continue;
         }
+        let pcurve = sub_pcurve(&source.pcurve, from, to)?;
+        // A section on a rim splits the rim at its ends but contributes
+        // no second path. Equal nodes alone cannot distinguish two arcs.
+        if arcs.iter().any(|arc| {
+            let same = arc.from == one && arc.to == other;
+            (same || (arc.from == other && arc.to == one))
+                && imprint::same_chord(&arc.pcurve, &pcurve, same, chart)
+        }) {
+            continue;
+        }
+        let curve = sub_curve(&source.curve, from, to)?;
         arcs.push(Arc {
             from: one,
             to: other,

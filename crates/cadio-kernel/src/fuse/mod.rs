@@ -249,6 +249,7 @@ pub(crate) fn fuse_region(
     let mut cuts_b: Vec<Vec<SplitCurve>> = vec![Vec::new(); faces_b.len()];
     let mut coincident_a: BTreeMap<usize, Vec<(usize, bool)>> = BTreeMap::new();
     let mut coincident_b: BTreeMap<usize, Vec<(usize, bool)>> = BTreeMap::new();
+    let mut contacts = Vec::new();
     for (index_a, index_b) in pairs {
         let face_a = prepared_a
             .body
@@ -378,6 +379,17 @@ pub(crate) fn fuse_region(
                     ) {
                         continue;
                     }
+                    if matches!(selection, Selection::Cut) {
+                        contacts.push(
+                            CutContact::new(
+                                [index_a, index_b],
+                                (surface_a, &cut_a),
+                                (surface_b, &cut_b),
+                                tolerance,
+                            )
+                            .ok_or_else(|| refuse("cannot bound a tangent contact".into()))?,
+                        );
+                    }
                     push_unique_cut(&mut cuts_a[index_a], cut_a, tolerance);
                     push_unique_cut(&mut cuts_b[index_b], cut_b, tolerance);
                 }
@@ -482,6 +494,14 @@ pub(crate) fn fuse_region(
             }
             if !kept_it {
                 continue;
+            }
+            for contact in &mut contacts {
+                if contact
+                    .pinches(side, item.origin, body, face, tolerance)
+                    .ok_or_else(|| refuse("cannot verify the trim at a tangent contact".into()))?
+                {
+                    return Err(refuse("tangent walls leave a zero-thickness web".into()));
+                }
             }
             let origin_id = if side == Side::Left {
                 faces_a[item.origin]
