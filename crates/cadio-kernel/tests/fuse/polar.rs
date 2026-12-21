@@ -328,3 +328,25 @@ fn the_same_section_bounds_complementary_spherical_faces() {
         }
     }
 }
+
+#[test]
+fn moving_a_lens_preserves_both_caps_and_their_shared_rim() {
+    let lens = general_fuse(
+        &sphere_ball(Point3::default(), 1.),
+        &sphere_ball(Point3::new(0., 0., 1.), 1.),
+        BooleanOperation::Intersection,
+        Tolerance::default(),
+    )
+    .expect("two spherical caps")
+    .body;
+    for offset in [0., 1e6, 1e9] {
+        let moved = lens.translated([offset; 3]);
+        let mesh = tessellate(&moved, moved.tolerance).expect("translated lens");
+        assert!(is_closed(&mesh));
+        let volume = cadio_kernel::tessellate::mesh_volume(&mesh);
+        assert!(
+            (volume - 5. * PI / 12.).abs() < 0.002,
+            "offset {offset}: {volume}"
+        );
+    }
+}

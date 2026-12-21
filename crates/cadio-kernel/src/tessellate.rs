@@ -521,15 +521,16 @@ fn face_triangles(
     Ok(triangles)
 }
 
-/// The vector area of a polygon: ½ Σ a × b over its edges.
+/// Sum a signed triangle fan about a ring vertex. Cross products of world
+/// positions can lose the entire area when a small trim is far from the origin.
 fn polygon_area_vector(points: &[Point3]) -> Vector3 {
     let mut total = Vector3::new(0.0, 0.0, 0.0);
-    for index in 0..points.len() {
-        let a = Vector3::from(points[index]);
-        let b = Vector3::from(points[(index + 1) % points.len()]);
-        total = total + a.cross(b) * 0.5;
+    if let Some((&origin, rest)) = points.split_first() {
+        for pair in rest.windows(2) {
+            total = total + (pair[0] - origin).cross(pair[1] - origin);
+        }
     }
-    total
+    total * 0.5
 }
 
 /// The volume a closed triangle mesh encloses, by the divergence theorem.
