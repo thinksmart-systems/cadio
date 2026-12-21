@@ -496,31 +496,25 @@ fn vs_section_cap(in: In) -> CapOut {
 @fragment
 fn fs_section_cap(in: CapOut) -> @location(0) vec4<f32> {
     let n = normalize(uniforms.clip_plane.xyz);
-    // Screen-space pixel-adaptive hatching (~7.5 px pitch, 1 px anti-aliased hairline)
-    // so small parts (pistons, liners, bolts) and large blocks always read with crisp,
-    // uniform drafting density at any zoom level.
+    // Exact pixel-space drafting hairline (~5.5 px pitch, ~1.1 px FWHM anti-aliased line)
+    // alternating +/-45 deg per part so thin walls and multi-part assemblies read cleanly.
+    let pitch_px = 5.5;
     let dir_sign = select(-1.0, 1.0, (in.entity_index & 1u) == 0u);
-    let phase = f32((in.entity_index >> 1u) & 7u) * 0.27;
-    let diag = ((in.clip.x + dir_sign * in.clip.y) * 0.70710678) / 7.5 + phase;
-    let fw = max(fwidth(diag), 1.0e-4);
-    let dist = abs(fract(diag + 0.5) - 0.5);
-    let stripe_half = max(0.068, fw * 0.55);
-    let hatch = 1.0 - smoothstep(stripe_half - fw * 0.55, stripe_half + fw * 0.55, dist);
+    let phase_px = f32((in.entity_index >> 1u) & 7u) * (pitch_px * 0.27);
+    let coord_px = (in.clip.x + dir_sign * in.clip.y) * 0.70710678 + phase_px;
+    let dist_px = abs(fract(coord_px / pitch_px + 0.5) - 0.5) * pitch_px;
+    let hatch = 1.0 - smoothstep(0.15, 0.95, dist_px);
 
     let l_key = normalize(uniforms.light.xyz);
     let orient = 0.93 + 0.07 * (dot(n, l_key) * 0.5 + 0.5);
 
+    // Unified material-matched cut cap: inherit `uniforms.material.rgb` for default unassigned
+    // Clay parts (`slot == 0u`) and read per-entity PBR albedo when assigned (`slot > 0u`).
     let slot = entity_material_slot(in.entity_index);
-    var fill_tint: vec3<f32>;
-    var stripe_tint: vec3<f32>;
-    if (slot == 0u) {
-        // Default unassigned Clay solid: calm architectural charcoal-slate with lighter hairlines.
-        fill_tint = vec3<f32>(0.15, 0.18, 0.23) * orient;
-        stripe_tint = vec3<f32>(0.27, 0.31, 0.38) * orient;
-    } else {
-        // Material-matched solid cut cap: read the part's real PBR material albedo.
+    var base = uniforms.material.rgb;
+    if (slot != 0u) {
         let mat = material_for_slot(slot);
-        var base = mat.base_color_roughness.rgb;
+        base = mat.base_color_roughness.rgb;
         if ((mat.layer_flags.y & 1u) != 0u) {
             let tex_rgb = textureSampleLevel(
                 pbr_albedo,
@@ -531,18 +525,16 @@ fn fs_section_cap(in: CapOut) -> @location(0) vec4<f32> {
             ).rgb;
             base = base * tex_rgb;
         }
-        // Subtle per-part tonal separation (+/-6%) so adjacent parts with the same material stay distinct.
-        let part_var = select(0.94, 1.06, (in.entity_index & 2u) == 0u);
-        fill_tint = clamp(base * 0.72 * part_var * orient, vec3<f32>(0.025), vec3<f32>(0.85));
-        let lum = dot(fill_tint, vec3<f32>(0.2126, 0.7152, 0.0722));
-        if (lum < 0.16) {
-            // Dark material (e.g. anodized black, carbon fiber, cast iron): subtle lighter hairline.
-            stripe_tint = fill_tint + vec3<f32>(0.09, 0.095, 0.105);
-        } else {
-            // Light/metallic material (e.g. aluminum, brass, copper, red): subtle darker hairline.
-            stripe_tint = fill_tint * 0.66;
-        }
     }
+    // Subtle per-part tonal separation (+/-6%) so adjacent parts with the same material stay distinct.
+    let part_var = select(0.94, 1.06, (in.entity_index & 2u) == 0u);
+    let fill_tint = clamp(base * 0.78 * part_var * orient, vec3<f32>(0.025), vec3<f32>(0.88));
+    let lum = dot(fill_tint, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let stripe_tint = select(
+        fill_tint * 0.68,
+        fill_tint + vec3<f32>(0.09, 0.095, 0.105),
+        lum < 0.16,
+    );
     let colour = mix(fill_tint, stripe_tint, hatch);
     return vec4<f32>(colour, 1.0);
 }
