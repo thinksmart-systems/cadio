@@ -657,6 +657,7 @@ pub(super) fn circular_arc(
     let samples: Vec<Point3> = (0..=STEPS)
         .map(|step| cut.curve_3d.point_at(step as f64 / STEPS as f64))
         .collect();
+    let analytic = section.is_some();
     let (centre, normal, radius) = match section {
         Some(s) => (s.centre, s.normal, s.radius),
         None => circumcircle(samples[0], samples[STEPS / 3], samples[2 * STEPS / 3])?,
@@ -673,10 +674,17 @@ pub(super) fn circular_arc(
         return None;
     }
     let admitted = (tolerance.linear() * 100.0).max(extent * 1e-6);
-    if !samples
-        .iter()
-        .all(|point| on_circle(*point, centre, normal, radius, admitted))
-    {
+    // When both supports determine the circle, the march only delimits
+    // an oriented arc. Its interpolant can stray radially near tangency,
+    // where distance to either surface poorly constrains distance to the
+    // section. Only a fitted circle must also explain every interior point.
+    let on_section = |p| on_circle(p, centre, normal, radius, admitted);
+    let valid = if analytic {
+        on_section(samples[0]) && on_section(samples[STEPS])
+    } else {
+        samples.iter().copied().all(on_section)
+    };
+    if !valid {
         return None;
     }
     let start = CurveDef::angle_of(centre, normal, samples[0]);
@@ -876,13 +884,39 @@ pub(super) fn pcurve_flipped_v(pcurve: &PCurve, v0: f64, v1: f64) -> Option<PCur
 /// lets the cap's boundary be the ring it is: a mass property, a tessellator and a reader all see the
 /// cap rather than two pieces of it.
 pub(super) fn merge_cells(mut cells: Vec<CellData>, tolerance: Tolerance) -> Vec<CellData> {
-    loop {
+    'merging: loop {
         let mut found: Option<(usize, usize, usize, usize)> = None;
         'scan: for one in 0..cells.len() {
             for other in one + 1..cells.len() {
                 if cells[one].surface != cells[other].surface
                     || cells[one].sense != cells[other].sense
-                    || cells[one].loops.len() != 1
+                {
+                    continue;
+                }
+                // A closed outer boundary can disappear altogether when a
+                // neighbouring patch fills it. Its remaining trim then bounds
+                // both pieces. The old parameter box covered only one piece.
+                for (cap, band) in [(one, other), (other, one)] {
+                    if let ([end], [outer, inner]) =
+                        (cells[cap].loops.as_slice(), cells[band].loops.as_slice())
+                        && !end.internal
+                        && !outer.internal
+                        && inner.internal
+                        && cells[band].domain.is_none()
+                        && let ([a], [b]) = (end.coedges.as_slice(), outer.coedges.as_slice())
+                        && a.sense != b.sense
+                        && a.curve == b.curve
+                    {
+                        let boundary = inner.coedges.clone();
+                        let removed = cells.remove(band);
+                        let joined = &mut cells[if cap < band { cap } else { cap - 1 }];
+                        joined.loops[0].coedges = boundary;
+                        joined.domain = None;
+                        joined.origins.extend(removed.origins);
+                        continue 'merging;
+                    }
+                }
+                if cells[one].loops.len() != 1
                     || cells[other].loops.len() != 1
                     // A cell that states the box it is the whole of cannot become part of a
                     // larger one: the merged region is not a box, and the chart reads the box.
@@ -927,109 +961,6 @@ pub(super) fn merge_cells(mut cells: Vec<CellData>, tolerance: Tolerance) -> Vec
     cells
 }
 
-/// Split a spherical cell that covers the **far** side of its ring into a belt and a near cap.
-///
-/// The closed form's cap term names the near side of a ring. The far side is the same sphere with
-/// the other winding, and it is a belt from the ring to the ring's mirror through the sphere's
-/// centre plus the cap beyond that mirror. Both are regions the mass properties state in closed
-/// form, and the two rims are the same circle walked from the same point, so the belt's own vertex
-/// distance is exactly the axial span its term asks for.
-pub(super) fn split_far_caps(cells: Vec<CellData>, tolerance: Tolerance) -> Vec<CellData> {
-    let mut out = Vec::with_capacity(cells.len());
-    for cell in cells {
-        let SurfaceDef::Sphere { centre, radius } = cell.surface.clone() else {
-            out.push(cell);
-            continue;
-        };
-        let _ = radius;
-        if cell.loops.len() != 1 || cell.loops[0].coedges.is_empty() {
-            out.push(cell);
-            continue;
-        }
-        let Some(CurveDef::Circle {
-            centre: ring_centre,
-            radius: ring_radius,
-            ..
-        }) = Some(cell.loops[0].coedges[0].curve.clone())
-        else {
-            out.push(cell);
-            continue;
-        };
-        let ring = cell_ring(&cell, tolerance);
-        if ring.len() < 3 {
-            out.push(cell);
-            continue;
-        }
-        let offset = Vector3::from(ring_centre) - Vector3::from(centre);
-        let Some(axis) = offset.normalized() else {
-            out.push(cell);
-            continue;
-        };
-        let mut area = Vector3::new(0.0, 0.0, 0.0);
-        for index in 0..ring.len() {
-            let one = Vector3::from(ring[index]) - Vector3::from(centre);
-            let two = Vector3::from(ring[(index + 1) % ring.len()]) - Vector3::from(centre);
-            area = area + one.cross(two);
-        }
-        if area.dot(axis) * cell.sense.sign() >= 0.0 {
-            out.push(cell);
-            continue;
-        }
-        // The ring's mirror through the sphere's centre: the same radius, the opposite side.
-        let axial = (Vector3::from(ring_centre) - Vector3::from(centre)).dot(axis);
-        let mirror_centre = centre + axis * -axial;
-        let Some(witness) = canonical_circle_point(ring_centre, axis, ring_radius) else {
-            out.push(cell);
-            continue;
-        };
-        let mirror_point =
-            witness + axis * (-2.0 * (Vector3::from(witness) - Vector3::from(centre)).dot(axis));
-        let outward = axis * -1.0;
-        let start = CurveDef::angle_of(mirror_centre, outward, mirror_point);
-        let circle = CurveDef::Circle {
-            centre: mirror_centre,
-            normal: outward,
-            radius: ring_radius,
-            start,
-            span: std::f64::consts::TAU,
-        };
-        let Some(pcurve) = sampled_pcurve(&cell.surface, &circle, tolerance) else {
-            out.push(cell);
-            continue;
-        };
-        let mirror = CellCoedge {
-            curve: circle,
-            from: mirror_point,
-            to: mirror_point,
-            pcurve: Some(pcurve),
-            sense: Sense::Forward,
-        };
-        let mut belt = cell.clone();
-        belt.loops.push(CellLoop {
-            internal: false,
-            coedges: vec![CellCoedge {
-                sense: Sense::Reversed,
-                ..mirror.clone()
-            }],
-        });
-        let cap = CellData {
-            surface: cell.surface.clone(),
-            sense: cell.sense,
-            loops: vec![CellLoop {
-                internal: false,
-                coedges: vec![mirror],
-            }],
-            probe: None,
-            domain: None,
-            tolerance: cell.tolerance,
-            origins: cell.origins.clone(),
-        };
-        out.push(belt);
-        out.push(cap);
-    }
-    out
-}
-
 /// The point of a circle a whole ring is stated from: fixed by the circle's own frame, so two faces
 /// on the same rim name the same vertex whatever order their loops happened to walk.
 pub(super) fn canonical_circle_point(centre: Point3, axis: Vector3, radius: f64) -> Option<Point3> {
@@ -1041,35 +972,6 @@ pub(super) fn canonical_circle_point(centre: Point3, axis: Vector3, radius: f64)
     };
     let across = (reference - axis * reference.dot(axis)).normalized()?;
     Some(centre + across * radius)
-}
-
-/// One cell's outer boundary as a ring of points, in the direction its coedges walk it.
-pub(super) fn cell_ring(cell: &CellData, tolerance: Tolerance) -> Vec<Point3> {
-    let mut points = Vec::new();
-    let Some(loop_) = cell.loops.first() else {
-        return points;
-    };
-    for coedge in &loop_.coedges {
-        const STEPS: usize = 16;
-        let parameters: Vec<f64> = if coedge.sense == Sense::Forward {
-            (0..=STEPS).map(|step| step as f64 / STEPS as f64).collect()
-        } else {
-            (0..=STEPS)
-                .rev()
-                .map(|step| step as f64 / STEPS as f64)
-                .collect()
-        };
-        for t in parameters {
-            let point = coedge.curve.point_at(t);
-            if points
-                .last()
-                .is_none_or(|last: &Point3| last.distance(point) > tolerance.linear())
-            {
-                points.push(point);
-            }
-        }
-    }
-    points
 }
 
 /// Whether two cells' coedges are the same rim: the same run of the same curve.

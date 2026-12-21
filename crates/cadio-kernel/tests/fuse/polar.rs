@@ -185,3 +185,168 @@ fn a_stated_longitude_interval_preserves_both_hemisphere_extents() {
         assert!((low..=high).contains(&point.z));
     }
 }
+
+#[test]
+fn a_large_cap_keeps_one_trim_and_both_source_faces_through_the_next_cut() {
+    use cadio_kernel::cell_tracker::CellTracker;
+    use cadio_kernel::tessellate::mesh_volume;
+
+    let tol = Tolerance::default();
+    let a = sphere_ball(Point3::new(0., 0., 0.), 1.);
+    for offset in [0.001, 1.] {
+        let mut b = sphere_ball(Point3::new(0., 0., offset), 1.);
+        b.shells[0].faces[0].id = id(20);
+        b.shells[0].faces[1].id = id(21);
+        let union = general_fuse(&a, &b, BooleanOperation::Union, tol).expect("joined caps");
+        let solid = &union.body;
+        assert_solid(solid, "two major caps");
+        assert_eq!(solid.shells[0].faces.len(), 2);
+        assert_eq!(solid.edges.len(), 1, "only the intersection circle remains");
+
+        let h = 1. + offset / 2.;
+        let volume = 2. * PI * h * h * (1. - h / 3.);
+        assert!((weigh(solid) - volume).abs() < 1e-7);
+        assert!((mass::area(solid) - 4. * PI * h).abs() < 1e-7);
+        let mesh = tessellate(solid, tol).expect("oriented cap meshes");
+        assert!((mesh_volume(&mesh) - volume).abs() < 0.002 * volume);
+
+        let tool = sphere_ball(Point3::new(0., 0., offset + 1.), 1.);
+        let cut = general_fuse(solid, &tool, BooleanOperation::Removal, tol)
+            .expect("the next cut removes a lens from the upper cap");
+        assert_solid(&cut.body, "retrimmed cap");
+        assert!((weigh(&cut.body) - (volume - 5. * PI / 12.)).abs() < 1e-7);
+
+        let mut tracker = CellTracker::new();
+        tracker.push_journal_with_bodies(&union.journal, &a, solid);
+        tracker.push_journal_with_bodies(&cut.journal, solid, &cut.body);
+        let lower = tracker.equivalent_cells(id(10));
+        assert_eq!(lower.len(), 1);
+        assert_eq!(lower, tracker.equivalent_cells(id(11)));
+        assert!(cut.body.shells[0].faces.iter().any(|f| f.id == lower[0]));
+    }
+}
+
+#[test]
+fn nearly_tangent_spheres_preserve_both_sides_of_the_section() {
+    use BooleanOperation::{Intersection, Removal, Union};
+    let r = 10.;
+    let separation = 19.999;
+    let h = r - separation / 2.;
+    let lens = 2. * PI * h * h * (r - h / 3.);
+    let ball = 4. * PI * r * r * r / 3.;
+    let a = sphere_ball(Point3::default(), r);
+    // Through the equator and across it. Changing the chart seam must not
+    // exchange the selected region with its complement.
+    for centre in [
+        Point3::new(separation, 0., 0.),
+        Point3::new(0., 0., separation),
+    ] {
+        let b = sphere_ball(centre, r);
+        for (op, expected) in [
+            (Union, 2. * ball - lens),
+            (Intersection, lens),
+            (Removal, ball - lens),
+        ] {
+            let body = general_fuse(&a, &b, op, Tolerance::default())
+                .expect("two caps")
+                .body;
+            let measured = mass::try_volume(&body).expect("bounded sphere volume");
+            assert!(
+                (measured - expected).abs() < expected * 1e-6,
+                "{op:?}: {measured} vs {expected}"
+            );
+            let mesh = tessellate(&body, body.tolerance).expect("both cap rims");
+            assert!(is_closed(&mesh));
+            let v = cadio_kernel::tessellate::mesh_volume(&mesh);
+            assert!(
+                (v - expected).abs() < expected * 0.002,
+                "{op:?}: {v} vs {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_same_section_bounds_complementary_spherical_faces() {
+    use cadio_kernel::classify::{
+        PointLocation, classify_point, point_in_face_uv, sample_interior_point,
+    };
+    use cadio_kernel::facts::compile_body_facts;
+    let tol = Tolerance::default();
+    let a = sphere_ball(Point3::default(), 10.);
+    for centre in [
+        Point3::new(0., 0., 10.),
+        Point3::new(6., 0., 8.),
+        Point3::new(19.999, 0., 0.),
+    ] {
+        let b = sphere_ball(centre, 10.);
+        for (op, inside) in [
+            (BooleanOperation::Union, [true, true, true]),
+            (BooleanOperation::Intersection, [false, true, false]),
+            (BooleanOperation::Removal, [true, false, false]),
+        ] {
+            let solid = general_fuse(&a, &b, op, tol)
+                .expect("two circular trims")
+                .body;
+            // The two exclusive ends and a point halfway between the centres.
+            for (t, expected) in [-0.25, 0.5, 1.25].into_iter().zip(inside) {
+                let p = Point3::default() + Vector3::from(centre) * t;
+                assert!(
+                    matches!(
+                        (classify_point(&solid, p, tol), expected),
+                        (Ok(PointLocation::Inside), true) | (Ok(PointLocation::Outside), false)
+                    ),
+                    "{op:?} {centre:?} {p:?}"
+                );
+            }
+            for face in &solid.shells[0].faces {
+                let surface = solid.surface(face.surface).expect("support");
+                let SurfaceDef::Sphere { centre: origin, .. } = surface else {
+                    panic!("expected a sphere")
+                };
+                let second = origin.distance(centre) < 1e-6;
+                let other = if second { Point3::default() } else { centre };
+                let keep_inside = op == BooleanOperation::Intersection
+                    || (op == BooleanOperation::Removal && second);
+                let (p, uv) = sample_interior_point(&solid, face, tol).expect("interior");
+                assert_eq!(p.distance(other) < 10., keep_inside);
+                assert!(point_in_face_uv(&solid, face, uv, tol));
+                let opposite = (uv.0 + PI, -uv.1);
+                assert!(!point_in_face_uv(&solid, face, opposite, tol));
+                let [min, max] = mass::face_bbox(&solid, face);
+                for (axis, v) in [p.x, p.y, p.z].into_iter().enumerate() {
+                    assert!(min[axis] <= v + 1e-9 && max[axis] >= v - 1e-9);
+                }
+            }
+            if op == BooleanOperation::Union {
+                let bounds = compile_body_facts(&solid, tol).bounds;
+                assert_eq!(
+                    bounds,
+                    [[-10.; 3], [10. + centre.x, 10. + centre.y, 10. + centre.z]]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn moving_a_lens_preserves_both_caps_and_their_shared_rim() {
+    let lens = general_fuse(
+        &sphere_ball(Point3::default(), 1.),
+        &sphere_ball(Point3::new(0., 0., 1.), 1.),
+        BooleanOperation::Intersection,
+        Tolerance::default(),
+    )
+    .expect("two spherical caps")
+    .body;
+    for offset in [0., 1e6, 1e9] {
+        let moved = lens.translated([offset; 3]);
+        let mesh = tessellate(&moved, moved.tolerance).expect("translated lens");
+        assert!(is_closed(&mesh));
+        let volume = cadio_kernel::tessellate::mesh_volume(&mesh);
+        assert!(
+            (volume - 5. * PI / 12.).abs() < 0.002,
+            "offset {offset}: {volume}"
+        );
+    }
+}

@@ -645,10 +645,10 @@ pub(super) fn uses_vertex_loop(body: &Body, face: &Face) -> bool {
 /// An edge may be bounded by several faces, each with its own rim in its own parameters; a normal
 /// edge states one pcurve per surface (`SURFACE_CURVE`), while a seam edge on a closed periodic or
 /// closed-`u` surface meets the same surface at two parameter boundaries (`SEAM_CURVE`).
-pub(super) fn collect_edge_pcurves(
-    body: &Body,
-) -> Result<BTreeMap<u64, BTreeMap<usize, Vec<PCurve>>>, StepError> {
-    let mut edge_pcurves: BTreeMap<u64, BTreeMap<usize, Vec<PCurve>>> = BTreeMap::new();
+pub(super) type EdgePcurves = BTreeMap<u64, BTreeMap<usize, Vec<PCurve>>>;
+
+pub(super) fn collect_edge_pcurves(body: &Body) -> Result<EdgePcurves, StepError> {
+    let mut edge_pcurves = EdgePcurves::new();
     for face in body.shells.iter().flat_map(|shell| &shell.faces) {
         if uses_vertex_loop(body, face) {
             continue;
@@ -672,6 +672,20 @@ pub(super) fn collect_edge_pcurves(
             }
         }
     }
+    // A discarded interpolant cannot constrain the chart written to STEP.
+    // Decide once, before choosing surface frames or emitting any edges.
+    for edge in &body.edges {
+        if let Some(trims) = edge_pcurves.get_mut(&edge.id.value())
+            && let Some(curve) = body.curve(edge.curve)
+        {
+            trims.retain(|index, list| {
+                if let Some(surface) = body.surfaces.get(*index) {
+                    list.retain(|pc| follows_edge(surface, curve, pc, edge.tolerance.linear()));
+                }
+                !list.is_empty()
+            });
+        }
+    }
     Ok(edge_pcurves)
 }
 
@@ -690,12 +704,12 @@ pub(super) struct PcurveWrite<'a> {
 pub(super) fn emit_edge_curves(
     entities: &mut Entities,
     body: &Body,
+    edge_pcurves: &EdgePcurves,
     vertex_refs: &BTreeMap<EntityId, u64>,
     curve_refs: &[u64],
     surface_refs: &[u64],
     scale: f64,
 ) -> Result<BTreeMap<EntityId, u64>, StepError> {
-    let edge_pcurves = collect_edge_pcurves(body)?;
     let mut context2: Option<u64> = None;
     let mut reversed_curve_refs: BTreeMap<usize, u64> = BTreeMap::new();
     let mut edge_refs = BTreeMap::new();
@@ -815,14 +829,6 @@ pub(super) fn edge_geometry(
         })?;
         let before = pcurve_refs.len();
         for pcurve in pcurves {
-            if !follows_edge(
-                definition,
-                &write.body.curves[edge.curve.0],
-                pcurve,
-                edge.tolerance.linear(),
-            ) {
-                continue;
-            }
             let curve2d = pcurve_reference(entities, definition, pcurve, write.scale)?;
             let representation = entities.add(
                 "DEFINITIONAL_REPRESENTATION",
