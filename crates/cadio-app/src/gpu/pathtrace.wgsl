@@ -810,8 +810,10 @@ fn trace_shadow_transmittance(
         let front_face = dot(hit.geom_normal, -dir) >= 0.0;
         let n_s = select(-hit.geom_normal, hit.geom_normal, front_face);
         let cos_i = clamp(dot(n_s, -dir), 0.0, 1.0);
-        let eta = select(mat.ior, 1.0 / mat.ior, front_face || mat.thin_walled >= 0.5);
-        let f_s = fresnel_dielectric(cos_i, eta);
+        // Straight-through shadow rays keep the external incidence angle; by Snell reciprocity,
+        // evaluating with `1.0 / mat.ior` on both faces gives the physical exit Fresnel without
+        // spurious TIR above the critical angle.
+        let f_s = fresnel_dielectric(cos_i, 1.0 / mat.ior);
         transmittance = transmittance * ((1.0 - f_s) * t_frac);
 
         if mat.thin_walled >= 0.5 {
