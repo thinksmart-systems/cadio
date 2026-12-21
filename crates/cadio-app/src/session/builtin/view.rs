@@ -886,7 +886,10 @@ pub(super) fn navigation(commands: &mut Vec<Command>) {
                             "invalid material name `{canonical}` (use ASCII letters, digits, `_`, or `-`)"
                         )));
                     }
-                    if MaterialPreset::parse(&canonical).is_some() || canonical == "default" {
+                    if MaterialPreset::parse(&canonical).is_some()
+                        || crate::gpu::MaterialPreset::parse(&canonical).is_some()
+                        || canonical == "default"
+                    {
                         return Err(CommandError::InvalidParams(format!(
                             "cannot overwrite built-in material preset `{canonical}`"
                         )));
@@ -930,19 +933,23 @@ pub(super) fn navigation(commands: &mut Vec<Command>) {
                     });
                 }
 
-                if ctx.session.view().pbr_packs().contains_key(&raw_name) {
-                    let changed = if let Some(entity) = params.entity {
+                let override_name = crate::gpu::MaterialPreset::parse(&raw_name)
+                    .map(|p| p.as_str().to_owned())
+                    .or_else(|| {
                         ctx.session
-                            .set_entity_material(entity, Some(raw_name.clone()))
-                    } else {
-                        ctx.session
-                            .view_mut()
-                            .set_material_override(raw_name.clone())
-                    };
-                    return Ok(MaterialResult {
-                        material: raw_name,
-                        changed,
+                            .view()
+                            .pbr_packs()
+                            .contains_key(&raw_name)
+                            .then_some(raw_name)
                     });
+                if let Some(material) = override_name {
+                    let changed = match params.entity {
+                        Some(entity) => {
+                            ctx.session.set_entity_material(entity, Some(material.clone()))
+                        }
+                        None => ctx.session.view_mut().set_material_override(material.clone()),
+                    };
+                    return Ok(MaterialResult { material, changed });
                 }
 
                 Err(CommandError::InvalidParams(format!(

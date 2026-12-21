@@ -702,3 +702,169 @@ fn studio_rt_oidn_gpu_unet_weights_and_default_render_are_clean() {
         "expected finite non-blown image energy, got mean luma {mean_luma:.1}"
     );
 }
+
+fn host_with_panel_and_interior_core(panel_material: &str) -> Host {
+    let mut host = Host::new();
+    // 6mm thick dielectric cover panel elevated along +Z above the interior core.
+    let panel = call(
+        &mut host,
+        "doc.create_body",
+        json!({ "name": "panel", "width": 44.0, "height": 34.0, "below": 3.0, "above": 3.0 }),
+    );
+    assert!(panel.ok, "{panel:?}");
+    let panel_id = panel
+        .result
+        .as_ref()
+        .and_then(|v| v.get("id"))
+        .and_then(Value::as_str)
+        .expect("panel id")
+        .to_owned();
+    let placed_panel = call(
+        &mut host,
+        "doc.place",
+        json!({ "id": panel_id, "x": 0.0, "y": 0.0, "z": 14.0 }),
+    );
+    assert!(placed_panel.ok, "{placed_panel:?}");
+
+    // Interior anodized-red core positioned directly beneath the panel at the origin.
+    let core = call(
+        &mut host,
+        "doc.create_body",
+        json!({ "name": "core", "width": 18.0, "height": 16.0, "below": 6.0, "above": 6.0 }),
+    );
+    assert!(core.ok, "{core:?}");
+    let core_id = core
+        .result
+        .as_ref()
+        .and_then(|v| v.get("id"))
+        .and_then(Value::as_str)
+        .expect("core id")
+        .to_owned();
+    let placed_core = call(
+        &mut host,
+        "doc.place",
+        json!({ "id": core_id, "x": 0.0, "y": 0.0, "z": 0.0 }),
+    );
+    assert!(placed_core.ok, "{placed_core:?}");
+
+    let set_panel = call(
+        &mut host,
+        "view.material",
+        json!({ "entity": panel_id, "material": panel_material }),
+    );
+    assert!(set_panel.ok, "set panel material failed: {set_panel:?}");
+    let set_core = call(
+        &mut host,
+        "view.material",
+        json!({ "entity": core_id, "material": "anodized_red" }),
+    );
+    assert!(set_core.ok, "set core material failed: {set_core:?}");
+    host
+}
+
+#[test]
+fn studio_rt_openpbr_transparent_presets_transmit_and_tint_cleanly() {
+    use cadio_app::gpu::MaterialPreset as GpuPreset;
+
+    // 1. Verify all 5 new/upgraded transparent presets parse, advertise transmission, and render.
+    let host = host_with_plate();
+    let scene = host.session().scene();
+    let mut camera = CameraState::new(cadio_viewer::Vec3::ZERO, 30.0);
+    camera.set_named_view(NamedView::Iso);
+    let viewport = Viewport::new(96.0, 72.0);
+    if let Some(bounds) = host.session().scene_bounds() {
+        camera.fit(bounds, viewport);
+    }
+    let bg = [210u8, 214u8, 220u8];
+
+    for (name, hyphen_alias) in [
+        ("glass", "glass"),
+        ("frosted_glass", "frosted-glass"),
+        ("tinted_glass", "tinted-glass"),
+        ("clear_acrylic", "clear-acrylic"),
+        ("frosted_acrylic", "frosted-acrylic"),
+    ] {
+        let preset = GpuPreset::parse(name).expect("preset parses");
+        assert_eq!(GpuPreset::parse(hyphen_alias), Some(preset));
+        assert!(preset.is_transmissive(), "{name} must be transmissive");
+        let mat = cadio_app::gpu::bvh::GpuMaterial::from_preset(preset);
+        assert!(
+            mat.transmission > 0.85,
+            "{name} transmission={}",
+            mat.transmission
+        );
+
+        let style = CaptureStyle {
+            material_override: Some(name.to_owned()),
+            render_mode: RenderMode::StudioRt,
+            spp: 8,
+            ground_shadow: true,
+            ..CaptureStyle::default()
+        };
+        let cap = render_studio_rt(&scene, &camera, 96, 72, bg, &style, 8)
+            .expect("transparent preset should render cleanly");
+        let img = image::load_from_memory(&cap.png)
+            .expect("decode png")
+            .to_rgba8();
+        assert_eq!(img.dimensions(), (96, 72));
+        assert!(img.pixels().all(|p| p.0[3] == 255));
+    }
+
+    // 2. Verify light transmits through a Glass panel onto the red interior core behind it,
+    //    and Beer-Lambert volumetric absorption visibly tints TintedGlass green/teal vs clear Glass.
+    let render_center_rgb = |panel_mat: &str| -> [f64; 3] {
+        let h = host_with_panel_and_interior_core(panel_mat);
+        let sc = h.session().scene();
+        let mut cam = CameraState::new(cadio_viewer::Vec3::new(0.0, 0.0, 6.0), 75.0);
+        cam.set_named_view(NamedView::Front);
+        if let Some(bounds) = h.session().scene_bounds() {
+            cam.fit(bounds, Viewport::new(96.0, 72.0));
+        }
+        let style = CaptureStyle {
+            entity_materials: h.session().entity_materials().clone(),
+            render_mode: RenderMode::StudioRt,
+            spp: 16,
+            ground_shadow: false,
+            ..CaptureStyle::default()
+        };
+        let cap = render_studio_rt(&sc, &cam, 96, 72, [220, 224, 230], &style, 16)
+            .expect("panel + core render succeeds");
+        let img = image::load_from_memory(&cap.png)
+            .expect("decode png")
+            .to_rgba8();
+        let mut sum = [0.0f64; 3];
+        let mut count = 0.0f64;
+        for y in 28..44 {
+            for x in 40..56 {
+                let px = img.get_pixel(x, y).0;
+                sum[0] += f64::from(px[0]);
+                sum[1] += f64::from(px[1]);
+                sum[2] += f64::from(px[2]);
+                count += 1.0;
+            }
+        }
+        [sum[0] / count, sum[1] / count, sum[2] / count]
+    };
+
+    let opaque_rgb = render_center_rgb("slate");
+    let glass_rgb = render_center_rgb("glass");
+    let tinted_rgb = render_center_rgb("tinted_glass");
+
+    // Behind clear Glass, the anodized_red interior core shines through (red significantly
+    // stronger than blue, and noticeably redder than behind an opaque Slate barrier).
+    let glass_red_excess = glass_rgb[0] - glass_rgb[2];
+    let opaque_red_excess = opaque_rgb[0] - opaque_rgb[2];
+    assert!(
+        glass_red_excess > opaque_red_excess + 15.0,
+        "expected red interior core to transmit through Glass: glass={glass_rgb:?}, opaque={opaque_rgb:?}"
+    );
+
+    // TintedGlass absorbs red via Beer-Lambert (`attenuation_color = [0.18, 0.62, 0.54]`),
+    // shifting the transmitted green/red balance strongly toward green/teal compared to clear Glass.
+    let glass_g_minus_r = glass_rgb[1] - glass_rgb[0];
+    let tinted_g_minus_r = tinted_rgb[1] - tinted_rgb[0];
+    assert!(
+        tinted_g_minus_r > glass_g_minus_r + 12.0,
+        "expected Beer-Lambert green/teal absorption on TintedGlass: tinted={tinted_rgb:?}, glass={glass_rgb:?}"
+    );
+}
