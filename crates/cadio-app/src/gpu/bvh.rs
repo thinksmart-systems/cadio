@@ -490,7 +490,7 @@ fn resolve_material_slot(
     if let Some(&slot) = slots.get(&key) {
         return slot;
     }
-    let mat = if let Some(preset) = MaterialPreset::parse(&key) {
+    let mut mat = if let Some(preset) = MaterialPreset::parse(&key) {
         GpuMaterial::from_preset(preset)
     } else if style.pbr_packs.contains_key(&key) {
         GpuMaterial {
@@ -510,6 +510,12 @@ fn resolve_material_slot(
     } else {
         GpuMaterial::from_preset(MaterialPreset::default())
     };
+    let unit_scale_mm = if style.unit_scale_mm.is_finite() && style.unit_scale_mm > 0.0 {
+        style.unit_scale_mm
+    } else {
+        1.0
+    };
+    mat.attenuation_distance = (mat.attenuation_distance / unit_scale_mm).max(1.0e-5);
     let slot = materials.len() as u32;
     materials.push(mat);
     slots.insert(key, slot);

@@ -173,7 +173,7 @@ fn fresnel_dielectric(cos_theta_i: f32, eta: f32) -> f32 {
 // Beer-Lambert volumetric absorption coefficient `sigma_a = -log(attenuation_color) / distance`.
 fn medium_absorption_coeff(att_color: vec3<f32>, att_dist: f32) -> vec3<f32> {
     let c = clamp(att_color, vec3<f32>(1.0e-4), vec3<f32>(1.0));
-    return -log(c) / max(att_dist, 1.0e-3);
+    return -log(c) / max(att_dist, 1.0e-5);
 }
 
 fn g1_smith_ggx(ndotx: f32, alpha: f32) -> f32 {
