@@ -203,7 +203,7 @@ fn estimate_overlap_depth(hit: &ExactHit, tolerance: Tolerance) -> Option<f64> {
     // The boxes of two input bodies can overlap far beyond their common material.
     let shared = hit.shared_body.as_ref()?;
     let faces: Vec<&Face> = shared.shells.iter().flat_map(|s| &s.faces).collect();
-    let bounds = compute_body_aabb(shared, &faces, tolerance)?;
+    let bounds = crate::facts::compute_tight_body_bounds(shared, &faces, tolerance)?;
     let extent = bounds.max - bounds.min;
     Some(extent.x.min(extent.y).min(extent.z).max(0.0))
 }

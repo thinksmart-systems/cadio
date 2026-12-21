@@ -365,18 +365,7 @@ fn torus_sections_integrate_every_trim_span_in_either_order() {
         })
         .sum::<f64>();
     for (tool, half) in [(&slice, 2.), (&bore, 1.)] {
-        let expected = (0..4096)
-            .map(|i| {
-                let t = step * (f64::from(i) + 0.5);
-                let rho = 6. + half * t.cos();
-                let cos = if half == 2. {
-                    0.5 / rho
-                } else {
-                    (rho * rho + 35.) / (12. * rho)
-                };
-                4. * rho * cos.acos() * (4. - (rho - 6.).powi(2)).sqrt() * half * t.sin() * step
-            })
-            .sum::<f64>();
+        let expected = torus_overlap(half);
         for (a, b) in [(&ring, tool), (tool, &ring)] {
             let result = general_fuse(a, b, BooleanOperation::Intersection, tol)
                 .unwrap()
@@ -388,6 +377,83 @@ fn torus_sections_integrate_every_trim_span_in_either_order() {
             }
             let actual = mass::try_volume(&result).expect("volume");
             assert!((actual - expected).abs() < 2e-6, "{actual} vs {expected}");
+        }
+    }
+}
+
+fn torus_overlap(half: f64) -> f64 {
+    let step = PI / 4096.;
+    (0..4096)
+        .map(|i| {
+            let t = step * (f64::from(i) + 0.5);
+            let rho = 6. + half * t.cos();
+            let cos = if half == 2. {
+                0.5 / rho
+            } else {
+                (rho * rho + 35.) / (12. * rho)
+            };
+            4. * rho * cos.acos() * (4. - (rho - 6.).powi(2)).sqrt() * half * t.sin() * step
+        })
+        .sum()
+}
+
+#[test]
+fn both_seam_images_bound_the_native_ring_after_a_cut() {
+    use BooleanOperation::{Intersection, Removal, Union};
+    let tol = Tolerance::for_scale(20.);
+    let ring = cadio_kernel::torus(6., 2., tol).unwrap();
+    let slice = boxed(Point3::new(5.5, 0., 0.), vector(10., 20., 6.));
+    let bore = cylinder(Point3::new(6., 0., 0.), vector(0., 0., 1.), 1., 8.);
+    let volume = 48. * PI * PI;
+    for (tool, size, overlap) in [
+        (&slice, 1200., torus_overlap(2.)),
+        (&bore, 8. * PI, torus_overlap(1.)),
+    ] {
+        for (a, b, left) in [(&ring, tool, volume), (tool, &ring, size)] {
+            for (op, expected) in [
+                (Intersection, overlap),
+                (Removal, left - overlap),
+                (Union, volume + size - overlap),
+            ] {
+                let body = general_fuse(a, b, op, tol).expect("closed cut").body;
+                validate(&body).expect("solid");
+                let exact = mass::try_volume(&body).expect("volume");
+                assert!(
+                    (exact - expected).abs() < 2e-5,
+                    "{op:?}: {exact} vs {expected}"
+                );
+                let mesh = tessellate(&body, tol).unwrap();
+                assert!(is_closed(&mesh));
+                let measured = cadio_kernel::tessellate::mesh_volume(&mesh);
+                assert!(
+                    (measured - expected).abs() < expected * 1e-3,
+                    "{op:?}: {measured} vs {expected}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_thin_overlap_keeps_both_walls_in_the_mesh() {
+    let tol = Tolerance::default();
+    let separation = 3.995_f64;
+    let area = 8. * (separation / 4.).acos() - 0.5 * separation * (16. - separation.powi(2)).sqrt();
+    for major in [6., 20., 50.] {
+        let one = cadio_kernel::torus(major, 2., tol).unwrap();
+        let two = cadio_kernel::torus(major + separation, 2., tol).unwrap();
+        let expected = TAU * (major + separation / 2.) * area;
+        for (a, b) in [(&one, &two), (&two, &one)] {
+            let lens = general_fuse(a, b, BooleanOperation::Intersection, tol)
+                .unwrap()
+                .body;
+            let mesh = tessellate(&lens, tol).unwrap();
+            assert!(is_closed(&mesh));
+            let measured = cadio_kernel::mesh_volume(&mesh);
+            assert!(
+                (measured - expected).abs() < expected * 1e-3,
+                "{major}: {measured} vs {expected}"
+            );
         }
     }
 }

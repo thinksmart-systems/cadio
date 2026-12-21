@@ -132,7 +132,11 @@ pub fn compile_body_facts(body: &Body, tolerance: Tolerance) -> BodyFacts {
 }
 
 /// Tight geometric bounding box for fact reporting (no broad-phase inflation).
-fn compute_tight_body_bounds(body: &Body, faces: &[&Face], tolerance: Tolerance) -> Option<Aabb3> {
+pub(crate) fn compute_tight_body_bounds(
+    body: &Body,
+    faces: &[&Face],
+    tolerance: Tolerance,
+) -> Option<Aabb3> {
     use crate::surface_eval::SurfaceEval;
 
     let mut min = [f64::INFINITY; 3];

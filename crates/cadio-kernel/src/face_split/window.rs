@@ -3,42 +3,62 @@ use super::*;
 
 /// Two opposite uses of a seam bound opposite sides of the chart. Their
 /// vertices coincide in space but must stay separate during cycle tracing.
-pub(super) fn place_boundary(face: &Face, boundary: &mut [Source], chart: &Chart) -> bool {
-    let (low, high, _, _) = chart.window;
-    let period = chart
+pub(super) fn place_boundary(face: &Face, boundary: &mut [Source], chart: &Chart) -> (bool, bool) {
+    let (u0, u1, v0, v1) = chart.window;
+    let u = chart
         .period
         .0
-        .filter(|p| (high - low - p).abs() <= chart.u_tol);
-    let mut seam = false;
+        .filter(|p| (u1 - u0 - p).abs() <= chart.u_tol);
+    let v = chart
+        .period
+        .1
+        .filter(|p| (v1 - v0 - p).abs() <= chart.v_tol);
+    let mut seams = (false, false);
+    if u.is_none() && v.is_none() {
+        for source in boundary {
+            shift_into_window(&mut source.pcurve, chart);
+        }
+        return seams;
+    }
     let mut start = 0;
     for ring in &face.loops {
         let end = start + ring.coedges.len();
         let sources = &mut boundary[start..end];
         start = end;
         let mut uses = BTreeMap::new();
-        if let Some(period) = period
-            && ring.coedges.iter().any(|c| {
-                uses.insert(c.edge, c.sense)
-                    .is_some_and(|sense| sense != c.sense)
-            })
-            && let Some((left, right, _, _)) = chart_extent(sources, chart)
+        let mut cut = (false, false);
+        for (edge, source) in ring.coedges.iter().zip(sources.iter()) {
+            // PCurves follow the edge even on the return leg. Compare the
+            // same point in the two images, independently on each axis.
+            let at = source.pcurve.point_at(0.5);
+            if let Some((sense, other)) = uses.insert(edge.edge, (edge.sense, at))
+                && sense != edge.sense
+            {
+                cut.0 |= u.is_some_and(|p| ((at.x - other.x).abs() - p).abs() <= chart.u_tol);
+                cut.1 |= v.is_some_and(|p| ((at.y - other.y).abs() - p).abs() <= chart.v_tol);
+            }
+        }
+        if (cut.0 || cut.1)
+            && let Some((left, right, bottom, top)) = chart_extent(sources, chart)
         {
-            // The ring was unwrapped continuously. Move it as a unit: an
-            // independently rounded half-turn can swap the two seam uses.
-            let turns = ((low + high - left - right) / (2. * period)).round();
-            if turns != 0. {
+            // Translate the continuous wire as a unit. Rounding each side
+            // separately can put both images back on the same boundary.
+            let du = u.map_or(0., |p| ((u0 + u1 - left - right) / (2. * p)).round() * p);
+            let dv = v.map_or(0., |p| ((v0 + v1 - bottom - top) / (2. * p)).round() * p);
+            if du != 0. || dv != 0. {
                 for source in sources {
-                    source.pcurve = shift_u(&source.pcurve, turns * period);
+                    source.pcurve = shift_uv(&source.pcurve, du, dv);
                 }
             }
-            seam = true;
+            seams.0 |= cut.0;
+            seams.1 |= cut.1;
         } else {
             for source in sources {
                 shift_into_window(&mut source.pcurve, chart);
             }
         }
     }
-    seam
+    seams
 }
 
 /// The cuts, verified on the surface, split across periodic seams, and moved into the chart's window.

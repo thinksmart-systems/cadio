@@ -203,7 +203,7 @@ pub fn split_face(
         .or_else(|| chart_extent(&boundary, &chart).filter(bounded))
         .ok_or(FaceSplitError::MissingDomain { face: face_id })?;
     chart.window = (u_lo, u_hi, v_lo, v_hi);
-    let seam = window::place_boundary(&face, &mut boundary, &chart);
+    let (seam_u, seam_v) = window::place_boundary(&face, &mut boundary, &chart);
     let mut region = region_polygons(&boundary, &loops, &chart);
     let mut chart_area = region_area(&region);
     if chart_area.abs() <= chart.area_epsilon()
@@ -226,8 +226,11 @@ pub fn split_face(
     let turned = chart_area < 0.0;
 
     let mut cuts = window::cut_sources(splits, surface, &chart, tolerance)?;
-    if seam {
+    if seam_u {
         chart.period.0 = None;
+    }
+    if seam_v {
+        chart.period.1 = None;
     }
     imprint(&mut cuts, &mut boundary, &chart);
 
