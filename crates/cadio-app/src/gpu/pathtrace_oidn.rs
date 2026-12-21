@@ -8,20 +8,48 @@
 use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 const DEFAULT_EXPOSURE: f32 = 1.05;
 
-static LAST_DENOISER_WAS_OIDN: AtomicBool = AtomicBool::new(false);
+static LAST_DENOISER: AtomicU8 = AtomicU8::new(0);
 static NEXT_TEMP_DIR: AtomicU64 = AtomicU64::new(1);
 
-/// Whether the external OIDN denoiser should be attempted for this render.
-pub fn oidn_requested() -> bool {
-    if std::env::var("CADIO_OIDN_BIN").is_ok_and(|path| !path.trim().is_empty()) {
-        return true;
+/// Studio RT denoiser preference selected by `CADIO_RT_DENOISER`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DenoiserPreference {
+    /// Built-in pure-WGSL UNetSmall denoiser (default).
+    OidnGpu,
+    /// Fast 3-pass variance-guided A-Trous spatial denoiser.
+    AtrousSvgf,
+    /// External `oidnDenoise` CLI when installed, otherwise fall back to `OidnGpu`.
+    OidnCli,
+}
+
+fn env_preference() -> DenoiserPreference {
+    let name = std::env::var("CADIO_RT_DENOISER").unwrap_or_default();
+    let trimmed = name.trim();
+    if trimmed.eq_ignore_ascii_case("atrous_svgf") {
+        DenoiserPreference::AtrousSvgf
+    } else if trimmed.eq_ignore_ascii_case("oidn") || trimmed.eq_ignore_ascii_case("oidn_cli") {
+        DenoiserPreference::OidnCli
+    } else if trimmed.eq_ignore_ascii_case("oidn_gpu") {
+        DenoiserPreference::OidnGpu
+    } else if std::env::var("CADIO_OIDN_BIN").is_ok_and(|path| !path.trim().is_empty()) {
+        DenoiserPreference::OidnCli
+    } else {
+        DenoiserPreference::OidnGpu
     }
-    std::env::var("CADIO_RT_DENOISER").is_ok_and(|name| name.trim().eq_ignore_ascii_case("oidn"))
-        && find_oidn_binary().is_some()
+}
+
+/// Denoiser selected for the next headless `render_spp` capture.
+pub fn denoiser_preference() -> DenoiserPreference {
+    env_preference()
+}
+
+/// Whether the external `oidnDenoise` CLI should be attempted for this render.
+pub fn oidn_requested() -> bool {
+    env_preference() == DenoiserPreference::OidnCli && find_oidn_binary().is_some()
 }
 
 /// Locate the `oidnDenoise` binary: `CADIO_OIDN_BIN` first, then `oidnDenoise` on `PATH`.
@@ -51,24 +79,35 @@ pub fn find_oidn_binary() -> Option<PathBuf> {
 
 /// Denoiser requested by the current environment before knowing whether it succeeds.
 pub fn requested_denoiser_name() -> &'static str {
-    if oidn_requested() && find_oidn_binary().is_some() {
-        "oidn"
-    } else {
-        "atrous_svgf"
+    match env_preference() {
+        DenoiserPreference::AtrousSvgf => "atrous_svgf",
+        DenoiserPreference::OidnCli => {
+            if find_oidn_binary().is_some() {
+                "oidn"
+            } else {
+                "oidn_gpu"
+            }
+        }
+        DenoiserPreference::OidnGpu => "oidn_gpu",
     }
 }
 
 /// Record which denoiser actually produced the most recent headless RT capture.
-pub fn record_denoiser_used(used_oidn: bool) {
-    LAST_DENOISER_WAS_OIDN.store(used_oidn, Ordering::Relaxed);
+pub fn record_denoiser_used(name: &str) {
+    let code = match name {
+        "oidn_gpu" => 2,
+        "oidn" => 1,
+        _ => 0,
+    };
+    LAST_DENOISER.store(code, Ordering::Relaxed);
 }
 
 /// Denoiser that actually produced the most recent headless RT capture.
 pub fn rt_denoiser_name() -> &'static str {
-    if LAST_DENOISER_WAS_OIDN.load(Ordering::Relaxed) {
-        "oidn"
-    } else {
-        "atrous_svgf"
+    match LAST_DENOISER.load(Ordering::Relaxed) {
+        1 => "oidn",
+        2 => "oidn_gpu",
+        _ => "atrous_svgf",
     }
 }
 

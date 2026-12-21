@@ -37,3 +37,15 @@ The original CADIO wordmark remains in `crates/cadio-app/assets/wordmark.svg`.
 The optional motor reference is constructed in the desktop renderer. The
 example document supplies the plate geometry and the pilot dimension.
 No browser renderer or web icon bundle is embedded in the application.
+
+## Embedded denoiser weights
+
+`crates/cadio-app/assets/oidn/rt_hdr_alb_nrm_small.tza` embeds Intel Open Image Denoise's
+`UNetSmall` HDR color + albedo + normal weights from the Apache-2.0
+`https://github.com/RenderKit/oidn-weights` repository. The pure-Rust TZA parser and WGSL
+tiled denoiser in `crates/cadio-app/src/gpu/pathtrace_unet.{rs,wgsl}` are independently authored
+and do not link or redistribute Intel OIDN library code.
+
+| Asset | Source | License | SHA-256 |
+| --- | --- | --- | --- |
+| `rt_hdr_alb_nrm_small.tza` | `https://github.com/RenderKit/oidn-weights` | Apache-2.0 | `980ea307e7825cae23ed8b1addf8de62ece84b61094795a5631ebf1c91b2e1a7` |

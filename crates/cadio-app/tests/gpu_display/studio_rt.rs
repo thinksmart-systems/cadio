@@ -576,3 +576,129 @@ fn studio_rt_oidn_pfm_roundtrip_and_aces_tonemap() {
     let finite = tonemap_hdr_rgb_to_rgba8(1, 1, &[f32::NAN, -2.0, f32::INFINITY], 1.05);
     assert_eq!(finite, vec![0, 0, 0, 255]);
 }
+
+#[test]
+fn studio_rt_oidn_gpu_unet_weights_and_default_render_are_clean() {
+    use cadio_app::gpu::pathtrace_unet::{
+        embedded_tza_archive, f16_to_f32, packed_unet_weights, pu_forward_raw, pu_inverse_raw,
+        pu_norm_scale, pu_rcp_norm_scale,
+    };
+
+    let archive = embedded_tza_archive().expect("embedded rt_hdr_alb_nrm_small.tza parses");
+    assert_eq!(archive.tensors.len(), 32);
+    assert!(
+        archive
+            .tensors
+            .iter()
+            .all(|t| t.values.iter().all(|v| v.is_finite()))
+    );
+    let tensor = |name: &str| {
+        archive
+            .tensors
+            .iter()
+            .find(|t| t.name == name)
+            .expect("OIDN tensor present")
+    };
+    assert_eq!(tensor("enc_conv0.weight").dims, vec![32, 9, 3, 3]);
+    assert_eq!(tensor("dec_conv1a.weight").dims, vec![32, 41, 3, 3]);
+    assert_eq!(tensor("dec_conv0.weight").dims, vec![3, 32, 3, 3]);
+    assert_eq!(tensor("dec_conv0.bias").dims, vec![3]);
+
+    let packed = packed_unet_weights().expect("OIDN weights pack");
+    assert_eq!(packed.layers.len(), 16);
+    assert_eq!(packed.layers[0].in_c, 9);
+    assert_eq!(packed.layers[13].in_c, 41);
+    assert_eq!(packed.layers[15].out_c, 3);
+    assert!(packed.data.iter().all(|v| v.is_finite()));
+
+    assert_eq!(f16_to_f32(0x3c00), 1.0);
+    assert_eq!(f16_to_f32(0x0001), 2.0f32.powi(-24));
+    assert!(f16_to_f32(0x7e00).is_nan());
+    let x_max = pu_rcp_norm_scale();
+    for y in [0.0f32, 1.0e-5, 0.02, 0.5, 1.0, 8.0, 100.0, 65504.0] {
+        let encoded = pu_forward_raw(y) * pu_norm_scale();
+        let decoded = pu_inverse_raw(encoded * x_max);
+        assert!(
+            (decoded - y).abs() <= (y * 2.0e-3).max(1.0e-7),
+            "PU roundtrip {y} -> {decoded}"
+        );
+    }
+
+    let host = host_with_plate();
+    let scene = host.session().scene();
+    let mut camera = CameraState::new(cadio_viewer::Vec3::ZERO, 30.0);
+    camera.set_named_view(NamedView::Iso);
+    let viewport = Viewport::new(96.0, 72.0);
+    if let Some(bounds) = host.session().scene_bounds() {
+        camera.fit(bounds, viewport);
+    }
+    let style = CaptureStyle {
+        material: MaterialPreset::Aluminum,
+        render_mode: RenderMode::StudioRt,
+        spp: 13,
+        ground_shadow: true,
+        ..CaptureStyle::default()
+    };
+    let bg = [210u8, 214u8, 220u8];
+    let cap = render_studio_rt(&scene, &camera, 96, 72, bg, &style, 13)
+        .expect("default oidn_gpu render succeeds");
+    let env_mode = std::env::var("CADIO_RT_DENOISER").unwrap_or_default();
+    if env_mode.trim().is_empty()
+        || env_mode.trim().eq_ignore_ascii_case("auto")
+        || env_mode.trim().eq_ignore_ascii_case("oidn_gpu")
+    {
+        assert_eq!(cadio_app::gpu::rt_denoiser_name(), "oidn_gpu");
+    }
+
+    let img = image::load_from_memory(&cap.png)
+        .expect("decode oidn_gpu png")
+        .to_rgba8();
+    assert_eq!(img.dimensions(), (96, 72));
+    assert!(img.pixels().all(|p| p.0[3] == 255));
+    let corner = img.get_pixel(1, 1).0;
+    let corner_r = img.get_pixel(94, 1).0;
+    let corner_luma = 0.2126 * f32::from(corner[0])
+        + 0.7152 * f32::from(corner[1])
+        + 0.0722 * f32::from(corner[2]);
+    let right_luma = 0.2126 * f32::from(corner_r[0])
+        + 0.7152 * f32::from(corner_r[1])
+        + 0.0722 * f32::from(corner_r[2]);
+    assert!(
+        corner_luma > 110.0 && corner_luma < 252.0,
+        "studio backdrop should stay cleanly exposed, got luma {corner_luma:.1}"
+    );
+    assert!(
+        (corner_luma - right_luma).abs() < 20.0,
+        "studio backdrop gradient should stay smooth, got {corner_luma:.1} vs {right_luma:.1}"
+    );
+    let mut non_bg = 0usize;
+    let mut min_luma = 255.0f32;
+    let mut max_luma = 0.0f32;
+    let mut sum_luma = 0.0f64;
+    for pixel in img.pixels() {
+        let [r, g, b, _] = pixel.0;
+        let luma = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
+        sum_luma += f64::from(luma);
+        let diff = (i32::from(r) - i32::from(corner[0])).abs()
+            + (i32::from(g) - i32::from(corner[1])).abs()
+            + (i32::from(b) - i32::from(corner[2])).abs();
+        if diff > 10 {
+            non_bg += 1;
+            min_luma = min_luma.min(luma);
+            max_luma = max_luma.max(luma);
+        }
+    }
+    let mean_luma = sum_luma / f64::from(96 * 72);
+    assert!(
+        non_bg > 400,
+        "expected shaded geometry, got {non_bg} pixels"
+    );
+    assert!(
+        max_luma - min_luma > 25.0,
+        "expected shaded dynamic range, got {min_luma:.1}..{max_luma:.1}"
+    );
+    assert!(
+        mean_luma > 30.0 && mean_luma < 250.0,
+        "expected finite non-blown image energy, got mean luma {mean_luma:.1}"
+    );
+}

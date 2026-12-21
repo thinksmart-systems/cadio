@@ -52,3 +52,16 @@ open-source licenses. Release builds should generate per-target SBOMs and run
 The native desktop depends on the Apache-2.0 Native Shell 0.9.0 crates
 from https://github.com/longbridge/nsh and the Apache-2.0 nsh-ui-sdk
 from https://crates.io/crates/nsh-ui-sdk (0.11). The SDK integrates the 0.9.0 Native Shell runtime. Both are Cargo dependencies.
+
+---
+
+## 3. Intel Open Image Denoise UNetSmall Weights (`crates/cadio-app/assets/oidn/rt_hdr_alb_nrm_small.tza`)
+
+The embedded neural denoiser weight archive `rt_hdr_alb_nrm_small.tza` is sourced from
+**Intel Open Image Denoise `oidn-weights`** (<https://github.com/RenderKit/oidn-weights>) under
+the **Apache License, Version 2.0**. It is consumed by Cadio's independently authored pure-Rust
+TZA parser and WGSL compute denoiser; no Intel OIDN library code is linked.
+
+| Asset | Source | License | SHA-256 |
+| --- | --- | --- | --- |
+| `crates/cadio-app/assets/oidn/rt_hdr_alb_nrm_small.tza` | `https://github.com/RenderKit/oidn-weights` (`rt_hdr_alb_nrm_small.tza`) | Apache-2.0 | `980ea307e7825cae23ed8b1addf8de62ece84b61094795a5631ebf1c91b2e1a7` |
