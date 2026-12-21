@@ -1093,7 +1093,72 @@ impl Renderer {
             }
         }
 
-        // Pass 2: Transmissive bodies sampling the blurred opaque mip chain, plus overlays & gizmos.
+        // Pass 2: Transmissive bodies sampling the blurred mip chain, plus overlays & gizmos.
+        // When multiple transmissive bodies exist, refresh the resolved mip chain between
+        // back-to-front layers (up to 8 layers) so nearer glass refracts and preserves farther
+        // transmissive bodies' tint, blur, and reflections instead of overwriting them.
+        const MAX_LAYERED_TRANSMISSION_REFRESHES: usize = 8;
+        let split_count = transmissive_ranges
+            .len()
+            .saturating_sub(1)
+            .min(MAX_LAYERED_TRANSMISSION_REFRESHES);
+        for range in &transmissive_ranges[..split_count] {
+            if range.face_count == 0 {
+                continue;
+            }
+            {
+                let trans_targets = self.transmission_targets.borrow();
+                let Some(ref trans_targets) = *trans_targets else {
+                    return;
+                };
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("cadio transmissive layer pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.targets.colour,
+                        resolve_target: Some(&self.targets.resolved),
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.targets.depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(0),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                let bg = self.bind_group.borrow();
+                pass.set_pipeline(if section_active {
+                    &self.surface_transmissive_section
+                } else {
+                    &self.surface_transmissive
+                });
+                pass.set_bind_group(0, &*bg, &[]);
+                pass.set_bind_group(1, trans_targets.sample_bind_group(), &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.draw(
+                    range.face_start..(range.face_start + range.face_count),
+                    0..1,
+                );
+            }
+            if let Some(ref trans_targets) = *self.transmission_targets.borrow() {
+                self.transmission.encode_blur_chain(
+                    encoder,
+                    self.targets.resolved.texture(),
+                    trans_targets,
+                );
+            }
+        }
         {
             let trans_targets = self.transmission_targets.borrow();
             let Some(ref trans_targets) = *trans_targets else {
@@ -1134,7 +1199,7 @@ impl Renderer {
             pass.set_bind_group(0, &*bg, &[]);
             pass.set_bind_group(1, trans_targets.sample_bind_group(), &[]);
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-            for range in transmissive_ranges.iter() {
+            for range in &transmissive_ranges[split_count..] {
                 if range.face_count > 0 {
                     pass.draw(
                         range.face_start..(range.face_start + range.face_count),

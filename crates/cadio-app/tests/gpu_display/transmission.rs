@@ -401,3 +401,72 @@ fn interactive_glass_showcase_renders_three_dielectric_panels_cleanly() {
     assert_eq!(img.dimensions(), (width, height));
     assert!(img.pixels().all(|p| p.0[3] == 255));
 }
+
+#[test]
+fn interactive_overlapping_glass_preserves_rear_tinted_pane() {
+    let render_stacked_center_rgb = |rear_mat: &str| -> [f64; 3] {
+        let mut host = Host::new();
+        // Front clear glass pane overlapping a rear transmissive pane over an anodized red core.
+        create_placed_box(
+            &mut host,
+            "front_glass",
+            [44.0, 34.0, 1.5],
+            [0.0, 0.0, 22.0],
+            "glass",
+        );
+        create_placed_box(
+            &mut host,
+            "rear_pane",
+            [44.0, 34.0, 1.5],
+            [0.0, 0.0, 12.0],
+            rear_mat,
+        );
+        create_placed_box(
+            &mut host,
+            "core",
+            [22.0, 18.0, 6.0],
+            [0.0, 0.0, 0.0],
+            "anodized_red",
+        );
+        let scene = host.session().scene();
+        let mut camera = CameraState::new(cadio_viewer::Vec3::new(0.0, 0.0, 8.0), 90.0);
+        camera.set_named_view(NamedView::Front);
+        let viewport = Viewport::new(128.0, 96.0);
+        if let Some(bounds) = host.session().scene_bounds() {
+            camera.fit(bounds, viewport);
+        }
+        let style = CaptureStyle {
+            entity_materials: host.session().entity_materials().clone(),
+            render_mode: RenderMode::Interactive,
+            ground_shadow: false,
+            display: DisplayStyle::Shaded,
+            ..CaptureStyle::default()
+        };
+        let cap = capture_styled(&scene, &camera, 128, 96, [24, 26, 30], style)
+            .expect("overlapping glass capture succeeds");
+        let img = image::load_from_memory(&cap.png)
+            .expect("decode png")
+            .to_rgba8();
+        let mut sum = [0.0f64; 3];
+        let mut count = 0.0f64;
+        for y in 40..56 {
+            for x in 56..72 {
+                let px = img.get_pixel(x, y).0;
+                sum[0] += f64::from(px[0]);
+                sum[1] += f64::from(px[1]);
+                sum[2] += f64::from(px[2]);
+                count += 1.0;
+            }
+        }
+        [sum[0] / count, sum[1] / count, sum[2] / count]
+    };
+
+    let clear_rear = render_stacked_center_rgb("glass");
+    let tinted_rear = render_stacked_center_rgb("tinted_glass");
+    let clear_g_minus_r = clear_rear[1] - clear_rear[0];
+    let tinted_g_minus_r = tinted_rear[1] - tinted_rear[0];
+    assert!(
+        tinted_g_minus_r > clear_g_minus_r + 12.0,
+        "front Glass must preserve rear TintedGlass Beer-Lambert tint: tinted_rear={tinted_rear:?}, clear_rear={clear_rear:?}"
+    );
+}
