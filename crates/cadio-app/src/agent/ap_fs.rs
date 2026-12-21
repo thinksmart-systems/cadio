@@ -21,7 +21,8 @@ use super::ap_wire::{
     ApRequest, ApResponse, ErrorCode, Fid, FileKind, MAX_WIRE_FRAME_BYTES, Offset, OpenMode, Qid,
     Stat,
 };
-use super::{Host, Request};
+use super::policy::intersect_allow_paths;
+use super::{Host, Request, Response};
 
 /// Default viewport capture dimensions for `/view/capture.png`.
 pub const DEFAULT_CAPTURE_WIDTH: u32 = 640;
@@ -173,6 +174,7 @@ impl FidState {
 /// Cadio's `/mnt/cadio` `aP` FileServer backed by a single-owner `Host`.
 pub struct CadioApFs {
     host: Host,
+    root_allow: Vec<PathBuf>,
     fids: BTreeMap<Fid, FidState>,
     last_ctl_response: Vec<u8>,
     last_plan_response: Vec<u8>,
@@ -190,6 +192,7 @@ impl CadioApFs {
         fids.insert(Fid::ROOT, FidState::at(NodeId::Root));
         Self {
             host,
+            root_allow: Vec::new(),
             fids,
             last_ctl_response: Vec::new(),
             last_plan_response: Vec::new(),
@@ -198,6 +201,13 @@ impl CadioApFs {
             state_generation: 0,
             last_seen_revision: initial_revision,
         }
+    }
+
+    /// Configure the server-side `allow_paths` ceiling that `/ctl` and `/plan/run` may narrow
+    /// (never widen).
+    pub fn with_allow_paths(mut self, allow: Vec<PathBuf>) -> Self {
+        self.root_allow = allow;
+        self
     }
 
     /// Access the underlying `Host` (for inspection or co-edit simulation in tests).
@@ -505,13 +515,16 @@ impl CadioApFs {
             NodeId::Ctl => {
                 let ctl: CtlRequest =
                     serde_json::from_slice(payload).map_err(|_| ErrorCode::BadRequest)?;
-                let response = self.host.call(Request {
-                    id: ctl.id,
-                    params: ctl.params,
-                    token: String::new(),
-                    if_revision: ctl.if_revision,
-                    allow_paths: ctl.allow_paths,
-                });
+                let response = match intersect_allow_paths(&self.root_allow, &ctl.allow_paths) {
+                    Ok(allow_paths) => self.host.call(Request {
+                        id: ctl.id,
+                        params: ctl.params,
+                        token: String::new(),
+                        if_revision: ctl.if_revision,
+                        allow_paths,
+                    }),
+                    Err(message) => Response::refused("path_refused", message),
+                };
                 if response.ok {
                     self.bump_state_generation();
                 }
@@ -529,7 +542,7 @@ impl CadioApFs {
                     params,
                     token: String::new(),
                     if_revision: None,
-                    allow_paths: Vec::new(),
+                    allow_paths: self.root_allow.clone(),
                 });
                 if response.ok {
                     self.bump_state_generation();
@@ -1070,6 +1083,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cadio-ap-save-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
+        fs.root_allow = vec![dir.clone()];
         let save_path = dir.join("saved.cadio");
         let ApResponse::Stat {
             stat: tree_before_save,

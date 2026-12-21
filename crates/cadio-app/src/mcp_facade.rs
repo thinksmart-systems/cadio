@@ -22,7 +22,7 @@ use nsh_ui_agent::catalog::{
 use serde_json::{Value, json};
 
 use crate::agent::Response;
-use crate::agent::policy::{Policy, path_properties};
+use crate::agent::policy::{Policy, narrow_optional_allow_paths, path_properties};
 use crate::mcp::Backend;
 use crate::session::{Registry, builtin};
 
@@ -466,17 +466,18 @@ impl CustomToolHandler for CadioEvalTool {
     }
 
     fn call(&self, arguments: Value) -> Result<McpToolResult, String> {
-        let allow_paths: Vec<PathBuf> = arguments
-            .get("allow_paths")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(PathBuf::from)
-                    .collect()
-            })
-            .unwrap_or_else(|| self.backend.default_allow.clone());
+        let allow_paths = match narrow_optional_allow_paths(
+            &self.backend.default_allow,
+            arguments.get("allow_paths"),
+        ) {
+            Ok(paths) => paths,
+            Err(message) => {
+                let rev = self.backend.current_revision();
+                let resp =
+                    ExecResponse::refused(rev, None, ExecRefusal::new("path_refused", message));
+                return Ok(McpToolResult::json(&resp));
+            }
+        };
 
         let out_paths: Vec<String> = arguments
             .get("out")

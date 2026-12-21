@@ -240,6 +240,96 @@ fn unix_socket_exports_cadio_ap_tree_enforces_ro_and_preserves_stale_revision() 
 }
 
 #[test]
+fn unix_socket_ap_enforces_root_allow_ceiling_on_ctl_and_plan_run() {
+    let dir = scratch_dir();
+    let sock_dir = dir.join("run");
+    let allowed = dir.join("allowed");
+    let sub = allowed.join("sub");
+    std::fs::create_dir_all(&sub).expect("create allowed/sub");
+    let server = ApServer::open_in(&sock_dir).expect("open cadio.ap.sock");
+    let sock_path = server.socket().to_path_buf();
+    let allowed_for_server = allowed.clone();
+
+    let handle = thread::spawn(move || {
+        let mut fs = CadioApFs::new(Host::new()).with_allow_paths(vec![allowed_for_server]);
+        server.serve_one(&mut fs).expect("serve client");
+    });
+
+    let mut client = ApClient::connect(&sock_path).expect("connect cadio.ap.sock");
+
+    // 1. `/ctl` rejects widening `allow_paths` to `/etc` or `/`.
+    for bad_allow in ["/etc", "/"] {
+        let payload = serde_json::json!({
+            "id": "doc.save",
+            "params": { "path": "/etc/cadio-ap-ctl-escape.cadio" },
+            "allow_paths": [bad_allow],
+        });
+        let raw = client
+            .write_and_read(&["ctl"], payload.to_string().as_bytes())
+            .expect("wire")
+            .expect("ctl response");
+        let resp: serde_json::Value = serde_json::from_slice(&raw).expect("json");
+        assert_eq!(resp["ok"], false, "{resp}");
+        assert_eq!(resp["error"]["kind"], "path_refused", "{resp}");
+    }
+
+    // 2. `/plan/run` rejects widening `plan.allow_paths` to `/etc` or `/`.
+    for bad_allow in ["/etc", "/"] {
+        let payload = serde_json::json!({
+            "steps": [{ "id": "doc.save", "params": { "path": "/etc/cadio-ap-plan-escape.cadio" } }],
+            "allow_paths": [bad_allow],
+        });
+        let raw = client
+            .write_and_read(&["plan", "run"], payload.to_string().as_bytes())
+            .expect("wire")
+            .expect("plan response");
+        let resp: serde_json::Value = serde_json::from_slice(&raw).expect("json");
+        assert_eq!(resp["ok"], false, "{resp}");
+        assert_eq!(resp["error"]["kind"], "path_refused", "{resp}");
+    }
+
+    // 3. Narrowing to `allowed/sub` succeeds on both `/ctl` and `/plan/run`.
+    let ctl_save = sub.join("from-ctl.cadio");
+    let ctl_ok = client
+        .write_and_read(
+            &["ctl"],
+            serde_json::json!({
+                "id": "doc.save",
+                "params": { "path": ctl_save.display().to_string() },
+                "allow_paths": [sub.display().to_string()],
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("wire")
+        .expect("ctl save");
+    let ctl_resp: serde_json::Value = serde_json::from_slice(&ctl_ok).expect("json");
+    assert_eq!(ctl_resp["ok"], true, "{ctl_resp}");
+    assert!(ctl_save.exists());
+
+    let plan_save = sub.join("from-plan.cadio");
+    let plan_ok = client
+        .write_and_read(
+            &["plan", "run"],
+            serde_json::json!({
+                "steps": [{ "id": "doc.save", "params": { "path": plan_save.display().to_string() } }],
+                "allow_paths": [sub.display().to_string()],
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("wire")
+        .expect("plan save");
+    let plan_resp: serde_json::Value = serde_json::from_slice(&plan_ok).expect("json");
+    assert_eq!(plan_resp["ok"], true, "{plan_resp}");
+    assert!(plan_save.exists());
+
+    drop(client);
+    handle.join().expect("server thread");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn alan_host_serve_mounts_cadio_ap_and_executes_modeling_loop() {
     let Some(alan_bin) = std::env::var_os("ALAN_BIN")
         .map(PathBuf::from)

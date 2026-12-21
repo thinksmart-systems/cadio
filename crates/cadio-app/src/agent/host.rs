@@ -6,7 +6,7 @@ use std::time::Instant;
 use crate::session::{Registry, Session, UiSnapshot};
 
 use super::journal::{self, Entry, Journal};
-use super::policy::Policy;
+use super::policy::{Policy, intersect_allow_paths, parse_allow_paths};
 use super::{AgentState, Request, Response};
 
 /// What answers a request, and the only place a decision is made: the policy, the stop, the revision
@@ -30,6 +30,21 @@ impl AgentCore {
             journal: Journal::default(),
             state: Arc::new(Mutex::new(AgentState::default())),
             calls: 0,
+        }
+    }
+
+    /// Seed an inner `AgentCore` from an outer `AgentState` so nested plan steps preserve
+    /// outer channel metadata and `agent.journal` history.
+    pub fn from_state(state: AgentState) -> Self {
+        let mut journal = Journal::default();
+        for entry in state.journal.iter().rev().cloned() {
+            journal.record(entry);
+        }
+        let calls = state.calls;
+        Self {
+            journal,
+            state: Arc::new(Mutex::new(state)),
+            calls,
         }
     }
 
@@ -89,6 +104,19 @@ impl AgentCore {
         let policy = Policy::new(request.allow_paths.clone());
         if let Err(message) = policy.check_command(&schema, &request.params, &request.id, session) {
             return Decision::Refuse(Response::refused("path_refused", message));
+        }
+        if request.id == "plan.run"
+            && let Some(raw_allow) = request.params.get("allow_paths")
+            && !raw_allow.is_null()
+        {
+            match parse_allow_paths(raw_allow)
+                .and_then(|requested| intersect_allow_paths(&request.allow_paths, &requested))
+            {
+                Ok(_) => {}
+                Err(message) => {
+                    return Decision::Refuse(Response::refused("path_refused", message));
+                }
+            }
         }
 
         // A caller that planned against a revision does not get to straddle someone's edit.

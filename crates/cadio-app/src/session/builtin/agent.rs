@@ -331,12 +331,11 @@ pub(super) fn channel(commands: &mut Vec<Command>) {
             Group::System,
             None,
             |ctx, plan| {
-                let registry = crate::session::Registry::new(crate::session::builtin());
-                let mut core = crate::agent::AgentCore::new();
+                let mut core = crate::agent::AgentCore::from_state(ctx.ui.agent.clone());
                 Ok(crate::session::plan::run_steps(
                     &plan,
                     ctx.session,
-                    &registry,
+                    ctx.registry,
                     &mut core,
                     |_| {},
                 ))
