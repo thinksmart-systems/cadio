@@ -16,7 +16,7 @@
 
 use super::bvh::BvhScene;
 use super::pathtrace_gbuffer::{PrimaryGBuffer, PtUniforms};
-use super::{pathtrace_hw, pathtrace_oidn, shared_device, srgb_byte_to_linear};
+use super::{pathtrace_hw, pathtrace_oidn, pathtrace_unet, shared_device, srgb_byte_to_linear};
 use crate::session::{Capture, CaptureStyle};
 use wgpu::util::DeviceExt as _;
 
@@ -260,6 +260,7 @@ pub struct StudioPathTracer {
     active_backend: &'static str,
     last_camera: Option<CameraSignature>,
     last_scene_generation: Option<u64>,
+    unet: Option<pathtrace_unet::GpuUnetDenoiser>,
 }
 
 impl StudioPathTracer {
@@ -441,6 +442,7 @@ impl StudioPathTracer {
             active_backend,
             last_camera: None,
             last_scene_generation: None,
+            unet: None,
         }
     }
 
@@ -786,17 +788,31 @@ impl StudioPathTracer {
                 &pathtrace_oidn::pack_rgb(&guide),
             )
         {
-            pathtrace_oidn::record_denoiser_used(true);
+            pathtrace_oidn::record_denoiser_used("oidn");
             return Some(rgba);
         }
 
-        // Run A-Trous denoiser + ACES tonemap + readback in one final submission.
+        // Run the selected GPU denoiser + ACES tonemap + readback in one final submission.
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("cadio rt postprocess + readback"),
             });
-        self.encode_denoise_and_tonemap(&mut encoder);
+        match pathtrace_oidn::denoiser_preference() {
+            pathtrace_oidn::DenoiserPreference::AtrousSvgf => {
+                self.encode_atrous_denoise(&mut encoder);
+                pathtrace_oidn::record_denoiser_used("atrous_svgf");
+            }
+            _ => {
+                if self.encode_unet_denoise() {
+                    pathtrace_oidn::record_denoiser_used("oidn_gpu");
+                } else {
+                    self.encode_atrous_denoise(&mut encoder);
+                    pathtrace_oidn::record_denoiser_used("atrous_svgf");
+                }
+            }
+        }
+        self.encode_tonemap(&mut encoder);
 
         let unpadded = self.width * 4;
         let bytes_per_row = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
@@ -1104,24 +1120,36 @@ impl StudioPathTracer {
         (rgba.len() == (width as usize * height as usize) * 4).then_some(rgba)
     }
 
+    fn encode_unet_denoise(&mut self) -> bool {
+        if self.unet.is_none() {
+            self.unet =
+                pathtrace_unet::GpuUnetDenoiser::new(self.device.clone(), self.queue.clone());
+        }
+        let Some(unet) = self.unet.as_ref() else {
+            return false;
+        };
+        let read_idx = self.accum_index;
+        unet.encode_denoise(
+            self.width,
+            self.height,
+            &self.targets.accum_views[read_idx],
+            &self.targets.albedo_views[read_idx],
+            &self.targets.guide_views[read_idx],
+            &self.targets.denoise_views[0],
+        );
+        true
+    }
+
     fn encode_denoise_and_tonemap(&self, encoder: &mut wgpu::CommandEncoder) {
-        pathtrace_oidn::record_denoiser_used(false);
+        pathtrace_oidn::record_denoiser_used("atrous_svgf");
+        self.encode_atrous_denoise(encoder);
+        self.encode_tonemap(encoder);
+    }
+
+    fn encode_atrous_denoise(&self, encoder: &mut wgpu::CommandEncoder) {
         let wg_x = self.width.div_ceil(WORKGROUP_SIZE);
         let wg_y = self.height.div_ceil(WORKGROUP_SIZE);
         let spp = self.sample_count.max(1);
-
-        let tm = TonemapUniforms {
-            width: self.width,
-            height: self.height,
-            _pad0: 0,
-            _pad1: 0,
-            exposure: DEFAULT_EXPOSURE,
-            _pad2: 0.0,
-            _pad3: 0.0,
-            _pad4: 0.0,
-        };
-        self.queue
-            .write_buffer(&self.tonemap_uniforms, 0, bytemuck::bytes_of(&tm));
 
         // Adaptive 3-pass edge-preserving A-Trous denoiser (steps 1, 2, 4), working in
         // albedo-demodulated radiance space so albedo detail is preserved. sigma_color widens at
@@ -1162,9 +1190,26 @@ impl StudioPathTracer {
         for i in 0..3 {
             self.encode_atrous_pass(encoder, src_views[i], dst_views[i], i, wg_x, wg_y);
         }
-        let hdr_view: &wgpu::TextureView = &self.targets.denoise_views[0];
+    }
 
-        // ACES Filmic tonemap: hdr_view -> output (rgba8unorm)
+    fn encode_tonemap(&self, encoder: &mut wgpu::CommandEncoder) {
+        let wg_x = self.width.div_ceil(WORKGROUP_SIZE);
+        let wg_y = self.height.div_ceil(WORKGROUP_SIZE);
+        let tm = TonemapUniforms {
+            width: self.width,
+            height: self.height,
+            _pad0: 0,
+            _pad1: 0,
+            exposure: DEFAULT_EXPOSURE,
+            _pad2: 0.0,
+            _pad3: 0.0,
+            _pad4: 0.0,
+        };
+        self.queue
+            .write_buffer(&self.tonemap_uniforms, 0, bytemuck::bytes_of(&tm));
+
+        // ACES Filmic tonemap: denoise output -> output (rgba8unorm)
+        let hdr_view: &wgpu::TextureView = &self.targets.denoise_views[0];
         let tm_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cadio rt tonemap bg"),
             layout: &self.tonemap_bgl,
