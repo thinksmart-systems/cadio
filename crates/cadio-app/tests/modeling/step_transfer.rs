@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 #[path = "../support/bore.rs"]
 mod bore;
 use bore::{bore_at, cut_stock};
+use drilling::right_side;
 
 mod blend;
 mod chamfer;
@@ -16,11 +17,16 @@ mod composed;
 mod cut_dsl;
 mod design_mounts;
 mod drafted;
+mod drilling;
 mod import_labels;
+mod motor_mount;
+mod oriented_plate;
 mod patterns;
 mod pcb_enclosure;
 mod projected_dsl;
 mod radial;
+mod replacement;
+mod replay_boundary;
 mod selection;
 mod sphere;
 mod swept;
@@ -1492,10 +1498,3 @@ fn a_bore_on_an_edited_plate_keeps_the_extra_material_after_replay() {
     let volume = plate - 40. * std::f64::consts::PI;
     checked_step_solid(&file, 11, volume, plate / volume);
 }
-
-mod drilling;
-use drilling::right_side;
-mod motor_mount;
-mod oriented_plate;
-mod replacement;
-mod replay_boundary;
