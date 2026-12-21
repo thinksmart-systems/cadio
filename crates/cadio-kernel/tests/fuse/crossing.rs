@@ -155,3 +155,65 @@ fn inclined_and_offset_crossings_bound_the_whole_intersection() {
         }
     }
 }
+
+/// A tapered cutter opens a slot at the edge of the plate. The cuts at
+/// the side are sloped curves. Joining the ends of the two circular rims
+/// with straight segments drops the edges shared with the side plane.
+#[test]
+fn a_drafted_cut_keeps_the_side_trims_and_the_seam_in_either_order() {
+    use BooleanOperation::{Intersection, Removal, Union};
+    let origin = Point3::new(0., 0., 0.);
+    let up = vector(0., 0., 1.);
+    let plate = boxed(origin, vector(20., 18., 6.));
+    let tool = cylinder(origin, up, 3., 12.);
+    let wall = tool.shells[0]
+        .faces
+        .iter()
+        .find(|f| matches!(tool.surface(f.surface), Some(SurfaceDef::Cylinder { .. })))
+        .expect("wall");
+    let neutral = Plane::new(origin, up, vector(1., 0., 0.));
+    let tapered = cadio_kernel::draft::draft_faces(
+        &tool,
+        &[wall.id],
+        neutral,
+        up,
+        (-1_f64 / 6.).atan(),
+        tool.tolerance,
+    )
+    .expect("draft")
+    .body;
+    let tol = Tolerance::for_scale(20.);
+    for offset in [1_f64, 3.] {
+        // Integrate the area of the disk left of x=offset on each
+        // horizontal plane. At offset 3 only the upper rim is cut.
+        let dz = 6. / 4096.;
+        let overlap = (0..4096)
+            .map(|k| {
+                let z = -3. + (f64::from(k) + 0.5) * dz;
+                let r = 3. + z / 6.;
+                let x = offset.min(r);
+                ((PI - (x / r).acos()) * r * r + x * (r * r - x * x).sqrt()) * dz
+            })
+            .sum::<f64>();
+        let tool = tapered.translated([10. - offset, 0., 0.]);
+        for (a, b, stock) in [(&plate, &tool, 2160.), (&tool, &plate, 112. * PI)] {
+            for (op, expected) in [
+                (Intersection, overlap),
+                (Removal, stock - overlap),
+                (Union, 2160. + 112. * PI - overlap),
+            ] {
+                let result = general_fuse(a, b, op, tol).expect("bounded cut").body;
+                validate(&result).expect("valid solid");
+                let mesh = tessellate(&result, tol).expect("trimmed wall");
+                assert!(is_closed(&mesh), "open {op:?} at {offset} from {stock}");
+                let v = mass::try_volume(&result).expect("volume");
+                let measured = cadio_kernel::tessellate::mesh_volume(&mesh);
+                assert!((v - expected).abs() < 2e-5, "{op:?}: {v} vs {expected}");
+                assert!(
+                    (measured - expected).abs() < expected * 0.001,
+                    "{op:?}: {measured} vs {expected}"
+                );
+            }
+        }
+    }
+}

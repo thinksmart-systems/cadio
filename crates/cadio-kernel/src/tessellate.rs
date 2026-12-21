@@ -35,7 +35,7 @@ use refine::{
     warm_start_nurbs_uv,
 };
 use rings::{
-    band, band_rings, circle_points, domain_extent, ellipse_points, has_cylinder_nurbs_hole,
+    band, band_rings, circle_points, domain_extent, ellipse_points, has_spline_trim,
     parameter_grid, push_new, ring_of_loop_cached, rings_of_cached, simplify_chords, snap_corners,
     steps_for,
 };
@@ -372,57 +372,37 @@ fn face_triangles(
             };
             triangles.extend(triangulate_rings(&rings, outward)?);
         }
-        SurfaceDef::Cylinder {
-            origin,
-            axis,
-            radius,
+        SurfaceDef::Cylinder { origin, axis, .. }
+        | SurfaceDef::Cone {
+            apex: origin, axis, ..
         } => {
-            let has_nurbs_hole = has_cylinder_nurbs_hole(body, face);
-            if !has_nurbs_hole
-                && let Some((low, high, closed)) =
+            if !has_spline_trim(body, face) {
+                if let Some((low, high, closed)) =
                     band_rings(body, face, *axis, edge_cache, tolerance)
-            {
-                let tris = band(&low, &high, *origin, *axis, face.sense, closed);
-                if !tris.is_empty() {
-                    triangles.extend(tris);
-                    return Ok(triangles);
+                {
+                    let strip = band(&low, &high, *origin, *axis, face.sense, closed);
+                    if !strip.is_empty() {
+                        return Ok(strip);
+                    }
                 }
-            }
-            if !has_nurbs_hole
-                && let Some(strip) =
+                let strip = if let SurfaceDef::Cylinder { radius, .. } = surface {
                     cylinder_domain_strip(body, face, *origin, *axis, *radius, face.sense)
-                && !strip.is_empty()
-            {
-                triangles.extend(strip);
-            } else if !has_nurbs_hole
-                && let Some(strip) = cylinder_strip(
-                    body, face, *origin, *axis, *radius, face.sense, edge_cache, tolerance,
-                )
-                && !strip.is_empty()
-            {
-                triangles.extend(strip);
-            } else if !face.loops.is_empty() {
+                        .filter(|strip| !strip.is_empty())
+                        .or_else(|| {
+                            cylinder_strip(
+                                body, face, *origin, *axis, *radius, face.sense, edge_cache,
+                                tolerance,
+                            )
+                        })
+                } else {
+                    cone_apex_fan(body, face, *origin, *axis, edge_cache, tolerance)
+                };
+                if let Some(strip) = strip.filter(|strip| !strip.is_empty()) {
+                    return Ok(strip);
+                }
+            }
+            if !face.loops.is_empty() {
                 let domain = axial_domain(body, face, *origin, *axis, edge_cache);
-                if let Some(trimmed) = trimmed_parameter_surface(
-                    body, face, surface, domain, face.sense, edge_cache, tolerance, false,
-                )? {
-                    triangles.extend(trimmed);
-                }
-            }
-        }
-        SurfaceDef::Cone { apex, axis, .. } => {
-            if let Some((low, high, closed)) = band_rings(body, face, *axis, edge_cache, tolerance)
-            {
-                let tris = band(&low, &high, *apex, *axis, face.sense, closed);
-                if !tris.is_empty() {
-                    triangles.extend(tris);
-                    return Ok(triangles);
-                }
-            }
-            if let Some(fan) = cone_apex_fan(body, face, *apex, *axis, edge_cache, tolerance) {
-                triangles.extend(fan);
-            } else if !face.loops.is_empty() {
-                let domain = axial_domain(body, face, *apex, *axis, edge_cache);
                 if let Some(trimmed) = trimmed_parameter_surface(
                     body, face, surface, domain, face.sense, edge_cache, tolerance, false,
                 )? {
