@@ -33,6 +33,22 @@ fn end_node(arcs: &[Arc], half: usize) -> usize {
 fn half_key(arc: &Arc, forward: bool) -> (i64, f64, f64) {
     let (from, to) = if forward { (0.0, 1.0) } else { (1.0, 0.0) };
     let span = to - from;
+    if let PCurve::Circle2 {
+        radius,
+        start,
+        span: sweep,
+        ..
+    } = arc.pcurve
+    {
+        let sign = (span * sweep).signum();
+        let t = start + from * sweep + sign * std::f64::consts::FRAC_PI_2;
+        let angle = t.rem_euclid(std::f64::consts::TAU);
+        return (
+            ((angle / 1e-9).round() as i64) % (std::f64::consts::TAU / 1e-9).round() as i64,
+            sign / radius,
+            angle,
+        );
+    }
     let one = arc.pcurve.point_at(from);
     let two = arc.pcurve.point_at(from + span * 1e-6);
     let three = arc.pcurve.point_at(from + span * 1e-4);
