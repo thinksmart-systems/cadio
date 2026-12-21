@@ -752,3 +752,51 @@ fn mixed_analytic_and_nurbs_g1_tangent_chain_propagates_and_fillets() {
         "mixed analytic + NURBS tangent-chain fillet mesh must be closed"
     );
 }
+
+#[test]
+fn opposite_blends_consume_one_support_without_reversing_its_boundary() {
+    let tol = Tolerance::default();
+    let body = box_body(10., 6., 10.);
+    let side = |y| edge_between(&body, corner(&body, 5., y, -5.), corner(&body, 5., y, 5.));
+    let edges = [side(-3.), side(3.)];
+    let support = body.shells[0]
+        .faces
+        .iter()
+        .find(|face| {
+            edges
+                .iter()
+                .all(|id| face.loops[0].coedges.iter().any(|c| c.edge == *id))
+        })
+        .unwrap();
+    for (blend, loss) in [
+        (
+            fillet_edges as fn(&Body, &[EntityId], f64, Tolerance) -> _,
+            1. - std::f64::consts::FRAC_PI_4,
+        ),
+        (cadio_kernel::blend::chamfer_edges, 0.5),
+    ] {
+        for order in [edges, [edges[1], edges[0]]] {
+            for r in [2.99, 3.] {
+                let result = blend(&body, &order, r, tol).expect("fits up to contact");
+                validate::validate(&result.body).expect("joined solid");
+                let faces = &result.body.shells[0].faces;
+                assert_eq!(faces.len(), if r < 3. { 8 } else { 7 });
+                let deleted = result.journal.changes().iter().any(|change| {
+                    matches!(
+                        change, cadio_model::TopologyChange::Deleted { id } if *id == support.id
+                    )
+                });
+                assert_eq!(deleted, r == 3.);
+                assert_eq!(faces.iter().any(|face| face.id == support.id), !deleted);
+                assert!(cadio_kernel::is_closed(
+                    &tessellate(&result.body, tol).unwrap()
+                ));
+                assert!(
+                    (mass::try_volume(&result.body).unwrap() - (600. - 20. * loss * r * r)).abs()
+                        < 1e-6
+                );
+            }
+            assert!(blend(&body, &order, 3.01, tol).is_err());
+        }
+    }
+}

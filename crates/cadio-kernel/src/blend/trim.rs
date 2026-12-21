@@ -46,7 +46,7 @@ impl<'a> Cutter<'a> {
             } else if (start == end && new_start == start && new_end == end) || new_start != new_end
             {
                 if new_start != start || new_end != end {
-                    self.shorten(this, this_sense, new_start, new_end)?;
+                    self.shorten(edge, this_sense, new_start, new_end)?;
                 }
                 coedges.push(Coedge {
                     edge: this,
@@ -96,9 +96,9 @@ impl<'a> Cutter<'a> {
     }
 
     /// One kept edge, moved at `from` and `to`: the same identity, a shorter run.
-    pub(super) fn shorten(
+    fn shorten(
         &mut self,
-        edge: EntityId,
+        edge: &Edge,
         sense: Sense,
         from: EntityId,
         to: EntityId,
@@ -114,13 +114,20 @@ impl<'a> Cutter<'a> {
                 what: "a trim moved an edge to a corner the body does not have",
             });
         };
+        // Both ends can move. Test their order against the original edge,
+        // even on the second visit from its other face.
+        let [a, b] = edge.vertices;
+        let original = self.point_of(b)? - self.point_of(a)?;
+        if (tail_point - head_point).dot(original) <= 0. {
+            return Err(refuse("the blend setbacks cross on a shared boundary"));
+        }
         let reference = CurveRef(self.sink.curves.len());
         self.sink.curves.push(line_between(head_point, tail_point));
         let found = self
             .sink
             .edges
             .iter_mut()
-            .find(|found| found.id == edge)
+            .find(|found| found.id == edge.id)
             .ok_or(KernelError::Degenerate {
                 what: "a face names an edge the body does not have",
             })?;

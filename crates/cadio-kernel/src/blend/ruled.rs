@@ -107,6 +107,48 @@ pub(super) struct Cutter<'a> {
     pub(super) pieces: BTreeMap<Piece, PieceUse>,
 }
 
+impl Cutter<'_> {
+    /// When two straight trims meet, their supporting face has no area
+    /// left. Its two neighbours must use the same edge in opposite senses.
+    fn join_touching_trims(&mut self, loops: &[Loop]) -> bool {
+        let [boundary] = loops else { return false };
+        let [first, second] = boundary.coedges.as_slice() else {
+            return false;
+        };
+        // At least one boundary belongs to this operation. The other may
+        // already bound a neighbouring strip made by an earlier operation.
+        for (new, keep) in [(second, first), (first, second)] {
+            let Some((_, trim)) = self
+                .pieces
+                .iter_mut()
+                .find(|(key, piece)| matches!(key, Piece::Trim { .. }) && piece.edge == new.edge)
+            else {
+                continue;
+            };
+            let Some(edge) = self.sink.edges.iter().find(|e| e.id == keep.edge) else {
+                return false;
+            };
+            let [a, b] = edge.vertices;
+            if new.edge == keep.edge
+                || !matches!(
+                    self.sink.curves.get(edge.curve.0),
+                    Some(CurveDef::Line { .. })
+                )
+                || (trim.ends != [a, b] && trim.ends != [b, a])
+            {
+                return false;
+            }
+            *trim = PieceUse {
+                edge: edge.id,
+                ends: edge.vertices,
+                used: Some(keep.sense.flipped()),
+            };
+            return true;
+        }
+        false
+    }
+}
+
 pub(super) fn ruled(
     body: &Body,
     index: &BodyIndex,
@@ -152,6 +194,7 @@ pub(super) fn ruled(
     // A blend does not merge shells: a body that arrives as two closed shells leaves as two, and
     // each new face joins the shell it was cut from.
     let mut occupants: Vec<Vec<Face>> = vec![Vec::new(); body.shells.len()];
+    let mut gone = Vec::new();
     let mut shell_of: BTreeMap<u64, usize> = BTreeMap::new();
     for (index, shell) in body.shells.iter().enumerate() {
         for face in &shell.faces {
@@ -171,6 +214,10 @@ pub(super) fn ruled(
             let mut loops = Vec::with_capacity(face.loops.len());
             for limit in &face.loops {
                 loops.push(cutter.rebuilt(frame, face.id, limit)?);
+            }
+            if cutter.join_touching_trims(&loops) {
+                gone.push(face.id);
+                continue;
             }
             let domain = loop_domain(frame, &loops, &cutter.sink);
             occupants.push(Face {
@@ -235,7 +282,6 @@ pub(super) fn ruled(
     // An edge no rebuilt face states any more has left the body — a seam the trims retired, or a
     // side edge the setback collapsed — and the journal says so rather than leaving a record that
     // points at a corner which is no longer there.
-    let mut gone: Vec<EntityId> = Vec::new();
     let live: BTreeSet<u64> = occupants
         .iter()
         .flatten()
@@ -255,8 +301,8 @@ pub(super) fn ruled(
     for plan in plans {
         journal.deleted(plan.edge);
     }
-    for edge in gone {
-        journal.deleted(edge);
+    for id in gone {
+        journal.deleted(id);
     }
     for (&vertex, &knot) in &model.knots {
         if !matches!(knot, Knot::MidFaceCap | Knot::TangentCap) {
