@@ -160,7 +160,15 @@ fn torus_trimmed_integrals(
         let mut uv_area = 0.0;
         let mut area_loop = 0.0;
         let mut vol_loop = 0.0;
-        let mut previous_v = None;
+        // A spatial angle names a point modulo one turn. A bounded
+        // face interval puts both rims in the same chart, even when
+        // a STEP seam has two equivalent pcurves on the same surface.
+        // Without such an interval, keep the authored starting turn.
+        let mut previous_v = face
+            .domain
+            .filter(|d| d.v1 > d.v0 && d.v1 - d.v0 < tau)
+            .map(|d| (d.v0 + d.v1) * 0.5)
+            .or_else(|| loop_.coedges.first()?.pcurve_at(0.).map(|p| p.y));
 
         let mut accumulate = |radial: Vector3, v: f64, w: f64| {
             let v = unwrap(v, previous_v);

@@ -401,6 +401,55 @@ fn a_cylinder_round_trips_with_its_arcs_and_their_pcurves() {
 }
 
 #[test]
+fn two_fitted_bands_share_one_turn_after_transfer() {
+    use cadio_model::Point2;
+    // Two rings of latitude partition one surface. Moving the chart seam
+    // changes neither the narrow band nor the sum of the two bands.
+    let (major, minor) = (6., 1.5);
+    for lo in [3., 3. - TAU, 3. + TAU] {
+        let hi = lo + 0.3;
+        let mut ring = cadio_kernel::torus(major, minor, Tolerance::default()).unwrap();
+        let mut vertex = ring.vertices[0].clone();
+        vertex.id = EntityId::new(42);
+        ring.edges[1].vertices = [vertex.id; 2];
+        ring.vertices.push(vertex);
+        let mut face = ring.shells[0].faces.remove(0);
+        face.loops[0].coedges.truncate(1);
+        face.loops.push(face.loops[0].clone());
+        for (i, v) in [lo, hi].into_iter().enumerate() {
+            let p = Point3::new(0., 0., minor * v.sin());
+            let c = CurveDef::circle(p, Vector3::new(0., 0., 1.), major + minor * v.cos());
+            ring.vertices[i].point = c.point_at(0.);
+            ring.curves[ring.edges[i].curve.0] = c;
+        }
+        for (k, (a, b)) in [(lo, hi), (hi, lo + TAU)].into_iter().enumerate() {
+            face.id = EntityId::new(50 + k as u64);
+            face.domain = None;
+            for (i, v) in [a, b].into_iter().enumerate() {
+                let trim = &mut face.loops[i].coedges[0];
+                trim.edge = ring.edges[(k + i) % 2].id;
+                trim.sense = [Sense::Forward, Sense::Reversed][i];
+                let points = vec![Point2::new(0., v), Point2::new(TAU, v)];
+                let uv = NurbsCurve2::new(1, points, vec![1.; 2], vec![0., 0., 1., 1.]).unwrap();
+                trim.pcurve = Some(PCurve::Nurbs2(uv));
+            }
+            ring.shells[0].faces.push(face.clone());
+        }
+        validate(&ring).unwrap();
+        let back = round_trip(&ring, Unit::Millimetre, "bands.step");
+        let band = TAU * minor * (major * (hi - lo) + minor * (hi.sin() - lo.sin()));
+        for body in [&ring, &back] {
+            let area = TAU * TAU * major * minor;
+            assert!((mass::area(body) - area).abs() < 1e-8);
+            assert!((mass::volume(body) - area * minor / 2.).abs() < 1e-8);
+            let faces = &body.shells[0].faces;
+            let areas = faces.iter().map(|f| mass::face_area(body, f).unwrap());
+            assert!((areas.fold(f64::INFINITY, f64::min) - band).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
 fn a_whole_torus_round_trips_and_weighs_what_its_radii_state() {
     let (major, minor) = (3.0, 1.0);
     let mut body = torus_body(
