@@ -271,7 +271,12 @@ impl Workbench {
                 Some(&Policy::new(request.allow_paths.clone())),
             ) {
                 Ok(out) => Response::ok(out.result),
-                Err(err) => Response::error(err.to_json()),
+                Err(err) => Response::error(err.to_json_with_remediation(
+                    &self.registry,
+                    self.session(),
+                    &request.id,
+                    &request.params,
+                )),
             },
         };
         let response = core.finish(self.session(), &request, before, started, response);

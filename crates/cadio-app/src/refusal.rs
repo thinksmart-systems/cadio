@@ -50,6 +50,31 @@ impl RefusalCard {
                 .map(|feature| feature.id.clone())
         })
     }
+
+    /// Structured recovery hints matching the GUI refusal card (`targets`, `locate`, `reduce_50`).
+    /// Returns `None` when no actionable recovery hint exists.
+    pub(crate) fn remediation_json(&self, session: &Session) -> Option<Value> {
+        let mut obj = serde_json::Map::new();
+        if !self.targets.is_empty() {
+            obj.insert("targets".to_owned(), serde_json::json!(self.targets));
+        }
+        if let Some(target) = self.locate_target(session) {
+            obj.insert("locate".to_owned(), serde_json::json!(target));
+        }
+        if self.can_reduce_50()
+            && let Some((param, value, _)) = &self.numeric_param
+        {
+            obj.insert(
+                "reduce_50".to_owned(),
+                serde_json::json!({
+                    "param": param,
+                    "current_value": value,
+                    "suggested_value": *value * 0.5,
+                }),
+            );
+        }
+        (!obj.is_empty()).then_some(Value::Object(obj))
+    }
 }
 
 fn schema_has_number(property: &Value) -> bool {

@@ -19,7 +19,7 @@ Two doors, the same verbs:
   a compact O(1) progressive-disclosure facade (`cmd_catalog`, `cmd_exec`, `cadio_eval`,
   `cadio_inspect`) backed directly by the authoritative command registry; pass `--raw-tools` to
   enumerate every registered command 1:1 as an individual MCP tool.
-- **Shell** — `cadio agent serve` opens a channel for a headless session; `cadio agent call <id> '<json>'`
+- **Shell** — `cadio agent serve` opens a channel for a headless session; `cadio agent call [--if-revision <n>] [--allow <dir>] <id> '<json>'`
   sends one command, `cadio agent status` and `cadio agent journal` read the channel.
 
 **Done when** `agent.status` answers `listening: true` and `cmd_catalog` (or `tools/list` in
@@ -78,8 +78,8 @@ a step that would straddle a person's edit is refused by the same gate as a sing
 
 ## Reference
 
-**A refusal is a value.** `{"ok": false, "error": {"kind": …, "message": …}}`, and the document does
-not move. Branch on `kind`:
+**A refusal is a value.** `{"ok": false, "error": {"kind": …, "message": …, "remediation"?: …}}`, and the document does
+not move. Branch on `kind` (and read optional `remediation` for `targets`, `locate`, `reduce_50`, or `suggested_parameter`):
 
 | `kind` | What it means | What to do next |
 | --- | --- | --- |
@@ -87,8 +87,10 @@ not move. Branch on `kind`:
 | `stale_revision` | the document moved since you planned | re-read `observe.document`, then re-send |
 | `stopped` | an operator stopped the channel before this command started | nothing was applied; ask before continuing |
 | `unsupported` | the kernel cannot do this; its sentence names the limit | read the sentence — it is the kernel's own words |
+| `refused` | the command refused the current model or state | read `message` and any `remediation` (`targets`, `locate`, `reduce_50`) |
 | `unknown_command` | no such id | read `tools/list` |
-| `invalid_params` | unknown or out-of-range parameter | the answer names it |
+| `unknown_parameter` | strict parameter check rejected an undeclared key | fix the key name (see `remediation.suggested_parameter`) |
+| `invalid_params` | missing, mistyped, or out-of-range parameter | the answer names it |
 
 **Boundaries.** Paths are absolute and inside `allow_paths`; the shell CLI sends its working directory
 and a bridge client sends its own. A file command with no `allow_paths` is refused rather than run

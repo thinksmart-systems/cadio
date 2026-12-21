@@ -72,6 +72,7 @@ pub enum CommandError {
         key: String,
         suggestion: Option<String>,
     },
+    Unsupported(String),
     Refused(String),
 }
 
@@ -94,12 +95,18 @@ impl std::fmt::Display for CommandError {
             }
             // The reason stands alone: every surface that shows an error already
             // says which kind it is, and "refused: refused:" reads like a bug.
-            CommandError::Refused(reason) => write!(f, "{reason}"),
+            CommandError::Unsupported(reason) | CommandError::Refused(reason) => {
+                write!(f, "{reason}")
+            }
         }
     }
 }
 
 impl std::error::Error for CommandError {}
+
+fn is_unsupported_reason(reason: &str) -> bool {
+    reason.starts_with("unsupported capability `")
+}
 
 impl CommandError {
     /// The machine-readable form every transport reports.
@@ -108,9 +115,53 @@ impl CommandError {
             CommandError::UnknownCommand(_) => ("unknown_command", self.to_string()),
             CommandError::InvalidParams(_) => ("invalid_params", self.to_string()),
             CommandError::UnknownParameter { .. } => ("unknown_parameter", self.to_string()),
-            CommandError::Refused(_) => ("refused", self.to_string()),
+            CommandError::Unsupported(_) => ("unsupported", self.to_string()),
+            CommandError::Refused(reason) => (
+                if is_unsupported_reason(reason) {
+                    "unsupported"
+                } else {
+                    "refused"
+                },
+                self.to_string(),
+            ),
         };
-        serde_json::json!({ "kind": kind, "message": message })
+        let mut obj = Map::new();
+        obj.insert("kind".to_owned(), Value::String(kind.to_owned()));
+        obj.insert("message".to_owned(), Value::String(message));
+        if let CommandError::UnknownParameter {
+            suggestion: Some(suggestion),
+            ..
+        } = self
+        {
+            obj.insert(
+                "remediation".to_owned(),
+                serde_json::json!({ "suggested_parameter": suggestion }),
+            );
+        }
+        Value::Object(obj)
+    }
+
+    /// Machine-readable error JSON enriched with structured `RefusalCard`
+    /// recovery hints (`remediation`) when the failure is a modeling/capability refusal.
+    pub fn to_json_with_remediation(
+        &self,
+        registry: &Registry,
+        session: &Session,
+        command: &str,
+        params: &Value,
+    ) -> Value {
+        let mut error = self.to_json();
+        if let CommandError::Refused(reason) | CommandError::Unsupported(reason) = self {
+            let card = crate::refusal::RefusalCard::from_command(
+                registry, session, command, params, reason,
+            );
+            if let Some(remediation) = card.remediation_json(session)
+                && let Some(obj) = error.as_object_mut()
+            {
+                obj.insert("remediation".to_owned(), remediation);
+            }
+        }
+        error
     }
 }
 
