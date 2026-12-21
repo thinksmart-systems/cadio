@@ -349,7 +349,7 @@ fn section_cap_renders_hatched_solid_and_leaves_through_hole_uncapped() {
 
     // Sample a region on the cut plane x = 0 inside the upper solid wall (y in [4.5, 7.2], z in [-2.8, 2.8]).
     let mut solid_tones = Vec::new();
-    let mut blue_dominant_solid = 0usize;
+    let mut neutral_clay_solid = 0usize;
     let mut solid_samples = 0usize;
     for iy in 0..18 {
         for iz in 0..24 {
@@ -363,8 +363,8 @@ fn section_cap_renders_hatched_solid_and_leaves_through_hole_uncapped() {
             let rgba = bgra_to_rgba(&pixels, width, px, py);
             assert_eq!(rgba[3], 255, "cut solid cap at ({px},{py}) must be opaque");
             solid_tones.push(srgb_tone(rgba).round() as i32);
-            if rgba[2] > rgba[0] + 10 {
-                blue_dominant_solid += 1;
+            if (i32::from(rgba[2]) - i32::from(rgba[0])).abs() <= 14 {
+                neutral_clay_solid += 1;
             }
             solid_samples += 1;
         }
@@ -380,8 +380,8 @@ fn section_cap_renders_hatched_solid_and_leaves_through_hole_uncapped() {
         "hatched section cap stripes should remain above near-black edge threshold 70 (got {min_cap})"
     );
     assert!(
-        blue_dominant_solid > solid_samples * 8 / 10,
-        "section cap should have slate/blue-grey tint: {blue_dominant_solid}/{solid_samples}"
+        neutral_clay_solid > solid_samples * 8 / 10,
+        "default Clay section cap should inherit neutral Clay colour rather than hardcoded blue-grey: {neutral_clay_solid}/{solid_samples}"
     );
 
     // Now test inside the open through-hole on the cut plane x = 0 (y = 0.0, z = 0.0):
