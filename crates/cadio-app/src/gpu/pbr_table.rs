@@ -60,6 +60,19 @@ impl PbrTable {
         grew || changed
     }
 
+    /// Whether the 1-based entity index resolves to a transmissive material (`transmission > 0.01`).
+    pub(crate) fn is_entity_transmissive(&self, entity_index: u32) -> bool {
+        let slot = self
+            .entity_slots
+            .get(entity_index as usize)
+            .copied()
+            .unwrap_or(0) as usize;
+        self.materials
+            .get(slot)
+            .or_else(|| self.materials.first())
+            .is_some_and(PbrMaterialGpu::is_transmissive)
+    }
+
     #[cfg(test)]
     pub(crate) fn entity_slot(&self, index: usize) -> Option<u32> {
         self.entity_slots.get(index).copied()

@@ -41,8 +41,10 @@ fn view_dir(world_pos: vec3<f32>) -> vec3<f32> {
 
 struct PbrMaterial {
     base_color_roughness: vec4<f32>,
-    params: vec4<f32>,       // x: metallic, y: tile_mm, z: normal_strength, w: ao_strength
-    layer_flags: vec4<u32>,  // x: texture_layer, y: flags (bit0=textured, bit1=flip_normal_y)
+    params: vec4<f32>,              // x: metallic, y: tile_mm, z: normal_strength, w: ao_strength
+    layer_flags: vec4<u32>,         // x: texture_layer, y: flags (bit0=textured, bit1=flip_normal_y, bit2=thin_walled)
+    transmission_params: vec4<f32>, // x: transmission, y: ior, z: coat, w: coat_roughness
+    attenuation: vec4<f32>,         // rgb: attenuation_color, w: attenuation_distance
 };
 
 struct PbrGlobals {
@@ -58,6 +60,8 @@ struct PbrGlobals {
 @group(0) @binding(9) var shadow_sampler: sampler_comparison;
 @group(0) @binding(10) var<storage, read> pbr_materials: array<PbrMaterial>;
 @group(0) @binding(11) var<storage, read> entity_slots: array<u32>;
+@group(1) @binding(0) var opaque_mips: texture_2d<f32>;
+@group(1) @binding(1) var opaque_sampler: sampler;
 
 fn entity_material_slot(entity_index: u32) -> u32 {
     if (entity_index >= arrayLength(&entity_slots)) {
@@ -439,6 +443,145 @@ fn exterior(in: Out) -> vec4<f32> {
     let perturbed_n = normalize(wn_x * blend.x + wn_y * blend.y + wn_z * blend.z);
 
     return vec4<f32>(shade_studio_ao(perturbed_n, v, albedo, roughness, pbr.params.x, ao, shadow), 1.0);
+}
+
+// Exact unpolarized dielectric Snell-Fresnel reflectance with total internal reflection.
+fn fresnel_dielectric(cos_theta_i_in: f32, eta: f32) -> f32 {
+    let cos_theta_i = clamp(abs(cos_theta_i_in), 0.0, 1.0);
+    let sin2_theta_i = max(0.0, 1.0 - cos_theta_i * cos_theta_i);
+    let sin2_theta_t = eta * eta * sin2_theta_i;
+    if (sin2_theta_t >= 1.0) {
+        return 1.0;
+    }
+    let cos_theta_t = sqrt(max(0.0, 1.0 - sin2_theta_t));
+    let r_parl = (cos_theta_i - eta * cos_theta_t) / max(cos_theta_i + eta * cos_theta_t, 1e-6);
+    let r_perp = (eta * cos_theta_i - cos_theta_t) / max(eta * cos_theta_i + cos_theta_t, 1e-6);
+    return clamp(0.5 * (r_parl * r_parl + r_perp * r_perp), 0.0, 1.0);
+}
+
+fn shade_transmissive(in: Out, n_in: vec3<f32>) -> vec4<f32> {
+    let n_geom = normalize(n_in);
+    let v = view_dir(in.world_pos);
+    let slot = entity_material_slot(in.entity_index);
+    let pbr = material_for_slot(slot);
+    let flags = pbr.layer_flags.y;
+    let is_textured = (flags & 1u) != 0u;
+    let thin_walled = (flags & 4u) != 0u;
+
+    var base = pbr.base_color_roughness.rgb;
+    var roughness = clamp(pbr.base_color_roughness.a, 0.02, 1.0);
+    var n = n_geom;
+
+    if (is_textured) {
+        let world_mm = in.world_pos * max(pbr_globals.unit_scale_mm.x, 1.0e-4);
+        let inv_tile = 1.0 / max(pbr.params.y, 1.0);
+        let uv_x = world_mm.yz * inv_tile;
+        let uv_y = world_mm.xz * inv_tile;
+        let uv_z = world_mm.xy * inv_tile;
+        var blend = pow(abs(n_geom), vec3<f32>(4.0));
+        blend = blend / max(blend.x + blend.y + blend.z, 1.0e-5);
+        let layer = i32(pbr.layer_flags.x);
+        let mra_x = textureSample(pbr_mra, pbr_sampler, uv_x, layer).r;
+        let mra_y = textureSample(pbr_mra, pbr_sampler, uv_y, layer).r;
+        let mra_z = textureSample(pbr_mra, pbr_sampler, uv_z, layer).r;
+        let mra_r = mra_x * blend.x + mra_y * blend.y + mra_z * blend.z;
+        roughness = clamp(mra_r * pbr.base_color_roughness.a, 0.02, 1.0);
+        let flip_y = (flags & 2u) != 0u;
+        let n_str = pbr.params.z;
+        let tn_x = unpack_normal(textureSample(pbr_normal, pbr_sampler, uv_x, layer).rgb, flip_y, n_str);
+        let tn_y = unpack_normal(textureSample(pbr_normal, pbr_sampler, uv_y, layer).rgb, flip_y, n_str);
+        let tn_z = unpack_normal(textureSample(pbr_normal, pbr_sampler, uv_z, layer).rgb, flip_y, n_str);
+        let wn_x = vec3<f32>(tn_x.z * n_geom.x, tn_x.x + n_geom.y, tn_x.y + n_geom.z);
+        let wn_y = vec3<f32>(tn_y.x + n_geom.x, tn_y.z * n_geom.y, tn_y.y + n_geom.z);
+        let wn_z = vec3<f32>(tn_z.x + n_geom.x, tn_z.y + n_geom.y, tn_z.z * n_geom.z);
+        n = normalize(wn_x * blend.x + wn_y * blend.y + wn_z * blend.z);
+    }
+
+    let ndotv = clamp(dot(n, v), 0.0, 1.0);
+    let transmission = clamp(pbr.transmission_params.x, 0.0, 1.0);
+    let ior = max(pbr.transmission_params.y, 1.001);
+    let coat = clamp(pbr.transmission_params.z, 0.0, 1.0);
+    let coat_roughness = clamp(pbr.transmission_params.w, 0.02, 1.0);
+    let fresnel = fresnel_dielectric(ndotv, 1.0 / ior);
+    let f0_scalar = ((ior - 1.0) / (ior + 1.0)) * ((ior - 1.0) / (ior + 1.0));
+
+    // Screen-space normal/IOR refraction offset (scaled down for thin-walled panes).
+    let screen_uv = in.clip.xy / max(uniforms.viewport.xy, vec2<f32>(1.0));
+    let clip_n = (uniforms.view_projection * vec4<f32>(n, 0.0)).xy;
+    let cn_len = length(clip_n);
+    let screen_n = select(vec2<f32>(0.0), clip_n / cn_len, cn_len > 1.0e-5);
+    let refract_strength = (ior - 1.0) * select(0.055, 0.012, thin_walled) * sqrt(max(1.0 - ndotv * ndotv, 0.0));
+    let refract_uv = clamp(
+        screen_uv + vec2<f32>(-screen_n.x, screen_n.y) * refract_strength,
+        vec2<f32>(0.002),
+        vec2<f32>(0.998),
+    );
+
+    // Roughness-driven mip LOD blur: smooth Glass stays crystal-clear (LOD 0), FrostedGlass/Acrylic blur smoothly.
+    let max_lod = f32(max(textureNumLevels(opaque_mips), 1u) - 1u);
+    let lod = clamp((roughness - 0.02) / 0.34, 0.0, 1.0) * max_lod;
+    let bg = textureSampleLevel(opaque_mips, opaque_sampler, refract_uv, lod);
+
+    // Beer-Lambert edge/volumetric absorption tinting.
+    let atten_col = clamp(pbr.attenuation.rgb, vec3<f32>(1.0e-4), vec3<f32>(1.0));
+    let atten_dist = max(pbr.attenuation.w, 1.0);
+    let sigma_a = -log(atten_col) / atten_dist;
+    let edge_factor = mix(1.0, 2.8, pow(1.0 - ndotv, 1.8));
+    let optical_mm = select(10.0, 1.5, thin_walled) * edge_factor;
+    let beer = exp(-sigma_a * optical_mm);
+
+    // Dielectric Fresnel reflection + HDRI specular + optional clearcoat.
+    let shadow = shadow_visibility(in.world_pos, n);
+    let env_refl = radiance(reflect(-v, n), roughness);
+    let key_spec = 2.20 * key_specular(n, v, roughness, vec3<f32>(max(f0_scalar, 0.05)), 0.035) * shadow;
+    let coat_f = fresnel_dielectric(ndotv, 1.0 / 1.5);
+    let coat_refl = coat * (
+        coat_f * radiance(reflect(-v, n), coat_roughness) * 1.85
+        + 3.20 * key_specular(n, v, coat_roughness, vec3<f32>(0.10), 0.04) * shadow
+    );
+    let bounce = mix(vec3<f32>(0.76), radiance(n, 1.0), 0.55);
+    let diffuse_part = (1.0 - transmission) * (1.0 - fresnel) * base * bounce;
+
+    // Refracted background: sample blurred opaque scene where present (bg.a), and fall back to
+    // the refracted studio HDRI environment where the background is empty canvas (bg.a < 1.0).
+    let env_refract_dir = refract(-v, n, 1.0 / ior);
+    let safe_refract_dir = select(
+        reflect(-v, n),
+        normalize(env_refract_dir),
+        dot(env_refract_dir, env_refract_dir) > 1.0e-5,
+    );
+    let env_trans_hdr = radiance(safe_refract_dir, roughness) * 0.58;
+    let e_high = max(env_trans_hdr - 0.65, vec3<f32>(0.0));
+    let env_trans = min(env_trans_hdr, vec3<f32>(0.65)) + e_high / (1.0 + e_high / 0.35);
+    let bg_cov = clamp(bg.a, 0.0, 1.0);
+    let bg_straight = select(vec3<f32>(0.0), bg.rgb / max(bg_cov, 1.0e-4), bg_cov > 1.0e-4);
+    let bg_rgb = mix(env_trans, bg_straight, bg_cov);
+
+    let surface_hdr = diffuse_part + fresnel * env_refl + key_spec + coat_refl;
+    let s_high = max(surface_hdr - 0.65, vec3<f32>(0.0));
+    let surface_ld = min(surface_hdr, vec3<f32>(0.65)) + s_high / (1.0 + s_high / 0.35);
+
+    let trans_weight = transmission * (1.0 - fresnel);
+    let transmitted = bg_rgb * beer * trans_weight;
+    let out_rgb = clamp(transmitted + surface_ld, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(out_rgb, 1.0);
+}
+
+@fragment
+fn fs_transmissive(in: Out) -> @location(0) vec4<f32> {
+    if (clipped(in.world_pos)) {
+        discard;
+    }
+    return shade_transmissive(in, in.normal);
+}
+
+@fragment
+fn fs_transmissive_section(in: Out, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    if (clipped(in.world_pos)) {
+        discard;
+    }
+    let n = select(-in.normal, in.normal, front_facing);
+    return shade_transmissive(in, n);
 }
 
 @fragment

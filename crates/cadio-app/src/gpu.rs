@@ -34,6 +34,7 @@ mod pipeline;
 mod presentation;
 mod render;
 mod studio;
+mod transmission;
 
 use crate::session::Capture;
 pub use pathtrace::render_studio_rt;
@@ -199,6 +200,16 @@ struct SectionPartRange {
     bounds_max: [f32; 3],
 }
 
+#[derive(Clone, Copy, Debug)]
+struct EntityMeshRange {
+    visible: u32,
+    face_start: u32,
+    face_count: u32,
+    edge_start: u32,
+    edge_count: u32,
+    center: [f32; 3],
+}
+
 pub struct Mesh {
     generation: u64,
     vertices: wgpu::Buffer,
@@ -212,6 +223,8 @@ pub struct Mesh {
     shadows: (wgpu::Buffer, u32),
     ground_catcher: (wgpu::Buffer, u32),
     section_parts: Vec<SectionPartRange>,
+    entity_ranges: Vec<EntityMeshRange>,
+    reference_start: u32,
 }
 
 impl Mesh {
@@ -233,6 +246,8 @@ pub struct Renderer {
     queue: wgpu::Queue,
     surface: wgpu::RenderPipeline,
     surface_section: wgpu::RenderPipeline,
+    surface_transmissive: wgpu::RenderPipeline,
+    surface_transmissive_section: wgpu::RenderPipeline,
     section_stencil: wgpu::RenderPipeline,
     section_cap: wgpu::RenderPipeline,
     studio_backdrop: wgpu::RenderPipeline,
@@ -271,6 +286,9 @@ pub struct Renderer {
     pick_readback: std::cell::RefCell<Option<wgpu::Buffer>>,
     frame_readback: std::cell::RefCell<Option<wgpu::Buffer>>,
     targets: Targets,
+    transmission: transmission::TransmissionPipeline,
+    transmission_targets: std::cell::RefCell<Option<transmission::TransmissionTargets>>,
+    transmission_passes: std::cell::Cell<u64>,
     presentation: Presentation,
     capture_target: std::cell::OnceCell<wgpu::Texture>,
     pick_passes: std::cell::Cell<u64>,
