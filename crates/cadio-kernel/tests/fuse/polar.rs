@@ -129,3 +129,43 @@ fn a_loose_equator_vertex_does_not_erase_a_distinct_cut() {
         }
     }
 }
+
+#[test]
+fn a_circular_section_selects_the_retained_pole_and_bounds() {
+    use cadio_kernel::classify::{
+        PointLocation, classify_point, point_in_face_uv, sample_interior_point,
+    };
+    let tol = Tolerance::default();
+    let a = sphere_ball(Point3::default(), 10.);
+    for centre in [Point3::new(0., 0., 10.), Point3::new(6., 0., 8.)] {
+        let b = sphere_ball(centre, 10.);
+        let solid = general_fuse(&a, &b, BooleanOperation::Intersection, tol)
+            .expect("lens")
+            .body;
+        let axis = Vector3::from(centre) * 0.1;
+        for face in &solid.shells[0].faces {
+            let (p, uv) = sample_interior_point(&solid, face, tol).expect("inside the trim");
+            assert!(
+                p.distance(centre) <= 10. + 1e-9 && p.distance(Point3::default()) <= 10. + 1e-9
+            );
+            assert!(point_in_face_uv(&solid, face, uv, tol));
+            assert!(!point_in_face_uv(&solid, face, (uv.0 + PI, -uv.1), tol));
+        }
+        for (t, expected) in [
+            (-2., PointLocation::Outside),
+            (5., PointLocation::Inside),
+            (12., PointLocation::Outside),
+        ] {
+            assert_eq!(
+                classify_point(&solid, Point3::default() + axis * t, tol).expect("classify"),
+                expected
+            );
+        }
+        let bounds = cadio_kernel::facts::compile_body_facts(&solid, tol).bounds;
+        assert!((bounds[0][1] + 75_f64.sqrt()).abs() < 1e-8);
+        assert!((bounds[1][1] - 75_f64.sqrt()).abs() < 1e-8);
+        if centre.x == 0. {
+            assert_eq!([bounds[0][2], bounds[1][2]], [0., 10.]);
+        }
+    }
+}

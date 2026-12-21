@@ -42,3 +42,31 @@ fn a_narrow_equatorial_cut_survives_replay_and_transfer() {
     assert_eq!(fs::read(live).unwrap(), fs::read(&reopened).unwrap());
     check_transfer(&reopened, &["2", &volume.to_string(), "0", "0", "0.005"]);
 }
+
+#[test]
+fn a_shared_equator_exposes_two_distinct_face_extents() {
+    let tmp = TempDirGuard::new("equator-bounds");
+    let stock = tmp.path("sphere.step");
+    fs::write(
+        &stock,
+        include_bytes!("../../../../../fixtures/exchange/shared-equator.step"),
+    )
+    .unwrap();
+    let result = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.import_step","params":{"path":stock}},
+            {"id":"observe.topology","params":{"body_id":"f1","kind":"faces"}}
+        ]),
+    );
+    let faces = result["steps"][1]["result"]["faces"].as_array().unwrap();
+    assert_eq!(faces.len(), 2);
+    for (lo, hi) in [(-10., 0.), (0., 10.)] {
+        assert!(
+            faces
+                .iter()
+                .any(|f| f["bbox"] == json!([[-10., -10., lo], [10., 10., hi]])),
+            "{faces:?}"
+        );
+    }
+}

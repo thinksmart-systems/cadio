@@ -308,9 +308,12 @@ pub fn edge_bbox(body: &Body, edge: &cadio_model::Edge) -> [[f64; 3]; 2] {
     finalize_bbox(min, max)
 }
 
-/// Compute the axis-aligned bounding box `[min, max]` of a single face over its bounded boundary
-/// curves.
+/// Compute the axis-aligned bounding box `[min, max]` of a face from its bounding curves
+/// and the interior extrema of a circularly trimmed sphere.
 pub fn face_bbox(body: &Body, face: &Face) -> [[f64; 3]; 2] {
+    if let Some(cap) = crate::classify::Cap::of(body, face) {
+        return cap.bounds();
+    }
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
     for lp in &face.loops {

@@ -1,6 +1,6 @@
 //! Reuses a face's sampled trim chart for containment queries.
 
-use cadio_model::{Body, CurveDef, Face, Point3, SurfaceDef, Tolerance};
+use cadio_model::{Body, CurveDef, Domain, Face, Point3, SurfaceDef, Tolerance};
 
 use super::{Chart, chart_of, covers_uv, linear};
 use crate::surface_eval::SurfaceEval;
@@ -155,4 +155,29 @@ pub(crate) fn validate_openings(
         }
     }
     Ok(())
+}
+
+/// Whether the surface's own two parameter ends meet along `u`, so the parameter runs a whole turn
+/// over the face's box and `u ± span` addresses the same place.
+pub(super) fn closes_along(surface: &SurfaceDef, domain: Domain, tolerance: f64) -> bool {
+    (0..5).all(|step| {
+        let v = domain.v0 + (domain.v1 - domain.v0) * step as f64 / 4.0;
+        surface
+            .eval(domain.u0, v)
+            .point
+            .distance(surface.eval(domain.u1, v).point)
+            <= tolerance * 10.0
+    })
+}
+
+/// The face's bounded parameter box, when the construction stated one that has area.
+///
+/// A box that names a single parameter in either direction is a construction's placeholder rather
+/// than a piece of a surface, and a clamp into it would answer the wrong point.
+pub(crate) fn usable_domain(face: &Face) -> Option<Domain> {
+    let domain = face.domain?;
+    let finite = [domain.u0, domain.u1, domain.v0, domain.v1]
+        .iter()
+        .all(|value| value.is_finite());
+    (finite && domain.u1 > domain.u0 && domain.v1 > domain.v0).then_some(domain)
 }

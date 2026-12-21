@@ -155,6 +155,12 @@ pub(crate) fn compute_tight_body_bounds(
     };
 
     for face in faces {
+        if let Some(cap) = crate::classify::Cap::of(body, face) {
+            for [x, y, z] in cap.bounds() {
+                push(Point3::new(x, y, z));
+            }
+            continue;
+        }
         for p in rim_points(body, face, 32) {
             push(p);
         }

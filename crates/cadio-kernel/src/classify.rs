@@ -26,9 +26,13 @@ use crate::error::KernelError;
 use crate::spatial::{Aabb3, Bvh};
 use crate::surface_eval::SurfaceEval;
 
+mod cap;
+pub(crate) use cap::Cap;
 mod point;
 pub(crate) use point::PointClassifier;
 mod trim;
+use trim::closes_along;
+pub(crate) use trim::usable_domain;
 pub(crate) use trim::{PreparedFaceTrim, validate_openings};
 
 /// Where a point stands against a closed solid.
@@ -121,6 +125,10 @@ pub fn sample_interior_point(
 ) -> Option<(Point3, (f64, f64))> {
     let surface = body.surface(face.surface)?;
     let chart = chart_of(body, face, tolerance)?;
+    if let Some(cap) = chart.cap {
+        let point = cap.pole();
+        return Some((point, surface.invert(point, None, linear(tolerance))?));
+    }
     let ((u0, u1), (v0, v1)) = chart.range;
     let uv = ((u0 + u1) * 0.5, (v0 + v1) * 0.5);
     // An inscribed disc cannot be wider than the parameter box.
@@ -747,6 +755,7 @@ struct Rim {
 /// A face's trim, read once: the rims in the surface's parameters and in space, the parameters that
 /// wrap, and the parameter box the face is drawn over.
 struct Chart {
+    cap: Option<Cap>,
     rims: Vec<Rim>,
     period_u: Option<f64>,
     period_v: Option<f64>,
@@ -938,7 +947,10 @@ fn chart_of(body: &Body, face: &Face, tolerance: Tolerance) -> Option<Chart> {
     // The piece of the surface the face was built over is the range a seed and a patch are drawn
     // from when it is stated: a rim can wrap a closed surface, so the rim's own box need not span
     // the face (a latitude circle's box has no height at all).
-    let range = if let Some(domain) = domain {
+    let cap = Cap::of(body, face);
+    let range = if let Some(cap) = cap {
+        cap.range()
+    } else if let Some(domain) = domain {
         ((domain.u0, domain.u1), (domain.v0, domain.v1))
     } else if low.0.is_finite() && high.0 >= low.0 {
         let width = (high.0 - low.0).max(high.1 - low.1).max(1.0);
@@ -956,6 +968,7 @@ fn chart_of(body: &Body, face: &Face, tolerance: Tolerance) -> Option<Chart> {
         )
     };
     Some(Chart {
+        cap,
         rims,
         period_u,
         period_v,
@@ -964,36 +977,14 @@ fn chart_of(body: &Body, face: &Face, tolerance: Tolerance) -> Option<Chart> {
     })
 }
 
-/// Whether the surface's own two parameter ends meet along `u`, so the parameter runs a whole turn
-/// over the face's box and `u ± span` addresses the same place.
-fn closes_along(surface: &SurfaceDef, domain: Domain, tolerance: f64) -> bool {
-    (0..5).all(|step| {
-        let v = domain.v0 + (domain.v1 - domain.v0) * step as f64 / 4.0;
-        surface
-            .eval(domain.u0, v)
-            .point
-            .distance(surface.eval(domain.u1, v).point)
-            <= tolerance * 10.0
-    })
-}
-
-/// The face's bounded parameter box, when the construction stated one that has area.
-///
-/// A box that names a single parameter in either direction is a construction's placeholder rather
-/// than a piece of a surface, and a clamp into it would answer the wrong point.
-fn usable_domain(face: &Face) -> Option<Domain> {
-    let domain = face.domain?;
-    let finite = [domain.u0, domain.u1, domain.v0, domain.v1]
-        .iter()
-        .all(|value| value.is_finite());
-    (finite && domain.u1 > domain.u0 && domain.v1 > domain.v0).then_some(domain)
-}
-
 /// Whether the trim carries a parameter pair: inside the piece the face was built over, and inside an
 /// odd number of its loops.
 fn covers_uv(chart: &Chart, uv: (f64, f64)) -> bool {
     if !(uv.0.is_finite() && uv.1.is_finite()) {
         return false;
+    }
+    if let Some(cap) = chart.cap {
+        return cap.contains(uv);
     }
     if let Some(domain) = chart.domain {
         let (u, v) = (
