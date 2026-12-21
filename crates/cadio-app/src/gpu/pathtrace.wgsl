@@ -790,16 +790,20 @@ fn trace_shadow_transmittance(
     var transmittance = vec3<f32>(1.0);
     var cur_origin = origin;
     var remaining = max_dist;
-    var in_med = start_in_med;
-    var sigma_a = start_sigma_a;
+    var med_stack: array<vec3<f32>, 4>;
+    var med_depth: u32 = 0u;
+    if start_in_med {
+        med_stack[0u] = start_sigma_a;
+        med_depth = 1u;
+    }
 
     for (var step: u32 = 0u; step < MAX_SHADOW_TRANSMISSIONS; step = step + 1u) {
         let hit = intersect_bvh(cur_origin, dir, remaining);
         if !hit.hit {
             return transmittance;
         }
-        if in_med {
-            transmittance = transmittance * exp(-sigma_a * hit.t);
+        if med_depth > 0u {
+            transmittance = transmittance * exp(-med_stack[med_depth - 1u] * hit.t);
         }
         let mat = materials[hit.material_index];
         let t_frac = clamp(mat.transmission * (1.0 - mat.metallic), 0.0, 1.0);
@@ -823,11 +827,15 @@ fn trace_shadow_transmittance(
             transmittance = transmittance
                 * clamp(mat.attenuation_color, vec3<f32>(0.05), vec3<f32>(1.0));
         } else if front_face {
-            in_med = true;
-            sigma_a = medium_absorption_coeff(mat.attenuation_color, mat.attenuation_distance);
-        } else {
-            in_med = false;
-            sigma_a = vec3<f32>(0.0);
+            if med_depth < 4u {
+                med_stack[med_depth] = medium_absorption_coeff(
+                    mat.attenuation_color,
+                    mat.attenuation_distance,
+                );
+                med_depth = med_depth + 1u;
+            }
+        } else if med_depth > 0u {
+            med_depth = med_depth - 1u;
         }
 
         if max(transmittance.x, max(transmittance.y, transmittance.z)) < 1.0e-3 {
@@ -943,8 +951,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         var path_len: f32 = 0.0;
         var prev_bsdf_pdf: f32 = 0.0;
         var prev_is_delta: bool = false;
-        var in_medium: bool = false;
-        var medium_sigma_a = vec3<f32>(0.0);
+        var med_stack: array<vec3<f32>, 4>;
+        var med_depth: u32 = 0u;
         var diffuse_bounces: u32 = 0u;
         var glossy_bounces: u32 = 0u;
         var transmission_bounces: u32 = 0u;
@@ -969,8 +977,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let hit_ground = t_ground > T_MIN && (!hit.hit || t_ground < hit.t);
 
             if hit_ground {
-                if in_medium {
-                    throughput = throughput * exp(-medium_sigma_a * t_ground);
+                if med_depth > 0u {
+                    throughput = throughput * exp(-med_stack[med_depth - 1u] * t_ground);
                 }
                 let gp = ray_origin + ray_dir * t_ground;
                 let delta = gp - pt.scene_center.xyz;
@@ -1052,8 +1060,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
 
             // Apply Beer-Lambert volumetric absorption while traveling inside a dielectric solid.
-            if in_medium {
-                throughput = throughput * exp(-medium_sigma_a * hit.t);
+            if med_depth > 0u {
+                throughput = throughput * exp(-med_stack[med_depth - 1u] * hit.t);
             }
 
             let hit_pos = select(ray_origin + ray_dir * hit.t, gbuf_hit_pos, use_gbuf_hit_pos);
@@ -1144,13 +1152,20 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         ground_transmittance = 1.0 - fade_nee;
                     }
                     if ground_transmittance > 1.0e-4 {
+                        let cur_in_med = med_depth > 0u;
+                        let cur_med_idx = select(0u, min(med_depth, 4u) - 1u, cur_in_med);
+                        let cur_sigma_a = select(
+                            vec3<f32>(0.0),
+                            med_stack[cur_med_idx],
+                            cur_in_med,
+                        );
                         let shadow_tr = trace_shadow_transmittance(
                             shadow_origin,
                             wi_nee,
                             T_MAX,
                             ray_eps,
-                            in_medium,
-                            medium_sigma_a,
+                            cur_in_med,
+                            cur_sigma_a,
                         );
                         let vis = shadow_tr * ground_transmittance;
                         if max(vis.x, max(vis.y, vis.z)) > 1.0e-4 {
@@ -1167,7 +1182,18 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                             let kd = (vec3<f32>(1.0) - fresnel) * (1.0 - mat.metallic) * opaque_weight;
                             let f_diff = kd * base_color / PI;
                             var f_total = f_spec + f_diff;
-                            var pdf_bsdf = bsdf_mix_pdf(wo, wi_nee, n, alpha, p_spec_eff, p_diff_eff);
+                            let can_glossy = bounce + 1u < MAX_TOTAL_BOUNCES
+                                && glossy_bounces < MAX_GLOSSY_BOUNCES;
+                            let can_diffuse = bounce + 1u < MAX_TOTAL_BOUNCES
+                                && diffuse_bounces < MAX_DIFFUSE_BOUNCES;
+                            var pdf_bsdf = bsdf_mix_pdf(
+                                wo,
+                                wi_nee,
+                                n,
+                                alpha,
+                                select(0.0, p_spec_eff, can_glossy),
+                                select(0.0, p_diff_eff, can_diffuse),
+                            );
                             if coat_weight > 0.0 {
                                 let f_coat_h = fresnel_dielectric(vdoth, 1.0 / 1.5) * coat_weight;
                                 let d_coat = ggx_d(ndoth, coat_alpha);
@@ -1177,20 +1203,16 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                                     (d_coat * g2_coat * f_coat_h) / max(4.0 * ndotv * ndotl_nee, 1.0e-6),
                                 );
                                 f_total = f_coat_spec + (1.0 - f_coat_v) * f_total;
-                                let pdf_coat = (g1_smith_ggx(ndotv, coat_alpha) * d_coat) / (4.0 * ndotv);
-                                pdf_bsdf = pdf_bsdf + f_coat_v * pdf_coat;
+                                if can_glossy {
+                                    let pdf_coat = (g1_smith_ggx(ndotv, coat_alpha) * d_coat)
+                                        / (4.0 * ndotv);
+                                    pdf_bsdf = pdf_bsdf + f_coat_v * pdf_coat;
+                                }
                             }
                             let f_cos = f_total * ndotl_nee;
                             let pdf_nee = softbox_nee_pdf(wi_nee);
-                            let is_last_refl = bounce + 1u == MAX_TOTAL_BOUNCES
-                                || (diffuse_bounces >= MAX_DIFFUSE_BOUNCES
-                                    && glossy_bounces >= MAX_GLOSSY_BOUNCES);
-                            let w_nee = select(
-                                (pdf_nee * pdf_nee)
-                                    / max(pdf_nee * pdf_nee + pdf_bsdf * pdf_bsdf, 1.0e-12),
-                                1.0,
-                                is_last_refl,
-                            );
+                            let w_nee = (pdf_nee * pdf_nee)
+                                / max(pdf_nee * pdf_nee + pdf_bsdf * pdf_bsdf, 1.0e-12);
                             let contribution = throughput * l_soft * f_cos * w_nee / max(pdf_nee, 1.0e-6);
                             radiance = radiance + clamp(
                                 contribution,
@@ -1312,14 +1334,15 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                             let weight = g1_smith_ggx(ndotl_t, alpha);
                             throughput = throughput * clamp(weight, 0.0, 1.0);
                             if front_face {
-                                in_medium = true;
-                                medium_sigma_a = medium_absorption_coeff(
-                                    mat.attenuation_color,
-                                    mat.attenuation_distance,
-                                );
-                            } else {
-                                in_medium = false;
-                                medium_sigma_a = vec3<f32>(0.0);
+                                if med_depth < 4u {
+                                    med_stack[med_depth] = medium_absorption_coeff(
+                                        mat.attenuation_color,
+                                        mat.attenuation_distance,
+                                    );
+                                    med_depth = med_depth + 1u;
+                                }
+                            } else if med_depth > 0u {
+                                med_depth = med_depth - 1u;
                             }
                             ray_origin = hit_pos - geom_n * ray_eps;
                             ray_dir = wi;
