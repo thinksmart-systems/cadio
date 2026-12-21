@@ -240,16 +240,30 @@ pub fn edge_length(body: &Body, edge: &cadio_model::Edge) -> f64 {
     match body.curve(edge.curve) {
         Some(CurveDef::Line { length, .. }) => *length,
         Some(CurveDef::Circle { radius, span, .. }) => radius * span.abs(),
-        Some(curve) => {
-            const STEPS: usize = 64;
+        Some(CurveDef::Nurbs(nurbs)) => {
+            let end = nurbs.knots.len().saturating_sub(nurbs.degree);
+            let domain_knots = &nurbs.knots[nurbs.degree.min(end)..end];
+            let linear = nurbs.degree == 1 && nurbs.is_polynomial();
             let mut total = 0.0;
-            let mut prev = curve.point_at(0.0);
-            for i in 1..=STEPS {
-                let next = curve.point_at(i as f64 / STEPS as f64);
-                total += prev.distance(next);
-                prev = next;
+            for span in domain_knots.windows(2) {
+                let (u0, u1) = (span[0], span[1]);
+                if u1 <= u0 {
+                    continue;
+                }
+                let p0 = nurbs.point_at(u0);
+                let p1 = nurbs.point_at(u1);
+                total += if linear {
+                    p0.distance(p1)
+                } else {
+                    adaptive_arc_length(&|u| nurbs.point_at(u), u0, u1, p0, p1, 0)
+                };
             }
             total
+        }
+        Some(curve) => {
+            let p0 = curve.point_at(0.0);
+            let p1 = curve.point_at(1.0);
+            adaptive_arc_length(&|t| curve.point_at(t), 0.0, 1.0, p0, p1, 0)
         }
         None => {
             let start = body
@@ -262,6 +276,27 @@ pub fn edge_length(body: &Body, edge: &cadio_model::Edge) -> f64 {
                 .unwrap_or(start);
             start.distance(end)
         }
+    }
+}
+
+fn adaptive_arc_length(
+    eval: &impl Fn(f64) -> Point3,
+    t0: f64,
+    t1: f64,
+    p0: Point3,
+    p1: Point3,
+    depth: u8,
+) -> f64 {
+    let tm = 0.5 * (t0 + t1);
+    let pm = eval(tm);
+    let coarse = p0.distance(p1);
+    let fine = p0.distance(pm) + pm.distance(p1);
+    let tol = 1e-7 * (1.0 + fine);
+    if depth >= 10 || (depth >= 2 && (fine - coarse).abs() <= tol) {
+        fine
+    } else {
+        adaptive_arc_length(eval, t0, tm, p0, pm, depth + 1)
+            + adaptive_arc_length(eval, tm, t1, pm, p1, depth + 1)
     }
 }
 
@@ -294,13 +329,34 @@ fn extend_edge_bbox(min: &mut [f64; 3], max: &mut [f64; 3], body: &Body, edge: &
             extend_bbox_point(min, max, v.point);
         }
     }
-    if let Some(curve) = body.curve(edge.curve)
-        && !matches!(curve, CurveDef::Line { .. })
-    {
-        const SAMPLES: usize = 32;
-        for step in 0..=SAMPLES {
-            let t = step as f64 / SAMPLES as f64;
-            extend_bbox_point(min, max, curve.point_at(t));
+    match body.curve(edge.curve) {
+        None | Some(CurveDef::Line { .. }) => {}
+        Some(CurveDef::Nurbs(nurbs)) => {
+            let end = nurbs.knots.len().saturating_sub(nurbs.degree);
+            let domain_knots = &nurbs.knots[nurbs.degree.min(end)..end];
+            let linear = nurbs.degree == 1 && nurbs.is_polynomial();
+            for span in domain_knots.windows(2) {
+                let (u0, u1) = (span[0], span[1]);
+                if u1 <= u0 {
+                    continue;
+                }
+                extend_bbox_point(min, max, nurbs.point_at(u0));
+                extend_bbox_point(min, max, nurbs.point_at(u1));
+                if !linear {
+                    const SPAN_SAMPLES: usize = 16;
+                    for step in 1..SPAN_SAMPLES {
+                        let u = u0 + (u1 - u0) * (step as f64 / SPAN_SAMPLES as f64);
+                        extend_bbox_point(min, max, nurbs.point_at(u));
+                    }
+                }
+            }
+        }
+        Some(curve) => {
+            const SAMPLES: usize = 32;
+            for step in 0..=SAMPLES {
+                let t = step as f64 / SAMPLES as f64;
+                extend_bbox_point(min, max, curve.point_at(t));
+            }
         }
     }
 }
@@ -1095,4 +1151,72 @@ fn rim_span(body: &Body, face: &Face) -> Option<f64> {
     };
     let middles: Vec<Vector3> = face.loops.iter().filter_map(middle_of).collect();
     (middles.len() == 2).then(|| (middles[1] - middles[0]).length())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{edge_bbox, edge_length};
+    use cadio_model::{
+        Body, BodyKind, CurveDef, CurveRef, Edge, EntityId, NurbsCurve, Point3, Tolerance, Vertex,
+    };
+
+    #[test]
+    fn nonuniform_knot_nurbs_edge_length_and_bbox_visit_every_knot_span() {
+        let nurbs = NurbsCurve::new(
+            1,
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.5, 10.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(2.0, 0.0, 0.0),
+            ],
+            vec![1.0, 1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 0.001, 0.002, 1.0, 1.0],
+        )
+        .expect("valid nonuniform degree-1 NURBS");
+
+        let v0 = EntityId::new(2);
+        let v1 = EntityId::new(3);
+        let edge = Edge {
+            id: EntityId::new(4),
+            curve: CurveRef(0),
+            vertices: [v0, v1],
+            tolerance: Tolerance::default(),
+        };
+        let body = Body {
+            id: EntityId::new(1),
+            kind: BodyKind::default(),
+            sweep: None,
+            shells: Vec::new(),
+            edges: vec![edge.clone()],
+            vertices: vec![
+                Vertex {
+                    id: v0,
+                    point: Point3::new(0.0, 0.0, 0.0),
+                    tolerance: Tolerance::default(),
+                },
+                Vertex {
+                    id: v1,
+                    point: Point3::new(2.0, 0.0, 0.0),
+                    tolerance: Tolerance::default(),
+                },
+            ],
+            surfaces: Vec::new(),
+            curves: vec![CurveDef::Nurbs(nurbs)],
+            tolerance: Tolerance::default(),
+        };
+
+        let expected_len = 2.0 * (0.25_f64 + 100.0).sqrt() + 1.0;
+        let len = edge_length(&body, &edge);
+        assert!(
+            (len - expected_len).abs() < 1e-6,
+            "expected nonuniform NURBS length {expected_len}, got {len}"
+        );
+
+        let bbox = edge_bbox(&body, &edge);
+        assert!((bbox[0][0] - 0.0).abs() < 1e-9);
+        assert!((bbox[1][0] - 2.0).abs() < 1e-9);
+        assert!((bbox[0][1] - 0.0).abs() < 1e-9);
+        assert!((bbox[1][1] - 10.0).abs() < 1e-9);
+    }
 }
