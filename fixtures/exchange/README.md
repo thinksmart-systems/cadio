@@ -6,6 +6,7 @@ is a third-party proprietary sample. See `docs/provenance.md`.
 | File | What it is |
 | --- | --- |
 | `spherical-end.step` | A 4 mm radius stem of length 3 mm with an 8 mm high spherical end of radius 5 mm. Its circular trim is normal to Y. The larger cap includes both poles of a world-Z chart. |
+| `shared-equator.step` | A 10 mm radius sphere centred at the origin. Two hemispheres share one equatorial edge, so a cut close to that edge must preserve the distinct trim. |
 | `assembly-two-plates.step` | one 20 × 10 × 10 plate, its boundary entities in **reverse** order, plus the standard product chain that places two instances of it — one at (30, 0, 0), one at (0, 40, 0) turned 30° about z. The box geometry comes from our writer. The hand-authored assembly links its root and plate product definitions to their representations. |
 | `trimmed-bspline-cap.step` | the same 20 × 10 × 10 plate with one wall's `PLANE` replaced by a degree-1 `B_SPLINE_SURFACE_WITH_KNOTS` through that wall's four corners, its trim loop unchanged. The face is carried by a free-form surface and the body still weighs 2000 mm³ and measures 1000 mm². |
 | `trimmed-bspline-window.step` | the same plate with its B-spline wall's patch **twice as tall** as the loop that bounds it, so the face is a trimmed part of its surface. The body still weighs 2000 mm³ and measures 1000 mm², because the trim is honoured and not the whole patch. |

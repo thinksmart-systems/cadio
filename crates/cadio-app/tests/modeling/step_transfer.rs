@@ -22,6 +22,7 @@ mod pcb_enclosure;
 mod projected_dsl;
 mod radial;
 mod selection;
+mod sphere;
 mod swept;
 mod torus;
 mod winding;

@@ -106,3 +106,26 @@ fn oblique_cuts_across_polar_charts_preserve_the_enclosed_region() {
         );
     }
 }
+
+#[test]
+fn a_loose_equator_vertex_does_not_erase_a_distinct_cut() {
+    let mut a = sphere_ball(Point3::new(0., 0., 0.), 1.);
+    assert!(a.vertices[0].tolerance.set_linear(1e-5));
+    validate(&a).expect("the rim is exact despite the local allowance");
+    for distance in [0.001, 0.01] {
+        let b = sphere_ball(Point3::new(0., 0., distance), 1.);
+        // Two equal spherical caps, each of height 1 - distance / 2.
+        let h = 1. - distance / 2.;
+        let lens = 2. * PI * h * h * (1. - h / 3.);
+        for (op, expected) in [
+            (BooleanOperation::Intersection, lens),
+            (BooleanOperation::Removal, 4. * PI / 3. - lens),
+        ] {
+            let solid = general_fuse(&a, &b, op, Tolerance::default())
+                .expect("the section lies well clear of the equator")
+                .body;
+            assert_solid(&solid, "near-equator section");
+            assert!((weigh(&solid) - expected).abs() < 1e-7);
+        }
+    }
+}
