@@ -512,6 +512,15 @@ pub(super) fn reports(commands: &mut Vec<Command>) {
             |_, _| Ok(capabilities_info()),
         )
         .off_tile(),
+        command::<super::topology::TopologyParams, super::topology::TopologyResult>(
+            "observe.topology",
+            "Paginated B-Rep sub-topology (faces, edges, vertices) with stable entity IDs",
+            "Topology",
+            Group::Observe,
+            None,
+            |ctx, params| super::topology::observe_topology(ctx.session, &params),
+        )
+        .off_tile(),
         command::<SketchReportParams, SketchReportResult>(
             "observe.sketch",
             "Report the drawn outlines: points, arcs, dimensions and area",

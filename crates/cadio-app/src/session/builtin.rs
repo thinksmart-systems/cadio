@@ -20,6 +20,7 @@ mod sketch_pointer;
 mod source;
 mod step_export;
 mod tools;
+mod topology;
 mod view;
 mod workbench;
 

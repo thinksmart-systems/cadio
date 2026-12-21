@@ -50,8 +50,10 @@ same authoritative vocabulary — `doc.create_body`, `doc.cut_hole`, `doc.fillet
 
 Creating commands answer what they created (`{"id": "f1"}`) — chain on that id. Measure with
 `observe.report` (compact `source`, `bodies`, `faces`, `edges`, `vertices`, `volume`, `area`) and
-`observe.document` (features, revision). Query `observe.capabilities` once when you need the static
-kernel capability matrix (`evidence`, `claims`, `refusals`).
+`observe.document` (features, revision). Use `observe.topology {body_id, kind?, offset?, limit?}`
+to inspect stable face/edge/vertex IDs and geometry before `doc.fillet`, `doc.chamfer`, `doc.draft`,
+or `doc.offset_faces`. Query `observe.capabilities` once when you need the static kernel capability
+matrix (`evidence`, `claims`, `refusals`).
 
 **Done when** `observe.report` answers a volume and you can state the closed form it should equal. On a
 20 × 10 × 10 plate with a Ø6 hole that is **1717.2567 mm³** (`2000 − 90π`).

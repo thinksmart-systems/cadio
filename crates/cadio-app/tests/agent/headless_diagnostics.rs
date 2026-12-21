@@ -754,3 +754,85 @@ fn lint_reports_the_measured_quantity_and_keeps_estimates_explicit() {
         }
     }
 }
+
+#[test]
+fn observe_topology_discovers_top_edges_for_headless_fillet_and_paginates() {
+    let registry = Registry::new(builtin());
+    let mut session = Session::new();
+
+    let created = call_headless(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({ "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }),
+    );
+    let body_id = created["id"].as_str().expect("body id").to_owned();
+    let before = call_headless(&registry, &mut session, "observe.report", json!({}));
+    assert!((before["volume"].as_f64().expect("vol") - 2000.0).abs() < 1e-6);
+
+    // 1. Paginated `kind: "all"` returns bounded slice with exact total (6 faces + 12 edges + 8 vertices = 26).
+    let page1 = call_headless(
+        &registry,
+        &mut session,
+        "observe.topology",
+        json!({ "body_id": body_id, "kind": "all", "offset": 0, "limit": 5 }),
+    );
+    assert_eq!(page1["total"], json!(26));
+    assert_eq!(page1["offset"], json!(0));
+    assert_eq!(page1["next_offset"], json!(5));
+    assert_eq!(page1["truncated"], json!(true));
+    assert_eq!(page1["faces"].as_array().map(Vec::len), Some(5));
+
+    // 2. Discover all 4 top edges (z == 5.0 at both endpoints) via `observe.topology`.
+    let edges_resp = call_headless(
+        &registry,
+        &mut session,
+        "observe.topology",
+        json!({ "body_id": body_id, "kind": "edges" }),
+    );
+    assert_eq!(edges_resp["total"], json!(12));
+    assert_eq!(edges_resp["truncated"], json!(false));
+    let top_edge_ids: Vec<u64> = edges_resp["edges"]
+        .as_array()
+        .expect("edges")
+        .iter()
+        .filter(|e| {
+            let z0 = e["start"][2].as_f64().unwrap_or_default();
+            let z1 = e["end"][2].as_f64().unwrap_or_default();
+            (z0 - 5.0).abs() < 1e-6 && (z1 - 5.0).abs() < 1e-6
+        })
+        .map(|e| e["edge_id"].as_u64().expect("edge_id"))
+        .collect();
+    assert_eq!(
+        top_edge_ids.len(),
+        4,
+        "box must have 4 top edges: {edges_resp}"
+    );
+
+    // 3. Apply `doc.fillet` on a discovered length-20 top edge and verify exact closed-form volume.
+    let long_top_edge = edges_resp["edges"]
+        .as_array()
+        .expect("edges")
+        .iter()
+        .find(|e| {
+            let z0 = e["start"][2].as_f64().unwrap_or_default();
+            let z1 = e["end"][2].as_f64().unwrap_or_default();
+            let len = e["length"].as_f64().unwrap_or_default();
+            (z0 - 5.0).abs() < 1e-6 && (z1 - 5.0).abs() < 1e-6 && (len - 20.0).abs() < 1e-6
+        })
+        .expect("length-20 top edge");
+    let edge_id = long_top_edge["edge_id"].as_u64().expect("edge_id");
+    let _filleted = call_headless(
+        &registry,
+        &mut session,
+        "doc.fillet",
+        json!({ "id": body_id, "edge_ids": [edge_id], "radius": 1.0 }),
+    );
+    let after = call_headless(&registry, &mut session, "observe.report", json!({}));
+    let after_vol = after["volume"].as_f64().expect("after vol");
+    let expected_vol = 2000.0 - 20.0 * (1.0 - std::f64::consts::FRAC_PI_4);
+    assert!(
+        (after_vol - expected_vol).abs() < 1e-3,
+        "expected exact filleted volume {expected_vol}, got {after_vol}"
+    );
+}
