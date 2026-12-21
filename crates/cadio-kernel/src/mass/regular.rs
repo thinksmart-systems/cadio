@@ -1,7 +1,7 @@
 //! Signed strips inside a regular NURBS chart.
 use super::{Capability, GAUSS, KernelError, spans};
 use crate::nurbs::{TrimProjection, evaluate};
-use cadio_model::{Body, Face, NurbsSurface, Vector3};
+use cadio_model::{Body, Face, NurbsSurface, PCurve, Vector3};
 
 // Green's theorem with a primitive integrated from u_min to the edge.
 // The two partials include the Jacobian.
@@ -17,18 +17,30 @@ pub(super) fn terms(
         return Ok(None);
     };
     if ring.coedges.is_empty()
-        || ring.coedges.iter().all(
-            |c| matches!(c.pcurve,Some(ref trim) if !matches!(trim,cadio_model::PCurve::Nurbs2(_))),
-        )
         || crate::nurbs_intersect::closes_along(surface.as_ref(), true)
         || crate::nurbs_intersect::closes_along(surface.as_ref(), false)
     {
         return Ok(None);
     }
+    // A straight line in parameter space can bound a curved wall. Only
+    // defer to whole-patch or polar quadrature if the trims cover it.
+    let analytic = ring
+        .coedges
+        .iter()
+        .all(|c| !matches!(c.pcurve, None | Some(PCurve::Nurbs2(_))));
+    if analytic
+        && !matches!(
+            super::patch_region(body, face, surface),
+            crate::nurbs::Region::Trimmed
+        )
+    {
+        return Ok(None);
+    }
     integrate(
         body,
-        ring,
+        face,
         surface,
+        (!analytic).then(|| TrimProjection::new(surface)),
         face.tolerance.linear().max(body.tolerance.linear()),
     )
     .map(Some)
@@ -42,47 +54,94 @@ pub(super) fn terms(
 
 fn integrate(
     body: &Body,
-    ring: &cadio_model::Loop,
+    face: &Face,
     surface: &NurbsSurface,
+    projection: Option<TrimProjection<'_>>,
     tolerance: f64,
 ) -> Option<(f64, f64)> {
-    let projection = TrimProjection::new(surface);
     let mut area = 0.;
     let mut term = 0.;
-    for c in &ring.coedges {
+    let mut corners = std::collections::BTreeMap::new();
+    for c in &face.loops.first()?.coedges {
         let edge = body.edge(c.edge)?;
         let curve = body.curve(edge.curve)?;
         let sense = body.edge_curve_sense(edge);
         let sign = if c.sense == sense { 1. } else { -1. };
-        // Integrate a closed wire. A small endpoint mismatch would
-        // otherwise multiply the full width of the supporting patch.
-        // The walk below follows the stored curve, before coedge sense.
+        let trim = if projection.is_none() {
+            let trim = c.pcurve.as_ref()?;
+            let support = body.surface(face.surface)?;
+            if !crate::pcurve::agrees(support, curve, trim, edge.tolerance.linear()) {
+                return None;
+            }
+            Some(trim)
+        } else {
+            None
+        };
+
+        // Close the walk at the shared vertices in stored curve order.
+        // Even a tolerance-sized gap would multiply the full strip width.
         let mut ends = edge.vertices;
         if sense == cadio_model::Sense::Reversed {
             ends.reverse();
         }
-        let corner = |i: usize| {
+        let mut corner = |i: usize| {
             let vertex = body.vertex(ends[i])?;
             let limit = vertex.tolerance.linear();
-            let end = curve.point_at(i as f64);
             // A closed curve can start anywhere along its seam.
-            let shared = if ends[0] == ends[1] {
+            let closed = ends[0] == ends[1];
+            let shared = if closed {
                 curve.point_at(0.)
             } else {
                 vertex.point
             };
-            if end.distance(shared) > limit {
+            if curve.point_at(i as f64).distance(shared) > limit {
                 return None;
             }
-            projection.parameters(shared, limit)
+            if !closed && let Some(&uv) = corners.get(&vertex.id) {
+                return Some(uv);
+            }
+            let uv = if let Some(projection) = &projection {
+                projection.parameters(shared, limit)?
+            } else {
+                // Refine from the stated branch. A global projection can
+                // jump to another branch near a pole.
+                let seed = trim?.point_at(if closed { 0. } else { i as f64 });
+                let ([u0, u1], [v0, v1]) = surface.domain();
+                let (gap, u, v) = crate::surface_eval::refine_spline(
+                    surface,
+                    shared.into(),
+                    (seed.x, seed.y),
+                    (u0, u1),
+                    (v0, v1),
+                )?;
+                (gap <= limit).then_some((u, v))?
+            };
+            if !closed {
+                corners.insert(vertex.id, uv);
+            }
+            Some(uv)
         };
-        let (a, t) = projected_terms(
-            surface,
-            &projection,
-            curve,
-            [corner(0)?, corner(1)?],
-            tolerance,
-        )?;
+        let endpoints = [corner(0)?, corner(1)?];
+        let (a, t) = boundary_terms(surface, tolerance, |count| {
+            let mut points = if let Some(projection) = &projection {
+                let (gap, points) = projection.sample_curve(curve, count)?;
+                if gap > tolerance {
+                    return None;
+                }
+                points
+            } else {
+                let trim = trim?;
+                (0..=count)
+                    .map(|i| {
+                        let p = trim.point_at(f64::from(i) / f64::from(count));
+                        (p.x, p.y)
+                    })
+                    .collect()
+            };
+            *points.first_mut()? = endpoints[0];
+            *points.last_mut()? = endpoints[1];
+            Some(points)
+        })?;
         area += sign * a;
         term += sign * t;
     }
@@ -92,20 +151,13 @@ fn integrate(
 /// On each knot span both the projected chord and the midpoint strip
 /// have a leading quadratic error. Cancel it using nested walks and
 /// check convergence in physical units for both area and flux.
-fn projected_terms(
+fn boundary_terms(
     surface: &NurbsSurface,
-    projection: &TrimProjection<'_>,
-    curve: &cadio_model::CurveDef,
-    ends: [(f64, f64); 2],
     tolerance: f64,
+    sample: impl Fn(u32) -> Option<Vec<(f64, f64)>>,
 ) -> Option<(f64, f64)> {
     for level in 0..=6 {
-        let (gap, mut points) = projection.sample_curve(curve, 64 << level)?;
-        if gap > tolerance {
-            return None;
-        }
-        *points.first_mut()? = ends[0];
-        *points.last_mut()? = ends[1];
+        let points = sample(64 << level)?;
         // A boundary moving by the linear tolerance sweeps a strip
         // of that width. Flux also scales with distance to the origin.
         let mut length = 0.;

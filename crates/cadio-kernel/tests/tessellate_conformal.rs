@@ -1243,8 +1243,7 @@ fn a_regular_patch_meets_an_edge_sampled_neighbour_without_a_t_junction() {
     }
 }
 
-#[test]
-fn curved_sides_are_sampled_across_the_entire_boundary_strip() {
+fn bulging_block() -> Body {
     use cadio_model::{NurbsCurve, NurbsSurface};
     // A box 4 x 2 x 2 with the wall x(z) = 2 + 1.5 (1-z²).
     let tol = Tolerance::default();
@@ -1295,8 +1294,137 @@ fn curved_sides_are_sampled_across_the_entire_boundary_strip() {
     }
     cadio_kernel::pcurve::fill_pcurves(&mut body);
     cadio_kernel::validate::validate(&body).expect("solid with a curved wall");
+    body
+}
+
+#[test]
+fn curved_sides_are_sampled_across_the_entire_boundary_strip() {
+    let body = bulging_block();
+    let tol = Tolerance::default();
     let mesh = tessellate(&body, tol).expect("conforming mesh");
     assert!(is_closed(&mesh));
     let volume = mesh_volume(&mesh);
     assert!((volume - 20.).abs() < 0.002, "mesh {volume}");
+}
+
+// Extend the support to z = ±2 while the coedges still bound z = ±1.
+fn extended_panel() -> Body {
+    let mut body = bulging_block();
+    let face = body.shells[0]
+        .faces
+        .iter_mut()
+        .find(|face| matches!(&body.surfaces[face.surface.0], SurfaceDef::Nurbs(_)))
+        .expect("panel");
+    let SurfaceDef::Nurbs(panel) = &mut body.surfaces[face.surface.0] else {
+        unreachable!()
+    };
+    for row in &mut panel.control {
+        let y = row[0].y;
+        *row = vec![
+            Point3::new(-2.5, y, -2.),
+            Point3::new(9.5, y, 0.),
+            Point3::new(-2.5, y, 2.),
+        ];
+    }
+    for c in &mut face.loops[0].coedges {
+        let e = body.edges.iter().find(|e| e.id == c.edge).expect("edge");
+        let uv = |t| {
+            let p = body.curves[e.curve.0].point_at(t);
+            Point2::new((p.y + 1.) / 2., (p.z + 2.) / 4.)
+        };
+        c.pcurve = Some(cadio_model::PCurve::Line2 {
+            from: uv(0.),
+            to: uv(1.),
+        });
+    }
+    cadio_kernel::validate::validate(&body).expect("bounded panel");
+    body
+}
+
+#[test]
+fn extending_a_panel_beyond_the_contact_rails_preserves_area_and_volume() {
+    // Integrate 2*(4+1.5*(1-z²)) for volume and 2*sqrt(1+9z²) for the wall.
+    let expected = 40. + 2. * (10_f64.sqrt() + 3_f64.asinh() / 3.);
+    for body in [bulging_block(), extended_panel()] {
+        let v = mass::try_volume(&body).expect("volume");
+        let a = mass::try_area(&body).expect("area");
+        assert!((v - 20.).abs() < 1e-8, "volume {v}");
+        assert!((a - expected).abs() < 1e-7, "area {a}");
+    }
+}
+
+#[test]
+fn a_trim_separated_from_its_support_has_no_trustworthy_measure() {
+    let mut body = extended_panel();
+    for surface in &mut body.surfaces {
+        if let SurfaceDef::Nurbs(panel) = surface {
+            for row in &mut panel.control {
+                row[1].x += 0.1;
+            }
+        }
+    }
+    assert!(cadio_kernel::validate::validate(&body).is_err());
+    assert!(mass::try_volume(&body).is_err());
+    assert!(mass::try_area(&body).is_err());
+}
+
+#[test]
+fn reversing_edge_storage_keeps_the_same_trim_walk() {
+    let mut body = extended_panel();
+    let edge = body
+        .edges
+        .iter_mut()
+        .find(|e| {
+            matches!(body.curves[e.curve.0], CurveDef::Nurbs(_))
+                && body.curves[e.curve.0].point_at(0.).y > 0.
+        })
+        .expect("outer rail");
+    edge.vertices.reverse();
+    for face in &mut body.shells[0].faces {
+        for coedge in &mut face.loops[0].coedges {
+            if coedge.edge == edge.id {
+                coedge.sense = coedge.sense.flipped();
+            }
+        }
+    }
+    cadio_kernel::validate::validate(&body).expect("same boundary");
+    let v = mass::try_volume(&body).expect("volume");
+    assert!((v - 20.).abs() < 1e-8, "volume {v}");
+}
+
+#[test]
+fn a_shared_corner_closes_analytic_trim_walks_on_a_wide_support() {
+    use cadio_model::PCurve;
+    let mut body = extended_panel();
+    let face = body.shells[0]
+        .faces
+        .iter_mut()
+        .find(|face| matches!(&body.surfaces[face.surface.0], SurfaceDef::Nurbs(_)))
+        .unwrap();
+    let SurfaceDef::Nurbs(panel) = &mut body.surfaces[face.surface.0] else {
+        unreachable!()
+    };
+    // Extend the support along y, leaving the part between -1 and +1.
+    for p in &mut panel.control[0] {
+        p.y = -1023.;
+    }
+    for c in &mut face.loops[0].coedges {
+        let Some(PCurve::Line2 { from, to }) = &mut c.pcurve else {
+            unreachable!()
+        };
+        for p in [&mut *from, &mut *to] {
+            p.x = 1. - (1. - p.x) / 512.;
+        }
+        if from.x == 1. && to.x == 1. {
+            // Move one end within tolerance. Leaving this gap would
+            // integrate a strip across the entire 1024 mm support.
+            to.y += body.tolerance.linear() / 32.;
+        }
+    }
+    cadio_kernel::validate::validate(&body).expect("admissible trim");
+    let expected = 40. + 2. * (10_f64.sqrt() + 3_f64.asinh() / 3.);
+    let a = mass::try_area(&body).expect("area");
+    let v = mass::try_volume(&body).expect("volume");
+    assert!((a - expected).abs() < 1e-7, "area {a}, volume {v}");
+    assert!((v - 20.).abs() < 1e-8, "volume {v}");
 }
