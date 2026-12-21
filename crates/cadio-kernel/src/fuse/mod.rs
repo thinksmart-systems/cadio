@@ -510,11 +510,6 @@ pub(crate) fn fuse_region(
         return Ok(None);
     }
     let kept = merge_cells(kept, tolerance);
-    let kept = if operation == BooleanOperation::Intersection {
-        kept
-    } else {
-        split_far_caps(kept, tolerance)
-    };
     let kept = upright_frames(kept);
     let next_id = max_entity_id(a).max(max_entity_id(b)) + 1;
     let mut built = assemble_cells(
@@ -1038,7 +1033,7 @@ fn split_solid_by_sheet_with_options(
                 }
                 cells.push(cap);
             }
-            let cells = split_far_caps(merge_cells(cells, tolerance), tolerance);
+            let cells = merge_cells(cells, tolerance);
             let cells = upright_frames(cells);
             let built = assemble_cells(
                 &cells,

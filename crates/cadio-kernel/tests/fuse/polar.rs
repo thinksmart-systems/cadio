@@ -185,3 +185,43 @@ fn a_stated_longitude_interval_preserves_both_hemisphere_extents() {
         assert!((low..=high).contains(&point.z));
     }
 }
+
+#[test]
+fn a_large_cap_keeps_one_trim_and_both_source_faces_through_the_next_cut() {
+    use cadio_kernel::cell_tracker::CellTracker;
+    use cadio_kernel::tessellate::mesh_volume;
+
+    let tol = Tolerance::default();
+    let a = sphere_ball(Point3::new(0., 0., 0.), 1.);
+    for offset in [0.001, 1.] {
+        let mut b = sphere_ball(Point3::new(0., 0., offset), 1.);
+        b.shells[0].faces[0].id = id(20);
+        b.shells[0].faces[1].id = id(21);
+        let union = general_fuse(&a, &b, BooleanOperation::Union, tol).expect("joined caps");
+        let solid = &union.body;
+        assert_solid(solid, "two major caps");
+        assert_eq!(solid.shells[0].faces.len(), 2);
+        assert_eq!(solid.edges.len(), 1, "only the intersection circle remains");
+
+        let h = 1. + offset / 2.;
+        let volume = 2. * PI * h * h * (1. - h / 3.);
+        assert!((weigh(solid) - volume).abs() < 1e-7);
+        assert!((mass::area(solid) - 4. * PI * h).abs() < 1e-7);
+        let mesh = tessellate(solid, tol).expect("oriented cap meshes");
+        assert!((mesh_volume(&mesh) - volume).abs() < 0.002 * volume);
+
+        let tool = sphere_ball(Point3::new(0., 0., offset + 1.), 1.);
+        let cut = general_fuse(solid, &tool, BooleanOperation::Removal, tol)
+            .expect("the next cut removes a lens from the upper cap");
+        assert_solid(&cut.body, "retrimmed cap");
+        assert!((weigh(&cut.body) - (volume - 5. * PI / 12.)).abs() < 1e-7);
+
+        let mut tracker = CellTracker::new();
+        tracker.push_journal_with_bodies(&union.journal, &a, solid);
+        tracker.push_journal_with_bodies(&cut.journal, solid, &cut.body);
+        let lower = tracker.equivalent_cells(id(10));
+        assert_eq!(lower.len(), 1);
+        assert_eq!(lower, tracker.equivalent_cells(id(11)));
+        assert!(cut.body.shells[0].faces.iter().any(|f| f.id == lower[0]));
+    }
+}

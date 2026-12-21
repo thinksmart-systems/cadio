@@ -30,35 +30,14 @@ pub(crate) fn sphere_cap(
     if trim.len() < 3 {
         return Err(refuse("the spherical face's trim has no measurable ring"));
     }
-    // The cap turns about the line from the sphere's centre to the trim's middle. A ring that
-    // passes through the centre leaves two equal halves, and the loops do not say which one the
-    // face is, so that face is refused rather than guessed.
-    let middle = trim.iter().fold(Vector3::new(0.0, 0.0, 0.0), |sum, point| {
-        sum + Vector3::from(*point)
-    }) * (1.0 / trim.len() as f64);
-    let from_centre = middle - Vector3::from(centre);
-    let thin = from_centre.length() <= tolerance.linear();
-    // A ring that passes through the centre still names which half it bounds: its own winding about
-    // the sphere's outward side. The face's sense says which way that is, so a ball is two
-    // hemispheres whose loops wind the same way and whose poles point opposite.
-    let axis = match from_centre.normalized() {
-        Some(axis) if !thin => axis,
-        _ => match polygon_area_vector(trim).normalized() {
-            Some(normal) if face.sense == cadio_model::Sense::Forward => normal,
-            Some(normal) => normal * -1.0,
-            None => {
-                return Err(refuse(
-                    "the spherical face's trim has no plane, so the face does not say which half \
-                     of the sphere it is",
-                ));
-            }
-        },
-    };
-    let phi_max = if thin {
-        std::f64::consts::FRAC_PI_2
-    } else {
-        (from_centre.length() / radius).clamp(-1.0, 1.0).acos()
-    };
+    // Winding names the included pole. The trim plane's signed
+    // offset distinguishes a minor cap from its larger complement.
+    let axis = polygon_area_vector(trim)
+        .normalized()
+        .ok_or_else(|| refuse("the spherical trim has no oriented area"))?
+        * face.sense.sign();
+    let height = trim.iter().map(|p| (*p - centre).dot(axis)).sum::<f64>() / trim.len() as f64;
+    let phi_max = (height / radius).clamp(-1.0, 1.0).acos();
     if phi_max <= 1e-9 || phi_max >= std::f64::consts::PI - 1e-9 {
         return Err(refuse(
             "the spherical face is a whole sphere, so there is no trim to end its rings on",
@@ -134,16 +113,7 @@ pub(crate) fn sphere_cap(
     }
     // The whole patch is flipped at most once. Flipping a triangle on its own would leave a quad
     // whose halves disagree, closing the boundary and opening the diagonal.
-    // When the pole came from the ring's own winding it already points to the face's outside — the
-    // sense chose it — so the winding follows it; a pole taken from the trim's middle is the
-    // surface's outward direction only for a forward face.
-    // The cap's own outside is the way its pole points when the face is forward, and the
-    // opposite direction when the face is a true reversed sphere (cavity/shell/planar-rim).
-    let outward = if face.sense == cadio_model::Sense::Forward {
-        axis
-    } else {
-        axis * -1.0
-    };
+    let outward = axis * face.sense.sign();
     let agreement: f64 = triangles
         .iter()
         .map(|t| {
