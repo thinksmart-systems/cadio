@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::io::BufReader;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -32,7 +32,8 @@ use crate::agent::ap_wire::{
     ApRequest, ApResponse, ErrorCode, Fid, FileKind, MAX_WIRE_FRAME_BYTES, OpenMode, Qid, Stat,
     WireResponseFrame, read_request_frame, write_response_frame,
 };
-use crate::agent::{AgentCore, Request};
+use crate::agent::policy::intersect_allow_paths;
+use crate::agent::{AgentCore, Request, Response};
 use crate::session::plan::Plan;
 
 /// Lifecycle phase of the lightweight `⌘K` Alan command bar.
@@ -533,6 +534,7 @@ impl Drop for AlanWorker {
 /// UI-thread `/mnt/cadio` `aP` state dispatching directly against the live `Workbench`.
 struct WindowApState {
     core: Rc<RefCell<AgentCore>>,
+    root_allow: Vec<PathBuf>,
     fids: BTreeMap<Fid, WindowFidState>,
     last_ctl: Vec<u8>,
     last_plan: Vec<u8>,
@@ -666,12 +668,24 @@ impl WindowApState {
         fids.insert(Fid::ROOT, WindowFidState::at(NodeId::Root));
         Self {
             core,
+            root_allow: Vec::new(),
             fids,
             last_ctl: Vec::new(),
             last_plan: Vec::new(),
             state_generation: 0,
             last_seen_revision: 0,
         }
+    }
+
+    fn effective_ceiling(&self, wb: &Workbench) -> Vec<PathBuf> {
+        if !self.root_allow.is_empty() {
+            return self.root_allow.clone();
+        }
+        wb.session()
+            .path()
+            .and_then(|path| Path::new(path).parent().map(Path::to_path_buf))
+            .into_iter()
+            .collect()
     }
 
     fn reset_fids(&mut self) {
@@ -951,18 +965,22 @@ impl WindowApState {
             NodeId::Ctl => {
                 let ctl: CtlRequest =
                     serde_json::from_slice(payload).map_err(|_| ErrorCode::BadRequest)?;
+                let ceiling = self.effective_ceiling(wb);
                 let before_rev = wb.session().revision();
                 let before_undo = wb.session().undo_depth();
-                let resp = wb.answer_agent(
-                    &mut self.core.borrow_mut(),
-                    Request {
-                        id: ctl.id,
-                        params: ctl.params,
-                        token: String::new(),
-                        if_revision: ctl.if_revision,
-                        allow_paths: ctl.allow_paths,
-                    },
-                );
+                let resp = match intersect_allow_paths(&ceiling, &ctl.allow_paths) {
+                    Ok(allow_paths) => wb.answer_agent(
+                        &mut self.core.borrow_mut(),
+                        Request {
+                            id: ctl.id,
+                            params: ctl.params,
+                            token: String::new(),
+                            if_revision: ctl.if_revision,
+                            allow_paths,
+                        },
+                    ),
+                    Err(message) => Response::refused("path_refused", message),
+                };
                 if resp.ok {
                     let after_rev = wb.session().revision();
                     let after_undo = wb.session().undo_depth();
@@ -986,6 +1004,7 @@ impl WindowApState {
                 let params = serde_json::to_value(&plan).map_err(|_| ErrorCode::BadRequest)?;
                 let before_rev = wb.session().revision();
                 let before_undo = wb.session().undo_depth();
+                let ceiling = self.effective_ceiling(wb);
                 let resp = wb.answer_agent(
                     &mut self.core.borrow_mut(),
                     Request {
@@ -993,7 +1012,7 @@ impl WindowApState {
                         params,
                         token: String::new(),
                         if_revision: None,
-                        allow_paths: Vec::new(),
+                        allow_paths: ceiling,
                     },
                 );
                 if resp.ok {

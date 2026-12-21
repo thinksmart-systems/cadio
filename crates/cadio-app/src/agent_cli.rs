@@ -4,7 +4,7 @@
 //! is listening, `call` sends one command, `journal` reads what has been carried. An MCP client uses
 //! the bridge instead; this is what a shell script and a person use.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::agent::{ApServer, CadioApFs, Host, Request, channel};
 
@@ -21,7 +21,7 @@ pub fn run(args: Vec<String>) {
             eprintln!(
                 "usage: cadio agent <serve|ap|status|call|journal>\n\
                  \x20 serve [--document <path>]                     run a headless host and open the channel\n\
-                 \x20 ap [--document <path>] [--socket <path>]      export /mnt/cadio as an aP FileServer\n\
+                 \x20 ap [--document <path>] [--socket <path>] [--allow <dir>]  export /mnt/cadio as an aP FileServer\n\
                  \x20 status                                        what is listening\n\
                  \x20 call <id> [<json>]                            send one command to the running channel\n\
                  \x20 journal                                       read what the channel has carried\n\
@@ -244,6 +244,7 @@ fn serve_ap(args: Vec<String>) {
     let mut args = args.into_iter();
     let mut document: Option<PathBuf> = None;
     let mut socket: Option<PathBuf> = None;
+    let mut allow: Vec<PathBuf> = Vec::new();
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--document" => {
@@ -252,11 +253,22 @@ fn serve_ap(args: Vec<String>) {
             "--socket" => {
                 socket = args.next().map(PathBuf::from);
             }
+            "--allow" => {
+                allow.extend(args.next().map(PathBuf::from));
+            }
             other => {
                 eprintln!("unknown option `{other}`");
                 std::process::exit(2);
             }
         }
+    }
+    if allow.is_empty() {
+        allow = document
+            .as_ref()
+            .and_then(|path| path.parent().map(Path::to_path_buf))
+            .or_else(|| std::env::current_dir().ok())
+            .into_iter()
+            .collect();
     }
 
     let mut host = Host::new();
@@ -296,7 +308,7 @@ fn serve_ap(args: Vec<String>) {
     });
     println!("listening on {}", server.socket().display());
 
-    let fs = CadioApFs::new(host);
+    let fs = CadioApFs::new(host).with_allow_paths(allow);
     if let Err(error) = server.serve(fs) {
         eprintln!("the aP FileServer stopped: {error}");
         std::process::exit(1);

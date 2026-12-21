@@ -162,30 +162,71 @@ fn a_notification_is_never_answered() {
 }
 
 #[test]
-fn a_call_takes_the_allow_paths_the_client_states() {
+fn raw_tools_narrows_allow_paths_and_rejects_out_of_bounds_widening() {
     let mut backend = owned();
-    let directory = std::env::temp_dir().join(format!("cadio-mcp-allow-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).expect("a folder");
-    let wanted = directory.join("from-mcp.cadio");
-    let answers = exchange(
+    let root = std::env::temp_dir().join(format!("cadio-mcp-allow-{}", std::process::id()));
+    let sub = root.join("sub");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&sub).expect("a folder");
+    let narrowed_file = sub.join("from-mcp.cadio");
+    let escaped_file = root.join("outside-sub.cadio");
+
+    // 1. Out-of-bounds widening to `/etc` or `/` is deterministically refused.
+    let refused = exchange(
+        &mut backend,
+        &[
+            call_tool(
+                1,
+                "doc.save",
+                json!({
+                    "path": "/etc/cadio-raw-escape.cadio",
+                    "allow_paths": ["/etc"],
+                }),
+            ),
+            call_tool(
+                2,
+                "doc.save",
+                json!({
+                    "path": escaped_file.display().to_string(),
+                    "allow_paths": ["/"],
+                }),
+            ),
+        ],
+        std::slice::from_ref(&sub),
+    );
+    for (idx, answer) in refused.iter().enumerate() {
+        assert_eq!(
+            answer["result"]["isError"],
+            json!(true),
+            "call {idx}: {answer:?}"
+        );
+        assert_eq!(
+            answer["result"]["structuredContent"]["kind"],
+            json!("path_refused"),
+            "call {idx}: {answer:?}"
+        );
+    }
+    assert!(!escaped_file.exists(), "escaped file must not be written");
+
+    // 2. Narrowing to a subdirectory inside the server ceiling succeeds.
+    let allowed = exchange(
         &mut backend,
         &[call_tool(
-            1,
+            3,
             "doc.save",
             json!({
-                "path": wanted.display().to_string(),
-                "allow_paths": [directory.display().to_string()],
+                "path": narrowed_file.display().to_string(),
+                "allow_paths": [sub.display().to_string()],
             }),
         )],
-        // The bridge's own policy allows something else entirely; the call's policy wins.
-        &[PathBuf::from("/tmp/cadio-mcp-not-this")],
+        std::slice::from_ref(&root),
     );
-    assert_eq!(answers[0]["result"]["isError"], json!(false), "{answers:?}");
+    assert_eq!(allowed[0]["result"]["isError"], json!(false), "{allowed:?}");
     assert!(
-        wanted.exists(),
-        "the file was written where the call allowed"
+        narrowed_file.exists(),
+        "narrowed allow_paths inside ceiling must succeed"
     );
-    let _ = std::fs::remove_dir_all(&directory);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -998,4 +1039,190 @@ fn cadio_eval_rejects_nested_plan_and_indirect_dispatch_before_mutation() {
     )
     .expect("inspect JSON");
     assert_eq!(inspect_resp["revision"], json!(0), "{inspect_resp}");
+}
+
+#[test]
+fn cadio_eval_and_plan_run_enforce_allow_paths_ceiling_and_preserve_outer_journal() {
+    let mut backend = owned();
+    let root = std::env::temp_dir().join(format!("cadio-mcp-ceiling-{}", std::process::id()));
+    let sub = root.join("sub");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&sub).expect("sub dir");
+    let ok_step = sub.join("ok.step");
+
+    // 1. `cadio_eval` rejects widening to `/etc` or `/` before mutating document or disk.
+    // 2. `cmd_exec("plan.run")` rejects widening `plan.allow_paths` to `/etc` or `/`.
+    // 3. `cadio_eval` allows narrowing to `sub` inside `root`.
+    // 4. `cmd_exec("plan.run")` preserves outer `agent.journal` entries.
+    let answers = exchange_compact(
+        &mut backend,
+        &[
+            call_tool(
+                1,
+                "cadio_eval",
+                json!({
+                    "steps": [{ "id": "doc.create_body", "params": { "width": 10.0, "height": 10.0, "below": 5.0, "above": 5.0 } }],
+                    "out": ["/etc/cadio-eval-escape.step"],
+                    "allow_paths": ["/etc"],
+                }),
+            ),
+            call_tool(
+                2,
+                "cadio_eval",
+                json!({
+                    "steps": [{ "id": "doc.create_body", "params": { "width": 10.0, "height": 10.0, "below": 5.0, "above": 5.0 } }],
+                    "allow_paths": ["/"],
+                }),
+            ),
+            call_tool(
+                3,
+                "cmd_exec",
+                json!({
+                    "id": "plan.run",
+                    "params": {
+                        "steps": [{ "id": "doc.save", "params": { "path": "/etc/cadio-plan-escape.cadio" } }],
+                        "allow_paths": ["/etc"],
+                    }
+                }),
+            ),
+            call_tool(
+                4,
+                "cmd_exec",
+                json!({
+                    "id": "plan.run",
+                    "params": {
+                        "steps": [{ "id": "doc.save", "params": { "path": "/etc/cadio-plan-root.cadio" } }],
+                        "allow_paths": ["/"],
+                    }
+                }),
+            ),
+            call_tool(
+                5,
+                "cadio_eval",
+                json!({
+                    "steps": [{ "id": "doc.create_body", "params": { "width": 10.0, "height": 10.0, "below": 5.0, "above": 5.0 } }],
+                    "out": [ok_step.display().to_string()],
+                    "allow_paths": [sub.display().to_string()],
+                }),
+            ),
+            call_tool(
+                6,
+                "cmd_exec",
+                json!({
+                    "id": "plan.run",
+                    "params": {
+                        "steps": [{ "id": "agent.journal", "params": {} }],
+                    }
+                }),
+            ),
+        ],
+        std::slice::from_ref(&root),
+    );
+
+    for idx in 0..4 {
+        let resp: Value = serde_json::from_str(
+            answers[idx]["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text"),
+        )
+        .expect("json");
+        assert_eq!(resp["ok"], json!(false), "call {idx}: {resp}");
+        assert_eq!(
+            resp["refusal"]["kind"],
+            json!("path_refused"),
+            "call {idx}: {resp}"
+        );
+    }
+
+    let ok_resp: Value = serde_json::from_str(
+        answers[4]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("ok eval text"),
+    )
+    .expect("ok eval json");
+    assert_eq!(ok_resp["ok"], json!(true), "{ok_resp}");
+    assert!(ok_step.exists(), "narrowed cadio_eval export must succeed");
+
+    let journal_plan: Value = serde_json::from_str(
+        answers[5]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("plan journal text"),
+    )
+    .expect("plan journal json");
+    assert_eq!(journal_plan["ok"], json!(true), "{journal_plan}");
+    let entries = journal_plan["results"][0]["result"]["steps"][0]["result"]["entries"]
+        .as_array()
+        .unwrap_or_else(|| panic!("missing outer journal entries inside plan.run: {journal_plan}"));
+    assert!(
+        !entries.is_empty(),
+        "plan.run must preserve outer agent.journal entries: {journal_plan}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn relative_server_ceiling_normalizes_for_generated_plans_while_rejecting_relative_client_scope() {
+    let mut backend = owned();
+    let answers = exchange_compact(
+        &mut backend,
+        &[
+            // Multi-step `cmd_exec` generates an internal `plan.run` carrying the server ceiling.
+            call_tool(
+                1,
+                "cmd_exec",
+                json!({
+                    "steps": [
+                        { "id": "doc.create_body", "params": { "width": 10.0, "height": 10.0, "below": 5.0, "above": 5.0 } },
+                        { "id": "observe.document", "params": {} }
+                    ]
+                }),
+            ),
+            // `cadio_eval` without client `allow_paths` inherits the normalized server ceiling.
+            call_tool(
+                2,
+                "cadio_eval",
+                json!({
+                    "steps": [
+                        { "id": "doc.create_body", "params": { "width": 5.0, "height": 5.0, "below": 2.0, "above": 2.0 } }
+                    ]
+                }),
+            ),
+            // Explicit relative client `allow_paths` is still rejected fail-closed.
+            call_tool(
+                3,
+                "cadio_eval",
+                json!({
+                    "steps": [{ "id": "observe.document", "params": {} }],
+                    "allow_paths": ["."],
+                }),
+            ),
+        ],
+        &[PathBuf::from(".")],
+    );
+
+    let batch_resp: Value = serde_json::from_str(
+        answers[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("batch text"),
+    )
+    .expect("batch json");
+    assert_eq!(batch_resp["ok"], json!(true), "{batch_resp}");
+
+    let eval_ok: Value = serde_json::from_str(
+        answers[1]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("eval ok text"),
+    )
+    .expect("eval ok json");
+    assert_eq!(eval_ok["ok"], json!(true), "{eval_ok}");
+
+    let eval_rel: Value = serde_json::from_str(
+        answers[2]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("eval rel text"),
+    )
+    .expect("eval rel json");
+    assert_eq!(eval_rel["ok"], json!(false), "{eval_rel}");
+    assert_eq!(eval_rel["refusal"]["kind"], json!("path_refused"));
 }

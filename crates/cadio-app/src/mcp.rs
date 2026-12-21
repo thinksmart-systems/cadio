@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::agent::journal::digest;
+use crate::agent::policy::narrow_optional_allow_paths;
 use crate::agent::{Host, Request, Response, channel};
 use crate::session::{Registry, builtin};
 
@@ -246,18 +247,13 @@ fn serve_raw<R: BufRead, W: Write>(
                         map.remove("if_revision");
                         map.remove("allow_paths");
                     }
-                    let allow_paths = arguments
-                        .get("allow_paths")
-                        .and_then(Value::as_array)
-                        .map(|paths| {
-                            paths
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .map(PathBuf::from)
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_else(|| allow.to_vec());
-                    let response = backend.call(&name, parameters, if_revision, allow_paths);
+                    let response =
+                        match narrow_optional_allow_paths(allow, arguments.get("allow_paths")) {
+                            Ok(allow_paths) => {
+                                backend.call(&name, parameters, if_revision, allow_paths)
+                            }
+                            Err(message) => Response::refused("path_refused", message),
+                        };
                     let body = if response.ok {
                         response.result.clone().unwrap_or(Value::Null)
                     } else {

@@ -98,6 +98,18 @@ impl Policy {
         }
     }
 
+    /// Narrow an outer/server `allow_paths` ceiling against a caller's requested `allow_paths`.
+    ///
+    /// Every requested path must be absolute and canonicalize inside at least one ceiling folder.
+    /// Any widening, relative path, symlink escape, or non-empty request against an empty ceiling
+    /// fails closed with an error.
+    pub fn intersect_allow_paths(
+        ceiling: &[PathBuf],
+        requested: &[PathBuf],
+    ) -> Result<Vec<PathBuf>, String> {
+        intersect_allow_paths(ceiling, requested)
+    }
+
     /// Every path this call names must resolve inside the allowed folders.
     ///
     /// A relative path is refused rather than resolved: the channel's working directory is not the
@@ -168,6 +180,107 @@ impl Policy {
             }
         }
         Ok(())
+    }
+}
+
+/// Resolve server-configured `allow_paths` ceiling entries to canonical absolute paths.
+///
+/// Relative server flags (such as `--allow .`) are anchored to the server's working directory
+/// before canonicalization so generated plans carry absolute paths while client-supplied
+/// relative `allow_paths` remain rejected.
+pub fn normalize_ceiling(ceiling: &[PathBuf]) -> Vec<PathBuf> {
+    ceiling
+        .iter()
+        .map(|folder| {
+            if folder.is_absolute() {
+                real(folder)
+            } else if let Ok(cwd) = std::env::current_dir() {
+                real(&cwd.join(folder))
+            } else {
+                real(folder)
+            }
+        })
+        .collect()
+}
+
+/// Narrow an outer/server `allow_paths` ceiling against a caller's requested `allow_paths`.
+///
+/// Per-call or nested `allow_paths` may only narrow the ceiling — never replace or widen it.
+/// Every requested path must be absolute and resolve (following symlinks) inside
+/// at least one folder in `ceiling`. Any escape, relative path, or non-empty request when
+/// `ceiling` is empty fails closed.
+pub fn intersect_allow_paths(
+    ceiling: &[PathBuf],
+    requested: &[PathBuf],
+) -> Result<Vec<PathBuf>, String> {
+    if requested.is_empty() {
+        return Ok(Vec::new());
+    }
+    if ceiling.is_empty() {
+        return Err("requested `allow_paths` cannot widen an empty allow_paths ceiling".to_owned());
+    }
+    let resolved_ceiling = normalize_ceiling(ceiling);
+    let mut narrowed = Vec::with_capacity(requested.len());
+    for req in requested {
+        if !req.is_absolute() {
+            return Err(format!(
+                "requested `allow_paths` entry `{}` is a relative path; only absolute paths \
+                 inside the allowed ceiling are permitted",
+                req.display()
+            ));
+        }
+        let resolved = real(req);
+        let inside = resolved_ceiling
+            .iter()
+            .any(|folder| resolved == *folder || resolved.starts_with(folder));
+        if !inside {
+            return Err(format!(
+                "requested `allow_paths` entry `{}` is outside the allowed ceiling ({})",
+                req.display(),
+                resolved_ceiling
+                    .iter()
+                    .map(|folder| folder.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        narrowed.push(resolved);
+    }
+    Ok(narrowed)
+}
+
+/// Parse a JSON `allow_paths` array fail-closed (rejects non-arrays and non-string entries).
+pub fn parse_allow_paths(value: &Value) -> Result<Vec<PathBuf>, String> {
+    let Some(items) = value.as_array() else {
+        return Err("`allow_paths` must be an array of absolute directory paths".to_owned());
+    };
+    let mut paths = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(text) = item.as_str() else {
+            return Err("every entry in `allow_paths` must be a string path".to_owned());
+        };
+        if text.is_empty() {
+            return Err("`allow_paths` entries must not be empty".to_owned());
+        }
+        paths.push(PathBuf::from(text));
+    }
+    Ok(paths)
+}
+
+/// Narrow an optional JSON `allow_paths` argument against a server ceiling.
+///
+/// When `requested` is `None`, the ceiling is inherited unchanged. When `Some(value)`, the
+/// requested array is parsed fail-closed and intersected with `ceiling`.
+pub fn narrow_optional_allow_paths(
+    ceiling: &[PathBuf],
+    requested: Option<&Value>,
+) -> Result<Vec<PathBuf>, String> {
+    match requested {
+        None => Ok(normalize_ceiling(ceiling)),
+        Some(value) => {
+            let parsed = parse_allow_paths(value)?;
+            intersect_allow_paths(ceiling, &parsed)
+        }
     }
 }
 
@@ -263,5 +376,73 @@ mod source_undo {
                 .is_ok()
         );
         assert!(session.has_design_undo());
+    }
+
+    #[test]
+    fn intersect_allow_paths_narrows_and_fails_closed_on_widening_or_escape() {
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("cadio-intersect-test-{}", std::process::id()));
+        let allowed = base.join("allowed");
+        let sub = allowed.join("sub");
+        let sibling = base.join("allowed_sibling");
+        let outside = base.join("outside");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        // Narrowing to a subdirectory or equal folder succeeds.
+        let narrowed =
+            intersect_allow_paths(std::slice::from_ref(&allowed), std::slice::from_ref(&sub))
+                .expect("subdir inside ceiling");
+        assert_eq!(narrowed, vec![real(&sub)]);
+        assert_eq!(
+            intersect_allow_paths(std::slice::from_ref(&allowed), &[]).expect("empty request"),
+            Vec::<PathBuf>::new()
+        );
+
+        // Empty ceiling rejects any non-empty request.
+        assert!(intersect_allow_paths(&[], std::slice::from_ref(&sub)).is_err());
+        assert_eq!(
+            intersect_allow_paths(&[], &[]).expect("both empty"),
+            Vec::<PathBuf>::new()
+        );
+
+        // Widening to `/`, `/etc`, parent, sibling prefix collision, or relative path is rejected.
+        for escaped in [
+            PathBuf::from("/"),
+            PathBuf::from("/etc"),
+            base.clone(),
+            sibling.clone(),
+            outside.clone(),
+            PathBuf::from("../outside"),
+            allowed.join("..").join("outside"),
+        ] {
+            assert!(
+                intersect_allow_paths(
+                    std::slice::from_ref(&allowed),
+                    std::slice::from_ref(&escaped),
+                )
+                .is_err(),
+                "expected `{}` to be rejected against `{}`",
+                escaped.display(),
+                allowed.display()
+            );
+        }
+
+        // Symlink inside allowed pointing outside is rejected.
+        #[cfg(unix)]
+        {
+            let link = allowed.join("escape_link");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert!(
+                intersect_allow_paths(std::slice::from_ref(&allowed), &[link]).is_err(),
+                "symlink escape must be rejected"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
