@@ -820,7 +820,7 @@ fn error_contract_remediation_lockstep_and_agent_call_flags() {
             "--allow".to_owned(),
             "/tmp/a".to_owned(),
             "--allow".to_owned(),
-            "/tmp/b".to_owned(),
+            "./exports".to_owned(),
             "doc.save".to_owned(),
             r#"{"path":"/tmp/a/out.cadio"}"#.to_owned(),
         ],
@@ -829,9 +829,12 @@ fn error_contract_remediation_lockstep_and_agent_call_flags() {
     .expect("valid agent call args");
     assert_eq!(parsed.id, "doc.save");
     assert_eq!(parsed.if_revision, Some(7));
-    assert_eq!(
-        parsed.allow_paths,
-        vec![PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")]
+    assert!(parsed.allow_paths.iter().all(|p| p.is_absolute()));
+    assert_eq!(parsed.allow_paths.len(), 2);
+    assert!(
+        parsed.allow_paths[1].ends_with("default/exports"),
+        "relative --allow must resolve against caller cwd: {:?}",
+        parsed.allow_paths
     );
     assert_eq!(parsed.params, json!({ "path": "/tmp/a/out.cadio" }));
 

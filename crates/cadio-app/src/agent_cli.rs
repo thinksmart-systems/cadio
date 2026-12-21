@@ -121,7 +121,13 @@ pub fn parse_call_args(args: Vec<String>, default_allow: PathBuf) -> Result<Call
                 let raw = args
                     .next()
                     .ok_or_else(|| "`--allow` requires a directory path".to_owned())?;
-                allow_paths.push(PathBuf::from(raw));
+                let path = PathBuf::from(raw);
+                let anchored = if path.is_absolute() {
+                    path
+                } else {
+                    default_allow.join(path)
+                };
+                allow_paths.extend(crate::agent::policy::normalize_ceiling(&[anchored]));
             }
             other if other.starts_with("--") => {
                 return Err(format!("unknown option `{other}`"));
