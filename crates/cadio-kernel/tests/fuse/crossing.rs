@@ -433,3 +433,27 @@ fn both_seam_images_bound_the_native_ring_after_a_cut() {
         }
     }
 }
+
+#[test]
+fn a_thin_overlap_keeps_both_walls_in_the_mesh() {
+    let tol = Tolerance::default();
+    let separation = 3.995_f64;
+    let area = 8. * (separation / 4.).acos() - 0.5 * separation * (16. - separation.powi(2)).sqrt();
+    for major in [6., 20., 50.] {
+        let one = cadio_kernel::torus(major, 2., tol).unwrap();
+        let two = cadio_kernel::torus(major + separation, 2., tol).unwrap();
+        let expected = TAU * (major + separation / 2.) * area;
+        for (a, b) in [(&one, &two), (&two, &one)] {
+            let lens = general_fuse(a, b, BooleanOperation::Intersection, tol)
+                .unwrap()
+                .body;
+            let mesh = tessellate(&lens, tol).unwrap();
+            assert!(is_closed(&mesh));
+            let measured = cadio_kernel::mesh_volume(&mesh);
+            assert!(
+                (measured - expected).abs() < expected * 1e-3,
+                "{major}: {measured} vs {expected}"
+            );
+        }
+    }
+}

@@ -431,22 +431,34 @@ pub(super) fn trimmed_periodic_band(
         });
     let turns = ((low + tolerance.angular()) / quarter).floor()
         < ((high - tolerance.angular()) / quarter).floor();
+    let columns = ring0.len().max(ring1.len()).clamp(16, 132);
+    // Even a monotone meridian can belong to a thin lens. If the
+    // longitudinal chord error exceeds the bow across the whole
+    // meridian, the two walls can turn inside out between their rims.
+    let sag = |angle: f64| 2. * (angle * 0.25).sin().powi(2);
     let (u_int, v_steps) = match surface {
         SurfaceDef::Torus {
             major_radius,
             minor_radius,
             ..
-        } if turns => {
+        } if turns
+            || (major_radius.abs() + minor_radius.abs()) * sag(tau / columns as f64)
+                > minor_radius.abs() * sag(high - low) =>
+        {
             // Each interior grid vertex adds two triangles. Balance the
             // angular steps on both axes within the remaining budget.
             let budget =
                 super::refine::MAX_FACE_TRIANGLES.saturating_sub(ring0.len() + ring1.len()) / 2;
             let fraction = (high - low) / tau;
-            let rows = (budget as f64 * fraction).sqrt() as usize;
+            // A slender circular segment loses about 1 / n² of its
+            // area to n chords, even when its angle is very small.
+            let rows = ((budget as f64 * fraction).sqrt() as usize).max(32);
             let v = ((steps_for(*minor_radius, tolerance) as f64 * fraction).ceil() as usize)
-                .clamp(4, rows.max(4));
+                .clamp(32, rows)
+                .min(budget / 16 + 1);
             let u = steps_for(major_radius.abs() + minor_radius.abs(), tolerance)
-                .clamp(16, (budget / v).max(16));
+                .max(ring0.len().max(ring1.len()))
+                .clamp(16, (budget / (v - 1).max(1)).max(16));
             (u, v)
         }
         _ => {
@@ -464,7 +476,7 @@ pub(super) fn trimmed_periodic_band(
                 let m = (arc_est / tolerance.linear().max(1e-9)).sqrt().ceil() as usize;
                 m.clamp(4, 19)
             };
-            (ring0.len().max(ring1.len()).clamp(16, 132), steps)
+            (columns, steps)
         }
     };
     let sample_v = |ring: &[(f64, f64, Point3)], u: f64| -> f64 {
