@@ -699,7 +699,7 @@ fn parameter_integrals(surface: &SurfaceDef, face: &Face) -> (f64, f64) {
 /// Integrate each smooth span independently, including nonuniform and repeated knots.
 fn spline_samples(
     curve: &cadio_model::NurbsCurve,
-) -> impl Iterator<Item = (Vector3, Vector3, f64)> + '_ {
+) -> impl DoubleEndedIterator<Item = (Vector3, Vector3, f64)> + '_ {
     crate::nurbs::integration_intervals(curve).flat_map(move |(span, start, half)| {
         GAUSS16.into_iter().map(move |(node, weight)| {
             let t = start + (1. + node) * half;

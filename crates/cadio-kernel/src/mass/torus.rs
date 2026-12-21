@@ -140,13 +140,8 @@ fn torus_trimmed_integrals(
     major_radius: f64,
     minor_radius: f64,
 ) -> (f64, f64) {
-    use cadio_model::{PCurve, Vector2};
-
     let unit_axis = axis.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0));
-    let (e1, e2) = CurveDef::basis(unit_axis);
     let c_vec = Vector3::from(centre);
-    let c_e1 = c_vec.dot(e1);
-    let c_e2 = c_vec.dot(e2);
     let c_a = c_vec.dot(unit_axis);
     let tau = std::f64::consts::TAU;
 
@@ -157,20 +152,6 @@ fn torus_trimmed_integrals(
         raw - ((raw - p) / tau).round() * tau
     };
 
-    let invert_point = |pt: Point3| -> (f64, f64) {
-        let offset = pt - centre;
-        let along = offset.dot(unit_axis);
-        let across = offset - unit_axis * along;
-        let radial = across.length();
-        let u = if radial <= f64::MIN_POSITIVE {
-            0.0
-        } else {
-            across.dot(e2).atan2(across.dot(e1))
-        };
-        let v = along.atan2(radial - major_radius);
-        (u, v)
-    };
-
     let (mut total_area, mut total_vol) = (0.0, 0.0);
     let (mut periodic_uv_area, mut periodic_area, mut periodic_vol) = (0.0, 0.0, 0.0);
 
@@ -179,111 +160,93 @@ fn torus_trimmed_integrals(
         let mut uv_area = 0.0;
         let mut area_loop = 0.0;
         let mut vol_loop = 0.0;
-        let mut previous_v = None;
+        // A spatial angle names a point modulo one turn. A bounded
+        // face interval puts both rims in the same chart, even when
+        // a STEP seam has two equivalent pcurves on the same surface.
+        // Without such an interval, keep the authored starting turn.
+        let mut previous_v = face
+            .domain
+            .filter(|d| d.v1 > d.v0 && d.v1 - d.v0 < tau)
+            .map(|d| (d.v0 + d.v1) * 0.5)
+            .or_else(|| loop_.coedges.first()?.pcurve_at(0.).map(|p| p.y));
 
+        let mut accumulate = |radial: Vector3, v: f64, w: f64| {
+            let v = unwrap(v, previous_v);
+            previous_v = Some(v);
+            loop_du += w;
+            uv_area += -v * w;
+
+            let (sin_v, cos_v) = v.sin_cos();
+            let sin_2v = (2.0 * v).sin();
+            let cos_2v = (2.0 * v).cos();
+
+            let g_area = -minor_radius.abs() * (major_radius * v + minor_radius * sin_v);
+            area_loop += g_area * w;
+
+            let j1 = major_radius * sin_v + 0.5 * minor_radius * (v + 0.5 * sin_2v);
+            let j2 = -major_radius * cos_v - 0.25 * minor_radius * cos_2v;
+            let j3 = major_radius * minor_radius * v
+                + (major_radius * major_radius + minor_radius * minor_radius) * sin_v
+                + 0.5 * major_radius * minor_radius * (v + 0.5 * sin_2v);
+            let c_dot_rho = c_vec.dot(radial);
+            let g_vol = -(minor_radius / 3.0) * (c_dot_rho * j1 + c_a * j2 + j3);
+            vol_loop += g_vol * w;
+        };
         for coedge in &loop_.coedges {
-            let reversed = coedge.sense == Sense::Reversed;
-            let dir_sign = if reversed { -1.0 } else { 1.0 };
-            let is_line_pcurve = matches!(coedge.pcurve, Some(PCurve::Line2 { .. }));
-            let sub_intervals: usize = if is_line_pcurve { 1 } else { 4 };
-            let dt = 1.0 / sub_intervals as f64;
-
-            let curve = if coedge.pcurve.is_none() {
-                body.edge(coedge.edge)
-                    .and_then(|edge| body.curve(edge.curve))
-            } else {
-                None
-            };
-            if coedge.pcurve.is_none() && curve.is_none() {
+            use cadio_model::PCurve;
+            // A line or conic in the chart states the trim analytically.
+            // A fitted pcurve may be only a polyline through stations of
+            // the spatial edge. Integrate the edge itself in that case.
+            if let Some(
+                pc @ (PCurve::Line2 { .. } | PCurve::Circle2 { .. } | PCurve::Ellipse2 { .. }),
+            ) = &coedge.pcurve
+            {
+                let (x, y) = CurveDef::basis(unit_axis);
+                let sign = coedge.sense.sign();
+                let panels = if matches!(pc, PCurve::Line2 { .. }) {
+                    1
+                } else {
+                    4
+                };
+                for (t, weight) in quadrature(sign, panels) {
+                    let uv = pc.point_at(t);
+                    let du = match pc {
+                        PCurve::Line2 { from, to } => to.x - from.x,
+                        PCurve::Circle2 {
+                            radius,
+                            start,
+                            span,
+                            ..
+                        } => -radius * span * (start + span * t).sin(),
+                        PCurve::Ellipse2 {
+                            x_axis,
+                            major,
+                            minor,
+                            start,
+                            span,
+                            ..
+                        } => {
+                            let (sin, cos) = (start + span * t).sin_cos();
+                            -span * (x_axis.x * major * sin + x_axis.y * minor * cos)
+                        }
+                        PCurve::Nurbs2(_) => unreachable!(),
+                    };
+                    accumulate(x * uv.x.cos() + y * uv.x.sin(), uv.y, du * weight);
+                }
                 continue;
             }
-
-            for sub in 0..sub_intervals {
-                let t0 = sub as f64 * dt;
-                let t1 = (sub + 1) as f64 * dt;
-                let half = 0.5 * (t1 - t0);
-                let mid = 0.5 * (t0 + t1);
-
-                for &(node, weight) in &GAUSS16 {
-                    let t = mid + half * node;
-                    let s = if reversed { 1.0 - t } else { t };
-
-                    let (u, v, du_dt) = match &coedge.pcurve {
-                        Some(pcurve) => {
-                            let pt = pcurve.point_at(s);
-                            let du_ds = match pcurve {
-                                PCurve::Line2 { from, to } => to.x - from.x,
-                                PCurve::Circle2 {
-                                    radius,
-                                    start,
-                                    span,
-                                    ..
-                                } => -radius * span * (start + span * s).sin(),
-                                PCurve::Ellipse2 {
-                                    x_axis,
-                                    major,
-                                    minor,
-                                    start,
-                                    span,
-                                    ..
-                                } => {
-                                    let y_axis = Vector2::new(-x_axis.y, x_axis.x);
-                                    let angle = start + span * s;
-                                    (-x_axis.x * major * angle.sin()
-                                        + y_axis.x * minor * angle.cos())
-                                        * span
-                                }
-                                PCurve::Nurbs2(nurbs) => {
-                                    let eps = 1e-7;
-                                    (nurbs.point_at(s + eps).x - nurbs.point_at(s - eps).x)
-                                        / (2.0 * eps)
-                                }
-                            };
-                            (pt.x, pt.y, du_ds * dir_sign)
-                        }
-                        None => {
-                            let Some(c) = curve else { continue };
-                            let pt = c.point_at(s);
-                            let (u, v) = invert_point(pt);
-                            let eps = 1e-7;
-                            let dp_ds = (c.point_at(s + eps) - c.point_at(s - eps)) * (0.5 / eps);
-                            let pu = (e2 * u.cos() - e1 * u.sin())
-                                * (major_radius + minor_radius * v.cos());
-                            let pu_sq = pu.dot(pu);
-                            let du_ds = if pu_sq > 1e-24 {
-                                dp_ds.dot(pu) / pu_sq
-                            } else {
-                                0.0
-                            };
-                            (u, v, du_ds * dir_sign)
-                        }
-                    };
-
-                    // The Green primitive is linear in v. Adjacent pcurves
-                    // can use different periods even on a single trim loop.
-                    let v = unwrap(v, previous_v);
-                    previous_v = Some(v);
-                    let w = weight * half * du_dt;
-                    loop_du += w;
-                    uv_area += -v * w;
-
-                    let (sin_u, cos_u) = u.sin_cos();
-                    let (sin_v, cos_v) = v.sin_cos();
-                    let sin_2v = (2.0 * v).sin();
-                    let cos_2v = (2.0 * v).cos();
-
-                    let g_area = -minor_radius.abs() * (major_radius * v + minor_radius * sin_v);
-                    area_loop += g_area * w;
-
-                    let j1 = major_radius * sin_v + 0.5 * minor_radius * (v + 0.5 * sin_2v);
-                    let j2 = -major_radius * cos_v - 0.25 * minor_radius * cos_2v;
-                    let j3 = major_radius * minor_radius * v
-                        + (major_radius * major_radius + minor_radius * minor_radius) * sin_v
-                        + 0.5 * major_radius * minor_radius * (v + 0.5 * sin_2v);
-                    let c_dot_rho = c_e1 * cos_u + c_e2 * sin_u;
-                    let g_vol = -(minor_radius / 3.0) * (c_dot_rho * j1 + c_a * j2 + j3);
-                    vol_loop += g_vol * w;
-                }
+            let valid = spatial_steps(body, coedge, |point, step| {
+                let offset = point - centre;
+                let height = offset.dot(unit_axis);
+                let across = offset - unit_axis * height;
+                let radius = across.length();
+                let radial = across.normalized()?;
+                let w = unit_axis.cross(radial).dot(step) / radius;
+                accumulate(radial, height.atan2(radius - major_radius), w);
+                Some(())
+            });
+            if valid.is_none() {
+                return (f64::NAN, f64::NAN);
             }
         }
 
@@ -309,4 +272,108 @@ fn torus_trimmed_integrals(
     }
 
     (total_area.abs(), total_vol)
+}
+
+/// Analytic derivatives still enter a trigonometric integrand. Subdivide
+/// nonlinear trims and visit the panels and nodes in the wire's direction.
+fn quadrature(sign: f64, panels: u32) -> impl Iterator<Item = (f64, f64)> {
+    let half = 0.5 / f64::from(panels);
+    (0..panels).flat_map(move |panel| {
+        GAUSS16.into_iter().map(move |(node, weight)| {
+            let t = (2. * f64::from(panel) + 1. + node) * half;
+            (if sign < 0. { 1. - t } else { t }, sign * weight * half)
+        })
+    })
+}
+
+/// Integrate the spatial differential in wire order, including when a
+/// coedge runs against its curve. Stateful angle lifts need this order.
+fn spatial_steps(
+    body: &Body,
+    coedge: &cadio_model::Coedge,
+    mut add: impl FnMut(Point3, Vector3) -> Option<()>,
+) -> Option<()> {
+    let edge = body.edge(coedge.edge)?;
+    let curve = body.curve(edge.curve)?;
+    let sign = coedge.sense.sign() * body.edge_curve_sense(edge).sign();
+    if let CurveDef::Nurbs(spline) = curve {
+        let mut samples = spline_samples(spline);
+        while let Some((point, tangent, weight)) = if sign < 0. {
+            samples.next_back()
+        } else {
+            samples.next()
+        } {
+            add(Point3::default() + point, tangent * (sign * weight))?;
+        }
+    } else {
+        for (t, weight) in quadrature(sign, 4) {
+            let tangent = crate::surface_eval::generator_derivatives(curve, t).0;
+            add(curve.point_at(t), tangent * weight)?;
+        }
+    }
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadio_model::{PCurve, Point2, Tolerance, Vector2};
+    use std::f64::consts::{PI, TAU};
+
+    #[test]
+    fn conic_trims_match_direct_surface_integration_in_both_directions() {
+        let body = crate::torus::torus(6., 2., Tolerance::default()).expect("ring");
+        let mut face = body.shells[0].faces[0].clone();
+        face.loops[0].coedges.truncate(1);
+        let centre = Point2::new(PI, 0.);
+        for (b, curve) in [
+            (
+                2.5,
+                PCurve::Circle2 {
+                    centre,
+                    radius: 2.5,
+                    start: 0.,
+                    span: TAU,
+                },
+            ),
+            (
+                2.,
+                PCurve::Ellipse2 {
+                    centre,
+                    x_axis: Vector2::new(1., 0.),
+                    major: 2.5,
+                    minor: 2.,
+                    start: 0.,
+                    span: TAU,
+                },
+            ),
+        ] {
+            // Integrate horizontal strips of the UV disk directly. At v=b sin(t)
+            // each strip has width 5 cos(t) and height b cos(t) dt.
+            let mut area = 0.;
+            let mut flux = 0.;
+            let dt = PI / 128.;
+            for i in 0..128 {
+                let (sin, cos) = ((f64::from(i) + 0.5) * dt - PI / 2.).sin_cos();
+                let cv = (b * sin).cos();
+                let da = 5. * b * cos * cos * dt * 2. * (6. + 2. * cv);
+                area += da;
+                flux += da * (2. + 6. * cv) / 3.;
+            }
+            face.loops[0].coedges[0].pcurve = Some(curve);
+            for sense in [Sense::Forward, Sense::Reversed] {
+                face.loops[0].coedges[0].sense = sense;
+                let (a, v) = torus_trimmed_integrals(
+                    &body,
+                    &face,
+                    Point3::default(),
+                    Vector3::new(0., 0., 1.),
+                    6.,
+                    2.,
+                );
+                assert!((a - area).abs() < 1e-9, "area {a} vs {area}");
+                assert!((v - flux).abs() < 1e-9, "flux {v} vs {flux}");
+            }
+        }
+    }
 }

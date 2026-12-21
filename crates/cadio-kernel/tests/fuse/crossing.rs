@@ -341,3 +341,53 @@ fn a_closed_wire_bounds_the_same_patch_without_a_stored_parameter_box() {
         assert!((v - expected).abs() < 2e-5, "{v} vs {expected}");
     }
 }
+
+/// Every radial shell contributes the height of the tube times the
+/// circular arc admitted by the tool. Integrate that independent section
+/// after a cosine substitution to resolve the ends of the interval.
+#[test]
+fn torus_sections_integrate_every_trim_span_in_either_order() {
+    let tol = Tolerance::for_scale(20.);
+    let origin = Point3::new(0., 0., 0.);
+    let ring = torus(origin, 6., 2.);
+    let slice = boxed(Point3::new(5.5, 0., 0.), vector(10., 20., 6.));
+    let bore = cylinder(Point3::new(6., 0., 0.), vector(0., 0., 1.), 1., 8.);
+    let step = PI / 4096.;
+    // On the slice, a latitude contributes its arc times tube arc length.
+    // The two branches of the planar end contribute their signed y dz.
+    let sliced_area = (0..4096)
+        .map(|i| {
+            let cos = (step * (f64::from(i) + 0.5)).cos();
+            let rho = 6. + 2. * cos;
+            let arc = rho * (0.5 / rho).acos();
+            let y = (rho * rho - 0.25).sqrt();
+            8. * (arc + y * cos) * step
+        })
+        .sum::<f64>();
+    for (tool, half) in [(&slice, 2.), (&bore, 1.)] {
+        let expected = (0..4096)
+            .map(|i| {
+                let t = step * (f64::from(i) + 0.5);
+                let rho = 6. + half * t.cos();
+                let cos = if half == 2. {
+                    0.5 / rho
+                } else {
+                    (rho * rho + 35.) / (12. * rho)
+                };
+                4. * rho * cos.acos() * (4. - (rho - 6.).powi(2)).sqrt() * half * t.sin() * step
+            })
+            .sum::<f64>();
+        for (a, b) in [(&ring, tool), (tool, &ring)] {
+            let result = general_fuse(a, b, BooleanOperation::Intersection, tol)
+                .unwrap()
+                .body;
+            validate(&result).expect("solid");
+            if half == 2. {
+                let area = mass::try_area(&result).expect("area");
+                assert!((area - sliced_area).abs() < 2e-6, "{area} vs {sliced_area}");
+            }
+            let actual = mass::try_volume(&result).expect("volume");
+            assert!((actual - expected).abs() < 2e-6, "{actual} vs {expected}");
+        }
+    }
+}
