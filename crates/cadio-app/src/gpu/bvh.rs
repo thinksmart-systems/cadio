@@ -4,7 +4,7 @@
 //! curved cylinder/cone bands) into contiguous `bytemuck::Pod` storage buffers:
 //! - [`GpuBvhNode`] (32 bytes, 16-byte aligned)
 //! - [`GpuTri`] (96 bytes, 16-byte aligned)
-//! - [`GpuMaterial`] (32 bytes, 16-byte aligned)
+//! - [`GpuMaterial`] (64 bytes, 16-byte aligned)
 
 use super::geometry::{cross, dot, normalize, push_band, push_entity_faces, sub};
 use super::{MaterialPreset, Vertex, drawn, pack};
@@ -58,7 +58,7 @@ pub const SURFACE_CARBON_FIBER: f32 = 2.0;
 pub const SURFACE_CAST_IRON: f32 = 3.0;
 pub const SURFACE_MACHINED_STEEL: f32 = 4.0;
 
-/// GPU-packed physically-based material parameters (32 bytes).
+/// GPU-packed physically-based OpenPBR / Principled BSDF v2 material parameters (64 bytes).
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 pub struct GpuMaterial {
@@ -68,23 +68,33 @@ pub struct GpuMaterial {
     pub ior: f32,
     pub transmission: f32,
     pub surface_kind: f32,
+    pub attenuation_color: [f32; 3],
+    pub attenuation_distance: f32,
+    pub coat: f32,
+    pub coat_roughness: f32,
+    pub thin_walled: f32,
+    pub _pad: f32,
 }
 
 impl GpuMaterial {
     /// Convert a built-in [`MaterialPreset`] into physically-based linear path-tracing parameters.
     pub fn from_preset(preset: MaterialPreset) -> Self {
         let ([r, g, b, roughness], metallic) = preset.studio_uniforms();
+        let diel = preset.dielectric_params();
         // Textured dark presets carry their true dark linear albedo in their texture maps,
         // so calibrate their scalar RT albedo to match the textured dark studio appearance.
-        let (base_color, metallic, roughness, ior, transmission) = match preset {
-            MaterialPreset::AnodizedBlack => ([0.028, 0.030, 0.034], 0.85, 0.34, 1.50, 0.0),
-            MaterialPreset::CarbonFiber => ([0.025, 0.027, 0.031], 0.14, 0.26, 1.50, 0.0),
-            MaterialPreset::RubberGrip => ([0.018, 0.019, 0.021], 0.0, 0.84, 1.50, 0.0),
-            MaterialPreset::CastIron => ([0.048, 0.050, 0.055], 0.82, 0.58, 1.50, 0.0),
-            MaterialPreset::MatteAbs => ([0.055, 0.060, 0.068], 0.0, 0.58, 1.50, 0.0),
-            MaterialPreset::Acrylic => ([r, g, b], 0.0, roughness, 1.49, 0.58),
-            MaterialPreset::ClearAcrylic => ([0.88, 0.94, 0.98], 0.0, 0.06, 1.49, 0.82),
-            _ => ([r, g, b], metallic, roughness, 1.50, 0.0),
+        let (base_color, metallic, roughness) = match preset {
+            MaterialPreset::AnodizedBlack => ([0.028, 0.030, 0.034], 0.85, 0.34),
+            MaterialPreset::CarbonFiber => ([0.025, 0.027, 0.031], 0.14, 0.26),
+            MaterialPreset::RubberGrip => ([0.018, 0.019, 0.021], 0.0, 0.84),
+            MaterialPreset::CastIron => ([0.048, 0.050, 0.055], 0.82, 0.58),
+            MaterialPreset::MatteAbs => ([0.055, 0.060, 0.068], 0.0, 0.58),
+            MaterialPreset::ClearAcrylic => ([0.95, 0.97, 0.99], 0.0, 0.03),
+            MaterialPreset::FrostedAcrylic => ([0.93, 0.96, 0.99], 0.0, 0.32),
+            MaterialPreset::Glass => ([0.96, 0.98, 0.97], 0.0, 0.02),
+            MaterialPreset::FrostedGlass => ([0.94, 0.97, 0.96], 0.0, 0.28),
+            MaterialPreset::TintedGlass => ([0.92, 0.98, 0.96], 0.0, 0.03),
+            _ => ([r, g, b], metallic, roughness),
         };
         let surface_kind = match preset {
             MaterialPreset::BrushedAluminum => SURFACE_BRUSHED_METAL,
@@ -96,10 +106,20 @@ impl GpuMaterial {
         Self {
             base_color,
             metallic: metallic.clamp(0.0, 1.0),
-            roughness: roughness.clamp(0.04, 1.0),
-            ior,
-            transmission,
+            roughness: roughness.clamp(0.015, 1.0),
+            ior: diel.ior.clamp(1.0, 3.0),
+            transmission: diel.transmission.clamp(0.0, 1.0),
             surface_kind,
+            attenuation_color: [
+                diel.attenuation_color[0].clamp(1.0e-4, 1.0),
+                diel.attenuation_color[1].clamp(1.0e-4, 1.0),
+                diel.attenuation_color[2].clamp(1.0e-4, 1.0),
+            ],
+            attenuation_distance: diel.attenuation_distance.max(1.0e-3),
+            coat: diel.coat.clamp(0.0, 1.0),
+            coat_roughness: diel.coat_roughness.clamp(0.015, 1.0),
+            thin_walled: if diel.thin_walled { 1.0 } else { 0.0 },
+            _pad: 0.0,
         }
     }
 }
@@ -480,6 +500,12 @@ fn resolve_material_slot(
             ior: 1.5,
             transmission: 0.0,
             surface_kind: SURFACE_SMOOTH,
+            attenuation_color: [1.0, 1.0, 1.0],
+            attenuation_distance: 1000.0,
+            coat: 0.0,
+            coat_roughness: 0.04,
+            thin_walled: 0.0,
+            _pad: 0.0,
         }
     } else {
         GpuMaterial::from_preset(MaterialPreset::default())
@@ -779,7 +805,7 @@ mod tests {
     fn gpu_struct_sizes_match_wgsl_alignment() {
         assert_eq!(std::mem::size_of::<GpuBvhNode>(), 32);
         assert_eq!(std::mem::size_of::<GpuTri>(), 96);
-        assert_eq!(std::mem::size_of::<GpuMaterial>(), 32);
+        assert_eq!(std::mem::size_of::<GpuMaterial>(), 64);
     }
 
     #[test]

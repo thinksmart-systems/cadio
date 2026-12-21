@@ -6,7 +6,11 @@
 const PI: f32 = 3.14159265359;
 const TWO_PI: f32 = 6.28318530718;
 const INV_PI: f32 = 0.31830988618;
-const MAX_BOUNCES: u32 = 4u;
+const MAX_DIFFUSE_BOUNCES: u32 = 4u;
+const MAX_GLOSSY_BOUNCES: u32 = 6u;
+const MAX_TRANSMISSION_BOUNCES: u32 = 12u;
+const MAX_TOTAL_BOUNCES: u32 = 14u;
+const MAX_SHADOW_TRANSMISSIONS: u32 = 8u;
 const T_MIN: f32 = 1.0e-4;
 const T_MAX: f32 = 1.0e9;
 const INDIRECT_CLAMP: f32 = 12.0;
@@ -63,6 +67,12 @@ struct GpuMaterial {
     ior: f32,
     transmission: f32,
     surface_kind: f32,
+    attenuation_color: vec3<f32>,
+    attenuation_distance: f32,
+    coat: f32,
+    coat_roughness: f32,
+    thin_walled: f32,
+    _pad: f32,
 };
 
 struct DenoiseUniforms {
@@ -181,6 +191,26 @@ fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
     let m = clamp(1.0 - cos_theta, 0.0, 1.0);
     let m2 = m * m;
     return f0 + (vec3<f32>(1.0) - f0) * (m2 * m2 * m);
+}
+
+// Exact unpolarized Snell-Fresnel dielectric reflectance (including total internal reflection).
+// `eta` is `eta_i / eta_t` (incident IOR / transmitted IOR).
+fn fresnel_dielectric(cos_theta_i: f32, eta: f32) -> f32 {
+    let cos_i = clamp(cos_theta_i, 0.0, 1.0);
+    let sin2_t = eta * eta * max(1.0 - cos_i * cos_i, 0.0);
+    if sin2_t >= 1.0 {
+        return 1.0;
+    }
+    let cos_t = sqrt(max(1.0 - sin2_t, 0.0));
+    let rs = (eta * cos_i - cos_t) / max(eta * cos_i + cos_t, 1.0e-6);
+    let rp = (cos_i - eta * cos_t) / max(cos_i + eta * cos_t, 1.0e-6);
+    return clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
+}
+
+// Beer-Lambert volumetric absorption coefficient `sigma_a = -log(attenuation_color) / distance`.
+fn medium_absorption_coeff(att_color: vec3<f32>, att_dist: f32) -> vec3<f32> {
+    let c = clamp(att_color, vec3<f32>(1.0e-4), vec3<f32>(1.0));
+    return -log(c) / max(att_dist, 1.0e-3);
 }
 
 fn g1_smith_ggx(ndotx: f32, alpha: f32) -> f32 {
@@ -516,7 +546,7 @@ fn eval_micro_surface(
 ) -> MicroSurface {
     let kind = i32(round(mat.surface_kind));
     if kind <= 0 {
-        return MicroSurface(mat.base_color, clamp(mat.roughness, 0.04, 1.0), n);
+        return MicroSurface(mat.base_color, clamp(mat.roughness, 0.015, 1.0), n);
     }
 
     let aw = pow(abs(n), vec3<f32>(4.0));
@@ -743,92 +773,68 @@ fn intersect_bvh(origin: vec3<f32>, dir: vec3<f32>, max_dist: f32) -> HitInfo {
     return result;
 }
 
-fn intersect_shadow(origin: vec3<f32>, dir: vec3<f32>, max_dist: f32) -> bool {
+// Fresnel- and Beer-Lambert-attenuated transparent shadow transmittance.
+// Opaque hits early-exit with `vec3(0.0)` immediately on the first intersection.
+fn trace_shadow_transmittance(
+    origin: vec3<f32>,
+    dir: vec3<f32>,
+    max_dist: f32,
+    ray_eps: f32,
+) -> vec3<f32> {
     if pt.dims.w == 0u {
-        return false;
+        return vec3<f32>(1.0);
     }
 
-    let inv_dir = safe_inv_dir(dir);
-    var stack: array<u32, 64>;
-    var stack_ptr: u32 = 0u;
+    var transmittance = vec3<f32>(1.0);
+    var cur_origin = origin;
+    var remaining = max_dist;
+    var in_med = false;
+    var sigma_a = vec3<f32>(0.0);
 
-    let root = bvh_nodes[0u];
-    if ray_aabb_t(origin, inv_dir, root.aabb_min, root.aabb_max, max_dist) < 0.0 {
-        return false;
-    }
-    stack[0u] = 0u;
-    stack_ptr = 1u;
-
-    while stack_ptr > 0u {
-        stack_ptr = stack_ptr - 1u;
-        let node = bvh_nodes[stack[stack_ptr]];
-
-        if node.tri_count > 0u {
-            let first = node.left_or_first;
-            let end = first + node.tri_count;
-            for (var i = first; i < end; i = i + 1u) {
-                let tri = triangles[i];
-                let pvec = cross(dir, tri.e2);
-                let det = dot(tri.e1, pvec);
-                if abs(det) < 1.0e-9 {
-                    continue;
-                }
-                let inv_det = 1.0 / det;
-                let tvec = origin - tri.v0;
-                let u = dot(tvec, pvec) * inv_det;
-                if u < 0.0 || u > 1.0 {
-                    continue;
-                }
-                let qvec = cross(tvec, tri.e1);
-                let v = dot(dir, qvec) * inv_det;
-                if v < 0.0 || u + v > 1.0 {
-                    continue;
-                }
-                let t = dot(tri.e2, qvec) * inv_det;
-                if t >= T_MIN && t < max_dist {
-                    let hit_p = origin + dir * t;
-                    if is_clipped(hit_p) {
-                        continue;
-                    }
-                    return true;
-                }
-            }
-        } else {
-            let left_idx = node.left_or_first;
-            let right_idx = left_idx + 1u;
-            let left_node = bvh_nodes[left_idx];
-            let right_node = bvh_nodes[right_idx];
-            let tl = ray_aabb_t(origin, inv_dir, left_node.aabb_min, left_node.aabb_max, max_dist);
-            let tr = ray_aabb_t(origin, inv_dir, right_node.aabb_min, right_node.aabb_max, max_dist);
-
-            if tl >= 0.0 && tr >= 0.0 {
-                if tl <= tr {
-                    if stack_ptr + 2u <= 64u {
-                        stack[stack_ptr] = right_idx;
-                        stack[stack_ptr + 1u] = left_idx;
-                        stack_ptr = stack_ptr + 2u;
-                    }
-                } else {
-                    if stack_ptr + 2u <= 64u {
-                        stack[stack_ptr] = left_idx;
-                        stack[stack_ptr + 1u] = right_idx;
-                        stack_ptr = stack_ptr + 2u;
-                    }
-                }
-            } else if tl >= 0.0 {
-                if stack_ptr < 64u {
-                    stack[stack_ptr] = left_idx;
-                    stack_ptr = stack_ptr + 1u;
-                }
-            } else if tr >= 0.0 {
-                if stack_ptr < 64u {
-                    stack[stack_ptr] = right_idx;
-                    stack_ptr = stack_ptr + 1u;
-                }
-            }
+    for (var step: u32 = 0u; step < MAX_SHADOW_TRANSMISSIONS; step = step + 1u) {
+        let hit = intersect_bvh(cur_origin, dir, remaining);
+        if !hit.hit {
+            break;
         }
+        if in_med {
+            transmittance = transmittance * exp(-sigma_a * hit.t);
+        }
+        let mat = materials[hit.material_index];
+        let t_frac = clamp(mat.transmission * (1.0 - mat.metallic), 0.0, 1.0);
+        if t_frac <= 0.01 {
+            return vec3<f32>(0.0);
+        }
+
+        let front_face = dot(hit.geom_normal, -dir) >= 0.0;
+        let n_s = select(-hit.geom_normal, hit.geom_normal, front_face);
+        let cos_i = clamp(dot(n_s, -dir), 0.0, 1.0);
+        let eta = select(mat.ior, 1.0 / mat.ior, front_face || mat.thin_walled >= 0.5);
+        let f_s = fresnel_dielectric(cos_i, eta);
+        transmittance = transmittance * ((1.0 - f_s) * t_frac);
+
+        if mat.thin_walled >= 0.5 {
+            transmittance = transmittance
+                * clamp(mat.attenuation_color, vec3<f32>(0.05), vec3<f32>(1.0));
+        } else if front_face {
+            in_med = true;
+            sigma_a = medium_absorption_coeff(mat.attenuation_color, mat.attenuation_distance);
+        } else {
+            in_med = false;
+            sigma_a = vec3<f32>(0.0);
+        }
+
+        if max(transmittance.x, max(transmittance.y, transmittance.z)) < 1.0e-3 {
+            return vec3<f32>(0.0);
+        }
+        let advance = hit.t + ray_eps;
+        if advance >= remaining {
+            break;
+        }
+        cur_origin = cur_origin + dir * advance;
+        remaining = remaining - advance;
     }
-    return false;
+
+    return transmittance;
 }
 
 fn studio_backdrop(uv: vec2<f32>, is_dark: bool) -> vec3<f32> {
@@ -928,8 +934,13 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         var path_len: f32 = 0.0;
         var prev_bsdf_pdf: f32 = 0.0;
         var prev_is_delta: bool = false;
+        var in_medium: bool = false;
+        var medium_sigma_a = vec3<f32>(0.0);
+        var diffuse_bounces: u32 = 0u;
+        var glossy_bounces: u32 = 0u;
+        var transmission_bounces: u32 = 0u;
 
-        for (var bounce: u32 = 0u; bounce < MAX_BOUNCES; bounce = bounce + 1u) {
+        for (var bounce: u32 = 0u; bounce < MAX_TOTAL_BOUNCES; bounce = bounce + 1u) {
             var hit = miss_hit();
             var gbuf_hit_pos = vec3<f32>(0.0);
             var use_gbuf_hit_pos = false;
@@ -949,6 +960,9 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let hit_ground = t_ground > T_MIN && (!hit.hit || t_ground < hit.t);
 
             if hit_ground {
+                if in_medium {
+                    throughput = throughput * exp(-medium_sigma_a * t_ground);
+                }
                 let gp = ray_origin + ray_dir * t_ground;
                 let delta = gp - pt.scene_center.xyz;
                 let horiz = delta - world_up * dot(delta, world_up);
@@ -958,7 +972,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
                 if bounce == 0u {
                     guide = vec4<f32>(world_up, -1.0);
-                    // Soft shadow-catcher: cast an area-light-biased shadow ray into the scene.
+                    // Soft shadow-catcher: cast an area-light-biased transparent shadow ray.
                     let shadow_origin = gp + world_up * max(pt.ground_info.z * 1.0e-4, 1.0e-4);
                     let key_world = select(
                         normalize(vec3<f32>(0.34, 0.86, 0.38)),
@@ -971,9 +985,9 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         normalize(mix(key_world, jitter_dir, 0.42)),
                         rand01(&rng) < 0.65,
                     );
-                    let occluded = intersect_shadow(shadow_origin, shadow_dir, T_MAX);
-                    let shadow_alpha = select(0.0, 0.62 * fade, occluded);
-                    let shadow_tint = backdrop_col * (1.0 - shadow_alpha);
+                    let shadow_tr = trace_shadow_transmittance(shadow_origin, shadow_dir, T_MAX, ray_eps);
+                    let shadow_tint = backdrop_col
+                        * (vec3<f32>(1.0) - (vec3<f32>(1.0) - shadow_tr) * (0.62 * fade));
                     radiance = radiance + throughput * shadow_tint;
                     break;
                 } else {
@@ -1021,6 +1035,11 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 break;
             }
 
+            // Apply Beer-Lambert volumetric absorption while traveling inside a dielectric solid.
+            if in_medium {
+                throughput = throughput * exp(-medium_sigma_a * hit.t);
+            }
+
             let hit_pos = select(ray_origin + ray_dir * hit.t, gbuf_hit_pos, use_gbuf_hit_pos);
             let front_face = dot(hit.geom_normal, -ray_dir) >= 0.0;
             var n = select(-hit.normal, hit.normal, dot(hit.normal, -ray_dir) >= 0.0);
@@ -1042,29 +1061,54 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             n = micro.normal;
             let base_color = micro.base_color;
             if bounce == 0u {
-                primary_albedo = base_color;
+                primary_albedo = select(
+                    base_color,
+                    vec3<f32>(1.0),
+                    mat.transmission > 0.5 && mat.metallic < 0.5,
+                );
             }
             let wo = -ray_dir;
             let ndotv = max(dot(n, wo), 1.0e-4);
             let roughness = micro.roughness;
             let alpha = roughness * roughness;
 
-            let f0 = mix(vec3<f32>(0.04), base_color, mat.metallic);
-            let fresnel = fresnel_schlick(ndotv, f0);
-            let f_max = max(fresnel.x, max(fresnel.y, fresnel.z));
-            let p_spec = clamp(f_max * (0.55 + 0.45 * mat.metallic) + 0.20 * mat.metallic, 0.08, 0.96);
-
-            let p_trans_cond = select(
+            let t_weight = select(
                 0.0,
                 clamp(mat.transmission * (1.0 - mat.metallic), 0.0, 1.0),
                 mat.transmission > 0.01,
             );
-            let p_diff = (1.0 - p_spec) * (1.0 - p_trans_cond);
+            let coat_weight = select(0.0, clamp(mat.coat, 0.0, 1.0), front_face && mat.coat > 0.01);
+            let coat_r = clamp(mat.coat_roughness, 0.015, 1.0);
+            let coat_alpha = coat_r * coat_r;
+            let f_coat_v = select(
+                0.0,
+                fresnel_dielectric(ndotv, 1.0 / 1.5) * coat_weight,
+                coat_weight > 0.0,
+            );
 
-            // Next Event Estimation: explicit softbox sampling evaluated independently of the
-            // continuation branch so reflective NEE and BSDF continuation integrate the exact
-            // same reflective BSDF (including transmission-attenuated diffuse for acrylics).
-            {
+            // Internal back-face hits on transmissive solids interact exclusively with the
+            // dielectric boundary (Snell refraction exit or total internal reflection).
+            let p_dielectric = select(t_weight, 1.0, !front_face && t_weight > 0.0);
+            let opaque_weight = 1.0 - p_dielectric;
+
+            let f0 = mix(vec3<f32>(0.04), base_color, mat.metallic);
+            let fresnel = fresnel_schlick(ndotv, f0);
+            let f_max = max(fresnel.x, max(fresnel.y, fresnel.z));
+            let p_spec_opaque = clamp(
+                f_max * (0.55 + 0.45 * mat.metallic) + 0.20 * mat.metallic,
+                0.08,
+                0.96,
+            );
+            let eta_diel = select(mat.ior, 1.0 / mat.ior, front_face || mat.thin_walled >= 0.5);
+            let f_diel_v = fresnel_dielectric(ndotv, eta_diel);
+
+            let base_prob = 1.0 - f_coat_v;
+            let p_spec_eff = base_prob * (p_dielectric * f_diel_v + opaque_weight * p_spec_opaque);
+            let p_diff_eff = base_prob * opaque_weight * (1.0 - p_spec_opaque);
+
+            // Next Event Estimation: explicit softbox sampling with Fresnel-attenuated transparent
+            // shadow rays so interior objects behind glass/acrylic enclosures receive direct light.
+            if front_face || t_weight <= 0.0 {
                 let wi_nee = sample_softbox_dir(&rng);
                 let ndotl_nee = dot(n, wi_nee);
                 if ndotl_nee > 1.0e-4 && dot(geom_n, wi_nee) > 0.0 {
@@ -1083,89 +1127,235 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         );
                         ground_transmittance = 1.0 - fade_nee;
                     }
-                    if ground_transmittance > 1.0e-4 && !intersect_shadow(shadow_origin, wi_nee, T_MAX) {
-                        let l_soft = studio_softboxes(wi_nee) * ground_transmittance;
-                        let h = normalize(wo + wi_nee);
-                        let ndoth = max(dot(n, h), 0.0);
-                        let vdoth = max(dot(wo, h), 1.0e-4);
-                        let f_h = fresnel_schlick(vdoth, f0);
-                        let d_term = ggx_d(ndoth, alpha);
-                        let g2 = g1_smith_ggx(ndotv, alpha) * g1_smith_ggx(ndotl_nee, alpha);
-                        let f_spec = (d_term * g2 * f_h) / max(4.0 * ndotv * ndotl_nee, 1.0e-6);
-                        let kd = (vec3<f32>(1.0) - fresnel) * (1.0 - mat.metallic) * (1.0 - p_trans_cond);
-                        let f_diff = kd * base_color / PI;
-                        let f_cos = (f_spec + f_diff) * ndotl_nee;
-                        let pdf_nee = softbox_nee_pdf(wi_nee);
-                        let pdf_bsdf = bsdf_mix_pdf(wo, wi_nee, n, alpha, p_spec, p_diff);
-                        let w_nee = select(
-                            (pdf_nee * pdf_nee)
-                                / max(pdf_nee * pdf_nee + pdf_bsdf * pdf_bsdf, 1.0e-12),
-                            1.0,
-                            bounce + 1u == MAX_BOUNCES,
-                        );
-                        let contribution = throughput * l_soft * f_cos * w_nee / max(pdf_nee, 1.0e-6);
-                        radiance = radiance + clamp(
-                            contribution,
-                            vec3<f32>(0.0),
-                            vec3<f32>(INDIRECT_CLAMP),
-                        );
+                    if ground_transmittance > 1.0e-4 {
+                        let shadow_tr = trace_shadow_transmittance(shadow_origin, wi_nee, T_MAX, ray_eps);
+                        let vis = shadow_tr * ground_transmittance;
+                        if max(vis.x, max(vis.y, vis.z)) > 1.0e-4 {
+                            let l_soft = studio_softboxes(wi_nee) * vis;
+                            let h = normalize(wo + wi_nee);
+                            let ndoth = max(dot(n, h), 0.0);
+                            let vdoth = max(dot(wo, h), 1.0e-4);
+                            let f_h_opaque = fresnel_schlick(vdoth, f0);
+                            let f_h_diel = vec3<f32>(fresnel_dielectric(vdoth, eta_diel));
+                            let f_h_mix = opaque_weight * f_h_opaque + p_dielectric * f_h_diel;
+                            let d_term = ggx_d(ndoth, alpha);
+                            let g2 = g1_smith_ggx(ndotv, alpha) * g1_smith_ggx(ndotl_nee, alpha);
+                            let f_spec = (d_term * g2 * f_h_mix) / max(4.0 * ndotv * ndotl_nee, 1.0e-6);
+                            let kd = (vec3<f32>(1.0) - fresnel) * (1.0 - mat.metallic) * opaque_weight;
+                            let f_diff = kd * base_color / PI;
+                            var f_total = f_spec + f_diff;
+                            var pdf_bsdf = bsdf_mix_pdf(wo, wi_nee, n, alpha, p_spec_eff, p_diff_eff);
+                            if coat_weight > 0.0 {
+                                let f_coat_h = fresnel_dielectric(vdoth, 1.0 / 1.5) * coat_weight;
+                                let d_coat = ggx_d(ndoth, coat_alpha);
+                                let g2_coat = g1_smith_ggx(ndotv, coat_alpha)
+                                    * g1_smith_ggx(ndotl_nee, coat_alpha);
+                                let f_coat_spec = vec3<f32>(
+                                    (d_coat * g2_coat * f_coat_h) / max(4.0 * ndotv * ndotl_nee, 1.0e-6),
+                                );
+                                f_total = f_coat_spec + (1.0 - f_coat_v) * f_total;
+                                let pdf_coat = (g1_smith_ggx(ndotv, coat_alpha) * d_coat) / (4.0 * ndotv);
+                                pdf_bsdf = pdf_bsdf + f_coat_v * pdf_coat;
+                            }
+                            let f_cos = f_total * ndotl_nee;
+                            let pdf_nee = softbox_nee_pdf(wi_nee);
+                            let is_last_refl = bounce + 1u == MAX_TOTAL_BOUNCES
+                                || (diffuse_bounces >= MAX_DIFFUSE_BOUNCES
+                                    && glossy_bounces >= MAX_GLOSSY_BOUNCES);
+                            let w_nee = select(
+                                (pdf_nee * pdf_nee)
+                                    / max(pdf_nee * pdf_nee + pdf_bsdf * pdf_bsdf, 1.0e-12),
+                                1.0,
+                                is_last_refl,
+                            );
+                            let contribution = throughput * l_soft * f_cos * w_nee / max(pdf_nee, 1.0e-6);
+                            radiance = radiance + clamp(
+                                contribution,
+                                vec3<f32>(0.0),
+                                vec3<f32>(INDIRECT_CLAMP),
+                            );
+                        }
                     }
                 }
             }
 
-            let xi = rand01(&rng);
-            let transmission_chosen =
-                p_trans_cond > 0.0 && xi >= p_spec && rand01(&rng) < p_trans_cond;
-
-            if xi < p_spec {
-                // GGX VNDF specular reflection (supports metal-on-metal & glossy CAD reflections)
-                let h = sample_ggx_vndf(n, wo, alpha, rand01(&rng), rand01(&rng));
+            // BSDF continuation sampling: Clearcoat -> Unified Walter 2007 Dielectric -> Opaque.
+            if coat_weight > 0.0 && rand01(&rng) < f_coat_v {
+                if glossy_bounces >= MAX_GLOSSY_BOUNCES {
+                    break;
+                }
+                glossy_bounces = glossy_bounces + 1u;
+                let h = sample_ggx_vndf(n, wo, coat_alpha, rand01(&rng), rand01(&rng));
                 let wi = reflect(-wo, h);
                 let ndotl = dot(n, wi);
                 if ndotl <= 1.0e-4 {
                     break;
                 }
                 let vdoth = max(dot(wo, h), 1.0e-4);
-                let f_h = fresnel_schlick(vdoth, f0);
-                // VNDF pdf cancels D and G1(view); only Fresnel and Smith G1(light) remain.
-                let weight = (f_h * g1_smith_ggx(ndotl, alpha)) / max(p_spec, 1.0e-4);
-                throughput = throughput * clamp(weight, vec3<f32>(0.0), vec3<f32>(8.0));
+                let f_coat_h = fresnel_dielectric(vdoth, 1.0 / 1.5) * coat_weight;
+                let weight = (f_coat_h * g1_smith_ggx(ndotl, coat_alpha)) / max(f_coat_v, 1.0e-4);
+                throughput = throughput * clamp(weight, 0.0, 8.0);
                 ray_origin = hit_pos + geom_n * ray_eps;
                 let wi_dir = normalize(wi);
                 ray_dir = wi_dir;
                 prev_is_delta = false;
-                prev_bsdf_pdf = bsdf_mix_pdf(wo, wi_dir, n, alpha, p_spec, p_diff);
-            } else if transmission_chosen {
-                // Dielectric transmission / refraction (e.g. Acrylic)
-                let eta = select(mat.ior, 1.0 / mat.ior, front_face);
-                let cos_i = clamp(dot(wo, n), 0.0, 1.0);
-                let sin2_t = eta * eta * max(1.0 - cos_i * cos_i, 0.0);
-                prev_is_delta = true;
-                prev_bsdf_pdf = 0.0;
-                if sin2_t > 1.0 {
-                    let wi = reflect(-wo, n);
+                let h_c = normalize(wo + wi_dir);
+                let pdf_coat = (g1_smith_ggx(ndotv, coat_alpha) * ggx_d(max(dot(n, h_c), 0.0), coat_alpha))
+                    / (4.0 * ndotv);
+                prev_bsdf_pdf = bsdf_mix_pdf(wo, wi_dir, n, alpha, p_spec_eff, p_diff_eff)
+                    + f_coat_v * pdf_coat;
+            } else if p_dielectric > 0.0 && (p_dielectric >= 0.9999 || rand01(&rng) < p_dielectric) {
+                // Unified Walter 2007 GGX Microfacet Reflection + Transmission (BTDF).
+                let h = sample_ggx_vndf(n, wo, alpha, rand01(&rng), rand01(&rng));
+                let h_oriented = select(-h, h, dot(wo, h) >= 0.0);
+                let cos_oh = clamp(dot(wo, h_oriented), 0.0, 1.0);
+                let f_diel = fresnel_dielectric(cos_oh, eta_diel);
+
+                if rand01(&rng) < f_diel {
+                    if !front_face {
+                        if transmission_bounces >= MAX_TRANSMISSION_BOUNCES {
+                            break;
+                        }
+                        transmission_bounces = transmission_bounces + 1u;
+                    } else {
+                        if glossy_bounces >= MAX_GLOSSY_BOUNCES {
+                            break;
+                        }
+                        glossy_bounces = glossy_bounces + 1u;
+                    }
+                    let wi = reflect(-wo, h_oriented);
+                    let ndotl = dot(n, wi);
+                    if ndotl <= 1.0e-4 {
+                        break;
+                    }
+                    let weight = g1_smith_ggx(ndotl, alpha);
+                    throughput = throughput * clamp(weight, 0.0, 1.0);
                     ray_origin = hit_pos + geom_n * ray_eps;
-                    ray_dir = normalize(wi);
+                    let wi_dir = normalize(wi);
+                    ray_dir = wi_dir;
+                    if !front_face {
+                        prev_is_delta = true;
+                        prev_bsdf_pdf = 0.0;
+                    } else {
+                        prev_is_delta = false;
+                        var pdf_r = bsdf_mix_pdf(wo, wi_dir, n, alpha, p_spec_eff, p_diff_eff);
+                        if coat_weight > 0.0 {
+                            let h_c = normalize(wo + wi_dir);
+                            let pdf_coat = (g1_smith_ggx(ndotv, coat_alpha)
+                                * ggx_d(max(dot(n, h_c), 0.0), coat_alpha))
+                                / (4.0 * ndotv);
+                            pdf_r = pdf_r + f_coat_v * pdf_coat;
+                        }
+                        prev_bsdf_pdf = pdf_r;
+                    }
                 } else {
-                    let cos_t = sqrt(max(1.0 - sin2_t, 0.0));
-                    let wi = normalize(-eta * wo + (eta * cos_i - cos_t) * n);
-                    throughput = throughput * mix(vec3<f32>(1.0), base_color, 0.45);
-                    ray_origin = hit_pos - geom_n * ray_eps;
-                    ray_dir = wi;
+                    if transmission_bounces >= MAX_TRANSMISSION_BOUNCES {
+                        break;
+                    }
+                    transmission_bounces = transmission_bounces + 1u;
+                    prev_is_delta = true;
+                    prev_bsdf_pdf = 0.0;
+
+                    if mat.thin_walled >= 0.5 {
+                        let wi = select(
+                            ray_dir,
+                            normalize(ray_dir + (h_oriented - n) * roughness),
+                            roughness >= 0.05,
+                        );
+                        throughput = throughput
+                            * clamp(mat.attenuation_color, vec3<f32>(0.05), vec3<f32>(1.0));
+                        ray_origin = hit_pos - geom_n * ray_eps;
+                        ray_dir = wi;
+                    } else {
+                        let sin2_t = eta_diel * eta_diel * max(1.0 - cos_oh * cos_oh, 0.0);
+                        if sin2_t >= 1.0 {
+                            let wi = reflect(-wo, h_oriented);
+                            ray_origin = hit_pos + geom_n * ray_eps;
+                            ray_dir = normalize(wi);
+                        } else {
+                            let cos_t = sqrt(max(1.0 - sin2_t, 0.0));
+                            let wi = normalize(
+                                -eta_diel * wo + (eta_diel * cos_oh - cos_t) * h_oriented,
+                            );
+                            let ndotl_t = -dot(n, wi);
+                            if ndotl_t <= 1.0e-4 {
+                                break;
+                            }
+                            let weight = g1_smith_ggx(ndotl_t, alpha);
+                            throughput = throughput * clamp(weight, 0.0, 1.0);
+                            if front_face {
+                                in_medium = true;
+                                medium_sigma_a = medium_absorption_coeff(
+                                    mat.attenuation_color,
+                                    mat.attenuation_distance,
+                                );
+                            } else {
+                                in_medium = false;
+                                medium_sigma_a = vec3<f32>(0.0);
+                            }
+                            ray_origin = hit_pos - geom_n * ray_eps;
+                            ray_dir = wi;
+                        }
+                    }
                 }
             } else {
-                // Lambertian diffuse GI bounce (attenuated by 1 - p_trans_cond and divided by p_diff)
-                let wi = sample_cosine_hemisphere(n, rand01(&rng), rand01(&rng));
-                let kd = (vec3<f32>(1.0) - fresnel) * (1.0 - mat.metallic);
-                throughput = throughput * (base_color * kd / max(1.0 - p_spec, 0.05));
-                ray_origin = hit_pos + geom_n * ray_eps;
-                ray_dir = wi;
-                prev_is_delta = false;
-                prev_bsdf_pdf = bsdf_mix_pdf(wo, wi, n, alpha, p_spec, p_diff);
+                let xi = rand01(&rng);
+                if xi < p_spec_opaque {
+                    if glossy_bounces >= MAX_GLOSSY_BOUNCES {
+                        break;
+                    }
+                    glossy_bounces = glossy_bounces + 1u;
+                    // GGX VNDF specular reflection (supports metal-on-metal & glossy CAD reflections)
+                    let h = sample_ggx_vndf(n, wo, alpha, rand01(&rng), rand01(&rng));
+                    let wi = reflect(-wo, h);
+                    let ndotl = dot(n, wi);
+                    if ndotl <= 1.0e-4 {
+                        break;
+                    }
+                    let vdoth = max(dot(wo, h), 1.0e-4);
+                    let f_h = fresnel_schlick(vdoth, f0);
+                    // VNDF pdf cancels D and G1(view); only Fresnel and Smith G1(light) remain.
+                    let weight = (f_h * g1_smith_ggx(ndotl, alpha)) / max(p_spec_opaque, 1.0e-4);
+                    throughput = throughput * clamp(weight, vec3<f32>(0.0), vec3<f32>(8.0));
+                    ray_origin = hit_pos + geom_n * ray_eps;
+                    let wi_dir = normalize(wi);
+                    ray_dir = wi_dir;
+                    prev_is_delta = false;
+                    var pdf_r = bsdf_mix_pdf(wo, wi_dir, n, alpha, p_spec_eff, p_diff_eff);
+                    if coat_weight > 0.0 {
+                        let h_c = normalize(wo + wi_dir);
+                        let pdf_coat = (g1_smith_ggx(ndotv, coat_alpha)
+                            * ggx_d(max(dot(n, h_c), 0.0), coat_alpha))
+                            / (4.0 * ndotv);
+                        pdf_r = pdf_r + f_coat_v * pdf_coat;
+                    }
+                    prev_bsdf_pdf = pdf_r;
+                } else {
+                    if diffuse_bounces >= MAX_DIFFUSE_BOUNCES {
+                        break;
+                    }
+                    diffuse_bounces = diffuse_bounces + 1u;
+                    // Lambertian diffuse GI bounce
+                    let wi = sample_cosine_hemisphere(n, rand01(&rng), rand01(&rng));
+                    let kd = (vec3<f32>(1.0) - fresnel) * (1.0 - mat.metallic);
+                    throughput = throughput * (base_color * kd / max(1.0 - p_spec_opaque, 0.05));
+                    ray_origin = hit_pos + geom_n * ray_eps;
+                    ray_dir = wi;
+                    prev_is_delta = false;
+                    var pdf_d = bsdf_mix_pdf(wo, wi, n, alpha, p_spec_eff, p_diff_eff);
+                    if coat_weight > 0.0 {
+                        let h_c = normalize(wo + wi);
+                        let pdf_coat = (g1_smith_ggx(ndotv, coat_alpha)
+                            * ggx_d(max(dot(n, h_c), 0.0), coat_alpha))
+                            / (4.0 * ndotv);
+                        pdf_d = pdf_d + f_coat_v * pdf_coat;
+                    }
+                    prev_bsdf_pdf = pdf_d;
+                }
             }
 
             // Russian roulette termination for deeper bounces
-            if bounce >= 2u {
+            if bounce >= 4u || (diffuse_bounces + glossy_bounces) >= 2u {
                 let survive = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.1, 0.95);
                 if rand01(&rng) > survive {
                     break;

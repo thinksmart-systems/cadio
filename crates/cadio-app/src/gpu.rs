@@ -28,6 +28,7 @@ mod pathtrace_hw;
 pub mod pathtrace_oidn;
 pub mod pathtrace_unet;
 pub mod pbr;
+mod pbr_presets;
 mod pbr_table;
 mod pipeline;
 mod presentation;
