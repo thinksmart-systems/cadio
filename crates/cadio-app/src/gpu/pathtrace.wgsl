@@ -794,7 +794,7 @@ fn trace_shadow_transmittance(
     for (var step: u32 = 0u; step < MAX_SHADOW_TRANSMISSIONS; step = step + 1u) {
         let hit = intersect_bvh(cur_origin, dir, remaining);
         if !hit.hit {
-            break;
+            return transmittance;
         }
         if in_med {
             transmittance = transmittance * exp(-sigma_a * hit.t);
@@ -828,13 +828,15 @@ fn trace_shadow_transmittance(
         }
         let advance = hit.t + ray_eps;
         if advance >= remaining {
-            break;
+            return transmittance;
         }
         cur_origin = cur_origin + dir * advance;
         remaining = remaining - advance;
     }
 
-    return transmittance;
+    // Budget exhausted without clearing the remaining shadow segment: conservatively occlude
+    // so opaque geometry behind >= MAX_SHADOW_TRANSMISSIONS dielectric layers never leaks light.
+    return vec3<f32>(0.0);
 }
 
 fn studio_backdrop(uv: vec2<f32>, is_dark: bool) -> vec3<f32> {
