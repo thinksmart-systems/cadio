@@ -1,3 +1,4 @@
+use super::part21_geom::bounded_spline;
 use super::*;
 
 impl Part21 {
@@ -1415,80 +1416,4 @@ impl Part21 {
         }
         self.colors.values().next().copied()
     }
-}
-
-/// The curve already follows EDGE_CURVE.same_sense. Keep its exact
-/// rational geometry between the vertices, including interior knots.
-fn bounded_spline(
-    mut curve: cadio_model::NurbsCurve,
-    from: Point3,
-    to: Point3,
-    tolerance: f64,
-    edge: u64,
-) -> Result<cadio_model::NurbsCurve, StepError> {
-    let [low, high] = curve.domain();
-    let parameter = |point: Point3, end: f64| {
-        let distance = |u| curve.point_at(u).distance(point);
-        let mut best = (distance(end), end);
-        if best.0 <= f64::EPSILON * 32. * Vector3::from(point).length().max(1.) {
-            return end;
-        }
-        // Bracket in each non-empty span. A short span can disappear
-        // altogether in a uniform subdivision of the full domain.
-        for pair in curve.knots.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            if a < low || b > high || a == b {
-                continue;
-            }
-            let steps = 4 * curve.degree;
-            let at = |i: usize| a + (b - a) * (i as f64 / steps as f64);
-            let (mut i, mut nearest) = (0, distance(a));
-            for j in 1..=steps {
-                let d = distance(at(j));
-                if d < nearest {
-                    (i, nearest) = (j, d);
-                }
-            }
-            if nearest < best.0 {
-                best = (nearest, at(i));
-            }
-            let (mut left, mut right) = (at(i.saturating_sub(1)), at((i + 1).min(steps)));
-            for _ in 0..80 {
-                let delta = (right - left) / 3.;
-                if distance(left + delta) < distance(right - delta) {
-                    right -= delta;
-                } else {
-                    left += delta;
-                }
-            }
-            let u = (left + right) * 0.5;
-            if distance(u) < best.0 {
-                best = (distance(u), u);
-            }
-        }
-        best.1
-    };
-    let (a, b) = (parameter(from, low), parameter(to, high));
-    let invalid = || {
-        StepError::Unsupported(format!(
-            "EDGE_CURVE #{edge} does not bound an oriented spline interval within tolerance"
-        ))
-    };
-    if a >= b
-        || curve.point_at(a).distance(from) > tolerance
-        || curve.point_at(b).distance(to) > tolerance
-    {
-        return Err(invalid());
-    }
-    if b < high {
-        curve = cadio_kernel::nurbs_ops::split_curve(&curve, b)
-            .map_err(|_| invalid())?
-            .0;
-    }
-    if a > low {
-        curve = cadio_kernel::nurbs_ops::split_curve(&curve, a)
-            .map_err(|_| invalid())?
-            .1;
-    }
-    Ok(curve)
 }

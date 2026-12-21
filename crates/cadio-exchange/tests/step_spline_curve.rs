@@ -365,3 +365,49 @@ fn adjacent_edges_bound_distinct_intervals_of_one_extended_spline() {
         }
     }
 }
+
+/// A fitted edge can end slightly off its vertex. The nearest parameter
+/// can be one rounding step inside the endpoint, too close to form
+/// another knot. A real overhang still has to be trimmed.
+#[test]
+fn spline_edges_keep_incident_ends_but_trim_distinct_overhangs() {
+    use cadio_model::NurbsCurve;
+    for (tag, extra) in [
+        ("roundoff", f64::EPSILON),
+        ("overhang", 0.001),
+        ("short", -0.02),
+    ] {
+        let mut body = plate();
+        let curve = body
+            .curves
+            .iter_mut()
+            .find(|c| (c.point_at(0.).z - c.point_at(1.).z).abs() > 9.)
+            .expect("vertical");
+        let (a, mut b) = (curve.point_at(0.), curve.point_at(1.));
+        b.x += 5e-11;
+        b.z += (b.z - a.z) * extra;
+        *curve = CurveDef::Nurbs(
+            NurbsCurve::new(
+                1,
+                vec![a, a + (b - a) * 0.75, b],
+                vec![1.; 3],
+                vec![0., 0., 0.75, 1., 1.],
+            )
+            .expect("spline"),
+        );
+        let text = step_text(&body, Unit::Millimetre).expect("writes");
+        if extra < 0. {
+            assert!(try_read(&text, tag).is_err(), "a curve missing its vertex");
+            continue;
+        }
+        let read = read(&text, tag);
+        validate(&read).expect("closed");
+        let edge = read
+            .curves
+            .iter()
+            .find(|c| matches!(c, CurveDef::Nurbs(_)))
+            .expect("spline edge");
+        let p = edge.point_at(1.);
+        assert!((p.z.abs() - 5.).abs() < 1e-12, "{p:?}");
+    }
+}
