@@ -413,22 +413,6 @@ fn shared_rim(body: &Body, faces: &[&Face]) -> Option<(Point3, Vector3, f64)> {
     Some((*centre, normal.normalized()?, *radius))
 }
 
-/// A free circular rim names its material side by winding. A latitude
-/// band with an explicit domain names it by an interior direction.
-fn patch_side(body: &Body, face: &Face) -> Option<Vector3> {
-    if let Some(cap) = crate::classify::Cap::of(body, face) {
-        return Some(cap.axis);
-    }
-    let domain = face.domain?;
-    let span = (domain.v1 - domain.v0).abs();
-    if !(span > 0.0 && span < std::f64::consts::PI) {
-        return None;
-    }
-    let (sin_v, cos_v) = ((domain.v1 + domain.v0) * 0.5).sin_cos();
-    let (sin_u, cos_u) = ((domain.u0 + domain.u1) * 0.5).sin_cos();
-    Vector3::new(cos_v * cos_u, cos_v * sin_u, sin_v).normalized()
-}
-
 /// Two spherical caps closed on a common circle. Each cap contributes
 /// its signed moments about the rim, including a reversed tool face.
 fn paired_caps(body: &Body) -> Option<crate::mass::Moments> {
@@ -457,7 +441,7 @@ fn paired_caps(body: &Body) -> Option<crate::mass::Moments> {
         return None;
     }
     let signed_side = |face: &Face| {
-        let along = patch_side(body, face)?.dot(unit);
+        let along = crate::classify::Cap::of(body, face)?.axis.dot(unit);
         (along.abs() > 1e-9).then_some(along.signum())
     };
     let sides = [signed_side(faces[0])?, signed_side(faces[1])?];

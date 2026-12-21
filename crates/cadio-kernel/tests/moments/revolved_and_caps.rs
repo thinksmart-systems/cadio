@@ -190,15 +190,19 @@ fn a_two_sphere_union_is_not_answered_as_its_lens() {
     let second = (Point3::new(0.0, 0.0, 3.0), 5.0);
     let lens = spheres_body(first, second, true).expect("a lens");
     let union = spheres_body(first, second, false).expect("a union");
-    // The union is not answered with the lens's closed form: with the piece each face states ignored, the
-    // two bodies are indistinguishable and the intersection's moments come back for both. (What the union
-    // *is* then falls to the mesh, because this kernel's tessellation of two sphere faces reads an
-    // intersection — the point here is that the exact path no longer claims the lens's numbers for it.)
-    assert_ne!(
-        mass::moments(&union),
-        mass::moments(&lens),
-        "a union of two balls is not their lens"
-    );
+    let outer = mass::moments(&union).expect("union moments");
+    let inner = mass::moments(&lens).expect("lens moments");
+    assert_ne!(outer, inner);
+    // Both centres of mass are at the origin. Adding the two tensors
+    // counts each whole ball once, including the translated axes.
+    let ball = 4. * std::f64::consts::PI * 125. / 3.;
+    for (i, offset_squared) in [9., 9., 0.].into_iter().enumerate() {
+        assert_relative(
+            outer.inertia[i][i] + inner.inertia[i][i],
+            2. * ball * (2. * 25. / 5. + offset_squared),
+            "sum of the sphere inertias",
+        );
+    }
 }
 
 #[test]
