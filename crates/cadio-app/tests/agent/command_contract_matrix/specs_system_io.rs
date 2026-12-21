@@ -173,6 +173,20 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             needs_allow_paths: false,
         },
         ContractSpec {
+            id: "observe.topology",
+            seed: ExtrudedBox,
+            undo: ReadOnly,
+            valid_params: |c| json!({ "body_id": c.body_id, "kind": "edges", "limit": 12 }),
+            invalid_params: |_| json!({ "body_id": "no-such-body" }),
+            expect_result_keys: &["body_id", "kind", "total", "offset", "truncated", "edges"],
+            result_check: Some(|r| {
+                r["total"] == json!(12)
+                    && r["truncated"] == json!(false)
+                    && r["edges"].as_array().is_some_and(|e| e.len() == 12)
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
             id: "observe.sketch",
             seed: ProfileBox,
             undo: ReadOnly,

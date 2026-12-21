@@ -228,6 +228,159 @@ pub fn area(body: &Body) -> f64 {
     try_area(body).unwrap_or_else(|e| panic!("area failed on kernel body: {e}"))
 }
 
+/// Measure the bounded surface area of a single face when its surface and trims are inside the
+/// integrator's domain, returning `None` otherwise.
+pub fn face_area(body: &Body, face: &Face) -> Option<f64> {
+    let surface = body.surface(face.surface)?;
+    try_face_area(body, face, surface).ok()
+}
+
+/// Measure the bounded arc length of a single edge over its curve parameter interval `[0, 1]`.
+pub fn edge_length(body: &Body, edge: &cadio_model::Edge) -> f64 {
+    match body.curve(edge.curve) {
+        Some(CurveDef::Line { length, .. }) => *length,
+        Some(CurveDef::Circle { radius, span, .. }) => radius * span.abs(),
+        Some(CurveDef::Nurbs(nurbs)) => {
+            let end = nurbs.knots.len().saturating_sub(nurbs.degree);
+            let domain_knots = &nurbs.knots[nurbs.degree.min(end)..end];
+            let linear = nurbs.degree == 1 && nurbs.is_polynomial();
+            let mut total = 0.0;
+            for span in domain_knots.windows(2) {
+                let (u0, u1) = (span[0], span[1]);
+                if u1 <= u0 {
+                    continue;
+                }
+                let p0 = nurbs.point_at(u0);
+                let p1 = nurbs.point_at(u1);
+                total += if linear {
+                    p0.distance(p1)
+                } else {
+                    adaptive_arc_length(&|u| nurbs.point_at(u), u0, u1, p0, p1, 0)
+                };
+            }
+            total
+        }
+        Some(curve) => {
+            let p0 = curve.point_at(0.0);
+            let p1 = curve.point_at(1.0);
+            adaptive_arc_length(&|t| curve.point_at(t), 0.0, 1.0, p0, p1, 0)
+        }
+        None => {
+            let start = body
+                .vertex(edge.vertices[0])
+                .map(|v| v.point)
+                .unwrap_or(Point3::new(0.0, 0.0, 0.0));
+            let end = body
+                .vertex(edge.vertices[1])
+                .map(|v| v.point)
+                .unwrap_or(start);
+            start.distance(end)
+        }
+    }
+}
+
+fn adaptive_arc_length(
+    eval: &impl Fn(f64) -> Point3,
+    t0: f64,
+    t1: f64,
+    p0: Point3,
+    p1: Point3,
+    depth: u8,
+) -> f64 {
+    let tm = 0.5 * (t0 + t1);
+    let pm = eval(tm);
+    let coarse = p0.distance(p1);
+    let fine = p0.distance(pm) + pm.distance(p1);
+    let tol = 1e-7 * (1.0 + fine);
+    if depth >= 10 || (depth >= 2 && (fine - coarse).abs() <= tol) {
+        fine
+    } else {
+        adaptive_arc_length(eval, t0, tm, p0, pm, depth + 1)
+            + adaptive_arc_length(eval, tm, t1, pm, p1, depth + 1)
+    }
+}
+
+/// Compute the axis-aligned bounding box `[min, max]` of a single edge over its bounded curve.
+pub fn edge_bbox(body: &Body, edge: &cadio_model::Edge) -> [[f64; 3]; 2] {
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    extend_edge_bbox(&mut min, &mut max, body, edge);
+    finalize_bbox(min, max)
+}
+
+/// Compute the axis-aligned bounding box `[min, max]` of a single face over its bounded boundary
+/// curves.
+pub fn face_bbox(body: &Body, face: &Face) -> [[f64; 3]; 2] {
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for lp in &face.loops {
+        for coedge in &lp.coedges {
+            if let Some(edge) = body.edge(coedge.edge) {
+                extend_edge_bbox(&mut min, &mut max, body, edge);
+            }
+        }
+    }
+    finalize_bbox(min, max)
+}
+
+fn extend_edge_bbox(min: &mut [f64; 3], max: &mut [f64; 3], body: &Body, edge: &cadio_model::Edge) {
+    for vid in edge.vertices {
+        if let Some(v) = body.vertex(vid) {
+            extend_bbox_point(min, max, v.point);
+        }
+    }
+    match body.curve(edge.curve) {
+        None | Some(CurveDef::Line { .. }) => {}
+        Some(CurveDef::Nurbs(nurbs)) => {
+            let end = nurbs.knots.len().saturating_sub(nurbs.degree);
+            let domain_knots = &nurbs.knots[nurbs.degree.min(end)..end];
+            let linear = nurbs.degree == 1 && nurbs.is_polynomial();
+            for span in domain_knots.windows(2) {
+                let (u0, u1) = (span[0], span[1]);
+                if u1 <= u0 {
+                    continue;
+                }
+                extend_bbox_point(min, max, nurbs.point_at(u0));
+                extend_bbox_point(min, max, nurbs.point_at(u1));
+                if !linear {
+                    const SPAN_SAMPLES: usize = 16;
+                    for step in 1..SPAN_SAMPLES {
+                        let u = u0 + (u1 - u0) * (step as f64 / SPAN_SAMPLES as f64);
+                        extend_bbox_point(min, max, nurbs.point_at(u));
+                    }
+                }
+            }
+        }
+        Some(curve) => {
+            const SAMPLES: usize = 32;
+            for step in 0..=SAMPLES {
+                let t = step as f64 / SAMPLES as f64;
+                extend_bbox_point(min, max, curve.point_at(t));
+            }
+        }
+    }
+}
+
+fn extend_bbox_point(min: &mut [f64; 3], max: &mut [f64; 3], p: Point3) {
+    let coords = [p.x, p.y, p.z];
+    for i in 0..3 {
+        if coords[i] < min[i] {
+            min[i] = coords[i];
+        }
+        if coords[i] > max[i] {
+            max[i] = coords[i];
+        }
+    }
+}
+
+fn finalize_bbox(min: [f64; 3], max: [f64; 3]) -> [[f64; 3]; 2] {
+    if min[0].is_finite() {
+        [min, max]
+    } else {
+        [[0.0; 3], [0.0; 3]]
+    }
+}
+
 /// Measure area on an arbitrary body, including imported surfaces outside the integrator's domain.
 pub fn try_area(body: &Body) -> Result<f64, KernelError> {
     refuse_unanswerable_face(body)?;
@@ -998,4 +1151,72 @@ fn rim_span(body: &Body, face: &Face) -> Option<f64> {
     };
     let middles: Vec<Vector3> = face.loops.iter().filter_map(middle_of).collect();
     (middles.len() == 2).then(|| (middles[1] - middles[0]).length())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{edge_bbox, edge_length};
+    use cadio_model::{
+        Body, BodyKind, CurveDef, CurveRef, Edge, EntityId, NurbsCurve, Point3, Tolerance, Vertex,
+    };
+
+    #[test]
+    fn nonuniform_knot_nurbs_edge_length_and_bbox_visit_every_knot_span() {
+        let nurbs = NurbsCurve::new(
+            1,
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.5, 10.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(2.0, 0.0, 0.0),
+            ],
+            vec![1.0, 1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 0.001, 0.002, 1.0, 1.0],
+        )
+        .expect("valid nonuniform degree-1 NURBS");
+
+        let v0 = EntityId::new(2);
+        let v1 = EntityId::new(3);
+        let edge = Edge {
+            id: EntityId::new(4),
+            curve: CurveRef(0),
+            vertices: [v0, v1],
+            tolerance: Tolerance::default(),
+        };
+        let body = Body {
+            id: EntityId::new(1),
+            kind: BodyKind::default(),
+            sweep: None,
+            shells: Vec::new(),
+            edges: vec![edge.clone()],
+            vertices: vec![
+                Vertex {
+                    id: v0,
+                    point: Point3::new(0.0, 0.0, 0.0),
+                    tolerance: Tolerance::default(),
+                },
+                Vertex {
+                    id: v1,
+                    point: Point3::new(2.0, 0.0, 0.0),
+                    tolerance: Tolerance::default(),
+                },
+            ],
+            surfaces: Vec::new(),
+            curves: vec![CurveDef::Nurbs(nurbs)],
+            tolerance: Tolerance::default(),
+        };
+
+        let expected_len = 2.0 * (0.25_f64 + 100.0).sqrt() + 1.0;
+        let len = edge_length(&body, &edge);
+        assert!(
+            (len - expected_len).abs() < 1e-6,
+            "expected nonuniform NURBS length {expected_len}, got {len}"
+        );
+
+        let bbox = edge_bbox(&body, &edge);
+        assert!((bbox[0][0] - 0.0).abs() < 1e-9);
+        assert!((bbox[1][0] - 2.0).abs() < 1e-9);
+        assert!((bbox[0][1] - 0.0).abs() < 1e-9);
+        assert!((bbox[1][1] - 10.0).abs() < 1e-9);
+    }
 }
