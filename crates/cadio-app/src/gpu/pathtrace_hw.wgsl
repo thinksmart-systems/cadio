@@ -660,6 +660,8 @@ fn trace_shadow_transmittance(
     dir: vec3<f32>,
     max_dist: f32,
     ray_eps: f32,
+    start_in_med: bool,
+    start_sigma_a: vec3<f32>,
 ) -> vec3<f32> {
     if pt.dims.w == 0u {
         return vec3<f32>(1.0);
@@ -668,8 +670,8 @@ fn trace_shadow_transmittance(
     var transmittance = vec3<f32>(1.0);
     var cur_origin = origin;
     var remaining = max_dist;
-    var in_med = false;
-    var sigma_a = vec3<f32>(0.0);
+    var in_med = start_in_med;
+    var sigma_a = start_sigma_a;
 
     for (var step: u32 = 0u; step < MAX_SHADOW_TRANSMISSIONS; step = step + 1u) {
         let hit = intersect_bvh(cur_origin, dir, remaining);
@@ -867,7 +869,14 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         normalize(mix(key_world, jitter_dir, 0.42)),
                         rand01(&rng) < 0.65,
                     );
-                    let shadow_tr = trace_shadow_transmittance(shadow_origin, shadow_dir, T_MAX, ray_eps);
+                    let shadow_tr = trace_shadow_transmittance(
+                        shadow_origin,
+                        shadow_dir,
+                        T_MAX,
+                        ray_eps,
+                        false,
+                        vec3<f32>(0.0),
+                    );
                     let shadow_tint = backdrop_col
                         * (vec3<f32>(1.0) - (vec3<f32>(1.0) - shadow_tr) * (0.62 * fade));
                     radiance = radiance + throughput * shadow_tint;
@@ -1010,7 +1019,14 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         ground_transmittance = 1.0 - fade_nee;
                     }
                     if ground_transmittance > 1.0e-4 {
-                        let shadow_tr = trace_shadow_transmittance(shadow_origin, wi_nee, T_MAX, ray_eps);
+                        let shadow_tr = trace_shadow_transmittance(
+                            shadow_origin,
+                            wi_nee,
+                            T_MAX,
+                            ray_eps,
+                            in_medium,
+                            medium_sigma_a,
+                        );
                         let vis = shadow_tr * ground_transmittance;
                         if max(vis.x, max(vis.y, vis.z)) > 1.0e-4 {
                             let l_soft = studio_softboxes(wi_nee) * vis;
@@ -1135,8 +1151,13 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         break;
                     }
                     transmission_bounces = transmission_bounces + 1u;
-                    prev_is_delta = true;
-                    prev_bsdf_pdf = 0.0;
+                    // Preserve non-delta BSDF PDF across transparent interfaces so continuation
+                    // paths through glass onto softboxes receive complementary MIS weight (1 - w_nee)
+                    // rather than double-counting transparent-shadow NEE.
+                    if bounce == 0u || prev_is_delta || prev_bsdf_pdf <= 0.0 {
+                        prev_is_delta = true;
+                        prev_bsdf_pdf = 0.0;
+                    }
 
                     if mat.thin_walled >= 0.5 {
                         let wi = select(
