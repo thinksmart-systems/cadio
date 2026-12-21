@@ -350,3 +350,51 @@ fn moving_a_lens_preserves_both_caps_and_their_shared_rim() {
         );
     }
 }
+
+#[test]
+fn paired_spherical_moments_match_independent_disk_sections() {
+    // In a horizontal slice the larger disk changes at z = (100 + 100 - 144) / 20.
+    // The cross-section moments are quartics, so three Gauss stations suffice.
+    let a = sphere_ball(Point3::default(), 10.);
+    let b = sphere_ball(Point3::new(0., 0., 10.), 12.);
+    let left_a = (-10., 2.8, 10., 0.);
+    let left_b = (-2., 2.8, 12., 10.);
+    for (op, first, second) in [
+        (BooleanOperation::Union, left_a, (2.8, 22., 12., 10.)),
+        (BooleanOperation::Intersection, left_b, (2.8, 10., 10., 0.)),
+        (BooleanOperation::Removal, left_a, left_b),
+    ] {
+        let body = general_fuse(&a, &b, op, Tolerance::default())
+            .expect("unequal spherical supports")
+            .body;
+        let (mut volume, mut moment, mut axial, mut across) = (0., 0., 0., 0.);
+        let sign = if op == BooleanOperation::Removal {
+            -1.
+        } else {
+            1.
+        };
+        for ((low, high, r, z0), sign) in [(first, 1.), (second, sign)] {
+            let t = 0.6_f64.sqrt();
+            for (node, weight) in [(-t, 5. / 9.), (0., 8. / 9.), (t, 5. / 9.)] {
+                let z = (low + high + node * (high - low)) / 2.;
+                let r2 = r * r - (z - z0).powi(2);
+                let m = sign * PI * r2 * (high - low) * weight / 2.;
+                volume += m;
+                moment += m * z;
+                axial += m * r2 / 2.;
+                across += m * (r2 / 4. + z * z);
+            }
+        }
+        let value = mass::moments(&body).expect("cap moments");
+        assert!(
+            (value.centroid.z - moment / volume).abs() < 1e-9,
+            "{op:?} {:?}",
+            value.centroid
+        );
+        assert!((value.inertia[2][2] - axial).abs() < 1e-7, "{op:?}");
+        assert!(
+            (value.inertia[0][0] - across + moment * moment / volume).abs() < 1e-7,
+            "{op:?}"
+        );
+    }
+}
