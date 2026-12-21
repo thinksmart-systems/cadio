@@ -195,8 +195,12 @@ fn torus_trimmed_integrals(
             {
                 let (x, y) = CurveDef::basis(unit_axis);
                 let sign = coedge.sense.sign();
-                for (node, weight) in GAUSS16 {
-                    let t = (1. + sign * node) * 0.5;
+                let panels = if matches!(pc, PCurve::Line2 { .. }) {
+                    1
+                } else {
+                    4
+                };
+                for (t, weight) in quadrature(sign, panels) {
                     let uv = pc.point_at(t);
                     let du = match pc {
                         PCurve::Line2 { from, to } => to.x - from.x,
@@ -219,11 +223,7 @@ fn torus_trimmed_integrals(
                         }
                         PCurve::Nurbs2(_) => unreachable!(),
                     };
-                    accumulate(
-                        x * uv.x.cos() + y * uv.x.sin(),
-                        uv.y,
-                        du * sign * weight * 0.5,
-                    );
+                    accumulate(x * uv.x.cos() + y * uv.x.sin(), uv.y, du * weight);
                 }
                 continue;
             }
@@ -266,6 +266,18 @@ fn torus_trimmed_integrals(
     (total_area.abs(), total_vol)
 }
 
+/// Analytic derivatives still enter a trigonometric integrand. Subdivide
+/// nonlinear trims and visit the panels and nodes in the wire's direction.
+fn quadrature(sign: f64, panels: u32) -> impl Iterator<Item = (f64, f64)> {
+    let half = 0.5 / f64::from(panels);
+    (0..panels).flat_map(move |panel| {
+        GAUSS16.into_iter().map(move |(node, weight)| {
+            let t = (2. * f64::from(panel) + 1. + node) * half;
+            (if sign < 0. { 1. - t } else { t }, sign * weight * half)
+        })
+    })
+}
+
 /// Integrate the spatial differential in wire order, including when a
 /// coedge runs against its curve. Stateful angle lifts need this order.
 fn spatial_steps(
@@ -286,11 +298,74 @@ fn spatial_steps(
             add(Point3::default() + point, tangent * (sign * weight))?;
         }
     } else {
-        for (node, weight) in GAUSS16 {
-            let t = (1. + sign * node) * 0.5;
+        for (t, weight) in quadrature(sign, 4) {
             let tangent = crate::surface_eval::generator_derivatives(curve, t).0;
-            add(curve.point_at(t), tangent * (sign * weight * 0.5))?;
+            add(curve.point_at(t), tangent * weight)?;
         }
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadio_model::{PCurve, Point2, Tolerance, Vector2};
+    use std::f64::consts::{PI, TAU};
+
+    #[test]
+    fn conic_trims_match_direct_surface_integration_in_both_directions() {
+        let body = crate::torus::torus(6., 2., Tolerance::default()).expect("ring");
+        let mut face = body.shells[0].faces[0].clone();
+        face.loops[0].coedges.truncate(1);
+        let centre = Point2::new(PI, 0.);
+        for (b, curve) in [
+            (
+                2.5,
+                PCurve::Circle2 {
+                    centre,
+                    radius: 2.5,
+                    start: 0.,
+                    span: TAU,
+                },
+            ),
+            (
+                2.,
+                PCurve::Ellipse2 {
+                    centre,
+                    x_axis: Vector2::new(1., 0.),
+                    major: 2.5,
+                    minor: 2.,
+                    start: 0.,
+                    span: TAU,
+                },
+            ),
+        ] {
+            // Integrate horizontal strips of the UV disk directly. At v=b sin(t)
+            // each strip has width 5 cos(t) and height b cos(t) dt.
+            let mut area = 0.;
+            let mut flux = 0.;
+            let dt = PI / 128.;
+            for i in 0..128 {
+                let (sin, cos) = ((f64::from(i) + 0.5) * dt - PI / 2.).sin_cos();
+                let cv = (b * sin).cos();
+                let da = 5. * b * cos * cos * dt * 2. * (6. + 2. * cv);
+                area += da;
+                flux += da * (2. + 6. * cv) / 3.;
+            }
+            face.loops[0].coedges[0].pcurve = Some(curve);
+            for sense in [Sense::Forward, Sense::Reversed] {
+                face.loops[0].coedges[0].sense = sense;
+                let (a, v) = torus_trimmed_integrals(
+                    &body,
+                    &face,
+                    Point3::default(),
+                    Vector3::new(0., 0., 1.),
+                    6.,
+                    2.,
+                );
+                assert!((a - area).abs() < 1e-9, "area {a} vs {area}");
+                assert!((v - flux).abs() < 1e-9, "flux {v} vs {flux}");
+            }
+        }
+    }
 }
