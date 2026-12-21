@@ -129,3 +129,59 @@ fn a_transverse_union_keeps_the_two_major_caps_on_export() {
     assert_eq!(report["closed"], true);
     check_transfer(&output, &["2", &volume.to_string(), "9.9995", "0", "0"]);
 }
+
+#[test]
+fn the_upper_cap_can_be_selected_enlarged_and_reopened() {
+    let tmp = TempDirGuard::new("enlarge-cap");
+    let stock = tmp.path("sphere.step");
+    let saved = tmp.path("pair.cadio");
+    let output = tmp.path("pair.step");
+    fs::write(&stock, BALL_STEP).unwrap();
+    let result = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.import_step","params":{"path":stock}},
+            {"id":"doc.place","params":{"id":"f1","x":0.}},
+            {"id":"doc.import_step","params":{"path":stock}},
+            {"id":"doc.place","params":{"id":"f2","z":10.}},
+            {"id":"doc.combine","params":{"a":"f1","b":"f2","operation":"union"}},
+            {"id":"observe.topology","params":{"body_id":"f3","kind":"faces"}},
+            {"id":"doc.save","params":{"path":saved}}
+        ]),
+    );
+    let faces = result["steps"][5]["result"]["faces"].as_array().unwrap();
+    assert_eq!(faces.len(), 2);
+    let upper = faces
+        .iter()
+        .find(|f| f["bbox"][1][2] == 20.)
+        .expect("upper pole");
+    assert_eq!(upper["bbox"][0][2], 5.);
+    let result = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":saved}},
+            {"id":"doc.offset_faces","params":{"id":"f3","faces":[upper["face_id"]],"distance":2.}},
+            {"id":"doc.save","params":{"path":saved}},
+            {"id":"doc.open","params":{"path":saved}},
+            {"id":"observe.document","params":{}},
+            {"id":"doc.export_step","params":{"id":"f3","path":output}}
+        ]),
+    );
+    // Two caps meet at z=2.8. Their first moments relative to their
+    // individual centres cancel because the shared circle is identical.
+    let cap = |r: f64, h: f64| PI * h * h * (r - h / 3.);
+    let top = cap(12., 19.2);
+    let volume = cap(10., 12.8) + top;
+    let z = 10. * top / volume;
+    for report in [
+        &result["steps"][1]["result"],
+        &result["steps"][4]["result"]["features"][2],
+    ] {
+        assert!((report["volume"].as_f64().unwrap() - volume).abs() < 1e-7);
+        assert!((report["centroid"][2].as_f64().unwrap() - z).abs() < 1e-8);
+    }
+    check_transfer(
+        &output,
+        &["2", &volume.to_string(), "0", "0", &z.to_string()],
+    );
+}
