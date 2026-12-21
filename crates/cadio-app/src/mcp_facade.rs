@@ -1333,7 +1333,10 @@ pub fn serve_compact<R: BufRead, W: Write>(
         let _ = server.register_extension(inspect_tool);
 
         while let Ok(message) = to_worker_rx.recv() {
-            let reply = server.handle_message(message);
+            let mut reply = server.handle_message(message);
+            if let Some(ref mut resp) = reply {
+                crate::mcp::hoist_cmd_exec_images(resp);
+            }
             if from_worker_tx.send(WorkerMessage::Done(reply)).is_err() {
                 break;
             }
@@ -1400,7 +1403,7 @@ pub fn serve_compact<R: BufRead, W: Write>(
 }
 
 /// Pure-Rust RFC 4648 standard base64 decoder (zero external dependencies, no panics).
-fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if !bytes.len().is_multiple_of(4) {
         return Err("base64 length must be a multiple of 4".to_owned());

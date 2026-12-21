@@ -254,23 +254,24 @@ fn serve_raw<R: BufRead, W: Write>(
                             }
                             Err(message) => Response::refused("path_refused", message),
                         };
-                    let body = if response.ok {
+                    let mut body = if response.ok {
                         response.result.clone().unwrap_or(Value::Null)
                     } else {
                         response.error.clone().unwrap_or(Value::Null)
                     };
-                    // A result that is a picture is delivered as a picture. The rule is the result's
-                    // own media type, not a list of tool names: a command that answers with an image
-                    // reaches a client as an image block the day it exists.
+                    // A result that is a picture is delivered as an image block only: strip raw
+                    // base64 from the accompanying JSON text and `structuredContent` metadata.
                     let mut content = Vec::new();
-                    if let (Some(mime), Some(data)) = (body["mime"].as_str(), body["data"].as_str())
-                        && mime.starts_with("image/")
-                    {
-                        content.push(json!({ "type": "image", "mimeType": mime, "data": data }));
+                    if let Some(image) = extract_image_payload(&mut body) {
+                        content.push(json!({
+                            "type": "image",
+                            "mimeType": image.mime_type,
+                            "data": image.data,
+                        }));
                     }
                     content.push(json!({
                         "type": "text",
-                        "text": serde_json::to_string_pretty(&body).unwrap_or_default(),
+                        "text": serde_json::to_string(&body).unwrap_or_default(),
                     }));
                     Some(ok_answer(
                         id.clone().unwrap_or(Value::Null),
@@ -305,6 +306,97 @@ fn ok_answer(id: Value, result: Value) -> String {
 
 fn error_answer(id: Value, code: i64, message: &str) -> String {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }).to_string()
+}
+
+/// Extracted binary image payload stripped from JSON metadata so base64 appears only once
+/// (in the MCP `image` content block) instead of polluting `text` or `structuredContent`.
+pub(crate) struct ExtractedImage {
+    pub mime_type: String,
+    pub data: String,
+}
+
+/// If `value` is an `image/*` command payload (`{ "mime": "image/...", "data": "<b64>", ... }`),
+/// extract its image block and rewrite `value` in place to compact metadata (`width`, `height`,
+/// `mime_type`, `sha256`, `bytes`) with raw base64 removed.
+pub(crate) fn extract_image_payload(value: &mut Value) -> Option<ExtractedImage> {
+    let map = value.as_object_mut()?;
+    let mime = map.get("mime").and_then(Value::as_str)?;
+    if !mime.starts_with("image/") {
+        return None;
+    }
+    let data = map.get("data").and_then(Value::as_str)?;
+    if data.is_empty() {
+        return None;
+    }
+    let mime_type = mime.to_owned();
+    let data = data.to_owned();
+    map.remove("data");
+    map.remove("mime");
+    map.insert("mime_type".to_owned(), json!(mime_type));
+    if let Ok(raw) = crate::mcp_facade::decode_base64(&data) {
+        map.insert("bytes".to_owned(), json!(raw.len()));
+        map.insert(
+            "sha256".to_owned(),
+            json!(cadio_model::content_digest(&raw)),
+        );
+    }
+    Some(ExtractedImage { mime_type, data })
+}
+
+/// Inspect a Compact-mode `cmd_exec` JSON-RPC reply and hoist any `image/*` step payloads
+/// out of the JSON text block into sibling MCP `image` content blocks.
+pub(crate) fn hoist_cmd_exec_images(reply: &mut Value) {
+    let Some(result) = reply.get_mut("result").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let mut hoisted = Vec::new();
+    for block in content.iter_mut() {
+        if block.get("type").and_then(Value::as_str) != Some("text") {
+            continue;
+        }
+        let Some(text) = block.get("text").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(mut payload) = serde_json::from_str::<Value>(text) else {
+            continue;
+        };
+        let mut extracted = Vec::new();
+        if let Some(results) = payload.get_mut("results").and_then(Value::as_array_mut) {
+            for item in results {
+                if let Some(res) = item.get_mut("result") {
+                    if let Some(img) = extract_image_payload(res) {
+                        extracted.push(img);
+                    } else if let Some(steps) = res.get_mut("steps").and_then(Value::as_array_mut) {
+                        for step in steps {
+                            if let Some(step_res) = step.get_mut("result")
+                                && let Some(img) = extract_image_payload(step_res)
+                            {
+                                extracted.push(img);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !extracted.is_empty() {
+            if let Ok(compact) = serde_json::to_string(&payload)
+                && let Some(obj) = block.as_object_mut()
+            {
+                obj.insert("text".to_owned(), Value::String(compact));
+            }
+            hoisted.extend(extracted);
+        }
+    }
+    for image in hoisted {
+        content.push(json!({
+            "type": "image",
+            "mimeType": image.mime_type,
+            "data": image.data,
+        }));
+    }
 }
 
 /// `cadio mcp [--headless --document <path>] [--raw-tools] [--allow <dir>]`.

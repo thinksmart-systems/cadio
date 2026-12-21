@@ -1226,3 +1226,135 @@ fn relative_server_ceiling_normalizes_for_generated_plans_while_rejecting_relati
     assert_eq!(eval_rel["ok"], json!(false), "{eval_rel}");
     assert_eq!(eval_rel["refusal"]["kind"], json!("path_refused"));
 }
+
+#[test]
+fn view_capture_strips_base64_from_text_and_structured_content() {
+    // 1. `--raw-tools`: base64 appears exactly once (image block only); text is compact JSON
+    //    and structuredContent carries only metadata (`width`, `height`, `mime_type`, `sha256`, `bytes`).
+    let mut raw_backend = owned();
+    let raw_answers = exchange(
+        &mut raw_backend,
+        &[
+            call_tool(
+                1,
+                "doc.create_body",
+                json!({ "width": 10.0, "height": 10.0, "below": 5.0, "above": 5.0 }),
+            ),
+            call_tool(
+                2,
+                "view.capture",
+                json!({ "width": 64, "height": 64, "backend": "software" }),
+            ),
+        ],
+        &[],
+    );
+    let raw_result = &raw_answers[1]["result"];
+    assert_eq!(raw_result["isError"], json!(false), "{raw_result}");
+    let raw_content = raw_result["content"].as_array().expect("raw content");
+    let raw_img = raw_content
+        .iter()
+        .find(|b| b["type"] == json!("image"))
+        .expect("raw image block");
+    let raw_b64 = raw_img["data"].as_str().expect("raw base64");
+    assert_eq!(raw_img["mimeType"], json!("image/png"));
+    assert!(!raw_b64.is_empty());
+
+    let raw_text = raw_content
+        .iter()
+        .find(|b| b["type"] == json!("text"))
+        .and_then(|b| b["text"].as_str())
+        .expect("raw text block");
+    assert!(
+        !raw_text.contains('\n'),
+        "raw text JSON must be compact: {raw_text}"
+    );
+    assert!(
+        !raw_text.contains(raw_b64),
+        "raw text must not duplicate base64"
+    );
+    let raw_meta: Value = serde_json::from_str(raw_text).expect("raw meta json");
+    let raw_structured = &raw_result["structuredContent"];
+    assert_eq!(&raw_meta, raw_structured);
+    assert_eq!(raw_structured["width"], json!(64));
+    assert_eq!(raw_structured["height"], json!(64));
+    assert_eq!(raw_structured["mime_type"], json!("image/png"));
+    assert!(raw_structured["bytes"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(
+        raw_structured["sha256"].as_str().map(str::len),
+        Some(64),
+        "sha256 must be 64-char hex: {raw_structured}"
+    );
+    assert!(raw_structured.get("data").is_none());
+    let raw_wire = serde_json::to_string(&raw_answers[1]).expect("wire");
+    assert_eq!(
+        raw_wire.matches(raw_b64).count(),
+        1,
+        "base64 must appear at most once in --raw-tools reply"
+    );
+
+    // 2. Compact `cmd_exec` (single-step and multi-step batch): hoists `view.capture` into an
+    //    MCP `image` block and strips raw base64 from the JSON text block.
+    let mut compact_backend = owned();
+    let compact_answers = exchange_compact(
+        &mut compact_backend,
+        &[
+            call_tool(
+                1,
+                "cmd_exec",
+                json!({
+                    "id": "view.capture",
+                    "params": { "width": 64, "height": 64, "backend": "software" },
+                }),
+            ),
+            call_tool(
+                2,
+                "cmd_exec",
+                json!({
+                    "steps": [
+                        { "id": "doc.create_body", "params": { "width": 10.0, "height": 10.0, "below": 5.0, "above": 5.0 } },
+                        { "id": "view.capture", "params": { "width": 64, "height": 64, "backend": "software" } },
+                    ],
+                }),
+            ),
+        ],
+        &[],
+    );
+
+    for (idx, step_idx) in [(0usize, 0usize), (1usize, 1usize)] {
+        let result = &compact_answers[idx]["result"];
+        assert_eq!(result["isError"], json!(false), "call {idx}: {result}");
+        let content = result["content"].as_array().expect("compact content");
+        let img = content
+            .iter()
+            .find(|b| b["type"] == json!("image"))
+            .expect("hoisted image block");
+        let b64 = img["data"].as_str().expect("hoisted base64");
+        assert_eq!(img["mimeType"], json!("image/png"));
+        assert!(!b64.is_empty());
+
+        let text = content
+            .iter()
+            .find(|b| b["type"] == json!("text"))
+            .and_then(|b| b["text"].as_str())
+            .expect("compact text block");
+        assert!(
+            !text.contains(b64),
+            "cmd_exec text block must not contain base64"
+        );
+        let parsed: Value = serde_json::from_str(text).expect("compact text json");
+        let cap_meta = &parsed["results"][step_idx]["result"];
+        assert_eq!(cap_meta["width"], json!(64));
+        assert_eq!(cap_meta["height"], json!(64));
+        assert_eq!(cap_meta["mime_type"], json!("image/png"));
+        assert!(cap_meta["bytes"].as_u64().unwrap_or(0) > 0);
+        assert_eq!(cap_meta["sha256"].as_str().map(str::len), Some(64));
+        assert!(cap_meta.get("data").is_none());
+
+        let wire = serde_json::to_string(&compact_answers[idx]).expect("wire");
+        assert_eq!(
+            wire.matches(b64).count(),
+            1,
+            "base64 must appear exactly once in cmd_exec reply"
+        );
+    }
+}
