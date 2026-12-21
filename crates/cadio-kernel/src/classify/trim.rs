@@ -6,6 +6,36 @@ use super::{Chart, chart_of, covers_uv, linear};
 use crate::surface_eval::SurfaceEval;
 
 impl Chart {
+    /// Two winding boundaries enclose a band on a singly periodic surface.
+    /// A sloped ray can run around a tall wall arbitrarily many times before
+    /// it leaves. A fixed longitude reaches the outside in one chart and
+    /// crosses any local holes on its way there.
+    pub(super) fn band_contains(&self, (u, v): (f64, f64)) -> Option<bool> {
+        let period = self.period_u?;
+        if self.period_v.is_some() || self.domain.is_some() {
+            return None;
+        }
+        let winds = |rim: &&super::Rim| {
+            rim.uv
+                .first()
+                .zip(rim.uv.last())
+                .is_some_and(|(a, b)| (a.0 - b.0).abs() > period * 0.5)
+        };
+        if self.rims.iter().filter(winds).count() != 2 {
+            return None;
+        }
+        let mut inside = false;
+        for edge in self.rims.iter().flat_map(|r| r.uv.windows(2)) {
+            let (a, b) = edge[0];
+            let (c, d) = edge[1];
+            let x = u + (((a + c) * 0.5 - u) / period).round() * period;
+            if (a > x) != (c > x) && b + (d - b) * (x - a) / (c - a) > v {
+                inside = !inside;
+            }
+        }
+        Some(inside)
+    }
+
     /// A thin or concave region can miss every grid sample. Slice across a
     /// non-horizontal rim segment and test the intervals between crossings,
     /// including the boundaries of holes, against the actual trimmed region.

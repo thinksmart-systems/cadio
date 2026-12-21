@@ -1028,6 +1028,9 @@ fn rim_wraps(rim: &Rim, chart: &Chart) -> bool {
 /// face written before the flag existed — its first loop the boundary, the rest holes — is carried
 /// by the same rule.
 fn crossing_parity(chart: &Chart, query: (f64, f64)) -> bool {
+    if let Some(inside) = chart.band_contains(query) {
+        return inside;
+    }
     // Where every rim that bounds the face wraps the surface, no loop states the face's own boundary:
     // the box the face was built over does, so the count starts inside it and each closed hole takes
     // its own region away. A face with an outer loop that closes needs no such start.

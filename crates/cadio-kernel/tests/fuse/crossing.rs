@@ -457,3 +457,35 @@ fn a_thin_overlap_keeps_both_walls_in_the_mesh() {
         }
     }
 }
+
+#[test]
+fn a_through_bore_is_outside_the_remaining_periodic_wall() {
+    let tol = Tolerance::for_scale(40.);
+    for height in [12., 40., 400.] {
+        let shaft = cylinder(Point3::default(), vector(0., 0., 1.), 5., height);
+        let drill = cylinder(Point3::default(), vector(1., 0., 0.), 3., 40.);
+        let body = general_fuse(&shaft, &drill, BooleanOperation::Removal, tol)
+            .unwrap()
+            .body;
+        let wall = body.shells[0]
+            .faces
+            .iter()
+            .find(|f| f.loops.iter().filter(|l| l.internal).count() == 2)
+            .unwrap();
+        let surface = body.surface(wall.surface).unwrap();
+        for x in [-5., 5.] {
+            for z in [-3.1, -2.9, 0., 2.9, 3.1] {
+                let hit = surface
+                    .closest_point(Point3::new(x, 0., z), None, tol.linear())
+                    .unwrap();
+                for u in [hit.u - TAU, hit.u, hit.u + TAU] {
+                    assert_eq!(
+                        cadio_kernel::classify::point_in_face_uv(&body, wall, (u, hit.v), tol),
+                        z.abs() > 3.,
+                        "height {height}, x {x}, z {z}, u {u}"
+                    );
+                }
+            }
+        }
+    }
+}
