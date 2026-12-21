@@ -326,7 +326,7 @@ fn run_mcp_session(requests: &[Value], allow: &[PathBuf]) -> (Vec<Value>, usize)
     for line in raw.lines().filter(|l| !l.trim().is_empty()) {
         let parsed: Value = serde_json::from_str(line).expect("valid JSON-RPC response");
         // Track serialized response bytes excluding base64 PNG blobs for text token-budget gating.
-        if parsed["result"]["structuredContent"]["mime"] != json!("image/png") {
+        if parsed["result"]["structuredContent"]["mime_type"] != json!("image/png") {
             non_image_bytes += line.len();
         }
         responses.push(parsed);
@@ -437,8 +437,9 @@ fn offline_mcp_benchmark_replay_verifies_geometry_and_token_budgets() {
         let facts = &responses[3]["result"]["structuredContent"];
         assert_eq!(facts["bodies"].as_array().map(Vec::len), Some(1));
         let cap = &responses[5]["result"]["structuredContent"];
-        assert_eq!(cap["mime"], json!("image/png"));
+        assert_eq!(cap["mime_type"], json!("image/png"));
         assert_eq!(cap["width"], json!(128));
+        assert!(cap.get("data").is_none());
 
         turn_counts.push(5usize); // 5 tool calls
         byte_budgets.push(non_image_bytes);
