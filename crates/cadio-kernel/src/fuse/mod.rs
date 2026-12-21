@@ -82,7 +82,7 @@ pub struct FuseOptions {
     pub simplify_merged_curves: bool,
     /// Disable volumic face simplification even when `simplify_faces` is true.
     pub no_volumic_simplif: bool,
-    /// Collapse edges shorter than this threshold after splitting; defaults to `tolerance.resolution()`.
+    /// Optional edge collapse threshold after splitting. Fuzzy alignment also permits collapse within its allowance.
     pub micro_edge_tol: Option<f64>,
     /// Optional pre-boolean fuzzy alignment tolerance; when `Some(ft)` with `ft > tolerance.linear()`,
     /// nearby vertices, nearly-coplanar/coaxial faces, and micro-slivers within `ft` are aligned.
@@ -219,12 +219,7 @@ pub(crate) fn fuse_region(
         let mut right = b.clone();
         fuzzy_align_bodies(&mut left, &mut right, ft, tolerance);
         let mut eff = options;
-        eff.micro_edge_tol = Some(
-            options
-                .micro_edge_tol
-                .unwrap_or(tolerance.resolution())
-                .max(ft),
-        );
+        eff.micro_edge_tol = Some(options.micro_edge_tol.unwrap_or(ft).max(ft));
         (Some(left), Some(right), eff)
     } else {
         (None, None, options)

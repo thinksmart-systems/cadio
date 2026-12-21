@@ -393,36 +393,25 @@ pub(super) fn simplify_chords(sampled: &mut Vec<Point3>, tolerance: Tolerance) {
 /// the rim draws the same arc from the same edge — but the two faces' rings may keep different ends of
 /// the two arcs meeting there, and a corner one part in `1e9` apart is an open edge in the mesh. The
 /// vertex is the corner both faces share, so both rings end exactly there.
-pub(super) fn snap_corners(
-    edge: &cadio_model::Edge,
-    sampled: &mut [Point3],
-    body: &Body,
-    tolerance: Tolerance,
-) {
-    let ends = edge.vertices.map(|id| {
-        body.vertices
-            .iter()
-            .find(|vertex| vertex.id == id)
-            .map(|vertex| vertex.point)
-    });
+pub(super) fn snap_corners(edge: &cadio_model::Edge, sampled: &mut [Point3], body: &Body) {
+    let ends = edge.vertices.map(|id| body.vertex(id));
     // A closed rim has no corner to snap: both of its ends are the same point, and moving them
     // along the circle would open the ring.
     if edge.vertices[0] == edge.vertices[1] {
         return;
     }
-    // Only a rounding is snapped: an arc whose end stands away from its own vertex is a different
-    // statement, not the same one written twice.
-    let admitted = tolerance.linear();
-    if let (Some(first), Some(last)) = (ends[0], ends[1]) {
+    // Mesh resolution controls chords, not vertex identity. Each
+    // incident edge shares the endpoint certified by the model.
+    if let [Some(first), Some(last)] = ends {
         if let Some(start) = sampled.first_mut()
-            && start.distance(first) <= admitted
+            && start.distance(first.point) <= first.tolerance.linear()
         {
-            *start = first;
+            *start = first.point;
         }
         if let Some(end) = sampled.last_mut()
-            && end.distance(last) <= admitted
+            && end.distance(last.point) <= last.tolerance.linear()
         {
-            *end = last;
+            *end = last.point;
         }
     }
 }

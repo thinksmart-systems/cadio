@@ -406,8 +406,10 @@ pub(super) fn assemble_cells(
     }
     orient_loops(&mut body, &probes);
     pcurve::fill_pcurves(&mut body);
-    let micro_tol = options.micro_edge_tol.unwrap_or(tolerance.resolution());
-    if micro_tol.is_finite() && micro_tol > 0.0 {
+    // Imprinting can leave a short edge on an exact, much larger
+    // trim. Removing it moves the neighbouring endpoints, so it
+    // requires an explicit cleanup or alignment allowance.
+    if let Some(micro_tol) = options.micro_edge_tol.filter(|v| v.is_finite() && *v > 0.) {
         collapse_micro_edges(&mut body, micro_tol);
     }
     for face in body.shells.iter_mut().flat_map(|s| &mut s.faces) {
