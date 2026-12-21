@@ -169,3 +169,19 @@ fn a_circular_section_selects_the_retained_pole_and_bounds() {
         }
     }
 }
+
+#[test]
+fn a_stated_longitude_interval_preserves_both_hemisphere_extents() {
+    let mut ball = sphere_ball(Point3::new(2., 3., 4.), 5.);
+    for (i, (low, high)) in [(0., FRAC_PI_2), (-FRAC_PI_2, 0.)].into_iter().enumerate() {
+        ball.shells[0].faces[i].domain = Some(Domain::new(1., 1. + TAU, low, high));
+    }
+    for (i, (low, high)) in [(4., 9.), (-1., 4.)].into_iter().enumerate() {
+        let face = &ball.shells[0].faces[i];
+        let bounds = mass::face_bbox(&ball, face);
+        assert_eq!(bounds, [[-3., -2., low], [7., 8., high]]);
+        let (point, _) = cadio_kernel::classify::sample_interior_point(&ball, face, ball.tolerance)
+            .expect("hemisphere interior");
+        assert!((low..=high).contains(&point.z));
+    }
+}

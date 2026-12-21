@@ -21,7 +21,7 @@ impl Cap {
         let [ring] = face.loops.as_slice() else {
             return None;
         };
-        if super::usable_domain(face).is_some() || ring.internal {
+        if ring.internal {
             return None;
         }
         let arc = |c: &cadio_model::Coedge| {
