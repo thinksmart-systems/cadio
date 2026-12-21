@@ -27,7 +27,6 @@ pub mod lsp;
 pub(crate) mod manipulator;
 pub mod mcp;
 pub mod mcp_facade;
-#[cfg(feature = "nsh-workbench")]
 pub(crate) mod refusal;
 #[cfg(feature = "nsh-workbench")]
 pub(crate) mod review;

@@ -1,9 +1,38 @@
 //! A modeling refusal can locate its subject or retry a valid reduced dimension.
-use crate::{
-    review::extract_entity_params,
-    session::{Registry, Session},
-};
+use crate::session::{Registry, Session};
 use serde_json::Value;
+
+pub(crate) fn extract_entity_params(params: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_unique = |id: &str| {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    };
+    for key in [
+        "id",
+        "a",
+        "b",
+        "target",
+        "tool",
+        "on",
+        "entity",
+        "definition",
+    ] {
+        if let Some(value) = params.get(key).and_then(Value::as_str) {
+            push_unique(value);
+        }
+    }
+    if let Some(ids) = params.get("ids").and_then(Value::as_array) {
+        for item in ids {
+            if let Some(value) = item.as_str() {
+                push_unique(value);
+            }
+        }
+    }
+    out
+}
 const REFUSAL_NUMERIC_KEYS: &[&str] = &[
     "radius", "wall", "value", "distance", "width", "height", "length", "depth", "above", "below",
     "reach",
