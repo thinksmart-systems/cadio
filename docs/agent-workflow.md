@@ -69,7 +69,7 @@ refused by the same gate a single call goes through.
 
 ## The refusal vocabulary
 
-A client does not need to parse sentences; it needs to branch on `kind`:
+A client does not need to parse sentences; it needs to branch on `kind` (and read optional `remediation` for `targets`, `locate`, `reduce_50`, or `suggested_parameter`):
 
 | `kind` | Means | What to do |
 | --- | --- | --- |
@@ -77,8 +77,10 @@ A client does not need to parse sentences; it needs to branch on `kind`:
 | `stale_revision` | the document moved since you planned | re-read `observe.document`, then retry |
 | `stopped` | an operator stopped the channel before this command started | nothing was applied; ask before continuing |
 | `unsupported` | the kernel cannot do this and says so in its own words | read the sentence: it names the limit |
+| `refused` | the command refused the current model or state | read `message` and any `remediation` (`targets`, `locate`, `reduce_50`) |
 | `unknown_command` | there is no such command | read `tools/list`; do not guess |
-| `invalid_params` | a parameter is unknown or out of range | the answer names the parameter |
+| `unknown_parameter` | strict parameter check rejected an undeclared key | fix the key name (see `remediation.suggested_parameter`) |
+| `invalid_params` | a parameter is missing, mistyped, or out of range | the answer names the parameter |
 
 ## Seeing what you did
 

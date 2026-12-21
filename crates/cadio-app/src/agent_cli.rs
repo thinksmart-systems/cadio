@@ -23,7 +23,7 @@ pub fn run(args: Vec<String>) {
                  \x20 serve [--document <path>]                     run a headless host and open the channel\n\
                  \x20 ap [--document <path>] [--socket <path>] [--allow <dir>]  export /mnt/cadio as an aP FileServer\n\
                  \x20 status                                        what is listening\n\
-                 \x20 call <id> [<json>]                            send one command to the running channel\n\
+                 \x20 call [--if-revision <n>] [--allow <dir>] <id> [<json>]  send one command to the running channel\n\
                  \x20 journal                                       read what the channel has carried\n\
                  (unknown subcommand `{other}`)"
             );
@@ -90,26 +90,91 @@ fn status() {
     );
 }
 
-fn call(args: Vec<String>) {
+/// Parsed arguments for `cadio agent call`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CallArgs {
+    pub id: String,
+    pub params: serde_json::Value,
+    pub if_revision: Option<u64>,
+    pub allow_paths: Vec<PathBuf>,
+}
+
+/// Parse `cadio agent call [--if-revision <n>] [--allow <dir>] <id> [<json>]`.
+pub fn parse_call_args(args: Vec<String>, default_allow: PathBuf) -> Result<CallArgs, String> {
     let mut args = args.into_iter();
-    let Some(id) = args.next() else {
-        eprintln!("usage: cadio agent call <id> [<json parameters>]");
-        std::process::exit(2);
-    };
-    let params: serde_json::Value = match args.next() {
-        Some(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
-            eprintln!("`{text}` is not a JSON parameter object: {error}");
-            std::process::exit(2);
-        }),
+    let mut if_revision: Option<u64> = None;
+    let mut allow_paths: Vec<PathBuf> = Vec::new();
+    let mut positional: Vec<String> = Vec::new();
+
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--if-revision" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| "`--if-revision` requires an integer revision".to_owned())?;
+                let parsed = raw.parse::<u64>().map_err(|err| {
+                    format!("`--if-revision` value `{raw}` is not a valid revision: {err}")
+                })?;
+                if_revision = Some(parsed);
+            }
+            "--allow" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| "`--allow` requires a directory path".to_owned())?;
+                let path = PathBuf::from(raw);
+                let anchored = if path.is_absolute() {
+                    path
+                } else {
+                    default_allow.join(path)
+                };
+                allow_paths.extend(crate::agent::policy::normalize_ceiling(&[anchored]));
+            }
+            other if other.starts_with("--") => {
+                return Err(format!("unknown option `{other}`"));
+            }
+            other => positional.push(other.to_owned()),
+        }
+    }
+
+    if positional.is_empty() || positional.len() > 2 {
+        return Err(
+            "usage: cadio agent call [--if-revision <n>] [--allow <dir>] <id> [<json parameters>]"
+                .to_owned(),
+        );
+    }
+
+    let id = positional.remove(0);
+    let params = match positional.pop() {
+        Some(text) => serde_json::from_str(&text)
+            .map_err(|error| format!("`{text}` is not a JSON parameter object: {error}"))?,
         None => serde_json::json!({}),
     };
-    let request = Request {
+    if allow_paths.is_empty() {
+        allow_paths.push(default_allow);
+    }
+
+    Ok(CallArgs {
         id,
         params,
+        if_revision,
+        allow_paths,
+    })
+}
+
+fn call(args: Vec<String>) {
+    // A person at a shell is the user: their working directory is the default folder allowed
+    // unless explicit `--allow` flags narrow or specify the directories.
+    let default_allow = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let parsed = parse_call_args(args, default_allow).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(2);
+    });
+    let request = Request {
+        id: parsed.id,
+        params: parsed.params,
         token: token(),
-        if_revision: None,
-        // A person at a shell is the user: their own folders are the folders this call allows.
-        allow_paths: vec![std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))],
+        if_revision: parsed.if_revision,
+        allow_paths: parsed.allow_paths,
     };
     let socket = socket_path();
     match channel::call(&socket, &request) {

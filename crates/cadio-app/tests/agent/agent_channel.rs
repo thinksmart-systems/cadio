@@ -723,3 +723,148 @@ fn channel_open_in_creates_0600_token_and_refuses_symlink_dir() {
     drop(ch);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn error_contract_remediation_lockstep_and_agent_call_flags() {
+    use cadio_app::agent::Host;
+    use cadio_app::agent_cli::parse_call_args;
+    use cadio_app::session::CommandError;
+
+    // 1. `Unsupported` and kernel capability refusals emit `kind = "unsupported"`.
+    let direct_unsupported = CommandError::Unsupported("not supported yet".to_owned()).to_json();
+    assert_eq!(direct_unsupported["kind"], json!("unsupported"));
+    let kernel_unsupported =
+        CommandError::Refused("unsupported capability `fillet`: self-intersecting".to_owned())
+            .to_json();
+    assert_eq!(kernel_unsupported["kind"], json!("unsupported"));
+
+    // 2. `UnknownParameter` emits `kind = "unknown_parameter"` + `remediation.suggested_parameter`.
+    let unknown_param = CommandError::UnknownParameter {
+        key: "widht".to_owned(),
+        suggestion: Some("width".to_owned()),
+    }
+    .to_json();
+    assert_eq!(unknown_param["kind"], json!("unknown_parameter"));
+    assert_eq!(
+        unknown_param["remediation"]["suggested_parameter"],
+        json!("width")
+    );
+
+    // 3. Modeling refusal via `Host::call` exposes `RefusalCard` remediation (`targets`, `locate`, `reduce_50`).
+    let mut host = Host::new();
+    let created = host.call(Request {
+        id: "doc.create_body".to_owned(),
+        params: json!({ "width": 10.0, "height": 10.0, "below": 5.0, "above": 5.0 }),
+        token: String::new(),
+        if_revision: None,
+        allow_paths: Vec::new(),
+    });
+    assert!(created.ok, "{created:?}");
+    let body_id = created.result.expect("body")["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+
+    let refused = host.call(Request {
+        id: "doc.fillet_four".to_owned(),
+        params: json!({ "id": body_id, "radius": 50.0 }),
+        token: String::new(),
+        if_revision: None,
+        allow_paths: Vec::new(),
+    });
+    assert!(!refused.ok, "oversized fillet must refuse: {refused:?}");
+    let err = refused.error.expect("error payload");
+    assert!(
+        matches!(err["kind"].as_str(), Some("refused" | "unsupported")),
+        "unexpected kind: {err}"
+    );
+    let remediation = &err["remediation"];
+    assert_eq!(remediation["targets"], json!([body_id]));
+    assert_eq!(remediation["locate"], json!(body_id));
+    assert_eq!(remediation["reduce_50"]["param"], json!("radius"));
+    assert_eq!(remediation["reduce_50"]["current_value"], json!(50.0));
+    assert_eq!(remediation["reduce_50"]["suggested_value"], json!(25.0));
+
+    // 4. Lockstep: every canonical error kind is documented in both `SKILL.md` and `docs/agent-workflow.md`.
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let skill_md = std::fs::read_to_string(repo_root.join("skills/cadio/SKILL.md"))
+        .expect("read skills/cadio/SKILL.md");
+    let workflow_md = std::fs::read_to_string(repo_root.join("docs/agent-workflow.md"))
+        .expect("read docs/agent-workflow.md");
+    for kind in [
+        "path_refused",
+        "stale_revision",
+        "stopped",
+        "unsupported",
+        "refused",
+        "unknown_command",
+        "unknown_parameter",
+        "invalid_params",
+    ] {
+        let needle = format!("| `{kind}` |");
+        assert!(
+            skill_md.contains(&needle),
+            "skills/cadio/SKILL.md missing `{kind}` in refusal table"
+        );
+        assert!(
+            workflow_md.contains(&needle),
+            "docs/agent-workflow.md missing `{kind}` in refusal table"
+        );
+    }
+
+    // 5. `cadio agent call --if-revision <N> --allow <dir>` parsing.
+    let parsed = parse_call_args(
+        vec![
+            "--if-revision".to_owned(),
+            "7".to_owned(),
+            "--allow".to_owned(),
+            "/tmp/a".to_owned(),
+            "--allow".to_owned(),
+            "./exports".to_owned(),
+            "doc.save".to_owned(),
+            r#"{"path":"/tmp/a/out.cadio"}"#.to_owned(),
+        ],
+        PathBuf::from("/tmp/default"),
+    )
+    .expect("valid agent call args");
+    assert_eq!(parsed.id, "doc.save");
+    assert_eq!(parsed.if_revision, Some(7));
+    assert!(parsed.allow_paths.iter().all(|p| p.is_absolute()));
+    assert_eq!(parsed.allow_paths.len(), 2);
+    assert!(
+        parsed.allow_paths[1].ends_with("default/exports"),
+        "relative --allow must resolve against caller cwd: {:?}",
+        parsed.allow_paths
+    );
+    assert_eq!(parsed.params, json!({ "path": "/tmp/a/out.cadio" }));
+
+    let default_only = parse_call_args(
+        vec!["observe.document".to_owned()],
+        PathBuf::from("/tmp/default"),
+    )
+    .expect("default allow");
+    assert_eq!(default_only.if_revision, None);
+    assert_eq!(
+        default_only.allow_paths,
+        vec![PathBuf::from("/tmp/default")]
+    );
+
+    assert!(
+        parse_call_args(
+            vec![
+                "--if-revision".to_owned(),
+                "abc".to_owned(),
+                "observe.document".to_owned()
+            ],
+            PathBuf::from("/tmp/default"),
+        )
+        .is_err()
+    );
+    assert!(
+        parse_call_args(
+            vec!["--unknown-flag".to_owned(), "observe.document".to_owned()],
+            PathBuf::from("/tmp/default"),
+        )
+        .is_err()
+    );
+}

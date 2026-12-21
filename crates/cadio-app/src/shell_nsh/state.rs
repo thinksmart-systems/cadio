@@ -665,7 +665,9 @@ impl Workbench {
         }
         if id != "ui.refusal_recover" {
             match &result {
-                Err(CommandError::Refused(reason)) if id != "system.press" => {
+                Err(CommandError::Refused(reason) | CommandError::Unsupported(reason))
+                    if id != "system.press" =>
+                {
                     self.record_refusal(id, &params, reason);
                 }
                 Ok(_) if id.starts_with("doc.") || id.starts_with("edit.") || id == "ui.task" => {

@@ -154,7 +154,12 @@ impl AgentCore {
             Decision::Apply => {
                 match registry.call(&request.id, request.params.clone(), session, &ui) {
                     Ok(outcome) => Response::ok(outcome.result),
-                    Err(error) => Response::error(error.to_json()),
+                    Err(error) => Response::error(error.to_json_with_remediation(
+                        registry,
+                        session,
+                        &request.id,
+                        &request.params,
+                    )),
                 }
             }
         };
