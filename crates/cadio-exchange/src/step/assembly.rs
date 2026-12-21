@@ -4,7 +4,7 @@ use super::*;
 /// Keep coaxial circular trims on latitudes. In a transverse chart a large cap
 /// contains both poles, so readers inferring seams from its 3D rim can pick the
 /// complementary patch. Existing UV curves require the original chart.
-fn spherical_trim_axes(body: &Body) -> BTreeMap<usize, Option<Vector3>> {
+fn spherical_trim_axes(body: &Body, trims: &EdgePcurves) -> BTreeMap<usize, Option<Vector3>> {
     let mut axes = BTreeMap::new();
     for face in body.shells.iter().flat_map(|s| &s.faces) {
         if !matches!(body.surface(face.surface), Some(SurfaceDef::Sphere { .. })) {
@@ -21,7 +21,9 @@ fn spherical_trim_axes(body: &Body) -> BTreeMap<usize, Option<Vector3>> {
                 break;
             };
             let axis = axes.entry(face.surface.0).or_insert(Some(*normal));
-            if coedge.pcurve.is_some()
+            if trims
+                .get(&coedge.edge.value())
+                .is_some_and(|curves| curves.contains_key(&face.surface.0))
                 || axis.is_some_and(|a| a.cross(*normal).length() > body.tolerance.angular())
             {
                 *axis = None;
@@ -632,7 +634,8 @@ pub(super) fn emit_body_brep(
         )?);
     }
 
-    let sphere_axes = spherical_trim_axes(body);
+    let trims = collect_edge_pcurves(body)?;
+    let sphere_axes = spherical_trim_axes(body, &trims);
     let mut surface_refs = Vec::with_capacity(body.surfaces.len());
     for (index, surface) in body.surfaces.iter().enumerate() {
         surface_refs.push(surface_reference(
@@ -650,6 +653,7 @@ pub(super) fn emit_body_brep(
     let edge_refs = emit_edge_curves(
         entities,
         body,
+        &trims,
         &vertex_refs,
         &curve_refs,
         &surface_refs,
@@ -1390,17 +1394,44 @@ mod tests {
             .unwrap();
         assert!((pole.y.abs() - 1.).abs() < 1e-12);
 
-        // A curve in the original parameter space pins that chart.
-        let face = stock.shells[0]
+        // A sampled trim agrees at its stations, but the interpolation
+        // leaves the spatial circle. Omitting it must also free the frame.
+        let cap = stock.shells[0]
             .faces
-            .iter_mut()
-            .find(|face| matches!(stock.surfaces[face.surface.0], SurfaceDef::Sphere { .. }))
+            .iter()
+            .position(|face| matches!(stock.surfaces[face.surface.0], SurfaceDef::Sphere { .. }))
             .unwrap();
+        let face = &stock.shells[0].faces[cap];
         let index = face.surface.0;
+        let edge = stock.edge(face.loops[0].coedges[0].edge).unwrap();
+        let circle = stock.curve(edge.curve).unwrap();
+        let stations = (0..=4)
+            .map(|i| {
+                let point = circle.point_at(f64::from(i) / 4.);
+                let (u, v) =
+                    cadio_kernel::pcurve::parameters(&stock.surfaces[index], point).unwrap();
+                cadio_model::Point2::new(u, v)
+            })
+            .collect();
+        let sampled = cadio_model::NurbsCurve2::new(
+            1,
+            stations,
+            vec![1.; 5],
+            vec![0., 0., 0.25, 0.5, 0.75, 1., 1.],
+        )
+        .unwrap();
+        stock.shells[0].faces[cap].loops[0].coedges[0].pcurve = Some(PCurve::Nurbs2(sampled));
+        assert_eq!(step_text(&stock, Unit::Millimetre).unwrap(), text);
+
+        // A curve emitted in the original parameter space pins that chart.
+        let face = &mut stock.shells[0].faces[cap];
         face.loops[0].coedges[0].pcurve = Some(cadio_model::PCurve::Line2 {
             from: cadio_model::Point2::new(0., 0.),
             to: cadio_model::Point2::new(1., 0.),
         });
-        assert_eq!(spherical_trim_axes(&stock)[&index], None);
+        assert_eq!(
+            spherical_trim_axes(&stock, &collect_edge_pcurves(&stock).unwrap())[&index],
+            None
+        );
     }
 }

@@ -103,3 +103,29 @@ fn a_union_keeps_its_poles_before_and_after_transfer() {
         );
     }
 }
+
+#[test]
+fn a_transverse_union_keeps_the_two_major_caps_on_export() {
+    let tmp = TempDirGuard::new("transverse-union");
+    let stock = tmp.path("sphere.step");
+    let output = tmp.path("union.step");
+    fs::write(&stock, BALL_STEP).unwrap();
+    let result = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.import_step","params":{"path":stock}},
+            {"id":"doc.place","params":{"id":"f1","x":0.}},
+            {"id":"doc.import_step","params":{"path":stock}},
+            {"id":"doc.place","params":{"id":"f2","x":19.999}},
+            {"id":"doc.combine","params":{"a":"f1","b":"f2","operation":"union"}},
+            {"id":"doc.export_step","params":{"id":"f3","path":output}},
+            {"id":"doc.import_step","params":{"path":output}}
+        ]),
+    );
+    let h = 0.0005;
+    let volume = 8000. * PI / 3. - 2. * PI * h * h * (10. - h / 3.);
+    let report = &result["steps"][6]["result"];
+    assert!((report["volume"].as_f64().unwrap() - volume).abs() < 1e-7);
+    assert_eq!(report["closed"], true);
+    check_transfer(&output, &["2", &volume.to_string(), "9.9995", "0", "0"]);
+}
