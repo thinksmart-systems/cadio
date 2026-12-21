@@ -996,3 +996,38 @@ fn periodic_seam_crossing_boolean_has_matching_arcs_and_exact_volume() {
         );
     }
 }
+
+#[test]
+fn a_shallow_valley_has_one_contact_line_or_two_resolved_crossings() {
+    let tol = Tolerance::default();
+    let valley = quadratic_nurbs_patch(0.001, 0.);
+    let section = |height| {
+        let plane = SurfaceDef::Plane {
+            origin: Point3::new(0., 0., height),
+            normal: Vector3::new(0., 0., 1.),
+        };
+        intersect_surfaces(
+            &valley,
+            Domain::new(0., 1., 0., 1.),
+            &plane,
+            Domain::new(-1., 1., -1., 1.),
+            tol,
+        )
+        .unwrap()
+    };
+    assert!(matches!(section(0.), SsiOutcome::TangentLine { .. }));
+    // z = 0.001 x² meets z = 0.00004 at x = ±0.2, at just 0.0004 rad.
+    let SsiOutcome::Transverse { branches } = section(0.00004) else {
+        panic!("a plane clear of the valley floor must cut both slopes")
+    };
+    assert_eq!(branches.len(), 2);
+    for x in [-0.2, 0.2] {
+        assert!(branches.iter().any(|branch| {
+            !branch.closed
+                && branch.max_error <= tol.linear()
+                && [0., 0.5, 1.]
+                    .iter()
+                    .all(|&t| (branch.curve_3d.point_at(t).x - x).abs() < 1e-5)
+        }));
+    }
+}

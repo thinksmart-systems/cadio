@@ -221,20 +221,11 @@ pub(super) fn classify_tangent_point(
     params: Params,
     tolerance: Tolerance,
 ) -> Option<TangencyKind> {
-    classify_tangent_point_with_ang(a, b, params, tolerance.angular().max(1e-5))
-}
-
-pub(super) fn classify_tangent_point_with_ang(
-    a: &SurfaceDef,
-    b: &SurfaceDef,
-    params: Params,
-    ang_tol: f64,
-) -> Option<TangencyKind> {
     let da = evaluate_d2(a, params.get(U_A), params.get(V_A));
     let db = evaluate_d2(b, params.get(U_B), params.get(V_B));
     let na = da.normal.normalized()?;
     let nb = db.normal.normalized()?;
-    if na.cross(nb).length() > ang_tol {
+    if da.point.distance(db.point) > tolerance.linear() {
         return None;
     }
     let (e1, e2) = CurveDef::basis(na);
@@ -243,6 +234,20 @@ pub(super) fn classify_tangent_point_with_ang(
     let h11 = ii_a[0][0] - ii_b[0][0];
     let h12 = ii_a[0][1] - ii_b[0][1];
     let h22 = ii_a[1][1] - ii_b[1][1];
+
+    // A trace near a tangency can have a nonzero normal angle. In the
+    // direction across the trace the quadratic gap changes by slope²/(2|k|)
+    // before the normals agree. A larger change than the linear uncertainty
+    // resolves a crossing, even when its angle is very small.
+    let x = nb.dot(e1);
+    let y = nb.dot(e2);
+    let sine2 = x * x + y * y;
+    if sine2 > tolerance.angular().powi(2) {
+        let curvature = (x * x * h11 + 2.0 * x * y * h12 + y * y * h22) / sine2;
+        if sine2 > 2.0 * tolerance.linear() * curvature.abs() {
+            return None;
+        }
+    }
 
     let norm_a = ii_a[0][0].abs() + ii_a[1][1].abs() + 2.0 * ii_a[0][1].abs();
     let norm_b = ii_b[0][0].abs() + ii_b[1][1].abs() + 2.0 * ii_b[0][1].abs();
@@ -320,19 +325,8 @@ pub(super) fn tangent_loop_center(
     trace: &Trace,
     tolerance: Tolerance,
 ) -> Option<TangencyKind> {
-    let ang_tol = tolerance.angular().max(1e-3);
-    let dist_tol = tolerance.linear() * 10.0;
-    for s in [&trace.samples[0], &trace.samples[trace.samples.len() / 2]] {
-        let da = evaluate_d2(a, s.ua, s.va);
-        let db = evaluate_d2(b, s.ub, s.vb);
-        if da.point.distance(db.point) > dist_tol {
-            return None;
-        }
-        let na = da.normal.normalized()?;
-        let nb = db.normal.normalized()?;
-        if na.cross(nb).length() > ang_tol {
-            return None;
-        }
+    for sample in [&trace.samples[0], &trace.samples[trace.samples.len() / 2]] {
+        classify_tangent_point(a, b, sample.params(), tolerance)?;
     }
     let n = trace.samples.len() as f64;
     let mut sum = [0.0; 4];
@@ -343,12 +337,7 @@ pub(super) fn tangent_loop_center(
         sum[3] += s.vb;
     }
     let center = Params([sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n]);
-    let da = evaluate_d2(a, center.get(U_A), center.get(V_A));
-    let db = evaluate_d2(b, center.get(U_B), center.get(V_B));
-    if da.point.distance(db.point) > tolerance.linear() * 100.0 {
-        return None;
-    }
-    match classify_tangent_point_with_ang(a, b, center, ang_tol) {
+    match classify_tangent_point(a, b, center, tolerance) {
         Some(kind @ (TangencyKind::Elliptic { .. } | TangencyKind::Parabolic { .. })) => Some(kind),
         _ => None,
     }
@@ -360,27 +349,11 @@ pub(super) fn parabolic_line_trace(
     trace: &Trace,
     tolerance: Tolerance,
 ) -> Option<TangencyKind> {
-    let ang_tol = tolerance.angular().max(1e-3);
-    let dist_tol = tolerance.linear() * 10.0;
-    for s in [
-        &trace.samples[0],
-        &trace.samples[trace.samples.len() / 2],
-        &trace.samples[trace.samples.len() - 1],
-    ] {
-        let da = evaluate_d2(a, s.ua, s.va);
-        let db = evaluate_d2(b, s.ub, s.vb);
-        if da.point.distance(db.point) > dist_tol {
-            return None;
-        }
-        let na = da.normal.normalized()?;
-        let nb = db.normal.normalized()?;
-        if na.cross(nb).length() > ang_tol {
-            return None;
-        }
+    for sample in [&trace.samples[0], trace.samples.last()?] {
+        classify_tangent_point(a, b, sample.params(), tolerance)?;
     }
     let mid = trace.samples[trace.samples.len() / 2];
-    let params = mid.params();
-    match classify_tangent_point_with_ang(a, b, params, ang_tol) {
+    match classify_tangent_point(a, b, mid.params(), tolerance) {
         Some(kind @ TangencyKind::Parabolic { .. }) => Some(kind),
         _ => None,
     }
