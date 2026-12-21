@@ -21,6 +21,11 @@ Two doors, the same verbs:
   enumerate every registered command 1:1 as an individual MCP tool.
 - **Shell** — `cadio agent serve` opens a channel for a headless session; `cadio agent call [--if-revision <n>] [--allow <dir>] <id> '<json>'`
   sends one command, `cadio agent status` and `cadio agent journal` read the channel.
+- **File-native `aP` (`/mnt/cadio`)** — `cadio agent ap [--document <path>] [--socket <path>] [--allow <dir>]`
+  exports the live session as a read/write `aP` FileServer (`/doc/revision`, `/doc/tree.json`,
+  `/doc/report.json`, `/view/capture.png`, `/plan/run`, `/ctl`, `/journal`).
+- **One-shot evaluator** — `cadio eval` compiles and evaluates a Rust DSL or step batch headlessly
+  with atomic exports (`--out`) and JSON diagnostics.
 
 **Done when** `agent.status` answers `listening: true` and `cmd_catalog` (or `tools/list` in
 `--raw-tools` mode) answers with the registry's live command catalog. A bridge that cannot find a
@@ -44,7 +49,9 @@ same authoritative vocabulary — `doc.create_body`, `doc.cut_hole`, `doc.fillet
 ## 3. Build, then measure
 
 Creating commands answer what they created (`{"id": "f1"}`) — chain on that id. Measure with
-`observe.report` (bodies, faces, edges, volume, area) and `observe.document` (features, revision).
+`observe.report` (compact `source`, `bodies`, `faces`, `edges`, `vertices`, `volume`, `area`) and
+`observe.document` (features, revision). Query `observe.capabilities` once when you need the static
+kernel capability matrix (`evidence`, `claims`, `refusals`).
 
 **Done when** `observe.report` answers a volume and you can state the closed form it should equal. On a
 20 × 10 × 10 plate with a Ø6 hole that is **1717.2567 mm³** (`2000 − 90π`).
@@ -54,7 +61,8 @@ Creating commands answer what they created (`{"id": "f1"}`) — chain on that id
 - `view.capture {width, height}` → a base64 PNG rendered by the app's own renderer at the size asked
   for; `scale` multiplies both sides, `background` sets the ground colour. Read-only.
 - `observe.handles` → every control's name and rectangle; `system.press {name}` presses one by name.
-  That is how you operate the window without a pointer.
+  For live NSH desktop semantic controls (`nsh-agent/0.3`), use `ui.sdk_snapshot` to inspect controls
+  and `ui.sdk_act` to invoke typed actions without the mouse.
 
 **Done when** the capture is the size you asked for and you can name the entity or the control you
 meant to see. Two captures from one camera are byte-identical, so they are usable as fixtures.

@@ -1,6 +1,6 @@
 use super::*;
 
-/// What a document evaluates to, in one answer for a person and for a caller.
+/// Compact geometry summary of what a document evaluates to.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ReportInfo {
     pub source: String,
@@ -11,6 +11,11 @@ pub struct ReportInfo {
     pub volume: Option<f64>,
     pub mass_unavailable: std::collections::BTreeMap<String, String>,
     pub area: Option<f64>,
+}
+
+/// Static kernel capability matrix: evidence level, supported closures, and refused capabilities.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct CapabilitiesInfo {
     /// How the kernel's capabilities are demonstrated, in one line.
     pub evidence: String,
     /// What the supported capabilities cover, because a supported capability is a
@@ -201,6 +206,24 @@ pub struct ObserveParams {
 
 pub(crate) fn report_info(session: &Session) -> Result<ReportInfo, String> {
     let product = crate::session::mass::ProductMetrics::measure(session)?;
+    Ok(ReportInfo {
+        source: match session.source() {
+            Source::Empty => "empty".to_owned(),
+            Source::Kernel => "kernel".to_owned(),
+            Source::Fixture => "fixture".to_owned(),
+            Source::Mixed => "kernel + fixture".to_owned(),
+        },
+        bodies: product.bodies,
+        faces: product.faces,
+        edges: product.edges,
+        vertices: product.vertices,
+        volume: product.volume.value(),
+        mass_unavailable: product.volume.unavailable,
+        area: product.area,
+    })
+}
+
+pub(crate) fn capabilities_info() -> CapabilitiesInfo {
     let matrix = cadio_kernel::matrix();
     let (claims, refusals) = report_capabilities(&matrix);
     let matches_reference = matrix.iter().any(|(_, support)| {
@@ -232,24 +255,11 @@ pub(crate) fn report_info(session: &Session) -> Result<ReportInfo, String> {
         }
         (false, false) => "invariant-only: no recorded analytic observations yet".to_owned(),
     };
-    Ok(ReportInfo {
-        source: match session.source() {
-            Source::Empty => "empty".to_owned(),
-            Source::Kernel => "kernel".to_owned(),
-            Source::Fixture => "fixture".to_owned(),
-            Source::Mixed => "kernel + fixture".to_owned(),
-        },
-        bodies: product.bodies,
-        faces: product.faces,
-        edges: product.edges,
-        vertices: product.vertices,
-        volume: product.volume.value(),
-        mass_unavailable: product.volume.unavailable,
-        area: product.area,
+    CapabilitiesInfo {
         evidence,
         claims,
         refusals,
-    })
+    }
 }
 
 pub(super) fn system(commands: &mut Vec<Command>) {
@@ -491,6 +501,15 @@ pub(super) fn reports(commands: &mut Vec<Command>) {
             Group::Observe,
             None,
             |ctx, _| report_info(ctx.session).map_err(CommandError::Refused),
+        )
+        .off_tile(),
+        command::<NoParams, CapabilitiesInfo>(
+            "observe.capabilities",
+            "Static kernel capability matrix: evidence level, supported closures, and refusals",
+            "Capabilities",
+            Group::Observe,
+            None,
+            |_, _| Ok(capabilities_info()),
         )
         .off_tile(),
         command::<SketchReportParams, SketchReportResult>(
