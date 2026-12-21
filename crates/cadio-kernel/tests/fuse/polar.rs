@@ -265,3 +265,66 @@ fn nearly_tangent_spheres_preserve_both_sides_of_the_section() {
         }
     }
 }
+
+#[test]
+fn the_same_section_bounds_complementary_spherical_faces() {
+    use cadio_kernel::classify::{
+        PointLocation, classify_point, point_in_face_uv, sample_interior_point,
+    };
+    use cadio_kernel::facts::compile_body_facts;
+    let tol = Tolerance::default();
+    let a = sphere_ball(Point3::default(), 10.);
+    for centre in [
+        Point3::new(0., 0., 10.),
+        Point3::new(6., 0., 8.),
+        Point3::new(19.999, 0., 0.),
+    ] {
+        let b = sphere_ball(centre, 10.);
+        for (op, inside) in [
+            (BooleanOperation::Union, [true, true, true]),
+            (BooleanOperation::Intersection, [false, true, false]),
+            (BooleanOperation::Removal, [true, false, false]),
+        ] {
+            let solid = general_fuse(&a, &b, op, tol)
+                .expect("two circular trims")
+                .body;
+            // The two exclusive ends and a point halfway between the centres.
+            for (t, expected) in [-0.25, 0.5, 1.25].into_iter().zip(inside) {
+                let p = Point3::default() + Vector3::from(centre) * t;
+                assert!(
+                    matches!(
+                        (classify_point(&solid, p, tol), expected),
+                        (Ok(PointLocation::Inside), true) | (Ok(PointLocation::Outside), false)
+                    ),
+                    "{op:?} {centre:?} {p:?}"
+                );
+            }
+            for face in &solid.shells[0].faces {
+                let surface = solid.surface(face.surface).expect("support");
+                let SurfaceDef::Sphere { centre: origin, .. } = surface else {
+                    panic!("expected a sphere")
+                };
+                let second = origin.distance(centre) < 1e-6;
+                let other = if second { Point3::default() } else { centre };
+                let keep_inside = op == BooleanOperation::Intersection
+                    || (op == BooleanOperation::Removal && second);
+                let (p, uv) = sample_interior_point(&solid, face, tol).expect("interior");
+                assert_eq!(p.distance(other) < 10., keep_inside);
+                assert!(point_in_face_uv(&solid, face, uv, tol));
+                let opposite = (uv.0 + PI, -uv.1);
+                assert!(!point_in_face_uv(&solid, face, opposite, tol));
+                let [min, max] = mass::face_bbox(&solid, face);
+                for (axis, v) in [p.x, p.y, p.z].into_iter().enumerate() {
+                    assert!(min[axis] <= v + 1e-9 && max[axis] >= v - 1e-9);
+                }
+            }
+            if op == BooleanOperation::Union {
+                let bounds = compile_body_facts(&solid, tol).bounds;
+                assert_eq!(
+                    bounds,
+                    [[-10.; 3], [10. + centre.x, 10. + centre.y, 10. + centre.z]]
+                );
+            }
+        }
+    }
+}
