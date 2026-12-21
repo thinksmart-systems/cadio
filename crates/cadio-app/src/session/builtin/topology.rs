@@ -253,23 +253,15 @@ fn summarize_edge(body: &Body, index: usize, edge: &cadio_model::Edge) -> Topolo
         .vertex(edge.vertices[1])
         .map(|v| v.point)
         .unwrap_or(start_pt);
-    let (curve, length) = match body.curve(edge.curve) {
-        Some(CurveDef::Line { length, .. }) => ("line", *length),
-        Some(CurveDef::Circle { radius, span, .. }) => ("circle", radius * span.abs()),
-        Some(CurveDef::Ellipse {
-            major, minor, span, ..
-        }) => {
-            let approx_perimeter = std::f64::consts::PI
-                * (3.0 * (major + minor) - ((3.0 * major + minor) * (major + 3.0 * minor)).sqrt());
-            (
-                "ellipse",
-                approx_perimeter * (span.abs() / std::f64::consts::TAU),
-            )
-        }
-        Some(CurveDef::CylinderSeam { .. }) => ("cylinder_seam", start_pt.distance(end_pt)),
-        Some(CurveDef::Nurbs(_)) => ("nurbs", start_pt.distance(end_pt)),
-        None => ("unknown", start_pt.distance(end_pt)),
+    let curve = match body.curve(edge.curve) {
+        Some(CurveDef::Line { .. }) => "line",
+        Some(CurveDef::Circle { .. }) => "circle",
+        Some(CurveDef::Ellipse { .. }) => "ellipse",
+        Some(CurveDef::CylinderSeam { .. }) => "cylinder_seam",
+        Some(CurveDef::Nurbs(_)) => "nurbs",
+        None => "unknown",
     };
+    let length = cadio_kernel::mass::edge_length(body, edge);
 
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];

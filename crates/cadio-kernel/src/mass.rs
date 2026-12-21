@@ -235,6 +235,36 @@ pub fn face_area(body: &Body, face: &Face) -> Option<f64> {
     try_face_area(body, face, surface).ok()
 }
 
+/// Measure the bounded arc length of a single edge over its curve parameter interval `[0, 1]`.
+pub fn edge_length(body: &Body, edge: &cadio_model::Edge) -> f64 {
+    match body.curve(edge.curve) {
+        Some(CurveDef::Line { length, .. }) => *length,
+        Some(CurveDef::Circle { radius, span, .. }) => radius * span.abs(),
+        Some(curve) => {
+            const STEPS: usize = 64;
+            let mut total = 0.0;
+            let mut prev = curve.point_at(0.0);
+            for i in 1..=STEPS {
+                let next = curve.point_at(i as f64 / STEPS as f64);
+                total += prev.distance(next);
+                prev = next;
+            }
+            total
+        }
+        None => {
+            let start = body
+                .vertex(edge.vertices[0])
+                .map(|v| v.point)
+                .unwrap_or(Point3::new(0.0, 0.0, 0.0));
+            let end = body
+                .vertex(edge.vertices[1])
+                .map(|v| v.point)
+                .unwrap_or(start);
+            start.distance(end)
+        }
+    }
+}
+
 /// Measure area on an arbitrary body, including imported surfaces outside the integrator's domain.
 pub fn try_area(body: &Body) -> Result<f64, KernelError> {
     refuse_unanswerable_face(body)?;
