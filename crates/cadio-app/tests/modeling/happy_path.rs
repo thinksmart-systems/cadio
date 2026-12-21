@@ -335,7 +335,12 @@ fn the_report_answers_what_the_document_is_and_what_it_refuses() {
         "six from the box, three from the cylinder"
     );
     assert_eq!(result["source"], json!("kernel"));
-    let refusals: Vec<String> = result["refusals"]
+    assert!(result.get("claims").is_none());
+    assert!(result.get("refusals").is_none());
+    let caps = answer(&mut driver, r#"{"id":"observe.capabilities","params":{}}"#);
+    assert_eq!(caps["ok"], json!(true), "{caps}");
+    let caps_result = &caps["result"];
+    let refusals: Vec<String> = caps_result["refusals"]
         .as_array()
         .expect("a list of refusals")
         .iter()
@@ -352,11 +357,11 @@ fn the_report_answers_what_the_document_is_and_what_it_refuses() {
         .collect();
     assert_eq!(
         refusals, expected_refusals,
-        "report refusals match the kernel capability matrix"
+        "capabilities refusals match the kernel capability matrix"
     );
     // A supported capability reports what it covers, so "supported" cannot be
     // read as "any shape at all".
-    let claims = result["claims"].as_array().expect("a list of claims");
+    let claims = caps_result["claims"].as_array().expect("a list of claims");
     assert!(
         claims.iter().any(|entry| entry
             .as_str()
@@ -529,13 +534,14 @@ fn the_report_agrees_with_the_document_it_describes() {
     assert_eq!(report["result"]["edges"], json!(sum("edges")));
     assert_eq!(report["result"]["vertices"], json!(sum("vertices")));
 
-    // The evidence line the panel shows is the report's, not a sentence of its
-    // own, and it names the level the matrix actually has.
-    let evidence = report["result"]["evidence"]
+    // The evidence line the panel shows comes from `observe.capabilities`,
+    // and it names the level the matrix actually has.
+    let caps = answer(&mut driver, r#"{"id":"observe.capabilities","params":{}}"#);
+    let evidence = caps["result"]["evidence"]
         .as_str()
-        .expect("the report states its evidence");
+        .expect("observe.capabilities states its evidence");
     assert!(evidence.contains("invariant-only"), "{evidence}");
-    let claims = report["result"]["claims"].as_array().expect("claims");
+    let claims = caps["result"]["claims"].as_array().expect("claims");
     assert!(
         !claims.is_empty(),
         "a supported capability states its closure"
