@@ -186,7 +186,7 @@ impl Policy {
 /// Narrow an outer/server `allow_paths` ceiling against a caller's requested `allow_paths`.
 ///
 /// Per-call or nested `allow_paths` may only narrow the ceiling — never replace or widen it.
-/// Every requested path must be absolute and resolve (following symlinks via [`real`]) inside
+/// Every requested path must be absolute and resolve (following symlinks) inside
 /// at least one folder in `ceiling`. Any escape, relative path, or non-empty request when
 /// `ceiling` is empty fails closed.
 pub fn intersect_allow_paths(
