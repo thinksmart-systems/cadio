@@ -33,14 +33,31 @@ fn end_node(arcs: &[Arc], half: usize) -> usize {
 fn half_key(arc: &Arc, forward: bool) -> (i64, f64, f64) {
     let (from, to) = if forward { (0.0, 1.0) } else { (1.0, 0.0) };
     let span = to - from;
+    // Rounding may take an angle just below a turn back to zero.
+    let key = |angle: f64, turn: f64| {
+        let full = std::f64::consts::TAU;
+        let angle = angle.rem_euclid(full);
+        let bucket = (angle / 1e-9).round() as i64 % (full / 1e-9).round() as i64;
+        (bucket, turn, angle)
+    };
+    // At a tangency the chord angles also depend on the lengths of
+    // the split arcs. Their signed curvatures are independent of span.
+    if let PCurve::Circle2 {
+        radius,
+        start,
+        span: sweep,
+        ..
+    } = arc.pcurve
+    {
+        let sign = (span * sweep).signum();
+        let t = start + from * sweep + sign * std::f64::consts::FRAC_PI_2;
+        return key(t, sign / radius);
+    }
     let one = arc.pcurve.point_at(from);
     let two = arc.pcurve.point_at(from + span * 1e-6);
     let three = arc.pcurve.point_at(from + span * 1e-4);
-    let angle = (two.y - one.y)
-        .atan2(two.x - one.x)
-        .rem_euclid(std::f64::consts::TAU);
-    let turn = orient2d(one, two, three);
-    ((angle / 1e-9).round() as i64, turn, angle)
+    let angle = (two.y - one.y).atan2(two.x - one.x);
+    key(angle, orient2d(one, two, three))
 }
 
 /// The minimal cycles of the half-edge arrangement, each keeping the material on its left.

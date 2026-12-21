@@ -96,6 +96,43 @@ pub(super) fn imprint(cuts: &mut [Source], boundary: &mut [Source], chart: &Char
 
 /// Every parameter pair at which two chart curves meet.
 fn intersections(one: &PCurve, other: &PCurve, chart: &Chart) -> Vec<(f64, f64)> {
+    if let (
+        PCurve::Circle2 {
+            centre: a,
+            radius: r,
+            ..
+        },
+        PCurve::Circle2 {
+            centre: b,
+            radius: s,
+            ..
+        },
+    ) = (one, other)
+        && chart.period == (None, None)
+    {
+        let d = a.distance(*b);
+        if d == 0. || d > r + s || d < (r - s).abs() {
+            return vec![];
+        }
+        let u = (b.x - a.x) / d;
+        let v = (b.y - a.y) / d;
+        let along = (d + (r - s) * (r + s) / d) * 0.5;
+        let height = ((r + s + d) * (r + s - d) * (d + (r - s)) * (d - (r - s))).sqrt() / (2. * d);
+        let point = |h: f64| {
+            let pt = Point2::new(a.x + u * along - v * h, a.y + v * along + u * h);
+            let locate = |curve: &PCurve| {
+                let t = nearest_parameter(curve, pt, chart)?;
+                (chart.apart(pt, curve.point_at(t)) <= 1.).then_some(t)
+            };
+            Some((locate(one)?, locate(other)?))
+        };
+        let mut found = Vec::new();
+        found.extend(point(height));
+        if height > 0. {
+            found.extend(point(-height));
+        }
+        return found;
+    }
     let left = samples(one, chart);
     let right = samples(other, chart);
     if left.len() < 2 || right.len() < 2 {
@@ -353,4 +390,38 @@ pub(super) fn nearest_parameter(curve: &PCurve, at: Point2, chart: &Chart) -> Op
         }
     }
     Some((low + high) * 0.5)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadio_model::Vector3;
+    use std::f64::consts::{PI, TAU};
+
+    #[test]
+    fn circular_imprints_count_only_meetings_on_both_arcs() {
+        let plane = SurfaceDef::plane(Point3::default(), Vector3::new(0., 0., 1.));
+        let chart = Chart::new(&plane, Tolerance::default(), None);
+        let arc = |x, radius, start, span| PCurve::Circle2 {
+            centre: Point2::new(x, 0.),
+            radius,
+            start,
+            span,
+        };
+        let outer = arc(0., 5., PI, TAU);
+        for (x, count) in [(2.99, 0), (3., 1), (3.01, 2), (6.99, 2), (7., 1), (7.01, 0)] {
+            let inner = arc(x, 2., 0.3, -TAU);
+            let hits = intersections(&outer, &inner, &chart);
+            assert_eq!(hits.len(), count, "offset {x}");
+            for (u, v) in hits {
+                let p = outer.point_at(u);
+                assert!(p.distance(inner.point_at(v)) < 1e-10);
+                if count == 1 {
+                    assert!(p.distance(Point2::new(5., 0.)) < 1e-10);
+                }
+            }
+        }
+        let opposite = arc(0., 5., PI * 0.5, PI);
+        assert!(intersections(&opposite, &arc(3., 2., PI, TAU), &chart).is_empty());
+    }
 }

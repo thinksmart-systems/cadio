@@ -48,20 +48,6 @@ pub(super) fn split_side(
             });
             continue;
         }
-        let sheet_linear = body
-            .edges
-            .iter()
-            .map(|edge| edge.tolerance.linear())
-            .chain(
-                body.shells
-                    .iter()
-                    .flat_map(|shell| &shell.faces)
-                    .map(|face| face.tolerance.linear()),
-            )
-            .chain(body.vertices.iter().map(|vertex| vertex.tolerance.linear()))
-            .fold(tolerance.linear(), f64::max)
-            * 10.0;
-        let sheet_tolerance = tolerance.with_linear(sheet_linear).unwrap_or(tolerance);
         let dome = is_dome(body, stated);
         let sphere_dome_axis = if dome
             && matches!(
@@ -139,7 +125,7 @@ pub(super) fn split_side(
         let (sheet, subfaces) = if let Some((sheet, faces)) = band {
             (sheet, faces)
         } else if dome {
-            match split_dome(body, stated, &exact, operation, sheet_tolerance)? {
+            match split_dome(body, stated, &exact, operation, tolerance)? {
                 Some((sheet, faces)) => (sheet, faces),
                 None => {
                     // Every cut the face received lies on its own rim: it splits nothing.
@@ -153,14 +139,9 @@ pub(super) fn split_side(
                 }
             }
         } else {
-            let split = match split_face(body, id, &exact, tolerance) {
-                Ok(split) => Ok(split),
-                Err(first) => match split_face(body, id, &cuts[index], sheet_tolerance) {
-                    Ok(split) => Ok(split),
-                    Err(_) => Err(first),
-                },
-            };
-            match split {
+            // A vertex allowance elsewhere in the stock says nothing
+            // about the separation of these imprints.
+            match split_face(body, id, &exact, tolerance) {
                 Ok(split) => (split.sheet, split.face_ids),
                 Err(crate::face_split::FaceSplitError::NoOpSplit) => {
                     // The cuts lie on the face's own boundary or outside it: nothing was divided,
