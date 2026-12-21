@@ -1116,12 +1116,16 @@ pub(crate) struct PeriodicTrim {
     pub(crate) rectangle: Option<Domain>,
 }
 
-/// Read a contractible wire in a continuous doubly periodic chart.
+/// Read a contractible wire in a continuous periodic chart.
 /// A winding rim alone cannot distinguish the sides of a band.
 pub(crate) fn periodic_trim(body: &Body, face: &Face, index: usize) -> Option<PeriodicTrim> {
-    let (Some(_), Some(_)) = body.surface(face.surface)?.period() else {
+    // A hole encloses excluded material even on a singly periodic wall.
+    // Its outer rim, however, can surround the complement at a pole.
+    let (u_period, v_period) = body.surface(face.surface)?.period();
+    u_period?;
+    if v_period.is_none() && !face.loops.get(index)?.internal {
         return None;
-    };
+    }
     let chart = chart_of(body, face, body.tolerance)?;
     if chart.rims.len() != face.loops.len() {
         return None;
