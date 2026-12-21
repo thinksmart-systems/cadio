@@ -57,10 +57,25 @@ impl Cap {
             }
             angle += turn;
         }
+        let mut axis = normal * face.sense.sign();
+        // A full latitude band states which side it keeps, even when
+        // complementary patches use the same rim traversal. A loose
+        // support box or a tilted trim cannot supply this information.
+        if let Some(d) = super::usable_domain(face)
+            && cadio_model::orientation::whole_rim(d.u1 - d.u0)
+            && normal.x.hypot(normal.y) * radius <= tol
+        {
+            let at_rim = |v: f64| (radius * v.sin() - (rim.z - centre.z)).abs() <= tol;
+            let north = d.v1 >= FRAC_PI_2 && at_rim(d.v0);
+            let south = d.v0 <= -FRAC_PI_2 && at_rim(d.v1);
+            if north != south && north != (axis.z > 0.) {
+                axis = axis * -1.;
+            }
+        }
         cadio_model::orientation::whole_rim(angle).then_some(Self {
             centre,
             radius,
-            axis: normal * face.sense.sign(),
+            axis,
             rim,
             rim_radius,
         })
