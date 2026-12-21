@@ -22,7 +22,9 @@ use nsh_ui_agent::catalog::{
 use serde_json::{Value, json};
 
 use crate::agent::Response;
-use crate::agent::policy::{Policy, narrow_optional_allow_paths, path_properties};
+use crate::agent::policy::{
+    Policy, narrow_optional_allow_paths, normalize_ceiling, path_properties,
+};
 use crate::mcp::Backend;
 use crate::session::{Registry, builtin};
 
@@ -1311,7 +1313,7 @@ pub fn serve_compact<R: BufRead, W: Write>(
 
     let handle = BackendHandle {
         to_owner: from_worker_tx.clone(),
-        default_allow: allow.to_vec(),
+        default_allow: normalize_ceiling(allow),
         tracker: Arc::new(Mutex::new(SessionTracker::default())),
     };
     let executor = Arc::new(CadioExecutorAdapter {

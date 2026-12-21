@@ -1160,3 +1160,69 @@ fn cadio_eval_and_plan_run_enforce_allow_paths_ceiling_and_preserve_outer_journa
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn relative_server_ceiling_normalizes_for_generated_plans_while_rejecting_relative_client_scope() {
+    let mut backend = owned();
+    let answers = exchange_compact(
+        &mut backend,
+        &[
+            // Multi-step `cmd_exec` generates an internal `plan.run` carrying the server ceiling.
+            call_tool(
+                1,
+                "cmd_exec",
+                json!({
+                    "steps": [
+                        { "id": "doc.create_body", "params": { "width": 10.0, "height": 10.0, "below": 5.0, "above": 5.0 } },
+                        { "id": "observe.document", "params": {} }
+                    ]
+                }),
+            ),
+            // `cadio_eval` without client `allow_paths` inherits the normalized server ceiling.
+            call_tool(
+                2,
+                "cadio_eval",
+                json!({
+                    "steps": [
+                        { "id": "doc.create_body", "params": { "width": 5.0, "height": 5.0, "below": 2.0, "above": 2.0 } }
+                    ]
+                }),
+            ),
+            // Explicit relative client `allow_paths` is still rejected fail-closed.
+            call_tool(
+                3,
+                "cadio_eval",
+                json!({
+                    "steps": [{ "id": "observe.document", "params": {} }],
+                    "allow_paths": ["."],
+                }),
+            ),
+        ],
+        &[PathBuf::from(".")],
+    );
+
+    let batch_resp: Value = serde_json::from_str(
+        answers[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("batch text"),
+    )
+    .expect("batch json");
+    assert_eq!(batch_resp["ok"], json!(true), "{batch_resp}");
+
+    let eval_ok: Value = serde_json::from_str(
+        answers[1]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("eval ok text"),
+    )
+    .expect("eval ok json");
+    assert_eq!(eval_ok["ok"], json!(true), "{eval_ok}");
+
+    let eval_rel: Value = serde_json::from_str(
+        answers[2]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("eval rel text"),
+    )
+    .expect("eval rel json");
+    assert_eq!(eval_rel["ok"], json!(false), "{eval_rel}");
+    assert_eq!(eval_rel["refusal"]["kind"], json!("path_refused"));
+}

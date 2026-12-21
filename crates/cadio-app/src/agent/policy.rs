@@ -183,6 +183,26 @@ impl Policy {
     }
 }
 
+/// Resolve server-configured `allow_paths` ceiling entries to canonical absolute paths.
+///
+/// Relative server flags (such as `--allow .`) are anchored to the server's working directory
+/// before canonicalization so generated plans carry absolute paths while client-supplied
+/// relative `allow_paths` remain rejected.
+pub fn normalize_ceiling(ceiling: &[PathBuf]) -> Vec<PathBuf> {
+    ceiling
+        .iter()
+        .map(|folder| {
+            if folder.is_absolute() {
+                real(folder)
+            } else if let Ok(cwd) = std::env::current_dir() {
+                real(&cwd.join(folder))
+            } else {
+                real(folder)
+            }
+        })
+        .collect()
+}
+
 /// Narrow an outer/server `allow_paths` ceiling against a caller's requested `allow_paths`.
 ///
 /// Per-call or nested `allow_paths` may only narrow the ceiling — never replace or widen it.
@@ -199,18 +219,7 @@ pub fn intersect_allow_paths(
     if ceiling.is_empty() {
         return Err("requested `allow_paths` cannot widen an empty allow_paths ceiling".to_owned());
     }
-    let resolved_ceiling: Vec<PathBuf> = ceiling
-        .iter()
-        .map(|folder| {
-            if folder.is_absolute() {
-                real(folder)
-            } else if let Ok(cwd) = std::env::current_dir() {
-                real(&cwd.join(folder))
-            } else {
-                real(folder)
-            }
-        })
-        .collect();
+    let resolved_ceiling = normalize_ceiling(ceiling);
     let mut narrowed = Vec::with_capacity(requested.len());
     for req in requested {
         if !req.is_absolute() {
@@ -267,7 +276,7 @@ pub fn narrow_optional_allow_paths(
     requested: Option<&Value>,
 ) -> Result<Vec<PathBuf>, String> {
     match requested {
-        None => Ok(ceiling.to_vec()),
+        None => Ok(normalize_ceiling(ceiling)),
         Some(value) => {
             let parsed = parse_allow_paths(value)?;
             intersect_allow_paths(ceiling, &parsed)

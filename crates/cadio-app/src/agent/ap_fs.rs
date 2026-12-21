@@ -21,7 +21,7 @@ use super::ap_wire::{
     ApRequest, ApResponse, ErrorCode, Fid, FileKind, MAX_WIRE_FRAME_BYTES, Offset, OpenMode, Qid,
     Stat,
 };
-use super::policy::intersect_allow_paths;
+use super::policy::{intersect_allow_paths, normalize_ceiling};
 use super::{Host, Request, Response};
 
 /// Default viewport capture dimensions for `/view/capture.png`.
@@ -206,7 +206,7 @@ impl CadioApFs {
     /// Configure the server-side `allow_paths` ceiling that `/ctl` and `/plan/run` may narrow
     /// (never widen).
     pub fn with_allow_paths(mut self, allow: Vec<PathBuf>) -> Self {
-        self.root_allow = allow;
+        self.root_allow = normalize_ceiling(&allow);
         self
     }
 
