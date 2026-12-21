@@ -34,3 +34,22 @@ fn step_parser_fuzz_corpus_replays_without_panic() -> Result<(), Box<dyn std::er
 
     Ok(())
 }
+
+#[test]
+fn unfinished_rows_are_malformed_in_all_step_readers() {
+    use cadio_exchange::step::{
+        StepError, parse_assembly, parse_assembly_with_report, parse_step_with_report,
+    };
+
+    let input = include_str!("../../../fuzz/corpus/step_parser/08_unfinished_row.stp");
+    for result in [
+        parse_step_with_report(input).map(|_| ()),
+        parse_assembly(input).map(|_| ()),
+        parse_assembly_with_report(input).map(|_| ()),
+    ] {
+        assert!(
+            matches!(result, Err(StepError::Malformed { line: 1, .. })),
+            "{result:?}"
+        );
+    }
+}

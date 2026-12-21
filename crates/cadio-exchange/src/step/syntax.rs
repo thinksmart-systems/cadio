@@ -288,19 +288,40 @@ pub(super) fn index_tuples_of(text: &str) -> Result<Vec<Vec<usize>>, String> {
         .collect()
 }
 
-pub(super) fn references_of(text: &str) -> Result<Vec<u64>, String> {
-    // A control net is written as a nested list — `((#1,#2),(#3,#4))` — and a flat one means the same
-    // four referents. Real files nest, so the list is flattened rather than refused.
-    let mut numbers = Vec::new();
-    for item in arguments_of(inside(text)) {
-        let item = item.trim();
-        if item.starts_with('(') {
-            numbers.extend(references_of(item)?);
-        } else {
-            numbers.push(reference_of(item)?);
+/// Control nets and rational weights are lists of scalar leaves in row order.
+/// Commas always separate leaves here. Consume each delimiter once, so neither
+/// deep nesting nor an unfinished row can recurse on the input.
+fn nested_values<T>(text: &str, parse: fn(&str) -> Result<T, String>) -> Result<Vec<T>, String> {
+    let mut values = Vec::new();
+    let mut depth = 0usize;
+    for field in text.split(',') {
+        let mut item = field.trim();
+        let starts_list = item.starts_with('(');
+        while let Some(rest) = item.strip_prefix('(') {
+            depth += 1;
+            item = rest.trim_start();
+        }
+        if !starts_list || !item.starts_with(')') {
+            let end = item.find(')').unwrap_or(item.len());
+            values.push(parse(&item[..end])?);
+            item = &item[end..];
+        }
+        while let Some(rest) = item.strip_prefix(')') {
+            depth = depth.checked_sub(1).ok_or("unexpected ')' in list")?;
+            item = rest.trim_start();
+        }
+        if !item.is_empty() {
+            return Err("expected a comma after a nested list".into());
         }
     }
-    Ok(numbers)
+    if depth != 0 {
+        return Err("missing ')' in list".into());
+    }
+    Ok(values)
+}
+
+pub(super) fn references_of(text: &str) -> Result<Vec<u64>, String> {
+    nested_values(text, reference_of)
 }
 
 /// How many knots a multiplicity list expands to, which is also its control-point count.
@@ -340,16 +361,7 @@ pub(super) fn numbers_of(text: &str) -> Result<Vec<f64>, String> {
 }
 
 pub(super) fn numbers_nested_of(text: &str) -> Result<Vec<f64>, String> {
-    let mut numbers = Vec::new();
-    for item in arguments_of(inside(text)) {
-        let item = item.trim();
-        if item.starts_with('(') {
-            numbers.extend(numbers_nested_of(item)?);
-        } else {
-            numbers.push(number_of(item)?);
-        }
-    }
-    Ok(numbers)
+    nested_values(text, number_of)
 }
 
 pub(super) fn flag_of(text: &str) -> Result<bool, String> {
@@ -1244,4 +1256,24 @@ pub(super) fn compress(knots: &[f64]) -> (Vec<f64>, Vec<usize>) {
         }
     }
     (unique, multiplicities)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{numbers_nested_of, references_of};
+
+    #[test]
+    fn control_nets_and_weights_keep_row_order_without_recursive_descent() {
+        let rows = " ( (#8, #2), (#4, #1) ) ";
+        assert_eq!(references_of(rows), Ok(vec![8, 2, 4, 1]));
+        assert_eq!(
+            numbers_nested_of("((1., 0.5), (2., 1.))"),
+            Ok(vec![1., 0.5, 2., 1.])
+        );
+        assert!(numbers_nested_of("((1., 0.5), (2., 1.)").is_err());
+        assert!(references_of("(#8,#2))").is_err());
+        assert!(references_of("((#8)(#2))").is_err());
+        let deep = format!("{}#8{}", "(".repeat(16384), ")".repeat(16384));
+        assert_eq!(references_of(&deep), Ok(vec![8]));
+    }
 }
